@@ -129,7 +129,7 @@ impl Store {
             let open: Option<Vec<u64>> = prs.iter().map(|pr| pr["number"].as_u64()).collect();
             if let Some(open) = open {
                 tx.execute("UPDATE runs SET state='Superseded',updated=unixepoch(),result='Pull request is no longer open.'
-                    WHERE repo=? AND state IN ('Trial ready','Awaiting approval') AND id NOT IN(SELECT run FROM merged)
+                    WHERE repo=? AND state IN ('Trial ready','Awaiting approval','Waiting') AND id IN(SELECT run FROM automatic) AND id NOT IN(SELECT run FROM merged)
                     AND number NOT IN (SELECT value FROM json_each(?))",
                     params![repo,serde_json::json!(open).to_string()])?;
             }

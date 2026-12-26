@@ -82,7 +82,7 @@ export function RunChain({
   const count = new Map<string, number>();
   return (
     <div className="runChain" role="group" aria-label="Workflow chain">
-      <h4>Workflow v{current.version} chain</h4>
+      <h4>Workflow chain</h4>
       {cut && <p className="rcNote">Earlier runs are no longer listed.</p>}
       <ol>
         {rows.map((run) => {

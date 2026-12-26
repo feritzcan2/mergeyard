@@ -1567,13 +1567,15 @@ function App() {
                 <small>Based on the PR diff only. No tests were run.</small>
               )}
               {current.question && <p>{current.question}</p>}
-              <RunChain runs={runs} current={current} select={openRun} />
               {current.scope && (
-                <p>
+                <small>
                   Workflow v{current.version} · Developer scope v{current.scope}
-                </p>
+                </small>
               )}
-              <span className={current.state}>{current.state}</span>
+              <RunChain runs={runs} current={current} select={openRun} />
+              <span className={current.state + " runStatus"}>
+                {current.state}
+              </span>
               {admin &&
                 !current.step &&
                 current.number > 0 &&
@@ -1724,7 +1726,8 @@ function App() {
                   </button>
                 )
               ) : current.step ? (
-                current.agent !== "approval" && (
+                current.agent !== "approval" &&
+                current.agent !== "wait" && (
                   <button onClick={() => retryStep(current)}>
                     Try this step
                   </button>

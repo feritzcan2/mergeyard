@@ -614,6 +614,9 @@ article .projectForm {
   font-size: 12px;
   font-weight: 500;
 }
+.drawer article .runChain + span.runStatus {
+  display: none;
+}
 .drawer article span[class]::before {
   content: "";
   width: 7px;

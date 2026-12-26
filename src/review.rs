@@ -145,7 +145,10 @@ async fn review(client: &Client, db: &Store, job: &Job) -> Result<(String, bool)
             crate::workflow::StepKind::Deployment | crate::workflow::StepKind::Newrelic
         )
     });
-    let pr = request_json(gh(""), GITHUB, check_step.is_some()).await?;
+    let timer = step
+        .as_ref()
+        .is_some_and(|s| s.agent == crate::workflow::StepKind::Wait);
+    let pr = request_json(gh(""), GITHUB, check_step.is_some() || timer).await?;
     let branch = db.merged_branch(job.id).map_err(|_| STORAGE)?;
     let target = |pr: &Value| {
         crate::checks::target(pr, branch.as_deref()).map(|(h, b)| (h.to_string(), b.to_string()))
@@ -158,6 +161,19 @@ async fn review(client: &Client, db: &Store, job: &Job) -> Result<(String, bool)
         .map_err(|_| STORAGE)?
     {
         return Err(("stale", "Review target changed."));
+    }
+    if timer {
+        if (branch.is_none() && (pr["state"] != "open" || pr["draft"] != false))
+            || !pr["head"]["repo"]["full_name"]
+                .as_str()
+                .is_some_and(|name| name.eq_ignore_ascii_case(&job.repo))
+        {
+            return Err((
+                "stale",
+                "The pull request is closed, in draft or from another repository.",
+            ));
+        }
+        return Ok(("Wait completed.".into(), true));
     }
     if let Some(s) = &step
         && s.agent == crate::workflow::StepKind::Notify
@@ -282,9 +298,12 @@ pub async fn work(db: Store) {
                     Ok((text, answer)) => db.complete(&job, Ok(text), answer),
                     Err(("waiting", _)) => continue,
                     Err(("transient", detail)) => {
-                        let config = db.step(job.id).ok().flatten().and_then(|s| s.check);
-                        if let Some(c) = config
-                            && db.defer_check(job.id, c.interval, detail).unwrap_or(false)
+                        let interval = db.step(job.id).ok().flatten().and_then(|s| match s.agent {
+                            crate::workflow::StepKind::Wait => Some(5),
+                            _ => s.check.map(|c| c.interval),
+                        });
+                        if let Some(minutes) = interval
+                            && db.defer_check(job.id, minutes, detail).unwrap_or(false)
                         {
                             continue;
                         }

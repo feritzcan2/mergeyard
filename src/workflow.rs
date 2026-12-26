@@ -22,6 +22,7 @@ pub enum StepKind {
     Write,
     Command,
     Approval,
+    Wait,
     Proposal,
 }
 
@@ -46,6 +47,12 @@ pub struct Step {
     origin: Option<Origin>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub check: Option<crate::checks::Config>,
+    #[serde(
+        default,
+        rename = "delayMinutes",
+        skip_serializing_if = "Option::is_none"
+    )]
+    pub delay: Option<u32>,
     pub id: String,
     pub name: String,
     pub agent: StepKind,
@@ -171,7 +178,19 @@ impl Flow {
                 && s.criteria.len() <= 2000
                 && !s.criteria.contains('\0')
                 && (s.criteria.is_empty() || matches!(s.agent, StepKind::Read | StepKind::Write))
+                && (s.agent == StepKind::Wait || s.delay.is_none())
                 && match s.agent {
+                    StepKind::Wait => {
+                        matches!(s.delay, Some(1..=10080))
+                            && !s.publish
+                            && s.project.is_empty()
+                            && s.check.is_none()
+                            && s.path.is_empty()
+                            && s.instructions.is_empty()
+                            && !s.exclusive
+                            && s.no.is_none()
+                            && s.retry.is_none()
+                    }
                     StepKind::Notify => {
                         !s.publish
                             && s.project.is_empty()
@@ -385,6 +404,16 @@ fn bind(
             "INSERT INTO checks(run,due,deadline) VALUES(?,unixepoch(),unixepoch()+?*60)",
             params![id, c.timeout],
         )?;
+    }
+    if step.agent == StepKind::Wait {
+        let minutes = step.delay.ok_or(rusqlite::Error::InvalidQuery)?;
+        // The timer is due once. A transient failure checking the commit
+        // after wake-up has a separate, bounded day to recover.
+        tx.execute(
+            "INSERT INTO checks(run,due,deadline) VALUES(?1,unixepoch()+?2*60,unixepoch()+?2*60+86400)",
+            params![id, minutes],
+        )?;
+        tx.execute("UPDATE runs SET state='Waiting',result='Waiting until '||(SELECT datetime(due,'unixepoch') FROM checks WHERE run=?1)||' UTC.' WHERE id=?1",[id])?;
     }
     if !step.publish {
         tx.execute("UPDATE automatic SET publish=0 WHERE run=?", [id])?;
@@ -675,11 +704,13 @@ impl Store {
         let Some(step) = flow.find(&data.step) else {
             return Ok(None);
         };
-        if matches!(step.agent, StepKind::Approval | StepKind::Proposal)
-            || matches!(
-                step.agent,
-                StepKind::Dotnet | StepKind::Command | StepKind::Write
-            ) && !data.approve
+        if matches!(
+            step.agent,
+            StepKind::Approval | StepKind::Proposal | StepKind::Wait
+        ) || matches!(
+            step.agent,
+            StepKind::Dotnet | StepKind::Command | StepKind::Write
+        ) && !data.approve
         {
             return Ok(None);
         }

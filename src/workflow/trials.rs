@@ -44,8 +44,11 @@ fn digest(tx: &Transaction<'_>, repo: &str, s: &Step) -> Result<String> {
 }
 
 pub(super) fn register(tx: &Transaction<'_>, id: i64, step: &Step) -> Result<()> {
-    // These already require an explicit human decision.
-    if matches!(step.agent, StepKind::Approval | StepKind::Proposal) {
+    // Human decisions already have a gate. A timer has no result to approve.
+    if matches!(
+        step.agent,
+        StepKind::Approval | StepKind::Proposal | StepKind::Wait
+    ) {
         return Ok(());
     }
     let Some(repo) = tx

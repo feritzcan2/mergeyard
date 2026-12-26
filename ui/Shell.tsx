@@ -9,8 +9,9 @@ export function Brand() {
 }
 
 /**
- * Mac source-list sidebar. `groups` splits the visible pages into captioned
- * sections by start index; nav items stay plain buttons named by their label.
+ * Mac source-list sidebar. `groups` lists page indexes in display order, so
+ * the order here is independent of `pages` and the router. Indexes at or past
+ * `visible` are hidden; nav items stay plain buttons named by their label.
  */
 export function Sidebar({
   pages,
@@ -20,8 +21,8 @@ export function Sidebar({
   icon,
   counts = {},
   groups = [
-    { from: 0, label: "Workspace" },
-    { from: 3, label: "Administration" },
+    { label: "Workspace", items: [0, 1, 6, 4, 2] },
+    { label: "Administration", items: [7, 3, 5, 8] },
   ],
   connected,
   signOut,
@@ -32,26 +33,30 @@ export function Sidebar({
   go: (index: number) => void;
   icon: (index: number) => ReactNode;
   counts?: Record<number, number>;
-  groups?: { from: number; label: string }[];
+  groups?: { label: string; items: number[] }[];
   connected: boolean;
   signOut: () => void;
 }) {
-  const shown = groups.filter((group) => group.from < visible);
+  const shown = groups
+    .map((group) => ({
+      label: group.label,
+      items: group.items.filter((index) => index < visible && pages[index]),
+    }))
+    .filter((group) => group.items.length);
   return (
     <aside>
       <Brand />
-      {shown.map((group, n) => {
-        const end = Math.min(shown[n + 1]?.from ?? visible, visible);
+      {shown.map((group) => {
         return (
           <nav key={group.label} aria-label={group.label}>
             <span className="caption" aria-hidden="true">
               {group.label}
             </span>
-            {pages.slice(group.from, end).map((label, offset) => {
-              const index = group.from + offset;
+            {group.items.map((index) => {
+              const label = pages[index];
               return (
                 <button
-                  key={label}
+                  key={index}
                   className={page === index ? "active" : ""}
                   aria-current={page === index ? "page" : undefined}
                   onClick={() => go(index)}

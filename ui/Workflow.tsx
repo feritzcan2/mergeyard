@@ -14,12 +14,14 @@ export type Step = {
     | "read"
     | "dotnet"
     | "approval"
+    | "wait"
     | "command"
     | "write"
     | "notify"
     | "proposal"
     | "deployment"
     | "newrelic";
+  delayMinutes?: number;
   check?: {
     interval: number;
     timeout: number;
@@ -70,6 +72,7 @@ const kinds: Record<Step["agent"], string> = {
   command: "Run command · Custom script",
   dotnet: "Run command · .NET tests",
   approval: "Human approval · Admin decision",
+  wait: "Wait · Pause for a duration",
   deployment: "Check · GitHub deployment",
   newrelic: "Check · New Relic",
   notify: "Notification · Slack DM to PR author",
@@ -112,6 +115,12 @@ function valid(graph: Graph) {
           (step.agent === "newrelic" &&
             (!step.check.account ||
               !/^select /i.test(step.instructions.trim()))))) ||
+      (step.agent === "wait" &&
+        (!Number.isInteger(step.delayMinutes) ||
+          (step.delayMinutes ?? 0) < 1 ||
+          (step.delayMinutes ?? 0) > 10080 ||
+          step.no ||
+          step.retry)) ||
       (step.agent === "notify" &&
         (!step.instructions.trim() ||
           step.instructions.length > 2000 ||
@@ -315,6 +324,11 @@ export function Workflow({
   const last =
     s && runs.find((r) => r.version === p.workflow && r.step === s.id);
   const branches = !!s && s.agent !== "notify" && s.agent !== "proposal";
+  const waiting = runs.filter(
+    (r) =>
+      r.version &&
+      ["Waiting", "Trial ready", "Awaiting approval"].includes(r.state),
+  );
   return (
     <section className="wf">
       <div className="wfHead">
@@ -381,6 +395,17 @@ export function Workflow({
           Save workflow
         </button>
       </div>
+      {dirty && waiting.length > 0 && (
+        <p className="wfBlank">
+          Pending runs keep their original workflow. Select a run to review or
+          cancel it.{" "}
+          {waiting.map((r) => (
+            <button key={r.id} onClick={() => select(r.id)}>
+              Run #{r.id} · v{r.version}
+            </button>
+          ))}
+        </p>
+      )}
       {!s ? (
         <p className="wfBlank">
           Add a step to decide how MergeYard handles pull requests.
@@ -506,12 +531,14 @@ export function Workflow({
                       </span>
                     </button>
                     <dl>
-                      {step.agent === "notify" || step.agent === "proposal" ? (
+                      {!step.yes && !step.no && !step.retry ? (
                         <div>
-                          <dt>Then</dt>
-                          <dd>
-                            <span>End</span>
-                          </dd>
+                          <dd>Ends here</dd>
+                        </div>
+                      ) : step.agent === "wait" ? (
+                        <div>
+                          <dt>Next</dt>
+                          <dd>{jump(step.yes)}</dd>
                         </div>
                       ) : (
                         <>
@@ -598,6 +625,8 @@ export function Workflow({
                     inputs: [],
                     agent: e.target.value as Step["agent"],
                     actor: undefined,
+                    exclusive: false,
+                    delayMinutes: e.target.value === "wait" ? 5 : undefined,
                     criteria: undefined,
                     identity: undefined,
                     check: ["deployment", "newrelic"].includes(e.target.value)
@@ -610,7 +639,9 @@ export function Workflow({
                       : undefined,
                     ...(["proposal", "notify"].includes(e.target.value)
                       ? { yes: null, no: null, retry: undefined }
-                      : {}),
+                      : e.target.value === "wait"
+                        ? { no: null, retry: undefined }
+                        : {}),
                     path: "",
                     project: "",
                     instructions: "",
@@ -832,6 +863,25 @@ export function Workflow({
                   steps apply the draft to the same commit. Nothing is pushed.
                 </p>
               </>
+            ) : s.agent === "wait" ? (
+              <>
+                <label>
+                  Wait in minutes
+                  <input
+                    type="number"
+                    min={1}
+                    max={10080}
+                    value={s.delayMinutes || ""}
+                    onChange={(e) =>
+                      modify(s.id, { delayMinutes: Number(e.target.value) })
+                    }
+                  />
+                </label>
+                <p>
+                  The timer survives restarts and uses no runner. The commit is
+                  checked again before continuing.
+                </p>
+              </>
             ) : s.agent === "command" ? (
               <>
                 <label>
@@ -1004,16 +1054,25 @@ export function Workflow({
             {branches && (
               <>
                 <h3 className="wfCaption">Connections</h3>
-                <div className="wfPair">
-                  {(["yes", "no"] as const).map((key) => (
+                <div>
+                  {(s.agent === "wait"
+                    ? (["yes"] as const)
+                    : (["yes", "no"] as const)
+                  ).map((key) => (
                     <label key={key} className={key}>
-                      {key === "yes"
-                        ? "Yes"
-                        : s.retry
-                          ? "No after retries"
-                          : "No"}
+                      {s.agent === "wait"
+                        ? "Next"
+                        : key === "yes"
+                          ? "Yes"
+                          : s.retry
+                            ? "No after retries"
+                            : "No"}
                       <select
-                        aria-label={key + " after step " + (i + 1)}
+                        aria-label={
+                          (s.agent === "wait" ? "Next" : key) +
+                          " after step " +
+                          (i + 1)
+                        }
                         value={s[key] || ""}
                         onChange={(e) =>
                           modify(s.id, { [key]: e.target.value || null })
@@ -1034,6 +1093,7 @@ export function Workflow({
               </>
             )}
             {branches &&
+              s.agent !== "wait" &&
               (s.retry || !graph.steps.some((t) => t.retry)) &&
               graph.steps.length > 1 && (
                 <div className="wfPair">
@@ -1095,9 +1155,12 @@ export function Workflow({
                       : "No"}
                 </button>
               )}
-              {!dirty && s.agent !== "proposal" && s.agent !== "approval" && (
-                <button onClick={() => trial(s)}>Try this step</button>
-              )}
+              {!dirty &&
+                s.agent !== "proposal" &&
+                s.agent !== "approval" &&
+                s.agent !== "wait" && (
+                  <button onClick={() => trial(s)}>Try this step</button>
+                )}
               {!dirty && (
                 <button onClick={() => helper(s)}>Ask about this step</button>
               )}

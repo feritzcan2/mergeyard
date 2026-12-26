@@ -106,6 +106,27 @@ test("browser — pair, trial, access problem and successful retry", async (t) =
     page.getByRole("button", { name: new RegExp("^Step " + n + ":") }).click();
   assert.equal(await page.getByText("Remove step").count(), 0);
   await page.getByText("Add step").click();
+  for (const [group, pages] of [
+    ["Workspace", ["Runs", "Problems", "Requests", "Workflow", "Projects"]],
+    ["Administration", ["Agents", "Members", "Connections", "Health"]],
+  ]) {
+    const actual = await page
+      .getByRole("navigation", { name: group })
+      .getByRole("button")
+      .allTextContents();
+    assert.deepEqual(
+      actual.map((s) => s.replace(/\d+$/, "")),
+      pages,
+    );
+  }
+  await page.getByLabel("Step type for step 1").selectOption("wait");
+  assert.equal(await page.getByLabel("Wait in minutes").inputValue(), "5");
+  await page.getByLabel("Wait in minutes").fill("10081");
+  assert(await page.getByText("Save workflow").isDisabled());
+  await page.getByLabel("Wait in minutes").fill("1");
+  assert.equal(await page.getByLabel("Next after step 1").count(), 1);
+  assert.equal(await page.getByLabel("no after step 1").count(), 0);
+  assert.equal(await page.getByText("Try this step").count(), 0);
   await page.getByLabel("Step 1 name").fill("Verify invoices");
   await page.getByLabel("Step type for step 1").selectOption("dotnet");
   await page.getByText("Add step").click();
