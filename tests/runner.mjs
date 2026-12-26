@@ -7,7 +7,7 @@ import { execFileSync } from "node:child_process";
 import { resolve, join } from "node:path";
 import { writeFileSync, mkdirSync, mkdtempSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
-import { claimProbe, status } from "./probe.mjs";
+import { claimProbe, lima, status } from "./probe.mjs";
 function checkGuestResults(result, expectedCount) {
   // A mixed run still prints "Passed: 1". Require the TRX summary and
   // verify the complete sample, including the container when enabled.
@@ -364,6 +364,42 @@ test("P07 — real VM, mock GitHub tarball, restore, build and test", async (t) 
   let guestOverlap = 0,
     overlap = 0,
     cancelled = false;
+  let nextSample = 0,
+    samples = 0,
+    limit = 3,
+    cancelledId;
+  const observed = new Map();
+  // Read every busy unit in the test guest, independent of the engine's peak.
+  // Limit one SSH round trip per two seconds across all three polling loops.
+  function sampleGuest() {
+    if (performance.now() < nextSample) return;
+    nextSample = performance.now() + 2000;
+    const limits = lima(
+      "shell",
+      "--workdir",
+      "/",
+      "probe",
+      "bash",
+      "-ec",
+      "for dir in /sys/fs/cgroup/mergeyardjobs.slice/mergeyard-*.service; do " +
+        'test -d "$dir" || continue; ' +
+        'read -r pid < "$dir/cgroup.procs" || continue; ' +
+        'read -r max < "$dir/memory.max" || continue; ' +
+        'echo "$dir $max"; done',
+    );
+    const active = limits.split("\n").filter(Boolean);
+    for (const line of active) {
+      const match = line.match(/\/mergeyard-(\d+)\.service (\d+)$/);
+      assert(match, "Each active unit must have a memory limit");
+      observed.set(Number(match[1]), Number(match[2]) / 1048576);
+    }
+    samples++;
+    guestOverlap = Math.max(guestOverlap, active.length);
+    assert(
+      guestOverlap <= limit,
+      "Sampled guest overlap exceeded the project limit",
+    );
+  }
   const run = async (setup, n = 1, blocked) => {
     const response = await api.post(
       "/api/v1/commands",
@@ -379,6 +415,7 @@ test("P07 — real VM, mock GitHub tarball, restore, build and test", async (t) 
     );
     assert.equal(response.status, 200);
     const id = (await response.json()).id;
+    let budget;
     for (let i = 0; i < (load ? 1800 : 600); i++) {
       await delay(500);
       const s = await (
@@ -399,29 +436,8 @@ test("P07 — real VM, mock GitHub tarball, restore, build and test", async (t) 
         );
         assert(reserved <= 6144, "VM reservations exceeded 6 GiB");
       }
-      if (load && count > guestOverlap && (n === 4 || n > 10)) {
-        const units = execFileSync(
-          "limactl",
-          [
-            "shell",
-            "--workdir",
-            "/",
-            "probe",
-            "bash",
-            "-ec",
-            'for f in /sys/fs/cgroup/mergeyardjobs.slice/mergeyard-*.service/cgroup.procs; do if test -f "$f"; then head -1 "$f"; fi; done',
-          ],
-          {
-            env: { ...process.env, LIMA_HOME: resolve("target/lima") },
-            encoding: "utf8",
-            timeout: 10000,
-          },
-        );
-        guestOverlap = Math.max(
-          guestOverlap,
-          units.split("\n").filter(Boolean).length,
-        );
-      }
+      if (row.memory) budget = row.memory;
+      if (load && count && n > 1) sampleGuest();
       if (
         n === 4 &&
         count === 3 &&
@@ -429,12 +445,18 @@ test("P07 — real VM, mock GitHub tarball, restore, build and test", async (t) 
         !cancelled
       ) {
         cancelled = true;
+        cancelledId = id;
         assert.equal(
           (await api.post("/api/v1/runs/" + id + "/cancel", {}, cookie)).status,
           204,
         );
       }
-      if (n === 4 && row.state === "Cancelled") return;
+      if (n === 4 && row.state === "Cancelled") {
+        assert.equal(id, cancelledId);
+        return;
+      }
+      if (n === 4)
+        assert.notEqual(row.state, "Done", "Job finished before cancellation");
       if (row.state === "Blocked") {
         if (!blocked) assert.fail(row.result.slice(-1600));
         assert.match(row.result, blocked);
@@ -467,7 +489,15 @@ test("P07 — real VM, mock GitHub tarball, restore, build and test", async (t) 
             row.result.match(/Working set MiB: (\d+)/)?.[1],
           );
           assert(working > 0, "Missing guest memory sample");
-          return { peak, working };
+          if (n > 1) {
+            assert.equal(
+              observed.get(id),
+              budget,
+              "Guest MemoryMax must match the reservation",
+            );
+            assert(working <= budget, "Working set exceeded its reservation");
+          }
+          return { budget, peak, working };
         }
         return;
       }
@@ -822,8 +852,20 @@ test("P07 — real VM, mock GitHub tarball, restore, build and test", async (t) 
       "Revoked access blocked a warm restore. Restoring access succeeded in a clean unit.",
     );
   }
+  async function setLimit(max) {
+    limit = max;
+    assert.equal(
+      (await api.post("/api/v1/limit", { repo: "org/repo", max }, cookie))
+        .status,
+      204,
+    );
+    overlap = guestOverlap = samples = nextSample = 0;
+    observed.clear();
+  }
   if (load) {
-    for (const max of [1, 3]) {
+    // Repeat in reverse order to expose any order or cache effects.
+    let number = 10;
+    for (const max of [1, 3, 3, 1]) {
       for (let tries = 0; ; tries++) {
         const state = await (
           await fetch(api.origin + "/api/v1/snapshot", { headers: { cookie } })
@@ -832,18 +874,12 @@ test("P07 — real VM, mock GitHub tarball, restore, build and test", async (t) 
         assert(tries < 120, "VM must be stopped before each batch");
         await delay(250);
       }
-      assert.equal(
-        (await api.post("/api/v1/limit", { repo: "org/repo", max }, cookie))
-          .status,
-        204,
-      );
-      overlap = 0;
+      await setLimit(max);
       const start = performance.now();
-      guestOverlap = 0;
       const beforeHits = hits;
       const before = packages;
       const peaks = await Promise.all(
-        [10, 11, 12].map((n) => run(false, n + max)),
+        Array.from({ length: 3 }, () => run(false, ++number)),
       );
       console.log(
         "Batch",
@@ -851,6 +887,7 @@ test("P07 — real VM, mock GitHub tarball, restore, build and test", async (t) 
           max,
           overlap,
           guestOverlap,
+          samples,
           hits: hits - beforeHits,
           peaks,
           downloads: packages - before,
@@ -859,15 +896,19 @@ test("P07 — real VM, mock GitHub tarball, restore, build and test", async (t) 
       );
       assert.equal(overlap, max);
       assert.equal(guestOverlap, max);
+      assert(samples > 1, "The guest must be sampled throughout the batch");
       if (sample) {
-        assert(hits > beforeHits);
+        assert(
+          hits - beforeHits >= 3 * before,
+          "Each warm restore must revalidate the cold package set",
+        );
         assert.equal(packages, before);
       }
     }
     assert.equal(writes, 0);
   }
   if (load || process.env.MERGEYARD_PARALLEL) {
-    guestOverlap = 0;
+    await setLimit(3);
     await Promise.all([run(false, 2), run(false, 3), run(false, 4)]);
     assert.equal(overlap, 3);
     assert.equal(cancelled, true);
@@ -878,6 +919,25 @@ test("P07 — real VM, mock GitHub tarball, restore, build and test", async (t) 
     ).json();
     if (snap.projects[0].runner === "Stopped") {
       assert.equal(status(), "Stopped");
+      if (cancelled) {
+        const job = snap.runs.find((r) => r.id === cancelledId);
+        assert.equal(job.state, "Cancelled");
+        assert.equal(job.answer, null);
+        assert.equal(job.memory, null);
+        assert.equal(job.cpu, null);
+        assert(snap.runs.every((r) => !r.memory && !r.cpu));
+        for (const number of [2, 3]) {
+          assert.equal(
+            snap.runs.find((r) => r.number === number)?.state,
+            "Done",
+          );
+        }
+        console.log(
+          "Cancelled job",
+          job.id,
+          "had no decision or reservation. VM stopped.",
+        );
+      }
       return;
     }
     await delay(250);
