@@ -11,11 +11,16 @@ const root = resolve(dirname(process.argv[1]), "../..");
 const args = process.argv.slice(2);
 const config =
   process.env[provider === "codex" ? "CODEX_HOME" : "CLAUDE_CONFIG_DIR"];
-const home = process.env.HOME;
+const home = process.env.CFFIXED_USER_HOME;
 assert(home.startsWith(fs.realpathSync(root) + "/accounts/"));
-assert.equal(process.env.CFFIXED_USER_HOME, home);
-if (provider === "claude")
+if (provider === "claude") {
+  // The fake login home represents the system user for Keychain discovery.
+  // All Claude credentials stay scoped to the separate config directory.
+  assert.equal(fs.realpathSync(process.env.HOME), fs.realpathSync(root));
   assert.equal(process.env.CLAUDE_CODE_TMPDIR, process.cwd());
+} else {
+  assert.equal(process.env.HOME, home);
+}
 const inference =
   args.includes("--print") || args.includes('sandbox_mode="read-only"');
 const isolated = dirname(config) === dirname(home);
@@ -60,6 +65,12 @@ let instructions, model;
 // including other simulated terminal sessions, stays inaccessible.
 async function answer(input) {
   assert(inference && signed());
+  if (provider === "claude") {
+    assert.throws(
+      () => fs.readFileSync(join(process.env.HOME, ".claude", "test-session")),
+      { code: "EPERM" },
+    );
+  }
   assert(instructions?.length > 20);
   assert(!args.some((arg) => arg.includes(input)));
   assert(!args.some((arg) => arg.includes(instructions)));

@@ -162,7 +162,6 @@ impl Profile {
             .process_group(0)
             .kill_on_drop(true)
             .env_clear()
-            .env("HOME", &self.root)
             .env("CFFIXED_USER_HOME", &self.root)
             .env("LANG", "en_US.UTF-8")
             .env("PATH", TOOL_PATH)
@@ -173,6 +172,13 @@ impl Profile {
             .stderr(Stdio::null());
         match self.provider {
             Provider::Claude => {
+                // macOS resolves the login keychain via HOME. Giving security(1)
+                // a scratch HOME opens a "Reset To Defaults" dialog on save.
+                // Claude scopes BOTH the keychain service and its files by
+                // CLAUDE_CONFIG_DIR. Keep that private for the whole login.
+                if let Some(home) = env::var_os("HOME") {
+                    cmd.env("HOME", home);
+                }
                 cmd.env("CLAUDE_CONFIG_DIR", self.config())
                     .env("CLAUDE_CODE_TMPDIR", work)
                     .env("CLAUDE_CODE_DISABLE_NONESSENTIAL_TRAFFIC", "1")
@@ -180,7 +186,7 @@ impl Profile {
                     .env("CLAUDE_CODE_SAFE_MODE", "1");
             }
             Provider::Codex => {
-                cmd.env("CODEX_HOME", self.config());
+                cmd.env("HOME", &self.root).env("CODEX_HOME", self.config());
             }
         }
         cmd

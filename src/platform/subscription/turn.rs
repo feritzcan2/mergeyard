@@ -19,7 +19,13 @@ impl Profile {
             return Err(UNSAFE);
         }
         let mut cmd = self.launcher(work);
-        cmd.env("HOME", home).env("CFFIXED_USER_HOME", home);
+        cmd.env("CFFIXED_USER_HOME", home);
+        if self.provider == Provider::Codex {
+            cmd.env("HOME", home);
+        }
+        // HOME in the sandbox policy below is the private turn directory.
+        // Claude can use macOS Keychain without gaining filesystem access
+        // to the login user's home or other application profiles.
         let exe = self.program.canonicalize().map_err(|_| FAILED)?;
         let mut package = exe.clone();
         let mut native = exe.clone();
