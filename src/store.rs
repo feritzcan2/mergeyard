@@ -36,7 +36,7 @@ pub struct Job {
 }
 impl Store {
     pub fn open() -> Result<Self> {
-        let db = Connection::open(platform::home().join("mergeon.db"))?;
+        let db = Connection::open(platform::home().join("mergeyard.db"))?;
         if db.query_row("PRAGMA user_version", [], |row| row.get::<_, i64>(0))? > 1 {
             return Err(rusqlite::Error::InvalidQuery);
         }
@@ -115,7 +115,7 @@ impl Store {
         };
         if tx.execute("UPDATE runs SET state=?,result=?,updated=unixepoch() WHERE id=? AND state IN ('Preparing','Reviewing')",params![state,result,job.id])?==0{return Ok(())}
         if outcome.is_ok() {
-            tx.execute("INSERT INTO effects(run,marker,state) SELECT run,?,'Pending' FROM automatic WHERE run=? AND publish",params![format!("<!-- mergeon:{} -->",uuid::Uuid::new_v4()),job.id])?;
+            tx.execute("INSERT INTO effects(run,marker,state) SELECT run,?,'Pending' FROM automatic WHERE run=? AND publish",params![format!("<!-- mergeyard:{} -->",uuid::Uuid::new_v4()),job.id])?;
         }
         if let Err((code, detail)) = outcome {
             if code=="stale" && tx.execute("UPDATE runs SET state='Superseded' WHERE id=? AND id IN (SELECT run FROM automatic)",[job.id])?>0{return tx.commit()}

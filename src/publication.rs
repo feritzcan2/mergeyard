@@ -161,7 +161,7 @@ fn safe_body(text: &str) -> String {
 }
 async fn publish(client: &Client, db: &Store, e: Effect) -> Result<()> {
     let uncertain = e.state != "Pending";
-    let Some(token) = setting("MERGEON_GITHUB_TOKEN") else {
+    let Some(token) = setting("MERGEYARD_GITHUB_TOKEN") else {
         return db.settle(e.run, if uncertain { "Uncertain" } else { "Failed" }, None);
     };
     let url = format!("{}/repos/{}", endpoint("https://api.github.com"), e.repo);
@@ -229,7 +229,7 @@ async fn publish(client: &Client, db: &Store, e: Effect) -> Result<()> {
         return db.settle(e.run, "Skipped", None);
     }
     let body = format!(
-        "Mergeon review for {}\n\n{}\n\n{}",
+        "MergeYard review for {}\n\n{}\n\n{}",
         e.sha,
         safe_body(&e.text),
         e.marker
@@ -259,7 +259,7 @@ async fn poll(client: &Client, repo: &str) -> Option<Vec<Value>> {
             "{}/repos/{repo}/pulls?state=open&per_page=100&page={page}",
             endpoint("https://api.github.com")
         ));
-        if let Some(token) = setting("MERGEON_GITHUB_TOKEN") {
+        if let Some(token) = setting("MERGEYARD_GITHUB_TOKEN") {
             req = req.bearer_auth(token)
         }
         let page = read(req, GITHUB).await.ok()?;
@@ -273,7 +273,7 @@ async fn poll(client: &Client, repo: &str) -> Option<Vec<Value>> {
 }
 pub async fn work(db: Store) {
     let client = Client::builder()
-        .user_agent("Mergeon")
+        .user_agent("MergeYard")
         .redirect(reqwest::redirect::Policy::none())
         .timeout(Duration::from_secs(30))
         .build()
@@ -297,7 +297,7 @@ pub async fn work(db: Store) {
                     continue;
                 }
                 let prs = poll(&client, &repo).await;
-                let delay = if cfg!(debug_assertions) && setting("MERGEON_FIXTURE_URL").is_some() {
+                let delay = if cfg!(debug_assertions) && setting("MERGEYARD_FIXTURE_URL").is_some() {
                     1
                 } else {
                     120

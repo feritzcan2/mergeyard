@@ -8,7 +8,7 @@ import { resolve, join } from "node:path";
 import { writeFileSync, mkdirSync, mkdtempSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
 test("P07 — real VM, mock GitHub tarball, restore, build and test", async (t) => {
-  const dir = mkdtempSync(join(tmpdir(), "mergeon-test-"));
+  const dir = mkdtempSync(join(tmpdir(), "mergeyard-test-"));
   t.after(() => rmSync(dir, { recursive: true }));
   mkdirSync(join(dir, "repo"));
   writeFileSync(
@@ -17,7 +17,7 @@ test("P07 — real VM, mock GitHub tarball, restore, build and test", async (t) 
   );
   writeFileSync(
     join(dir, "repo", "Test.cs"),
-    'public class Test { [Xunit.Fact] public void PrivateGuest(){Xunit.Assert.Null(System.Environment.GetEnvironmentVariable("MERGEON_GITHUB_TOKEN")); Xunit.Assert.NotEqual("root",System.Environment.UserName);}}',
+    'public class Test { [Xunit.Fact] public void PrivateGuest(){Xunit.Assert.Null(System.Environment.GetEnvironmentVariable("MERGEYARD_GITHUB_TOKEN")); Xunit.Assert.NotEqual("root",System.Environment.UserName);}}',
   );
   writeFileSync(
     join(dir, "repo", "nuget.config"),
@@ -31,7 +31,7 @@ test("P07 — real VM, mock GitHub tarball, restore, build and test", async (t) 
     cwd: dir,
   });
   let packages = 0;
-  const sample = process.env.MERGEON_SAMPLE_REPO;
+  const sample = process.env.MERGEYARD_SAMPLE_REPO;
   const sha = sample
     ? execFileSync("git", ["-C", sample, "rev-parse", "HEAD"]).toString().trim()
     : "a".repeat(40);
@@ -60,7 +60,7 @@ test("P07 — real VM, mock GitHub tarball, restore, build and test", async (t) 
     if (req.url.startsWith("/feed/")) {
       if (
         req.headers.authorization !==
-        "Basic " + Buffer.from("mergeon:private-fixture").toString("base64")
+        "Basic " + Buffer.from("mergeyard:private-fixture").toString("base64")
       ) {
         res.writeHead(401);
         return res.end();
@@ -100,26 +100,26 @@ test("P07 — real VM, mock GitHub tarball, restore, build and test", async (t) 
   await new Promise((resolve) => mock.listen(0, "127.0.0.1", resolve));
   t.after(() => mock.close());
   const api = await server(t, {
-    MERGEON_FIXTURE_URL: "http://127.0.0.1:" + mock.address().port,
-    MERGEON_NUGET_REPO: "org/repo",
-    MERGEON_NUGET_PREFIXES: sample
+    MERGEYARD_FIXTURE_URL: "http://127.0.0.1:" + mock.address().port,
+    MERGEYARD_NUGET_REPO: "org/repo",
+    MERGEYARD_NUGET_PREFIXES: sample
       ? "Apcoa.,ValueSpaces.,Nucleus.,EvMng."
       : "fixture.",
-    MERGEON_TEST_REPO: "org/repo",
-    MERGEON_TEST_PROJECT: sample
+    MERGEYARD_TEST_REPO: "org/repo",
+    MERGEYARD_TEST_PROJECT: sample
       ? "libraries/test/Nucleus.Libraries.ApiKey.Tests/Nucleus.Libraries.ApiKey.Tests.csproj"
       : "",
-    MERGEON_NUGET_TOKEN: "private-fixture",
-    MERGEON_NUGET_FLAT_URL:
+    MERGEYARD_NUGET_TOKEN: "private-fixture",
+    MERGEYARD_NUGET_FLAT_URL:
       "http://127.0.0.1:" + mock.address().port + "/feed/",
-    MERGEON_GITHUB_TOKEN: "test",
-    MERGEON_TEST_LIMA_HOME: resolve("target/lima"),
+    MERGEYARD_GITHUB_TOKEN: "test",
+    MERGEYARD_TEST_LIMA_HOME: resolve("target/lima"),
   });
   const cookie = (await api.post("/api/v1/pair", { code: api.code })).headers
     .get("set-cookie")
     .split(";")[0];
   execFileSync("sqlite3", [
-    api.options.env.MERGEON_HOME + "/mergeon.db",
+    api.options.env.MERGEYARD_HOME + "/mergeyard.db",
     "INSERT INTO projects(repo) VALUES('org/repo'); INSERT INTO runners VALUES('org/repo','probe','Stopped');",
   ]);
   const run = async (setup) => {

@@ -31,9 +31,9 @@ test("browser — pair, trial, access problem and successful retry", async (t) =
   await new Promise((resolve) => mock.listen(0, "127.0.0.1", resolve));
   t.after(() => mock.close());
   const { origin, code } = await server(t, {
-    MERGEON_FIXTURE_URL: "http://127.0.0.1:" + mock.address().port,
-    MERGEON_ANTHROPIC_KEY: "test",
-    MERGEON_MODEL: "test",
+    MERGEYARD_FIXTURE_URL: "http://127.0.0.1:" + mock.address().port,
+    MERGEYARD_ANTHROPIC_KEY: "test",
+    MERGEYARD_MODEL: "test",
   });
   const browser = await chromium.launch({ channel: "chrome" });
   t.after(() => browser.close());

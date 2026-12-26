@@ -1,8 +1,8 @@
 #!/bin/bash
 set -euo pipefail
-cd "$(mktemp -d /var/tmp/mergeon.XXXXXXXX)"
+cd "$(mktemp -d /var/tmp/mergeyard.XXXXXXXX)"
 export HOME=$PWD
-export DOTNET_CLI_TELEMETRY_OPTOUT=1 DOTNET_NOLOGO=1 DOTNET_ROOT=/opt/mergeon/dotnet
+export DOTNET_CLI_TELEMETRY_OPTOUT=1 DOTNET_NOLOGO=1 DOTNET_ROOT=/opt/mergeyard/dotnet
 mkdir source
 cd source
 tar --exclude='*/._*' --no-same-owner --no-same-permissions -xzf - --strip-components=1
@@ -10,7 +10,7 @@ if [[ ! -d .git ]]; then
     echo 'Source archive without Git history. GitVersionEnabled=false for this test build.'
     export GitVersionEnabled=false
 fi
-echo 'Restoring packages' 
+echo 'Restoring packages'
 target=()
 if [[ -n ${2:-} ]]; then target+=("$2"); fi
 opts=()

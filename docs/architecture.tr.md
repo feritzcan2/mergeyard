@@ -1,16 +1,16 @@
-# Mergeon • Mimari karar ve geçiş planı
+# MergeYard • Mimari karar ve geçiş planı
 
 **Durum** — Tasarım önerisi, 26 Aralık 2026. Referans sürüm `9a9cacd`. Claude Fable’ın bağımsız incelemesi koşullu devam yönünde. Bu belge önerilen davranışı tarif eder. Uygulama, performans ve geçiş henüz doğrulanmadı.
 
 ## 1. Ürün kararı
 
-Kullanıcı Mac’te tek uygulama indirir, kendi reposuyla bir PR incelemesi dener ve aynı projeyi daha sonra Linux’a taşıyabilir. Sunucuda ekip tarayıcıdan çalışır. İki ortamda da aynı React ekranları aynı Mergeon motoruna bağlanır. Projeyi Linux’a taşıdıktan sonra Mac’in açık kalması gerekmez.
+Kullanıcı Mac’te tek uygulama indirir, kendi reposuyla bir PR incelemesi dener ve aynı projeyi daha sonra Linux’a taşıyabilir. Sunucuda ekip tarayıcıdan çalışır. İki ortamda da aynı React ekranları aynı MergeYard motoruna bağlanır. Projeyi Linux’a taşıdıktan sonra Mac’in açık kalması gerekmez.
 
-**İlk sürüm için önerim** yeni bir Mergeon deposu, tek Rust motoru, tek React uygulaması ve iki dağıtım paketi. Mac uygulaması motorun yaşam döngüsünden bağımsızdır. İlk üretim hedefi KVM erişimi olan bir Linux makinesidir. KVM’siz VPS mevcutsa bu makineye HTTPS erişimi sağlayabilir. Mac ve Linux arasında canlı çift yönlü senkronizasyon kapsam dışıdır.
+**İlk sürüm için önerim** yeni bir MergeYard deposu, tek Rust motoru, tek React uygulaması ve iki dağıtım paketi. Mac uygulaması motorun yaşam döngüsünden bağımsızdır. İlk üretim hedefi KVM erişimi olan bir Linux makinesidir. KVM’siz VPS mevcutsa bu makineye HTTPS erişimi sağlayabilir. Mac ve Linux arasında canlı çift yönlü senkronizasyon kapsam dışıdır.
 
 | Kullanım | Kullanıcı ne açar? | İşler nerede çalışır? | Kapanınca ne olur? |
 |---|---|---|---|
-| Mac’te yerel deneme | İmzalı DMG’den Mergeon.app | Oturumdaki Mergeon servisi ve gerektiğinde Lima VM | Pencere veya arayüz kapansa da servis devam eder. Uyku sırasında ilerleme garantisi yoktur. |
+| Mac’te yerel deneme | İmzalı DMG’den MergeYard.app | Oturumdaki MergeYard servisi ve gerektiğinde Lima VM | Pencere veya arayüz kapansa da servis devam eder. Uyku sırasında ilerleme garantisi yoktur. |
 | Linux’ta ekip | HTTPS dashboard | systemd servisi ve aynı makinede Lima VM | Tarayıcı kapansa da çalışma sürer. |
 | Mac’ten ekip sunucusu | Kayıtlı sunucu bağlantısı sistem tarayıcısında açılır | Linux | Yerel proje veya ikinci worker oluşturulmaz. |
 | Sanallaştırmasız makine | Dashboard ve API üzerinden inceleme | Yalnız uygun salt okunur işler | Komut gerektiren adım engellenir. Ekran eksik koşulu ve çözümü açıklar. |
@@ -24,7 +24,7 @@ Kullanıcı Mac’te tek uygulama indirir, kendi reposuyla bir PR incelemesi den
 
 ### Ürün adı ve teknik kimlikler
 
-Ürünün tek adı **Mergeon**. Arayüz, kurulum, bildirimler, loglar, yardım belgeleri ve entegrasyonların yeni ürettiği metinler bu adı kullanır. Önerilen depo adı `mergeon`, Mac uygulaması `Mergeon.app`, Linux servisi `mergeon.service`, paket kapsamı `@mergeon/`, ortam değişkeni öneki `MERGEON_` ve istemci tipi `MergeonClient` olur.
+Ürünün tek adı **MergeYard**. Arayüz, kurulum, bildirimler, loglar, yardım belgeleri ve entegrasyonların yeni ürettiği metinler bu adı kullanır. Önerilen depo adı `mergeyard`, Mac uygulaması `MergeYard.app`, Linux servisi `mergeyard.service`, paket kapsamı `@mergeyard/`, ortam değişkeni öneki `MERGEYARD_` ve istemci tipi `MergeYardClient` olur.
 
 Yeni kurulum kendi veri dizinini kullanır. Eski dizin adları, yapılandırma anahtarları ve yayın işaretleri yalnızca geçiş ve geriye uyumluluk için tanınır. İçe aktarılan geçmiş kayıtlar ve kullanıcı içerikleri korunur. Sürüm öncesinde arayüz, paket ve dağıtım çıktıları eski marka kalıntıları için taranır.
 
@@ -32,12 +32,12 @@ Yeni kurulum kendi veri dizinini kullanır. Eski dizin adları, yapılandırma a
 
 ```text
 Mac                                          Linux
-Mergeon.app / Tauri 2                          Tarayıcı
+MergeYard.app / Tauri 2                          Tarayıcı
   └─ sınırlı yerel WebView                     └─ HTTPS / reverse proxy
           │                                             │
-          └──────── aynı React + MergeonClient ───────────┘
+          └──────── aynı React + MergeYardClient ───────────┘
                           │ HTTP / SSE
-              mergeon serve  (Axum + Tokio)
+              mergeyard serve  (Axum + Tokio)
               ├─ kimlik, politika ve uygulama komutları
               ├─ workflow kararı, kuyruk ve dış etkiler
               ├─ SQLite + log dosyaları + gizli bilgi deposu
@@ -205,7 +205,7 @@ Agent raporu hata kodu, kısa açıklama, kanıt referansı, etkilenen kaynak ve
 
 Referans depoda [store şeması](https://github.com/feritzcan2/termloop-teams/blob/9a9cacd/modules/store/src/lib.rs) 68, [kontrol protokolü](https://github.com/feritzcan2/termloop-teams/blob/9a9cacd/deploy/teams/README.md) v10’dur. Bunlar ayrı sürümlenir. Görünür davranışlar için [mevcut sayfa ve bağlantı listesi](https://github.com/feritzcan2/termloop-teams/blob/9a9cacd/clients/web/src/renderer/state/route.ts) başlangıç envanteridir.
 
-### Eski uygulama → Mergeon
+### Eski uygulama → MergeYard
 
 1. **Keşif ve prova.** Kaynağın sürümünü doğrula. Snapshot, journal, run_history, provider_cache, hesap dizinleri ve harici logların envanterini çıkar. Eski şemayı gerekirse izole bir kopyada desteklenen eski sürümle yükselt. Kaynağın tutarlı ve geri açılabilir yedeğini doğrula.
 2. **Dönüşüm.** Proje, üye, agent, geliştirici izinleri, tetikleyici kapsamı, varsayılan agent, workflow, request, thread, geçmiş ve onayları sabit eski kimliklerle eşle. Steward kaydından gerekli otomasyon davranışını çıkar. Playbook ile workflow farklarını raporla. Eşlenemeyen eski run’lar salt okunur arşivde kalır. Onay kapsamı kanıtlanamazsa yeniden onay iste.

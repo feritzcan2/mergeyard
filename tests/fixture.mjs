@@ -8,14 +8,14 @@ import { join } from "node:path";
 import { setTimeout as delay } from "node:timers/promises";
 
 export async function server(t, env = {}) {
-  const dir = await mkdtemp(join(tmpdir(), "mergeon-"));
+  const dir = await mkdtemp(join(tmpdir(), "mergeyard-"));
   const binary = join(
     process.env.CARGO_TARGET_DIR || "target",
     "debug",
-    "mergeon",
+    "mergeyard",
   );
   const options = {
-    env: { HOME: dir, PATH: "/usr/bin:/bin", MERGEON_HOME: dir, ...env },
+    env: { HOME: dir, PATH: "/usr/bin:/bin", MERGEYARD_HOME: dir, ...env },
   };
   let proc = spawn(binary, ["serve"], { ...options, stdio: "inherit" });
   t.after(async () => {

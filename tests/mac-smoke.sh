@@ -1,22 +1,22 @@
 #!/bin/bash
 set -euo pipefail
-export MERGEON_HOME=$(mktemp -d /private/tmp/mergeon-mac.XXXXXX)
-export HOME=$MERGEON_HOME
-export MERGEON_HOME="$HOME/Library/Application Support/Mergeon"
-app=target/debug/Mergeon.app/Contents/MacOS
+export MERGEYARD_HOME=$(mktemp -d /private/tmp/mergeyard-mac.XXXXXX)
+export HOME=$MERGEYARD_HOME
+export MERGEYARD_HOME="$HOME/Library/Application Support/MergeYard"
+app=target/debug/MergeYard.app/Contents/MacOS
 cleanup(){
  if [[ -n ${shell_pid:-} ]]; then kill "$shell_pid" 2>/dev/null || true; fi
  if [[ -n ${server_pid:-} ]]; then kill "$server_pid" 2>/dev/null || true; fi
 }
 trap cleanup EXIT
-"$app/Mergeon" &
+"$app/MergeYard" &
 shell_pid=$!
 for n in {1..100}; do
- if [[ -S "$MERGEON_HOME/control.sock" ]]; then break; fi
+ if [[ -S "$MERGEYARD_HOME/control.sock" ]]; then break; fi
  sleep 0.1
 done
-server_pid=$(pgrep -P "$shell_pid" -x mergeon-engine)
-url=$("$app/mergeon-engine" pair | head -1 | cut -d' ' -f2)
+server_pid=$(pgrep -P "$shell_pid" -x mergeyard-engine)
+url=$("$app/mergeyard-engine" pair | head -1 | cut -d' ' -f2)
 curl -fsS "$url/health"
 sleep 2
 kill "$shell_pid"

@@ -94,14 +94,14 @@ impl Store {
 async fn archive(job: &Job) -> Result<(String, Vec<u8>), String> {
     let github = endpoint("https://api.github.com");
     let client = Client::builder()
-        .user_agent("Mergeon")
+        .user_agent("MergeYard")
         .redirect(reqwest::redirect::Policy::none())
         .timeout(Duration::from_secs(120))
         .build()
         .map_err(|_| "HTTP initialization failed")?;
     let get = |url: String| {
         let req = client.get(url);
-        if let Some(token) = setting("MERGEON_GITHUB_TOKEN") {
+        if let Some(token) = setting("MERGEYARD_GITHUB_TOKEN") {
             req.bearer_auth(token)
         } else {
             req
@@ -216,8 +216,8 @@ async fn execute(db: &Store, t: &Task) -> Result<String, String> {
         .as_ref()
         .map(|r| r.address.as_str())
         .unwrap_or_default();
-    let target = if setting("MERGEON_TEST_REPO").as_deref() == Some(&t.job.repo) {
-        setting("MERGEON_TEST_PROJECT").unwrap_or_default()
+    let target = if setting("MERGEYARD_TEST_REPO").as_deref() == Some(&t.job.repo) {
+        setting("MERGEYARD_TEST_PROJECT").unwrap_or_default()
     } else {
         String::new()
     };
@@ -231,7 +231,7 @@ async fn execute(db: &Store, t: &Task) -> Result<String, String> {
     {
         return Err("Expected a relative test project path".into());
     }
-    let unit = format!("mergeon-{id}");
+    let unit = format!("mergeyard-{id}");
     platform::guest(
         &[
             "shell",

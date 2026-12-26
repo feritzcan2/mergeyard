@@ -3,7 +3,7 @@ import { createRoot } from "react-dom/client";
 import "./app.css";
 declare global {
   interface Window {
-    mergeonReady?: Promise<void>;
+    mergeyardReady?: Promise<void>;
   }
 }
 type Run = {
@@ -73,7 +73,7 @@ function Icon({ n }: { n: number }) {
 function Brand() {
   return (
     <strong>
-      <b>M</b>Mergeon
+      <b>M</b>MergeYard
     </strong>
   );
 }
@@ -132,9 +132,9 @@ function App() {
     }
   }
   useEffect(() => {
-    Promise.resolve(window.mergeonReady)
+    Promise.resolve(window.mergeyardReady)
       .then(refresh)
-      .catch(() => setError("Service unavailable. Reopen Mergeon."));
+      .catch(() => setError("Service unavailable. Reopen MergeYard."));
   }, []);
   useEffect(() => {
     if (!signed) return;
@@ -162,7 +162,7 @@ function App() {
             <>
               <h1>Connect to your server</h1>
               <p>
-                Enter a one-time code from <code>mergeon pair</code>.
+                Enter a one-time code from <code>mergeyard pair</code>.
               </p>
               <input
                 aria-label="Pairing code"

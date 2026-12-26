@@ -64,10 +64,10 @@ test("P03 P09 — opt-in, restart after posting, cancellation and head race", as
     mock.close();
   });
   let api = await server(t, {
-    MERGEON_FIXTURE_URL: "http://127.0.0.1:" + mock.address().port,
-    MERGEON_GITHUB_TOKEN: "test",
-    MERGEON_ANTHROPIC_KEY: "test",
-    MERGEON_MODEL: "test",
+    MERGEYARD_FIXTURE_URL: "http://127.0.0.1:" + mock.address().port,
+    MERGEYARD_GITHUB_TOKEN: "test",
+    MERGEYARD_ANTHROPIC_KEY: "test",
+    MERGEYARD_MODEL: "test",
   });
   const pair = async () =>
     (await api.post("/api/v1/pair", { code: api.code })).headers

@@ -13,7 +13,7 @@ test(
   "P08 — read-only identity cannot query server connections, admin sees fake account",
   { timeout: 30000 },
   async (t) => {
-    const dir = await mkdtemp(join(tmpdir(), "mergeon-ref-"));
+    const dir = await mkdtemp(join(tmpdir(), "mergeyard-ref-"));
     await mkdir(join(dir, "bin"));
     const fake = `#!/bin/sh
 case "$1" in

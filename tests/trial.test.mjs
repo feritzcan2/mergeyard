@@ -37,9 +37,9 @@ test("P03 P06 — same trial is listed once, no GitHub write, retries clear the 
   await new Promise((resolve) => mock.listen(0, "127.0.0.1", resolve));
   t.after(() => mock.close());
   const { origin, code, post } = await server(t, {
-    MERGEON_FIXTURE_URL: "http://127.0.0.1:" + mock.address().port,
-    MERGEON_ANTHROPIC_KEY: "test",
-    MERGEON_MODEL: "test",
+    MERGEYARD_FIXTURE_URL: "http://127.0.0.1:" + mock.address().port,
+    MERGEYARD_ANTHROPIC_KEY: "test",
+    MERGEYARD_MODEL: "test",
   });
   const cookie = (await post("/api/v1/pair", { code })).headers
     .get("set-cookie")

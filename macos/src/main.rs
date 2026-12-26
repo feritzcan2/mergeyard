@@ -10,9 +10,9 @@ use tauri::{Url, WebviewUrl, WebviewWindowBuilder};
 
 fn connect() -> io::Result<(Url, String)> {
     let home = PathBuf::from(env::var_os("HOME").ok_or(io::ErrorKind::NotFound)?);
-    let path = home.join("Library/Application Support/Mergeon/control.sock");
+    let path = home.join("Library/Application Support/MergeYard/control.sock");
     if !path.exists() || UnixStream::connect(&path).is_err() {
-        let service = env::current_exe()?.with_file_name("mergeon-engine");
+        let service = env::current_exe()?.with_file_name("mergeyard-engine");
         Command::new(service)
             .arg("serve")
             .current_dir(&home)
@@ -27,7 +27,7 @@ fn connect() -> io::Result<(Url, String)> {
             let (code, version) = code.split_once(' ').ok_or(io::ErrorKind::InvalidData)?;
             if version != env!("CARGO_PKG_VERSION") {
                 return Err(io::Error::other(
-                    "Mergeon engine version mismatch. Finish active jobs and restart the service.",
+                    "MergeYard engine version mismatch. Finish active jobs and restart the service.",
                 ));
             }
             let url = Url::parse(origin).map_err(|_| io::ErrorKind::InvalidData)?;
@@ -50,7 +50,7 @@ fn main() {
            Ok(result)=>result,
            Err(e)=>{
               let mut window=WebviewWindowBuilder::new(app,"error",WebviewUrl::App("index.html".into()));
-              window=window.title(format!("Mergeon — {e}"));
+              window=window.title(format!("MergeYard — {e}"));
               window.build()?;
               return Ok(())
            }
@@ -58,12 +58,12 @@ fn main() {
         let origin = url.origin();
         let allowed = origin.clone();
         WebviewWindowBuilder::new(app,"main",WebviewUrl::External(url))
-          .title("Mergeon").inner_size(1240.,820.).min_inner_size(720.,500.)
+          .title("MergeYard").inner_size(1240.,820.).min_inner_size(720.,500.)
           .on_navigation(move |next|next.origin()==allowed)
-          .initialization_script("window.mergeonReady = new Promise(resolve => window.finishPair = resolve)")
+          .initialization_script("window.mergeyardReady = new Promise(resolve => window.finishPair = resolve)")
           .on_page_load(move |view,payload|{
              if payload.url().origin()!=origin || !matches!(payload.event(),tauri::webview::PageLoadEvent::Finished){return}
-             let Ok((address,code))=connect() else {let _=view.set_title("Mergeon — service unavailable. Restart the app.");return};
+             let Ok((address,code))=connect() else {let _=view.set_title("MergeYard — service unavailable. Restart the app.");return};
              if address.origin()!=origin {return}
              let script=format!(r#"if(location.origin === '{}' && window === window.top){{
                fetch('/api/v1/pair', {{method:'POST',headers:{{'Content-Type':'application/json'}},body:JSON.stringify({{code:'{}'}})}}).finally(window.finishPair)
@@ -71,5 +71,5 @@ fn main() {
              let _=view.eval(&script);
           }).build()?;
         Ok(())
-    }).run(tauri::generate_context!()).expect("Mergeon");
+    }).run(tauri::generate_context!()).expect("MergeYard");
 }

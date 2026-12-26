@@ -1,6 +1,6 @@
 #!/bin/bash
 set -euo pipefail
-export LIMA_HOME="${MERGEON_PROBE_DIR:-$PWD/target/lima}"
+export LIMA_HOME="${MERGEYARD_PROBE_DIR:-$PWD/target/lima}"
 mkdir -p "$LIMA_HOME"
 case "$(uname)" in
   Darwin) driver=vz; test "$(sysctl -n kern.hv_support)" = 1 ;;

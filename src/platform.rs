@@ -6,14 +6,14 @@ use std::{
 use tokio::{io::AsyncWriteExt, net::UnixListener};
 
 pub fn home() -> PathBuf {
-    env::var_os("MERGEON_HOME")
+    env::var_os("MERGEYARD_HOME")
         .map(PathBuf::from)
         .unwrap_or_else(|| {
             let home = PathBuf::from(env::var_os("HOME").expect("Missing HOME"));
             home.join(if cfg!(target_os = "macos") {
-                "Library/Application Support/Mergeon"
+                "Library/Application Support/MergeYard"
             } else {
-                ".local/share/mergeon"
+                ".local/share/mergeyard"
             })
         })
 }
@@ -27,11 +27,11 @@ pub fn prepare() -> io::Result<fs::File> {
     if dir.symlink_metadata()?.file_type().is_symlink()
         || dir.metadata()?.permissions().mode() & 0o077 != 0
     {
-        return Err(io::Error::other("Mergeon needs a private directory (0700)"));
+        return Err(io::Error::other("MergeYard needs a private directory (0700)"));
     }
     let lock = fs::File::create(dir.join("server.lock"))?;
     lock.try_lock()
-        .map_err(|_| io::Error::other("Mergeon is already running"))?;
+        .map_err(|_| io::Error::other("MergeYard is already running"))?;
     Ok(lock)
 }
 
@@ -66,7 +66,7 @@ pub fn print_code() -> io::Result<()> {
 
 pub async fn listen() -> io::Result<tokio::net::TcpListener> {
     let path = home().join("port");
-    let requested = env::var("MERGEON_PORT")
+    let requested = env::var("MERGEYARD_PORT")
         .ok()
         .or_else(|| fs::read_to_string(&path).ok())
         .unwrap_or_else(|| "0".into());
@@ -75,7 +75,7 @@ pub async fn listen() -> io::Result<tokio::net::TcpListener> {
         .parse::<u16>()
         .map_err(|_| io::ErrorKind::InvalidInput)?;
     let socket = tokio::net::TcpListener::bind(("127.0.0.1", port)).await?;
-    if env::var_os("MERGEON_PORT").is_none() {
+    if env::var_os("MERGEYARD_PORT").is_none() {
         fs::write(path, socket.local_addr()?.port().to_string())?
     }
     Ok(socket)
@@ -106,7 +106,7 @@ pub fn lima() -> tokio::process::Command {
 }
 pub fn lima_home() -> PathBuf {
     #[cfg(debug_assertions)]
-    if let Some(path) = env::var_os("MERGEON_TEST_LIMA_HOME") {
+    if let Some(path) = env::var_os("MERGEYARD_TEST_LIMA_HOME") {
         return path.into();
     }
     home().join("lima")

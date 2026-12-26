@@ -60,7 +60,7 @@ async fn package(State(source): State<Source>, Path(path): Path<String>) -> Resp
     let Ok(mut response) = source
         .client
         .get(url)
-        .basic_auth("mergeon", Some(&source.token))
+        .basic_auth("mergeyard", Some(&source.token))
         .send()
         .await
     else {
@@ -110,10 +110,10 @@ async fn index(State(s): State<Source>) -> Json<Value> {
     )
 }
 pub async fn open(vm: &str, repo: &str) -> Result<Option<Relay>, String> {
-    if setting("MERGEON_NUGET_REPO").as_deref() != Some(repo) {
+    if setting("MERGEYARD_NUGET_REPO").as_deref() != Some(repo) {
         return Ok(None);
     }
-    let prefixes = setting("MERGEON_NUGET_PREFIXES")
+    let prefixes = setting("MERGEYARD_NUGET_PREFIXES")
         .ok_or("Missing private package prefixes")?
         .split(',')
         .map(|s| s.trim().to_ascii_lowercase())
@@ -121,7 +121,7 @@ pub async fn open(vm: &str, repo: &str) -> Result<Option<Relay>, String> {
     if !prefixes.iter().all(|p| safe(p)) {
         return Err("Invalid private package prefix".into());
     }
-    let url = Url::parse(&setting("MERGEON_NUGET_FLAT_URL").ok_or("Missing package base URL")?)
+    let url = Url::parse(&setting("MERGEYARD_NUGET_FLAT_URL").ok_or("Missing package base URL")?)
         .map_err(|_| "Invalid package base URL")?;
     if !(url.scheme() == "https" || cfg!(debug_assertions) && url.host_str() == Some("127.0.0.1"))
         || !url.path().ends_with('/')
@@ -129,7 +129,7 @@ pub async fn open(vm: &str, repo: &str) -> Result<Option<Relay>, String> {
     {
         return Err("Expected HTTPS package base URL".into());
     }
-    let token = setting("MERGEON_NUGET_TOKEN").ok_or("Missing package credential")?;
+    let token = setting("MERGEYARD_NUGET_TOKEN").ok_or("Missing package credential")?;
     let client = Client::builder()
         .redirect(reqwest::redirect::Policy::none())
         .timeout(Duration::from_secs(60))

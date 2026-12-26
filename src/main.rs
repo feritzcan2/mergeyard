@@ -44,7 +44,7 @@ fn cookie(req: &Request) -> &str {
         .and_then(|v| v.to_str().ok())
         .unwrap_or_default()
         .split(';')
-        .find_map(|s| s.trim().strip_prefix("mergeon="))
+        .find_map(|s| s.trim().strip_prefix("mergeyard="))
         .unwrap_or_default()
 }
 async fn gate(State(app): State<App>, req: Request, next: Next) -> Response {
@@ -104,7 +104,7 @@ async fn login(State(app): State<App>, Json(data): Json<Value>) -> Response {
     (
         [(
             "set-cookie",
-            format!("mergeon={token}; HttpOnly; SameSite=Strict; Path=/{secure}"),
+            format!("mergeyard={token}; HttpOnly; SameSite=Strict; Path=/{secure}"),
         )],
         Json(json!({"ok":true})),
     )
@@ -119,13 +119,13 @@ async fn main() -> std::io::Result<()> {
     match env::args().nth(1).as_deref() {
         Some("pair") => return platform::print_code(),
         Some("serve") => {}
-        _ => return Err(std::io::Error::other("Usage: mergeon serve | pair")),
+        _ => return Err(std::io::Error::other("Usage: mergeyard serve | pair")),
     }
     let _lock = platform::prepare()?;
     let socket = platform::socket()?;
     let listener = platform::listen().await?;
     let local = format!("http://{}", listener.local_addr()?);
-    let origin = env::var("MERGEON_ORIGIN").unwrap_or_else(|_| local.clone());
+    let origin = env::var("MERGEYARD_ORIGIN").unwrap_or_else(|_| local.clone());
     if origin != local
         && (!origin.starts_with("https://")
             || reqwest::Url::parse(&origin)
@@ -180,7 +180,7 @@ async fn main() -> std::io::Result<()> {
         .route(
             "/health",
             get(|| async {
-                Json(json!({"service":"mergeon","version":env!("CARGO_PKG_VERSION")}))
+                Json(json!({"service":"mergeyard","version":env!("CARGO_PKG_VERSION")}))
             }),
         )
         .route("/api/v1/pair", post(login))

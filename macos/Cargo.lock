@@ -1893,7 +1893,7 @@ dependencies = [
 ]
 
 [[package]]
-name = "mergeon-macos"
+name = "mergeyard-macos"
 version = "0.1.0"
 dependencies = [
  "tauri",

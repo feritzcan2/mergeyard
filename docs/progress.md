@@ -1,13 +1,13 @@
-# Mergeon delivery
+# MergeYard delivery
 
 | Stage | Status | Evidence required |
 |---|---|---|
 | 0 Reference | Reviewed, fixes verified | Isolated legacy daemon, fake integrations and workflow observations |
 | 1 Platform | Reviewed, distribution pending | Mac shell and service, Linux KVM preflight, provider boundary |
 | 2 First trial | Reviewed | End-to-end local PR, Runs, Problems and session |
-| 3 Publishing | Review requested | Reconciliation, deduplication and crash recovery |
-| 4A Runner | In progress | Real command execution and managed guest lifecycle |
-| 4B Parallelism | Planned | Capacity and exclusive jobs, P16–19 |
+| 3 Publishing | Reviewed | Reconciliation, deduplication and crash recovery |
+| 4A Runner | Review requested | Real command execution and managed guest lifecycle |
+| 4B Parallelism | In progress | Capacity and exclusive jobs, P16–19 |
 | 5 Team workflows | Planned | Requests, notifications and role checks |
 | 6 Migration | Planned | Dry run, idempotent import and cutover checks |
 | 7 Distribution | Planned | DMG, Linux install and update tests |
@@ -16,7 +16,7 @@
 
 The legacy tests run only against a disposable checkout. Run `bash tests/baseline.sh PATH_TO_LEGACY_GIT_REPO` with Rust and Node 22. For the reference UI with dependencies installed, run `pnpm --filter @termloop/web exec vitest run test/{workflow,requests,runs-page,developers,project-settings,fixer}.test.tsx` from that checkout.
 
-| Scenario | Legacy observation | Mergeon decision |
+| Scenario | Legacy observation | MergeYard decision |
 |---|---|---|
 | P01 | No pinned observation for an in-flight workflow edit | New requirement, disabling a developer prevents future runs. The current version stays pinned. |
 | P02 | A closed, unmerged fix waits for a person | Keep this pause and retry budget |
@@ -32,7 +32,7 @@ The existing tests provide baseline evidence only. They are not passing results 
 
 2026-12-26. Reference 9a9cacdf09983d7e58d5b47e525a0a26ceea7e84 exported to an isolated directory and built from source. 5 Slack E2E cases, 110 focused core cases and 1 connection black-box check passed. The two ignored Slack cases are subprocess entrypoints. The current working copy separately passed 108 UI tests across 6 suites.
 
-Only P08 uses an independent client. The internal Rust and UI tests do not run against Mergeon. Reference case names for comparison are a_fix_closed_unmerged_is_left_to_a_person (zero merges), a_trial_by_hand_acts_once_for_real_and_follows_no_answer (one legacy send versus zero for Mergeon), a_mention_becomes_an_approved_definition (one request), manual_trial_is_listed_before_launch_and_replaced_in_place (one row), and a_crash_after_posting_does_not_post_twice (one Slack post). GitHub reconciliation, deep links and live revocation need separate acceptance tests.
+Only P08 uses an independent client. The internal Rust and UI tests do not run against MergeYard. Reference case names for comparison are a_fix_closed_unmerged_is_left_to_a_person (zero merges), a_trial_by_hand_acts_once_for_real_and_follows_no_answer (one legacy send versus zero for MergeYard), a_mention_becomes_an_approved_definition (one request), manual_trial_is_listed_before_launch_and_replaced_in_place (one row), and a_crash_after_posting_does_not_post_twice (one Slack post). GitHub reconciliation, deep links and live revocation need separate acceptance tests.
 
 Fable review 0 addressed. The script exports the fixed commit, turns fixture skips into failures, requires both nonzero counts and probes valid, forbidden and invalid credentials.
 
@@ -45,3 +45,7 @@ Stage 2. pnpm check, pnpm test and node --test tests/browser.mjs pass. Real Chro
 Review 2. Cancellation drops pending review futures. Partial patches are labeled, specific GitHub HTTP and model truncation errors added. Problems are scoped to a PR. Database version is checked. Remote model text cannot request GitHub approval. Manual trials cannot create an effect.
 
 Stage 3. tests/publication.test.mjs passes with a disposable GitHub double. It seeds the initial head, checks a COMMENT bound to the second head, crashes the service while the response is missing and reconciles exactly one review. Cancellation and a changing head do not post. Only opt-in projects are polled. No live integrations used.
+
+Review 3. Authorized retry and confirmation decisions are recorded. Added no-post watch, cancellation, fork, stale head, initial seed and missing receipt tests. A policy change supersedes queued and active automatic reviews.
+
+Stage 4A. The signed, packaged Lima binary booted the local VZ probe. On Ubuntu ARM64 the test installed SDK 10.0.302 and Docker. A local fixture authenticated the scoped feed relay, followed by a selected Nucleus test project at cb626e35dd. All 10 ApiKey tests passed using five package requests served by the local cache fixture and a snapshot with GitVersionEnabled=false. This does not verify Azure credentials, Linux KVM or the complete solution. Cold restore exposed insufficient tmpfs space and missing version metadata. Use disk-backed private temporary directories and require TRX evidence. Nucleus trial command is MERGEYARD_SAMPLE_REPO=/path/to/project node --test tests/runner.mjs after preparing the isolated probe with bash tests/guest.sh.
