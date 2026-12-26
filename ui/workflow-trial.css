@@ -1,0 +1,81 @@
+.wfTrial {
+  overflow-wrap: anywhere;
+}
+.wfTrial form {
+  display: block;
+}
+.wfTrial .wtProviders {
+  display: flex;
+  justify-content: space-between;
+  align-items: center;
+  gap: 8px;
+  flex-wrap: wrap;
+}
+.wfTrial .wtProviders button {
+  font-size: 12px;
+  padding: 3px 8px;
+}
+.wfTrial p {
+  margin: 3px 0 12px;
+}
+.wfTrial .wtPr {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 6px 12px;
+  font-weight: 550;
+}
+.wfTrial .wtPr input {
+  width: 120px;
+  min-width: 0;
+  font-variant-numeric: tabular-nums;
+}
+.wfTrial .wtProvider {
+  border-top: 1px solid var(--line);
+  padding: 8px 0;
+}
+.wfTrial .wtProvider div {
+  padding-top: 5px;
+  color: var(--muted);
+}
+.wfTrial .wtProvider b {
+  font-weight: 500;
+  color: var(--text);
+}
+.wfTrial .wtProvider small {
+  display: block;
+}
+.wfTrial .wtLinked {
+  color: var(--ok);
+}
+.wfTrial [role="alert"] {
+  color: var(--warn);
+}
+.wfTrial .wtNote {
+  border-top: 1px solid var(--line);
+  margin: 4px 0 8px;
+  padding-top: 12px;
+  color: var(--text);
+}
+.wfTrial .wtConsent {
+  display: flex;
+  align-items: flex-start;
+  gap: 8px;
+}
+.wfTrial .wtConsent input {
+  flex: none;
+  min-height: 0;
+  margin: 3px 0;
+}
+.wfTrial .wtActions {
+  display: flex;
+  justify-content: flex-end;
+  gap: 8px;
+  margin-top: 14px;
+}
+@media (max-width: 500px) {
+  .wfTrial.changeDialog {
+    max-height: calc(100dvh - 32px);
+    padding: 16px;
+  }
+}

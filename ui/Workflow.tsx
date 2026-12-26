@@ -3,6 +3,7 @@ import { config, type AgentRow } from "./Agents";
 import { useMemo, useState, type ReactNode } from "react";
 import "./workflow.css";
 import { WorkflowMap, type MapRun } from "./WorkflowMap";
+import { WorkflowTrial } from "./WorkflowTrial";
 export type Profile = {
   canUndo?: number;
   name: string;
@@ -93,6 +94,7 @@ type Props = {
   };
   runs: MapRun[];
   select: (id: number) => void;
+  trialStarted?: (id: number) => void;
   onDiscuss: (step?: Step, trigger?: string) => void;
   assistantOpen: boolean;
   settings: () => void;
@@ -192,6 +194,7 @@ export function Workflow({
   agents,
   runs,
   select,
+  trialStarted,
   settings,
   onDiscuss,
   assistantOpen,
@@ -432,6 +435,15 @@ export function Workflow({
             {p.enabled ? "Watching pull requests" : "Automation off"}
           </small>
         </div>
+        {p.workflow > 0 && graph.steps.length > 0 && (
+          <WorkflowTrial
+            key={p.workflow}
+            repo={p.repo}
+            version={p.workflow}
+            graph={graph}
+            started={trialStarted ?? select}
+          />
+        )}
         <button onClick={settings}>Project settings</button>
       </div>
       {!graph.steps.length ? (
