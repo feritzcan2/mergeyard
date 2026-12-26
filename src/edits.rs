@@ -59,7 +59,7 @@ struct Replacement {
     before: String,
     after: String,
 }
-#[derive(Serialize, Deserialize)]
+#[derive(Serialize, Deserialize, PartialEq)]
 pub struct Edit {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub actor: Option<String>,
@@ -110,8 +110,10 @@ impl Store {
 
     pub fn inherited_edits(&self, id: i64) -> Result<Vec<Edit>, String> {
         let body=self.0.lock().unwrap().query_row(
-          "SELECT d.body FROM bindings b JOIN drafts d ON d.run=b.parent JOIN runs p ON p.id=b.parent JOIN runs r ON r.id=b.run
-           WHERE b.run=? AND p.state='Done' AND p.sha=r.sha AND p.repo=r.repo AND p.number=r.number",
+          "SELECT d.body FROM bindings b LEFT JOIN parallel_branches branch ON branch.root=b.run
+           JOIN runs p ON p.id=coalesce(b.parent,branch.fork) JOIN drafts d ON d.run=p.id JOIN runs r ON r.id=b.run
+           WHERE b.run=? AND (p.state='Done' OR (p.state='Waiting' AND p.id=branch.fork))
+           AND p.sha=r.sha AND p.repo=r.repo AND p.number=r.number",
           [id],|r|r.get::<_,String>(0)).optional().map_err(|_|"Cannot load prior changes")?;
         match body {
             Some(body) => serde_json::from_str(&body).map_err(|_| "Invalid saved changes".into()),

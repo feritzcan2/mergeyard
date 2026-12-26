@@ -203,10 +203,13 @@ where
     workers.spawn(run(app.db.clone()));
     workers.spawn(slack::work(app.db.clone()));
     workers.spawn(publication::work(app.db.clone()));
-    for _ in 0..2 {
+    // Independent workflow reviews share a bounded server pool.
+    for _ in 0..3 {
         workers.spawn(review::work(app.db.clone(), false));
-        // Slow subscription calls must not consume the server review workers.
-        if cfg!(target_os = "macos") && local == app.origin {
+    }
+    // Slow subscription calls must not consume the server review workers.
+    if cfg!(target_os = "macos") && local == app.origin {
+        for _ in 0..2 {
             workers.spawn(review::work(app.db.clone(), true));
         }
     }

@@ -7,6 +7,9 @@ impl Flow {
     // Removing a required source must cut every route to the consumer,
     // including the second trigger and bounded retry edges.
     pub(crate) fn bypasses(&self, source: &str, target: &str) -> bool {
+        if self.steps.iter().any(|s| s.agent == StepKind::Parallel) {
+            return self.parallel_bypasses(source, target);
+        }
         self.reachable(self.entries(), Some(source))
             .contains(target)
     }
@@ -93,14 +96,13 @@ pub(crate) fn input_error(error: rusqlite::Error) -> crate::review::Issue {
     }
 }
 
-const EARLIER: &str = "WITH RECURSIVE chain(id,depth) AS (
-          SELECT parent,1 FROM bindings WHERE run=?1 AND parent < run
-          UNION ALL SELECT b.parent,c.depth+1 FROM chain c JOIN bindings b ON b.run=c.id
-          WHERE b.parent < b.run)
-          SELECT b.answer,coalesce(r.result,'') FROM chain c JOIN runs r ON r.id=c.id JOIN bindings b ON b.run=c.id
+// A joined history is a DAG. Deduplicate shared ancestors and use the most
+// recent occurrence of a step, even when it ran in a nested fork or retry.
+const EARLIER: &str = concat!(include_str!("history.sql"),
+          "SELECT b.answer,coalesce(r.result,'') FROM chain c JOIN runs r ON r.id=c.id JOIN bindings b ON b.run=c.id
           JOIN runs current ON current.id=?1 JOIN bindings root ON root.run=current.id
           WHERE b.step=?2 AND b.workflow=root.workflow AND r.repo=current.repo AND r.number=current.number
-            AND r.sha=current.sha AND r.state='Done' AND b.answer IS NOT NULL ORDER BY c.depth LIMIT 1";
+            AND r.sha=current.sha AND r.state='Done' AND b.answer IS NOT NULL ORDER BY c.id DESC LIMIT 1");
 
 impl Store {
     pub(crate) fn earlier_answer(&self, id: i64, source: &str) -> rusqlite::Result<Option<bool>> {

@@ -2,6 +2,7 @@ pub(crate) mod condition;
 pub(crate) mod inputs;
 pub(crate) mod library;
 pub(crate) mod merge_triggers;
+mod parallel;
 pub(crate) mod prompt;
 pub(crate) mod trials;
 use crate::{
@@ -19,6 +20,7 @@ use std::collections::HashSet;
 pub enum StepKind {
     Read,
     Condition,
+    Parallel,
     Notify,
     Deployment,
     Newrelic,
@@ -41,6 +43,10 @@ pub struct Origin {
 #[derive(Clone, Deserialize, Serialize, Debug)]
 #[serde(deny_unknown_fields)]
 pub struct Step {
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub branches: Vec<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub join: Option<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub condition: Option<condition::Condition>,
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
@@ -129,7 +135,7 @@ impl Flow {
         if !active.insert(id) {
             return false;
         }
-        for target in [&step.yes, &step.no].into_iter().flatten() {
+        for target in step.ordinary_routes() {
             if !self.visit(target, active, done) {
                 return false;
             }
@@ -214,7 +220,7 @@ impl Flow {
             || ordinary.len() != self.steps.len()
         {
             return Err(Problem::invalid(
-                "Use unique step IDs and existing Yes and No destinations. Return to a previous step only with a bounded retry.",
+                "Use unique step IDs and existing route destinations. Return to a previous step only with a bounded retry.",
             ));
         }
         if let Some(s) = self
@@ -227,6 +233,7 @@ impl Flow {
                 s.name
             )));
         }
+        self.parallel_layout()?;
         for s in &self.steps {
             let valid = !s.id.is_empty()
                 && s.id.len() <= 64
@@ -245,7 +252,22 @@ impl Flow {
                 && (s.criteria.is_empty() || matches!(s.agent, StepKind::Read | StepKind::Write))
                 && (s.agent == StepKind::Wait || s.delay.is_none())
                 && (s.agent == StepKind::Condition || s.condition.is_none())
+                && (s.agent == StepKind::Parallel || (s.branches.is_empty() && s.join.is_none()))
                 && match s.agent {
+                    StepKind::Parallel => {
+                        s.yes.is_none()
+                            && s.no.is_none()
+                            && s.retry.is_none()
+                            && s.actor.is_none()
+                            && s.identity.is_none()
+                            && s.origin.is_none()
+                            && !s.publish
+                            && !s.exclusive
+                            && s.project.is_empty()
+                            && s.path.is_empty()
+                            && s.check.is_none()
+                            && s.instructions.is_empty()
+                    }
                     StepKind::Condition => {
                         !s.publish
                             && !s.exclusive
@@ -386,14 +408,17 @@ impl Flow {
     }
 }
 impl Step {
+    fn ordinary_routes(&self) -> impl Iterator<Item = &str> {
+        self.yes
+            .iter()
+            .chain(&self.no)
+            .chain(&self.branches)
+            .chain(&self.join)
+            .map(String::as_str)
+    }
     fn routes(&self) -> impl Iterator<Item = &str> {
-        [
-            self.yes.as_deref(),
-            self.no.as_deref(),
-            self.retry.as_ref().map(|r| r.target.as_str()),
-        ]
-        .into_iter()
-        .flatten()
+        self.ordinary_routes()
+            .chain(self.retry.as_ref().map(|r| r.target.as_str()))
     }
 }
 pub fn valid_target(s: &str) -> bool {
@@ -507,9 +532,13 @@ fn bind(
     version: i64,
     parent: Option<i64>,
     step: &Step,
+    flow: &Flow,
 ) -> rusqlite::Result<()> {
+    // Keep the unique linear child (the join) in bindings. Each branch
+    // root has its own durable edge to the same parent in parallel_branches.
     tx.execute(
-        "INSERT INTO bindings(run,workflow,parent,step) VALUES(?,?,?,?)",
+        "INSERT INTO bindings(run,workflow,parent,step)
+         VALUES(?1,?2,nullif(?3,(SELECT fork FROM parallel_branches WHERE root=?1)),?4)",
         params![id, version, parent, step.id],
     )?;
     tx.execute(
@@ -540,6 +569,9 @@ fn bind(
     }
     if !step.publish {
         tx.execute("UPDATE automatic SET publish=0 WHERE run=?", [id])?;
+    }
+    if step.agent == StepKind::Parallel {
+        return parallel::start(tx, id, version, step, flow);
     }
     trials::register(tx, id, step)?;
     if step.agent == StepKind::Proposal {
@@ -625,6 +657,7 @@ pub fn begin(tx: &Transaction<'_>, id: i64, repo: &str) -> rusqlite::Result<()> 
         version,
         None,
         flow.find(entry).ok_or(rusqlite::Error::InvalidQuery)?,
+        &flow,
     )
 }
 pub fn advance(tx: &Transaction<'_>, job: &Job, yes: bool) -> rusqlite::Result<()> {
@@ -656,10 +689,8 @@ pub fn advance(tx: &Transaction<'_>, job: &Job, yes: bool) -> rusqlite::Result<(
     if !yes && let Some(rule) = &source.retry {
         // Count only this chain. Restarts and changes to other PRs cannot reset it.
         let prior: u32 = tx.query_row(
-            "WITH RECURSIVE history(run) AS (
-          SELECT parent FROM bindings WHERE run=? UNION ALL
-          SELECT b.parent FROM bindings b JOIN history h ON b.run=h.run WHERE b.parent < b.run)
-          SELECT count(*) FROM history JOIN bindings USING(run) WHERE step=? AND answer=0",
+            concat!(include_str!("workflow/history.sql"),
+                "SELECT count(*) FROM chain c JOIN bindings b ON b.run=c.id WHERE b.step=?2 AND b.answer=0"),
             params![job.id, source.id],
             |r| r.get(0),
         )?;
@@ -678,19 +709,38 @@ pub fn advance(tx: &Transaction<'_>, job: &Job, yes: bool) -> rusqlite::Result<(
             )?;
         }
     }
-    let Some(target) = route else {
-        return Ok(());
-    };
+    parallel::route(tx, job.id, version, &flow, route.map(String::as_str))
+}
+
+fn enqueue(
+    tx: &Transaction<'_>,
+    parent: i64,
+    version: i64,
+    flow: &Flow,
+    target: &str,
+    branch_root: bool,
+) -> rusqlite::Result<()> {
     let next = flow.find(target).ok_or(rusqlite::Error::InvalidQuery)?;
     tx.execute("INSERT INTO runs(repo,number,request,sha,title,state) SELECT repo,number,?,sha,?,'Queued' FROM runs WHERE id=?",
-        params![uuid::Uuid::new_v4().to_string(),next.name,job.id])?;
+        params![uuid::Uuid::new_v4().to_string(),next.name,parent])?;
     let child = tx.last_insert_rowid();
-    tx.execute("INSERT INTO automatic SELECT ?,base,version,projects.publish FROM automatic JOIN runs ON run=id JOIN projects USING(repo) WHERE run=?",params![child,job.id])?;
+    tx.execute("INSERT INTO automatic SELECT ?,base,version,projects.publish AND run NOT IN (SELECT run FROM merged) FROM automatic JOIN runs ON run=id JOIN projects USING(repo) WHERE run=?",params![child,parent])?;
     tx.execute(
         "INSERT INTO run_scope SELECT ?,revision,author FROM run_scope WHERE run=?",
-        params![child, job.id],
+        params![child, parent],
     )?;
-    bind(tx, child, version, Some(job.id), next)
+    if branch_root {
+        tx.execute(
+            "INSERT INTO parallel_branches(fork,branch,root,tip) VALUES(?1,?2,?3,?3)",
+            params![parent, target, child],
+        )?;
+    } else {
+        tx.execute(
+            "UPDATE parallel_branches SET tip=? WHERE tip=?",
+            params![child, parent],
+        )?;
+    }
+    bind(tx, child, version, Some(parent), next, flow)
 }
 
 #[derive(Deserialize)]
@@ -861,7 +911,7 @@ impl Store {
         }
         if matches!(
             step.agent,
-            StepKind::Approval | StepKind::Proposal | StepKind::Wait
+            StepKind::Approval | StepKind::Proposal | StepKind::Wait | StepKind::Parallel
         ) || matches!(
             step.agent,
             StepKind::Dotnet | StepKind::Command | StepKind::Write
@@ -878,7 +928,7 @@ impl Store {
             return crate::subscriptions::Binding::matching(tx, old, personal);
         }
         let id = tx.last_insert_rowid();
-        bind(tx, id, data.version, None, step)?;
+        bind(tx, id, data.version, None, step, &flow)?;
         if let Some(b) = personal {
             b.save(tx, id)?;
         }
