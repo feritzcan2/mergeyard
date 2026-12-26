@@ -590,9 +590,11 @@ article .projectForm {
 .drawer header {
   background: var(--sidebar);
 }
-.drawer header button {
-  width: 28px;
+.drawer header button[aria-label="Close"] {
+  flex: 0 0 28px;
   padding: 0;
+}
+.drawer header button {
   border-color: transparent;
   background: none;
   color: var(--muted);

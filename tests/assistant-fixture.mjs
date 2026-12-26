@@ -3,7 +3,7 @@ import { createServer } from "node:http";
 import { execFileSync } from "node:child_process";
 import { server } from "./fixture.mjs";
 
-export async function assistantServer(t, github) {
+export async function assistantServer(t, github, fallback) {
   const requests = [],
     other = [];
   const responses = new Map();
@@ -20,7 +20,7 @@ export async function assistantServer(t, github) {
     const payload = JSON.parse(body);
     requests.push(payload);
     const message = payload.messages[0].content;
-    const response = responses.get(message);
+    const response = responses.get(message) ?? fallback?.(payload);
     if (response === 503) return res.writeHead(503).end();
     const data = typeof response === "function" ? await response() : response;
     const text =

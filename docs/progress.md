@@ -15,7 +15,7 @@
 | P21 Workflow model | A–D reviewed | Identity, live propagation, permissions, preview, inputs, first trials, wait and shared-change impact tested. Mac verification pending |
 | P22 Project assistant | A–D reviewed | Project and shared libraries only. Browser and API verified with local provider fixtures. Mac verification pending |
 | P23 Subscription sign-in | Planned | TermLoop-style sign-in for Claude Code and ChatGPT via Codex. Provider limits, isolation and real sign-in trials pending |
-| P24 Conversational workflows | In progress | Compose and revise workflows, follow conditional routes, inspect and manage the application through chat |
+| P24 Conversational workflows | Browser and engine verified, live provider pending | Draft revisions, decisions, independent merge triggers and controlled actions. Real model interpretation is tracked with P23. |
 
 ## Reference observations
 
@@ -303,7 +303,14 @@ P24C2 incelemeleri Fable b56c3020-7fb2-41ce-94f7-6005b3dfa7d7 ve tasarım 8c5659
 
 P24C3 incelemesi Fable c7227936-a276-4c9e-b65d-d7276c120992. Seçilen işin projesi model çağrısından önce denetlenir. Sunucu kimliği öneri sırasına sabitler ve son olay değiştiğinde eski onayı reddeder. İş özeti maskelemeden sonra kısaltılır. Kayıtlı adım adıyla sürüm gösterilir. Soru ve adım denemesinde PR numarası seçili işten alınabilir. İş kimliği ve PR uyuşmazlığı reddedilir. pnpm check, 35 hizmet testi ve Chrome’da 4 odaklı test geçti. Dar ekranda iş özeti, seçimi kaldırma ve yalnız açık onayla iptal sınandı. Model yanıtları yerel test sunucusundan geldi.
 
-- [ ] P24D · Başarılı ve reddedilen değişiklikleri, işleyen akışı ve dar ekranı uçtan uca doğrula.
+- [x] P24D · Chrome ve yerel hizmetlerle başarılı ve reddedilen değişiklikleri, işleyen akışı ve dar ekranı doğrula.
+
+P24D incelemesi Fable 92094ea0-23a6-47f5-9389-16eb3e829700. `node --test --test-name-pattern=P24D tests/assistant-browser.mjs` ile boş kurulumdan dört ayrı onay, taslakta bir görevi düzeltme, ilk taramada eski PR’ı atlama ve ilk sonuçları bekletme doğrulandı. Aynı grafikte bir zincir ilk koşulda durduruldu. Başka bir zincir ilk No sonrasında kanıtı açıklayıp incelemeyi tekrarladı. Sonraki adım yalnız son denemenin kanıtını aldı. İnsan kararı ayrı kaldı. Reddedilen taslak 390 pikselde kaydı değiştirmedi.
+
+İnceleme sonrası iki farklı merge hedefi ayrı insan kararları aldı. Etiketsiz PR ve tekrar sınırını tüketen PR doğru yerde durdu. On dört adım çalışmasında GitHub yazımı ve yayın niyeti oluşmadı. Seçilen iş bağlantısı canlı olaydan önce gelirse bir defalık yenilemeyle açıldı. Geçersiz, eski ve izleyicinin kapsamı dışındaki bağlantılar açılmadı. İş penceresindeki iki düğmenin çakışması düzeltildi. Önceki P22D ve P24C testleri bekleyen model yanıtının durdurulmasını ve öneri sırasının ortasında vazgeçmeyi ayrıca kapsar.
+
+Modelin Türkçe talebi yorumlaması, yama içindeki talimata gerçek modelin tepkisi veya gerçek bir dış yayın bu testte sınanmadı. GitHub ve model yanıtlarını yerel test sunucusu verdi. Onay bekleyen taslaklar yalnız bellekte tutulur ve motor yeniden başlatıldığında düşer.
+- [ ] P24D canlı dil denemesi · Aynı Türkçe talebi gerçek sağlayıcının çıktısıyla değerlendir ve kaç turda kurulduğunu kaydet.
 
 ### Kalan kabul çalışması
 
