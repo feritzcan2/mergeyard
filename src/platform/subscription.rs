@@ -201,7 +201,7 @@ impl Profile {
         private(&self.dir)?;
         let work = Work::new(&self.root)?;
         // Validate the effective account location before opening a browser.
-        if self.account_in(&work.0).await?.is_some() {
+        if self.account_in(&work.0, None).await?.is_some() {
             return Err(UNSAFE);
         }
         // Persist the isolated directory name before the program can write
@@ -221,12 +221,16 @@ impl Profile {
     }
     pub async fn account(&self) -> Result<Account> {
         let work = Work::new(&self.root)?;
-        self.account_in(&work.0)
+        self.account_in(&work.0, None)
             .await?
             .ok_or("The account is signed out. Disconnect and sign in again.")
     }
-    async fn account_in(&self, work: &Path) -> Result<Option<Account>> {
-        let (_, v) = output(self.command(work).arg("--version")).await?;
+    async fn account_in(&self, work: &Path, home: Option<&Path>) -> Result<Option<Account>> {
+        let command = || match home {
+            Some(home) => self.isolated(home, work),
+            None => Ok(self.command(work)),
+        };
+        let (_, v) = output(command()?.arg("--version")).await?;
         let version = String::from_utf8_lossy(&v);
         let release = version
             .trim()
@@ -251,7 +255,7 @@ impl Profile {
         let (email, plan, account) = match self.provider {
             Provider::Claude => {
                 let (success, bytes) =
-                    output(self.command(work).args(["--safe-mode", "auth", "status"])).await?;
+                    output(command()?.args(["--safe-mode", "auth", "status"])).await?;
                 let data: Value = serde_json::from_slice(&bytes).map_err(|_| FAILED)?;
                 if data["configDirectory"]
                     .as_str()
@@ -281,7 +285,7 @@ impl Profile {
                 )
             }
             Provider::Codex => {
-                let mut server = self.codex(self.command(work)).await?;
+                let mut server = self.codex(command()?).await?;
                 let data = server
                     .request("account/read", json!({"refreshToken":false}))
                     .await?;
@@ -340,7 +344,7 @@ impl Profile {
         // Never follow a changed profile to a different Keychain entry.
         if self.linked() || self.pending() {
             let work = Work::new(&self.root)?;
-            let account = self.account_in(&work.0).await;
+            let account = self.account_in(&work.0, None).await;
             if !matches!(account, Ok(None)) {
                 if let Err(e) = account
                     && e != WRONG

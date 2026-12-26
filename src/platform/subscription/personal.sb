@@ -14,7 +14,7 @@
     (literal (param "PROGRAM")) (literal (param "REAL_PROGRAM"))
     (literal (param "NODE")) (subpath (param "PACKAGE")))
 (allow file-read-data file-write*
-    (subpath (param "HOME")) (literal "/dev/null")
+    (subpath (param "HOME")) (subpath (param "CONFIG")) (literal "/dev/null")
     (literal "/dev/urandom") (literal "/dev/random")
     (literal "/dev/stdin") (literal "/dev/stdout") (literal "/dev/stderr"))
 (allow process-exec (literal (param "PROGRAM")) (literal (param "REAL_PROGRAM"))

@@ -137,6 +137,14 @@ impl Store {
                 DROP TABLE single_merge_watch;
                 COMMIT;")?;
         }
+        if !cfg!(target_os = "macos") || std::env::var_os("MERGEYARD_ORIGIN").is_some() {
+            db.execute(
+                "UPDATE runs SET state='Blocked',updated=unixepoch(),
+                result='This personal request requires the original local Mac and account.'
+                WHERE state='Queued' AND id IN (SELECT run FROM personal_runs)",
+                [],
+            )?;
+        }
         crate::slack::notify::uncertain(&db, None)?;
         Ok(Self(Arc::new(Mutex::new(db))))
     }
@@ -181,8 +189,28 @@ impl Store {
         }
         Ok(id)
     }
-    pub fn claim(&self) -> Result<Option<Job>> {
-        self.0.lock().unwrap().query_row("UPDATE runs SET state='Preparing',updated=unixepoch() WHERE id=(SELECT id FROM runs WHERE (state='Queued' OR (state='Waiting' AND id IN (SELECT run FROM checks WHERE due<=unixepoch()))) AND id NOT IN (SELECT run FROM commands) ORDER BY id LIMIT 1) RETURNING id,repo,number",[],|r|Ok(Job{id:r.get(0)?,repo:r.get(1)?,number:r.get(2)?})).optional()
+    pub fn claim(&self, personal: bool) -> Result<Option<Job>> {
+        self.0
+            .lock()
+            .unwrap()
+            .query_row(
+                "UPDATE runs SET state='Preparing',updated=unixepoch() WHERE id=(
+                SELECT id FROM runs WHERE (state='Queued' OR
+                    (state='Waiting' AND id IN (SELECT run FROM checks WHERE due<=unixepoch())))
+                AND id NOT IN (SELECT run FROM commands)
+                AND EXISTS(SELECT 1 FROM personal_runs WHERE run=runs.id)=?
+                ORDER BY id LIMIT 1
+            ) RETURNING id,repo,number",
+                [personal],
+                |r| {
+                    Ok(Job {
+                        id: r.get(0)?,
+                        repo: r.get(1)?,
+                        number: r.get(2)?,
+                    })
+                },
+            )
+            .optional()
     }
     pub fn pin(&self, id: i64, sha: &str, title: &str, base: &str) -> Result<bool> {
         let mut db = self.0.lock().unwrap();

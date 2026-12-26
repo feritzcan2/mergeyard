@@ -231,6 +231,7 @@ function App() {
     step: string;
     version: number;
     approve: boolean;
+    read: boolean;
     custom: boolean;
     write: boolean;
     name: string;
@@ -268,7 +269,7 @@ function App() {
     signed && snapshot?.me.role === "admin" ? snapshot.me.device : undefined,
     (discuss || show) && !accountPanel,
   );
-  const simpleTrial = !task && !testStep;
+  const chooseModel = !testStep || testStep.read;
   useEffect(() => {
     if (!signed || snapshot?.me.role !== "admin") {
       setAssistantTarget(WORKSPACE);
@@ -631,6 +632,7 @@ function App() {
       step: row.step,
       version: row.version,
       name: row.label || row.step,
+      read: row.agent === "read",
       write: row.agent === "write",
       approve:
         row.agent === "write" ||
@@ -876,6 +878,10 @@ function App() {
                     }}
                   >
                     Open workflow
+                  </button>
+                ) : p.assignment && p.code.startsWith("subscription-") ? (
+                  <button onClick={() => openRun(p.run)}>
+                    Review personal task
                   </button>
                 ) : p.assignment ? (
                   <button
@@ -2014,13 +2020,26 @@ function App() {
                 ["Blocked", "Interrupted"].includes(current.state) && (
                   <button
                     disabled={busy}
-                    onClick={() =>
+                    onClick={() => {
+                      if (
+                        current.provider &&
+                        !confirm(
+                          "Retry using the original personal account and model on this device? The task will be sent again.",
+                        )
+                      )
+                        return;
                       send(
                         "runs/" + current.id + "/decision",
                         { decision: "retry-assignment" },
                         () => {},
-                      )
-                    }
+                        current.provider
+                          ? () =>
+                              setError(
+                                "Retry from the original device with its original account connected.",
+                              )
+                          : undefined,
+                      );
+                    }}
                   >
                     Retry task
                   </button>
@@ -2054,7 +2073,7 @@ function App() {
             aria-label={task ? "Agent task" : "Run trial"}
             onSubmit={(e) => {
               e.preventDefault();
-              if (simpleTrial && !source.ready) return;
+              if (chooseModel && !source.ready) return;
               send(
                 task ? "assignments" : testStep ? "step-trials" : "trials",
                 task
@@ -2064,14 +2083,17 @@ function App() {
                       key,
                       step: task.step,
                       version: task.version,
+                      personal: source.personal,
                       question: new FormData(e.currentTarget).get("question"),
                     }
                   : {
                       repo: repo.trim(),
                       number: Number(number),
                       key,
-                      personal: simpleTrial ? source.personal : undefined,
-                      ...testStep,
+                      personal: chooseModel ? source.personal : undefined,
+                      step: testStep?.step,
+                      version: testStep?.version,
+                      approve: testStep?.approve,
                     },
                 ({ id }) => {
                   open(false);
@@ -2123,7 +2145,9 @@ function App() {
                     ? "Run the configured command in a private VM workspace without network access."
                     : testStep.approve
                       ? "Run trusted PR code in the project VM with network and configured private package access."
-                      : "Send the diff to your model with this step’s instructions."}{" "}
+                      : testStep.read
+                        ? "Send the PR diff and Agent instructions to the selected model. Previous step results are unavailable in a standalone trial."
+                        : "Check the selected PR using the saved step settings."}{" "}
                 This trial stops here and publishes nothing.
               </p>
             ) : (
@@ -2132,7 +2156,7 @@ function App() {
                 read-only review. No comments will be published.
               </p>
             )}
-            {simpleTrial && source.field(busy)}
+            {chooseModel && source.field(busy)}
             {!task && (
               <label>
                 GitHub repository
@@ -2166,7 +2190,7 @@ function App() {
                 Cancel
               </button>
               <button
-                disabled={busy || (simpleTrial && !source.ready)}
+                disabled={busy || (chooseModel && !source.ready)}
                 className="primary"
               >
                 {task

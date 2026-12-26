@@ -30,33 +30,69 @@ pub fn routes(local: bool) -> Router<App> {
 }
 
 type Key = (String, Provider);
+// Chats, PR work and status checks may share a verified sign-in. Only an
+// account change or directory cleanup needs to exclude every other user.
+#[derive(Default)]
 struct Operation {
+    readers: usize,
+    changing: bool,
     attempt: Option<String>,
     cancelled: bool,
 }
 static RUNNING: LazyLock<Mutex<HashMap<Key, Operation>>> = LazyLock::new(Default::default);
-struct Lease(Key);
+struct Lease {
+    key: Key,
+    writer: bool,
+}
 impl Lease {
-    fn take(device: &str, provider: Provider, attempt: Option<String>) -> Result<Self> {
+    fn read(profile: &str, provider: Provider) -> Option<Self> {
+        let key = (profile.to_owned(), provider);
+        let mut running = RUNNING.lock().unwrap();
+        let state = running.entry(key.clone()).or_default();
+        if state.changing {
+            return None;
+        }
+        state.readers += 1;
+        Some(Self { key, writer: false })
+    }
+    fn take(
+        device: &str,
+        provider: Provider,
+        attempt: Option<String>,
+        drain: bool,
+    ) -> Result<Self> {
         let key = (device.to_owned(), provider);
         let mut running = RUNNING.lock().unwrap();
-        if running.contains_key(&key) {
+        let state = running.entry(key.clone()).or_default();
+        if state.changing || (state.readers > 0 && !drain) {
             return Err(Problem::conflict(
                 "This account is already in use. Try again shortly.",
             ));
         }
-        running.insert(
-            key.clone(),
-            Operation {
-                attempt,
-                cancelled: false,
-            },
-        );
-        Ok(Self(key))
+        state.changing = true;
+        state.attempt = attempt;
+        Ok(Self { key, writer: true })
+    }
+    // Reserve the writer before waiting. A stream of requests cannot keep a
+    // disconnect waiting forever, and it never interrupts an active review.
+    async fn drain(&self, app: &App, device: &str) -> Result<()> {
+        timeout(Duration::from_secs(130), async {
+            while RUNNING.lock().unwrap()[&self.key].readers > 0 {
+                self.check(app, device)?;
+                sleep(Duration::from_millis(100)).await;
+            }
+            self.check(app, device)
+        })
+        .await
+        .unwrap_or_else(|_| {
+            Err(Problem::conflict(
+                "Requests are still finishing. Try Disconnect again.",
+            ))
+        })
     }
     fn check(&self, app: &App, device: &str) -> Result<()> {
         verify_admin(&app.db.0.lock().unwrap(), device)?;
-        if crate::draining() || RUNNING.lock().unwrap()[&self.0].cancelled {
+        if crate::draining() || RUNNING.lock().unwrap()[&self.key].cancelled {
             return Err(Problem::conflict("Sign-in cancelled."));
         }
         Ok(())
@@ -72,7 +108,20 @@ impl Lease {
 }
 impl Drop for Lease {
     fn drop(&mut self) {
-        RUNNING.lock().unwrap().remove(&self.0);
+        let mut running = RUNNING.lock().unwrap();
+        let Some(state) = running.get_mut(&self.key) else {
+            return;
+        };
+        if self.writer {
+            state.changing = false;
+            state.attempt = None;
+            state.cancelled = false;
+        } else {
+            state.readers -= 1;
+        }
+        if state.readers == 0 && !state.changing {
+            running.remove(&self.key);
+        }
     }
 }
 const CHECK: Duration = Duration::from_secs(12);
@@ -92,10 +141,12 @@ async fn status(device: &str, p: Provider) -> Value {
         }
         return result;
     };
-    let Ok(_guard) = Lease::take(device, p, None) else {
+    let Some(_guard) = Lease::read(device, p) else {
         result["state"] = json!("busy");
-        if let Some(op) = RUNNING.lock().unwrap().get(&(device.to_owned(), p)) {
-            result["attempt"] = json!(op.attempt);
+        if let Some(Operation { attempt, .. }) =
+            RUNNING.lock().unwrap().get(&(device.to_owned(), p))
+        {
+            result["attempt"] = json!(attempt);
         }
         return result;
     };
@@ -173,11 +224,14 @@ async fn change(
     let (provider, attempt) = match &request {
         Request::Cancel { provider, attempt } => {
             let mut active = RUNNING.lock().unwrap();
-            let op = active
-                .get_mut(&(actor.profile, *provider))
-                .filter(|op| op.attempt.as_ref() == Some(attempt))
-                .ok_or_else(|| Problem::conflict("Sign-in has already ended."))?;
-            op.cancelled = true;
+            match active.get_mut(&(actor.profile, *provider)) {
+                Some(Operation {
+                    attempt: Some(id),
+                    cancelled,
+                    ..
+                }) if id == attempt => *cancelled = true,
+                _ => return Err(Problem::conflict("Sign-in has already ended.")),
+            }
             return Ok(StatusCode::NO_CONTENT);
         }
         Request::Login { provider, attempt } => {
@@ -190,7 +244,11 @@ async fn change(
         | Request::Disconnect { provider }
         | Request::Forget { provider } => (*provider, None),
     };
-    let lease = Lease::take(&actor.profile, provider, attempt)?;
+    let closing = matches!(request, Request::Disconnect { .. });
+    let lease = Lease::take(&actor.profile, provider, attempt, closing)?;
+    if closing {
+        lease.drain(&app, &device).await?;
+    }
     lease.check(&app, &device)?;
     if matches!(request, Request::Forget { .. }) {
         let path = provider.program();
@@ -290,7 +348,7 @@ pub async fn maintain(db: crate::store::Store) {
             if active && !first {
                 continue;
             }
-            let Ok(_guard) = Lease::take(&account, provider, None) else {
+            let Ok(_guard) = Lease::take(&account, provider, None, false) else {
                 continue;
             };
             let key = (account, provider);

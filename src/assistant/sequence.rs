@@ -234,6 +234,7 @@ fn rehearse(
     let mut repo = scope.repo.clone();
     for (index, group) in groups.iter().enumerate() {
         let mut current = Scope::capture(&tx, &repo)?;
+        current.personal = scope.personal.clone();
         current.remaining.started = true;
         let draft = Draft {
             focus: focus.clone(),
@@ -392,6 +393,7 @@ pub(crate) async fn following(
         )
     };
     let group = previous.remaining.groups.pop_front().ok_or_else(outdated)?;
+    scope.personal = previous.personal;
     scope.remaining = previous.remaining;
     scope.thread = if created.is_some() {
         uuid::Uuid::new_v4().to_string()

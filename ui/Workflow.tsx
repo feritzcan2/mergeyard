@@ -233,7 +233,12 @@ export function Workflow({
         "Agent",
         ai &&
           (actor
-            ? actor.name + " · v" + actor.version + " · " + config(actor).model
+            ? actor.name +
+              " · v" +
+              actor.version +
+              " · " +
+              config(actor).model +
+              " (Server API)"
             : step.actor
               ? "Unavailable agent"
               : "Not chosen"),

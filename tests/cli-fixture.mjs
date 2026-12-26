@@ -16,20 +16,26 @@ assert(home.startsWith(fs.realpathSync(root) + "/accounts/"));
 assert.equal(process.env.CFFIXED_USER_HOME, home);
 if (provider === "claude")
   assert.equal(process.env.CLAUDE_CODE_TMPDIR, process.cwd());
-assert.equal(dirname(config), home);
+const inference =
+  args.includes("--print") || args.includes('sandbox_mode="read-only"');
+const isolated = dirname(config) === dirname(home);
+assert.equal(dirname(config), isolated ? dirname(home) : home);
+if (inference) assert(isolated);
+if (isolated)
+  assert.throws(() => fs.readFileSync(join(dirname(config), "linked")), {
+    code: "EPERM",
+  });
 assert.equal(fs.realpathSync(config), config);
 assert.equal(fs.statSync(config).mode & 0o077, 0);
 assert.equal(dirname(process.cwd()), home);
-assert(!fs.readdirSync(process.cwd()).length);
+if (!isolated || inference) assert(!fs.readdirSync(process.cwd()).length);
 assert.equal(
   process.env[provider === "claude" ? "CODEX_HOME" : "CLAUDE_CONFIG_DIR"],
   undefined,
 );
 for (const key of Object.keys(process.env))
   assert(!/KEY|TOKEN|MERGEYARD|PROXY|SECRET/.test(key));
-const modefile = join(root, "mode");
-const inference =
-  args.includes("--print") || args.includes('sandbox_mode="read-only"');
+const modefile = isolated ? join(config, "test-mode") : join(root, "mode");
 const mode =
   !inference && fs.existsSync(modefile)
     ? fs.readFileSync(modefile, "utf8")
@@ -37,7 +43,12 @@ const mode =
 const path = join(config, "test-session");
 const signed = () => fs.existsSync(path);
 const email =
-  mode === "changed" ? "new@example.invalid" : "owner@example.invalid";
+  mode === "changed" ||
+  (isolated &&
+    (mode === "other-in-turn" ||
+      (mode === "change-after-turn" && fs.existsSync("private-turn"))))
+    ? "new@example.invalid"
+    : "owner@example.invalid";
 const note = (data) =>
   fs.appendFileSync(
     join(root, "actions"),
@@ -52,6 +63,23 @@ async function answer(input) {
   assert(instructions?.length > 20);
   assert(!args.some((arg) => arg.includes(input)));
   assert(!args.some((arg) => arg.includes(instructions)));
+  // The chosen CLI can read its own session, but cannot alter MergeYard's
+  // account confirmation or inspect a sibling turn's home or instructions.
+  assert.throws(() => fs.readFileSync(join(dirname(config), "linked")), {
+    code: "EPERM",
+  });
+  assert.throws(
+    () => fs.writeFileSync(join(dirname(config), "confirmed"), "unexpected"),
+    { code: "EPERM" },
+  );
+  fs.writeFileSync("private-turn", "private");
+  const turns = join(config, "turns");
+  if (fs.existsSync(turns)) {
+    const first = JSON.parse(fs.readFileSync(turns, "utf8").split("\n")[0]);
+    assert.throws(() => fs.readFileSync(join(first.work, "private-turn")), {
+      code: /EPERM|ENOENT/,
+    });
+  }
   const marker = join(root, "." + provider, "test-session");
   assert.throws(() => fs.readFileSync(marker), { code: "EPERM" });
   assert.throws(() => fs.writeFileSync(marker, "unexpected"), {
@@ -68,10 +96,17 @@ async function answer(input) {
   });
   fs.appendFileSync(
     join(config, "turns"),
-    JSON.stringify({ pid: process.pid, provider, model, instructions, input }) +
-      "\n",
+    JSON.stringify({
+      pid: process.pid,
+      work: process.cwd(),
+      provider,
+      model,
+      instructions,
+      input,
+    }) + "\n",
   );
   if (model === "slow") await new Promise(() => setInterval(() => {}, 1000));
+  if (input.startsWith("Suggest: ")) return input.slice("Suggest: ".length);
   if (input.startsWith("[") || input.startsWith("{")) {
     return JSON.stringify({ answer: true, report: "Reviewed by " + provider });
   }
@@ -159,6 +194,10 @@ if (args.includes("--version")) {
   });
 } else if (provider === "claude" && args.includes("status")) {
   assert(args.includes("--safe-mode"));
+  if (!isolated && mode === "confirming") {
+    note({ type: "checking" });
+    await new Promise((resolve) => setTimeout(resolve, 1300));
+  }
   const value = {
     configDirectory: mode === "unsafe" ? root : config,
     loggedIn: signed(),
