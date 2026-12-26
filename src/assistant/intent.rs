@@ -83,6 +83,7 @@ pub enum Mode {
 #[serde(rename_all = "camelCase")]
 pub enum View {
     Overview,
+    Run,
     Runs,
     Problems,
     Members,
@@ -360,7 +361,11 @@ impl Intent {
             self
         };
         if let Self::Inspect { view } = action {
-            *reply = describe(tx, repo, view, prior.as_ref().map(|(f, _)| f))?;
+            *reply = if matches!(view, View::Run) {
+                super::project::describe_run(tx, repo, scope.selected_run)?
+            } else {
+                describe(tx, repo, view, prior.as_ref().map(|(f, _)| f))?
+            };
             return Ok(None);
         }
         if repo == super::WORKSPACE

@@ -43,17 +43,21 @@ pub enum Operation {
     },
     SetupRunner {},
     StepTrial {
+        #[serde(default)]
         number: u32,
         step: String,
     },
     Assignment {
+        #[serde(default)]
         number: u32,
         question: String,
     },
     CancelRun {
+        #[serde(default)]
         id: i64,
     },
     RetryRun {
+        #[serde(default)]
         id: i64,
     },
 }
@@ -66,6 +70,78 @@ fn missing() -> Problem {
 fn invalid() -> Problem {
     Problem::invalid("Check the proposed project settings or job parameters.")
 }
+// An explicit selection is resolved locally. Keep the provider from guessing
+// a neighbouring run, and recheck the project when reading the result.
+#[derive(Clone, Copy)]
+pub(super) struct SelectedRun {
+    id: i64,
+    number: u32,
+}
+
+pub(super) fn select_run(tx: &Transaction<'_>, repo: &str, id: i64) -> Result<SelectedRun> {
+    tx.query_row(
+        "SELECT number FROM runs WHERE repo=? AND id=?",
+        params![repo, id],
+        |r| {
+            Ok(SelectedRun {
+                id,
+                number: r.get(0)?,
+            })
+        },
+    )
+    .optional()?
+    .ok_or_else(missing)
+}
+
+pub(super) fn describe_run(
+    tx: &Transaction<'_>,
+    repo: &str,
+    selected: Option<SelectedRun>,
+) -> Result<String> {
+    let id = selected.ok_or_else(no_run)?.id;
+    let (state, number, sha, version, result) = tx
+        .query_row(
+            "SELECT state, number, substr(sha,1,8), workflow, coalesce(result,'')
+           FROM runs r LEFT JOIN bindings b ON b.run=r.id
+          WHERE r.id=? AND r.repo=?",
+            params![id, repo],
+            |r| {
+                Ok((
+                    r.get::<_, String>(0)?,
+                    r.get::<_, i64>(1)?,
+                    r.get::<_, Option<String>>(2)?,
+                    r.get::<_, Option<i64>>(3)?,
+                    r.get::<_, String>(4)?,
+                ))
+            },
+        )
+        .optional()?
+        .ok_or_else(missing)?;
+    let mut text = format!("Run #{id} · {state}");
+    if number > 0 {
+        text.push_str(&format!(" · PR #{number}"));
+    }
+    if let Some(sha) = sha {
+        text.push_str(&format!(" · {sha}"));
+    }
+    if let Some(version) = version {
+        text.push_str(&format!(" · Workflow v{version}"));
+    }
+    if let Some(step) = Store::step_in(tx, id)? {
+        text.push_str(&format!(" · {}", step.name));
+    }
+    if !result.is_empty() {
+        let (safe, _) = workflow::inputs::bounded(result, &crate::connections::secrets());
+        text.push_str("\n\nRecorded result\n");
+        text.push_str(&safe);
+    }
+    Ok(text)
+}
+
+fn no_run() -> Problem {
+    Problem::invalid("Open a run and choose Discuss this run first.")
+}
+
 fn key() -> String {
     uuid::Uuid::new_v4().to_string()
 }
@@ -95,6 +171,35 @@ fn adjust(old: &[String], add: &[String], remove: &[String], clear: bool) -> Res
     Ok(next)
 }
 impl Operation {
+    pub(super) fn bind_run(&mut self, selected: Option<SelectedRun>) -> Result<()> {
+        if let Self::StepTrial { number, .. } | Self::Assignment { number, .. } = self {
+            if *number == 0 {
+                *number = selected
+                    .map(|target| target.number)
+                    .filter(|n| *n > 0)
+                    .ok_or_else(|| {
+                        Problem::invalid("Select a run with a pull request or specify a PR number.")
+                    })?;
+            }
+            if selected.is_some_and(|target| target.number != *number) {
+                return Err(Problem::invalid(
+                    "The requested PR differs from the selected run. Clear the selection to change PRs.",
+                ));
+            }
+        }
+        if let Self::CancelRun { id } | Self::RetryRun { id } = self {
+            if *id == 0 {
+                *id = selected.ok_or_else(no_run)?.id;
+            }
+            if selected.is_some_and(|target| target.id != *id) {
+                return Err(Problem::invalid(
+                    "The run in the suggestion differs from the selected run. Clear the selection to target a different run.",
+                ));
+            }
+        }
+        Ok(())
+    }
+
     /// Returns only an audit target and revision. No question, script or reply
     /// is copied into the audit log.
     pub fn stage(
@@ -338,8 +443,23 @@ impl Operation {
             Self::CancelRun { id } | Self::RetryRun { id } => {
                 // Resolve against this repository first. Neither a forged id nor
                 // a retry after the run changed may address another job.
-                let (state,assignment,seq)=tx.query_row("SELECT state,EXISTS(SELECT 1 FROM assignments WHERE run=r.id),coalesce((SELECT max(seq) FROM events WHERE run=r.id),0) FROM runs r WHERE id=? AND repo=?",params![id,repo],
-                    |r|Ok((r.get::<_,String>(0)?,r.get::<_,bool>(1)?,r.get::<_,i64>(2)?))).optional()?.ok_or_else(missing)?;
+                let (state, assignment, seq, workflow) = tx
+                    .query_row(
+                        "SELECT state, EXISTS(SELECT 1 FROM assignments WHERE run=r.id),
+                      coalesce((SELECT max(seq) FROM events WHERE run=r.id),0), b.workflow
+                     FROM runs r LEFT JOIN bindings b ON b.run=r.id WHERE id=? AND repo=?",
+                        params![id, repo],
+                        |r| {
+                            Ok((
+                                r.get::<_, String>(0)?,
+                                r.get::<_, bool>(1)?,
+                                r.get::<_, i64>(2)?,
+                                r.get::<_, Option<i64>>(3)?,
+                            ))
+                        },
+                    )
+                    .optional()?
+                    .ok_or_else(missing)?;
                 impact.dependencies.push(format!("{id}/{seq}"));
                 let changed = if matches!(self, Self::CancelRun { .. }) {
                     impact.warnings.push(format!(
@@ -347,7 +467,11 @@ impl Operation {
                     ));
                     Store::cancel_in(tx, *id)?
                 } else {
-                    impact.warnings.push(format!("Retry run #{id} ({state}) under its original settings. An automatic workflow can continue to publication."));
+                    let original = workflow.map_or_else(
+                        || "its original settings".to_owned(),
+                        |v| format!("the original workflow v{v}"),
+                    );
+                    impact.warnings.push(format!("Retry run #{id} ({state}) under {original}. An automatic workflow can continue to publication."));
                     Store::decide_in(
                         tx,
                         *id,

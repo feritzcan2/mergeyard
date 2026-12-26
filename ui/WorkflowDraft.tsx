@@ -7,7 +7,7 @@ type Props = {
   flow: Graph;
   version: number;
   repo: string;
-  discuss: (id: string, name: string) => void;
+  discuss: (id: string, name: string, trigger: string) => void;
 };
 
 const noProblem = () => "";
@@ -120,7 +120,7 @@ export function WorkflowDraft({ flow, version, repo, discuss }: Props) {
     return rows.filter((row) => row[1]);
   }
 
-  function detail(step: Step) {
+  function detail(step: Step, _latest: unknown, trigger: string) {
     const n = flow.steps.indexOf(step);
     return (
       <div
@@ -147,7 +147,7 @@ export function WorkflowDraft({ flow, version, repo, discuss }: Props) {
           ))}
         </dl>
         <div className="wfdActions">
-          <button onClick={() => discuss(step.id, step.name)}>
+          <button onClick={() => discuss(step.id, step.name, trigger)}>
             Discuss this step
           </button>
         </div>

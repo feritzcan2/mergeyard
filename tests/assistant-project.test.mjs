@@ -220,3 +220,161 @@ test("P22B · add and remove only the named list entries, show both lists and fl
   });
   assert.match(task.impact.warnings.join(" "), /reworded/);
 });
+
+test("P24C · a selected run is local, scoped and redacted even with a pending suggestion", async (t) => {
+  const { call, sql, requests, suggest } = await fixture(t);
+  sql(
+    "INSERT INTO runs(id,repo,number,request,state,result) VALUES(10,'org/a',91,'a-run','Waiting','Recorded here'||char(10)||'private-github-key'||char(10)||'Authorization: unsafe'||char(10)||hex(zeroblob(4500))||'Final diagnostic'),(11,'org/b',42,'b-run','Waiting','private elsewhere')",
+  );
+  const path = "projects/" + a + "/assistant";
+  const message = "What happened to this run?";
+  suggest(message, { kind: "inspect", view: "run" });
+  await call(path, { message, run: 11 }, 409);
+  await call(path, { message, run: 12 }, 409);
+  await call(path, { message, run: 10, focus: { step: "s", version: 1 } }, 400);
+  await call("assistant", { message, run: 10 }, 400);
+  assert.equal(requests.length, 0);
+  await call(path, { message }, 400);
+  const help = { kind: "project", operation: { type: "runnerLimit", max: 2 } };
+  suggest("Lower the limit", help);
+  const { thread, preview } = await call(
+    path,
+    { message: "Lower the limit" },
+    200,
+  );
+  const info = await call(
+    path,
+    { message, run: 10, thread, prior: preview.id },
+    200,
+  );
+  assert.equal(info.preview.id, preview.id);
+  assert.match(info.reply, /Run #10 · Waiting · PR #91/);
+  assert.match(info.reply, /Recorded here/);
+  assert.match(info.reply, /\[truncated\]/);
+  assert.match(info.reply, /Final diagnostic/);
+  assert.doesNotMatch(info.reply, /private|unsafe|Authorization/);
+  const payload = requests.at(-1);
+  assert.deepEqual(payload.messages, [{ role: "user", content: message }]);
+  assert.doesNotMatch(
+    JSON.stringify(payload),
+    /org\/a|org\/b|Recorded here|Final diagnostic|Lower the limit|private-github-key/,
+  );
+  assert.equal(sql("SELECT count(*) FROM assistant_changes"), "0");
+});
+test("P24C · explicit run selection survives a sequence, cannot be retargeted and still requires a current single-use approval", async (t) => {
+  const { call, sql, requests, suggest, responses, apply } = await fixture(t);
+  sql(
+    "INSERT INTO runs(id,repo,number,request,state) VALUES(10,'org/a',5,'r1','Waiting'),(11,'org/a',6,'r2','Waiting')",
+  );
+  const path = "projects/" + a + "/assistant";
+  const cancel = { kind: "project", operation: { type: "cancelRun" } };
+  suggest("Cancel this", cancel);
+  suggest("Retarget", {
+    kind: "project",
+    operation: { type: "cancelRun", id: 11 },
+  });
+  await call(path, { message: "Cancel this" }, 400);
+  await call(path, { message: "Retarget", run: 10 }, 400);
+  responses.set("Limit jobs and cancel this", {
+    reply: "Review these.",
+    actions: [
+      { kind: "project", operation: { type: "runnerLimit", max: 2 } },
+      cancel,
+    ],
+  });
+  const result = await call(
+    path,
+    { message: "Limit jobs and cancel this", run: 10 },
+    200,
+  );
+  assert.deepEqual(result.preview.later, ["Cancel run #10"]);
+  const { next } = await apply(result.preview, 200);
+  assert.equal(next.change.operation.id, 10);
+  assert.equal(sql("SELECT count(*) FROM runs WHERE state='Waiting'"), "2");
+  sql("UPDATE runs SET result='Updated' WHERE id=10");
+  await apply(next, 409);
+  const { preview } = await call(
+    path,
+    { message: "Cancel this", run: 10 },
+    200,
+  );
+  await apply(preview, 400, undefined, false);
+  await apply(preview);
+  await apply(preview, 409);
+  assert.equal(sql("SELECT state FROM runs WHERE id=10"), "Cancelled");
+  assert.equal(sql("SELECT state FROM runs WHERE id=11"), "Waiting");
+  assert.equal(requests.length, 4);
+});
+
+test("P24C · the selected job supplies the PR locally, and a retry names the exact workflow used", async (t) => {
+  const api = await fixture(t);
+  const { call, sql, requests, suggest } = api;
+  const path = "projects/" + a + "/assistant";
+  const actor = await addAgent(api, api.cookie);
+  for (const [version, name] of [
+    [0, "Original check"],
+    [1, "Current check"],
+  ])
+    await call("workflows", {
+      repo: a,
+      version,
+      flow: {
+        entry: "check",
+        steps: [
+          {
+            id: "check",
+            agent: "read",
+            actor,
+            name,
+            instructions: "Look for bugs",
+          },
+        ],
+      },
+    });
+  sql(
+    "INSERT INTO runs(id,repo,number,request,state,result) VALUES (10,'org/a',91,'a-run','Blocked','Network interruption'), (11,'org/a',0,'setup','Waiting','Setup'); INSERT INTO bindings(run, workflow, step) VALUES (10,1,'check'); INSERT INTO policies(repo,enabled,version,seeded) VALUES('org/a',1,1,1); INSERT INTO automatic(run,base,version,publish) VALUES (10,'base',1,0)",
+  );
+  suggest("Status?", { kind: "inspect", view: "run" });
+  const info = await call(path, { message: "Status?", run: 10 }, 200);
+  assert.match(info.reply, /Workflow v1 · Original check/);
+  assert.doesNotMatch(info.reply, /Current check/);
+  for (const [message, operation] of [
+    ["Run Current check here", { type: "stepTrial", step: "Current check" }],
+    [
+      "Ask about its stability",
+      { type: "assignment", question: "Ask about its stability" },
+    ],
+  ]) {
+    suggest(message, { kind: "project", operation });
+    await call(path, { message, run: 11 }, 400);
+    await call(path, { message }, 400);
+    const { preview } = await call(path, { message, run: 10 }, 200);
+    assert.equal(preview.change.operation.number, 91);
+    assert.match(preview.impact.warnings.join(" "), /PR #91/);
+    suggest("Different PR", {
+      kind: "project",
+      operation: { ...operation, number: 92 },
+    });
+    await call(path, { message: "Different PR", run: 10 }, 400);
+  }
+  suggest("Retry this job", {
+    kind: "project",
+    operation: { type: "retryRun" },
+  });
+  const { preview } = await call(
+    path,
+    { message: "Retry this job", run: 10 },
+    200,
+  );
+  assert.match(
+    preview.impact.warnings.join(" "),
+    /Retry run #10.*original workflow v1/,
+  );
+  assert.equal(sql("SELECT state FROM runs WHERE id=10"), "Blocked");
+  assert.equal(sql("SELECT count(*) FROM runs"), "2");
+  assert.equal(sql("SELECT count(*) FROM assistant_changes"), "0");
+  assert.doesNotMatch(
+    JSON.stringify(requests),
+    /Original check|Network interruption|org\/a|#91/,
+  );
+});

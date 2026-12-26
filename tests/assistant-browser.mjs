@@ -250,6 +250,11 @@ test("P24B · PR and two branch lanes keep selection and review destinations ind
   await cards.nth(1).click();
   assert.equal(await cards.nth(0).getAttribute("aria-expanded"), "false");
   assert.equal(await cards.nth(1).getAttribute("aria-expanded"), "true");
+  await btn("Discuss this step").click();
+  await page
+    .getByRole("group", { name: "Local context" })
+    .getByText("Merged into master")
+    .waitFor();
   await page.screenshot({ path: "target/trigger-lanes.png" });
   await btn("Review change").click();
   const modal = page.getByRole("dialog", { name: "Review assistant change" });
@@ -532,4 +537,54 @@ test("P24C · a lost project creation response still offers the next change with
   assert.equal(state.projects[0].workflow, 1);
   assert.equal(state.runs.length, 0);
   assert.equal(requests.length, 1);
+});
+
+test("P24C · discuss an explicitly selected run and cancel it only through review", async (t) => {
+  const { btn, panel, page, send, suggest, requests, sql } = await start(
+    t,
+    "runs/local/75",
+    async (a) => {
+      for (const repo of ["org/a", "org/b"]) await a.call("projects", { repo });
+      a.sql(
+        "INSERT INTO runs(id,repo,number,request,state,result) VALUES (75,'org/b',88,'r-75','Waiting','Recorded timeout'),(76,'org/a',55,'r-76','Waiting','secret-from-another-run-76')",
+      );
+    },
+  );
+  const selected = panel.getByRole("group", { name: "Local context" });
+  await btn("Discuss this run").click();
+  await selected.getByText("Run #75 · PR #88").waitFor();
+  assert.equal(await panel.getByLabel("Assistant scope").inputValue(), "org/b");
+  suggest("Bu iş neyi bekliyor?", { kind: "inspect", view: "run" });
+  await send("Bu iş neyi bekliyor?");
+  await panel.getByText(/Recorded timeout/).waitFor();
+  assert.equal(await panel.getByText(/secret-from-another-run-76/).count(), 0);
+  await page.setViewportSize({ width: 390, height: 780 });
+  await page.screenshot({ path: "target/assistant-run-390.png" });
+  await btn("Clear run").click();
+  await selected.waitFor({ state: "detached" });
+  await btn("Close assistant").click();
+  await page.goto(page.url().split("#")[0] + "#/runs/local/75");
+  await btn("Discuss this run").click();
+  await selected.waitFor();
+  suggest("Bu işi iptal et", {
+    kind: "project",
+    operation: { type: "cancelRun" },
+  });
+  await send("Bu işi iptal et");
+  await btn("Review change").click();
+  const dialog = page.getByRole("dialog", { name: "Review assistant change" });
+  await dialog.getByText(/Cancel run #75 \(Waiting\)/).waitFor();
+  assert.equal(sql("SELECT state FROM runs WHERE id=75"), "Waiting");
+  assert.ok(await btn("Apply changes").isDisabled());
+  await dialog.getByRole("checkbox").check();
+  await btn("Apply changes").click();
+  await dialog.waitFor({ state: "hidden" });
+  await selected.waitFor({ state: "detached" });
+  assert.equal(sql("SELECT state FROM runs WHERE id=75"), "Cancelled");
+  assert.equal(sql("SELECT state FROM runs WHERE id=76"), "Waiting");
+  assert.equal(requests.length, 2);
+  assert.doesNotMatch(
+    JSON.stringify(requests),
+    /Recorded timeout|org\/b|r-75|secret-from-another-run-76/,
+  );
 });
