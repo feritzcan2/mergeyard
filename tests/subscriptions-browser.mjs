@@ -144,3 +144,113 @@ if (process.env.MERGEYARD_TEST_WEBVIEW === "1")
     assert.equal(owners(), before + 1);
     api.original();
   });
+
+test("P23B · explicit model choice shared by chat and a PR trial, including phone layout", async (t) => {
+  const calls = [];
+  const api = await personal(t, {}, (req, res) => {
+    calls.push(req.method);
+    res.end(
+      JSON.stringify(
+        req.url.includes("/files?")
+          ? [{ filename: "a", patch: "+diff sample" }]
+          : {
+              title: "Check",
+              head: { sha: "abc" },
+              base: { sha: "def" },
+              changed_files: 1,
+            },
+      ),
+    );
+  });
+  for (const provider of ["codex", "claude"]) {
+    await api.action(provider, "login", { attempt: crypto.randomUUID() });
+    const { identity } = await api.get(provider);
+    await api.action(provider, "confirm", { identity });
+  }
+  const browser = await chromium.launch({ channel: "chrome" });
+  t.after(() => browser.close());
+  const page = await browser.newPage({
+    viewport: { width: 1270, height: 840 },
+  });
+  const [name, value] = api.cookie.split("=");
+  await page
+    .context()
+    .addCookies([
+      { url: api.origin, name, value, httpOnly: true, sameSite: "Strict" },
+    ]);
+  const errors = [];
+  page.on("pageerror", (err) => errors.push(err.message));
+  const posted = [];
+  page.on("request", (req) => {
+    if (req.method() === "POST" && /\/(trials|assistant)$/.test(req.url()))
+      posted.push(req.postDataJSON());
+  });
+  page.setDefaultTimeout(7500);
+  const button = (name) => page.getByRole("button", { name, exact: true });
+  const source = page.getByRole("group", { name: "Model source" });
+  const select = source.getByRole("combobox");
+  const field = source.getByRole("textbox", { name: "Model", exact: true });
+  await page.goto(api.origin);
+  await page
+    .getByText("owner@example.invalid · plus", { exact: true })
+    .waitFor();
+  await button("Assistant").click();
+  await select.selectOption("claude");
+  await field.fill("chosen");
+  const input = page.getByLabel("Message", { exact: true });
+  await input.fill("Merhaba");
+  await button("Send").click();
+  await page.getByText(/Reply via claude/).waitFor();
+  await select.selectOption("codex");
+  await field.fill("bad model");
+  await input.fill("Tek mesaj");
+  assert(await button("Send").isDisabled());
+  await field.fill("");
+  await input.focus();
+  assert.equal(await field.inputValue(), "default");
+  await button("Send").click();
+  await page.getByText(/Reply via codex/).waitFor();
+  await page.screenshot({ path: "target/personal-chat.png" });
+  await page.setViewportSize({ width: 390, height: 820 });
+  await page.screenshot({ path: "target/personal-390.png" });
+  assert(await source.evaluate((el) => el.scrollWidth <= el.clientWidth));
+  await button("Close assistant").click();
+  await page.reload();
+  await page
+    .getByText("owner@example.invalid · plus", { exact: true })
+    .waitFor();
+  await button("Run trial").first().click();
+  await select.waitFor();
+  assert.equal(await select.inputValue(), "codex");
+  await field.fill("chosen");
+  await page.getByLabel("GitHub repository").fill("org/payment");
+  await page.getByLabel("Pull request number").fill("908");
+  await page.screenshot({ path: "target/personal-trial.png" });
+  assert(
+    await page
+      .getByRole("dialog")
+      .evaluate((el) => el.scrollWidth <= el.clientWidth),
+  );
+  await button("Start review").click();
+  await page.getByText(/Reviewed by codex/).waitFor();
+  assert.deepEqual(
+    posted.map((p) => [p.personal.provider, p.personal.model]),
+    [
+      ["claude", "chosen"],
+      ["codex", "default"],
+      ["codex", "chosen"],
+    ],
+  );
+  assert.equal(posted[1].message, "Tek mesaj");
+  await api.action("codex", "disconnect");
+  await page.reload();
+  await button("Assistant").click();
+  await source.getByRole("alert").waitFor();
+  await input.fill("Yeni mesaj");
+  assert(await button("Send").isDisabled());
+  assert.equal(await select.inputValue(), "codex");
+  assert.deepEqual(errors, []);
+  assert.equal(api.requests.length, 0);
+  assert(calls.length > 0 && calls.every((m) => m === "GET"));
+  api.original();
+});

@@ -1,5 +1,6 @@
 import { useEffect, useId, useRef, useState } from "react";
 import "./project-assistant.css";
+import type { ModelSource } from "./ModelChoice";
 
 import type { Applied, Preview } from "./Shared";
 export const WORKSPACE = "@workspace";
@@ -80,6 +81,7 @@ function describe({ change, impact }: AssistantPlan): string {
  */
 export function ProjectAssistant({
   repo,
+  source,
   close,
   preview,
   applied,
@@ -96,6 +98,7 @@ export function ProjectAssistant({
   showDraft,
 }: {
   repo: string;
+  source: ModelSource;
   close: () => void;
   preview: (
     plan: Preview,
@@ -218,7 +221,7 @@ export function ProjectAssistant({
   }
   async function send() {
     const message = text.trim();
-    if (!message || restoring || pending || reviewing) return;
+    if (!message || restoring || pending || reviewing || !source.ready) return;
     request.current?.abort();
     const controller = new AbortController();
     request.current = controller;
@@ -237,6 +240,7 @@ export function ProjectAssistant({
         headers: { "Content-Type": "application/json" },
         body: JSON.stringify({
           message,
+          personal: source.personal,
           turn: turn.current,
           thread: thread.current,
           prior: plan?.id,
@@ -547,6 +551,7 @@ export function ProjectAssistant({
             </button>
           </div>
         )}
+        {source.field(pending || reviewing || restoring)}
         <textarea
           ref={field}
           aria-label="Message"
@@ -578,7 +583,11 @@ export function ProjectAssistant({
           }}
         />
         <div className="paSend">
-          <p id={sent}>Your provider sees only your message. Omit secrets.</p>
+          <p id={sent}>
+            {source.personal
+              ? "MergeYard sends only your message and fixed instructions to this program. Omit secrets."
+              : "Your provider sees only your message. Omit secrets."}
+          </p>
           {pending ? (
             <button type="button" onClick={stop}>
               Stop
@@ -586,7 +595,7 @@ export function ProjectAssistant({
           ) : (
             <button
               className="primary"
-              disabled={!text.trim() || reviewing || restoring}
+              disabled={!text.trim() || reviewing || restoring || !source.ready}
             >
               Send
             </button>

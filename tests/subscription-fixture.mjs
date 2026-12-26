@@ -26,11 +26,10 @@ export async function personal(t, env = {}, github) {
   mkdirSync(folder, { recursive: true });
   const fixture = readFileSync("tests/cli-fixture.mjs", "utf8");
   for (const program of ["claude", "codex"]) {
-    writeFileSync(
-      join(folder, program),
-      "#!" + process.execPath + "\n" + fixture,
-      { mode: 0o700, flag: "wx" },
-    );
+    writeFileSync(join(folder, program), "#!/usr/bin/env node\n" + fixture, {
+      mode: 0o700,
+      flag: "wx",
+    });
     const external = join(dir, "." + program);
     mkdirSync(external);
     writeFileSync(join(external, "test-session"), "original " + program);

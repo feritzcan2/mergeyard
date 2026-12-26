@@ -30,7 +30,13 @@ const about: Record<Provider, { name: string; tool: string; setup: string }> = {
 };
 const order: Provider[] = ["claude", "codex"];
 
-export function Subscriptions({ signedOut }: { signedOut: () => void }) {
+export function Subscriptions({
+  signedOut,
+  loaded,
+}: {
+  signedOut: () => void;
+  loaded: (accounts: Account[]) => void;
+}) {
   const title = useId();
   const [accounts, setAccounts] = useState<Account[]>();
   const [cleanupFailed, setCleanupFailed] = useState(false);
@@ -70,6 +76,7 @@ export function Subscriptions({ signedOut }: { signedOut: () => void }) {
     if (!alive.current || turn !== latest.current) return;
     // A failed refresh keeps the last known accounts on screen.
     if (next) setAccounts(next);
+    loaded(next ?? []);
     setFailure(problem);
     setLoading(false);
   }
