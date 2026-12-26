@@ -1,13 +1,19 @@
 import "./run-chain.css";
 
-type ChainRun = {
+export type RunLink = {
   id: number;
   parent: number | null;
-  repo: string;
+  repo?: string;
+  merged?: string | null;
+  branchRoot?: string | null;
+  joinedFork?: number | null;
   number: number;
   sha: string | null;
   version: number | null;
   step: string | null;
+};
+type ChainRun = RunLink & {
+  data?: Record<string, string | boolean | number> | null;
   label: string | null;
   state: string;
   answer: number | null;
@@ -15,43 +21,56 @@ type ChainRun = {
 };
 
 /** Same trigger: a step run of the same repository, PR, commit and workflow version. */
-function linked(a: ChainRun, b: ChainRun) {
+function linked(a: RunLink, b: RunLink) {
   return (
+    !!a.step &&
     !!b.step &&
     b.version !== null &&
     a.repo === b.repo &&
+    (a.merged ?? null) === (b.merged ?? null) &&
     a.number === b.number &&
     a.sha === b.sha &&
     a.version === b.version
   );
 }
 
+// Branch roots and the join are siblings. Index the whole execution by each
+// run ID so opening a sibling and selecting the latest run show the same tree.
+export function executions<T extends RunLink>(runs: T[]) {
+  const index = new Map<number, T[]>();
+  for (const run of [...runs].sort((a, b) => a.id - b.id)) {
+    const parent =
+      run.parent !== null && run.parent < run.id ? run.parent : null;
+    const prior = parent === null ? undefined : index.get(parent);
+    const group = prior && linked(run, prior[0]) ? prior : [];
+    group.push(run);
+    index.set(run.id, group);
+    // The snapshot may have dropped the fork itself. Its remaining children
+    // can still be grouped by the missing parent ID.
+    if (parent !== null && !prior) index.set(parent, group);
+  }
+  return index;
+}
+
 function chain(runs: ChainRun[], current: ChainRun) {
-  const rows = [current];
-  const seen = new Set([current.id]);
-  let cut = false;
-  for (let run = current; run.parent !== null;) {
-    const parent = runs.find((r) => r.id === run.parent);
-    if (!parent || seen.has(parent.id) || !linked(current, parent)) {
-      cut = !parent;
-      break;
+  const group = executions(runs).get(current.id) ?? [current];
+  const children = new Map<number | null, ChainRun[]>();
+  for (const run of group) {
+    const siblings = children.get(run.parent) ?? [];
+    siblings.push(run);
+    children.set(run.parent, siblings);
+  }
+  const root = group[0].parent;
+  const rows: { run: ChainRun; depth: number }[] = [];
+  function visit(parent: number | null, depth: number) {
+    for (const run of children.get(parent) ?? []) {
+      const level = depth + (run.branchRoot ? 1 : 0);
+      rows.push({ run, depth: level });
+      if (run.id !== root) visit(run.id, level);
     }
-    seen.add(parent.id);
-    rows.unshift(parent);
-    run = parent;
   }
-  for (let run = current; ;) {
-    const child = runs
-      .filter(
-        (r) => r.parent === run.id && !seen.has(r.id) && linked(current, r),
-      )
-      .sort((a, b) => a.id - b.id)[0];
-    if (!child) break;
-    seen.add(child.id);
-    rows.push(child);
-    run = child;
-  }
-  return { rows, cut };
+  visit(root, 0);
+  return { rows, cut: root !== null && !runs.some((r) => r.id === root) };
 }
 
 function outcome(run: ChainRun) {
@@ -76,38 +95,64 @@ export function RunChain({
 }) {
   if (!current.step || current.version === null) return null;
   const { rows, cut } = chain(runs, current);
-  if (rows.length < 2 && !cut) return null;
+  const outputs = current.data && (
+    <div className="rcData">
+      <h4>Outputs</h4>
+      <dl>
+        {Object.entries(current.data).map(([name, value]) => (
+          <div key={name}>
+            <dt>{name}</dt>
+            <dd>{JSON.stringify(value)}</dd>
+          </div>
+        ))}
+      </dl>
+    </div>
+  );
+  if (rows.length < 2 && !cut) return outputs;
   const total = new Map<string, number>();
-  for (const run of rows) total.set(run.step!, (total.get(run.step!) ?? 0) + 1);
+  for (const { run } of rows)
+    total.set(run.step!, (total.get(run.step!) ?? 0) + 1);
   const count = new Map<string, number>();
   return (
-    <div className="runChain" role="group" aria-label="Workflow chain">
-      <h4>Workflow chain</h4>
-      {cut && <p className="rcNote">Earlier runs are no longer listed.</p>}
-      <ol>
-        {rows.map((run) => {
-          const attempt = (count.get(run.step!) ?? 0) + 1;
-          count.set(run.step!, attempt);
-          const result = outcome(run);
-          return (
-            <li key={run.id}>
-              <button
-                className="rcRow"
-                aria-current={run.id === current.id ? "true" : undefined}
-                onClick={() => select(run.id)}
-              >
-                <i className={run.state} />
-                <b>{run.label || "Step"}</b>
-                <span data-result={result}>{result}</span>
-                <small className="rcMeta">
-                  {total.get(run.step!)! > 1 && "Attempt " + attempt + " · "}
-                  Run #{run.id}
-                </small>
-              </button>
-            </li>
-          );
-        })}
-      </ol>
-    </div>
+    <>
+      {outputs}
+      <div className="runChain" role="group" aria-label="Workflow chain">
+        <h4>Workflow chain</h4>
+        {cut && <p className="rcNote">Earlier runs are no longer listed.</p>}
+        <ol>
+          {rows.map(({ run, depth }) => {
+            const attempt = (count.get(run.step!) ?? 0) + 1;
+            count.set(run.step!, attempt);
+            const result = outcome(run);
+            return (
+              <li key={run.id}>
+                {depth > 0 && (
+                  <div
+                    className="rcBranch"
+                    aria-hidden="true"
+                    style={{ width: Math.min(depth, 4) * 16 }}
+                  />
+                )}
+                <button
+                  className="rcRow"
+                  aria-current={run.id === current.id ? "true" : undefined}
+                  onClick={() => select(run.id)}
+                >
+                  <i className={run.state} />
+                  <b title={run.label ?? undefined}>{run.label || "Step"}</b>
+                  <span data-result={result}>{result}</span>
+                  <small className="rcMeta">
+                    {run.branchRoot && "Parallel branch · "}
+                    {run.joinedFork != null && "Join · "}
+                    {total.get(run.step!)! > 1 && "Attempt " + attempt + " · "}
+                    Run #{run.id}
+                  </small>
+                </button>
+              </li>
+            );
+          })}
+        </ol>
+      </div>
+    </>
   );
 }

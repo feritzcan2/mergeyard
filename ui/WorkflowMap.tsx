@@ -1,5 +1,6 @@
 import { useId, useState, type ReactNode } from "react";
 import type { Graph, Step } from "./Workflow";
+import { executions, type RunLink } from "./RunChain";
 import "./workflow-map.css";
 
 export function mergeTriggers(graph: Graph) {
@@ -7,14 +8,7 @@ export function mergeTriggers(graph: Graph) {
   return Array.isArray(merged) ? merged : merged ? [merged] : [];
 }
 
-export type MapRun = {
-  id: number;
-  parent: number | null;
-  number: number;
-  version: number | null;
-  step: string | null;
-  merged?: string | null;
-  sha: string | null;
+export type MapRun = RunLink & {
   answer: number | null;
   automatic: number;
   label?: string | null;
@@ -29,6 +23,7 @@ type Props = {
     step: Step,
     latest: MapRun | undefined,
     trigger: string,
+    join?: string,
   ) => ReactNode;
   selectRun: (id: number) => void;
 };
@@ -37,6 +32,7 @@ const descriptions = {
   dotnet: ".NET tests",
   approval: "Human approval",
   condition: "Condition",
+  parallel: "Parallel",
   wait: "Wait",
   notify: "Slack message",
   proposal: "Open draft PR",
@@ -55,6 +51,8 @@ const paths = {
   approval: "M16 8a4 4 0 1 1-8 0 4 4 0 0 1 8 0ZM4 21c0-8 16-8 16 0",
   notify: "M3 4h18v13H9l-6 4Zm5 5h8m-8 4h5",
   condition: "M12 2 22 12 12 22 2 12ZM9 12l2 2 4-4",
+  parallel:
+    "M3 12h18M8 12V6q0-2 2-2h11M8 12v6q0 2 2 2h11m-3-3 3 3-3 3m0-14 3 3-3 3m0-14 3 3-3 3",
   check: "M2 12h5l4-8 4 16 3-8h4",
   retry: "M20 5v5h-5m5 0a8 8 0 1 0-1 7",
 };
@@ -164,6 +162,13 @@ function Activity({
   const no = runs.filter((r) => r.answer === 0).length - retrying.length;
   const counts = [
     [runs.filter((r) => r.answer === 1).length, "passed", "ok"],
+    [
+      step.agent === "parallel"
+        ? runs.filter((r) => r.state === "Done").length
+        : 0,
+      "joined",
+      "ok",
+    ],
     [retrying.length, "retrying", "live"],
     [active.length, step.agent === "read" ? "checking" : "running", "live"],
     [runs.filter((r) => r.state === "Queued").length, "queued", ""],
@@ -213,7 +218,7 @@ function Activity({
   );
 }
 
-// Runs arrive newest first. Follow only the most recent chain for each PR.
+// Runs arrive newest first. Follow the most recent execution for each PR.
 // A repeated step updates its attempt count, not the number of changes.
 function recent(runs: MapRun[], version: number, branch?: string) {
   const included = runs.filter(
@@ -223,7 +228,7 @@ function recent(runs: MapRun[], version: number, branch?: string) {
       r.step &&
       (r.merged ?? undefined) === branch,
   );
-  const byId = new Map(included.map((r) => [r.id, r]));
+  const groups = executions(included);
   const seen = new Set<number>();
   const byStep = new Map<string, Attempt[]>();
   for (const latest of included) {
@@ -231,17 +236,10 @@ function recent(runs: MapRun[], version: number, branch?: string) {
     seen.add(latest.number);
     if (latest.state === "Superseded") continue;
     const attempts = new Map<string, Attempt>();
-    let cursor: MapRun | undefined = latest;
-    while (
-      cursor?.step &&
-      cursor.sha === latest.sha &&
-      cursor.number === latest.number
-    ) {
-      const prior = attempts.get(cursor.step);
-      if (prior) prior.attempt++;
-      else attempts.set(cursor.step, { ...cursor, attempt: 1 });
-      if (cursor.parent === null || cursor.parent >= cursor.id) break;
-      cursor = byId.get(cursor.parent);
+    for (const run of groups.get(latest.id) ?? []) {
+      if (!run.step) continue;
+      const attempt = (attempts.get(run.step)?.attempt ?? 0) + 1;
+      attempts.set(run.step, { ...run, attempt });
     }
     for (const [id, run] of attempts) {
       const group = byStep.get(id) ?? [];
@@ -251,7 +249,7 @@ function recent(runs: MapRun[], version: number, branch?: string) {
   }
   return byStep;
 }
-type Path = "yes" | "no" | "next" | "start";
+type Path = "yes" | "no" | "next" | "start" | "join";
 function way(route: Path, ...leads: ReactNode[]) {
   return (
     <li className="line-way" data-route={route}>
@@ -295,6 +293,7 @@ export function WorkflowMap({
       selection?.entry === lane ? byId.get(selection.id) : undefined;
     const activity = recent(runs, version, branch);
     const seen = new Set<string>();
+    let selectedJoin: string | undefined;
     const choose = (id: string) => select({ entry: lane, id });
     const cardId = (id: string) => mapId + "-card-" + lane + "-" + id;
     function follow(id: string) {
@@ -306,10 +305,29 @@ export function WorkflowMap({
     const label = branch ? "Merged to " + branch : "Pull request opened";
     // Expand a shared destination once per trigger. Further edges are links,
     // including the return from a retry, so the graph stays bounded.
-    function lead(id: string | null, source?: Step, after?: number): ReactNode {
+    function lead(
+      id: string | null,
+      {
+        join,
+        source,
+        after,
+        fork,
+      }: { join?: string; source?: Step; after?: number; fork?: Step } = {},
+    ): ReactNode {
       const s = id ? byId.get(id) : undefined;
       const key = (after ? "after:" : "to:") + id;
       const retry = source?.retry;
+      // Both an explicit edge to the join and an implicit end contribute to
+      // the same connector. Only the fork draws the destination card.
+      if (join && (!id || id === join)) {
+        return (
+          <li
+            key={key}
+            className="line-lead line-return"
+            aria-label={"Join " + (byId.get(join)?.name ?? join)}
+          />
+        );
+      }
       const recap = after && (
         <span className="line-after">
           After {after} {after === 1 ? "retry" : "retries"}
@@ -351,23 +369,37 @@ export function WorkflowMap({
               ? "live"
               : "";
       const selected = picked === s;
+      if (selected) selectedJoin = join;
+      const parallel = s.agent === "parallel";
+      const outputs = Object.keys(s.outputs ?? {}).join(", ");
       const terminal =
         s.agent === "notify" || s.agent === "proposal" || s.agent === "wait";
       const loops = source && retry && s.yes === source.id && !s.no && !s.retry;
+      const returns =
+        join &&
+        (!s.yes || s.yes === join) &&
+        !s.retry &&
+        (terminal || !s.no || s.no === join);
       const yes =
+        !parallel &&
         !loops &&
-        s.yes &&
-        way(s.agent === "wait" ? "next" : "yes", lead(s.yes));
+        (s.yes || join) &&
+        way(
+          returns || s.agent === "wait" ? "next" : "yes",
+          lead(s.yes, { join }),
+        );
       const no =
+        !parallel &&
+        !returns &&
         !terminal &&
-        !loops &&
+        (!loops || join) &&
         (s.retry
           ? way(
               "no",
-              lead(s.retry.target, s),
-              s.no && lead(s.no, undefined, s.retry.limit),
+              lead(s.retry.target, { join, source: s }),
+              (s.no || join) && lead(s.no, { join, after: s.retry.limit }),
             )
-          : way("no", lead(s.no)));
+          : way("no", lead(s.no, { join })));
       return (
         <li
           key={key}
@@ -391,6 +423,18 @@ export function WorkflowMap({
                 id={mapId + "-info-" + lane + "-" + s.id}
               >
                 {recap}
+                {s.subflow && (
+                  <span className="line-subflow">
+                    {s.id === s.subflow.instance
+                      ? "↳ " + s.subflow.name + " · v" + s.subflow.version
+                      : s.subflow.name}
+                  </span>
+                )}
+                {fork && (
+                  <span className="line-join">
+                    Join · All {fork.branches?.length} branches
+                  </span>
+                )}
                 <Owner
                   step={s}
                   color={
@@ -401,11 +445,25 @@ export function WorkflowMap({
                         : 0
                   }
                 />
+                {parallel && (
+                  <span className="line-join">
+                    {s.branches?.length} branches
+                  </span>
+                )}
+                {outputs && (
+                  <span className="line-outputs" title={outputs}>
+                    Outputs · {outputs}
+                  </span>
+                )}
                 {s.retry && (
                   <span className="line-retry">
                     No → {byId.get(s.retry.target)?.name || s.retry.target} ×
                     {s.retry.limit}, then{" "}
-                    {s.no ? byId.get(s.no)?.name || s.no : "End"}
+                    {s.no
+                      ? byId.get(s.no)?.name || s.no
+                      : join
+                        ? byId.get(join)?.name || join
+                        : "End"}
                   </span>
                 )}
                 {loops && (
@@ -422,19 +480,41 @@ export function WorkflowMap({
                 />
               </span>
             </button>
-            {((loops && !terminal) ||
-              (!s.yes && (!terminal || s.agent === "wait"))) && (
-              <div className="line-outcomes">
-                <span className={"line-end" + (loops ? " negative" : "")}>
-                  {loops
-                    ? "No · End"
-                    : s.agent === "wait"
-                      ? "End"
-                      : "Yes · End"}
-                </span>
-              </div>
-            )}
+            {!parallel &&
+              !join &&
+              ((loops && !terminal) ||
+                (!s.yes && (!terminal || s.agent === "wait"))) && (
+                <div className="line-outcomes">
+                  <span className={"line-end" + (loops ? " negative" : "")}>
+                    {loops
+                      ? "No · End"
+                      : s.agent === "wait"
+                        ? "End"
+                        : "Yes · End"}
+                  </span>
+                </div>
+              )}
           </div>
+          {parallel && (
+            <>
+              <ul
+                className="line-ways line-branches"
+                role="list"
+                aria-label="Parallel branches"
+              >
+                {s.branches?.map((id) => (
+                  <li key={id} className="line-way" data-route="branch">
+                    <ul className="line-leads" role="list">
+                      {lead(id, { join: s.join })}
+                    </ul>
+                  </li>
+                ))}
+              </ul>
+              <ul className="line-ways" role="list">
+                {way("join", lead(s.join ?? null, { join, fork: s }))}
+              </ul>
+            </>
+          )}
           {(yes || no) && (
             <ul className="line-ways" role="list">
               {yes}
@@ -485,6 +565,7 @@ export function WorkflowMap({
             picked,
             activity.get(picked.id)?.[0],
             branch ? "Merged into " + branch : "Pull request opened",
+            selectedJoin,
           )}
       </details>
     );
