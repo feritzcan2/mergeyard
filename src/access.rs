@@ -98,6 +98,10 @@ pub fn exchange(
                         "UPDATE personal_runs SET device=? WHERE device=?",
                         params![device, old],
                     )?;
+                    tx.execute(
+                        "UPDATE manual_chains SET device=? WHERE device=?",
+                        params![device, old],
+                    )?;
                     profile
                 } else {
                     uuid::Uuid::new_v4().to_string()
@@ -166,6 +170,15 @@ pub fn filter(app: &App, user: Access, snapshot: &mut Value) -> rusqlite::Result
     if user.admin() {
         snapshot["connections"] = crate::connections::summary();
         let db = app.db.0.lock().unwrap();
+        let mut owns = db.prepare("SELECT device=? FROM manual_chains WHERE run=?")?;
+        if let Some(runs) = snapshot["runs"].as_array_mut() {
+            for run in runs {
+                if let Some(root) = run["manualChain"].as_i64() {
+                    run["manualOwner"] =
+                        json!(owns.query_row(params![user.device, root], |r| r.get::<_, bool>(0))?);
+                }
+            }
+        }
         let (ram, cores) = crate::platform::resources();
         let (pending,active,waiting,slots)=db.query_row("SELECT count(*) FILTER(WHERE state='Queued'),count(*) FILTER(WHERE state IN ('Preparing','Reviewing','Sending','Publishing')),count(*) FILTER(WHERE state='Waiting'),(SELECT count(*) FROM reservations) FROM runs",[],|r|Ok((r.get::<_,i64>(0)?,r.get::<_,i64>(1)?,r.get::<_,i64>(2)?,r.get::<_,i64>(3)?)))?;
         let (blocked,uncertain)=db.query_row("SELECT (SELECT count(*) FROM runs WHERE state='Blocked'),(SELECT count(*) FROM runs WHERE state='Uncertain')+(SELECT count(*) FROM effects WHERE state='Uncertain')",[],|r|Ok((r.get::<_,i64>(0)?,r.get::<_,i64>(1)?)))?;
@@ -191,6 +204,7 @@ pub fn filter(app: &App, user: Access, snapshot: &mut Value) -> rusqlite::Result
                         fields.remove("data");
                         fields.remove("provider");
                         fields.remove("personalModel");
+                        fields.remove("manualChain");
                         fields.remove("canPublish");
                         if matches!(row["agent"].as_str(), Some("notify" | "approval")) {
                             row["result"] = Value::Null;

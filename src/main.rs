@@ -230,6 +230,7 @@ where
         .route("/api/v1/runs/{id}/answer", post(workflow::answer))
         .route("/api/v1/runs/{id}/decision", post(api::decision))
         .route("/api/v1/step-trials", post(workflow::trial))
+        .route("/api/v1/workflow-trials", post(workflow::manual::start))
         .route(
             "/api/v1/runs/{id}/accept-trial",
             post(workflow::trials::accept),

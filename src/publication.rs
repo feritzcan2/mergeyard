@@ -85,12 +85,24 @@ impl Store {
         decision: &str,
         device: &str,
     ) -> rusqlite::Result<bool> {
+        let manual = crate::workflow::manual::owner(tx, id)?;
+        if let Some(owner) = &manual
+            && (decision != "resume"
+                || device != owner
+                || crate::changes::verify_admin(tx, device).is_err())
+        {
+            return Ok(false);
+        }
         if let Some(binding) = crate::subscriptions::Binding::read(tx, id)?
-            && (decision != "retry-assignment" || !binding.available(tx, device))
+            && ((manual.is_none() && decision != "retry-assignment")
+                || !binding.available(tx, device))
         {
             return Ok(false);
         }
         let count=match decision{
+           "resume" if manual.is_some()=>tx.execute("UPDATE runs SET state='Queued',result=NULL,updated=unixepoch()
+                WHERE id=? AND state IN ('Interrupted','Blocked') AND sha IS NOT NULL
+                  AND EXISTS(SELECT 1 FROM bindings WHERE run=id AND answer IS NULL)", [id])?,
            "retry-assignment"=>tx.execute("UPDATE runs SET state='Queued',result=NULL,sha=NULL,updated=unixepoch() WHERE id=? AND id IN(SELECT run FROM assignments) AND state IN ('Interrupted','Blocked')",[id])?,
            "notice-confirm"|"notice-dismiss"=>{
              let confirmed=decision=="notice-confirm";

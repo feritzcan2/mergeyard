@@ -171,6 +171,7 @@ async fn review(client: &Client, db: &Store, job: &Job) -> Result<Decision, Issu
         }
     };
     let step = db.step(job.id).map_err(|_| STORAGE)?;
+    let manual = crate::workflow::manual::check_worker(db, job.id)?;
     if step
         .as_ref()
         .is_some_and(|s| s.check_provider(personal.as_ref()).is_err())
@@ -203,6 +204,9 @@ async fn review(client: &Client, db: &Store, job: &Job) -> Result<Decision, Issu
     let pr = request_json(gh(""), GITHUB, check_step.is_some() || timer).await?;
     let branch = db.merged_branch(job.id).map_err(|_| STORAGE)?;
     let target = |pr: &Value| {
+        if manual && !crate::workflow::manual::eligible(pr, &job.repo, job.number) {
+            return None;
+        }
         crate::checks::target(pr, branch.as_deref()).map(|(h, b)| (h.to_string(), b.to_string()))
     };
     let stale = ("stale", "Review target changed.");
@@ -312,9 +316,10 @@ async fn review(client: &Client, db: &Store, job: &Job) -> Result<Decision, Issu
     }
     let check = || async {
         let current = read(gh(""), GITHUB).await?;
-        if crate::checks::target(&current, branch.as_deref()) != Some((sha, base.as_str()))
-            || changed(&current)
-        {
+        if manual {
+            crate::workflow::manual::check_worker(db, job.id)?;
+        }
+        if target(&current).is_none_or(|(h, b)| h != head || b != base) || changed(&current) {
             return Err(("stale", "The pull request changed. Start a new trial."));
         }
         Ok(())

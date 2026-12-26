@@ -173,7 +173,8 @@ impl Store {
             return Ok(vec![]);
         }
         let trial = self.0.lock().unwrap().query_row(
-            "SELECT NOT EXISTS(SELECT 1 FROM automatic WHERE run=?)",
+            "SELECT NOT EXISTS(SELECT 1 FROM automatic WHERE run=?1)
+             AND NOT EXISTS(SELECT 1 FROM manual_chains WHERE run=?1)",
             [id],
             |r| r.get::<_, bool>(0),
         )?;

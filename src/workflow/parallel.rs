@@ -209,10 +209,12 @@ fn arrive(
     // Trial previews, errors and in-flight work never count as decisions.
     let count: usize = tx.query_row(
         "SELECT count(*) FROM parallel_branches p
-         JOIN runs f ON f.id=p.fork JOIN bindings fb ON fb.run=f.id JOIN automatic fa ON fa.run=f.id
-         JOIN runs t ON t.id=p.tip JOIN bindings tb ON tb.run=t.id JOIN automatic ta ON ta.run=t.id
+         JOIN runs f ON f.id=p.fork JOIN bindings fb ON fb.run=f.id LEFT JOIN automatic fa ON fa.run=f.id LEFT JOIN manual_chains fm ON fm.run=f.id
+         JOIN runs t ON t.id=p.tip JOIN bindings tb ON tb.run=t.id LEFT JOIN automatic ta ON ta.run=t.id LEFT JOIN manual_chains tm ON tm.run=t.id
          WHERE f.id=? AND f.state='Waiting' AND fb.workflow=? AND tb.workflow=fb.workflow
-          AND t.repo=f.repo AND t.number=f.number AND t.sha=f.sha AND ta.base=fa.base
+          AND t.repo=f.repo AND t.number=f.number AND t.sha=f.sha AND (
+              (ta.base=fa.base AND fm.run IS NULL AND tm.run IS NULL)
+              OR (ta.run IS NULL AND fa.run IS NULL AND fm.root=tm.root AND fm.device=tm.device AND fm.base=tm.base))
           AND t.state='Done' AND tb.answer IS NOT NULL",
         params![fork, version],
         |r| r.get(0),
