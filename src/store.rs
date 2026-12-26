@@ -44,6 +44,8 @@ impl Store {
           CREATE TABLE IF NOT EXISTS projects(repo TEXT PRIMARY KEY, publish INTEGER NOT NULL DEFAULT 0);
           CREATE TABLE IF NOT EXISTS runs(id INTEGER PRIMARY KEY, repo TEXT NOT NULL REFERENCES projects, number INTEGER NOT NULL, request TEXT UNIQUE NOT NULL, sha TEXT, title TEXT, state TEXT NOT NULL, result TEXT, created INTEGER NOT NULL DEFAULT(unixepoch()), updated INTEGER NOT NULL DEFAULT(unixepoch()));
           CREATE TABLE IF NOT EXISTS problems(repo TEXT,code TEXT,detail TEXT,run INTEGER REFERENCES runs,hits INTEGER NOT NULL DEFAULT 1,PRIMARY KEY(repo,code));
+          CREATE TABLE IF NOT EXISTS runners(repo TEXT PRIMARY KEY,vm TEXT NOT NULL UNIQUE,state TEXT NOT NULL);
+          CREATE TABLE IF NOT EXISTS commands(run INTEGER PRIMARY KEY,setup INTEGER NOT NULL);
           CREATE TABLE IF NOT EXISTS policies(repo TEXT PRIMARY KEY,enabled INTEGER NOT NULL,version INTEGER NOT NULL DEFAULT 1,seeded INTEGER NOT NULL DEFAULT 0,error TEXT);
           CREATE TABLE IF NOT EXISTS seen(repo TEXT,number INTEGER,sha TEXT, PRIMARY KEY(repo,number,sha));
           CREATE TABLE IF NOT EXISTS automatic(run INTEGER PRIMARY KEY,base TEXT NOT NULL,version INTEGER NOT NULL,publish INTEGER NOT NULL);
@@ -81,7 +83,7 @@ impl Store {
         Ok(id)
     }
     pub fn claim(&self) -> Result<Option<Job>> {
-        self.0.lock().unwrap().query_row("UPDATE runs SET state='Preparing',updated=unixepoch() WHERE id=(SELECT id FROM runs WHERE state='Queued' ORDER BY id LIMIT 1) RETURNING id,repo,number",[],|r|Ok(Job{id:r.get(0)?,repo:r.get(1)?,number:r.get(2)?})).optional()
+        self.0.lock().unwrap().query_row("UPDATE runs SET state='Preparing',updated=unixepoch() WHERE id=(SELECT id FROM runs WHERE state='Queued' AND id NOT IN (SELECT run FROM commands) ORDER BY id LIMIT 1) RETURNING id,repo,number",[],|r|Ok(Job{id:r.get(0)?,repo:r.get(1)?,number:r.get(2)?})).optional()
     }
     pub fn pin(&self, id: i64, sha: &str, title: &str, base: &str) -> Result<bool> {
         Ok(self.0.lock().unwrap().execute("UPDATE runs SET sha=?,title=?,state='Reviewing',updated=unixepoch() WHERE id=? AND state='Preparing' AND (sha IS NULL OR (sha=? AND EXISTS(SELECT 1 FROM automatic WHERE run=id AND base=?)))",params![sha,title,id,sha,base])?==1)
@@ -119,7 +121,7 @@ impl Store {
             if code=="stale" && tx.execute("UPDATE runs SET state='Superseded' WHERE id=? AND id IN (SELECT run FROM automatic)",[job.id])?>0{return tx.commit()}
             tx.execute("INSERT INTO problems(repo,code,detail,run) VALUES(?,?,?,?) ON CONFLICT(repo,code) DO UPDATE SET hits=hits+1,run=excluded.run,detail=excluded.detail",params![job.repo,format!("{code}-{}",job.number),detail,job.id])?;
         } else {
-            tx.execute("DELETE FROM problems WHERE repo=? AND code NOT LIKE 'publication-%' AND run IN (SELECT id FROM runs WHERE number=? AND id<=?)",params![job.repo,job.number,job.id])?;
+            tx.execute("DELETE FROM problems WHERE repo=? AND code NOT LIKE 'publication-%' AND run IN (SELECT id FROM runs WHERE number=? AND id<=? AND (id IN (SELECT run FROM commands))=(? IN (SELECT run FROM commands)))",params![job.repo,job.number,job.id,job.id])?;
         }
         tx.commit()
     }
@@ -153,9 +155,9 @@ impl Store {
         };
         Ok(
             json!({"cursor":db.query_row("SELECT coalesce(max(seq),0) FROM events",[],|r|r.get::<_,i64>(0))?,
-         "projects":query("SELECT repo,publish,enabled,seeded,error FROM projects LEFT JOIN policies USING(repo) ORDER BY repo")?,
-         "runs":query("SELECT id,repo,number,title,sha,state,result,created,updated,(SELECT state FROM effects WHERE run=id) AS delivery,EXISTS(SELECT 1 FROM automatic WHERE run=id) AS automatic FROM runs ORDER BY id DESC LIMIT 200")?,
-         "problems":query("SELECT p.*,r.number,EXISTS(SELECT 1 FROM automatic WHERE run=r.id) AS automatic,(SELECT state FROM effects WHERE run=r.id) AS delivery FROM problems p JOIN runs r ON r.id=p.run ORDER BY run DESC")?}),
+         "projects":query("SELECT repo,publish,enabled,seeded,error,runners.state AS runner FROM projects LEFT JOIN policies USING(repo) LEFT JOIN runners USING(repo) ORDER BY repo")?,
+         "runs":query("SELECT id,repo,number,title,sha,state,result,created,updated,(SELECT setup FROM commands WHERE run=id) AS setup,(SELECT state FROM effects WHERE run=id) AS delivery,EXISTS(SELECT 1 FROM automatic WHERE run=id) AS automatic FROM runs ORDER BY id DESC LIMIT 200")?,
+         "problems":query("SELECT p.*,r.number,(SELECT setup FROM commands WHERE run=r.id) AS setup,EXISTS(SELECT 1 FROM automatic WHERE run=r.id) AS automatic,(SELECT state FROM effects WHERE run=r.id) AS delivery FROM problems p JOIN runs r ON r.id=p.run ORDER BY run DESC")?}),
         )
     }
 }

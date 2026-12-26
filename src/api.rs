@@ -84,3 +84,22 @@ pub async fn decision(
         _ => StatusCode::INTERNAL_SERVER_ERROR,
     }
 }
+pub async fn command(
+    State(app): State<App>,
+    Json(data): Json<crate::runner::Request>,
+) -> Result<Json<Value>, StatusCode> {
+    if !data.approve || (data.setup != (data.trial.number == 0)) {
+        return Err(StatusCode::BAD_REQUEST);
+    }
+    let mut check = data.trial.clone();
+    check.number = 1;
+    if !check.valid() {
+        return Err(StatusCode::BAD_REQUEST);
+    }
+    let id = app
+        .db
+        .command(data)
+        .map_err(|_| StatusCode::INTERNAL_SERVER_ERROR)?
+        .ok_or(StatusCode::CONFLICT)?;
+    Ok(Json(json!({"id":id})))
+}

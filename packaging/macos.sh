@@ -25,5 +25,12 @@ cat > "$dir/Info.plist" <<'PLIST'
 PLIST
 identity=${MERGEON_SIGN_IDENTITY:--}
 codesign --force --options runtime --sign "$identity" "$dir/MacOS/mergeon-engine"
+lima_root=${LIMA_PREFIX:-/opt/homebrew/opt/lima}
+lima="$dir/Resources/lima"
+mkdir -p "$lima/bin" "$lima/share/lima"
+install -m 755 "$lima_root/bin/limactl" "$lima/bin/limactl"
+cp "$lima_root/LICENSE" "$lima_root/NOTICE" "$lima"
+cp -R "$lima_root/share/lima/templates" "$lima/share/lima/"
+codesign --force --options runtime --entitlements packaging/lima.plist --sign "$identity" "$lima/bin/limactl"
 codesign --force --options runtime --sign "$identity" "$app"
 codesign --verify --deep --strict "$app"

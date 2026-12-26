@@ -1,7 +1,9 @@
 mod api;
+mod feed;
 mod platform;
 mod publication;
 mod review;
+mod runner;
 mod store;
 use axum::{
     Json, Router,
@@ -140,6 +142,7 @@ async fn main() -> std::io::Result<()> {
     };
     let tickets = app.tickets.clone();
     tokio::spawn(platform::pair(socket, origin, move || issue(&tickets, 120)));
+    tokio::spawn(runner::work(app.db.clone()));
     tokio::spawn(publication::work(app.db.clone()));
     for _ in 0..2 {
         tokio::spawn(review::work(app.db.clone()));
@@ -149,6 +152,7 @@ async fn main() -> std::io::Result<()> {
         .route("/api/v1/events", get(api::events))
         .route("/api/v1/runs/{id}/decision", post(api::decision))
         .route("/api/v1/policy", post(api::policy))
+        .route("/api/v1/commands", post(api::command))
         .route("/api/v1/trials", post(api::trial))
         .route("/api/v1/runs/{id}/cancel", post(api::cancel))
         .route(

@@ -80,3 +80,115 @@ pub async fn listen() -> io::Result<tokio::net::TcpListener> {
     }
     Ok(socket)
 }
+
+pub fn lima() -> tokio::process::Command {
+    let packaged = env::current_exe()
+        .unwrap()
+        .parent()
+        .unwrap()
+        .join("../Resources/lima/bin/limactl");
+    let program = if packaged.is_file() {
+        packaged
+    } else {
+        PathBuf::from("limactl")
+    };
+    let mut cmd = tokio::process::Command::new(program);
+    cmd.env_clear()
+        .env(
+            "PATH",
+            "/opt/homebrew/bin:/usr/local/bin:/usr/bin:/bin:/usr/sbin:/sbin",
+        )
+        .env("HOME", env::var_os("HOME").unwrap())
+        .env("LIMA_HOME", lima_home())
+        .current_dir("/")
+        .kill_on_drop(true);
+    cmd
+}
+pub fn lima_home() -> PathBuf {
+    #[cfg(debug_assertions)]
+    if let Some(path) = env::var_os("MERGEON_TEST_LIMA_HOME") {
+        return path.into();
+    }
+    home().join("lima")
+}
+pub fn virtualized() -> bool {
+    cfg!(target_os = "macos")
+        || fs::OpenOptions::new()
+            .read(true)
+            .write(true)
+            .open("/dev/kvm")
+            .is_ok()
+}
+pub async fn guest(args: &[&str], input: Vec<u8>) -> Result<String, String> {
+    use std::process::Stdio;
+    use tokio::io::AsyncReadExt;
+    async fn tail(mut pipe: impl AsyncReadExt + Unpin) -> io::Result<String> {
+        let mut bytes = Vec::new();
+        let mut buffer = [0; 8192];
+        loop {
+            let len = pipe.read(&mut buffer).await?;
+            if len == 0 {
+                break;
+            }
+            bytes.extend_from_slice(&buffer[..len]);
+            if bytes.len() > 65536 {
+                bytes.drain(..32768);
+            }
+        }
+        Ok(String::from_utf8_lossy(&bytes).into_owned())
+    }
+    let mut child = lima()
+        .args(args)
+        .stdin(Stdio::piped())
+        .stdout(Stdio::piped())
+        .stderr(Stdio::piped())
+        .spawn()
+        .map_err(|_| "Lima is unavailable. Check the installation.".to_string())?;
+    let mut stdin = child.stdin.take().unwrap();
+    let out = child.stdout.take().unwrap();
+    let err = child.stderr.take().unwrap();
+    let (status, stdout, stderr, write) =
+        tokio::join!(child.wait(), tail(out), tail(err), async move {
+            stdin.write_all(&input).await
+        });
+    let stdout = stdout.unwrap_or_default();
+    let stderr = stderr.unwrap_or_default();
+    if status.is_ok_and(|s| s.success()) && write.is_ok() {
+        Ok(stdout)
+    } else {
+        Err(format!("{stdout}\n{stderr}"))
+    }
+}
+pub async fn forward(vm: &str, port: u16) -> Result<tokio::process::Child, String> {
+    let mut child = tokio::process::Command::new("/usr/bin/ssh")
+        .env_clear()
+        .env("PATH", "/usr/bin:/bin")
+        .arg("-F")
+        .arg(lima_home().join(vm).join("ssh.config"))
+        .args([
+            "-S",
+            "none",
+            "-o",
+            "ControlMaster=no",
+            "-o",
+            "ExitOnForwardFailure=yes",
+            "-o",
+            "BatchMode=yes",
+            "-N",
+            "-R",
+            &format!("127.0.0.1:{port}:127.0.0.1:{port}"),
+            &format!("lima-{vm}"),
+        ])
+        .kill_on_drop(true)
+        .spawn()
+        .map_err(|_| "Cannot open runner package tunnel")?;
+    tokio::time::sleep(std::time::Duration::from_millis(450)).await;
+    if child
+        .try_wait()
+        .map_err(|_| "Check package tunnel")?
+        .is_some()
+    {
+        return Err("Could not start package tunnel".into());
+    }
+    Ok(child)
+}

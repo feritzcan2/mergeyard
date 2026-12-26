@@ -7,6 +7,7 @@ declare global {
   }
 }
 type Run = {
+  setup: number | null;
   automatic: number;
   delivery: string | null;
   id: number;
@@ -19,6 +20,7 @@ type Run = {
   sha: string | null;
 };
 type Problem = {
+  setup: number | null;
   automatic: number;
   delivery: string | null;
   repo: string;
@@ -37,6 +39,7 @@ type Snapshot = {
     publish: number;
     error: string | null;
     seeded: number;
+    runner: string | null;
   }[];
   problems: Problem[];
 };
@@ -191,6 +194,25 @@ function App() {
     select(undefined);
     setError("");
   };
+  function command(repo: string, number: number, setup: boolean) {
+    if (
+      !confirm(
+        setup
+          ? "Create a dedicated Ubuntu VM with 4 CPUs, 8 GiB RAM and 64 GiB disk? This installs Git, Docker, Compose and .NET 10.0.302 as root inside the VM."
+          : "Run this trusted PR’s .NET build and tests with network access in the project VM? Only use code you trust.",
+      )
+    )
+      return;
+    send(
+      "commands",
+      { repo, number, key: crypto.randomUUID(), setup, approve: true },
+      ({ id }) => {
+        go(0);
+        setFilter("");
+        select(id);
+      },
+    );
+  }
   function start(project = "", pr = "") {
     setRepo(project);
     setNumber(pr);
@@ -278,8 +300,18 @@ function App() {
                 <div>
                   <h3>{r.title || r.repo + " #" + r.number}</h3>
                   <small>
-                    {r.repo} #{r.number} · PR review ·{" "}
-                    {r.automatic ? r.delivery || "Auto" : "Trial"}
+                    {r.repo} {r.number > 0 ? "#" + r.number : ""} ·{" "}
+                    {r.setup === null
+                      ? "PR review"
+                      : r.setup
+                        ? "Setup"
+                        : "Unit tests"}{" "}
+                    ·{" "}
+                    {r.setup !== null
+                      ? "Runner"
+                      : r.automatic
+                        ? r.delivery || "Auto"
+                        : "Trial"}
                   </small>
                 </div>
                 <span className={r.state}>{r.state}</span>
@@ -303,7 +335,11 @@ function App() {
                     {p.hits === 1 ? "" : "s"}
                   </small>
                 </div>
-                {p.automatic ? (
+                {p.setup !== null ? (
+                  <button onClick={() => command(p.repo, p.number, !!p.setup)}>
+                    Retry {p.setup ? "setup" : "tests"}
+                  </button>
+                ) : p.automatic ? (
                   <>
                     {p.delivery === "Uncertain" && (
                       <button
@@ -366,6 +402,12 @@ function App() {
                         : "Manual trials only")}
                   </small>
                 </div>
+                <button
+                  disabled={busy || p.runner === "Busy"}
+                  onClick={() => command(p.repo, 0, true)}
+                >
+                  {p.runner ? "Runner · " + p.runner : "Create runner"}
+                </button>
                 <select
                   aria-label={"Automation for " + p.repo}
                   value={p.publish ? "publish" : p.enabled ? "watch" : "off"}
@@ -430,6 +472,19 @@ function App() {
                 {current.repo} #{current.number} · {current.sha?.slice(0, 8)}
               </p>
               <span className={current.state}>{current.state}</span>
+              {current.number > 0 &&
+                projects.some(
+                  (p) =>
+                    p.repo === current.repo &&
+                    ["Stopped", "Ready", "Busy"].includes(p.runner || ""),
+                ) && (
+                  <button
+                    disabled={busy}
+                    onClick={() => command(current.repo, current.number, false)}
+                  >
+                    Run .NET tests
+                  </button>
+                )}
               <pre>{current.result || "Waiting for the review…"}</pre>
               {["Preparing", "Reviewing", "Queued"].includes(current.state) ? (
                 <button
@@ -441,9 +496,13 @@ function App() {
                 </button>
               ) : (
                 <button
-                  onClick={() => start(current.repo, String(current.number))}
+                  onClick={() =>
+                    current.setup !== null
+                      ? command(current.repo, current.number, !!current.setup)
+                      : start(current.repo, String(current.number))
+                  }
                 >
-                  Run again
+                  {current.setup !== null ? "Run again" : "Run review trial"}
                 </button>
               )}
             </div>
