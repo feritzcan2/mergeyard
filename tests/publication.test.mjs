@@ -4,7 +4,7 @@ import { createServer } from "node:http";
 import assert from "node:assert/strict";
 import { setTimeout as delay } from "node:timers/promises";
 
-test("P03 P09 — opt-in, restart after posting, cancellation and head race", async (t) => {
+test("P03 P09 P14 — opt-in, restart after posting, cancellation and head race", async (t) => {
   let head = "old",
     pending = false,
     change = false,
@@ -107,6 +107,11 @@ test("P03 P09 — opt-in, restart after posting, cancellation and head race", as
     }
     assert.fail("timeout " + JSON.stringify(s));
   };
+  const empty = await wait(() => true);
+  assert.deepEqual(empty.projects, []);
+  assert.deepEqual(empty.runs, []);
+  assert.deepEqual(empty.problems, []);
+  assert.deepEqual(posts, []);
   await send("connections", {
     key: "MERGEYARD_GITHUB_WRITE_TOKEN",
     value: "publisher",
@@ -129,6 +134,7 @@ test("P03 P09 — opt-in, restart after posting, cancellation and head race", as
   });
   await send("policy", { repo, watch: true, publish: true });
   assert.equal((await wait((s) => s.projects[0].seeded)).runs.length, 1);
+  assert.deepEqual(posts, []);
   head = "second";
   await wait(() => posts.length > 0);
   await send("connections", {

@@ -1,4 +1,3 @@
-pub mod legacy;
 use std::{
     env, fs, io,
     os::unix::fs::{DirBuilderExt, PermissionsExt},

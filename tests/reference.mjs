@@ -1,8 +1,8 @@
 import { test } from "node:test";
 import assert from "node:assert/strict";
-import { spawn, execFileSync } from "node:child_process";
+import { spawn } from "node:child_process";
 import { once } from "node:events";
-import { cp, mkdtemp, mkdir, writeFile, readFile, rm } from "node:fs/promises";
+import { mkdtemp, mkdir, writeFile, readFile, rm } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join, resolve } from "node:path";
 import { setTimeout as delay } from "node:timers/promises";
@@ -94,31 +94,5 @@ esac
     );
     assert.equal(github?.state, "connected");
     assert.equal(github.account, "fixture-user");
-    if (process.argv[3]) {
-      const project = join(dir, "offline-source");
-      await mkdir(project);
-      const made = await query(record.token, "project.create", {
-        name: "Migration fixture",
-        folderPath: project,
-      });
-      assert.equal(made.ok, true, made.error?.code);
-      const exited = once(child, "exit");
-      child.kill("SIGTERM");
-      await exited;
-      const offline = join(dir, "offline");
-      await mkdir(offline);
-      await cp(join(dir, "state"), join(offline, "state"), { recursive: true });
-      const inspect = () =>
-        JSON.parse(
-          execFileSync(resolve(process.argv[3]), ["inspect-v68", offline], {
-            env: { HOME: dir },
-            encoding: "utf8",
-          }),
-        );
-      const first = inspect();
-      assert.equal(first.schema, 68);
-      assert.equal(first.counts.projects, 1);
-      assert.deepEqual(inspect(), first);
-    }
   },
 );

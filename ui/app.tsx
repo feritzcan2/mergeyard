@@ -324,7 +324,7 @@ function App() {
         !allowed
           ? "Administrator access required."
           : missing
-            ? "This link needs a matching imported record or a run outside the recent list."
+            ? "This link does not match a project or recent run on this server."
             : "",
       );
       setPage(allowed ? r.page : 0);

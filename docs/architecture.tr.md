@@ -1,6 +1,6 @@
-# MergeYard • Mimari karar ve geçiş planı
+# MergeYard • Mimari karar ve kurulum planı
 
-**Durum** — Tasarım önerisi, 26 Aralık 2026. Referans sürüm `9a9cacd`. Claude Fable’ın bağımsız incelemesi koşullu devam yönünde. Bu belge önerilen davranışı tarif eder. Uygulama, performans ve geçiş henüz doğrulanmadı.
+**Durum** — Tasarım önerisi, 26 Aralık 2026. Referans sürüm `9a9cacd`. Claude Fable’ın bağımsız incelemesi koşullu devam yönünde. Bu belge önerilen davranışı tarif eder. Uygulama, performans ve dağıtım henüz doğrulanmadı.
 
 ## 1. Ürün kararı
 
@@ -26,7 +26,7 @@ Kullanıcı Mac’te tek uygulama indirir, kendi reposuyla bir PR incelemesi den
 
 Ürünün tek adı **MergeYard**. Arayüz, kurulum, bildirimler, loglar, yardım belgeleri ve entegrasyonların yeni ürettiği metinler bu adı kullanır. Önerilen depo adı `mergeyard`, Mac uygulaması `MergeYard.app`, Linux servisi `mergeyard.service`, paket kapsamı `@mergeyard/`, ortam değişkeni öneki `MERGEYARD_` ve istemci tipi `MergeYardClient` olur.
 
-Yeni kurulum kendi veri dizinini kullanır. Eski dizin adları, yapılandırma anahtarları ve yayın işaretleri yalnızca geçiş ve geriye uyumluluk için tanınır. İçe aktarılan geçmiş kayıtlar ve kullanıcı içerikleri korunur. Sürüm öncesinde arayüz, paket ve dağıtım çıktıları eski marka kalıntıları için taranır.
+Yeni kurulum bağımsız veri dizini kullanır. Eski ürün yalnız davranış testleri için referanstır.
 
 ## 2. Süreçler ve kod paylaşımı
 
@@ -133,7 +133,7 @@ Dış servis kesin koşullu yazımı desteklemiyorsa son kontrol ile gönderim a
 | Write | Sabit kaynak üzerinde düzenleme araçları, ilk sürümde VM gerekir | Patch üretebilir. Shell kapalıdır. Motor korunan yolları ve politikayı kontrol eder. |
 | Write + Run Commands | VM’de aynı işe ait düzenleme ve komut araçları | Test sonucu ve patch doğrulanır. Yalnız izinli gerçek işte motor branch veya PR yayınlar. |
 
-**PR review varsayılanı** API üzerinden Read. Komutlar açıkça istendiğinde runner alınır. Mevcut projelerin izinleri içe aktarılırken sessizce değiştirilmez. Runs süresi kuyruk, VM açılışı, checkout, restore, build, test ve model sürelerine ayrılır. Yirmi dakikalık incelemede gecikmenin nerede olduğu görülebilir.
+**PR review varsayılanı** API üzerinden Read. Komutlar açıkça istendiğinde runner alınır. Proje izinlerini yönetici belirler. Runs süresi kuyruk, VM açılışı, checkout, restore, build, test ve model sürelerine ayrılır. Yirmi dakikalık incelemede gecikmenin nerede olduğu görülebilir.
 
 ### Yetki sınırları
 
@@ -201,23 +201,11 @@ Sol menüde **Problems** proje bazlı açık sorun sayısını gösterir. Sunucu
 
 Agent raporu hata kodu, kısa açıklama, kanıt referansı, etkilenen kaynak ve önerilen adım taşır. Motor doğrular ve hassas veriyi maskeler. Agent hiç başlayamazsa aynı raporu motor üretir. Tekrar deneme yetkiyi yeniden kontrol eder. Ayarı kaydetmek sorunu kapatmaz. Başarılı doğrulama veya gerekçeli operatör kararı gerekir.
 
-## 8. Veri geçişi ve geri dönüş
+## 8. Temiz başlangıç
 
-Referans depoda [store şeması](https://github.com/feritzcan2/termloop-teams/blob/9a9cacd/modules/store/src/lib.rs) 68, [kontrol protokolü](https://github.com/feritzcan2/termloop-teams/blob/9a9cacd/deploy/teams/README.md) v10’dur. Bunlar ayrı sürümlenir. Görünür davranışlar için [mevcut sayfa ve bağlantı listesi](https://github.com/feritzcan2/termloop-teams/blob/9a9cacd/clients/web/src/renderer/state/route.ts) başlangıç envanteridir.
+26 Aralık kullanıcı kararıyla veri aktarımı kapsamdan çıkarıldı. Her yeni Mac ve Linux kurulumu boş ve bağımsız başlar. Yönetici bağlantıları, projeleri, izinleri ve workflow adımlarını yeniden tanımlar. Eski uygulamanın veri dizini okunmaz, çalışma durumu değiştirilmez. Mevcut MergeYard kurulumları yeniden açıldığında kendi verilerini korur.
 
-### Eski uygulama → MergeYard
-
-1. **Keşif ve prova.** Kaynağın sürümünü doğrula. Snapshot, journal, run_history, provider_cache, hesap dizinleri ve harici logların envanterini çıkar. Eski şemayı gerekirse izole bir kopyada desteklenen eski sürümle yükselt. Kaynağın tutarlı ve geri açılabilir yedeğini doğrula.
-2. **Dönüşüm.** Proje, üye, agent, geliştirici izinleri, tetikleyici kapsamı, varsayılan agent, workflow, request, thread, geçmiş ve onayları sabit eski kimliklerle eşle. Steward kaydından gerekli otomasyon davranışını çıkar. Playbook ile workflow farklarını raporla. Eşlenemeyen eski run’lar salt okunur arşivde kalır. Onay kapsamı kanıtlanamazsa yeniden onay iste.
-3. **Prova raporu.** Nesne sayıları, eski ve yeni kimlikler, kapsam farkları, eksik dosyalar ve yeniden bağlanacak hesaplar listelenir. İçe aktarma iki kez çalıştığında aynı sonucu üretmelidir. Bilinmeyen tetikleyici veya yetki sessizce genişletilmez.
-4. **Gölge karşılaştırma.** Aynı kaydedilmiş olay akışı iki motora beslenir. Uygunluk, adım yönü, zamanlayıcı, yetki ve beklenen dış yazım karşılaştırılır. Model cevabı sabitlenir. Yeni sistemin gerçek yayın yetkisi kapalı tutulur.
-5. **Kesim.** Eski sistem yeni iş almayı durdurur. Aktif işler tamamlanır. Kaynağa yeniden başlatmada da geçerli bir yayın kilidi eklenir. Arka plan tetikleyicileri ve dış yazımlar durur. Eski sürüm kilidi uygulayamıyorsa servis ve otomatik başlatma kapatılıp yazma erişimi kaldırılmadan hedef açılmaz.
-6. **Son aktarım.** Son durum, kaynak cursor’ları, geçmiş bot işaretleri ve tamamlanmış etkiler taşınır. Açık PR’lar mevcut durum olarak tanınır. Kesim sırasında gelen olaylar uzlaştırılır. İlk taramada geçmiş değişiklikler için sıfır yeni yayın şarttır. Yeni gelen işler operatör onayına kadar bekler.
-7. **Etkinleştirme.** Önce bir pilot projede salt okunur doğrulama, sonra kontrollü gerçek yayın yapılır. Kaynak kilitli kalır. Yeni sisteme özgü kullanıcı değişiklikleri veya ilk dış yazım öncesinde hedef kapatılarak kaynağa dönülebilir. Bu sınırdan sonra otomatik rollback yoktur. Etki kayıtları uzlaştırılır ve ileri düzeltme yapılır.
-
-### Yeni Mac → yeni Linux
-
-Aynı sürümlü mantıksal paket, bütünlük özeti ve şifreli aktarım kullanılır. Tam disk, VM, worktree, mutlak yol veya oturum çerezi kopyalanmaz. GitHub, Slack, provider, registry, New Relic ve webhook bağlantıları yeniden doğrulanır. Linux runner sıfırdan hazırlanır. Kaynak Mac’te yerel proje arşivlenir, bağlantı Linux’a yöneltilir. Kesim ve tek yayıncı kuralları burada da geçerlidir.
+İlk başarılı GitHub taraması açık PR başlıklarını kaydeder. Bu işlem mevcut commit’leri çalıştırmaz veya yorum göndermez. İzleme açıldıktan sonra gelen yeni commit yalnız bir kez işlenir. Aynı depoda birden fazla kurulumun yayın yapması bağımsız dış etkiler üretir. Yayın yetkisini yalnız seçilen kurulumda açın.
 
 ## 9. Teslim sırası ve çıkış koşulları
 
@@ -230,7 +218,7 @@ Aynı sürümlü mantıksal paket, bütünlük özeti ve şifreli aktarım kulla
 | 4A — Komutlar | Lima, kurulum, NuGet, unit tests, Write, fix, tekrar kontrol | Nucleus eşdeğerinde soğuk ve sıcak restore, build, test ve temizleme geçer. |
 | 4B — Paralel runner’lar | Tek VM, ayrı worktree’ler, otomatik kapasite ve özel kaynak kilitleri | Mac ve Linux’ta P16–P19 geçer. Nucleus yükünde seri ve paralel süreler, tepe RAM ve hata oranı karşılaştırılır. |
 | 5 — Ekip davranışı | Slack istek, onay, merge sonrası kontroller, agent ve proje yönetimi | Aşağıdaki davranış matrisi iki dağıtımda geçer. |
-| 6 — Taşıma | İçe aktarma, gölge çalışma, yayın kilidi ve pilot | Çift import ve ilk tarama güvenli. Geri dönüş provası kayıtlı. |
+| 6 — Temiz başlangıç | Bağımsız kurulum ve ilk tarama | Eski veriler okunmaz. İlk taramada yayın yapılmaz. |
 | 7 — Dağıtım | İmzalı DMG, Linux kurucu, yükseltme ve geri yükleme | Temiz kurulum, aktif iş sırasında güncelleme ve kesinti kurtarması geçer. |
 
 İlk ürün teslimi 4B’yi içerir. Tek slot, 4A’daki doğrulama aşaması ve kapasitesi sınırlı makineler için güvenli çalışma biçimidir. Ayrı mTLS worker, uygulama içi uzak WebView ve çevrimdışı demo sonraya kalır.
@@ -254,8 +242,8 @@ Aynı sürümlü mantıksal paket, bütünlük özeti ve şifreli aktarım kulla
 | P11 | Hatalı Host, Origin, eksik oturum, biletsiz WS | Yetkisiz istemci veri alamaz veya komut başlatamaz. |
 | P12 | Güvenilmeyen repo talimatı, fork ve kirli cache | Host ve sır erişimi engellenir. Yetkili iş kirli cache kullanmaz. |
 | P13 | İki proje, düşük RAM, uyku, kapanış ve güncelleme | Kapasite aşılmaz. İş devam eder veya deneme güvenle uzlaştırılır. |
-| P14 | İki kez import, bekleyen onay ve açık PR | Kayıt sayısı sabittir. Kaynak yazamaz. İlk tarama eski işleri tekrar yayınlamaz. |
-| P15 | Mac’ten Linux’a geçiş, Mac tamamen kapalı | Linux aynı projeyi bağımsız yürütür. İlk yeni olay yalnız bir kez işlenir. |
+| P14 | Boş kurulum ve ilk GitHub taraması | Proje, geçmiş ve onay yoktur. Mevcut PR’lar için otomatik run veya yayın oluşmaz. |
+| P15 | Bağımsız Linux kurulumu | Linux Mac bağlantısı olmadan çalışır. İlk yeni olay yalnız bir kez işlenir. |
 | P16 | Üç bağımsız PR, yeterli kaynak ve tek VM | Üç iş zaman olarak örtüşür. Birinin iptali diğer ikisinin dosyalarını, Git durumunu veya süreçlerini etkilemez. |
 | P17 | 8 GiB VM, farklı iş boyutları ve yönetici sınırı | Bütçe ve üst sınır aşılmaz. Büyük iş aç kalmaz. Kuyruk nedeni görünür. |
 | P18 | Docker, sabit port, root kurulumu ve aynı branch’e iki yazar | Çakışan işler aynı anda çalışmaz. Bekleyen yazar güncel SHA’yı doğrular. Kilit döngüsü oluşmaz. |
@@ -272,6 +260,6 @@ Fable referans sürümü salt okunur inceledi. Test çalıştırmadı. İlk tasl
 | Dış yazımları tek tek uzlaştır | Etki tablosu ve belirsiz teslimde insan kararı | P03, P09 |
 | Provider ve VM’siz okuma sınırını kanıtla | GitHub API ve izinli araçlar, desteklenmeyen mod kapalı | P11, P12 |
 | Üretim runner’ının yerini seç | Lima ile KVM destekli Linux, isteğe bağlı ters proxy | P07, P15 |
-| İlk senkronizasyondaki çift yazımı önle | Kaynağa yayın kilidi, etki geçmişi ve gölge prova | P14 |
+| İlk taramada geçmiş işleri tetikleme | Mevcut commit’leri başlangıç durumu olarak kaydet | P14 |
 
-**Başlangıç kararı** — Önce referans testleri ve iki platformda küçük teknik kanıt. Bunlar geçerse ilk ürün akışı gerçek PR üzerinde salt okunur denemedir. Eski sistem ancak bütün kritik davranışlar, hedef kurulum kapasitesi ve geçiş provası kabul edildiğinde devreden çıkarılır.
+**Başlangıç kararı** — Önce referans testleri ve iki platformda küçük teknik kanıt. Bunlar geçerse ilk ürün akışı gerçek PR üzerinde salt okunur denemedir. Eski uygulamanın çalışması bu kurulumdan bağımsızdır.
