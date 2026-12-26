@@ -145,6 +145,33 @@ test("P25 · three in-flight reviews join once with pinned results before a high
   assert.deepEqual(api.posts, []);
 });
 
+test("P25 · closing a PR without a push invalidates the entire in-flight group", async (t) => {
+  const release = [];
+  const changes = { decision };
+  const api = await firstTrial(
+    t,
+    () => new Promise((resolve) => release.push(resolve)),
+    changes,
+  );
+  t.after(() => release.forEach((resolve) => resolve()));
+  assert.equal(await save(api, reviews(api.actor)), 204);
+  api.heads.set(5, "unchanged");
+  await api.wait(() => release.length === 3);
+  // The list endpoint still includes this PR. Only the fresh PR detail
+  // obtained after the model call tells the worker about the closure.
+  changes.state = "closed";
+  release[0]();
+  const stopped = await api.wait(
+    (s) => byStep(s, "reviews")?.state === "Superseded",
+  );
+  assert.ok(
+    stopped.runs.every((r) => r.state === "Superseded" && r.answer === null),
+  );
+  assert.equal(byStep(stopped, "summary"), undefined);
+  assert.equal(api.calls.length, 3);
+  assert.deepEqual(api.posts, []);
+});
+
 test("P25 · an invalid decision blocks its branch until a successful retry after restart", async (t) => {
   let broken = true;
   const api = await firstTrial(t, undefined, {

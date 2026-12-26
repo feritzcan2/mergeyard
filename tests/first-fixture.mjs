@@ -20,7 +20,7 @@ export async function firstTrial(t, beforeResponse, changes = {}) {
       },
       base: { sha: "base", ref: "main" },
       labels: changes.labels ?? [{ name: "billing" }],
-      state: "open",
+      state: changes.state ?? "open",
       draft: false,
       changed_files: changes.count ?? 1,
     };
