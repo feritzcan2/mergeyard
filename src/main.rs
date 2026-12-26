@@ -2,6 +2,7 @@ mod access;
 use access::{Access, issue};
 mod api;
 mod capacity;
+mod checks;
 mod connections;
 mod edits;
 mod feed;

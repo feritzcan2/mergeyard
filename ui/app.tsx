@@ -72,6 +72,7 @@ type BoundStep = {
   number: number;
 };
 type Run = BoundStep & {
+  merged?: string | null;
   answer: number | null;
   parent: number | null;
   scope: number | null;
@@ -498,6 +499,9 @@ function App() {
                     {p.repo} · {p.code}
                   </h3>
                   <p>{p.detail}</p>
+                  {admin && p.code.startsWith("newrelic-") && (
+                    <button onClick={() => go(5)}>Open Connections</button>
+                  )}
                   <small>
                     {p.number ? "PR #" + p.number + " · " : ""}
                     {p.hits} occurrence
@@ -736,9 +740,16 @@ function App() {
                       onChange={(event) => {
                         const mode = event.target.value;
                         if (
+                          mode === "off" &&
+                          !confirm(
+                            "Stop automation? Pending work, including scheduled merge checks, will be cancelled.",
+                          )
+                        )
+                          return;
+                        if (
                           mode !== "off" &&
                           !confirm(
-                            "Start your saved workflow on future same-repository PR commits? " +
+                            "Start your saved workflow on configured pull request and merge events? " +
                               (mode === "publish"
                                 ? "Configured steps may post PR comments or open draft PRs after approval."
                                 : "Results stay on this server."),
@@ -1011,6 +1022,7 @@ function App() {
           <article>
             <div>
               <h3>{current.label || current.title || "PR review"}</h3>
+              {current.merged && <p>Merged into {current.merged}</p>}
               <p>
                 {current.repo} #{current.number} · {current.sha?.slice(0, 8)}
               </p>
@@ -1123,6 +1135,7 @@ function App() {
                 </button>
               ) : [
                   "Preparing",
+                  "Waiting",
                   "Reviewing",
                   "Queued",
                   "Awaiting approval",

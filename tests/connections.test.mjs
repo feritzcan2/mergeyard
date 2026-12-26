@@ -84,7 +84,11 @@ test("P08 — stored keys survive restart but never enter snapshots, trial uses 
       .filter((c) => !c.configured)
       .map((c) => c.key)
       .sort(),
-    ["MERGEYARD_SLACK_APP_TOKEN", "MERGEYARD_SLACK_BOT_TOKEN"],
+    [
+      "MERGEYARD_NEW_RELIC_KEY",
+      "MERGEYARD_SLACK_APP_TOKEN",
+      "MERGEYARD_SLACK_BOT_TOKEN",
+    ],
   );
   assert.equal(
     (

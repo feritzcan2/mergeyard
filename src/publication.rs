@@ -47,7 +47,12 @@ impl Store {
             return Ok(false);
         }
         tx.execute("INSERT INTO policies(repo,enabled) VALUES(?,?) ON CONFLICT(repo) DO UPDATE SET enabled=excluded.enabled,seeded=CASE WHEN enabled=excluded.enabled THEN seeded ELSE 0 END,version=version+1,error=NULL",params![p.repo,p.watch])?;
-        tx.execute("UPDATE runs SET state='Superseded' WHERE repo=? AND id IN (SELECT run FROM automatic) AND state IN ('Queued','Preparing','Reviewing','Awaiting approval')",[&p.repo])?;
+        crate::workflow::sync_trigger(&tx, &p.repo)?;
+        // A change to PR publishing cannot grant merged jobs publication rights.
+        if p.watch {
+            tx.execute("UPDATE automatic SET version=(SELECT version FROM policies WHERE repo=?1),publish=0 WHERE run IN(SELECT id FROM runs JOIN merged ON run=id WHERE repo=?1 AND state IN ('Queued','Preparing','Reviewing','Awaiting approval','Waiting','Blocked','Interrupted')) AND version=(SELECT version-1 FROM policies WHERE repo=?1)",[&p.repo])?;
+        }
+        tx.execute("UPDATE runs SET state='Superseded' WHERE repo=? AND id IN (SELECT run FROM automatic) AND (?=0 OR id NOT IN(SELECT run FROM merged)) AND state IN ('Queued','Preparing','Reviewing','Awaiting approval','Waiting')",params![p.repo,p.watch])?;
         tx.execute("INSERT INTO events(run) VALUES(NULL)", [])?;
         tx.commit()?;
         Ok(true)
@@ -85,7 +90,16 @@ impl Store {
             .query_map([], |r| Ok((r.get(0)?, r.get(1)?)))?
             .collect()
     }
-    fn observe(&self, repo: &str, version: i64, prs: Option<Vec<Value>>) -> Result<()> {
+    fn merge_window(&self, repo: &str) -> Result<Option<(String, String)>> {
+        self.0.lock().unwrap().query_row("SELECT branch,strftime('%Y-%m-%dT%H:%M:%SZ',since,'unixepoch') FROM merge_watch WHERE repo=?",[repo],|r|Ok((r.get(0)?,r.get(1)?))).optional()
+    }
+    fn observe(
+        &self,
+        repo: &str,
+        version: i64,
+        window: Option<(String, String)>,
+        prs: Option<(Vec<Value>, Vec<Value>)>,
+    ) -> Result<()> {
         let mut db = self.0.lock().unwrap();
         let tx = db.transaction()?;
         let Some((seeded,publish))=tx.query_row("SELECT seeded,publish FROM policies JOIN projects USING(repo) WHERE repo=? AND enabled AND version=?",params![repo,version],|r|Ok((r.get::<_,bool>(0)?,r.get::<_,bool>(1)?))).optional()? else{return Ok(())};
@@ -99,9 +113,15 @@ impl Store {
         {
             tx.execute("INSERT INTO events(run) VALUES(NULL)", [])?;
         }
-        if let Some(prs) = prs {
+        if let Some((prs, closed)) = prs {
+            let open_enabled=tx.query_row("SELECT json_extract(body,'$.entry')<>'' FROM workflows WHERE repo=? ORDER BY version DESC LIMIT 1",[repo],|r|r.get::<_,bool>(0)).optional()?.unwrap_or(false);
+            if let Some((branch,since))=&window && tx.execute("UPDATE merge_watch SET since=max(since,unixepoch()-600) WHERE repo=? AND branch=? AND since=unixepoch(?)",params![repo,branch,since])?==0{return Ok(())}
             let (revision,excluded)=tx.query_row("SELECT revision,excluded FROM scopes WHERE repo=? ORDER BY revision DESC LIMIT 1",[repo],|r|Ok((r.get::<_,i64>(0)?,r.get::<_,String>(1)?))).optional()?.unwrap_or((1,String::new()));
-            for pr in prs {
+            for (pr, merged) in prs
+                .into_iter()
+                .map(|p| (p, false))
+                .chain(closed.into_iter().map(|p| (p, true)))
+            {
                 let (Some(n), Some(sha), Some(base)) = (
                     pr["number"].as_u64(),
                     pr["head"]["sha"].as_str(),
@@ -117,15 +137,42 @@ impl Store {
                     continue;
                 }
                 if tx.query_row("SELECT EXISTS(SELECT 1 FROM proposals WHERE repo=? AND (branch=? OR tip=? OR remote=?))",params![repo,pr["head"]["ref"].as_str(),sha,n],|r|r.get::<_,bool>(0))?{continue}
-                if tx.execute(
-                    "INSERT OR IGNORE INTO seen VALUES(?,?,?)",
-                    params![repo, n, sha],
-                )? == 0
-                    || !seeded
-                {
-                    continue;
-                }
-                tx.execute("UPDATE runs SET state='Superseded',result='Newer commit received.' WHERE repo=? AND number=? AND sha<>? AND state='Awaiting approval'",params![repo,n,sha])?;
+                let (sha, base) = if merged {
+                    let Some((branch, since)) = &window else {
+                        continue;
+                    };
+                    if pr["base"]["ref"] != *branch
+                        || pr["merged_at"].as_str().is_none_or(|t| t < since.as_str())
+                    {
+                        continue;
+                    }
+                    let Some(tip) = pr["merge_commit_sha"]
+                        .as_str()
+                        .filter(|v| v.len() == 40 && v.bytes().all(|b| b.is_ascii_hexdigit()))
+                    else {
+                        continue;
+                    };
+                    if tx.execute(
+                        "INSERT OR IGNORE INTO merge_seen VALUES(?,?,?)",
+                        params![repo, n, tip],
+                    )? == 0
+                    {
+                        continue;
+                    }
+                    (tip, tip)
+                } else {
+                    if tx.execute(
+                        "INSERT OR IGNORE INTO seen VALUES(?,?,?)",
+                        params![repo, n, sha],
+                    )? == 0
+                        || !seeded
+                        || !open_enabled
+                    {
+                        continue;
+                    }
+                    tx.execute("UPDATE runs SET state='Superseded',result='Newer commit received.' WHERE repo=? AND number=? AND sha<>? AND state IN ('Awaiting approval','Waiting') AND id NOT IN (SELECT run FROM merged)",params![repo,n,sha])?;
+                    (sha, base)
+                };
                 let author = pr["user"]["login"].as_str().unwrap_or_default();
                 if !excluded.is_empty()
                     && (author.is_empty()
@@ -145,6 +192,9 @@ impl Store {
                     "INSERT INTO automatic(run,base,version,publish) VALUES(?,?,?,?)",
                     params![id, base, version, publish],
                 )?;
+                if merged && let Some((branch, _)) = &window {
+                    tx.execute("INSERT INTO merged VALUES(?,?)", params![id, branch])?;
+                }
                 crate::workflow::begin(&tx, id, repo)?;
             }
             tx.execute("UPDATE policies SET seeded=1 WHERE repo=?", [repo])?;
@@ -295,20 +345,52 @@ async fn publish(client: &Client, db: &Store, e: Effect) -> Result<()> {
     }
     Ok(())
 }
-async fn poll(client: &Client, repo: &str) -> Option<Vec<Value>> {
+async fn poll(
+    client: &Client,
+    repo: &str,
+    window: Option<&(String, String)>,
+) -> Option<(Vec<Value>, Vec<Value>)> {
+    let open = pages(client, repo, None).await?;
+    let closed = if window.is_some() {
+        pages(client, repo, window).await?
+    } else {
+        vec![]
+    };
+    Some((open, closed))
+}
+async fn pages(
+    client: &Client,
+    repo: &str,
+    window: Option<&(String, String)>,
+) -> Option<Vec<Value>> {
     let mut list = vec![];
     for page in 1..=20 {
+        let state = if window.is_some() { "closed" } else { "open" };
         let mut req = client.get(format!(
-            "{}/repos/{repo}/pulls?state=open&per_page=100&page={page}",
+            "{}/repos/{repo}/pulls?state={state}&per_page=100&page={page}",
             endpoint("https://api.github.com")
         ));
+        if let Some((branch, _)) = window {
+            req = req.query(&[
+                ("base", branch.as_str()),
+                ("sort", "updated"),
+                ("direction", "desc"),
+            ]);
+        }
         if let Some(token) = setting("MERGEYARD_GITHUB_TOKEN") {
             req = req.bearer_auth(token)
         }
         let page = read(req, GITHUB).await.ok()?;
         let items = page.as_array()?;
         list.extend_from_slice(items);
-        if items.len() < 100 {
+        if items.len() < 100
+            || window.is_some_and(|(_, since)| {
+                items
+                    .last()
+                    .and_then(|v| v["updated_at"].as_str())
+                    .is_some_and(|t| t < since.as_str())
+            })
+        {
             return Some(list);
         }
     }
@@ -342,7 +424,10 @@ pub async fn work(db: Store) {
                 {
                     continue;
                 }
-                let prs = poll(&client, &repo).await;
+                let Ok(window) = db.merge_window(&repo) else {
+                    continue;
+                };
+                let prs = poll(&client, &repo, window.as_ref()).await;
                 let delay = if cfg!(debug_assertions) && setting("MERGEYARD_FIXTURE_URL").is_some()
                 {
                     1
@@ -350,7 +435,7 @@ pub async fn work(db: Store) {
                     120
                 };
                 next.insert(repo.clone(), (version, now + Duration::from_secs(delay)));
-                if db.observe(&repo, version, prs).is_err() {
+                if db.observe(&repo, version, window, prs).is_err() {
                     eprintln!("Could not record pull request sync")
                 }
             }

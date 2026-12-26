@@ -273,8 +273,10 @@ async fn revision(db: &Store, job: &Job) -> Result<(String, Client), String> {
     {
         return Err("Only a trusted branch of this repository can run commands.".into());
     }
-    let sha = pr["head"]["sha"]
-        .as_str()
+    let branch = db.merged_branch(job.id).map_err(|_| "Cannot check merge")?;
+    let (sha, actual_base) =
+        crate::checks::target(&pr, branch.as_deref()).ok_or("Cannot verify target revision")?;
+    let sha = Some(sha)
         .filter(|s| s.len() == 40 && s.bytes().all(|b| b.is_ascii_hexdigit()))
         .ok_or("Invalid commit")?;
     let pin =
@@ -289,9 +291,8 @@ async fn revision(db: &Store, job: &Job) -> Result<(String, Client), String> {
             .map_err(|_| "Cannot verify workflow revision")?;
     if let Some((head, base)) = pin
         && (head != sha
-            || pr["base"]["sha"] != base
-            || pr["state"] != "open"
-            || pr["draft"] != false)
+            || actual_base != base
+            || (branch.is_none() && (pr["state"] != "open" || pr["draft"] != false)))
     {
         db.0.lock().unwrap().execute("UPDATE runs SET state='Superseded',result='The pull request changed. This step no longer applies.' WHERE id=? AND state='Preparing'",[job.id]).map_err(|_|"Cannot update test run")?;
         return Err("Outdated workflow revision".into());

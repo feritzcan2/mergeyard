@@ -2,7 +2,21 @@ import { useState } from "react";
 type Step = {
   id: string;
   name: string;
-  agent: "read" | "dotnet" | "approval" | "command" | "write" | "proposal";
+  agent:
+    | "read"
+    | "dotnet"
+    | "approval"
+    | "command"
+    | "write"
+    | "proposal"
+    | "deployment"
+    | "newrelic";
+  check?: {
+    interval: number;
+    timeout: number;
+    account: number;
+    region: string;
+  };
   path?: string;
   instructions: string;
   project: string;
@@ -12,7 +26,11 @@ type Step = {
   no: string | null;
   retry?: { target: string; limit: number };
 };
-type Graph = { entry: string; steps: Step[] };
+type Graph = {
+  merged?: { entry: string; branch: string };
+  entry: string;
+  steps: Step[];
+};
 type Props = {
   project: {
     repo: string;
@@ -43,6 +61,15 @@ function valid(graph: Graph) {
     if (
       !step ||
       !step.name.trim() ||
+      ((step.agent === "deployment" || step.agent === "newrelic") &&
+        (!step.instructions.trim() ||
+          !step.check ||
+          step.check.interval < 1 ||
+          step.check.timeout < step.check.interval ||
+          step.check.timeout > 10080 ||
+          (step.agent === "newrelic" &&
+            (!step.check.account ||
+              !/^select /i.test(step.instructions.trim()))))) ||
       (step.agent === "proposal" &&
         (graph.entry === id ||
           graph.steps.some(
@@ -65,7 +92,22 @@ function valid(graph: Graph) {
     visited.add(id);
     return true;
   }
-  if (!visit(graph.entry)) return false;
+  if (graph.merged) {
+    if (
+      !/^[a-zA-Z0-9._/-]{1,200}$/.test(graph.merged.branch) ||
+      !visit(graph.merged.entry)
+    )
+      return false;
+    const back = graph.steps.find((s) => visited.has(s.id) && s.retry)?.retry;
+    if (back && !visit(back.target)) return false;
+    if (
+      graph.steps.some(
+        (s) => visited.has(s.id) && (s.agent === "proposal" || s.publish),
+      )
+    )
+      return false;
+  } else if (!graph.entry) return false;
+  if (graph.entry && !visit(graph.entry)) return false;
   const rules = graph.steps.filter((s) => s.retry);
   if (rules.length > 1) return false;
   if (rules.length) {
@@ -120,7 +162,8 @@ export function Workflow({
   function add() {
     const id = crypto.randomUUID();
     update({
-      entry: graph.entry || id,
+      ...graph,
+      entry: graph.steps.length ? graph.entry : id,
       steps: [
         ...graph.steps,
         {
@@ -138,6 +181,8 @@ export function Workflow({
   }
   function remove(id: string) {
     update({
+      ...graph,
+      merged: graph.merged?.entry === id ? undefined : graph.merged,
       entry: graph.entry === id ? "" : graph.entry,
       steps: graph.steps
         .filter((s) => s.id !== id)
@@ -198,7 +243,7 @@ export function Workflow({
               value={graph.entry}
               onChange={(e) => update({ ...graph, entry: e.target.value })}
             >
-              <option value="">Choose a step</option>
+              <option value="">Off</option>
               {graph.steps.map((s) => (
                 <option key={s.id} value={s.id}>
                   {s.name}
@@ -206,6 +251,54 @@ export function Workflow({
               ))}
             </select>
           </label>
+          <label>
+            After merge, start at{" "}
+            <select
+              value={graph.merged?.entry ?? ""}
+              onChange={(e) =>
+                update({
+                  ...graph,
+                  merged: e.target.value
+                    ? {
+                        entry: e.target.value,
+                        branch: graph.merged?.branch ?? "",
+                      }
+                    : undefined,
+                })
+              }
+            >
+              <option value="">Off</option>
+              {graph.steps.map((step) => (
+                <option key={step.id} value={step.id}>
+                  {step.name}
+                </option>
+              ))}
+            </select>
+          </label>
+          {graph.merged && (
+            <>
+              <label>
+                Target branch
+                <input
+                  placeholder="Branch name"
+                  value={graph.merged.branch}
+                  onChange={(e) =>
+                    update({
+                      ...graph,
+                      merged: {
+                        entry: graph.merged!.entry,
+                        branch: e.target.value,
+                      },
+                    })
+                  }
+                />
+              </label>
+              <p>
+                New merges use the merge commit. Publishing reviews and opening
+                draft PRs are unavailable on this path.
+              </p>
+            </>
+          )}
           {!complete && (
             <p role="alert">
               Name and connect every step from the start. Use only one retry
@@ -236,6 +329,16 @@ export function Workflow({
                       onChange={(e) =>
                         modify(s.id, {
                           agent: e.target.value as Step["agent"],
+                          check: ["deployment", "newrelic"].includes(
+                            e.target.value,
+                          )
+                            ? {
+                                interval: 5,
+                                timeout: 60,
+                                account: 0,
+                                region: "US",
+                              }
+                            : undefined,
                           ...(e.target.value === "proposal"
                             ? { yes: null, no: null, retry: undefined }
                             : {}),
@@ -246,6 +349,10 @@ export function Workflow({
                         })
                       }
                     >
+                      <option value="deployment">
+                        Check · GitHub deployment
+                      </option>
+                      <option value="newrelic">Check · New Relic</option>
                       <option value="read">Read · Analyze PR</option>
                       <option value="proposal">
                         Open draft PR · Admin approval
@@ -256,7 +363,106 @@ export function Workflow({
                       <option value="dotnet">Run · .NET tests</option>
                     </select>
                   </label>
-                  {s.agent === "read" ? (
+                  {s.check ? (
+                    <>
+                      {s.agent === "newrelic" ? (
+                        <>
+                          <label>
+                            Account ID
+                            <input
+                              type="number"
+                              min="1"
+                              value={s.check.account || ""}
+                              onChange={(e) =>
+                                modify(s.id, {
+                                  check: {
+                                    ...s.check!,
+                                    account: Number(e.target.value),
+                                  },
+                                })
+                              }
+                            />
+                          </label>
+                          <label>
+                            Region
+                            <select
+                              value={s.check.region}
+                              onChange={(e) =>
+                                modify(s.id, {
+                                  check: {
+                                    ...s.check!,
+                                    region: e.target.value,
+                                  },
+                                })
+                              }
+                            >
+                              {["US", "EU", "JP"].map((region) => (
+                                <option key={region}>{region}</option>
+                              ))}
+                            </select>
+                          </label>
+                          <label>
+                            NRQL
+                            <textarea
+                              placeholder="SELECT count(*) AS result FROM Transaction"
+                              value={s.instructions}
+                              onChange={(e) =>
+                                modify(s.id, { instructions: e.target.value })
+                              }
+                            />
+                          </label>
+                          <p>
+                            Return one number named result. A positive value
+                            means Yes immediately. Zero or no data waits until
+                            timeout. Use {"{{sha}}"} for the commit.
+                          </p>
+                        </>
+                      ) : (
+                        <label>
+                          Deployment environment (exact commit only)
+                          <input
+                            value={s.instructions}
+                            onChange={(e) =>
+                              modify(s.id, { instructions: e.target.value })
+                            }
+                          />
+                        </label>
+                      )}
+                      <label>
+                        Check every (minutes)
+                        <input
+                          type="number"
+                          min="1"
+                          value={s.check.interval}
+                          onChange={(e) =>
+                            modify(s.id, {
+                              check: {
+                                ...s.check!,
+                                interval: Number(e.target.value),
+                              },
+                            })
+                          }
+                        />
+                      </label>
+                      <label>
+                        Follow No after (minutes)
+                        <input
+                          type="number"
+                          min={s.check.interval}
+                          max="10080"
+                          value={s.check.timeout}
+                          onChange={(e) =>
+                            modify(s.id, {
+                              check: {
+                                ...s.check!,
+                                timeout: Number(e.target.value),
+                              },
+                            })
+                          }
+                        />
+                      </label>
+                    </>
+                  ) : s.agent === "read" ? (
                     <>
                       <label>
                         When should the answer be Yes?

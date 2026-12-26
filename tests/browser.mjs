@@ -125,6 +125,31 @@ test("browser — pair, trial, access problem and successful retry", async (t) =
     "proposal",
   );
   assert.equal(await page.getByLabel("yes after step 4").count(), 0);
+  await page.getByText("Add step").click();
+  await page.getByLabel("Step 5 name").fill("Live in staging");
+  await page.getByLabel("Agent for step 5").selectOption("deployment");
+  await page.getByLabel("Deployment environment").fill("staging");
+  await page
+    .getByLabel("After merge, start at")
+    .selectOption({ label: "Live in staging" });
+  await page.getByLabel("Target branch").fill("dev");
+  await page.getByText("Add step").click();
+  await page.getByLabel("Step 6 name").fill("Check traffic");
+  await page.getByLabel("Agent for step 6").selectOption("newrelic");
+  await page.getByLabel("Account ID").fill("72");
+  await page
+    .getByLabel("NRQL")
+    .fill("SELECT count(*) AS result FROM Transaction");
+  await page
+    .getByLabel("yes after step 5")
+    .selectOption({ label: "Check traffic" });
+  page.once("dialog", (dialog) => dialog.accept());
+  await page.getByText("Save workflow").click();
+  await page.getByText(/v4 · Automation off/).waitFor();
+  await page.reload();
+  await page.getByRole("button", { name: "Workflow", exact: true }).click();
+  assert.equal(await page.getByLabel("Target branch").inputValue(), "dev");
+  assert.equal(await page.getByLabel("Account ID").inputValue(), "72");
   await page.screenshot({ path: "target/workflow.png" });
   await page.getByRole("button", { name: "Requests", exact: true }).click();
   await page.getByText("Link channel").click();

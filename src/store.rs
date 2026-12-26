@@ -72,8 +72,13 @@ impl Store {
           CREATE TABLE IF NOT EXISTS events(seq INTEGER PRIMARY KEY AUTOINCREMENT,run INTEGER,created INTEGER NOT NULL DEFAULT(unixepoch()));
           CREATE TRIGGER IF NOT EXISTS added AFTER INSERT ON runs BEGIN INSERT INTO events(run) VALUES(new.id); END;
           CREATE TRIGGER IF NOT EXISTS changed AFTER UPDATE ON runs BEGIN INSERT INTO events(run) VALUES(new.id); END;
+          CREATE TABLE IF NOT EXISTS merge_watch(repo TEXT PRIMARY KEY,branch TEXT NOT NULL,since INTEGER NOT NULL);
+          CREATE TABLE IF NOT EXISTS merge_seen(repo TEXT,number INTEGER,sha TEXT,PRIMARY KEY(repo,number,sha));
+          CREATE TABLE IF NOT EXISTS merged(run INTEGER PRIMARY KEY,branch TEXT NOT NULL);
+          CREATE TABLE IF NOT EXISTS checks(run INTEGER PRIMARY KEY,due INTEGER NOT NULL,deadline INTEGER NOT NULL,trial_base TEXT);
           PRAGMA user_version=1;
           CREATE TABLE IF NOT EXISTS decisions(id INTEGER PRIMARY KEY,run INTEGER,decision TEXT,created INTEGER DEFAULT(unixepoch()));
+          UPDATE runs SET state='Waiting' WHERE state IN ('Preparing','Reviewing') AND id IN(SELECT run FROM checks);
           UPDATE runs SET state='Queued' WHERE state IN ('Preparing','Reviewing') AND id IN (SELECT run FROM automatic) AND id NOT IN (SELECT run FROM commands);
            UPDATE runs SET state='Interrupted',result='Service restarted. Check the runner and retry.' WHERE state IN ('Preparing','Reviewing');")?;
         Ok(Self(Arc::new(Mutex::new(db))))
@@ -109,10 +114,17 @@ impl Store {
         Ok(id)
     }
     pub fn claim(&self) -> Result<Option<Job>> {
-        self.0.lock().unwrap().query_row("UPDATE runs SET state='Preparing',updated=unixepoch() WHERE id=(SELECT id FROM runs WHERE state='Queued' AND id NOT IN (SELECT run FROM commands) ORDER BY id LIMIT 1) RETURNING id,repo,number",[],|r|Ok(Job{id:r.get(0)?,repo:r.get(1)?,number:r.get(2)?})).optional()
+        self.0.lock().unwrap().query_row("UPDATE runs SET state='Preparing',updated=unixepoch() WHERE id=(SELECT id FROM runs WHERE (state='Queued' OR (state='Waiting' AND id IN (SELECT run FROM checks WHERE due<=unixepoch()))) AND id NOT IN (SELECT run FROM commands) ORDER BY id LIMIT 1) RETURNING id,repo,number",[],|r|Ok(Job{id:r.get(0)?,repo:r.get(1)?,number:r.get(2)?})).optional()
     }
     pub fn pin(&self, id: i64, sha: &str, title: &str, base: &str) -> Result<bool> {
-        Ok(self.0.lock().unwrap().execute("UPDATE runs SET sha=?,title=?,state='Reviewing',updated=unixepoch() WHERE id=? AND state='Preparing' AND (sha IS NULL OR (sha=? AND EXISTS(SELECT 1 FROM automatic WHERE run=id AND base=?)))",params![sha,title,id,sha,base])?==1)
+        let mut db = self.0.lock().unwrap();
+        let tx = db.transaction()?;
+        tx.execute("UPDATE checks SET trial_base=? WHERE run=? AND trial_base IS NULL AND run NOT IN (SELECT run FROM automatic)",params![base,id])?;
+        let pinned=tx.execute("UPDATE runs SET sha=?1,title=?2,state='Reviewing',updated=unixepoch() WHERE id=?3 AND state='Preparing' AND (sha IS NULL OR (sha=?1 AND (EXISTS(SELECT 1 FROM automatic WHERE run=id AND base=?4) OR EXISTS(SELECT 1 FROM checks WHERE run=id AND trial_base=?4))))",params![sha,title,id,base])?==1;
+        if pinned {
+            tx.commit()?;
+        }
+        Ok(pinned)
     }
     pub fn active(&self, id: i64) -> bool {
         self.0
@@ -126,7 +138,7 @@ impl Store {
             .unwrap_or(false)
     }
     pub fn cancel(&self, id: i64) -> Result<bool> {
-        Ok(self.0.lock().unwrap().execute("UPDATE runs SET state='Cancelled',updated=unixepoch() WHERE id=? AND state IN ('Queued','Preparing','Reviewing','Awaiting approval')",[id])?==1)
+        Ok(self.0.lock().unwrap().execute("UPDATE runs SET state='Cancelled',updated=unixepoch() WHERE id=? AND state IN ('Queued','Preparing','Reviewing','Awaiting approval','Waiting')",[id])?==1)
     }
     pub fn finish(
         &self,
@@ -195,7 +207,7 @@ impl Store {
          "requests":query("SELECT r.id,r.repo,r.channel,r.team,r.thread,r.author,r.state,r.revision,(SELECT body FROM replies WHERE request=r.id AND revision=r.revision) AS reply,(SELECT actor FROM replies WHERE request=r.id AND revision=r.revision) AS actor,(SELECT body FROM request_messages WHERE request=r.id ORDER BY id LIMIT 1) AS title,(SELECT body FROM request_messages WHERE request=r.id ORDER BY id DESC LIMIT 1) AS latest FROM requests r ORDER BY id DESC LIMIT 100")?,
          "retired":query("SELECT repo,vm,created FROM retired ORDER BY created DESC")?,
          "projects":query("SELECT repo,publish,enabled,seeded,error,coalesce((SELECT max(version) FROM workflows WHERE repo=projects.repo),0) AS workflow,(SELECT body FROM workflows WHERE repo=projects.repo ORDER BY version DESC LIMIT 1) AS graph,coalesce((SELECT max(revision) FROM scopes WHERE repo=projects.repo),1) AS revision,coalesce((SELECT excluded FROM scopes WHERE repo=projects.repo ORDER BY revision DESC LIMIT 1),'') AS excluded,runners.state AS runner, coalesce(maximum,3) AS slots,peak FROM projects LEFT JOIN limits USING(repo) LEFT JOIN policies USING(repo) LEFT JOIN runners USING(repo) ORDER BY repo")?,
-         "runs":query("SELECT id,repo,number,title,sha,state,result,created,updated,(SELECT label FROM step_info WHERE run_id=id) AS label,(SELECT agent FROM step_info WHERE run_id=id) AS agent,(SELECT revision FROM run_scope WHERE run=id) AS scope,(SELECT workflow FROM bindings WHERE run=id) AS version,(SELECT parent FROM bindings WHERE run=id) AS parent,(SELECT step FROM bindings WHERE run=id) AS step,(SELECT answer FROM bindings WHERE run=id) AS answer,(SELECT memory FROM reservations WHERE run=id) AS memory,(SELECT cpu FROM reservations WHERE run=id) AS cpu,(SELECT setup FROM commands WHERE run=id) AS setup,(SELECT state FROM effects WHERE run=id) AS delivery,EXISTS(SELECT 1 FROM automatic WHERE run=id) AS automatic FROM runs ORDER BY id DESC LIMIT 200")?,
+         "runs":query("SELECT id,repo,number,title,sha,state,result,created,updated,(SELECT branch FROM merged WHERE run=id) AS merged,(SELECT label FROM step_info WHERE run_id=id) AS label,(SELECT agent FROM step_info WHERE run_id=id) AS agent,(SELECT revision FROM run_scope WHERE run=id) AS scope,(SELECT workflow FROM bindings WHERE run=id) AS version,(SELECT parent FROM bindings WHERE run=id) AS parent,(SELECT step FROM bindings WHERE run=id) AS step,(SELECT answer FROM bindings WHERE run=id) AS answer,(SELECT memory FROM reservations WHERE run=id) AS memory,(SELECT cpu FROM reservations WHERE run=id) AS cpu,(SELECT setup FROM commands WHERE run=id) AS setup,(SELECT state FROM effects WHERE run=id) AS delivery,EXISTS(SELECT 1 FROM automatic WHERE run=id) AS automatic FROM runs ORDER BY id DESC LIMIT 200")?,
          "problems":query("SELECT p.*,r.number,i.label,i.step,i.workflow AS version,i.agent,(SELECT setup FROM commands WHERE run=r.id) AS setup,EXISTS(SELECT 1 FROM automatic WHERE run=r.id) AS automatic,(SELECT state FROM effects WHERE run=r.id) AS delivery FROM problems p LEFT JOIN runs r ON r.id=p.run LEFT JOIN step_info i ON i.run_id=p.run ORDER BY p.run DESC")?}),
         )
     }

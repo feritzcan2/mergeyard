@@ -11,6 +11,8 @@ use std::collections::HashSet;
 #[serde(rename_all = "lowercase")]
 pub enum Agent {
     Read,
+    Deployment,
+    Newrelic,
     Dotnet,
     Write,
     Command,
@@ -21,6 +23,8 @@ pub enum Agent {
 #[derive(Clone, Deserialize, Serialize, Debug)]
 #[serde(deny_unknown_fields)]
 pub struct Step {
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub check: Option<crate::checks::Config>,
     pub id: String,
     pub name: String,
     pub agent: Agent,
@@ -47,7 +51,15 @@ pub struct Retry {
 }
 #[derive(Deserialize, Serialize)]
 #[serde(deny_unknown_fields)]
+pub struct Merge {
+    branch: String,
+    entry: String,
+}
+#[derive(Deserialize, Serialize)]
+#[serde(deny_unknown_fields)]
 pub struct Flow {
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    merged: Option<Merge>,
     entry: String,
     steps: Vec<Step>,
 }
@@ -91,6 +103,36 @@ impl Flow {
             return false;
         }
         let mut done = HashSet::new();
+        if let Some(m) = &self.merged {
+            if m.branch.is_empty()
+                || m.branch.len() > 200
+                || !m
+                    .branch
+                    .bytes()
+                    .all(|b| b.is_ascii_alphanumeric() || b"._/-".contains(&b))
+                || !self.visit(&m.entry, &mut HashSet::new(), &mut done)
+            {
+                return false;
+            }
+            if let Some(rule) = self
+                .steps
+                .iter()
+                .find(|s| done.contains(s.id.as_str()) && s.retry.is_some())
+                .and_then(|s| s.retry.as_ref())
+                && !self.visit(&rule.target, &mut HashSet::new(), &mut done)
+            {
+                return false;
+            }
+            if self
+                .steps
+                .iter()
+                .any(|s| done.contains(s.id.as_str()) && (s.agent == Agent::Proposal || s.publish))
+            {
+                return false;
+            }
+        } else if self.entry.is_empty() {
+            return false;
+        }
         self.steps.iter().all(|s| {
             !s.id.is_empty()
                 && s.id.len() <= 64
@@ -101,6 +143,11 @@ impl Flow {
                 && s.name.len() <= 100
                 && s.instructions.len() <= 4000
                 && match s.agent {
+                    Agent::Deployment | Agent::Newrelic => {
+                        !s.publish
+                            && s.project.is_empty()
+                            && s.check.as_ref().is_some_and(|c| c.valid(s))
+                    }
                     Agent::Write => {
                         !s.publish
                             && s.project.is_empty()
@@ -137,7 +184,7 @@ impl Flow {
                             && (s.project.is_empty() || valid_target(&s.project))
                     }
                 }
-        }) && self.visit(&self.entry, &mut HashSet::new(), &mut done)
+        }) && (self.entry.is_empty() || self.visit(&self.entry, &mut HashSet::new(), &mut done))
             && self.valid_retry(&mut done)
             && done.len() == self.steps.len()
     }
@@ -208,6 +255,7 @@ impl Store {
             params![e.repo, e.version, serde_json::to_string(&e.flow).unwrap()],
         )?;
         if n > 0 {
+            sync_trigger(&tx, &e.repo)?;
             tx.execute("INSERT INTO events(run) VALUES(NULL)", [])?;
         }
         tx.commit()?;
@@ -242,6 +290,18 @@ fn bind(
         "INSERT INTO drafts(run,body) SELECT ?,body FROM drafts WHERE run=?",
         params![id, parent],
     )?;
+    tx.execute(
+        "INSERT INTO merged SELECT ?,branch FROM merged WHERE run=?",
+        params![id, parent],
+    )?;
+    if let Some(c) = &step.check
+        && matches!(step.agent, Agent::Deployment | Agent::Newrelic)
+    {
+        tx.execute(
+            "INSERT INTO checks(run,due,deadline) VALUES(?,unixepoch(),unixepoch()+?*60)",
+            params![id, c.timeout],
+        )?;
+    }
     if !step.publish {
         tx.execute("UPDATE automatic SET publish=0 WHERE run=?", [id])?;
     }
@@ -266,6 +326,15 @@ fn bind(
     }
     Ok(())
 }
+pub fn sync_trigger(tx: &Transaction<'_>, repo: &str) -> rusqlite::Result<()> {
+    let branch=tx.query_row("SELECT json_extract(body,'$.merged.branch') FROM workflows JOIN policies USING(repo) WHERE repo=? AND enabled ORDER BY workflows.version DESC LIMIT 1",[repo],|r|r.get::<_,Option<String>>(0)).optional()?.flatten();
+    if let Some(branch) = branch {
+        tx.execute("INSERT INTO merge_watch VALUES(?,?,unixepoch()) ON CONFLICT(repo) DO UPDATE SET branch=excluded.branch,since=excluded.since WHERE branch<>excluded.branch",params![repo,branch])?;
+    } else {
+        tx.execute("DELETE FROM merge_watch WHERE repo=?", [repo])?;
+    }
+    Ok(())
+}
 pub fn begin(tx: &Transaction<'_>, id: i64, repo: &str) -> rusqlite::Result<()> {
     let (version, body) = tx.query_row(
         "SELECT version,body FROM workflows WHERE repo=? ORDER BY version DESC LIMIT 1",
@@ -273,13 +342,26 @@ pub fn begin(tx: &Transaction<'_>, id: i64, repo: &str) -> rusqlite::Result<()> 
         |r| Ok((r.get(0)?, r.get(1)?)),
     )?;
     let flow = decode(body)?;
+    let merged = tx.query_row(
+        "SELECT EXISTS(SELECT 1 FROM merged WHERE run=?)",
+        [id],
+        |r| r.get::<_, bool>(0),
+    )?;
+    let entry = if merged {
+        &flow
+            .merged
+            .as_ref()
+            .ok_or(rusqlite::Error::InvalidQuery)?
+            .entry
+    } else {
+        &flow.entry
+    };
     bind(
         tx,
         id,
         version,
         None,
-        flow.find(&flow.entry)
-            .ok_or(rusqlite::Error::InvalidQuery)?,
+        flow.find(entry).ok_or(rusqlite::Error::InvalidQuery)?,
     )
 }
 pub fn advance(tx: &Transaction<'_>, job: &Job, yes: bool) -> rusqlite::Result<()> {
@@ -398,12 +480,12 @@ async fn record_answer(
     let Ok(pr) = read(req, GITHUB).await else {
         return Ok(StatusCode::BAD_GATEWAY);
     };
+    let branch = db.merged_branch(id)?;
     let mut conn = db.0.lock().unwrap();
     let tx = conn.transaction()?;
-    if pr["state"] != "open"
-        || pr["draft"] != false
-        || pr["head"]["sha"] != input.sha
-        || pr["base"]["sha"] != base
+    if (branch.is_none() && (pr["state"] != "open" || pr["draft"] != false))
+        || crate::checks::target(&pr, branch.as_deref())
+            != Some((input.sha.as_str(), base.as_str()))
         || !pr["head"]["repo"]["full_name"]
             .as_str()
             .is_some_and(|s| s.eq_ignore_ascii_case(&job.repo))
