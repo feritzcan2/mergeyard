@@ -4,6 +4,8 @@ import {
   existsSync,
   readdirSync,
   readFileSync,
+  renameSync,
+  symlinkSync,
   mkdtempSync,
   rmSync,
 } from "node:fs";
@@ -27,6 +29,31 @@ const empty = (dir) =>
   !readdirSync(join(dir, "accounts"), { recursive: true }).some((v) =>
     /test-session|pending|linked|confirmed/.test(v),
   );
+
+if (mac)
+  test("P25 · status and logout refuse an unsigned substitute without running it", async (t) => {
+    const api = await personal(t);
+    await api.action("claude", "login", attempt());
+    const bin = join(api.dir, ".local/bin/claude");
+    const substitute = join(api.dir, "alternate-claude");
+    renameSync(bin, substitute);
+    symlinkSync(substitute, bin);
+    const before = api.events();
+    const res = await fetch(api.origin + "/api/v1/subscriptions", {
+      headers: { cookie: api.cookie },
+    });
+    assert.equal(res.status, 200);
+    const row = (await res.json()).accounts.find(
+      (a) => a.provider === "claude",
+    );
+    assert.equal(row.state, "unavailable");
+    assert.match(row.problem, /Anthropic signature/);
+    const rejected = await api.action("claude", "disconnect", {}, 502);
+    assert.match(rejected.error, /Anthropic signature/);
+    assert.deepEqual(api.events(), before);
+    assert(!empty(api.dir));
+    api.original();
+  });
 
 if (!mac)
   test("P23 · Linux has no personal sign-in endpoint", async (t) => {

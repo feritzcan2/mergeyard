@@ -1,4 +1,6 @@
-;; Only for an interactive model turn. The program still owns its login.
+;; Defense in depth for one interactive turn. This limits file I/O, network
+;; and executable paths. It does not isolate all IPC or individual keychain
+;; entries. The official client owns login and selects its scoped profile.
 (version 1)
 (allow default)
 (deny file-read-data file-write* process-exec network*)
@@ -10,7 +12,8 @@
     (subpath "/private/etc/ssl") (subpath "/etc/ssl")
     (literal "/opt/homebrew/etc/openssl@3/openssl.cnf") (literal "/usr/local/etc/openssl@3/openssl.cnf")
     (subpath "/opt/homebrew/etc/ca-certificates") (subpath "/usr/local/etc/ca-certificates")
-    (subpath "/opt/homebrew/Cellar") (subpath "/usr/local/Cellar")
+    ;; Homebrew Node loads shared libraries from its dependent packages.
+    (regex #"^/(opt/homebrew|usr/local)/Cellar/[^/]+/[^/]+/lib/[^/]+[.]dylib$")
     (literal (param "LOGIN_KEYCHAIN"))
     (literal (param "PROGRAM")) (literal (param "REAL_PROGRAM"))
     (literal (param "NODE")) (subpath (param "PACKAGE")))
