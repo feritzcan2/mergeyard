@@ -278,3 +278,119 @@ for (const stage of ["Pending", "Ref", "Pull"])
       assert.equal(sql("select remote from proposals"), "77");
     },
   );
+
+test("P18 · publishing to the same target serializes writers and checks the waiting head again", async (t) => {
+  const sha = "a".repeat(40),
+    tip = "d".repeat(40);
+  const repo = "org/repo";
+  const hash = (s) => createHash("sha256").update(s).digest("hex");
+  const draft = JSON.stringify([
+    { path: "Index.cs", before: "old", after: "new", source: hash("old") },
+  ]);
+  let release,
+    moved = false;
+  const events = [];
+  const mock = createServer(async (req, res) => {
+    const path = req.url.replace("/repos/" + repo, "");
+    const send = (data) => res.end(JSON.stringify(data));
+    if (path.startsWith("/pulls?")) return send([]);
+    events.push(req.method + " " + path);
+    if (path.startsWith("/git/ref/heads/"))
+      return send({ object: { type: "commit", sha: tip } });
+    if (path === "/pulls/1" || path === "/pulls/2")
+      return send({
+        draft: false,
+        state: "open",
+        head: {
+          ref: "feature",
+          sha: moved ? "e".repeat(40) : sha,
+          repo: { full_name: repo },
+        },
+        base: { sha: "base" },
+      });
+    if (req.method === "POST" && path === "/pulls") {
+      let raw = "";
+      for await (const chunk of req) raw += chunk;
+      const body = JSON.parse(raw);
+      assert.equal(body.base, "feature");
+      assert.equal(body.head, "mergeyard/1-test");
+      assert.equal(body.draft, true);
+      release = () => {
+        moved = true;
+        send({
+          number: 55,
+          body: body.body,
+          head: { ref: body.head, sha: tip, repo: { full_name: repo } },
+          base: { ref: body.base },
+        });
+      };
+      return;
+    }
+    res.writeHead(400).end();
+  });
+  await new Promise((resolve) => mock.listen(0, "127.0.0.1", resolve));
+  t.after(() => {
+    mock.closeAllConnections();
+    mock.close();
+  });
+  const api = await server(t, {
+    MERGEYARD_FIXTURE_URL: "http://127.0.0.1:" + mock.address().port,
+    MERGEYARD_GITHUB_WRITE_TOKEN: "fixture",
+  });
+  assert.equal(
+    (await api.post("/api/v1/pair", { code: api.code })).status,
+    200,
+  );
+  const sql = (q) =>
+    execFileSync(
+      "sqlite3",
+      [api.options.env.MERGEYARD_HOME + "/mergeyard.db", ".timeout 2000", q],
+      { encoding: "utf8" },
+    ).trim();
+  const states = () =>
+    sql(
+      "SELECT p.stage||'/'||r.state FROM proposals p JOIN runs r ON r.id=p.run ORDER BY p.run",
+    );
+  // The first has a verified ref to post. A second approved writer with the
+  // same source branch has not started building its commit yet.
+  sql(
+    "BEGIN; INSERT INTO projects VALUES('org/repo',1); UPDATE draft_policy SET paths=NULL,version=1 WHERE repo='org/repo'; INSERT INTO policies(repo,enabled,seeded) VALUES('org/repo',1,1);" +
+      [1, 2]
+        .map(
+          (n) => `
+       INSERT INTO runs(id,repo,number,request,sha,state) VALUES(${n},'org/repo',${n},'publish-${n}','${sha}','Publishing');
+       INSERT INTO approvals(run,device,sha,answer) SELECT ${n},device,'${sha}',1 FROM devices WHERE role='admin' LIMIT 1;
+       INSERT INTO automatic VALUES(${n},'base',1,0);
+       INSERT INTO drafts VALUES(${n},'${draft}');
+       INSERT INTO proposals(run,repo,number,sha,branch,target,stage,tip,digest) VALUES(${n},'org/repo',${n},'${sha}','mergeyard/${n}-test','feature','${n === 1 ? "Ref" : "Pending"}',${n === 1 ? "'" + tip + "'" : "NULL"},'${hash(draft)}');
+    `,
+        )
+        .join("") +
+      " COMMIT;",
+  );
+  const wait = async (ready) => {
+    for (let i = 0; i < 120; i++) {
+      if (ready()) return;
+      await delay(65);
+    }
+    assert.fail(JSON.stringify({ events, states: states() }));
+  };
+  await wait(() => release);
+  assert.equal(states(), "Pull/Publishing\nPending/Publishing");
+  assert.equal(sql("select count(*) from reservations"), "0");
+  assert(!events.some((e) => e.endsWith("/pulls/2")));
+  release();
+  await wait(() => states() === "Published/Done\nCheck/Blocked");
+  assert.match(
+    sql("select result from runs where id=2"),
+    /original pull request changed/,
+  );
+  assert.deepEqual(events, [
+    "GET /git/ref/heads/mergeyard/1-test",
+    "GET /pulls/1",
+    "POST /pulls",
+    "GET /pulls/2",
+  ]);
+  assert.equal(sql("select remote from proposals where run=1"), "55");
+  assert.equal(sql("select count(*) from reservations"), "0");
+});

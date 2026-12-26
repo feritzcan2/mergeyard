@@ -57,6 +57,21 @@ pub(super) struct Unit<'a> {
     pub budget: Budget,
 }
 impl Unit<'_> {
+    // Cleanup must compare Docker state only after the baseline is complete.
+    // A rejected PR or cancelled download has never received Docker access.
+    pub async fn prepare_docker<M: Machine>(&mut self) -> Result<(), String> {
+        checked::<M>(
+            self.name,
+            &["sudo", "/usr/local/sbin/mergeyard-network"],
+            vec![],
+        )
+        .await?;
+        checked::<M>(self.name, &["sudo", "bash", "-ec", r#"set -euo pipefail
+{ docker ps -aq && docker volume ls -q && docker network ls -q --filter type=custom; } | sort > "/run/$1.before""#, "snapshot", &format!("mergeyard-{}", self.id)], vec![]).await?;
+        self.docker = true;
+        Ok(())
+    }
+
     pub async fn execute<M: Machine>(
         &self,
         target: &str,
@@ -67,16 +82,6 @@ impl Unit<'_> {
         let name = self.name;
         let id = self.id;
         let unit = format!("mergeyard-{id}");
-        if self.docker {
-            checked::<M>(
-                self.name,
-                &["sudo", "/usr/local/sbin/mergeyard-network"],
-                vec![],
-            )
-            .await?;
-            checked::<M>(name,&["sudo","bash","-ec",r#"set -eu
-{ docker ps -aq; docker volume ls -q; docker network ls -q --filter type=custom; } | sort > "/run/$1.before""#,"snapshot",&unit],vec![]).await?;
-        }
         M::run(name,
         &[
 
@@ -138,8 +143,8 @@ fi
 if [ "$2" = docker ]; then
   for i in {1..75}; do
     set -o pipefail
-    remaining=$({ docker ps -aq; docker volume ls -q; docker network ls -q --filter type=custom; } | sort | comm -13 "/run/${unit%.service}.before" -)
-    if [ -z "$remaining" ]; then exit 0; fi
+    remaining=$({ docker ps -aq && docker volume ls -q && docker network ls -q --filter type=custom; } | sort | comm -13 "/run/${unit%.service}.before" -)
+    if [ -z "$remaining" ]; then unlink "/run/${unit%.service}.before"; exit 0; fi
     sleep 1
   done
   echo "Remaining Docker resources: ${remaining:0:1024}" >&2

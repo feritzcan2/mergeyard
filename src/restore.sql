@@ -16,6 +16,7 @@ DELETE FROM reservations;
 -- A replacement runner has no measurements. Older backups lack this table.
 DROP TABLE IF EXISTS runner_samples;
 DELETE FROM runners;
+DELETE FROM problems WHERE code='runner-docker';
 DELETE FROM retired;
 UPDATE limits SET peak=0;
 UPDATE first_trials SET digest='archived-' || digest WHERE accepted IS NOT NULL AND digest NOT LIKE 'archived-%';
