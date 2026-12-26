@@ -110,6 +110,35 @@ if (!mac)
 if (mac)
   for (const provider of ["claude", "codex"]) {
     test(
+      "P25 · application reads keep CLI tools off and stay on the selected provider · " +
+        provider,
+      async (t) => {
+        const api = await setup(t, provider);
+        await api.call("projects", { repo: "org/sample" });
+        const input = {
+          message: "Read application status",
+          personal: api.choice,
+        };
+        const response = await api.call("assistant", input, 200);
+        assert.match(response.reply, /Projects 1/);
+        const turns = api.turns();
+        assert.deepEqual(
+          turns.map((t) => t.provider),
+          [provider, provider],
+        );
+        assert.equal(turns[0].instructions, turns[1].instructions);
+        assert.doesNotMatch(
+          JSON.stringify(turns),
+          new RegExp(
+            api.choice.identity +
+              "|org/sample|fake-login-secret|private-model-key",
+          ),
+        );
+        assert.equal(api.sql("select count(*) from commands"), "0");
+        api.original();
+      },
+    );
+    test(
       "P23B · isolated Assistant and pinned PR trial · " + provider,
       async (t) => {
         const api = await setup(t, provider);
@@ -135,7 +164,12 @@ if (mac)
         assert.match(await api.wait(id), new RegExp("Reviewed by " + provider));
         const turns = api.turns();
         assert.equal(turns.length, 2);
-        assert.equal(turns[0].input, message);
+        const [requestText, block] = turns[0].input.split(
+          "\n\nUNTRUSTED_DATA_JSON\n",
+        );
+        assert.equal(requestText, message);
+        assert.equal(JSON.parse(block).scope, "@workspace");
+        assert.doesNotMatch(block, new RegExp(api.choice.identity));
         assert.equal(
           turns[0].instructions,
           readFileSync("src/assistant/instructions.txt", "utf8"),

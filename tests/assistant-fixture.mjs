@@ -3,6 +3,18 @@ import { createServer } from "node:http";
 import { execFileSync } from "node:child_process";
 import { server } from "./fixture.mjs";
 
+export function assistantData(payload) {
+  const [message, block] = payload.messages;
+  assert.equal(payload.messages.length, 2);
+  assert.equal(message.role, "user");
+  assert.equal(block.role, "user");
+  const prefix = "UNTRUSTED_DATA_JSON\n";
+  assert.ok(block.content.startsWith(prefix));
+  assert.ok(Buffer.byteLength(block.content) <= 64 * 1024);
+  assert.ok(!("tools" in payload));
+  return JSON.parse(block.content.slice(prefix.length));
+}
+
 export async function assistantServer(t, github, fallback, env = {}) {
   const requests = [],
     other = [];

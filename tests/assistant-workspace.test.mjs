@@ -1,6 +1,6 @@
 import test from "node:test";
 import assert from "node:assert/strict";
-import { assistantServer } from "./assistant-fixture.mjs";
+import { assistantData, assistantServer } from "./assistant-fixture.mjs";
 
 const workspace = "@workspace";
 const repo = "acme/orders";
@@ -192,7 +192,7 @@ test("P24C · workspace, project, device and creation boundaries are enforced by
   assert.equal(api.sql("select count(*) from assistant_changes"), "0");
 });
 
-test("P24C · scoped queries resolve locally without forwarding project data, keys, names or prior turns", async (t) => {
+test("P25 · local displays keep member lists, connection secrets and other projects out of initial context", async (t) => {
   const api = await assistantServer(t);
   for (const project of [repo, "org/private"])
     await api.call("projects", { repo: project });
@@ -234,10 +234,13 @@ test("P24C · scoped queries resolve locally without forwarding project data, ke
     }
   }
   for (const r of api.requests) {
-    assert.equal(r.messages.length, 1);
+    const data = assistantData(r);
+    assert.ok([workspace, repo].includes(data.scope));
+    assert.deepEqual(data.history, []);
+    assert.deepEqual(data.results, []);
     assert.doesNotMatch(
       JSON.stringify(r),
-      /org\/private|acme\/orders|Selin|Alp|outage|hidden issue|private-.*-key/,
+      /org\/private|Selin|Alp|outage|hidden issue|private-.*-key/,
     );
   }
   assert.equal(api.sql("select count(*) from workspace_changes"), "0");
