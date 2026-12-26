@@ -388,8 +388,19 @@ test("P22D · design, refine, approve and inspect a workflow through the scoped 
   const submit = async (warn = true) => {
     await modal.waitFor();
     assert.equal(await button("Apply changes").isDisabled(), warn);
-    if (warn) await modal.getByLabel("I understand the change").check();
+    const checkbox = modal.getByLabel("I understand the change");
+    assert.equal(await checkbox.count(), warn ? 1 : 0);
+    if (warn) {
+      await checkbox.check();
+      await checkbox.uncheck();
+      assert(await button("Apply changes").isDisabled());
+      await checkbox.check();
+    }
+    const confirmation = page.waitForRequest(
+      (r) => r.method() === "POST" && r.url().endsWith("/api/v1/changes/apply"),
+    );
     await button("Apply changes").click();
+    assert.equal((await confirmation).postDataJSON().acknowledge, warn);
     await modal.waitFor({ state: "hidden" });
     await review.waitFor({ state: "hidden" });
   };

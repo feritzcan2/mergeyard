@@ -131,10 +131,10 @@ export function useLibrary(
         open(undefined);
         item.cancel?.();
       }}
-      apply={() =>
+      apply={(acknowledge) =>
         send(
           "changes/apply",
-          { id: item.preview.id, repo: item.preview.repo, acknowledge: true },
+          { id: item.preview.id, repo: item.preview.repo, acknowledge },
           (status) => {
             open(undefined);
             item.done(status);
@@ -189,7 +189,7 @@ function ReviewDialog({
   busy: boolean;
   error: string;
   cancel: () => void;
-  apply: () => void;
+  apply: (acknowledge: boolean) => void;
   undo: boolean;
 }) {
   const ref = useRef<HTMLDialogElement>(null);

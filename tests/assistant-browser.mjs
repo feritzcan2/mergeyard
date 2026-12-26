@@ -282,6 +282,72 @@ test("P24B · PR and two branch lanes keep selection and review destinations ind
   );
 });
 
+test("P25D · an unavailable model leaves the visible plan ready for a deliberate retry", async (t) => {
+  const repo = "org/retry";
+  const { page, btn, send, responses, models, snapshot } = await start(
+    t,
+    "projects/org%2Fretry/workflow",
+    (a) => a.call("projects", { repo }),
+  );
+  const message =
+    "Create the payments reviewer and use it to inspect this change.";
+  responses.set(message, {
+    reply: "Review the changes.",
+    actions: [
+      {
+        kind: "agent",
+        mode: "create",
+        name: "Payments",
+        fields: { expertise: "Review payments." },
+      },
+      {
+        kind: "workflow",
+        flow: {
+          entry: "check",
+          steps: [
+            {
+              id: "check",
+              name: "Pricing",
+              agent: "read",
+              actor: "Payments",
+              instructions: "Check prices.",
+            },
+          ],
+        },
+      },
+    ],
+  });
+  const { preview } = await send(message);
+  const approvals = [];
+  page.on("request", (r) => {
+    if (r.url().endsWith("/changes/apply")) approvals.push(r.postDataJSON());
+  });
+  await btn("Review plan").click();
+  const modal = page.getByRole("dialog", { name: "Review assistant change" });
+  await modal.getByRole("checkbox").check();
+  models.delete("fixture");
+  const save = btn("Save 2 changes");
+  await save.click();
+  await modal
+    .getByRole("alert")
+    .filter({ hasText: /Cannot verify the model/ })
+    .waitFor();
+  const before = await snapshot();
+  assert.equal(before.agents.length, 0);
+  assert.equal(before.projects[0].workflow, 0);
+  assert.equal(approvals.length, 1);
+  models.add("fixture");
+  await save.click();
+  await modal.waitFor({ state: "hidden" });
+  const after = await snapshot();
+  assert.equal(after.agents.length, 1);
+  assert.equal(after.projects[0].workflow, 1);
+  assert.deepEqual(
+    approvals,
+    Array(2).fill({ id: preview.id, repo, acknowledge: true }),
+  );
+});
+
 test("P25 · one approval saves the proposed agent, its workflow and monitoring", async (t) => {
   const repo = "org/sequence";
   const { page, btn, panel, send, responses, snapshot, requests } = await start(

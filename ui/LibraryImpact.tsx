@@ -40,7 +40,7 @@ export function LibraryImpact({
   workflow?: { version: number; steps: number };
   impact: Impact;
   busy: boolean;
-  onApply: () => void;
+  onApply: (acknowledge: boolean) => void;
   onCancel: () => void;
   children?: ReactNode;
 }) {
@@ -58,7 +58,7 @@ export function LibraryImpact({
       aria-labelledby={heading}
       onSubmit={(e) => {
         e.preventDefault();
-        if (!blocked) onApply();
+        if (!blocked) onApply(critical && understood);
       }}
       onKeyDown={(e) => {
         if (e.key === "Escape" && !busy) {
