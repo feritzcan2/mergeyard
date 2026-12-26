@@ -225,6 +225,14 @@ fn arrive(
     if !merge_drafts(tx, fork)? {
         let message =
             "Parallel drafts cannot be combined safely within 64 KB. Adjust the workflow.";
+        // The tips are final, so retrying cannot change this merge. Retire
+        // any enclosing group via stop_parallel, then keep the failing fork
+        // and its diagnostic visible in the same transaction.
+        tx.execute(
+            "UPDATE runs SET state='Superseded',result=?,updated=unixepoch()
+             WHERE state='Waiting' AND id=(SELECT fork FROM parallel_branches WHERE tip=?)",
+            params![message, fork],
+        )?;
         tx.execute(
             "UPDATE runs SET state='Blocked',result=?,updated=unixepoch() WHERE id=?",
             params![message, fork],

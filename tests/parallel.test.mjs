@@ -1,5 +1,8 @@
 import assert from "node:assert/strict";
 import test from "node:test";
+import { setTimeout as delay } from "node:timers/promises";
+import { assistantServer } from "./assistant-fixture.mjs";
+import { addAgent } from "./fixture.mjs";
 import { firstTrial } from "./first-fixture.mjs";
 
 const fork = (id, branches, join) => ({
@@ -208,6 +211,268 @@ test("P25 · an invalid decision blocks its branch until a successful retry afte
   assert.equal(api.calls.length, 5);
   assert.deepEqual(result.problems, []);
 });
+
+test("P25 · a blocked tip can instead cancel its whole nested group", async (t) => {
+  const api = await firstTrial(t, undefined, {
+    decision: () => ({ answer: null }),
+  });
+  const flow = graph(
+    fork("outer", ["inner", "sibling"], "final"),
+    fork("inner", ["gate", "timer"], "inside"),
+    human("gate", { yes: "broken" }),
+    read(api.actor, "broken"),
+    { id: "timer", name: "Timer", agent: "wait", delayMinutes: 5 },
+    human("inside"),
+    human("sibling"),
+    human("final"),
+  );
+  assert.equal(await save(api, flow), 204);
+  api.heads.set(3, "broken");
+  const before = await api.wait(
+    (s) => byStep(s, "gate")?.state === "Awaiting approval",
+  );
+  assert.equal(await answer(api, byStep(before, "gate"), true), 204);
+  const blocked = await api.wait(
+    (s) => byStep(s, "broken")?.state === "Blocked",
+  );
+  assert.equal(byStep(blocked, "outer").state, "Waiting");
+  assert.equal(byStep(blocked, "inner").state, "Waiting");
+  const tip = byStep(blocked, "broken");
+  assert.equal(await api.post("runs/" + tip.id + "/cancel", {}), 204);
+  const stopped = await api.snapshot();
+  assert.equal(stopped.runs.length, 6);
+  for (const r of stopped.runs)
+    assert.equal(r.state, r.step === "gate" ? "Done" : "Cancelled");
+  assert.deepEqual(stopped.problems, []);
+  assert.equal(
+    await api.post("runs/" + tip.id + "/decision", { decision: "resume" }),
+    409,
+  );
+  assert.equal(await answer(api, byStep(before, "sibling"), true), 409);
+});
+
+for (const action of [
+  "cancel fork",
+  "disable monitoring",
+  "change publishing",
+  "replace commit",
+]) {
+  test(
+    "P25 · " +
+      action +
+      " retires nested waiting and queued work at the 32-step limit",
+    async (t) => {
+      const release = [];
+      const api = await firstTrial(
+        t,
+        () => new Promise((resolve) => release.push(resolve)),
+      );
+      t.after(() => release.forEach((resolve) => resolve()));
+      const reads = Array.from({ length: 26 }, (_, i) =>
+        read(api.actor, "check" + i),
+      );
+      const flow = graph(
+        fork("outer", ["inner", "gate"], "final"),
+        fork("inner", ["timer", ...reads.map((s) => s.id)], "inside"),
+        ...reads,
+        { id: "timer", name: "Timer", agent: "wait", delayMinutes: 5 },
+        human("inside"),
+        human("gate"),
+        human("final"),
+      );
+      assert.equal(flow.steps.length, 32);
+      assert.equal(await save(api, flow), 204);
+      api.heads.set(1, "original");
+      const before = await api.wait(
+        (s) =>
+          release.length === 3 &&
+          s.runs.filter((r) => r.state === "Reviewing").length === 3,
+      );
+      assert.equal(before.runs.length, 30);
+      assert.equal(before.runs.filter((r) => r.state === "Queued").length, 23);
+      assert.equal(before.runs.filter((r) => r.state === "Waiting").length, 3);
+      const gate = byStep(before, "gate");
+      if (action === "cancel fork") {
+        assert.equal(
+          await api.post("runs/" + byStep(before, "inner").id + "/cancel", {}),
+          204,
+        );
+      } else if (action === "replace commit") {
+        api.heads.set(1, "updated");
+        assert.equal(await answer(api, gate, true), 409);
+      } else {
+        assert.equal(
+          await api.post("policy", {
+            repo: api.repo,
+            watch: action === "change publishing",
+            publish: false,
+          }),
+          204,
+        );
+      }
+      // Fill all three workers again. This ensures the old requests have
+      // finished or been abandoned before verifying the persisted states.
+      if (action !== "replace commit") {
+        for (const { id } of reads.slice(0, 3))
+          assert.equal(
+            await api.post("step-trials", {
+              repo: api.repo,
+              number: 1,
+              version: 2,
+              key: "verify-" + id,
+              step: id,
+            }),
+            200,
+          );
+      }
+      release.slice(0, 3).forEach((resolve) => resolve());
+      const after = await api.wait(() => release.length === 6);
+      assert.equal(byStep(after, "inside"), undefined);
+      assert.equal(byStep(after, "final"), undefined);
+      const stopped = after.runs.filter((r) =>
+        before.runs.some((old) => old.id === r.id),
+      );
+      assert.equal(stopped.length, 30);
+      for (const r of stopped) {
+        assert.equal(
+          r.state,
+          action === "cancel fork" ? "Cancelled" : "Superseded",
+          r.step,
+        );
+        assert.equal(r.answer, null);
+      }
+      assert.equal(await answer(api, gate, true), 409);
+      assert.deepEqual(api.posts, []);
+    },
+  );
+}
+
+for (const oversized of [false, true]) {
+  test(
+    oversized
+      ? "P25 · a permanent nested draft failure closes the enclosing fork and its siblings"
+      : "P25 · one branch may continue a pre-fork edit without duplicating it",
+    async (t) => {
+      const repo = "org/payments",
+        sha = "draft-target";
+      const pr = {
+        number: 1,
+        title: "Draft",
+        state: "open",
+        draft: false,
+        head: { sha, repo: { full_name: repo } },
+        base: { sha: "base", ref: "main" },
+      };
+      let open = [];
+      const api = await assistantServer(t, (req, res) => {
+        assert.equal(req.method, "GET");
+        res.end(JSON.stringify(req.url.includes("/pulls?") ? open : pr));
+      });
+      await api.call("projects", { repo });
+      const actor = await addAgent(api, api.cookie, ["src/"]);
+      await api.call("projects/drafts", {
+        repo,
+        version: 0,
+        all: false,
+        paths: ["src/"],
+      });
+      const write = (id, path) => read(actor, id, { agent: "write", path });
+      const flow = (path) =>
+        graph(
+          { ...write("prefix", "src/a.rs"), yes: "outer" },
+          fork("outer", ["inner", "side"], "final"),
+          fork("inner", ["left", "right"], "inside"),
+          write("left", "src/a.rs"),
+          write("right", path),
+          human("inside"),
+          human("side"),
+          human("final"),
+        );
+      await api.call(
+        "workflows",
+        { repo, version: 0, flow: flow("src/A.rs") },
+        400,
+      );
+      await api.call("workflows", { repo, version: 0, flow: flow("src/b.rs") });
+      await api.call("policy", { repo, watch: true, publish: false });
+      const wait = async (ready) => {
+        for (let i = 0; i < 100; i++) {
+          if (ready(await api.snapshot())) return;
+          await delay(80);
+        }
+        assert.fail("Timed out waiting for the draft workflow");
+      };
+      await wait((s) => s.projects[0].seeded);
+      open = [pr];
+      await wait((s) => byStep(s, "prefix"));
+      // No runner: inject its already prepared draft into this disposable DB.
+      // Promote it via the normal HTTP route, including the live permission checks.
+      const drafts = (id) =>
+        JSON.parse(api.sql("SELECT body FROM drafts WHERE run=" + id) || "[]");
+      const promote = async (step, path, before, after) => {
+        const { id, state } = byStep(await api.snapshot(), step);
+        assert.equal(state, "Blocked");
+        const edits = [
+          ...drafts(id),
+          { actor, path, before, after, source: "hash" },
+        ];
+        api.sql(`BEGIN;
+        INSERT OR REPLACE INTO drafts(run,body) VALUES(${id},'${JSON.stringify(edits)}');
+        UPDATE first_trials SET answer=1 WHERE run=${id};
+        DELETE FROM problems WHERE run=${id};
+        UPDATE runs SET state='Trial ready' WHERE id=${id};
+        COMMIT;`);
+        await api.call("runs/" + id + "/accept-trial", { sha });
+      };
+      await promote("prefix", "src/a.rs", "old", "middle");
+      await promote(
+        "right",
+        "src/b.rs",
+        "other",
+        oversized ? "b".repeat(33000) : "change",
+      );
+      await promote(
+        "left",
+        "src/a.rs",
+        "middle",
+        oversized ? "a".repeat(33000) : "new",
+      );
+      const result = await api.snapshot();
+      const inner = byStep(result, "inner");
+      if (oversized) {
+        assert.equal(inner.state, "Blocked");
+        assert.ok(result.problems.some((p) => p.run === inner.id));
+        assert.equal(byStep(result, "inside"), undefined);
+        assert.equal(byStep(result, "outer").state, "Superseded");
+        assert.equal(byStep(result, "side").state, "Superseded");
+        await api.call(
+          "runs/" + inner.id + "/decision",
+          { decision: "resume" },
+          409,
+        );
+      } else {
+        assert.equal(inner.state, "Done");
+        const respond = async (step) =>
+          api.call("runs/" + byStep(result, step).id + "/answer", {
+            sha,
+            yes: true,
+          });
+        await respond("inside");
+        await respond("side");
+        const joined = byStep(await api.snapshot(), "final");
+        assert.deepEqual(
+          drafts(joined.id).map((e) => [e.path, e.before, e.after]),
+          [
+            ["src/a.rs", "old", "middle"],
+            ["src/a.rs", "middle", "new"],
+            ["src/b.rs", "other", "change"],
+          ],
+        );
+      }
+      assert.deepEqual(api.other, []);
+    },
+  );
+}
 
 test("P25 · restarting with one active review recovers only that tip and keeps the accepted siblings", async (t) => {
   let release;

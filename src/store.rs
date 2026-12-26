@@ -290,7 +290,8 @@ impl Store {
         Ok(db.execute("UPDATE runs SET state='Cancelled',updated=unixepoch(),
                 result=CASE WHEN state IN ('Queued','Preparing','Reviewing') THEN 'Cancelled by an administrator.' ELSE result END
                 WHERE id=? AND (state IN ('Queued','Preparing','Reviewing','Awaiting approval','Waiting','Trial ready')
-                  OR (state='Blocked' AND id IN (SELECT fork FROM parallel_branches)))",[id])?==1)
+                  OR (state IN ('Blocked','Interrupted') AND EXISTS(
+                    SELECT 1 FROM parallel_branches WHERE fork=id OR tip=id)))",[id])?==1)
     }
     pub fn finish(
         &self,
