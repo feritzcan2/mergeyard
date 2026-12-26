@@ -3,9 +3,9 @@
 | Stage | Status | Evidence required |
 |---|---|---|
 | 0 Reference | Reviewed, fixes verified | Isolated legacy daemon, fake integrations and workflow observations |
-| 1 Platform | Review requested | Mac shell and service, Linux KVM preflight, provider boundary |
-| 2 First trial | In progress | End-to-end local PR, Runs, Problems and session |
-| 3 Publishing | Planned | Reconciliation, deduplication and crash recovery |
+| 1 Platform | Reviewed, distribution pending | Mac shell and service, Linux KVM preflight, provider boundary |
+| 2 First trial | Review requested | End-to-end local PR, Runs, Problems and session |
+| 3 Publishing | In progress | Reconciliation, deduplication and crash recovery |
 | 4A Runner | Planned | Real command execution and managed guest lifecycle |
 | 4B Parallelism | Planned | Capacity and exclusive jobs, P16–19 |
 | 5 Team workflows | Planned | Requests, notifications and role checks |
@@ -37,3 +37,7 @@ Only P08 uses an independent client. The internal Rust and UI tests do not run a
 Fable review 0 addressed. The script exports the fixed commit, turns fixture skips into failures, requires both nonzero counts and probes valid, forbidden and invalid credentials.
 
 Stage 1. Apple Development signed a local debug app. tests/mac-smoke.sh probed /health before and after the shell exited. tests/guest.sh verified Ubuntu 24.04.5 aarch64, cgroup v2 and no host mounts on macOS VZ. tests/service.test.mjs checked one-time pairing, logout and Origin. Linux KVM still needs a compatible host. No provider CLI is launched. The initial model adapter will use a direct API. The current child process prototype will need lifecycle management for packaging. Distribution identity and notarization are unverified.
+
+Review 1. Stable port file, socket version check, fresh pairing code on page load, Fetch Metadata check and more HTTP negatives. Explicit reconnect on session expiry. The Mac lifecycle proof is SIGTERM only.
+
+Stage 2. pnpm check, pnpm test and node --test tests/browser.mjs pass. Real Chrome with a disposable server, mock GitHub and mock Messages API exercised pairing, blocked review, Problems and successful retry. No live PR data was sent. Events invalidate and refresh a full snapshot.

@@ -24,6 +24,12 @@ fn connect() -> io::Result<(Url, String)> {
             let mut line = String::new();
             stream.take(512).read_to_string(&mut line)?;
             let (origin, code) = line.split_once(' ').ok_or(io::ErrorKind::InvalidData)?;
+            let (code, version) = code.split_once(' ').ok_or(io::ErrorKind::InvalidData)?;
+            if version != env!("CARGO_PKG_VERSION") {
+                return Err(io::Error::other(
+                    "Mergeon engine version mismatch. Finish active jobs and restart the service.",
+                ));
+            }
             let url = Url::parse(origin).map_err(|_| io::ErrorKind::InvalidData)?;
             if url.scheme() != "http"
                 || url.host_str() != Some("127.0.0.1")
@@ -39,16 +45,31 @@ fn connect() -> io::Result<(Url, String)> {
     Err(io::ErrorKind::TimedOut.into())
 }
 fn main() {
-    tauri::Builder::default().setup(|app|{
-    let (url,code)=connect()?;
-    let origin=url.origin();
-    let script=format!(r#"if(location.origin === '{}' && window === window.top){{
-      window.mergeonReady = fetch('/api/v1/pair', {{method:'POST',headers:{{'Content-Type':'application/json'}},body:JSON.stringify({{code:'{}'}})}})
-    }}"#,origin.ascii_serialization(),code);
-    WebviewWindowBuilder::new(app,"main",WebviewUrl::External(url))
-       .title("Mergeon").inner_size(1240.,820.).min_inner_size(720.,500.)
-       .on_navigation(move |next|next.origin()==origin)
-       .initialization_script(script).build()?;
-    Ok(())
- }).run(tauri::generate_context!()).expect("Mergeon");
+    tauri::Builder::default().setup(|app| {
+        let (url,_) = match connect(){
+           Ok(result)=>result,
+           Err(e)=>{
+              let mut window=WebviewWindowBuilder::new(app,"error",WebviewUrl::App("index.html".into()));
+              window=window.title(format!("Mergeon — {e}"));
+              window.build()?;
+              return Ok(())
+           }
+        };
+        let origin = url.origin();
+        let allowed = origin.clone();
+        WebviewWindowBuilder::new(app,"main",WebviewUrl::External(url))
+          .title("Mergeon").inner_size(1240.,820.).min_inner_size(720.,500.)
+          .on_navigation(move |next|next.origin()==allowed)
+          .initialization_script("window.mergeonReady = new Promise(resolve => window.finishPair = resolve)")
+          .on_page_load(move |view,payload|{
+             if payload.url().origin()!=origin || !matches!(payload.event(),tauri::webview::PageLoadEvent::Finished){return}
+             let Ok((address,code))=connect() else {let _=view.set_title("Mergeon — service unavailable. Restart the app.");return};
+             if address.origin()!=origin {return}
+             let script=format!(r#"if(location.origin === '{}' && window === window.top){{
+               fetch('/api/v1/pair', {{method:'POST',headers:{{'Content-Type':'application/json'}},body:JSON.stringify({{code:'{}'}})}}).finally(window.finishPair)
+             }}"#,origin.ascii_serialization(),code);
+             let _=view.eval(&script);
+          }).build()?;
+        Ok(())
+    }).run(tauri::generate_context!()).expect("Mergeon");
 }

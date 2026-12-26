@@ -1,4 +1,7 @@
+mod api;
 mod platform;
+mod review;
+mod store;
 use axum::{
     Json, Router,
     extract::{Request, State},
@@ -15,8 +18,9 @@ use std::{
     time::{Duration, Instant},
 };
 type Tickets = Arc<Mutex<HashMap<String, Instant>>>;
-#[derive(Clone, Default)]
+#[derive(Clone)]
 struct App {
+    db: store::Store,
     origin: String,
     tickets: Tickets,
     sessions: Tickets,
@@ -43,7 +47,10 @@ fn cookie(req: &Request) -> &str {
 async fn gate(State(app): State<App>, req: Request, next: Next) -> Response {
     let host = app.origin.split_once("://").unwrap().1;
     let headers = req.headers();
-    if headers.get("host").is_none_or(|v| v != host)
+    if headers
+        .get("sec-fetch-site")
+        .is_some_and(|v| v != "same-origin" && v != "none")
+        || headers.get("host").is_none_or(|v| v != host)
         || headers
             .get("origin")
             .is_some_and(|v| v != app.origin.as_str())
@@ -53,12 +60,12 @@ async fn gate(State(app): State<App>, req: Request, next: Next) -> Response {
     }
     if req.uri().path().starts_with("/api/")
         && req.uri().path() != "/api/v1/pair"
-        && !app
+        && app
             .sessions
             .lock()
             .unwrap()
             .get(cookie(&req))
-            .is_some_and(|e| *e > Instant::now())
+            .is_none_or(|e| *e <= Instant::now())
     {
         return StatusCode::UNAUTHORIZED.into_response();
     }
@@ -113,8 +120,7 @@ async fn main() -> std::io::Result<()> {
     }
     let _lock = platform::prepare()?;
     let socket = platform::socket()?;
-    let port = env::var("MERGEON_PORT").unwrap_or_else(|_| "0".into());
-    let listener = tokio::net::TcpListener::bind(format!("127.0.0.1:{port}")).await?;
+    let listener = platform::listen().await?;
     let local = format!("http://{}", listener.local_addr()?);
     let origin = env::var("MERGEON_ORIGIN").unwrap_or_else(|_| local.clone());
     if origin != local
@@ -127,12 +133,42 @@ async fn main() -> std::io::Result<()> {
     }
     let app = App {
         origin: origin.clone(),
-        ..App::default()
+        tickets: Default::default(),
+        sessions: Default::default(),
+        db: store::Store::open().map_err(std::io::Error::other)?,
     };
     let tickets = app.tickets.clone();
     tokio::spawn(platform::pair(socket, origin, move || issue(&tickets, 120)));
+    for _ in 0..2 {
+        tokio::spawn(review::work(app.db.clone()));
+    }
     let router = Router::new()
-        .route("/", get(|| async { Html("<title>Mergeon</title>Mergeon") }))
+        .route("/api/v1/snapshot", get(api::snapshot))
+        .route("/api/v1/events", get(api::events))
+        .route("/api/v1/trials", post(api::trial))
+        .route("/api/v1/runs/{id}/cancel", post(api::cancel))
+        .route(
+            "/app.js",
+            get(|| async {
+                (
+                    [("content-type", "text/javascript")],
+                    include_str!("../dist/app.js"),
+                )
+            }),
+        )
+        .route(
+            "/app.css",
+            get(|| async {
+                (
+                    [("content-type", "text/css")],
+                    include_str!("../dist/app.css"),
+                )
+            }),
+        )
+        .route(
+            "/",
+            get(|| async { Html(include_str!("../ui/index.html")) }),
+        )
         .route(
             "/health",
             get(|| async {

@@ -1,0 +1,59 @@
+use crate::{App, cookie, store::Trial};
+use axum::{
+    Json,
+    extract::{Path, Request, State},
+    http::StatusCode,
+    response::{
+        IntoResponse, Sse,
+        sse::{Event, KeepAlive},
+    },
+};
+use serde_json::{Value, json};
+use std::time::{Duration, Instant};
+pub async fn snapshot(State(app): State<App>) -> Result<Json<Value>, StatusCode> {
+    app.db
+        .snapshot()
+        .map(Json)
+        .map_err(|_| StatusCode::INTERNAL_SERVER_ERROR)
+}
+pub async fn trial(
+    State(app): State<App>,
+    Json(data): Json<Trial>,
+) -> Result<Json<Value>, StatusCode> {
+    if !data.valid() {
+        return Err(StatusCode::BAD_REQUEST);
+    }
+    let id = app
+        .db
+        .enqueue(&data)
+        .map_err(|_| StatusCode::INTERNAL_SERVER_ERROR)?
+        .ok_or(StatusCode::CONFLICT)?;
+    Ok(Json(json!({"id":id})))
+}
+pub async fn cancel(State(app): State<App>, Path(id): Path<i64>) -> StatusCode {
+    match app.db.cancel(id) {
+        Ok(true) => StatusCode::NO_CONTENT,
+        Ok(false) => StatusCode::CONFLICT,
+        _ => StatusCode::INTERNAL_SERVER_ERROR,
+    }
+}
+pub async fn events(State(app): State<App>, req: Request) -> impl IntoResponse {
+    let token = cookie(&req).to_owned();
+    let mut last = req
+        .headers()
+        .get("last-event-id")
+        .and_then(|v| v.to_str().ok()?.parse::<i64>().ok())
+        .unwrap_or(-1);
+    let stream = async_stream::stream! {
+       loop{
+         if app.sessions.lock().unwrap().get(&token).is_none_or(|e|*e<=Instant::now()){break}
+         let Ok(cursor)=app.db.cursor() else{break};
+         if last!=cursor{
+             last=cursor;
+             yield Ok::<_,std::convert::Infallible>(Event::default().id(cursor.to_string()).data("snapshot"));
+         }
+         tokio::time::sleep(Duration::from_millis(650)).await;
+       }
+    };
+    Sse::new(stream).keep_alive(KeepAlive::default())
+}

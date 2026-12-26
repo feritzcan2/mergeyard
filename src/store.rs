@@ -1,0 +1,136 @@
+use crate::platform;
+use rusqlite::{Connection, OptionalExtension, params};
+use serde::Deserialize;
+use serde_json::{Value, json};
+use std::sync::{Arc, Mutex};
+type Result<T> = rusqlite::Result<T>;
+#[derive(Clone)]
+pub struct Store(Arc<Mutex<Connection>>);
+#[derive(Debug, Clone, Deserialize)]
+pub struct Trial {
+    pub repo: String,
+    pub number: u32,
+    pub key: String,
+}
+impl Trial {
+    pub fn valid(&self) -> bool {
+        self.number > 0
+            && self.key.len() <= 128
+            && self.key.len() >= 8
+            && self.repo.len() <= 150
+            && self.repo.split('/').count() == 2
+            && self.repo.split('/').all(|s| {
+                !s.is_empty()
+                    && s != "."
+                    && s != ".."
+                    && s.bytes()
+                        .all(|b| b.is_ascii_alphanumeric() || b"._-".contains(&b))
+            })
+    }
+}
+#[derive(Clone, Debug)]
+pub struct Job {
+    pub id: i64,
+    pub repo: String,
+    pub number: u32,
+}
+impl Store {
+    pub fn open() -> Result<Self> {
+        let db = Connection::open(platform::home().join("mergeon.db"))?;
+        db.execute_batch("PRAGMA journal_mode=WAL; PRAGMA synchronous=FULL; PRAGMA foreign_keys=ON;
+          CREATE TABLE IF NOT EXISTS projects(repo TEXT PRIMARY KEY, publish INTEGER NOT NULL DEFAULT 0);
+          CREATE TABLE IF NOT EXISTS runs(id INTEGER PRIMARY KEY, repo TEXT NOT NULL REFERENCES projects, number INTEGER NOT NULL, request TEXT UNIQUE NOT NULL, sha TEXT, title TEXT, state TEXT NOT NULL, result TEXT, created INTEGER NOT NULL DEFAULT(unixepoch()), updated INTEGER NOT NULL DEFAULT(unixepoch()));
+          CREATE TABLE IF NOT EXISTS problems(repo TEXT,code TEXT,detail TEXT,run INTEGER REFERENCES runs,hits INTEGER NOT NULL DEFAULT 1,PRIMARY KEY(repo,code));
+          CREATE TABLE IF NOT EXISTS events(seq INTEGER PRIMARY KEY AUTOINCREMENT,run INTEGER,created INTEGER NOT NULL DEFAULT(unixepoch()));
+          CREATE TRIGGER IF NOT EXISTS added AFTER INSERT ON runs BEGIN INSERT INTO events(run) VALUES(new.id); END;
+          CREATE TRIGGER IF NOT EXISTS changed AFTER UPDATE ON runs BEGIN INSERT INTO events(run) VALUES(new.id); END;
+          UPDATE runs SET state='Interrupted',result='Service restarted. Retry this review.' WHERE state IN ('Preparing','Reviewing');")?;
+        Ok(Self(Arc::new(Mutex::new(db))))
+    }
+    pub fn enqueue(&self, trial: &Trial) -> Result<Option<i64>> {
+        let mut db = self.0.lock().unwrap();
+        let tx = db.transaction()?;
+        tx.execute(
+            "INSERT OR IGNORE INTO projects(repo) VALUES(?)",
+            [&trial.repo],
+        )?;
+        tx.execute(
+            "INSERT OR IGNORE INTO runs(repo,number,request,state) VALUES(?,?,?,'Queued')",
+            params![trial.repo, trial.number, trial.key],
+        )?;
+        let id = tx
+            .query_row(
+                "SELECT id FROM runs WHERE repo=? AND number=? AND request=?",
+                params![trial.repo, trial.number, trial.key],
+                |r| r.get(0),
+            )
+            .optional()?;
+        if id.is_some() {
+            tx.commit()?
+        }
+        Ok(id)
+    }
+    pub fn claim(&self) -> Result<Option<Job>> {
+        self.0.lock().unwrap().query_row("UPDATE runs SET state='Preparing',updated=unixepoch() WHERE id=(SELECT id FROM runs WHERE state='Queued' ORDER BY id LIMIT 1) RETURNING id,repo,number",[],|r|Ok(Job{id:r.get(0)?,repo:r.get(1)?,number:r.get(2)?})).optional()
+    }
+    pub fn pin(&self, id: i64, sha: &str, title: &str) -> Result<bool> {
+        Ok(self.0.lock().unwrap().execute("UPDATE runs SET sha=?,title=?,state='Reviewing',updated=unixepoch() WHERE id=? AND state='Preparing'",params![sha,title,id])?==1)
+    }
+    pub fn cancel(&self, id: i64) -> Result<bool> {
+        Ok(self.0.lock().unwrap().execute("UPDATE runs SET state='Cancelled',updated=unixepoch() WHERE id=? AND state IN ('Queued','Preparing','Reviewing')",[id])?==1)
+    }
+    pub fn finish(
+        &self,
+        job: &Job,
+        outcome: std::result::Result<String, (&str, &str)>,
+    ) -> Result<()> {
+        let mut db = self.0.lock().unwrap();
+        let tx = db.transaction()?;
+        let (state, result) = match &outcome {
+            Ok(text) => ("Done", text.as_str()),
+            Err((_, detail)) => ("Blocked", *detail),
+        };
+        if tx.execute("UPDATE runs SET state=?,result=?,updated=unixepoch() WHERE id=? AND state IN ('Preparing','Reviewing')",params![state,result,job.id])?==0{return Ok(())}
+        if let Err((code, detail)) = outcome {
+            tx.execute("INSERT INTO problems(repo,code,detail,run) VALUES(?,?,?,?) ON CONFLICT(repo,code) DO UPDATE SET hits=hits+1,run=excluded.run,detail=excluded.detail",params![job.repo,code,detail,job.id])?;
+        } else {
+            tx.execute("DELETE FROM problems WHERE repo=? AND run IN (SELECT id FROM runs WHERE number=? AND id<?)",params![job.repo,job.number,job.id])?;
+        }
+        tx.commit()
+    }
+    pub fn cursor(&self) -> Result<i64> {
+        self.0
+            .lock()
+            .unwrap()
+            .query_row("SELECT coalesce(max(seq),0) FROM events", [], |r| r.get(0))
+    }
+    pub fn snapshot(&self) -> Result<Value> {
+        let db = self.0.lock().unwrap();
+        let query = |sql: &str| -> Result<Vec<Value>> {
+            let mut stmt = db.prepare(sql)?;
+            let names = stmt
+                .column_names()
+                .into_iter()
+                .map(str::to_owned)
+                .collect::<Vec<_>>();
+            stmt.query_map([], |row| {
+                let mut value = json!({});
+                for (n, name) in names.iter().enumerate() {
+                    value[name] = match row.get_ref(n)? {
+                        rusqlite::types::ValueRef::Text(s) => json!(String::from_utf8_lossy(s)),
+                        rusqlite::types::ValueRef::Integer(i) => json!(i),
+                        _ => Value::Null,
+                    }
+                }
+                Ok(value)
+            })?
+            .collect()
+        };
+        Ok(
+            json!({"cursor":db.query_row("SELECT coalesce(max(seq),0) FROM events",[],|r|r.get::<_,i64>(0))?,
+         "projects":query("SELECT repo,publish FROM projects ORDER BY repo")?,
+         "runs":query("SELECT id,repo,number,title,sha,state,result,created,updated FROM runs ORDER BY id DESC LIMIT 200")?,
+         "problems":query("SELECT p.*,r.number FROM problems p JOIN runs r ON r.id=p.run ORDER BY run DESC")?}),
+        )
+    }
+}
