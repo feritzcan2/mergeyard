@@ -106,7 +106,18 @@ async function answer(input) {
     }) + "\n",
   );
   if (model === "slow") await new Promise(() => setInterval(() => {}, 1000));
-  if (input.startsWith("Suggest: ")) return input.slice("Suggest: ".length);
+  if (input.startsWith("Read application status\n\nUNTRUSTED_DATA_JSON\n")) {
+    const data = JSON.parse(input.split("\n\nUNTRUSTED_DATA_JSON\n")[1]);
+    if (!data.results.length)
+      return JSON.stringify({ reads: [{ view: "overview" }] });
+    return JSON.stringify({
+      reply: "Projects " + data.results[0].data.projects,
+    });
+  }
+  if (input.startsWith("Suggest: "))
+    return input
+      .split("\n\nUNTRUSTED_DATA_JSON\n")[0]
+      .slice("Suggest: ".length);
   if (input.startsWith("[") || input.startsWith("{")) {
     return JSON.stringify({ answer: true, report: "Reviewed by " + provider });
   }

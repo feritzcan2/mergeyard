@@ -435,12 +435,7 @@ pub(crate) async fn following(
     if created.is_some() {
         threads.insert(
             destination,
-            super::Conversation {
-                thread,
-                expires: Instant::now() + super::SESSION_DURATION,
-                latest: String::new(),
-                client_turn: None,
-            },
+            super::Conversation::new(thread, Instant::now() + super::SESSION_DURATION),
         );
     } else if let Some(active) = threads.get_mut(&key) {
         // The freshly prepared suggestion and its conversation expire together.

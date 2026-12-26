@@ -82,13 +82,35 @@ pub(crate) async fn ask(
     standalone: bool,
     selected: Option<String>,
 ) -> Result<String, Issue> {
+    ask_with_context(client, system, &payload, standalone, selected, None).await
+}
+pub(crate) async fn ask_with_context(
+    client: &Client,
+    system: &str,
+    payload: &str,
+    standalone: bool,
+    selected: Option<String>,
+    context: Option<&str>,
+) -> Result<String, Issue> {
     let key = setting("MERGEYARD_ANTHROPIC_KEY").ok_or(MODEL)?;
     let model = selected
         .or_else(|| setting("MERGEYARD_MODEL"))
         .ok_or(MODEL)?;
+    let mut messages = vec![json!({"role":"user","content":payload})];
+    if let Some(data) = context {
+        messages.push(json!({"role":"user","content":data}));
+    }
     let reply=read(client.post(format!("{}/v1/messages",endpoint("https://api.anthropic.com")))
         .header("anthropic-version","2023-06-01").header("x-api-key",key)
-        .json(&json!({"model":model,"max_tokens":if standalone{4000}else{1600},"system":system,"messages":[{"role":"user","content":payload}]})),MODEL).await?;
+        .json(&json!({"model":model,"max_tokens":if standalone{4000}else{1600},"system":system,"messages":messages})),MODEL).await?;
+    if context.is_some()
+        && (reply["content"][0]["type"] != "text"
+            || reply["content"]
+                .as_array()
+                .is_none_or(|parts| parts.len() != 1))
+    {
+        return Err(MODEL);
+    }
 
     if reply["stop_reason"] == "max_tokens" {
         if standalone

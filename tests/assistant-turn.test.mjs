@@ -1,6 +1,6 @@
 import { test } from "node:test";
 import assert from "node:assert/strict";
-import { assistantServer } from "./assistant-fixture.mjs";
+import { assistantData, assistantServer } from "./assistant-fixture.mjs";
 import { addAgent } from "./fixture.mjs";
 
 const repo = "internal/invoices";
@@ -64,14 +64,21 @@ test("P22C · select an existing step, insert and correct a draft in conversatio
   assert.equal(p.workflow, 2);
   assert.equal(JSON.parse(p.graph).steps[1].delayMinutes, 5);
   assert.deepEqual(
-    requests.map((r) => r.messages),
+    requests.map((r) => r.messages[0]),
     ["Başlat", "Bunun ardından üç dakika bekle", "Beş dakika olsun"].map(
-      (content) => [{ role: "user", content }],
+      (content) => ({ role: "user", content }),
     ),
   );
+  const [a, b, c] = requests.map(assistantData);
+  assert.equal(a.version, 0);
+  assert.equal(b.selectedStep.instructions, hold.instructions);
+  assert.equal(c.draft.steps[1].name, "Pause");
+  assert.equal(c.workflow.steps.length, 1);
+  assert.equal(c.lastEdited, "later");
+  assert.equal(c.history.at(-1).message, "Bunun ardından üç dakika bekle");
   assert.doesNotMatch(
     JSON.stringify(requests),
-    /internal\/invoices|Check payment|Approve the invoice|[a-f0-9]{8}-[a-f0-9]{4}-/,
+    /other\/calendar|[a-f0-9]{8}-[a-f0-9]{4}-/,
   );
 });
 
@@ -136,7 +143,7 @@ test("P22C · reject mismatched selection, version, prior proposal, thread, proj
   await apply(focused.preview, 409);
 });
 
-test("P22C · reuse a saved step without transmitting its contents, then detach explicitly", async (t) => {
+test("P25 · share details of the selected linked step, keep agent internals private and require explicit detachment", async (t) => {
   const api = await assistantServer(t);
   const { ask, call, apply, suggest, snapshot, requests } = api;
   await call("projects", { repo });
@@ -194,9 +201,20 @@ test("P22C · reuse a saved step without transmitting its contents, then detach 
   assert.equal(s.actor, actor);
   assert.equal(s.instructions, action.fields.instructions);
   assert.equal(JSON.parse(state.profiles[0].body).instructions, instructions);
+  const first = assistantData(requests[0]);
+  assert.equal(first.selectedStep, undefined);
+  assert.doesNotMatch(
+    JSON.stringify(first),
+    /Calculations|Validate invoice rounding/,
+  );
+  const selected = assistantData(requests[1]).selectedStep;
+  assert.equal(selected.saved, "Calculations");
+  assert.equal(selected.actor, "Test agent");
+  assert.equal(selected.instructions, instructions);
+  assert.equal(assistantData(requests.at(-1)).selectedStep.saved, undefined);
   assert.doesNotMatch(
     JSON.stringify(requests),
-    /Calculations|Validate invoice rounding|Test agent|Review carefully/,
+    /Review carefully|[a-f0-9]{8}-[a-f0-9]{4}-/,
   );
 });
 

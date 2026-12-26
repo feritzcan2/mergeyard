@@ -1,6 +1,6 @@
-//! Only the message typed by an administrator can reach the model. The fixed
-//! vocabulary is translated locally within the selected project or workspace.
-//! Do not add a project name, conversation history or a tool callback to ask().
+//! A model may request scoped reads or propose edits. Only the server selects
+//! application data and only a separate human approval may commit a proposal.
+mod context;
 mod intent;
 mod sequence;
 pub(crate) mod workspace;
@@ -13,7 +13,7 @@ use crate::{
     connections,
     edits::fingerprint,
     review,
-    workflow::{self, Flow, StepKind, inputs::redact},
+    workflow::{self, Flow, StepKind},
 };
 use axum::{
     Extension, Json,
@@ -88,14 +88,52 @@ impl Answer {
     }
 }
 
-// Store only a scope-bound opaque handle. Never save the conversation transcript.
+// In-memory only. GET exposes the opaque thread and preview, never the history.
 pub struct Conversation {
     thread: String,
     expires: Instant,
     latest: String,
     client_turn: Option<String>,
+    history: context::History,
 }
-pub type Conversations = Arc<Mutex<HashMap<(String, String), Conversation>>>;
+impl Conversation {
+    fn new(thread: String, expires: Instant) -> Self {
+        Self {
+            thread,
+            expires,
+            latest: String::new(),
+            client_turn: None,
+            history: Default::default(),
+        }
+    }
+}
+type Threads = HashMap<(String, String), Conversation>;
+#[derive(Clone)]
+pub struct Conversations(Arc<Mutex<Threads>>);
+impl Conversations {
+    fn lock(&self) -> std::sync::LockResult<std::sync::MutexGuard<'_, Threads>> {
+        self.0.lock()
+    }
+}
+impl Default for Conversations {
+    fn default() -> Self {
+        // Expiry is enforced on access. Also drop idle histories if nobody
+        // sends another message for the rest of the server's lifetime.
+        let conversations = Self(Arc::default());
+        let weak = Arc::downgrade(&conversations.0);
+        tokio::spawn(async move {
+            loop {
+                tokio::time::sleep(Duration::from_secs(60)).await;
+                let Some(active) = weak.upgrade() else {
+                    break;
+                };
+                let now = Instant::now();
+                active.lock().unwrap().retain(|_, t| t.expires > now);
+            }
+        });
+        conversations
+    }
+}
 
 pub(crate) struct Scope {
     pub repo: String,
@@ -138,7 +176,9 @@ impl Scope {
         })
     }
     pub fn same_settings(&self, previous: &Scope) -> bool {
-        self.repo == previous.repo && self.guard == previous.guard
+        self.repo == previous.repo
+            && self.guard == previous.guard
+            && (self.thread.is_empty() || self.thread == previous.thread)
     }
     pub fn check(&self, db: &Connection) -> Result<()> {
         if Self::capture(db, &self.repo)?.guard != self.guard {
@@ -173,42 +213,33 @@ fn protected(value: &Value, secrets: &[String]) -> bool {
             s.contains("[redacted]")
                 || s.chars()
                     .any(|c| matches!(c,'\0'|'\u{202a}'..='\u{202e}'|'\u{2066}'..='\u{2069}'))
-                || redact(s.clone(), secrets) != *s
+                || context::mask(s, secrets) != *s
         }
         Value::Array(values) => values.iter().any(|v| protected(v, secrets)),
         Value::Object(obj) => {
-            obj.contains_key("identity") || obj.values().any(|v| protected(v, secrets))
+            obj.contains_key("identity")
+                || obj
+                    .iter()
+                    .any(|(key, v)| context::mask(key, secrets) != *key || protected(v, secrets))
         }
         _ => false,
     }
 }
 
-// Both transports receive exactly the fixed vocabulary and a single
-// message. A personal request never falls back to the server API.
-async fn server_reply(message: String) -> Result<String> {
+async fn server_reply(message: &str, data: &str) -> Result<String> {
     let client = reqwest::Client::builder()
         .user_agent("MergeYard")
         .redirect(reqwest::redirect::Policy::none())
         .timeout(Duration::from_secs(90))
         .build()
         .map_err(|_| Problem::upstream("Cannot start Assistant."))?;
-    review::ask(&client, INSTRUCTIONS, message, true, None)
+    review::ask_with_context(&client, INSTRUCTIONS, message, true, None, Some(data))
         .await
         .map_err(|_| {
             Problem::upstream(
                 "Assistant is unavailable. Check the model, provider connection and quota.",
             )
         })
-}
-
-fn interpret(text: &str) -> Result<Answer> {
-    let invalid =
-        || Problem::invalid("Assistant returned an unsupported suggestion. Nothing was changed.");
-    let answer: Answer = serde_json::from_str(review::json_body(text)).map_err(|_| invalid())?;
-    if answer.reply.trim().is_empty() || answer.reply.len() > 16_000 {
-        return Err(invalid());
-    }
-    Ok(answer)
 }
 
 // Recover only this device's pending change, never its conversation text.
@@ -220,9 +251,10 @@ pub async fn pending(
     current(&app, actor.device, route.scope()?, None)
 }
 #[derive(Deserialize)]
-#[serde(deny_unknown_fields)]
-pub struct Stop {
-    turn: String,
+#[serde(untagged, deny_unknown_fields)]
+pub enum Stop {
+    Turn { turn: String },
+    Reset { thread: String },
 }
 
 pub async fn stop(
@@ -231,16 +263,33 @@ pub async fn stop(
     Path(route): Path<workspace::Route>,
     Json(input): Json<Stop>,
 ) -> Result<Json<Value>> {
-    current(&app, actor.device, route.scope()?, Some(input.turn))
+    current(&app, actor.device, route.scope()?, Some(input))
 }
-fn current(app: &App, device: String, repo: String, stop: Option<String>) -> Result<Json<Value>> {
+fn current(app: &App, device: String, repo: String, stop: Option<Stop>) -> Result<Json<Value>> {
     let mut threads = app.conversations.lock().unwrap();
     let mut db = app.db.0.lock().unwrap();
     let tx = db.transaction()?;
     changes::verify_admin(&tx, &device)?;
-    let scope = Scope::capture(&tx, &repo)?;
+    let mut scope = Scope::capture(&tx, &repo)?;
     let now = Instant::now();
     let drafts = app.previews.lock().unwrap();
+    if let Some(Stop::Reset { thread }) = &stop {
+        let key = (device.clone(), repo.clone());
+        if threads.get(&key).is_some_and(|t| t.thread != *thread) {
+            return Err(Problem::conflict("Another conversation replaced this one."));
+        }
+        scope.thread.clone_from(thread);
+        if drafts
+            .get(&(device, Some(repo)))
+            .is_some_and(|p| p.current(&scope, now))
+        {
+            return Err(Problem::conflict(
+                "Discard the pending suggestion before starting a new conversation.",
+            ));
+        }
+        threads.remove(&key);
+        return Ok(Json(json!({})));
+    }
     let mut response = json!({});
     if repo == WORKSPACE {
         let mut continuations = vec![];
@@ -269,7 +318,10 @@ fn current(app: &App, device: String, repo: String, stop: Option<String>) -> Res
     };
     // Mark only this exact turn as obsolete. A late provider reply cannot
     // replace the draft, even if the client's aborted fetch reached the server.
-    if stop.is_some() && stop == thread.client_turn {
+    scope.thread.clone_from(&thread.thread);
+    if let Some(Stop::Turn { turn }) = stop
+        && thread.client_turn.as_ref() == Some(&turn)
+    {
         thread.latest.clear();
         thread.client_turn = None;
     }
@@ -305,7 +357,9 @@ pub async fn respond(
             "Choose a project and enter a message of up to 4000 characters.",
         ));
     }
-    let secrets = connections::secrets();
+    let mut secrets = connections::secrets();
+    // Replace a longer registered value before a credential that prefixes it.
+    secrets.sort_by_key(|s| std::cmp::Reverse(s.len()));
     if protected(&json!(input.message), &secrets) {
         return Err(Problem::invalid(
             "Remove credentials and hidden control characters from the message.",
@@ -354,7 +408,7 @@ pub async fn respond(
                 "Review or discard the current sequence before requesting a new change.",
             ));
         }
-        if let Some(thread) = input.thread {
+        if let Some(thread) = input.thread.as_deref() {
             if threads.get(&key).is_none_or(|t| t.thread != thread) {
                 return Err(Problem::conflict(
                     "This conversation expired or was replaced in another tab. The saved workflow remains in effect. Reopen Assistant.",
@@ -363,15 +417,11 @@ pub async fn respond(
         } else {
             threads.insert(
                 key.clone(),
-                Conversation {
-                    thread: uuid::Uuid::new_v4().to_string(),
-                    expires: now + SESSION_DURATION,
-                    latest: String::new(),
-                    client_turn: None,
-                },
+                Conversation::new(uuid::Uuid::new_v4().to_string(), now + SESSION_DURATION),
             );
         }
         let thread = threads.get_mut(&key).unwrap();
+        scope.thread.clone_from(&thread.thread);
         let previous = if let Some(id) = input.prior.as_deref() {
             let item = pending.get_mut(&k).filter(|p| p.belongs(id,&scope,now))
                 .ok_or_else(|| Problem::conflict("That suggestion expired or the settings changed. Request a new suggestion."))?;
@@ -382,8 +432,7 @@ pub async fn respond(
         };
         thread.expires = now + SESSION_DURATION;
         thread.latest = ticket.clone();
-        scope.thread.clone_from(&thread.thread);
-        thread.client_turn = input.turn;
+        thread.client_turn.clone_from(&input.turn);
         // A conversational acknowledgement can never authorize a change.
         if asks_to_apply(&input.message) {
             let mut response = json!({"thread":thread.thread,"reply":"Use Review change and confirm there. A chat message cannot approve a change."});
@@ -407,30 +456,22 @@ pub async fn respond(
     };
     scope.personal = input
         .personal
+        .clone()
         .map(|selected| selected.bind(&app, &actor))
         .transpose()?;
-    let response = if let Some(binding) = &scope.personal {
-        let stopped = async {
-            while app
-                .conversations
-                .lock()
-                .unwrap()
-                .get(&key)
-                .is_some_and(|t| t.latest == ticket)
-            {
-                tokio::time::sleep(Duration::from_millis(100)).await;
-            }
-        };
-        tokio::select! {
-            result=binding.ask(&app.db,INSTRUCTIONS,&input.message)=>result.map_err(|e|Problem::upstream(format!("{} · {e}",binding.title())))?,
-            _=stopped=>return Err(Problem::conflict("Request stopped.")),
-        }
-    } else {
-        server_reply(input.message.clone()).await?
+    let turn = context::Turn {
+        app: &app,
+        key: &key,
+        ticket: &ticket,
     };
-    let (text, actions) = interpret(&response)?.into_parts()?;
-    let mut reply = redact(text, &secrets);
-    let suggestion = sequence::first(
+    let answer = tokio::select! {
+        biased;
+        problem = turn.stopped() => return Err(problem),
+        result = turn.ask(&scope, &input, prior.as_ref().map(|(flow, _)| flow), &secrets) => result?,
+    };
+    let (mut reply, actions) = answer.into_parts()?;
+    let local_display = matches!(actions.as_slice(), [intent::Intent::Inspect { .. }]);
+    let proposal = sequence::first(
         &app,
         &actor,
         &mut scope,
@@ -442,15 +483,22 @@ pub async fn respond(
             has_prior: input.prior.is_some(),
         },
         &mut reply,
-    )
-    .await?;
+    );
+    let suggestion = tokio::select! {
+        biased;
+        problem = turn.stopped() => return Err(problem),
+        result = proposal => result?,
+    };
     let mut threads = app.conversations.lock().unwrap();
     let thread = threads
         .get_mut(&key)
         .filter(|t| t.latest == ticket && t.expires > Instant::now())
         .ok_or_else(|| Problem::conflict("Another conversation replaced this request."))?;
-    let mut response = json!({"thread":thread.thread,"reply":redact(reply,&secrets)});
+    changes::verify_admin(&app.db.0.lock().unwrap(), &actor.device)?;
+    let reply = context::mask(&reply, &secrets);
+    let mut response = json!({"thread":thread.thread,"reply":reply});
     if let Some(change) = suggestion {
+        turn.check_prior(&scope, input.prior.as_deref())?;
         response["preview"] = changes::prepare(&app, &actor, Some(scope), change)?.0;
     } else if let Some(id) = input.prior
         && let Some(p) = app
@@ -462,6 +510,16 @@ pub async fn respond(
     {
         response["preview"] = p.response();
     }
+    // Local displays can include member names, connection status or records
+    // outside the provider's read vocabulary. Keep their contents local.
+    thread.history.push(
+        &input.message,
+        if local_display {
+            "Summary displayed locally."
+        } else {
+            &reply
+        },
+    );
     thread.expires = Instant::now() + SESSION_DURATION;
     Ok(Json(response))
 }
