@@ -19,7 +19,12 @@ test("P01/P02 — user-defined routes, pinned run and explicit answers", async (
       const text =
         head === "broken"
           ? "unknown"
-          : JSON.stringify({ answer: head !== "one", report: "Checked." });
+          : JSON.stringify({
+              answer:
+                head !== "one" &&
+                !(head === "repeat" && criteria.includes("first question")),
+              report: "Checked.",
+            });
       return send({
         stop_reason: "end_turn",
         content: [
@@ -175,4 +180,63 @@ test("P01/P02 — user-defined routes, pinned run and explicit answers", async (
   assert.equal(s.runs[0].delivery, null);
   assert.equal(s.runs.filter((r) => !r.automatic).length, 1);
   assert(!s.runs.some((r) => r.parent === s.runs[0].id));
+
+  const loop = [
+    { ...a, yes: null, no: "c", retry: { target: "b", limit: 2 } },
+    { ...b, yes: "a" },
+    c,
+  ];
+  await edit(
+    4,
+    [{ ...loop[0], retry: { target: "b", limit: 4 } }, loop[1], c],
+    "a",
+    400,
+  );
+  await edit(4, [loop[0], { ...loop[1], publish: true }, c], "a", 400);
+  await edit(4, loop);
+  await send("policy", { watch: true, publish: false });
+  await wait((s) => s.projects[0].seeded);
+  head = "repeat";
+  s = await wait((s) =>
+    s.runs.some(
+      (r) => r.sha === "repeat" && r.step === "c" && r.state === "Done",
+    ),
+  );
+  assert.deepEqual(
+    s.runs
+      .filter((r) => r.sha === "repeat")
+      .reverse()
+      .map((r) => r.step),
+    ["a", "b", "a", "b", "a", "c"],
+  );
+
+  assert.match(
+    s.runs.find((r) => r.sha === "repeat" && r.step === "a").result,
+    /Retry limit reached/,
+  );
+  await edit(
+    5,
+    [
+      { ...approval, yes: null, retry: { target: "b", limit: 1 } },
+      { ...b, yes: "confirm" },
+    ],
+    "confirm",
+  );
+  head = "restart";
+  const waiting = (s) =>
+    s.runs[0].sha === head && s.runs[0].state === "Awaiting approval";
+  s = await wait(waiting);
+  const first = s.runs[0].id;
+  await send("runs/" + first + "/answer", { sha: head, yes: false });
+  s = await wait((s) => waiting(s) && s.runs[0].id !== first);
+  await api.restart();
+  await send("runs/" + s.runs[0].id + "/answer", { sha: head, yes: false });
+  const chain = (await wait((s) => s.runs[0].state === "Done")).runs.filter(
+    (r) => r.sha === head,
+  );
+  assert.deepEqual(
+    chain.map((r) => r.step),
+    ["confirm", "b", "confirm"],
+  );
+  assert.match(chain[0].result, /Retry limit reached/);
 });

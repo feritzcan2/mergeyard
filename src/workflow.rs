@@ -35,6 +35,14 @@ pub struct Step {
     pub exclusive: bool,
     pub yes: Option<String>,
     pub no: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub retry: Option<Retry>,
+}
+#[derive(Clone, Deserialize, Serialize, Debug)]
+#[serde(deny_unknown_fields)]
+pub struct Retry {
+    target: String,
+    limit: u8,
 }
 #[derive(Deserialize, Serialize)]
 #[serde(deny_unknown_fields)]
@@ -115,7 +123,45 @@ impl Flow {
                     }
                 }
         }) && self.visit(&self.entry, &mut HashSet::new(), &mut done)
+            && self.valid_retry(&mut done)
             && done.len() == self.steps.len()
+    }
+    // Ordinary edges stay acyclic. A single optional No detour may lead back
+    // to the check. A publishing step cannot participate in a loop.
+    fn valid_retry<'a>(&'a self, done: &mut HashSet<&'a str>) -> bool {
+        let mut rules = self
+            .steps
+            .iter()
+            .filter_map(|s| s.retry.as_ref().map(|r| (s, r)));
+        let Some((check, rule)) = rules.next() else {
+            return true;
+        };
+        if rules.next().is_some()
+            || !done.contains(check.id.as_str())
+            || !(1..=3).contains(&rule.limit)
+            || rule.target == check.id
+        {
+            return false;
+        }
+        let mut branch = HashSet::new();
+        if !self.visit(&rule.target, &mut HashSet::new(), &mut branch)
+            || !branch.contains(check.id.as_str())
+        {
+            return false;
+        }
+        for step in self
+            .steps
+            .iter()
+            .filter(|s| s.publish && branch.contains(s.id.as_str()))
+        {
+            let mut reachable = HashSet::new();
+            self.visit(&step.id, &mut HashSet::new(), &mut reachable);
+            if reachable.contains(check.id.as_str()) {
+                return false;
+            }
+        }
+        done.extend(branch);
+        true
     }
 }
 pub fn valid_target(s: &str) -> bool {
@@ -239,7 +285,37 @@ pub fn advance(tx: &Transaction<'_>, job: &Job, yes: bool) -> rusqlite::Result<(
         "UPDATE bindings SET answer=? WHERE run=?",
         params![yes, job.id],
     )?;
-    let Some(target) = (if yes { &source.yes } else { &source.no }) else {
+    let mut route = if yes {
+        source.yes.as_ref()
+    } else {
+        source.no.as_ref()
+    };
+    if !yes && let Some(rule) = &source.retry {
+        // Count only this chain. Restarts and changes to other PRs cannot reset it.
+        let prior: u32 = tx.query_row(
+            "WITH RECURSIVE history(run) AS (
+          SELECT parent FROM bindings WHERE run=? UNION ALL
+          SELECT b.parent FROM bindings b JOIN history h ON b.run=h.run WHERE b.parent IS NOT NULL)
+          SELECT count(*) FROM history JOIN bindings USING(run) WHERE step=? AND answer=0",
+            params![job.id, source.id],
+            |r| r.get(0),
+        )?;
+        if prior < u32::from(rule.limit) {
+            route = Some(&rule.target)
+        } else {
+            tx.execute(
+                "UPDATE runs SET result=coalesce(result,'')||char(10)||? WHERE id=?",
+                params![
+                    format!(
+                        "Retry limit reached ({}). Following the No outcome.",
+                        rule.limit
+                    ),
+                    job.id
+                ],
+            )?;
+        }
+    }
+    let Some(target) = route else {
         return Ok(());
     };
     let next = flow.find(target).ok_or(rusqlite::Error::InvalidQuery)?;

@@ -88,3 +88,12 @@ Server administrators can save a GitHub read token, a separate publication token
 A workflow author selects an existing source path and instructions. Write requests one exact replacement from the model. A network-isolated VM unit applies it to the pinned archive. Later command steps replay the ordered draft on a fresh checkout of that revision. Administrators can inspect the before/after text in Runs, including at the approval step. Viewers cannot fetch it. This stage never publishes code.
 
 Fable reviewed the backend and guest script. Based on that review Read and Write now share JSON fence handling and draft application tolerates uniform CRLF/LF differences. The real VM sample (MERGEYARD_WORKFLOW=write node --test tests/runner.mjs) fixed a deliberately invalid C# file and the next step compiled it and passed one test. GitHub and model responses were fixtures. Both draft endpoints returned the same replacement and there were zero external writes. pnpm check, pnpm test, browser and eight-tab tests passed. Live model responses, remote publication and bounded rechecks are separate gates.
+
+### 5F · Bounded No detour
+
+The editor allows one optional retry path per workflow. The author chooses its start, the return path, the limit (1–3) and the exhausted No route. Ordinary cycles and publishing inside the loop are rejected. The count comes from the current run's persisted ancestors. Fable reviewed the backend. The limit applies to a chain only. Before enabling remote code publication, prevent self-triggered chains and enforce a PR-wide limit.
+
+- pnpm check and pnpm test passed. The exhausted two-retry chain follows A → B → A → B → A → C. Another chain survives a SIGKILL at its second approval and stops at the original limit with a visible result.
+- node --test tests/browser.mjs saved a Write path and a two-retry route, reloaded and verified both in Chrome.
+- MERGEYARD_WORKFLOW=retry node --test tests/runner.mjs passed in a real VM. Two compile failures, two successive edits to one file and a passing test, one SHA, zero GitHub writes. The model and GitHub used local fixtures.
+- After Fable's review PR reads retry temporary failures twice. MERGEYARD_WORKFLOW=stale node --test tests/runner.mjs passed in the VM with a simulated 503 after download, then a different head. The old run became Superseded with no child.

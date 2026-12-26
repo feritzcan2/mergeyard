@@ -30,8 +30,12 @@ test("P07 — real VM, mock GitHub tarball, restore, build and test", async (t) 
   const pkg = execFileSync("zip", ["-q", "-", "Fixture.Lib.nuspec"], {
     cwd: dir,
   });
-  const write = process.env.MERGEYARD_WORKFLOW === "write";
-  const custom = process.env.MERGEYARD_WORKFLOW === "custom";
+  const retry = process.env.MERGEYARD_WORKFLOW === "retry";
+  const write = retry || process.env.MERGEYARD_WORKFLOW === "write";
+  const stale = process.env.MERGEYARD_WORKFLOW === "stale";
+  let archived = false,
+    transient = false;
+  const custom = stale || process.env.MERGEYARD_WORKFLOW === "custom";
   const broken = process.env.MERGEYARD_WORKFLOW === "broken";
   if (broken || write)
     writeFileSync(
@@ -117,7 +121,10 @@ test("P07 — real VM, mock GitHub tarball, restore, build and test", async (t) 
       packages++;
       return res.end(pkg);
     }
-    if (req.url.includes("tarball")) return res.end(tar);
+    if (req.url.includes("tarball")) {
+      archived = true;
+      return res.end(tar);
+    }
     const send = (v) => res.end(JSON.stringify(v));
     if (write && req.url.endsWith("/contents/Broken.cs?ref=" + sha))
       return send({
@@ -137,10 +144,19 @@ test("P07 — real VM, mock GitHub tarball, restore, build and test", async (t) 
             {
               text:
                 "```json\n" +
-                JSON.stringify({
-                  before: "missing\nsyntax",
-                  after: "public int Value => 1;",
-                }) +
+                JSON.stringify(
+                  retry && models === 1
+                    ? { before: "missing\nsyntax", after: "still broken" }
+                    : retry
+                      ? {
+                          before: "still broken",
+                          after: "public int Value => 1;",
+                        }
+                      : {
+                          before: "missing\nsyntax",
+                          after: "public int Value => 1;",
+                        },
+                ) +
                 "\n```",
             },
           ],
@@ -171,6 +187,14 @@ test("P07 — real VM, mock GitHub tarball, restore, build and test", async (t) 
     if (req.url.includes("/pulls?")) return send(opened ? [pr] : []);
     if (req.url.includes("/files"))
       return send([{ filename: "Test.cs", patch: "+// test" }]);
+    if (stale && archived) {
+      if (!transient) {
+        transient = true;
+        res.writeHead(503);
+        return res.end();
+      }
+      pr.head.sha = "c".repeat(40);
+    }
     return send(pr);
   });
   await new Promise((resolve) => mock.listen(0, "127.0.0.1", resolve));
@@ -320,8 +344,19 @@ test("P07 — real VM, mock GitHub tarball, restore, build and test", async (t) 
                     ],
                   }
                 : {
-                    entry: "review",
+                    entry: retry ? "inspect" : "review",
                     steps: [
+                      ...(retry
+                        ? [
+                            {
+                              id: "inspect",
+                              name: "Analyze changes",
+                              agent: "command",
+                              instructions: "test -f Broken.cs",
+                              yes: "tests",
+                            },
+                          ]
+                        : []),
                       {
                         id: "review",
                         name: "PR review",
@@ -338,6 +373,9 @@ test("P07 — real VM, mock GitHub tarball, restore, build and test", async (t) 
                         id: "tests",
                         name: "Run tests",
                         agent: "dotnet",
+                        ...(retry
+                          ? { retry: { target: "review", limit: 2 } }
+                          : {}),
                         project: api.options.env.MERGEYARD_TEST_PROJECT,
                       },
                     ],
@@ -367,6 +405,17 @@ test("P07 — real VM, mock GitHub tarball, restore, build and test", async (t) 
       const { runs } = await snap();
       const blocked = runs.find((r) => r.state === "Blocked");
       if (blocked) assert.fail(blocked.result.slice(-1000));
+      if (stale) {
+        if (runs[0].state !== "Superseded") continue;
+        assert.ok(transient);
+        assert.equal(runs.length, 2);
+        assert.equal(writes, 0);
+        assert.equal(models, 0);
+        console.log(
+          "Transient read retried. Changed PR superseded the running step without advancing.",
+        );
+        break;
+      }
       if (custom) {
         if (runs[0].state !== "Awaiting approval") continue;
         assert.deepEqual(
@@ -396,6 +445,45 @@ test("P07 — real VM, mock GitHub tarball, restore, build and test", async (t) 
         assert.equal(writes, 0);
         console.log(
           "Build failed as expected. No branch reached administrator gate.",
+        );
+        break;
+      }
+      if (retry) {
+        if (
+          runs[0].step !== "tests" ||
+          runs[0].state !== "Done" ||
+          runs[0].answer !== 1
+        )
+          continue;
+        assert.deepEqual(
+          runs
+            .slice(0, -1)
+            .reverse()
+            .map((r) => [r.step, r.answer]),
+          [
+            ["inspect", 1],
+            ["tests", 0],
+            ["review", 1],
+            ["tests", 0],
+            ["review", 1],
+            ["tests", 1],
+          ],
+        );
+        assert.equal(models, 2);
+        assert.equal(writes, 0);
+        assert.ok(
+          runs.slice(0, -1).every((r) => r.sha === sha && r.version === 1),
+        );
+        const draft = await fetch(
+          api.origin + "/api/v1/runs/" + runs[0].id + "/draft",
+          { headers: { cookie } },
+        );
+        const edits = await draft.json();
+        assert.equal(edits.length, 2);
+        assert.equal(edits[0].after, edits[1].before);
+        assert.match(runs[0].result, /Passed: +[1-9]/);
+        console.log(
+          "Two failed builds, two incremental drafts, passing test on the pinned revision",
         );
         break;
       }
@@ -437,7 +525,7 @@ test("P07 — real VM, mock GitHub tarball, restore, build and test", async (t) 
           r.parent &&
           r.state === (broken || custom ? "Awaiting approval" : "Done"),
       ).length,
-      1,
+      stale ? 0 : retry ? 5 : 1,
     );
   } else await run(false);
   if (!sample && !custom) assert(packages > 0);

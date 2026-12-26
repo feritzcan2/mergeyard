@@ -234,7 +234,7 @@ impl Store {
         Ok(())
     }
 }
-async fn archive(db: &Store, job: &Job) -> Result<(String, Vec<u8>), String> {
+async fn revision(db: &Store, job: &Job) -> Result<(String, Client), String> {
     let github = endpoint("https://api.github.com");
     let client = Client::builder()
         .user_agent("MergeYard")
@@ -250,12 +250,23 @@ async fn archive(db: &Store, job: &Job) -> Result<(String, Vec<u8>), String> {
             req
         }
     };
-    let pr = read(
-        get(format!("{github}/repos/{}/pulls/{}", job.repo, job.number)),
-        GITHUB,
-    )
-    .await
-    .map_err(|e| e.1)?;
+    let mut retries = 0;
+    let pr = loop {
+        match read(
+            get(format!("{github}/repos/{}/pulls/{}", job.repo, job.number))
+                .timeout(Duration::from_secs(15)),
+            GITHUB,
+        )
+        .await
+        {
+            Ok(data) => break data,
+            Err(error) if error == GITHUB && retries < 2 && db.active(job.id) => {
+                retries += 1;
+                tokio::time::sleep(Duration::from_millis(400 * retries)).await;
+            }
+            Err(error) => return Err(error.1.into()),
+        }
+    };
     if !pr["head"]["repo"]["full_name"]
         .as_str()
         .is_some_and(|s| s.eq_ignore_ascii_case(&job.repo))
@@ -282,10 +293,19 @@ async fn archive(db: &Store, job: &Job) -> Result<(String, Vec<u8>), String> {
             || pr["state"] != "open"
             || pr["draft"] != false)
     {
-        db.0.lock().unwrap().execute("UPDATE runs SET state='Superseded',result='The pull request changed before tests started.' WHERE id=? AND state='Preparing'",[job.id]).map_err(|_|"Cannot update test run")?;
+        db.0.lock().unwrap().execute("UPDATE runs SET state='Superseded',result='The pull request changed. This step no longer applies.' WHERE id=? AND state='Preparing'",[job.id]).map_err(|_|"Cannot update test run")?;
         return Err("Outdated workflow revision".into());
     }
-    let mut response = get(format!("{github}/repos/{}/tarball/{sha}", job.repo))
+    Ok((sha.to_owned(), client))
+}
+async fn archive(db: &Store, job: &Job) -> Result<(String, Vec<u8>), String> {
+    let (sha, client) = revision(db, job).await?;
+    let github = endpoint("https://api.github.com");
+    let mut request = client.get(format!("{github}/repos/{}/tarball/{sha}", job.repo));
+    if let Some(token) = setting("MERGEYARD_GITHUB_TOKEN") {
+        request = request.bearer_auth(token)
+    }
+    let mut response = request
         .send()
         .await
         .map_err(|_| "Cannot download repository")?;
@@ -500,6 +520,14 @@ async fn execute(db: &Store, t: &Task) -> Result<(String, bool), String> {
         input,
     )
     .await.map_err(redact)?;
+    // A long-running check may have raced a push. Re-read before any
+    // decision or draft can enter the next step.
+    if step.is_some() && matches!(code, 0 | 10) {
+        let (current, _) = revision(db, &t.job).await?;
+        if current != sha {
+            return Err("The PR changed during the trial. Retry on the new revision.".into());
+        }
+    }
     match code {
         0 if writer.is_some() => {
             db.save_edits(id, &edits)?;

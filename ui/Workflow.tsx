@@ -10,6 +10,7 @@ type Step = {
   exclusive?: boolean;
   yes: string | null;
   no: string | null;
+  retry?: { target: string; limit: number };
 };
 type Graph = { entry: string; steps: Step[] };
 type Props = {
@@ -56,7 +57,34 @@ function valid(graph: Graph) {
     visited.add(id);
     return true;
   }
-  return visit(graph.entry) && visited.size === graph.steps.length;
+  if (!visit(graph.entry)) return false;
+  const rules = graph.steps.filter((s) => s.retry);
+  if (rules.length > 1) return false;
+  if (rules.length) {
+    const check = rules[0],
+      rule = check.retry!;
+    if (
+      !visited.has(check.id) ||
+      !visit(rule.target) ||
+      rule.target === check.id
+    )
+      return false;
+    const reaches = new Set([check.id]);
+    for (let i = 0; i < graph.steps.length; i++)
+      for (const s of graph.steps)
+        if ((s.yes && reaches.has(s.yes)) || (s.no && reaches.has(s.no)))
+          reaches.add(s.id);
+    if (!reaches.has(rule.target)) return false;
+    const branch = new Set([rule.target]);
+    for (let i = 0; i < graph.steps.length; i++)
+      for (const s of graph.steps)
+        if (branch.has(s.id)) {
+          if (s.publish && reaches.has(s.id)) return false;
+          if (s.yes) branch.add(s.yes);
+          if (s.no) branch.add(s.no);
+        }
+  }
+  return visited.size === graph.steps.length;
 }
 export function Workflow({
   project: p,
@@ -107,6 +135,7 @@ export function Workflow({
         .filter((s) => s.id !== id)
         .map((s) => ({
           ...s,
+          retry: s.retry?.target === id ? undefined : s.retry,
           yes: s.yes === id ? null : s.yes,
           no: s.no === id ? null : s.no,
         })),
@@ -171,7 +200,8 @@ export function Workflow({
           </label>
           {!complete && (
             <p role="alert">
-              Name and connect every step from the start. Remove any loops.
+              Name and connect every step from the start. Use only one retry
+              path. It must return to the check without publishing.
             </p>
           )}
           <div className="steps">
@@ -319,7 +349,11 @@ export function Workflow({
                   )}
                   {(["yes", "no"] as const).map((key) => (
                     <label key={key} className={key}>
-                      {key === "yes" ? "Yes" : "No"}
+                      {key === "yes"
+                        ? "Yes"
+                        : s.retry
+                          ? "No after retries"
+                          : "No"}
                       <select
                         aria-label={key + " after step " + (i + 1)}
                         value={s[key] || ""}
@@ -338,6 +372,56 @@ export function Workflow({
                       </select>
                     </label>
                   ))}
+                  {(s.retry || !graph.steps.some((t) => t.retry)) &&
+                    graph.steps.length > 1 && (
+                      <>
+                        <label>
+                          On No, retry via
+                          <select
+                            value={s.retry?.target ?? ""}
+                            onChange={(e) =>
+                              modify(s.id, {
+                                retry: e.target.value
+                                  ? {
+                                      target: e.target.value,
+                                      limit: s.retry?.limit ?? 1,
+                                    }
+                                  : undefined,
+                              })
+                            }
+                          >
+                            <option value="">No retry</option>
+                            {graph.steps
+                              .filter((t) => t.id !== s.id)
+                              .map((t) => (
+                                <option key={t.id} value={t.id}>
+                                  {t.name}
+                                </option>
+                              ))}
+                          </select>
+                        </label>
+                        {s.retry && (
+                          <label>
+                            Maximum retries
+                            <select
+                              value={s.retry.limit}
+                              onChange={(e) =>
+                                modify(s.id, {
+                                  retry: {
+                                    target: s.retry!.target,
+                                    limit: Number(e.target.value),
+                                  },
+                                })
+                              }
+                            >
+                              {[1, 2, 3].map((n) => (
+                                <option key={n}>{n}</option>
+                              ))}
+                            </select>
+                          </label>
+                        )}
+                      </>
+                    )}
                   {last && !dirty && (
                     <button onClick={() => select(last.id)}>
                       Run #{last.id} ·{" "}

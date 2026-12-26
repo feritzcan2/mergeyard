@@ -83,6 +83,32 @@ test("browser — pair, trial, access problem and successful retry", async (t) =
       .textContent(),
     "Check failures",
   );
+  await page.getByText("Add step").click();
+  await page.getByLabel("Step 3 name").fill("Repair invoice");
+  await page.getByLabel("Agent for step 3").selectOption("write");
+  await page.getByLabel("Source path").fill("src/Invoice.cs");
+  await page
+    .getByLabel("Change instructions")
+    .fill("Correct the rounding error");
+  await page
+    .getByLabel("On No, retry via")
+    .first()
+    .selectOption({ label: "Repair invoice" });
+  assert(await page.getByText("Save workflow").isDisabled());
+  await page
+    .getByLabel("yes after step 3")
+    .selectOption({ label: "Verify invoices" });
+  await page.getByLabel("Maximum retries").selectOption("2");
+  page.once("dialog", (dialog) => dialog.accept());
+  await page.getByText("Save workflow").click();
+  await page.getByText(/v2 · Automation off/).waitFor();
+  await page.reload();
+  await page.getByRole("button", { name: "Workflow", exact: true }).click();
+  assert.equal(await page.getByLabel("Maximum retries").inputValue(), "2");
+  assert.equal(
+    await page.getByLabel("Source path").inputValue(),
+    "src/Invoice.cs",
+  );
   await page.screenshot({ path: "target/workflow.png" });
   await page.getByRole("button", { name: "Members" }).click();
   await page.getByLabel("Viewer name").fill("QA viewer");
