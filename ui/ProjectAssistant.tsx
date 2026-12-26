@@ -2,7 +2,7 @@ import { useEffect, useId, useRef, useState } from "react";
 import "./project-assistant.css";
 
 import type { Preview } from "./Shared";
-type AssistantPlan = Preview & { repo: string };
+export type AssistantPlan = Preview & { repo: string };
 export type Selection = { step: string; name: string; version: number };
 export type AssistantResult = {
   reply: string;
@@ -82,6 +82,8 @@ export function ProjectAssistant({
   hidden,
   discard,
   expired,
+  changed,
+  showDraft,
 }: {
   repo: string;
   close: () => void;
@@ -96,6 +98,8 @@ export function ProjectAssistant({
   hidden: boolean;
   discard: (plan: Preview, done: () => void) => void;
   expired: () => void;
+  changed: (plan?: AssistantPlan) => void;
+  showDraft: () => void;
   applied: () => void;
 }) {
   const [lines, setLines] = useState<Line[]>([]);
@@ -104,6 +108,9 @@ export function ProjectAssistant({
   const [error, setError] = useState("");
   const [plan, setPlan] = useState<AssistantPlan>();
   const [reviewing, setReviewing] = useState(false);
+  useEffect(() => {
+    changed(plan);
+  }, [plan, changed]);
   const thread = useRef<string | undefined>(undefined);
   const request = useRef<AbortController | undefined>(undefined);
   const endpoint =
@@ -340,7 +347,8 @@ export function ProjectAssistant({
       {focus && (
         <div className="paFocus">
           <small title={focus.name}>
-            Step · {focus.name} · v{focus.version}
+            Step · {focus.name} ·{" "}
+            {plan?.change.kind === "workflow" ? "Draft" : "v" + focus.version}
           </small>
           <button type="button" onClick={clear}>
             Whole workflow
@@ -387,6 +395,15 @@ export function ProjectAssistant({
                   (plan.change.flow.steps.length === 1 ? " step" : " steps")
                 : describe(plan)}
             </small>
+            {plan.change.kind === "workflow" && (
+              <button
+                className="paShowDraft"
+                disabled={reviewing}
+                onClick={showDraft}
+              >
+                View draft
+              </button>
+            )}
             <button
               className="primary"
               disabled={reviewing}
@@ -400,6 +417,7 @@ export function ProjectAssistant({
                 discard(plan, () => {
                   if (!mounted.current) return;
                   setPlan(undefined);
+                  clear();
                   setError("");
                   setLines((all) => [
                     ...all,

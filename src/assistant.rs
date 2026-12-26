@@ -42,20 +42,6 @@ struct Focus {
     step: String,
     version: i64,
 }
-impl Focus {
-    fn check(&self, tx: &Transaction<'_>, repo: &str) -> Result<()> {
-        let (version, flow) = intent::workflow(tx, repo)?;
-        if version != self.version
-            || !flow.is_some_and(|f| f.steps.iter().any(|s| s.id == self.step))
-        {
-            return Err(Problem::conflict(
-                "This workflow changed. Select the step again.",
-            ));
-        }
-        Ok(())
-    }
-}
-
 fn asks_to_apply(message: &str) -> bool {
     let words = message
         .trim()
@@ -83,6 +69,17 @@ fn asks_to_apply(message: &str) -> bool {
 struct Answer {
     reply: String,
     action: Option<intent::Intent>,
+    #[serde(default)]
+    actions: Vec<intent::Intent>,
+}
+impl Answer {
+    fn into_parts(self) -> Result<(String, Vec<intent::Intent>)> {
+        if self.action.is_some() && !self.actions.is_empty() || self.actions.len() > 32 {
+            return Err(Problem::invalid("Use one proposal with at most 32 edits."));
+        }
+        let actions = self.action.into_iter().chain(self.actions).collect();
+        Ok((self.reply, actions))
+    }
 }
 
 // Store only a scope-bound opaque handle. Never save the conversation transcript.
@@ -282,13 +279,21 @@ pub async fn respond(
         changes::verify_admin(&tx, &actor.device)?;
         let scope = Scope::capture(&tx, &repo)?;
         if let Some(selected) = &input.focus {
-            selected.check(&tx, &repo)?;
+            let (version, saved) = intent::workflow(&tx, &repo)?;
+            if selected.version != version
+                || (input.prior.is_none()
+                    && !saved.is_some_and(|f| f.steps.iter().any(|s| s.id == selected.step)))
+            {
+                return Err(Problem::conflict(
+                    "This workflow changed. Select the step again.",
+                ));
+            }
         }
         scope
     };
     let key = (actor.device.clone(), repo.clone());
     let ticket = uuid::Uuid::new_v4().to_string();
-    let prior = {
+    let mut prior = {
         if input.prior.is_some() && input.thread.is_none() {
             return Err(Problem::conflict(
                 "Continue a suggestion in its original conversation.",
@@ -338,54 +343,88 @@ pub async fn respond(
         }
         // Preserve the last good suggestion on failed turns and read-only questions.
         // Only a new, successfully validated preview replaces the previous one.
-        previous.and_then(|p| p.workflow_draft(&mut scope))
+        let draft = previous.and_then(|p| p.workflow_draft(&mut scope));
+        if let Some(step) = &input.focus
+            && input.prior.is_some()
+            && !draft
+                .as_ref()
+                .is_some_and(|(flow, _)| flow.steps.iter().any(|s| s.id == step.step))
+        {
+            return Err(Problem::conflict("Choose a step on the current draft."));
+        }
+        draft
     };
-    let answer = interpret(input.message.clone()).await?;
-    scope.reworded |= answer
-        .action
-        .as_ref()
-        .is_some_and(|action| generated(&json!(action), &input.message));
-    let mut reply = redact(answer.reply, &secrets);
+    let (text, actions) = interpret(input.message.clone()).await?.into_parts()?;
+    scope.reworded |= generated(&json!(actions), &input.message);
+    let mut reply = redact(text, &secrets);
     let mut suggestion = {
         let mut db = app.db.0.lock().unwrap();
         let tx = db.transaction()?;
         changes::verify_admin(&tx, &actor.device)?;
         scope.check(&tx)?;
-        if input.prior.is_some()
-            && prior.is_none()
-            && answer
-                .action
-                .as_ref()
-                .is_some_and(|act| !matches!(act, intent::Intent::Inspect { .. }))
-        {
-            return Err(Problem::invalid(
-                "Only workflow suggestions can be revised. Apply or discard the current suggestion before requesting a different change.",
-            ));
+        let focus = input.focus.map(|f| f.step);
+        let mut next = None;
+        let count = actions.len();
+        let mut tails = HashMap::new();
+        for (index, mut action) in actions.into_iter().enumerate() {
+            if count > 1
+                && (!action.workflow_edit()
+                    || (index > 0 && matches!(action, intent::Intent::Workflow { .. })))
+            {
+                return Err(Problem::invalid(
+                    "Only workflow edits can share a workflow preview. Make other changes separately.",
+                ));
+            }
+            if input.prior.is_some()
+                && prior.is_none()
+                && !matches!(action, intent::Intent::Inspect { .. })
+            {
+                return Err(Problem::invalid(
+                    "Only workflow suggestions can be revised. Apply or discard the current suggestion before requesting a different change.",
+                ));
+            }
+            if prior.is_some()
+                && !action.workflow_edit()
+                && !matches!(action, intent::Intent::Inspect { .. })
+            {
+                return Err(Problem::invalid(
+                    "Apply or discard your pending workflow before changing other settings.",
+                ));
+            }
+            // Repeated insertions on the same outlet keep their spoken order.
+            // A second branch still starts at the selected step, not at the tail.
+            if let intent::Intent::AddStep {
+                after,
+                branch,
+                step,
+            } = &mut action
+            {
+                if let Some(id) = step.get("id").and_then(Value::as_str)
+                    && let Some(previous) = tails.insert((after.clone(), *branch), id.to_owned())
+                {
+                    *after = previous;
+                    *branch = intent::Branch::Yes;
+                }
+            } else {
+                tails.clear();
+            }
+            let edit = action
+                .resolve(&tx, &mut scope, focus.clone(), prior.take(), &mut reply)
+                .map_err(|problem| problem.edit(index + 1, count))?;
+            // Compose on the detached draft. Intermediate edges can point to
+            // steps created later. Only the complete graph may be approved.
+            if index + 1 == count {
+                next = edit;
+            } else if let Some(Change::Workflow {
+                flow, replacement, ..
+            }) = edit
+            {
+                prior = Some((flow, replacement));
+            } else {
+                return Err(Problem::invalid("Expected a workflow edit."));
+            }
         }
-        if prior.is_some()
-            && matches!(
-                answer.action,
-                Some(
-                    intent::Intent::Project { .. }
-                        | intent::Intent::SavedStep { .. }
-                        | intent::Intent::Agent { .. }
-                )
-            )
-        {
-            return Err(Problem::invalid(
-                "Apply or discard your pending workflow before changing other settings.",
-            ));
-        }
-        match answer.action {
-            Some(action) => action.resolve(
-                &tx,
-                &mut scope,
-                input.focus.map(|f| f.step),
-                prior,
-                &mut reply,
-            )?,
-            None => None,
-        }
+        next
     };
     if let Some(ref mut edit) = suggestion {
         if protected(&json!(edit), &secrets) {

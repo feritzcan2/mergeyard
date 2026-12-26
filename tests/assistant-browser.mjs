@@ -1,0 +1,136 @@
+import test from "node:test";
+import assert from "node:assert/strict";
+import { chromium } from "playwright-core";
+import { assistantServer } from "./assistant-fixture.mjs";
+
+async function start(t, path, prepare) {
+  const api = await assistantServer(t);
+  await prepare(api);
+  const browser = await chromium.launch({ channel: "chrome" });
+  t.after(() => browser.close());
+  const page = await browser.newPage({
+    viewport: { width: 1380, height: 875 },
+  });
+  const [name, value] = api.cookie.split("=");
+  await page
+    .context()
+    .addCookies([
+      { url: api.origin, name, value, httpOnly: true, sameSite: "Strict" },
+    ]);
+  const errors = [];
+  page.on("pageerror", (err) => errors.push(err.message));
+  t.after(() => assert.deepEqual(errors, []));
+  page.setDefaultTimeout(7500);
+  await page.goto(api.origin + "/#/" + path);
+  const btn = (name) => page.getByRole("button", { name, exact: true });
+  const panel = page.locator(".assistant");
+  const send = async (message) => {
+    const field = panel.getByLabel("Message", { exact: true });
+    const received = page.waitForResponse(
+      (r) => r.request().method() === "POST" && r.url().endsWith("/assistant"),
+    );
+    await field.fill(message);
+    await field.press("Enter");
+    const result = await received;
+    assert.equal(result.status(), 200, await result.text());
+    await panel.getByText("Working…").waitFor({ state: "hidden" });
+    return await result.json();
+  };
+  return { ...api, btn, page, panel, send };
+}
+
+test("P24A · inspect a proposed branch, discuss it and compare without any live run", async (t) => {
+  const repo = "org/payments";
+  const api = await start(t, "projects/org%2Fpayments/workflow", (a) =>
+    a.call("projects", { repo }),
+  );
+  const { page, btn, panel, send, suggest, responses, snapshot } = api;
+  const initial =
+    "Bir PR açılınca kararı bekle, sorun varsa 15 dakika bekleyip tekrar sor";
+  suggest(
+    initial,
+    {
+      kind: "workflow",
+      flow: {
+        entry: "gate",
+        steps: [
+          {
+            id: "gate",
+            name: "Ready for staging?",
+            agent: "approval",
+            instructions: "Is the new version ready?",
+            retry: { target: "later", limit: 2 },
+          },
+          {
+            id: "later",
+            name: "Cool down",
+            agent: "wait",
+            delayMinutes: 15,
+            yes: "gate",
+          },
+        ],
+      },
+    },
+    "Hayır yanıtında 15 dakika sonra yeniden sorulacak. En fazla iki kez deneyecek.",
+  );
+  await send(initial);
+  const draft = page.getByRole("region", {
+    name: "Workflow draft for " + repo,
+  });
+  await draft.waitFor();
+  const pick = (name) =>
+    draft
+      .getByRole("button", { name: new RegExp("^Step [0-9]+: " + name) })
+      .click();
+  await pick("Cool down");
+  await draft.getByText("15 minutes", { exact: true }).waitFor();
+  await btn("Discuss this step").click();
+  await panel.getByText(/Cool down · Draft/).waitFor();
+  const edit = "Bu süreyi 8 dakikaya düşür, onayda çalışan bir derleme ekle";
+  responses.set(edit, {
+    reply: "Bekleme 8 dakika olacak ve onay sonrasında derleme başlayacak.",
+    actions: [
+      { kind: "step", name: "@selected", fields: { delayMinutes: 8 } },
+      {
+        kind: "addStep",
+        after: "gate",
+        branch: "yes",
+        step: {
+          agent: "command",
+          id: "build",
+          name: "Compile",
+          instructions: "dotnet build",
+        },
+      },
+    ],
+  });
+  await send(edit);
+  await draft.getByText("Compile", { exact: true }).first().waitFor();
+  await page.screenshot({ path: "target/draft-desktop.png" });
+  await btn("Saved").click();
+  await btn("Draft").click();
+  await draft.waitFor();
+  await pick("Cool down");
+  await draft.getByText("8 minutes", { exact: true }).waitFor();
+  assert.equal((await snapshot()).projects[0].workflow, 0);
+  await page.setViewportSize({ width: 390, height: 785 });
+  await btn("View draft").click();
+  await panel.waitFor({ state: "hidden" });
+  await page.screenshot({ path: "target/draft-mobile.png" });
+  assert(
+    await page.evaluate(
+      () => document.documentElement.scrollWidth <= innerWidth + 1,
+    ),
+  );
+  await btn("Continue conversation").click();
+  await btn("Review change").click();
+  const modal = page.getByRole("dialog", { name: "Review assistant change" });
+  await modal.getByRole("checkbox").check();
+  await btn("Apply changes").click();
+  await modal.waitFor({ state: "hidden" });
+  await draft.waitFor({ state: "hidden" });
+  const saved = await snapshot();
+  assert.equal(saved.projects[0].workflow, 1);
+  assert.equal(saved.runs.length, 0);
+  assert.equal(JSON.parse(saved.projects[0].graph).steps.length, 3);
+});

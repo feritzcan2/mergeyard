@@ -1,5 +1,10 @@
 import { RunChain } from "./RunChain";
-import { ProjectAssistant, type Selection } from "./ProjectAssistant";
+import { WorkflowDraft } from "./WorkflowDraft";
+import {
+  ProjectAssistant,
+  type AssistantPlan,
+  type Selection,
+} from "./ProjectAssistant";
 import { useLibrary, SavedSteps } from "./Shared";
 import { TrialReview } from "./TrialReview";
 import { DraftPolicy } from "./DraftPolicy";
@@ -240,6 +245,8 @@ function App() {
   const [code, setCode] = useState("");
   const [discuss, setDiscuss] = useState(false);
   const [focus, setFocus] = useState<Selection>();
+  const [proposal, setProposal] = useState<AssistantPlan>();
+  const [compare, setCompare] = useState(false);
   const returnTo = useRef<HTMLElement | null>(null);
   const workflowProject =
     page === 4 && snapshot?.me.role === "admin"
@@ -257,7 +264,23 @@ function App() {
       ),
     );
     returnTo.current = null;
+    setProposal(undefined);
   }, [workflowProject?.repo]);
+  const draft =
+    proposal?.repo === workflowProject?.repo &&
+    proposal?.change.kind === "workflow"
+      ? proposal.change
+      : undefined;
+  useEffect(() => {
+    setCompare(false);
+    if (draft)
+      setFocus((previous) => {
+        const step = draft.flow.steps.find((s) => s.id === previous?.step);
+        return step
+          ? { step: step.id, version: draft.version, name: step.name }
+          : undefined;
+      });
+  }, [draft]);
   const { shared, modal, reviewAssistant } = useLibrary(
     send,
     busy,
@@ -1438,38 +1461,90 @@ function App() {
                 <button onClick={() => go(2)}>Open Projects</button>
               </div>
             )}
+            {workflowProject && draft && (
+              <>
+                <div className="wfCompare">
+                  <div role="group" aria-label="Compare workflow">
+                    <button
+                      aria-pressed={!compare}
+                      onClick={() => setCompare(false)}
+                    >
+                      Draft
+                    </button>
+                    <button
+                      aria-pressed={compare}
+                      onClick={() => setCompare(true)}
+                    >
+                      Saved{" "}
+                      {workflowProject.workflow
+                        ? "v" + workflowProject.workflow
+                        : ""}
+                    </button>
+                  </div>
+                  {!discuss && (
+                    <button onClick={() => setDiscuss(true)}>
+                      Continue conversation
+                    </button>
+                  )}
+                </div>
+                {!compare && (
+                  <WorkflowDraft
+                    flow={draft.flow}
+                    version={draft.version}
+                    repo={workflowProject.repo}
+                    discuss={(step, name) => {
+                      setFocus({ step, name, version: draft.version });
+                      setDiscuss(true);
+                    }}
+                  />
+                )}
+              </>
+            )}
             {workflowProject && (
-              <Workflow
-                key={workflowProject.repo}
-                project={workflowProject}
-                agents={snapshot.agents ?? []}
-                runs={runs.filter((r) => r.repo === workflowProject.repo)}
-                select={select}
-                settings={() => go(2)}
-                assistantOpen={discuss && !current}
-                onDiscuss={(step) => {
-                  returnTo.current =
-                    document.activeElement instanceof HTMLElement
-                      ? document.activeElement
-                      : null;
-                  select(undefined);
-                  setFocus(
-                    step
-                      ? {
-                          step: step.id,
-                          version: workflowProject.workflow,
-                          name: step.name,
-                        }
-                      : undefined,
-                  );
-                  setDiscuss(true);
-                  requestAnimationFrame(() =>
-                    document
-                      .querySelector<HTMLTextAreaElement>(".paForm textarea")
-                      ?.focus(),
-                  );
-                }}
-              />
+              <div hidden={!!draft && !compare}>
+                <Workflow
+                  key={workflowProject.repo}
+                  project={workflowProject}
+                  agents={snapshot.agents ?? []}
+                  runs={runs.filter((r) => r.repo === workflowProject.repo)}
+                  select={select}
+                  settings={() => go(2)}
+                  assistantOpen={discuss && !current}
+                  onDiscuss={(step) => {
+                    if (
+                      draft &&
+                      step &&
+                      !draft.flow.steps.some((s) => s.id === step.id)
+                    ) {
+                      setError(
+                        "This step was removed in the draft. Select another step or ask Assistant to restore it.",
+                      );
+                      return;
+                    }
+                    setCompare(false);
+                    returnTo.current =
+                      document.activeElement instanceof HTMLElement
+                        ? document.activeElement
+                        : null;
+                    select(undefined);
+                    setFocus(
+                      step
+                        ? {
+                            step: step.id,
+                            version: workflowProject.workflow,
+                            name: step.name,
+                          }
+                        : undefined,
+                    );
+                    setDiscuss(true);
+                    requestAnimationFrame(() =>
+                      document
+                        .querySelector<HTMLTextAreaElement>(".paForm textarea")
+                        ?.focus(),
+                    );
+                  }}
+                />
+              </div>
             )}
           </div>
         )}
@@ -1566,6 +1641,12 @@ function App() {
         <ProjectAssistant
           key={workflowProject.repo}
           repo={workflowProject.repo}
+          changed={setProposal}
+          showDraft={() => {
+            setCompare(false);
+            if (window.matchMedia("(max-width: 900px)").matches)
+              setDiscuss(false);
+          }}
           hidden={!discuss || Boolean(current)}
           focus={focus}
           clear={() => setFocus(undefined)}

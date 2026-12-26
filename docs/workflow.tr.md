@@ -100,3 +100,13 @@ Bir yönetici Gönder'i seçtiğinde model sağlayıcısı yalnız o mesajı ve 
 Akış ve adımları Assistant ile düzenlenir. Yönetici bir adım seçerse sunucu bu adımın kimliğini ve kayıtlı workflow sürümünü doğrular. Bir önceki öneri üzerinde çalışmaya yalnız aynı proje ve cihazdan devam edilebilir. Önizleme her zaman son kaydedilen sürümle karşılaştırılır. Kullanıcı tek uygulama ile tüm farkı kaydeder. Öneri görünürken farklı bir tanımı düzenlemek için önce mevcut öneriyi uygulamak veya bırakmak gerekir.
 
 Hatalı yanıtlar ve bilgi soruları taslağı silmez. Aynı projedeki yeni bir öneri öncekinin yerini alır. Öneri ve konuşma son etkinlikten 30 dakika sonra veya servis yeniden başladığında sona erer. Yalnız kütüphane ekranından başlatılan değişiklik onayı 10 dakika geçerlidir. Sohbet metni onay yerine geçmez. Çalışan işlerin ayarları korunur.
+
+## P24 · Doğal sohbet ve esnek workflow
+
+26 Aralık kullanıcı kararıyla öncelik, kişinin hayal ettiği iş akışını konuşarak kurabilmesi. P22 proje sohbetinin ilk kapsamını anlatır. P24 ile uygulamanın diğer ekranları da Assistant üzerinden erişilebilir hale gelir. Mevcut rol sınırları devam eder. Onay, gizli değer girişi ve sağlayıcı hesabına giriş kullanıcıya aittir.
+
+### Taslağı birlikte düzenleme
+
+Bir mesajda birden çok adım eklenebilir, çıkarılabilir, başka bir dala taşınabilir veya mevcut bir hedefe bağlanabilir. Bir düzenlemenin ortasındaki bağlantısız adım sonraki düzenlemede bağlanabilir. Motor yalnız tamamlanan grafı kayda uygun bulursa önizleme sunar. Hatalı bir düzenleme önceki öneriyi ve kayıtlı sürümü korur. Sıradaki değişiklik yalnız son taslağı temel alır.
+
+Kullanıcı Draft ve Saved görünümleri arasında geçiş yapabilir. Taslaktaki bir adım doğrudan seçilip konuşmada değiştirilebilir. Taslak hiçbir run başlatmaz. Kullanıcı değişiklikleri onayladığında bir workflow sürümü kaydedilir. Önceden başlamış zincirler kendi ayarlarıyla biter.
