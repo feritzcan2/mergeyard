@@ -14,6 +14,7 @@
 | P20 Execution providers | Implemented and reviewed | Real VZ and fake provider. Only Lima is selectable |
 | P21 Workflow model | A–D reviewed | Identity, live propagation, permissions, preview, inputs, first trials, wait and shared-change impact tested. Mac verification pending |
 | P22 Project assistant | A–D reviewed | Project and shared libraries only. Browser and API verified with local provider fixtures. Mac verification pending |
+| P23 Subscription sign-in | Planned | TermLoop-style sign-in for Claude Code and ChatGPT via Codex. Provider limits, isolation and real sign-in trials pending |
 
 ## Reference observations
 
@@ -274,6 +275,10 @@ Betiğin sonunda motorun VM'i kapatması sınanır. Test hata verirse çıkışt
 - İlk koşuda iptal edilen satırın son metni “Running configured command” kaldığı için test geçmedi. İptal metni düzeltildi ve test durum, rezervasyon ve gerçek cgroup’lar üzerinden doğrulandı.
 - ARM64 KVM’de dar kapsamlı onaylı taslak PR denemesi güncel TRX doğrulamasıyla 259,55 saniyede geçti. Yanıt kaybı sonrasında tek taslak PR ve sıfır kendini tetikleme doğrulandı. Bu deneme bellek değişikliğinden önce yapıldı.
 
+### P23 · TermLoop tarzı abonelik girişi
+
+Plan incelemesi Fable b0868fb2-670a-4e9a-915d-0eedd6f07bbf. Uygulama ve gerçek giriş testleri henüz yapılmadı. İzole test hesaplarında giriş ve bağlantı kesme sonrasında dış oturum dosyaları değişmemeli. İptal ve zaman aşımında yarım oturum, açık port veya alt süreç kalmamalı. Hesaba özel dizin yedeğe girmez, geri yüklemede yeniden giriş gerekir. Yetki iptalinde etkilenen iş Blocked olur, kuyruk korunur ve proje başına tek Problem gösterilir. Linux servisinde kişisel abonelik kullanımı varsayılan kapalıdır. Gözetimsiz kullanıma yalnız dağıtım ve iş türü için sağlayıcı desteği doğrulandığında izin verilir.
+
 ### Kalan kabul çalışması
 
 - [x] Son workflow haritasını ve önceki sürümde kalan işlerin görünürlüğünü denetle.
@@ -282,4 +287,7 @@ Betiğin sonunda motorun VM'i kapatması sınanır. Test hata verirse çıkışt
 - [x] Aşama 7 için çevrimdışı yedekleme, doğrulama ve boş hedefe geri yükleme. Mevcut veri ve önceki ürün dizinleri korunmalı.
 - [ ] P12–P13 ve P16–P19 için kalan kaynak, erişim, kesinti ve çakışma kontrollerini tamamla.
 - [ ] Mac paketinde P21 ve P22 konuşma akışını ve güncelleme sırasında devam eden işi doğrula.
-- [ ] P01–P22 kanıtlarını, açık kalan bağımlılıkları ve iki paketin son test sonuçlarını birlikte değerlendir.
+- [ ] P23A · İlk kurulum ve Connections üzerinden iki sağlayıcıda ayrı ayrı giriş, iptal, yeniden deneme, süre aşımı, yeniden açılış ve bağlantı kesme. Başka cihazın veya viewer’ın giriş işlemini göremediğini ve tamamlayamadığını doğrula.
+- [ ] P23B · Her abonelikle anahtar girmeden bir Assistant mesajı ve yayınsız PR denemesi çalıştır. Kota, geçersiz hesap ve bağlantı kaybında ücretli API’ye veya diğer hesaba geçilmediğini doğrula.
+- [ ] P23C · Kişisel Mac ve ekip sunucusu için izinli kullanım biçimlerini, CLI sürümlerini ve gerçek deneme sonuçlarını ayrı kaydet. Araç, hook, sır, VM ve başka oturuma erişim sınırlarını sına.
+- [ ] P01–P23 kanıtlarını, açık kalan bağımlılıkları ve iki paketin son test sonuçlarını birlikte değerlendir.

@@ -18,7 +18,7 @@ Kullanıcı Mac’te tek uygulama indirir, kendi reposuyla bir PR incelemesi den
 ### Kullanıcının ilk beş dakikası
 
 1. **Bu Mac’te dene** veya **Takım sunucusunu aç** seçilir. Sunucu bağlantısı seçildiyse yerel motor ve VM başlatılmaz.
-2. Yerel denemede motor durumu, GitHub bağlantısı ve desteklenen agent hesabı kontrol edilir. Oturum açma gerekir. İlk PR, sabit bir commit üzerinden salt okunur incelenebilir.
+2. Yerel denemede motor ve GitHub bağlantısı kontrol edilir. Kullanıcı Claude Code veya Codex üzerinden aboneliğiyle giriş yapabilir (P23). İlk PR, sabit bir commit üzerinden salt okunur incelenebilir.
 3. **Run trial** seçilince Runs satırı hemen oluşur. Komut gerekiyorsa CPU, RAM, disk, ilk indirme ve erişim gereksinimleri gösterilir. Kullanıcı **Create Runner** ile kurulumu başlatır.
 4. İlk kurulum sırasında sunucu, paket kaynağı ve gerçek proje doğrulaması ayrı satırlarda izlenir. Başarısız adım doğrudan ilgili ayara bağlanır. İlk indirme ve büyük projelerin derlenmesi için beş dakika garantisi verilmez.
 
@@ -129,9 +129,24 @@ Dış servis kesin koşullu yazımı desteklemiyorsa son kontrol ile gönderim a
 
 [Aktif hedefin workflow kararları ve kabul koşulları](workflow.tr.md) bu planın parçasıdır. Agent kalıcı AI kimliğidir. Görev adımda yazılır. Komut, onay, kontrol, bekleme, bildirim ve dış eylem ayrı adım türleridir. Workflow sırası ve dalları kullanıcıya aittir. Okuma, taslak düzenleme, komut ve yayın sınırları ayrı uygulanır. Runs süreleri kuyruk, VM açılışı, checkout, restore, build, test ve model sürelerine ayrılır.
 
+### P23 · Abonelikle giriş
+
+İlk kurulumda ve **Connections** ekranında TermLoop’taki gibi iki bağımsız seçenek sunulur. Tek bir uygun hesabı bağlamak yeterlidir. Kullanıcı terminal açmadan ve API anahtarı girmeden giriş yapabilir. MergeYard cihaz eşleştirmesi ayrı kalır.
+
+| Seçenek | Giriş yapıldığında |
+|---|---|
+| **Claude subscription** | **Sign in** resmî [Claude Code girişini](https://code.claude.com/docs/en/authentication) başlatır. Kullanıcı tarayıcıda kendi Claude hesabıyla onay verir. Girişi ve oturumu Claude Code yönetir. |
+| **ChatGPT subscription** | **Sign in** [Codex’in ChatGPT girişini](https://developers.openai.com/codex/app-server/#auth-endpoints) başlatır. Tarayıcıda onay verilir. Cihaz kodu gerekirse kullanıcı kodu resmî sağlayıcı sayfasına girer. |
+
+- **P23A · Bağlantı.** Kurulu program ve bu kuruluma ait oturum denetlenir. Program eksikse kurulum yolu gösterilir. Giriş sırasında bekleme, iptal ve yeniden deneme görünür. Başarı, sağlayıcıda doğrulanan hesap ve erişim türüyle gösterilir. Yeniden açılışta durum okunur. Hesabı yeniden bağlama ve bağlantıyı kesme aynı ekrandadır.
+- **P23B · Kullanım.** Agent ve proje Assistant’ı için seçilen sağlayıcı ve model görünür. Hesap bağlantılarını yalnız yönetici yönetir. Mevcut Anthropic API bağlantısı ayrı kalır. Yanlış hesap türü, oturum kaybı veya kota sınırı açıkça bildirilir. İş başka hesaba ya da ücretli API’ye kendiliğinden geçmez. Teknik hata No dalını tetiklemez.
+- **P23C · Kapsam.** Kişisel Mac’te kullanıcı kendi hesabını bağlar. Ekip sunucusuna Mac oturumu taşınmaz. Bir kişinin aboneliği ekipte ortak kullanılmaz. [Anthropic’in Claude Code koşulları](https://code.claude.com/docs/en/legal-and-compliance) ve [OpenAI’ın desteklenen kullanım biçimleri](https://developers.openai.com/siwc) dağıtım ve iş türü bazında kontrol edilir. Ticari veya barındırılan hizmetlerde Codex App Server oturumu kullanılmaz. Desteklenmeyen durumda neden gösterilir.
+
+Giriş, sağlayıcının resmî uygulamasında tamamlanır. MergeYard kendi Claude OAuth istemcisini oluşturmaz. Parola, oturum belirteci ve yenileme anahtarı alınmaz veya kopyalanmaz. Tek kullanımlık bağlantı ve kod yalnız giriş işlemini başlatan yöneticiye gösterilir. Bunlar loglara, genel durum yanıtlarına, yedeğe veya VM’e girmez. Bağlantıyı kesmek kullanıcının Terminal veya TermLoop oturumunu kapatmaz. Aşağıdaki araç sınırları ve [Assistant’ın mesaj sınırı](workflow.tr.md) iki bağlantıda da geçerlidir.
+
 ### Yetki sınırları
 
-- Provider adaptörü boş çalışma dizini, hesaba özel HOME, temiz ortam ve sınırlı ağ erişimiyle çalışır. Yerleşik shell, dosya, eklenti ve proje kaynaklı araç yapılandırmaları kapalı olmalıdır. Her sağlayıcı ve desteklenen sürüm için bu sınır kanıtlanır. Sağlanamıyorsa o mod kapatılır veya doğrudan API adaptörü seçilir.
+- Provider adaptörü boş çalışma dizini, hesaba özel HOME, temiz ortam ve sınırlı ağ erişimiyle çalışır. Yerleşik shell, dosya, eklenti ve proje kaynaklı araç yapılandırmaları kapalı olmalıdır. Her sağlayıcı ve desteklenen sürüm için bu sınır kanıtlanır. Sağlanamıyorsa o mod kapatılır. API kullanımı ayrıca seçilir.
 - İlk sürümde model araç çağırmaz. Motor yalnız adımın gerektirdiği işlemleri yürütür. Her çağrı motor tarafından yeniden yetkilendirilir. Repo talimatları yetki değiştiremez. Host üzerinde proje script’i veya hook çalışmaz. Kaynak aktarımı sabit commit üzerinden yapılır. Gerekli Git işlemleri sistem ve repo yapılandırması sınırlandırılmış gitio adaptöründen geçer.
 - Provider, GitHub ve Slack kimlikleri build ortamına verilmez. Özel NuGet kaynağı için host relay yalnız izinli kaynak ve paket okuma yollarına kısa süreli erişim sağlar. Yönlendirme, özel paketlerin başka kaynağa düşmesi, log sızıntısı ve erişim iptali test edilir.
 - Dış fork’ta komut ve Write varsayılan olarak engellenir. Kalıcı VM ve Docker daemon erişimi tüm guest’i etkileyebilir. Farklı güven düzeyleri arasında yalnız klasör ayırmak yeterli değildir. Güven değişiminde temiz imajdan yeniden oluşturma veya ayrı güven alanı gerekir. PR cache’i daha yetkili işe aktarılmaz.
@@ -215,7 +230,7 @@ Agent raporu hata kodu, kısa açıklama, kanıt referansı, etkilenen kaynak ve
 | Dilim | Çalışan çıktı | Sonraki dilime geçiş şartı |
 |---|---|---|
 | 0 — Referans | Sahte GitHub, Slack, provider ve kontrollü saatle kara kutu testleri | Aynı senaryo eski uygulamada tekrar üretilebilir. Bilinen hatalar hedef davranıştan ayrılır. |
-| 1 — Teknik kanıt | İmzalı Mac deneme paketi, Linux KVM denemesi, CLI araç sınırı | Temiz makinelerde VM açılır, servis pencere kapanınca sürer, provider host dosyasına erişemez. |
+| 1 — Teknik kanıt | İmzalı Mac deneme paketi, Linux KVM denemesi, P23 abonelik girişi ve CLI araç sınırı | Temiz makinelerde VM açılır, servis pencere kapanınca sürer, provider host dosyasına erişemez. |
 | 2 — İlk dikey akış | Tek motor, SQLite, oturum, React, bir PR → Read trial → Runs → Problems | Mac ve Linux’ta aynı senaryo çalışır. Hazırlıkta ilk kayıt kaybolmaz. |
 | 3 — Gerçek yayın | Polling, karar, etki defteri ve PR incelemesi | Çökme ve SHA yarış testleri geçer. Belirsiz yazım görünür. |
 | 4A — Komutlar | Lima, kurulum, NuGet, unit tests, Write, fix, tekrar kontrol | Nucleus eşdeğerinde soğuk ve sıcak restore, build, test ve temizleme geçer. |
@@ -254,6 +269,7 @@ Agent raporu hata kodu, kısa açıklama, kanıt referansı, etkilenen kaynak ve
 | P20 | Yürütme yönteminden bağımsız runner yönetimi | Aynı yönetici gerçek Lima ve test uygulamasıyla çalışır. İptal ve hata temizliği, kapasite, karantina ve yeniden başlatma korunur. Workflow’da yöntem seçimi yoktur. |
 | P21 | [Agent, görev, deterministik adımlar ve akış görünümü](workflow.tr.md) | Tek Agent ile dört farklı görev, sabit sürüm, daraltılan izinler, güvenli bağlam ve agentsız akış Mac ve webde doğrulanır. |
 | P22 | [Proje Assistant’ı ve ortak kütüphaneler](workflow.tr.md) | Workflow yalnız Assistant ile konuşarak oluşturulur ve düzenlenir. Seçili proje ve ortak Agents ile Saved steps yönetilir. Başka projeler ve sunucu yönetimi erişim dışıdır. Sürüm, onay ve kapsam testleri geçer. |
+| P23 | TermLoop tarzı Claude Code ve Codex abonelik girişi | Her sağlayıcıyla temiz kurulumdan giriş, yeniden açılış, Assistant mesajı ve yayınsız PR denemesi ayrı ayrı geçer. İptal, süre aşımı, kota, yanlış hesap ve yetki iptalinde izinsiz erişim, çift çağrı veya otomatik API geçişi olmaz. |
 
 ## 11. Claude Fable incelemesi ve karar kaydı
 
@@ -264,7 +280,7 @@ Fable referans sürümü salt okunur inceledi. Test çalıştırmadı. İlk tasl
 | Aynı anda beş büyük dönüşümü teslim etme | Dilim 0–7, önce eski davranışın testi | P01–P19 |
 | Motoru Mac penceresinden ayır | LaunchAgent ve systemd ile aynı motor | P13 |
 | Dış yazımları tek tek uzlaştır | Etki tablosu ve belirsiz teslimde insan kararı | P03, P09 |
-| Provider ve VM’siz okuma sınırını kanıtla | GitHub API ve izinli araçlar, desteklenmeyen mod kapalı | P11, P12 |
+| Provider ve VM’siz okuma sınırını kanıtla | GitHub API ve izinli araçlar, desteklenmeyen mod kapalı | P11, P12, P23 |
 | Üretim runner’ının yerini seç | Lima ile KVM destekli Linux, isteğe bağlı ters proxy | P07, P15 |
 | İlk taramada geçmiş işleri tetikleme | Mevcut commit’leri başlangıç durumu olarak kaydet | P14 |
 

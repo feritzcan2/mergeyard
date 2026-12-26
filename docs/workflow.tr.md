@@ -6,7 +6,7 @@
 
 | Terim | Kullanıcının kararı | Saklanan bilgi |
 |---|---|---|
-| Agent | Kim yapacak? | Kimlik, ad, sürüm, model, kalıcı uzmanlık talimatı, azami izinler ve yol kapsamı |
+| Agent | Kim yapacak? | Kimlik, ad, sürüm, sağlayıcı, model, kalıcı uzmanlık talimatı, azami izinler ve yol kapsamı |
 | Prompt | Bu sefer ne yapacak? | AI adımının görev metni. Başarı ölçütü ayrı gösterilir. |
 | Task | Bu görevi tekrar kullanacak mıyım? | Adım içinde yazılır. Assistant üzerinden ortak tanıma bağlanabilir. Bağımsız Task kimliği ve zorunlu kayıt akışı yok. |
 | Tools | Hangi kaynağa, hangi işlem için erişebilir? | Motorun sunduğu sınırlı yetenekler. Bağlantı anahtarları sunucuda kalır. |
@@ -31,7 +31,7 @@
 ### İlk çalışma kuralları
 
 - Manuel deneme hiçbir zaman yayınlanamaz. Otomatik akışta ilk sonuç gerçek SHA ve önceki girdilerle üretilir. Runs ekranında Trial ready olarak gösterilir. İnsanın kendi kararını verdiği adımlar ikinci bir onay istemez.
-- Onay kaydı proje, adım kimliği ve davranışı belirleyen ayar özetine bağlıdır. Model ve görev, ölçüt, kullanılan girdiler, izinler, komut, yol, yayın ve prompt sözleşmesi özete girer. Görünen isim ve sonraki bağlantılar girmez. Aynı ayarın bekleyen diğer sonuçları seçilirse her sonuç kendi SHA ve yetkileriyle ayrı denetlenir. Birinin reddi diğerlerinin sonucunu değiştirmez.
+- Onay kaydı proje, adım kimliği ve davranışı belirleyen ayar özetine bağlıdır. Sağlayıcı, model, görev, ölçüt, kullanılan girdiler, izinler, komut, yol, yayın ve prompt sözleşmesi özete girer. Görünen isim ve sonraki bağlantılar girmez. Aynı ayarın bekleyen diğer sonuçları seçilirse her sonuç kendi SHA ve yetkileriyle ayrı denetlenir. Birinin reddi diğerlerinin sonucunu değiştirmez.
 - Onayda hesaplanan sonuç aynen kullanılır. Ağ erişimli özel komutta önizleme çevrimdışıdır. Onay gerçek komutu başlatır ve yalnız gerçek çalışmanın çıkış kodu yönlendirme yapar. Bildirim önce hedef ve metni gösterir. Slack kanalı onaydan sonra açılır.
 - Tutulan bir sonuç için görev tamamlandığından VM rezervasyonu tutulmaz. Değişen commit, kapanan PR veya izleme iptali eski kararı geçersiz kılar. Eski sonuç izin veya alıcı değişimi yüzünden artık kullanılamıyorsa onay isteği reddedilir ve neden run içinde görünür.
 
@@ -51,6 +51,8 @@ AI Review karar ve bulgu üretir. AI Draft izinli dosyada SHA'ya bağlı değiş
 Etkin AI kapsamı proje, Agent ve adım izinlerinin kesişimidir. Yol kapsamı yalnız daralır. Eksik izin kayıt sırasında neden belirtilerek reddedilir. Motor yürütme anında güncel proje yasaklarını ve iptalleri yeniden denetler. Model talimatı hiçbir zaman erişim vermez. Trial, manuel soru ve kapalı yayın politikası dış yazımı ayrıca engeller. Elle başlatılan gerçek workflow için yetki ve yayın kararı açıkça gösterilir. Taslak son değişiklikten sonra aynı içerikle başarılı bir komut veya test ve yetkili onayı olmadan yayınlanamaz.
 
 ## Model ve veri akışı
+
+[P23 abonelik bağlantıları](architecture.tr.md) Connections ekranından yönetilir. Agent tanımı sağlayıcı ve model seçimini taşır. Ortak tanımlara oturum bilgisi girmez. Sağlayıcı değişikliği model değişikliği gibi ilk sonuç denetimini yeniler. Başlamış işler seçtikleri sağlayıcıda kalır. Erişim kaldırılırsa sonraki çağrı durur. Proje Assistant’ı bağlantı açamaz veya hesap değiştiremez.
 
 1. Motor değişmez çıktı biçimini, karar semantiğini ve güven sınırlarını belirler.
 2. Agent'ın kalıcı uzmanlığı eklenir.
