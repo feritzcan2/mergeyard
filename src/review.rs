@@ -162,7 +162,8 @@ async fn review(client: &Client, db: &Store, job: &Job) -> Result<(String, bool)
     {
         return Err(("stale", "Review target changed."));
     }
-    if timer {
+    let condition = step.as_ref().and_then(|s| s.condition.as_ref());
+    if timer || condition.is_some() {
         if (branch.is_none() && (pr["state"] != "open" || pr["draft"] != false))
             || !pr["head"]["repo"]["full_name"]
                 .as_str()
@@ -172,6 +173,9 @@ async fn review(client: &Client, db: &Store, job: &Job) -> Result<(String, bool)
                 "stale",
                 "The pull request is closed, in draft or from another repository.",
             ));
+        }
+        if let Some(predicate) = condition {
+            return predicate.evaluate(db, job.id, &pr, gh).await;
         }
         return Ok(("Wait completed.".into(), true));
     }

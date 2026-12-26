@@ -1,5 +1,5 @@
 import type { ReactNode } from "react";
-import { kinds, type Graph, type Step } from "./Workflow";
+import { rulesText, kinds, type Graph, type Step } from "./Workflow";
 import { WorkflowMap } from "./WorkflowMap";
 import "./workflow-draft.css";
 
@@ -68,6 +68,7 @@ export function WorkflowDraft({ flow, version, repo, discuss }: Props) {
     const text = step.instructions.trim();
     const rows: [string, ReactNode][] = [
       ["Step type", kinds[step.agent]],
+      ["Yes when", step.condition && <p>{rulesText(step, flow.steps)}</p>],
       [
         "Agent",
         ai &&

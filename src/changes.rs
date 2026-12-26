@@ -124,8 +124,8 @@ impl Change {
             Self::Agent(edit) => edit.validate(app).await,
             Self::SavedStep(edit) => edit.normalize(),
             Self::Workflow { version, flow, .. } => {
+                flow.validate()?;
                 if !(0..i64::MAX).contains(version)
-                    || !flow.valid()
                     || flow.steps.iter().any(|s| s.identity.is_some())
                 {
                     return Err(Problem::invalid(

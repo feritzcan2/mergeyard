@@ -20,6 +20,7 @@ export type Step = {
     | "read"
     | "dotnet"
     | "approval"
+    | "condition"
     | "wait"
     | "command"
     | "write"
@@ -27,6 +28,17 @@ export type Step = {
     | "proposal"
     | "deployment"
     | "newrelic";
+  condition?: {
+    mode: "all" | "any";
+    rules: {
+      field:
+        "base" | "head" | "author" | "label" | "path" | "title" | "outcome";
+      op: "equals" | "contains" | "startsWith" | "endsWith";
+      value: string;
+      negate?: boolean;
+      step?: string;
+    }[];
+  };
   delayMinutes?: number;
   check?: {
     interval: number;
@@ -69,12 +81,46 @@ export const kinds: Record<Step["agent"], string> = {
   command: "Run command · Custom script",
   dotnet: "Run command · .NET tests",
   approval: "Human approval · Admin decision",
+  condition: "Condition · Branch on rules",
   wait: "Wait · Pause for a duration",
   deployment: "Check · GitHub deployment",
   newrelic: "Check · New Relic",
   notify: "Notification · Slack DM to PR author",
   proposal: "Action · Open draft PR",
 };
+export function rulesText(step: Step, steps: Step[]) {
+  if (!step.condition) return "";
+  const { mode, rules } = step.condition;
+  const labels = {
+    base: "Target branch",
+    head: "Source branch",
+    author: "Author",
+    title: "PR title",
+    label: "Any label",
+    path: "Any changed path",
+    outcome: "Result",
+  };
+  const operators = {
+    equals: "equals",
+    contains: "contains",
+    startsWith: "starts with",
+    endsWith: "ends with",
+  };
+  const rows = rules.map((r, i) => {
+    const subject =
+      r.field === "outcome"
+        ? "Result of " + (steps.find((s) => s.id === r.step)?.name ?? r.step)
+        : labels[r.field];
+    const clause =
+      subject + " " + operators[r.op] + " " + JSON.stringify(r.value);
+    return i + 1 + ". " + (r.negate ? "Exclude if " + clause : clause);
+  });
+  return [
+    mode === "all" ? "Match all" : "Match any",
+    ...rows,
+    "Labels and authors ignore case. Checked when the step runs. Editing a label alone does not start a run.",
+  ].join("\n");
+}
 const outcome = (run: { answer: number | null; state: string }) =>
   run.answer === null ? run.state : run.answer ? "Yes" : "No";
 
@@ -145,6 +191,10 @@ export function Workflow({
           "Runs in the project runner VM.",
           ...(step.exclusive ? ["Runs alone, for fixed ports."] : []),
         ];
+      case "condition":
+        return [
+          "Checks pull request details and earlier decisions without a model or runner.",
+        ];
       case "approval":
         return ["Decided by an administrator."];
       case "notify":
@@ -169,6 +219,7 @@ export function Workflow({
     const ai = step.agent === "read" || step.agent === "write";
     const rows: [string, ReactNode][] = [
       ["Step type", kinds[step.agent]],
+      ["Yes when", step.condition && <p>{rulesText(step, graph.steps)}</p>],
       [
         "Saved step",
         step.origin &&

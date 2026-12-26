@@ -149,12 +149,16 @@ pub(super) fn promote(tx: &Transaction<'_>, job: &Job, device: &str, pr: &Value)
     )?;
     // A custom script preview has no network. Only a run in the actual
     // environment may decide the outcome or verify a draft for publication.
-    if sending || step.agent == StepKind::Command {
+    // Labels and titles can change without a new head. The administrator
+    // accepts the rule; the live PR selects the path once the run resumes.
+    if sending || matches!(step.agent, StepKind::Command | StepKind::Condition) {
         tx.execute(
             "UPDATE runs SET state='Queued',result=? WHERE id=?",
             params![
                 if sending {
                     "Notification approved"
+                } else if step.agent == StepKind::Condition {
+                    "Rule approved. Checking the current pull request."
                 } else {
                     "Offline preview approved. Waiting to run with network access."
                 },

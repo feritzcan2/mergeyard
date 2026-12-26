@@ -27,6 +27,7 @@ const descriptions = {
   command: "Custom script",
   dotnet: ".NET tests",
   approval: "Human approval",
+  condition: "Condition",
   wait: "Wait",
   notify: "Slack message",
   proposal: "Open draft PR",
@@ -44,6 +45,7 @@ const paths = {
   wait: "M21 12a9 9 0 1 1-18 0 9 9 0 1 1 18 0ZM12 6v6l4 2",
   approval: "M16 8a4 4 0 1 1-8 0 4 4 0 0 1 8 0ZM4 21c0-8 16-8 16 0",
   notify: "M3 4h18v13H9l-6 4Zm5 5h8m-8 4h5",
+  condition: "M12 2 22 12 12 22 2 12ZM9 12l2 2 4-4",
   check: "M2 12h5l4-8 4 16 3-8h4",
   retry: "M20 5v5h-5m5 0a8 8 0 1 0-1 7",
 };
@@ -80,7 +82,12 @@ function Owner({ step: s, color }: { step: Step; color: number }) {
     ? s.identity?.name || "No agent"
     : kind === "wait"
       ? "Wait " + s.delayMinutes + " min"
-      : descriptions[kind];
+      : s.condition
+        ? (s.condition.mode === "all" ? "Match all" : "Match any") +
+          " · " +
+          s.condition.rules.length +
+          (s.condition.rules.length === 1 ? " rule" : " rules")
+        : descriptions[kind];
   return (
     <>
       <span className="line-who">

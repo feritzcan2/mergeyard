@@ -46,13 +46,16 @@ export function TrialReview({
   const signature = same.map((r) => r.id).join(",");
   const grouped = !!signature && include === signature;
   const command = current.agent === "command";
-  const action = command
-    ? "Approve and run online"
-    : message
-      ? "Accept and send DM"
-      : comment
-        ? "Accept and publish"
-        : "Accept result";
+  const condition = current.agent === "condition";
+  const action = condition
+    ? "Approve and recheck"
+    : command
+      ? "Approve and run online"
+      : message
+        ? "Accept and send DM"
+        : comment
+          ? "Accept and publish"
+          : "Accept result";
   return (
     <section className="trialReview" aria-label="Review first result">
       <h2>
@@ -65,11 +68,13 @@ export function TrialReview({
       <p>
         {command
           ? "The script ran without network access. Approving runs it again with network access. Only the new result determines the next step."
-          : message
-            ? "Accepting sends this message to the person shown above."
-            : comment
-              ? "Accepting posts this review to GitHub and follows the recorded outcome."
-              : "Accepting continues the workflow with this result."}
+          : condition
+            ? "Approving checks this rule again. The current pull request determines the next step."
+            : message
+              ? "Accepting sends this message to the person shown above."
+              : comment
+                ? "Accepting posts this review to GitHub and follows the recorded outcome."
+                : "Accepting continues the workflow with this result."}
       </p>
       <p>
         Future runs of this step with the same settings will continue

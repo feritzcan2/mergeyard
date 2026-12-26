@@ -134,3 +134,72 @@ test("P24A · inspect a proposed branch, discuss it and compare without any live
   assert.equal(saved.runs.length, 0);
   assert.equal(JSON.parse(saved.projects[0].graph).steps.length, 3);
 });
+
+test("P24B · the map, review and saved workflow show the exact criteria and shared branches", async (t) => {
+  const repo = "org/checkout";
+  const { page, btn, send, suggest, snapshot } = await start(
+    t,
+    "projects/org%2Fcheckout/workflow",
+    (a) => a.call("projects", { repo }),
+  );
+  const message =
+    "src/ değiştiğinde veya backend etiketi varsa onay bekle. Diğer değişikliklerde kısa bir süre bekleyip aynı onaya git.";
+  suggest(message, {
+    kind: "workflow",
+    flow: {
+      entry: "check",
+      steps: [
+        {
+          id: "check",
+          name: "Backend change?",
+          agent: "condition",
+          condition: {
+            mode: "any",
+            rules: [
+              { field: "path", op: "startsWith", value: "src/" },
+              { field: "label", op: "equals", value: "backend" },
+            ],
+          },
+          yes: "review",
+          no: "delay",
+        },
+        {
+          id: "delay",
+          name: "Wait",
+          agent: "wait",
+          delayMinutes: 5,
+          yes: "review",
+        },
+        {
+          id: "review",
+          name: "Proceed?",
+          agent: "approval",
+          instructions: "Approve this change?",
+        },
+      ],
+    },
+  });
+  await send(message);
+  const draft = page.getByRole("region", {
+    name: "Workflow draft for " + repo,
+  });
+  await draft.getByRole("button", { name: "Step 1: Backend change?" }).click();
+  const expectRules = async (parent) => {
+    await parent.getByText('Any changed path starts with "src/"').waitFor();
+    await parent.getByText('Any label equals "backend"').waitFor();
+  };
+  await expectRules(draft);
+  await page.screenshot({ path: "target/conditions-draft.png" });
+  await btn("Review change").click();
+  const modal = page.getByRole("dialog", { name: "Review assistant change" });
+  await expectRules(modal);
+  assert(await btn("Apply changes").isDisabled());
+  await modal.getByRole("checkbox").check();
+  assert.equal((await snapshot()).projects[0].workflow, 0);
+  await btn("Apply changes").click();
+  await modal.waitFor({ state: "hidden" });
+  await draft.waitFor({ state: "hidden" });
+  await btn("Step 1: Backend change?").click();
+  await expectRules(page);
+  assert.equal((await snapshot()).runs.length, 0);
+});
