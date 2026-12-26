@@ -171,3 +171,6 @@ pnpm test geçti. tests/slots.mjs gerçek VM'de 68 sn içinde ayrı kullanıcıl
 ### P20 · Makine sağlayıcısı ve ortak Linux yürütmesi
 Fable ile tasarım görüşmesinden sonra yönetici ve makine sınırı ayrıldı. Yönetici SQLite rezervasyonu, yetki ve SHA kontrolü, iptal ve karantinayı tutar. Lima düşük seviyede başlatma, durdurma, komut ve ters tünel sağlar. Linux birimi ve temizlik kuralları ortaktır. Repo ve sağlayıcı anahtarları makine arayüzüne verilmez. Tek etkin yöntem Lima. Kalıcı sağlayıcı seçimi ve emekli makine eşlemesi ikinci üretim yöntemi öncesinde gereklidir.
 Sahte makineyle kurulum, iptal sonrası temizlik, temizlik hatası ve çökme sonrası karantina testleri geçti. 10 Rust, 18 servis/rota ve 2 tarayıcı testi geçti. Aynı slots.mjs gerçek VM testinde 68,39 sn, CPU tavanını sağlayıcıdan aldıktan sonra 69,64 sn. Nucleus ApiKey.Tests 10/10, VM içindeki Testcontainers örneği 2/2 geçti. Bu sonuncusu bağımsız Docker runner desteği anlamına gelmez.
+
+### Mac ve web ortak kabuk
+Tasarım Fable oturumu 35bc02ed-5163-47ce-a12d-a77d0077d871 ile grafit tema, gruplu sidebar ve araç çubuğu. Projelerde runner ve otomasyon ayrı satırlarda. Coming next grubunda dört seçenek pasif, klavye ile de Lima değişmiyor. Chrome'da 1280, 720 ve 390 piksel proje ekranları kontrol edildi. Native paket doğrulaması sonraki derlemede.

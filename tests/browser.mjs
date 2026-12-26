@@ -56,6 +56,34 @@ test("browser — pair, trial, access problem and successful retry", async (t) =
   await page.getByText("Start review").click();
   await page.getByText("Review passed.").waitFor();
   await page.screenshot({ path: "target/review.png" });
+  await page.getByRole("button", { name: "Projects", exact: true }).click();
+  const environment = page.getByLabel("Execution environment for org/repo");
+  assert.equal(await environment.inputValue(), "lima");
+  const upcoming = environment.locator(
+    'optgroup[label="Coming next"] option:disabled',
+  );
+  assert.deepEqual(await upcoming.allTextContents(), [
+    "Docker",
+    "Kubernetes",
+    "Remote Runner",
+    "Local Process",
+  ]);
+  await environment.focus();
+  await environment.press("ArrowDown");
+  assert.equal(await environment.inputValue(), "lima");
+  await page.screenshot({ path: "target/projects.png" });
+  const desktop = page.viewportSize();
+  for (const width of [720, 390]) {
+    await page.setViewportSize({ width, height: 700 });
+    assert(await environment.isVisible());
+    assert(
+      await page
+        .locator(".projectSettings")
+        .evaluate((el) => el.scrollWidth <= el.clientWidth + 1),
+    );
+    await page.screenshot({ path: "target/projects-" + width + ".png" });
+  }
+  await page.setViewportSize(desktop);
   await page.getByRole("button", { name: "Workflow", exact: true }).click();
   assert.equal(await page.getByText("Remove step").count(), 0);
   await page.getByText("Add step").click();

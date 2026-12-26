@@ -1,0 +1,61 @@
+.body article.projectSettings {
+  display: block;
+  padding: 0;
+  margin: 0 clamp(16px, 3vw, 40px) 28px;
+  max-width: 940px;
+  border: 0;
+}
+.projectSettings .projectLine {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  flex-wrap: wrap;
+  gap: 12px;
+  border-bottom: 1px solid var(--line, #303036);
+  padding: 14px 0;
+}
+.projectSettings .projectHeading {
+  padding-top: 24px;
+}
+.projectSettings .projectHeading h3 {
+  margin: 0;
+  font-size: 16px;
+  letter-spacing: -0.25px;
+  overflow-wrap: anywhere;
+}
+.projectSettings .projectLine > div:first-child {
+  flex: 1 1 190px;
+}
+.projectSettings .projectLine strong {
+  display: block;
+  margin: 0;
+  padding: 0;
+  height: auto;
+  font-size: 13px;
+  font-weight: 550;
+}
+.projectSettings .projectLine small {
+  display: block;
+  margin-top: 3px;
+  color: var(--muted, #999ba2);
+}
+.projectSettings .projectLine .projectControls {
+  display: flex;
+  flex: 0 1 auto;
+  align-items: center;
+  gap: 8px;
+  flex-wrap: wrap;
+}
+.projectSettings > details {
+  margin: 0;
+  border-bottom: 1px solid var(--line, #303036);
+  padding: 12px 0;
+}
+.projectSettings > details > summary {
+  color: var(--text, #e3e3e5);
+  font-size: 13px;
+  cursor: pointer;
+}
+.projectSettings > details > summary::marker {
+  color: var(--muted, #999ba2);
+}

@@ -1,3 +1,4 @@
+import { Brand, Sidebar, Toolbar, Empty } from "./Shell";
 import { Requests, type Intake } from "./Requests";
 import { pages as names, route } from "./routes";
 import { Workflow, type Profile, type Step } from "./Workflow";
@@ -5,6 +6,7 @@ import { watch } from "./live";
 import { useEffect, useState, useRef } from "react";
 import { createRoot } from "react-dom/client";
 import "./app.css";
+import "./projects.css";
 declare global {
   interface Window {
     mergeyardReady?: Promise<void>;
@@ -194,13 +196,6 @@ function Icon({ n }: { n: number }) {
     >
       <path d={paths[n]} />
     </svg>
-  );
-}
-function Brand() {
-  return (
-    <strong>
-      <b>M</b>MergeYard
-    </strong>
   );
 }
 function App() {
@@ -467,33 +462,18 @@ function App() {
   );
   return (
     <div className="layout">
-      <aside>
-        <Brand />
-        <span className="caption">Workspace</span>
-        {names.slice(0, admin ? names.length : 3).map((label, i) => (
-          <button
-            key={i}
-            className={page === i ? "active" : ""}
-            onClick={() => go(i)}
-          >
-            <Icon n={i >= 3 ? i + 4 : i} />
-            {label}
-            {i === 1 && problems.length > 0 && <em>{problems.length}</em>}
-          </button>
-        ))}
-        <footer>
-          <span>
-            <i className={connected ? "Done" : ""} />
-            {connected ? "Connected" : "Reconnecting"}
-          </span>
-          <button onClick={() => send("logout", {}, () => setSigned(false))}>
-            Sign out
-          </button>
-        </footer>
-      </aside>
+      <Sidebar
+        pages={names}
+        visible={admin ? names.length : 3}
+        page={page}
+        go={go}
+        icon={(i) => <Icon n={i >= 3 ? i + 4 : i} />}
+        counts={{ 1: problems.length }}
+        connected={connected}
+        signOut={() => send("logout", {}, () => setSigned(false))}
+      />
       <section className="body">
-        <header>
-          <h2>{names[page]}</h2>
+        <Toolbar title={names[page]}>
           {admin && projects.length > 0 && (
             <button
               onClick={() => {
@@ -505,7 +485,7 @@ function App() {
             </button>
           )}
           {launch}
-        </header>
+        </Toolbar>
         {!show && note}
         {page === 0 && (
           <>
@@ -528,25 +508,14 @@ function App() {
               </div>
             )}
             {!list.length && (
-              <div className="empty">
-                <Icon n={0} />
-                <h1>Review a pull request</h1>
-                <p>
-                  Start a read-only trial. Results stay here and won’t be posted
-                  to GitHub.
-                </p>
-                {admin && projects.length > 0 && (
-                  <button
-                    onClick={() => {
-                      start(filter || projects[0].repo);
-                      setTask({});
-                    }}
-                  >
-                    Give an agent work
-                  </button>
-                )}
-                {launch}
-              </div>
+              <Empty
+                icon={<Icon n={0} />}
+                title={filter ? "No runs for " + filter : "No runs yet"}
+              >
+                {admin
+                  ? "Run a read-only trial to review a pull request without posting to GitHub."
+                  : "Runs will appear here when the team starts work."}
+              </Empty>
             )}
             {list.map((r) => (
               <button
@@ -780,12 +749,9 @@ function App() {
               </article>
             ))
           ) : (
-            <div className="empty">
-              <h1>No open problems</h1>
-              <p>
-                Blocked runs will appear here with a reason and a next step.
-              </p>
-            </div>
+            <Empty icon={<Icon n={1} />} title="No open problems">
+              Blocked runs will appear here with a reason and a next step.
+            </Empty>
           ))}
         {page === 2 && admin && (
           <>
@@ -826,10 +792,149 @@ function App() {
         {page === 2 &&
           (projects.length ? (
             projects.map((p) => (
-              <article key={p.repo}>
-                <div>
-                  <h3>{p.repo}</h3>
-                  {admin && (
+              <article className="projectSettings" key={p.repo}>
+                <div className="projectLine projectHeading">
+                  <div>
+                    <h3>{p.repo}</h3>
+                    <small>
+                      {p.error ||
+                        (p.enabled
+                          ? p.seeded
+                            ? "Watching new same-repository commits"
+                            : "Recording existing pull requests…"
+                          : "Manual trials only")}
+                    </small>
+                  </div>
+                  <button
+                    onClick={() => {
+                      go(0);
+                      setFilter(p.repo);
+                    }}
+                  >
+                    View runs
+                    <Icon n={4} />
+                  </button>
+                </div>
+                {admin && (
+                  <>
+                    <div className="projectLine">
+                      <div>
+                        <strong>Runner</strong>
+                        <small>
+                          {p.runner
+                            ? "Lima VM · " + p.runner
+                            : "Create a dedicated Ubuntu VM to run commands."}
+                        </small>
+                      </div>
+                      <div className="projectControls">
+                        <select
+                          aria-label={"Execution environment for " + p.repo}
+                          defaultValue="lima"
+                        >
+                          <option value="lima">Lima VM</option>
+                          <optgroup label="Coming next" disabled>
+                            {[
+                              "Docker",
+                              "Kubernetes",
+                              "Remote Runner",
+                              "Local Process",
+                            ].map((method) => (
+                              <option key={method} disabled>
+                                {method}
+                              </option>
+                            ))}
+                          </optgroup>
+                        </select>
+                        {p.runner && (
+                          <select
+                            aria-label={"Parallel jobs for " + p.repo}
+                            value={p.slots}
+                            onChange={(e) =>
+                              send(
+                                "limit",
+                                { repo: p.repo, max: Number(e.target.value) },
+                                () => {},
+                              )
+                            }
+                          >
+                            <option value="3">Auto · up to 3</option>
+                            <option value="2">Up to 2</option>
+                            <option value="1">One at a time</option>
+                          </select>
+                        )}
+                        <button
+                          disabled={busy || p.runner === "Busy"}
+                          onClick={() => command(p.repo, 0, true)}
+                        >
+                          {p.runner === "Failed"
+                            ? "Rebuild runner"
+                            : p.runner
+                              ? p.runner === "Busy"
+                                ? "Running"
+                                : "Run setup again"
+                              : "Create runner"}
+                        </button>
+                      </div>
+                    </div>
+                    <div className="projectLine">
+                      <div>
+                        <strong>Automation</strong>
+                        <small>
+                          {p.workflow
+                            ? "Workflow v" + p.workflow
+                            : "Save a workflow to enable automatic runs."}
+                        </small>
+                      </div>
+                      <div className="projectControls">
+                        {!p.workflow && (
+                          <button onClick={() => go(4)}>
+                            Configure workflow
+                          </button>
+                        )}
+                        <select
+                          disabled={!p.workflow && !p.enabled}
+                          aria-label={"Automation for " + p.repo}
+                          value={
+                            p.publish ? "publish" : p.enabled ? "watch" : "off"
+                          }
+                          onChange={(event) => {
+                            const mode = event.target.value;
+                            if (
+                              mode === "off" &&
+                              !confirm(
+                                "Stop automation? Pending work, including scheduled merge checks, will be cancelled.",
+                              )
+                            )
+                              return;
+                            if (
+                              mode !== "off" &&
+                              !confirm(
+                                "Start your saved workflow on configured pull request and merge events? When monitoring starts or resumes, existing PRs wait for a new commit. " +
+                                  (mode === "publish"
+                                    ? "Configured steps may send Slack DMs, post PR comments or open approved draft PRs. Disable publication in other installations first to avoid duplicate comments."
+                                    : "Results stay on this server."),
+                              )
+                            )
+                              return;
+                            send(
+                              "policy",
+                              {
+                                repo: p.repo,
+                                watch: mode !== "off",
+                                publish: mode === "publish",
+                              },
+                              () => {},
+                            );
+                          }}
+                        >
+                          <option value="off">Manual</option>
+                          <option value="watch">Run workflow</option>
+                          <option value="publish">
+                            Workflow + publication
+                          </option>
+                        </select>
+                      </div>
+                    </div>
                     <details>
                       <summary>Developer scope · v{p.revision}</summary>
                       <form
@@ -864,8 +969,6 @@ function App() {
                         <button disabled={busy}>Save scope</button>
                       </form>
                     </details>
-                  )}
-                  {admin && (
                     <details>
                       <summary>Slack recipients</summary>
                       {snapshot.contacts
@@ -933,117 +1036,16 @@ function App() {
                         <button disabled={busy}>Link accounts</button>
                       </form>
                     </details>
-                  )}
-                  <small>
-                    {p.error ||
-                      (p.enabled
-                        ? p.seeded
-                          ? "Watching new same-repository commits"
-                          : "Recording existing pull requests…"
-                        : "Manual trials only")}
-                  </small>
-                </div>
-                {admin && (
-                  <>
-                    {p.runner && (
-                      <select
-                        aria-label={"Parallel jobs for " + p.repo}
-                        value={p.slots}
-                        onChange={(e) =>
-                          send(
-                            "limit",
-                            { repo: p.repo, max: Number(e.target.value) },
-                            () => {},
-                          )
-                        }
-                      >
-                        <option value="3">Auto · up to 3</option>
-                        <option value="2">Up to 2</option>
-                        <option value="1">One at a time</option>
-                      </select>
-                    )}
-                    <button
-                      disabled={busy || p.runner === "Busy"}
-                      onClick={() => command(p.repo, 0, true)}
-                    >
-                      {p.runner === "Failed"
-                        ? "Rebuild runner"
-                        : p.runner
-                          ? "Runner · " + p.runner
-                          : "Create runner"}
-                    </button>
-                    {!p.workflow && (
-                      <button onClick={() => go(4)}>Configure workflow</button>
-                    )}
-                    <select
-                      disabled={!p.workflow && !p.enabled}
-                      aria-label={"Automation for " + p.repo}
-                      value={
-                        p.publish ? "publish" : p.enabled ? "watch" : "off"
-                      }
-                      onChange={(event) => {
-                        const mode = event.target.value;
-                        if (
-                          mode === "off" &&
-                          !confirm(
-                            "Stop automation? Pending work, including scheduled merge checks, will be cancelled.",
-                          )
-                        )
-                          return;
-                        if (
-                          mode !== "off" &&
-                          !confirm(
-                            "Start your saved workflow on configured pull request and merge events? When monitoring starts or resumes, existing PRs wait for a new commit. " +
-                              (mode === "publish"
-                                ? "Configured steps may send Slack DMs, post PR comments or open approved draft PRs. Disable publication in other installations first to avoid duplicate comments."
-                                : "Results stay on this server."),
-                          )
-                        )
-                          return;
-                        send(
-                          "policy",
-                          {
-                            repo: p.repo,
-                            watch: mode !== "off",
-                            publish: mode === "publish",
-                          },
-                          () => {},
-                        );
-                      }}
-                    >
-                      <option value="off">Manual</option>
-                      <option value="watch">Run workflow</option>
-                      <option value="publish">Workflow + publication</option>
-                    </select>
                   </>
                 )}
-                <button
-                  onClick={() => {
-                    go(0);
-                    setFilter(p.repo);
-                  }}
-                >
-                  View runs
-                  <Icon n={4} />
-                </button>
               </article>
             ))
           ) : (
-            <div className="empty">
-              <h1>No projects yet</h1>
-              <p>A repository is added when you start a trial.</p>
-              {admin && projects.length > 0 && (
-                <button
-                  onClick={() => {
-                    start(filter || projects[0].repo);
-                    setTask({});
-                  }}
-                >
-                  Give an agent work
-                </button>
-              )}
-              {launch}
-            </div>
+            <Empty icon={<Icon n={2} />} title="No projects yet">
+              {admin
+                ? "Add a GitHub repository above or start a trial."
+                : "Projects shared with you will appear here."}
+            </Empty>
           ))}
         {page === 7 && admin && (
           <>
