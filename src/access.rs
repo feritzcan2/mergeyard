@@ -112,6 +112,14 @@ pub fn filter(app: &App, user: Access, snapshot: &mut Value) -> rusqlite::Result
     if user.admin() {
         snapshot["connections"] = crate::connections::summary();
         let db = app.db.0.lock().unwrap();
+        let (ram, cores) = crate::platform::resources();
+        let (pending,active,waiting,slots)=db.query_row("SELECT count(*) FILTER(WHERE state='Queued'),count(*) FILTER(WHERE state IN ('Preparing','Reviewing','Sending','Publishing')),count(*) FILTER(WHERE state='Waiting'),(SELECT count(*) FROM reservations) FROM runs",[],|r|Ok((r.get::<_,i64>(0)?,r.get::<_,i64>(1)?,r.get::<_,i64>(2)?,r.get::<_,i64>(3)?)))?;
+        let (blocked,uncertain)=db.query_row("SELECT (SELECT count(*) FROM runs WHERE state='Blocked'),(SELECT count(*) FROM runs WHERE state='Uncertain')+(SELECT count(*) FROM effects WHERE state='Uncertain')",[],|r|Ok((r.get::<_,i64>(0)?,r.get::<_,i64>(1)?)))?;
+        let sync = db
+            .prepare("SELECT repo,success FROM github_sync")?
+            .query_map([], |r| Ok((r.get::<_, String>(0)?, r.get::<_, i64>(1)?)))?
+            .collect::<rusqlite::Result<std::collections::BTreeMap<_, _>>>()?;
+        snapshot["server"] = json!({"sync":sync,"free":crate::platform::free_mib(),"blocked":blocked,"uncertain":uncertain,"version":env!("CARGO_PKG_VERSION"),"os":std::env::consts::OS,"arch":std::env::consts::ARCH,"ram":ram,"cores":cores,"capacity":crate::platform::capacity(),"pending":pending,"active":active,"waiting":waiting,"slots":slots});
         snapshot["devices"]=json!(db.prepare("SELECT device,name,role,repo,pending FROM devices WHERE revoked IS NULL AND expires>unixepoch() ORDER BY name")?.query_map([],|r|Ok(json!({"device":r.get::<_,String>(0)?,"name":r.get::<_,String>(1)?,"role":r.get::<_,String>(2)?,"repo":r.get::<_,Option<String>>(3)?,"pending":r.get::<_,bool>(4)?})))?.collect::<rusqlite::Result<Vec<Value>>>()?);
     } else {
         let mut allowed = json!({"cursor":snapshot["cursor"]});

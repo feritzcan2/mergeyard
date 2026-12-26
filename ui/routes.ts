@@ -1,0 +1,69 @@
+export const pages = [
+  "Runs",
+  "Problems",
+  "Projects",
+  "Members",
+  "Workflow",
+  "Connections",
+  "Requests",
+  "Agents",
+  "Health",
+] as const;
+const aliases = new Map([
+  ["work", 0],
+  ["add-project", 2],
+  ["docker", 2],
+  ["team", 7],
+  ["github", 5],
+  ["slack", 5],
+  ["runtimes", 5],
+  ["tools", 5],
+  ["packages", 5],
+]);
+export function route(hash: string) {
+  const [path, query] = hash.replace(/^#/, "").split("?", 2);
+  let parts: string[] = [];
+  try {
+    parts = path.split("/").filter(Boolean).map(decodeURIComponent);
+  } catch {
+    return { page: 0, unresolved: true };
+  }
+  if (parts[0] === "team" && parts.length > 1) parts.shift();
+  const root = parts[0]?.toLowerCase() || "runs";
+  const index = pages.findIndex((p) => p.toLowerCase() === root);
+  let page = index >= 0 ? index : (aliases.get(root) ?? 0);
+  let repo = new URLSearchParams(query).get("project") || undefined;
+  let run: number | undefined;
+  let unresolved = false;
+  if (root === "projects" && parts[1]) {
+    repo = parts[1];
+    page =
+      parts[2] === "workflow"
+        ? 4
+        : parts[2] === "requests"
+          ? 6
+          : parts[2]
+            ? 2
+            : 0;
+    unresolved =
+      parts[2] === "changes" || (!!parts[3] && parts[2] === "requests");
+  }
+  if (root === "runs" && parts[1] && parts[1] !== "new") {
+    // Never interpret legacy project/kind/run tuples as local numeric IDs.
+    if (
+      parts.length === 3 &&
+      parts[1] === "local" &&
+      /^[1-9][0-9]*$/.test(parts[2]) &&
+      Number.isSafeInteger(+parts[2])
+    )
+      run = +parts[2];
+    else unresolved = true;
+  }
+  return {
+    page,
+    repo,
+    run,
+    unresolved,
+    newWork: root === "runs" && parts[1] === "new",
+  };
+}

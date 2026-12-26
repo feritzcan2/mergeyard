@@ -23,7 +23,15 @@ pub enum Agent {
 
 #[derive(Clone, Deserialize, Serialize, Debug)]
 #[serde(deny_unknown_fields)]
+pub struct Origin {
+    name: String,
+    version: u32,
+}
+#[derive(Clone, Deserialize, Serialize, Debug)]
+#[serde(deny_unknown_fields)]
 pub struct Step {
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    origin: Option<Origin>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub check: Option<crate::checks::Config>,
     pub id: String,
@@ -141,6 +149,9 @@ impl Flow {
                     .all(|b| b.is_ascii_alphanumeric() || b"_-".contains(&b))
                 && !s.name.trim().is_empty()
                 && s.name.len() <= 100
+                && s.origin.as_ref().is_none_or(|o| {
+                    o.version > 0 && o.name.len() <= 100 && !o.name.trim().is_empty()
+                })
                 && s.instructions.len() <= 4000
                 && match s.agent {
                     Agent::Notify => {
@@ -582,5 +593,73 @@ impl Store {
         bind(&tx, id, data.version, None, step)?;
         tx.commit()?;
         Ok(Some(id))
+    }
+}
+
+// Profiles are reusable settings. Saving a workflow embeds its own copy so that
+// later edits to the library cannot change an approved workflow or running job.
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct ProfileEdit {
+    name: String,
+    version: i64,
+    step: Option<Step>,
+}
+pub async fn profile(State(app): State<App>, Json(data): Json<ProfileEdit>) -> StatusCode {
+    if data.name.is_empty()
+        || data.name.trim() != data.name
+        || data.name.len() > 100
+        || data.name.chars().any(char::is_control)
+        || !(0..i64::MAX).contains(&data.version)
+    {
+        return StatusCode::BAD_REQUEST;
+    }
+    let body = if let Some(mut s) = data.step {
+        if !matches!(
+            s.agent,
+            Agent::Read | Agent::Write | Agent::Dotnet | Agent::Command
+        ) || s.check.is_some()
+        {
+            return StatusCode::BAD_REQUEST;
+        }
+        s.origin = None;
+        s.name = data.name.clone();
+        s.id = "profile".into();
+        s.yes = None;
+        s.no = None;
+        s.retry = None;
+        s.publish = false;
+        let flow = Flow {
+            entry: s.id.clone(),
+            steps: vec![s],
+            merged: None,
+        };
+        if !flow.valid() {
+            return StatusCode::BAD_REQUEST;
+        }
+        Some(serde_json::to_string(&flow.steps[0]).unwrap())
+    } else if data.version > 0 {
+        None
+    } else {
+        return StatusCode::BAD_REQUEST;
+    };
+    let save = || -> rusqlite::Result<usize> {
+        let mut conn = app.db.0.lock().unwrap();
+        let tx = conn.transaction()?;
+        let n = if data.version == 0 {
+            tx.execute("INSERT INTO profiles(name,version,body) VALUES(?,1,?) ON CONFLICT(name) DO UPDATE SET body=excluded.body,version=version+1 WHERE body IS NULL",params![data.name,body])?
+        } else {
+            tx.execute("UPDATE profiles SET version=version+1,body=? WHERE name=? AND version=? AND body IS NOT NULL",params![body,data.name,data.version])?
+        };
+        if n > 0 {
+            tx.execute("INSERT INTO events(run) VALUES(NULL)", [])?;
+        }
+        tx.commit()?;
+        Ok(n)
+    };
+    match save() {
+        Ok(1) => StatusCode::NO_CONTENT,
+        Ok(_) => StatusCode::CONFLICT,
+        Err(_) => StatusCode::INTERNAL_SERVER_ERROR,
     }
 }

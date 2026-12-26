@@ -38,6 +38,9 @@ impl Store {
         db.execute_batch("PRAGMA journal_mode=WAL; PRAGMA synchronous=FULL; PRAGMA foreign_keys=ON;
           CREATE TABLE IF NOT EXISTS projects(repo TEXT PRIMARY KEY, publish INTEGER NOT NULL DEFAULT 0);
           CREATE TABLE IF NOT EXISTS runs(id INTEGER PRIMARY KEY, repo TEXT NOT NULL REFERENCES projects, number INTEGER NOT NULL, request TEXT UNIQUE NOT NULL, sha TEXT, title TEXT, state TEXT NOT NULL, result TEXT, created INTEGER NOT NULL DEFAULT(unixepoch()), updated INTEGER NOT NULL DEFAULT(unixepoch()));
+          CREATE INDEX IF NOT EXISTS run_state ON runs(state);
+          CREATE TABLE IF NOT EXISTS github_sync(repo TEXT PRIMARY KEY,success INTEGER);
+          CREATE TABLE IF NOT EXISTS profiles(name TEXT PRIMARY KEY COLLATE NOCASE,version INTEGER NOT NULL,body TEXT);
           CREATE TABLE IF NOT EXISTS assignments(run INTEGER PRIMARY KEY,kind TEXT NOT NULL,question TEXT NOT NULL,version INTEGER,step TEXT,context TEXT);
           CREATE TABLE IF NOT EXISTS problems(repo TEXT,code TEXT,detail TEXT,run INTEGER REFERENCES runs,hits INTEGER NOT NULL DEFAULT 1,PRIMARY KEY(repo,code));
           CREATE TABLE IF NOT EXISTS runners(repo TEXT PRIMARY KEY,vm TEXT NOT NULL UNIQUE,state TEXT NOT NULL);
@@ -217,6 +220,7 @@ impl Store {
         };
         Ok(
             json!({"cursor":db.query_row("SELECT coalesce(max(seq),0) FROM events",[],|r|r.get::<_,i64>(0))?,
+         "profiles":query("SELECT name,version,body FROM profiles WHERE body IS NOT NULL ORDER BY name")?,
          "contacts":query("SELECT repo,login,team,member FROM contacts ORDER BY repo,login")?,
          "slack":query("SELECT state,team FROM slack_status")?,
          "links":query("SELECT l.*,EXISTS(SELECT 1 FROM responders s WHERE s.team=l.team AND s.channel=l.channel) AS respond FROM slack_links l ORDER BY repo,channel")?,

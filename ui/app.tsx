@@ -1,7 +1,8 @@
 import { Requests, type Intake } from "./Requests";
-import { Workflow } from "./Workflow";
+import { pages as names, route } from "./routes";
+import { Workflow, type Profile, type Step } from "./Workflow";
 import { watch } from "./live";
-import { useEffect, useState } from "react";
+import { useEffect, useState, useRef } from "react";
 import { createRoot } from "react-dom/client";
 import "./app.css";
 declare global {
@@ -115,6 +116,23 @@ type Device = {
 };
 type Snapshot = Intake & {
   me: Device;
+  profiles?: Profile[];
+  server?: {
+    sync: Record<string, number>;
+    free: number | null;
+    blocked: number;
+    uncertain: number;
+    os: string;
+    arch: string;
+    version: string;
+    ram: number;
+    cores: number;
+    capacity: number;
+    pending: number;
+    active: number;
+    waiting: number;
+    slots: number;
+  };
   contacts?: { repo: string; login: string; team: string; member: string }[];
   connections?: {
     key: string;
@@ -144,15 +162,6 @@ type Snapshot = Intake & {
   }[];
   problems: Problem[];
 };
-const names = [
-  "Runs",
-  "Problems",
-  "Projects",
-  "Members",
-  "Workflow",
-  "Connections",
-  "Requests",
-] as const;
 const paths = [
   "M4 5h16M4 12h16M4 19h16",
   "M12 3 2 20h20L12 3ZM12 10v4m0 3v.2",
@@ -165,6 +174,8 @@ const paths = [
   "M3 3h7v6H3zM14 15h7v6h-7zM6 9v9h8M10 6h8v9",
   "M9 15l6-6M6 12l-2 2a4 4 0 0 0 6 6l3-3M18 12l2-2a4 4 0 0 0-6-6l-3 3",
   "M4 3h16v13H9l-5 5zM8 8h8M8 12h5",
+  "M5 6h14v14H5zM12 2v4M9 10v3m6-3v3M2 9v8m20-8v8",
+  "M2 12h5l3-8 4 16 3-8h5",
 ];
 function Icon({ n }: { n: number }) {
   return (
@@ -292,6 +303,48 @@ function App() {
       setSnapshot(undefined);
     }
   }, [signed]);
+  const latest = useRef(snapshot);
+  useEffect(() => {
+    latest.current = snapshot;
+  }, [snapshot]);
+  useEffect(() => {
+    if (!signed || !snapshot) return;
+    const apply = () => {
+      const snapshot = latest.current;
+      if (!snapshot) return;
+      const r = route(location.hash);
+      const allowed = snapshot.me.role === "admin" || r.page < 3;
+      const project =
+        r.repo && snapshot.projects.find((p) => p.repo === r.repo)?.repo;
+      const missing =
+        r.unresolved ||
+        (!!r.repo && !project) ||
+        (!!r.run && !snapshot.runs.some((x) => x.id === r.run));
+      setError(
+        !allowed
+          ? "Administrator access required."
+          : missing
+            ? "This link needs a matching imported record or a run outside the recent list."
+            : "",
+      );
+      setPage(allowed ? r.page : 0);
+      select(!missing && allowed ? r.run : undefined);
+      setFilter(project || "");
+      setInvite("");
+      open(false);
+      if (
+        r.newWork &&
+        snapshot.me.role === "admin" &&
+        snapshot.projects.length
+      ) {
+        start(project || snapshot.projects[0].repo);
+        setTask({});
+      }
+    };
+    apply();
+    window.addEventListener("hashchange", apply);
+    return () => window.removeEventListener("hashchange", apply);
+  }, [signed, snapshot?.me.device]);
   const note = error && <p role="alert">{error}</p>;
   if (!signed || !snapshot)
     return (
@@ -337,6 +390,7 @@ function App() {
   const current = runs.find((r) => r.id === selected);
   const go = (n: number) => {
     setInvite("");
+    history.pushState(null, "", "#/" + names[n].toLowerCase());
     setPage(n);
     select(undefined);
     setError("");
@@ -496,7 +550,10 @@ function App() {
               <button
                 className={"row " + (current?.id === r.id ? "active" : "")}
                 key={r.id}
-                onClick={() => select(r.id)}
+                onClick={() => {
+                  history.pushState(null, "", "#/runs/local/" + r.id);
+                  select(r.id);
+                }}
               >
                 <i className={r.state} />
                 <div>
@@ -986,6 +1043,136 @@ function App() {
               {launch}
             </div>
           ))}
+        {page === 7 && admin && (
+          <>
+            <div className="bar">
+              Reusable agents
+              <button onClick={() => go(4)}>Open workflow</button>
+            </div>
+            <article>
+              <p>
+                Choose Save as agent on a workflow step. Adding an agent copies
+                its settings without publishing or routing permissions. Editing
+                a saved agent leaves existing steps unchanged. Review
+                repository-specific paths and commands before reuse.
+              </p>
+            </article>
+            {snapshot.profiles?.map((profile) => {
+              const step: Step = JSON.parse(profile.body);
+              return (
+                <article key={profile.name}>
+                  <div>
+                    <h3>
+                      {profile.name} · v{profile.version}
+                    </h3>
+                    <small>
+                      {step.agent} ·{" "}
+                      {step.agent === "read"
+                        ? "PR diff only"
+                        : step.agent === "write"
+                          ? "Offline draft"
+                          : step.agent === "dotnet"
+                            ? "VM with package access"
+                            : "Offline VM command"}
+                    </small>
+                    <pre>
+                      {step.path || step.project}
+                      {"\n"}
+                      {step.instructions}
+                    </pre>
+                  </div>
+                  <button
+                    disabled={busy}
+                    onClick={() => {
+                      if (
+                        confirm("Remove " + profile.name + " from the library?")
+                      )
+                        send(
+                          "profiles",
+                          {
+                            name: profile.name,
+                            version: profile.version,
+                            step: null,
+                          },
+                          () => {},
+                        );
+                    }}
+                  >
+                    Remove agent
+                  </button>
+                </article>
+              );
+            })}
+          </>
+        )}
+        {page === 8 && admin && snapshot.server && (
+          <>
+            <div className="bar">
+              <button
+                onClick={() =>
+                  refresh().catch(() => setError("Refresh failed."))
+                }
+              >
+                Refresh health
+              </button>
+              MergeYard {snapshot.server.version} · {snapshot.server.os} ·{" "}
+              {snapshot.server.arch}
+            </div>
+            <article>
+              <div>
+                <h3>Host capacity</h3>
+                <p>
+                  {snapshot.server.ram} GiB RAM · {snapshot.server.cores}{" "}
+                  logical CPUs ·{" "}
+                  {snapshot.server.free === null
+                    ? "Measuring disk space"
+                    : (snapshot.server.free / 1024).toFixed(1) +
+                      " GiB disk free"}
+                </p>
+                <small>
+                  Up to {snapshot.server.capacity} project VMs at once ·{" "}
+                  {snapshot.server.slots} reserved jobs
+                </small>
+              </div>
+              <button onClick={() => go(2)}>View runners</button>
+            </article>
+            <article>
+              <div>
+                <h3>Runs</h3>
+                <p>
+                  {snapshot.server.active} active · {snapshot.server.pending}{" "}
+                  queued · {snapshot.server.waiting} scheduled ·{" "}
+                  {snapshot.server.blocked} blocked ·{" "}
+                  {snapshot.server.uncertain} uncertain
+                </p>
+              </div>
+              <button onClick={() => go(1)}>
+                Problems ({problems.length})
+              </button>
+            </article>
+            <article>
+              <div>
+                {projects.map((p) => (
+                  <p key={p.repo}>
+                    {p.repo} · Runner {p.runner || "not set up"} · Last GitHub
+                    sync{" "}
+                    {snapshot.server!.sync[p.repo]
+                      ? new Date(
+                          snapshot.server!.sync[p.repo] * 1000,
+                        ).toLocaleString()
+                      : "not recorded"}
+                  </p>
+                ))}
+                <h3>Connections</h3>
+                <p>Slack · {snapshot.slack?.[0]?.state || "Not connected"}</p>
+                <small>
+                  Configured credentials do not confirm service availability.
+                </small>
+              </div>
+              <button onClick={() => go(5)}>View connections</button>
+            </article>
+          </>
+        )}
         {page === 6 && admin && (
           <Requests
             {...snapshot}
@@ -1089,6 +1276,31 @@ function App() {
               <Workflow
                 key={p.repo + ":" + p.workflow}
                 project={p}
+                profiles={snapshot.profiles ?? []}
+                saveProfile={(step) => {
+                  const name = prompt(
+                    "Agent name. Saved settings are shared with administrators and copied into new steps. Routing and publication are excluded.",
+                    step.name,
+                  )?.trim();
+                  if (!name) return;
+                  const old = snapshot.profiles?.find(
+                    (x) => x.name.toLowerCase() === name.toLowerCase(),
+                  );
+                  if (
+                    old &&
+                    !confirm(
+                      "Replace " +
+                        old.name +
+                        " for future use? Existing workflows keep their settings.",
+                    )
+                  )
+                    return;
+                  send(
+                    "profiles",
+                    { name, version: old?.version ?? 0, step },
+                    () => {},
+                  );
+                }}
                 runs={runs.filter((r) => r.repo === p.repo)}
                 busy={busy}
                 select={select}
@@ -1214,7 +1426,14 @@ function App() {
         <section className="drawer">
           <header>
             <h2>Run #{current.id}</h2>
-            <button aria-label="Close" onClick={() => select(undefined)}>
+            <button
+              aria-label="Close"
+              onClick={() => {
+                if (location.hash.startsWith("#/runs/"))
+                  history.replaceState(null, "", "#/runs");
+                select(undefined);
+              }}
+            >
               <Icon n={5} />
             </button>
           </header>

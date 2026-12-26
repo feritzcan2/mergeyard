@@ -206,30 +206,37 @@ pub async fn forward(vm: &str, port: u16) -> Result<tokio::process::Child, Strin
     }
     Ok(child)
 }
+pub fn resources() -> (u32, u32) {
+    static INFO: std::sync::OnceLock<(u32, u32)> = std::sync::OnceLock::new();
+    *INFO.get_or_init(|| {
+        let memory = if cfg!(target_os = "macos") {
+            std::process::Command::new("/usr/sbin/sysctl")
+                .args(["-n", "hw.memsize"])
+                .output()
+                .ok()
+                .and_then(|v| String::from_utf8(v.stdout).ok()?.trim().parse::<u64>().ok())
+        } else {
+            fs::read_to_string("/proc/meminfo")
+                .ok()
+                .and_then(|s| {
+                    s.lines()
+                        .find(|l| l.starts_with("MemTotal:"))?
+                        .split_whitespace()
+                        .nth(1)?
+                        .parse::<u64>()
+                        .ok()
+                })
+                .map(|n| n * 1024)
+        };
+        let cores = std::thread::available_parallelism()
+            .map(|n| n.get())
+            .unwrap_or(1);
+        ((memory.unwrap_or_default() >> 30) as u32, cores as u32)
+    })
+}
 pub fn capacity() -> usize {
-    let memory = if cfg!(target_os = "macos") {
-        std::process::Command::new("/usr/sbin/sysctl")
-            .args(["-n", "hw.memsize"])
-            .output()
-            .ok()
-            .and_then(|v| String::from_utf8(v.stdout).ok()?.trim().parse::<u64>().ok())
-    } else {
-        fs::read_to_string("/proc/meminfo")
-            .ok()
-            .and_then(|s| {
-                s.lines()
-                    .find(|l| l.starts_with("MemTotal:"))?
-                    .split_whitespace()
-                    .nth(1)?
-                    .parse::<u64>()
-                    .ok()
-            })
-            .map(|n| n * 1024)
-    };
-    let cores = std::thread::available_parallelism()
-        .map(|n| n.get())
-        .unwrap_or(1);
-    crate::capacity::host_slots((memory.unwrap_or_default() >> 30) as u32, cores as u32)
+    let (ram, cpu) = resources();
+    crate::capacity::host_slots(ram, cpu)
 }
 
 pub fn private_value(key: &str) -> Option<String> {
@@ -263,4 +270,35 @@ pub fn save_private(key: &str, value: Option<&str>) -> io::Result<()> {
         let _ = fs::remove_file(temp);
     }
     result
+}
+
+pub async fn disk_monitor() {
+    loop {
+        let available = tokio::process::Command::new("/bin/df")
+            .arg("-Pk")
+            .arg(home())
+            .output()
+            .await
+            .ok()
+            .filter(|o| o.status.success())
+            .and_then(|o| String::from_utf8(o.stdout).ok())
+            .and_then(|s| {
+                s.lines()
+                    .nth(1)?
+                    .split_whitespace()
+                    .nth(3)?
+                    .parse::<u64>()
+                    .ok()
+            });
+        FREE_MIB.store(
+            available.map_or(u64::MAX, |kb| kb / 1024),
+            std::sync::atomic::Ordering::Relaxed,
+        );
+        tokio::time::sleep(std::time::Duration::from_secs(60)).await;
+    }
+}
+static FREE_MIB: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(u64::MAX);
+pub fn free_mib() -> Option<u64> {
+    let value = FREE_MIB.load(std::sync::atomic::Ordering::Relaxed);
+    (value != u64::MAX).then_some(value)
 }

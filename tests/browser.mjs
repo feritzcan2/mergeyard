@@ -150,6 +150,28 @@ test("browser — pair, trial, access problem and successful retry", async (t) =
   await page.getByRole("button", { name: "Workflow", exact: true }).click();
   assert.equal(await page.getByLabel("Target branch").inputValue(), "dev");
   assert.equal(await page.getByLabel("Account ID").inputValue(), "72");
+  page.once("dialog", (dialog) => dialog.accept("Invoice checks"));
+  await page.getByText("Save as agent").first().click();
+  await page.getByLabel("Add from agent library").waitFor();
+  await page.goto(origin + "/#/team/agents");
+  await page.getByText("Invoice checks · v1").waitFor();
+  await page.goto(origin + "/#/health");
+  await page.getByText("Host capacity").waitFor();
+  await page.goto(origin + "/#/projects/org%2Frepo/workflow");
+  await page
+    .getByLabel("Add from agent library")
+    .selectOption("Invoice checks");
+  assert.equal(
+    await page.getByLabel("Step 7 name").inputValue(),
+    "Invoice checks",
+  );
+  assert.equal(
+    await page.getByLabel("Agent for step 7").inputValue(),
+    "dotnet",
+  );
+  assert.equal(await page.getByLabel("yes after step 7").inputValue(), "");
+  await page.reload();
+  await page.getByLabel("Step 5 name").waitFor();
   await page.screenshot({ path: "target/workflow.png" });
   await page.getByText("Ask about this step").first().click();
   await page.getByLabel("Question").fill("Explain failure routing");
@@ -210,6 +232,9 @@ test("browser — pair, trial, access problem and successful retry", async (t) =
       .count(),
     0,
   );
+  await viewer.goto(origin + "/#/health");
+  await viewer.getByText("Administrator access required.").waitFor();
+  assert.equal(await viewer.getByText("Host capacity").count(), 0);
   await page.getByRole("button", { name: "Refresh" }).click();
   await page.getByText("QA viewer").waitFor();
   page.once("dialog", (dialog) => dialog.accept());

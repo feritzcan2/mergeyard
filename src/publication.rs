@@ -204,6 +204,7 @@ impl Store {
                 }
                 crate::workflow::begin(&tx, id, repo)?;
             }
+            tx.execute("INSERT INTO github_sync VALUES(?,unixepoch()) ON CONFLICT(repo) DO UPDATE SET success=excluded.success",[repo])?;
             tx.execute("UPDATE policies SET seeded=1 WHERE repo=?", [repo])?;
         }
         if !seeded && error.is_none() {

@@ -1,5 +1,7 @@
 import { useState } from "react";
-type Step = {
+export type Profile = { name: string; version: number; body: string };
+export type Step = {
+  origin?: { name: string; version: number };
   id: string;
   name: string;
   agent:
@@ -52,6 +54,8 @@ type Props = {
   settings: () => void;
   trial: (s: Step) => void;
   helper: (s: Step) => void;
+  profiles: Profile[];
+  saveProfile: (s: Step) => void;
 };
 function valid(graph: Graph) {
   const path = new Set<string>(),
@@ -148,6 +152,8 @@ function valid(graph: Graph) {
 }
 export function Workflow({
   project: p,
+  profiles,
+  saveProfile,
   runs,
   busy,
   save,
@@ -170,7 +176,7 @@ export function Workflow({
       steps: graph.steps.map((s) => (s.id === id ? { ...s, ...patch } : s)),
     });
   }
-  function add() {
+  function add(template?: Step) {
     const id = crypto.randomUUID();
     update({
       ...graph,
@@ -178,7 +184,6 @@ export function Workflow({
       steps: [
         ...graph.steps,
         {
-          id,
           name: "Step " + (graph.steps.length + 1),
           agent: "read",
           instructions: "",
@@ -186,6 +191,8 @@ export function Workflow({
           publish: false,
           yes: null,
           no: null,
+          ...template,
+          id,
         },
       ],
     });
@@ -215,7 +222,29 @@ export function Workflow({
           {p.enabled ? "Watching pull requests" : "Automation off"}
         </small>
         <button onClick={settings}>Project settings</button>
-        <button disabled={graph.steps.length >= 32} onClick={add}>
+        {profiles.length > 0 && (
+          <select
+            aria-label="Add from agent library"
+            disabled={graph.steps.length >= 32}
+            value=""
+            onChange={(e) => {
+              const profile = profiles.find((x) => x.name === e.target.value);
+              if (profile)
+                add({
+                  ...JSON.parse(profile.body),
+                  origin: { name: profile.name, version: profile.version },
+                });
+            }}
+          >
+            <option value="">Use agent…</option>
+            {profiles.map((x) => (
+              <option key={x.name} value={x.name}>
+                {x.name} · v{x.version}
+              </option>
+            ))}
+          </select>
+        )}
+        <button disabled={graph.steps.length >= 32} onClick={() => add()}>
           Add step
         </button>
         <button
@@ -305,8 +334,8 @@ export function Workflow({
                 />
               </label>
               <p>
-                New merges use the merge commit. Publishing reviews and opening
-                draft PRs are unavailable on this path.
+                New merges use the merge commit. Slack messages, published
+                reviews and draft PRs are unavailable on this path.
               </p>
             </>
           )}
@@ -323,6 +352,18 @@ export function Workflow({
               );
               return (
                 <div key={s.id}>
+                  {s.origin && (
+                    <small>
+                      Copied from {s.origin.name} · v{s.origin.version}
+                      {profiles.some(
+                        (p) =>
+                          p.name === s.origin?.name &&
+                          p.version > s.origin.version,
+                      )
+                        ? " · Newer settings available"
+                        : ""}
+                    </small>
+                  )}
                   <label>
                     Step {i + 1}
                     <input
@@ -703,6 +744,11 @@ export function Workflow({
                   {!dirty && (
                     <button onClick={() => helper(s)}>
                       Ask about this step
+                    </button>
+                  )}
+                  {["read", "write", "command", "dotnet"].includes(s.agent) && (
+                    <button disabled={busy} onClick={() => saveProfile(s)}>
+                      Save as agent
                     </button>
                   )}
                   <button onClick={() => remove(s.id)}>Remove step</button>
