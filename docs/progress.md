@@ -4,9 +4,9 @@
 |---|---|---|
 | 0 Reference | Reviewed, fixes verified | Isolated legacy daemon, fake integrations and workflow observations |
 | 1 Platform | Reviewed, distribution pending | Mac shell and service, Linux KVM preflight, provider boundary |
-| 2 First trial | Review requested | End-to-end local PR, Runs, Problems and session |
-| 3 Publishing | In progress | Reconciliation, deduplication and crash recovery |
-| 4A Runner | Planned | Real command execution and managed guest lifecycle |
+| 2 First trial | Reviewed | End-to-end local PR, Runs, Problems and session |
+| 3 Publishing | Review requested | Reconciliation, deduplication and crash recovery |
+| 4A Runner | In progress | Real command execution and managed guest lifecycle |
 | 4B Parallelism | Planned | Capacity and exclusive jobs, P16–19 |
 | 5 Team workflows | Planned | Requests, notifications and role checks |
 | 6 Migration | Planned | Dry run, idempotent import and cutover checks |
@@ -41,3 +41,7 @@ Stage 1. Apple Development signed a local debug app. tests/mac-smoke.sh probed /
 Review 1. Stable port file, socket version check, fresh pairing code on page load, Fetch Metadata check and more HTTP negatives. Explicit reconnect on session expiry. The Mac lifecycle proof is SIGTERM only.
 
 Stage 2. pnpm check, pnpm test and node --test tests/browser.mjs pass. Real Chrome with a disposable server, mock GitHub and mock Messages API exercised pairing, blocked review, Problems and successful retry. No live PR data was sent. Events invalidate and refresh a full snapshot.
+
+Review 2. Cancellation drops pending review futures. Partial patches are labeled, specific GitHub HTTP and model truncation errors added. Problems are scoped to a PR. Database version is checked. Remote model text cannot request GitHub approval. Manual trials cannot create an effect.
+
+Stage 3. tests/publication.test.mjs passes with a disposable GitHub double. It seeds the initial head, checks a COMMENT bound to the second head, crashes the service while the response is missing and reconciles exactly one review. Cancellation and a changing head do not post. Only opt-in projects are polled. No live integrations used.

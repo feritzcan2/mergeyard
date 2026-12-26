@@ -1,5 +1,6 @@
 mod api;
 mod platform;
+mod publication;
 mod review;
 mod store;
 use axum::{
@@ -139,12 +140,14 @@ async fn main() -> std::io::Result<()> {
     };
     let tickets = app.tickets.clone();
     tokio::spawn(platform::pair(socket, origin, move || issue(&tickets, 120)));
+    tokio::spawn(publication::work(app.db.clone()));
     for _ in 0..2 {
         tokio::spawn(review::work(app.db.clone()));
     }
     let router = Router::new()
         .route("/api/v1/snapshot", get(api::snapshot))
         .route("/api/v1/events", get(api::events))
+        .route("/api/v1/policy", post(api::policy))
         .route("/api/v1/trials", post(api::trial))
         .route("/api/v1/runs/{id}/cancel", post(api::cancel))
         .route(

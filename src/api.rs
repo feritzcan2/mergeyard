@@ -57,3 +57,16 @@ pub async fn events(State(app): State<App>, req: Request) -> impl IntoResponse {
     };
     Sse::new(stream).keep_alive(KeepAlive::default())
 }
+pub async fn policy(
+    State(app): State<App>,
+    Json(p): Json<crate::publication::Policy>,
+) -> StatusCode {
+    if p.publish && !p.watch {
+        return StatusCode::BAD_REQUEST;
+    }
+    match app.db.policy(&p) {
+        Ok(true) => StatusCode::NO_CONTENT,
+        Ok(false) => StatusCode::NOT_FOUND,
+        _ => StatusCode::INTERNAL_SERVER_ERROR,
+    }
+}

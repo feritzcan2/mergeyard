@@ -1,0 +1,274 @@
+use crate::{
+    review::{GITHUB, endpoint, read, setting},
+    store::Store,
+};
+use reqwest::Client;
+use rusqlite::{OptionalExtension, params};
+use serde_json::{Value, json};
+use std::time::Duration;
+type Result<T> = rusqlite::Result<T>;
+#[derive(serde::Deserialize)]
+pub struct Policy {
+    pub repo: String,
+    pub watch: bool,
+    pub publish: bool,
+}
+#[derive(Debug)]
+struct Effect {
+    run: i64,
+    repo: String,
+    number: u32,
+    sha: String,
+    base: String,
+    text: String,
+    marker: String,
+    state: String,
+}
+
+impl Store {
+    pub fn policy(&self, p: &Policy) -> Result<bool> {
+        let mut db = self.0.lock().unwrap();
+        let tx = db.transaction()?;
+        if tx.execute(
+            "UPDATE projects SET publish=? WHERE repo=?",
+            params![p.publish, p.repo],
+        )? != 1
+        {
+            return Ok(false);
+        }
+        tx.execute("INSERT INTO policies(repo,enabled) VALUES(?,?) ON CONFLICT(repo) DO UPDATE SET enabled=excluded.enabled,seeded=CASE WHEN enabled=excluded.enabled THEN seeded ELSE 0 END,version=version+1,error=NULL",params![p.repo,p.watch])?;
+        tx.execute("INSERT INTO events(run) VALUES(NULL)", [])?;
+        tx.commit()?;
+        Ok(true)
+    }
+    fn watched(&self) -> Result<Vec<(String, i64)>> {
+        let db = self.0.lock().unwrap();
+        db.prepare("SELECT repo,version FROM policies WHERE enabled")?
+            .query_map([], |r| Ok((r.get(0)?, r.get(1)?)))?
+            .collect()
+    }
+    fn observe(&self, repo: &str, version: i64, prs: Option<Vec<Value>>) -> Result<()> {
+        let mut db = self.0.lock().unwrap();
+        let tx = db.transaction()?;
+        let Some((seeded,publish))=tx.query_row("SELECT seeded,publish FROM policies JOIN projects USING(repo) WHERE repo=? AND enabled AND version=?",params![repo,version],|r|Ok((r.get::<_,bool>(0)?,r.get::<_,bool>(1)?))).optional()? else{return Ok(())};
+        let error = prs
+            .is_none()
+            .then_some("Cannot sync pull requests. Check GitHub access.");
+        if tx.execute(
+            "UPDATE policies SET error=? WHERE repo=? AND error IS NOT ?",
+            params![error, repo, error],
+        )? > 0
+        {
+            tx.execute("INSERT INTO events(run) VALUES(NULL)", [])?;
+        }
+        if let Some(prs) = prs {
+            for pr in prs {
+                let (Some(n), Some(sha), Some(base)) = (
+                    pr["number"].as_u64(),
+                    pr["head"]["sha"].as_str(),
+                    pr["base"]["sha"].as_str(),
+                ) else {
+                    continue;
+                };
+                if pr["draft"] == true
+                    || !pr["head"]["repo"]["full_name"]
+                        .as_str()
+                        .is_some_and(|s| s.eq_ignore_ascii_case(repo))
+                {
+                    continue;
+                }
+                if tx.execute(
+                    "INSERT OR IGNORE INTO seen VALUES(?,?,?)",
+                    params![repo, n, sha],
+                )? == 0
+                    || !seeded
+                {
+                    continue;
+                }
+                tx.execute("INSERT INTO runs(repo,number,request,state,sha,title) VALUES(?,?,?,'Queued',?,?)",params![repo,n,uuid::Uuid::new_v4().to_string(),sha,pr["title"].as_str()])?;
+                let id = tx.last_insert_rowid();
+                tx.execute(
+                    "INSERT INTO automatic(run,base,version,publish) VALUES(?,?,?,?)",
+                    params![id, base, version, publish],
+                )?;
+            }
+            tx.execute("UPDATE policies SET seeded=1 WHERE repo=?", [repo])?;
+        }
+        if !seeded && error.is_none() {
+            tx.execute("INSERT INTO events(run) VALUES(NULL)", [])?;
+        }
+        tx.commit()
+    }
+    fn pending(&self) -> Result<Vec<Effect>> {
+        let db = self.0.lock().unwrap();
+        db.prepare("SELECT run,repo,number,sha,base,result,marker,e.state FROM effects e JOIN runs r ON r.id=run JOIN automatic USING(run) WHERE e.state IN ('Pending','Sending') ORDER BY run")?.query_map([],|r|Ok(Effect{run:r.get(0)?,repo:r.get(1)?,number:r.get(2)?,sha:r.get(3)?,base:r.get(4)?,text:r.get(5)?,marker:r.get(6)?,state:r.get(7)?}))?.collect()
+    }
+    fn sending(&self, id: i64) -> Result<bool> {
+        Ok(self.0.lock().unwrap().execute("UPDATE effects SET state='Sending' WHERE run=? AND state='Pending' AND EXISTS (SELECT 1 FROM automatic a JOIN runs r ON r.id=a.run JOIN projects p USING(repo) JOIN policies w USING(repo) WHERE a.run=? AND a.publish AND p.publish AND w.enabled AND a.version=w.version)",params![id,id])?==1)
+    }
+    fn settle(&self, id: i64, state: &str, remote: Option<u64>) -> Result<()> {
+        let mut db = self.0.lock().unwrap();
+        let tx = db.transaction()?;
+        tx.execute(
+            "UPDATE effects SET state=?,remote=? WHERE run=?",
+            params![state, remote, id],
+        )?;
+        if state == "Uncertain" || state == "Failed" {
+            tx.execute("INSERT OR REPLACE INTO problems(repo,code,detail,run) SELECT repo,'publication-'||id,?,id FROM runs WHERE id=?",params![if state=="Uncertain"{"Comment delivery is uncertain. Check the PR before taking action."}else{"Could not verify GitHub access before publishing. No comment was sent."},id])?;
+        }
+        tx.execute("INSERT INTO events(run) VALUES(?)", [id])?;
+        tx.commit()
+    }
+}
+fn safe_body(text: &str) -> String {
+    text.chars()
+        .take(12000)
+        .map(|c| match c {
+            '@' => '＠',
+            '`' => 'ˋ',
+            '~' => '～',
+            '<' => '＜',
+            '>' => '＞',
+            '[' => '［',
+            ']' => '］',
+            _ => c,
+        })
+        .collect()
+}
+async fn publish(client: &Client, db: &Store, e: Effect) -> Result<()> {
+    let uncertain = e.state == "Sending";
+    let Some(token) = setting("MERGEON_GITHUB_TOKEN") else {
+        return db.settle(e.run, if uncertain { "Uncertain" } else { "Failed" }, None);
+    };
+    let url = format!("{}/repos/{}", endpoint("https://api.github.com"), e.repo);
+    let comments = format!("{url}/pulls/{}/reviews", e.number);
+    if uncertain {
+        let actor = read(
+            client
+                .get(format!("{}/user", endpoint("https://api.github.com")))
+                .bearer_auth(&token),
+            GITHUB,
+        )
+        .await;
+        let history = read(
+            client
+                .get(format!("{comments}?per_page=100"))
+                .bearer_auth(&token),
+            GITHUB,
+        )
+        .await;
+        if let (Ok(actor), Ok(history)) = (actor, history)
+            && let Some(uid) = actor["id"].as_u64()
+            && let Some(items) = history.as_array()
+        {
+            let ids = items
+                .iter()
+                .filter(|c| {
+                    c["user"]["id"] == uid
+                        && c["body"].as_str().is_some_and(|b| b.ends_with(&e.marker))
+                })
+                .filter_map(|c| c["id"].as_u64())
+                .collect::<Vec<_>>();
+            if ids.len() == 1 {
+                return db.settle(e.run, "Published", Some(ids[0]));
+            }
+        }
+        return db.settle(e.run, "Uncertain", None);
+    }
+    let Ok(pr) = read(
+        client
+            .get(format!("{url}/pulls/{}", e.number))
+            .bearer_auth(&token),
+        GITHUB,
+    )
+    .await
+    else {
+        return db.settle(e.run, "Failed", None);
+    };
+    if pr["state"] != "open"
+        || pr["draft"] == true
+        || pr["head"]["sha"] != e.sha
+        || pr["base"]["sha"] != e.base
+        || !db.sending(e.run)?
+    {
+        return db.settle(e.run, "Skipped", None);
+    }
+    let body = format!(
+        "Mergeon review for {}\n\n{}\n\n{}",
+        e.sha,
+        safe_body(&e.text),
+        e.marker
+    );
+    if let Ok(result) = read(
+        client
+            .post(comments)
+            .bearer_auth(token)
+            .json(&json!({"body":body,"event":"COMMENT","commit_id":e.sha})),
+        GITHUB,
+    )
+    .await
+        && let Some(id) = result["id"].as_u64()
+    {
+        db.settle(e.run, "Published", Some(id))?
+    }
+    Ok(())
+}
+async fn poll(client: &Client, repo: &str) -> Option<Vec<Value>> {
+    let mut list = vec![];
+    for page in 1..=20 {
+        let mut req = client.get(format!(
+            "{}/repos/{repo}/pulls?state=open&per_page=100&page={page}",
+            endpoint("https://api.github.com")
+        ));
+        if let Some(token) = setting("MERGEON_GITHUB_TOKEN") {
+            req = req.bearer_auth(token)
+        }
+        let page = read(req, GITHUB).await.ok()?;
+        let items = page.as_array()?;
+        list.extend_from_slice(items);
+        if items.len() < 100 {
+            return Some(list);
+        }
+    }
+    None
+}
+pub async fn work(db: Store) {
+    let client = Client::builder()
+        .user_agent("Mergeon")
+        .redirect(reqwest::redirect::Policy::none())
+        .timeout(Duration::from_secs(30))
+        .build()
+        .unwrap();
+    let mut next = std::collections::HashMap::new();
+    loop {
+        if let Ok(items) = db.pending() {
+            for e in items {
+                if publish(&client, &db, e).await.is_err() {
+                    eprintln!("Cannot record publication")
+                }
+            }
+        }
+        if let Ok(repos) = db.watched() {
+            for (repo, version) in repos {
+                let now = std::time::Instant::now();
+                if next
+                    .get(&repo)
+                    .is_some_and(|(v, t)| *v == version && *t > now)
+                {
+                    continue;
+                }
+                let prs = poll(&client, &repo).await;
+                let delay = if cfg!(debug_assertions) && setting("MERGEON_FIXTURE_URL").is_some() {
+                    1
+                } else {
+                    120
+                };
+                next.insert(repo.clone(), (version, now + Duration::from_secs(delay)));
+                if db.observe(&repo, version, prs).is_err() {
+                    eprintln!("Could not record pull request sync")
+                }
+            }
+        }
+        tokio::time::sleep(Duration::from_millis(500)).await
+    }
+}

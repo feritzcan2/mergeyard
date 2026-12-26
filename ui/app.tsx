@@ -7,6 +7,8 @@ declare global {
   }
 }
 type Run = {
+  automatic: number;
+  delivery: string | null;
   id: number;
   repo: string;
   number: number;
@@ -27,7 +29,13 @@ type Problem = {
 type Snapshot = {
   cursor: number;
   runs: Run[];
-  projects: { repo: string }[];
+  projects: {
+    repo: string;
+    enabled: number;
+    publish: number;
+    error: string | null;
+    seeded: number;
+  }[];
   problems: Problem[];
 };
 const names = ["Runs", "Problems", "Projects"] as const;
@@ -268,7 +276,8 @@ function App() {
                 <div>
                   <h3>{r.title || r.repo + " #" + r.number}</h3>
                   <small>
-                    {r.repo} #{r.number} · PR review · Trial
+                    {r.repo} #{r.number} · PR review ·{" "}
+                    {r.automatic ? r.delivery || "Auto" : "Trial"}
                   </small>
                 </div>
                 <span className={r.state}>{r.state}</span>
@@ -309,18 +318,58 @@ function App() {
         {page === 2 &&
           (projects.length ? (
             projects.map((p) => (
-              <button
-                className="row"
-                key={p.repo}
-                onClick={() => {
-                  go(0);
-                  setFilter(p.repo);
-                }}
-              >
-                <Icon n={2} />
-                <div>{p.repo}</div>View runs
-                <Icon n={4} />
-              </button>
+              <article key={p.repo}>
+                <div>
+                  <h3>{p.repo}</h3>
+                  <small>
+                    {p.error ||
+                      (p.enabled
+                        ? p.seeded
+                          ? "Watching new same-repository commits"
+                          : "Recording existing pull requests…"
+                        : "Manual trials only")}
+                  </small>
+                </div>
+                <select
+                  aria-label={"Automation for " + p.repo}
+                  value={p.publish ? "publish" : p.enabled ? "watch" : "off"}
+                  onChange={(event) => {
+                    const mode = event.target.value;
+                    if (
+                      mode !== "off" &&
+                      !confirm(
+                        "Send future PR diffs to your configured model? " +
+                          (mode === "publish"
+                            ? "Reviews will be posted publicly on the PR."
+                            : "Results stay on this server."),
+                      )
+                    )
+                      return;
+                    send(
+                      "policy",
+                      {
+                        repo: p.repo,
+                        watch: mode !== "off",
+                        publish: mode === "publish",
+                      },
+                      () => {},
+                    );
+                  }}
+                >
+                  <option value="off">Manual</option>
+                  <option value="watch">Auto review</option>
+                  <option value="publish">Auto review + publish</option>
+                </select>
+                <button
+                  onClick={() => {
+                    go(0);
+                    setFilter(p.repo);
+                  }}
+                >
+                  View runs
+                  <Icon n={4} />
+                </button>
+              </article>
             ))
           ) : (
             <div className="empty">

@@ -5,7 +5,7 @@ use serde_json::{Value, json};
 use std::sync::{Arc, Mutex};
 type Result<T> = rusqlite::Result<T>;
 #[derive(Clone)]
-pub struct Store(Arc<Mutex<Connection>>);
+pub struct Store(pub(crate) Arc<Mutex<Connection>>);
 #[derive(Debug, Clone, Deserialize)]
 pub struct Trial {
     pub repo: String,
@@ -37,14 +37,21 @@ pub struct Job {
 impl Store {
     pub fn open() -> Result<Self> {
         let db = Connection::open(platform::home().join("mergeon.db"))?;
+        if db.query_row("PRAGMA user_version", [], |row| row.get::<_, i64>(0))? > 1 {
+            return Err(rusqlite::Error::InvalidQuery);
+        }
         db.execute_batch("PRAGMA journal_mode=WAL; PRAGMA synchronous=FULL; PRAGMA foreign_keys=ON;
           CREATE TABLE IF NOT EXISTS projects(repo TEXT PRIMARY KEY, publish INTEGER NOT NULL DEFAULT 0);
           CREATE TABLE IF NOT EXISTS runs(id INTEGER PRIMARY KEY, repo TEXT NOT NULL REFERENCES projects, number INTEGER NOT NULL, request TEXT UNIQUE NOT NULL, sha TEXT, title TEXT, state TEXT NOT NULL, result TEXT, created INTEGER NOT NULL DEFAULT(unixepoch()), updated INTEGER NOT NULL DEFAULT(unixepoch()));
           CREATE TABLE IF NOT EXISTS problems(repo TEXT,code TEXT,detail TEXT,run INTEGER REFERENCES runs,hits INTEGER NOT NULL DEFAULT 1,PRIMARY KEY(repo,code));
+          CREATE TABLE IF NOT EXISTS policies(repo TEXT PRIMARY KEY,enabled INTEGER NOT NULL,version INTEGER NOT NULL DEFAULT 1,seeded INTEGER NOT NULL DEFAULT 0,error TEXT);
+          CREATE TABLE IF NOT EXISTS seen(repo TEXT,number INTEGER,sha TEXT, PRIMARY KEY(repo,number,sha));
+          CREATE TABLE IF NOT EXISTS automatic(run INTEGER PRIMARY KEY,base TEXT NOT NULL,version INTEGER NOT NULL,publish INTEGER NOT NULL);
+          CREATE TABLE IF NOT EXISTS effects(run INTEGER PRIMARY KEY,marker TEXT UNIQUE NOT NULL,state TEXT NOT NULL,remote INTEGER);
           CREATE TABLE IF NOT EXISTS events(seq INTEGER PRIMARY KEY AUTOINCREMENT,run INTEGER,created INTEGER NOT NULL DEFAULT(unixepoch()));
           CREATE TRIGGER IF NOT EXISTS added AFTER INSERT ON runs BEGIN INSERT INTO events(run) VALUES(new.id); END;
           CREATE TRIGGER IF NOT EXISTS changed AFTER UPDATE ON runs BEGIN INSERT INTO events(run) VALUES(new.id); END;
-          UPDATE runs SET state='Interrupted',result='Service restarted. Retry this review.' WHERE state IN ('Preparing','Reviewing');")?;
+          PRAGMA user_version=1; UPDATE runs SET state='Interrupted',result='Service restarted. Retry this review.' WHERE state IN ('Preparing','Reviewing');")?;
         Ok(Self(Arc::new(Mutex::new(db))))
     }
     pub fn enqueue(&self, trial: &Trial) -> Result<Option<i64>> {
@@ -73,8 +80,19 @@ impl Store {
     pub fn claim(&self) -> Result<Option<Job>> {
         self.0.lock().unwrap().query_row("UPDATE runs SET state='Preparing',updated=unixepoch() WHERE id=(SELECT id FROM runs WHERE state='Queued' ORDER BY id LIMIT 1) RETURNING id,repo,number",[],|r|Ok(Job{id:r.get(0)?,repo:r.get(1)?,number:r.get(2)?})).optional()
     }
-    pub fn pin(&self, id: i64, sha: &str, title: &str) -> Result<bool> {
-        Ok(self.0.lock().unwrap().execute("UPDATE runs SET sha=?,title=?,state='Reviewing',updated=unixepoch() WHERE id=? AND state='Preparing'",params![sha,title,id])?==1)
+    pub fn pin(&self, id: i64, sha: &str, title: &str, base: &str) -> Result<bool> {
+        Ok(self.0.lock().unwrap().execute("UPDATE runs SET sha=?,title=?,state='Reviewing',updated=unixepoch() WHERE id=? AND state='Preparing' AND (sha IS NULL OR (sha=? AND EXISTS(SELECT 1 FROM automatic WHERE run=id AND base=?)))",params![sha,title,id,sha,base])?==1)
+    }
+    pub fn active(&self, id: i64) -> bool {
+        self.0
+            .lock()
+            .unwrap()
+            .query_row(
+                "SELECT state IN ('Preparing','Reviewing') FROM runs WHERE id=?",
+                [id],
+                |row| row.get(0),
+            )
+            .unwrap_or(false)
     }
     pub fn cancel(&self, id: i64) -> Result<bool> {
         Ok(self.0.lock().unwrap().execute("UPDATE runs SET state='Cancelled',updated=unixepoch() WHERE id=? AND state IN ('Queued','Preparing','Reviewing')",[id])?==1)
@@ -91,10 +109,13 @@ impl Store {
             Err((_, detail)) => ("Blocked", *detail),
         };
         if tx.execute("UPDATE runs SET state=?,result=?,updated=unixepoch() WHERE id=? AND state IN ('Preparing','Reviewing')",params![state,result,job.id])?==0{return Ok(())}
+        if outcome.is_ok() {
+            tx.execute("INSERT INTO effects(run,marker,state) SELECT run,?,'Pending' FROM automatic WHERE run=? AND publish",params![format!("<!-- mergeon:{} -->",uuid::Uuid::new_v4()),job.id])?;
+        }
         if let Err((code, detail)) = outcome {
-            tx.execute("INSERT INTO problems(repo,code,detail,run) VALUES(?,?,?,?) ON CONFLICT(repo,code) DO UPDATE SET hits=hits+1,run=excluded.run,detail=excluded.detail",params![job.repo,code,detail,job.id])?;
+            tx.execute("INSERT INTO problems(repo,code,detail,run) VALUES(?,?,?,?) ON CONFLICT(repo,code) DO UPDATE SET hits=hits+1,run=excluded.run,detail=excluded.detail",params![job.repo,format!("{code}-{}",job.number),detail,job.id])?;
         } else {
-            tx.execute("DELETE FROM problems WHERE repo=? AND run IN (SELECT id FROM runs WHERE number=? AND id<?)",params![job.repo,job.number,job.id])?;
+            tx.execute("DELETE FROM problems WHERE repo=? AND code NOT LIKE 'publication-%' AND run IN (SELECT id FROM runs WHERE number=? AND id<?)",params![job.repo,job.number,job.id])?;
         }
         tx.commit()
     }
@@ -128,8 +149,8 @@ impl Store {
         };
         Ok(
             json!({"cursor":db.query_row("SELECT coalesce(max(seq),0) FROM events",[],|r|r.get::<_,i64>(0))?,
-         "projects":query("SELECT repo,publish FROM projects ORDER BY repo")?,
-         "runs":query("SELECT id,repo,number,title,sha,state,result,created,updated FROM runs ORDER BY id DESC LIMIT 200")?,
+         "projects":query("SELECT repo,publish,enabled,seeded,error FROM projects LEFT JOIN policies USING(repo) ORDER BY repo")?,
+         "runs":query("SELECT id,repo,number,title,sha,state,result,created,updated,(SELECT state FROM effects WHERE run=id) AS delivery,EXISTS(SELECT 1 FROM automatic WHERE run=id) AS automatic FROM runs ORDER BY id DESC LIMIT 200")?,
          "problems":query("SELECT p.*,r.number FROM problems p JOIN runs r ON r.id=p.run ORDER BY run DESC")?}),
         )
     }

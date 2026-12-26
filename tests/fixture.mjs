@@ -17,7 +17,7 @@ export async function server(t, env = {}) {
   const options = {
     env: { HOME: dir, PATH: "/usr/bin:/bin", MERGEON_HOME: dir, ...env },
   };
-  const proc = spawn(binary, ["serve"], { ...options, stdio: "inherit" });
+  let proc = spawn(binary, ["serve"], { ...options, stdio: "inherit" });
   t.after(async () => {
     if (proc.exitCode === null && proc.signalCode === null) {
       const exit = once(proc, "exit");
@@ -26,30 +26,40 @@ export async function server(t, env = {}) {
     }
     await rm(dir, { recursive: true });
   });
-  for (let n = 0; n < 100; n++) {
-    await delay(50);
-    try {
-      const [first, , code] = execFileSync(binary, ["pair"], {
-        ...options,
-        stdio: ["ignore", "pipe", "pipe"],
-      })
-        .toString()
-        .trim()
-        .split("\n");
-      const origin = first.slice(5);
-      const post = (path, body, cookie = "", source = origin) =>
-        fetch(origin + path, {
-          method: "POST",
-          headers: {
-            cookie,
-            origin: source,
-            "content-type": "application/json",
-          },
-          body: JSON.stringify(body),
-        });
-      return { origin, code, post, binary, options };
-    } catch (e) {
-      if (n === 99) throw e;
+  async function restart() {
+    const exit = once(proc, "exit");
+    proc.kill("SIGKILL");
+    await exit;
+    proc = spawn(binary, ["serve"], { ...options, stdio: "inherit" });
+    return await connect();
+  }
+  return connect();
+  async function connect() {
+    for (let n = 0; n < 100; n++) {
+      await delay(50);
+      try {
+        const [first, , code] = execFileSync(binary, ["pair"], {
+          ...options,
+          stdio: ["ignore", "pipe", "pipe"],
+        })
+          .toString()
+          .trim()
+          .split("\n");
+        const origin = first.slice(5);
+        const post = (path, body, cookie = "", source = origin) =>
+          fetch(origin + path, {
+            method: "POST",
+            headers: {
+              cookie,
+              origin: source,
+              "content-type": "application/json",
+            },
+            body: JSON.stringify(body),
+          });
+        return { restart, origin, code, post, binary, options };
+      } catch (e) {
+        if (n === 99) throw e;
+      }
     }
   }
 }
