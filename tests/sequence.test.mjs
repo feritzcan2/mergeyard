@@ -125,17 +125,38 @@ test("P24C · revising the next draft keeps the later operations, discard never 
   assert.equal(api.sql("select count(*) from policies where enabled=1"), "0");
 });
 
-test("P24C · an unresolvable next step leaves only the explicit approval, without retrying it", async (t) => {
+test("P24C · a missing workflow step is caught before creating even the prerequisite Agent", async (t) => {
   const api = await prepare(t, [
     agent,
     { kind: "step", name: "missing", fields: { name: "Other" } },
     watch,
   ]);
+  const result = await api.ask(repo, message, 400);
+  assert.match(result.error, /Edit 2 of 3.*Describe a new workflow/);
+  assert.equal(api.count(), 0);
+  assert.ok(!(await api.pending()));
+  assert.equal((await api.snapshot()).agents.length, 0);
+  assert.equal(api.sql("select count(*) from workflows"), "0");
+});
+
+test("P24C · later model verification can fail without undoing an approved action or starting dependent actions", async (t) => {
+  const api = await prepare(t, [
+    agent,
+    {
+      ...agent,
+      name: "Other",
+      fields: { ...agent.fields, model: "unavailable" },
+    },
+    workflow,
+    watch,
+  ]);
+  api.models.add("unavailable");
   const { preview } = await api.ask(repo, message);
+  api.models.delete("unavailable");
   const response = await api.apply(preview, 200);
   assert.match(
     response.notice,
-    /Change saved.*Workflow, Start monitoring.*Describe a new workflow/,
+    /Change saved.*Other.*Workflow, Start monitoring.*Cannot verify the model/,
   );
   assert.ok(!response.next);
   assert.ok(!(await api.pending()));

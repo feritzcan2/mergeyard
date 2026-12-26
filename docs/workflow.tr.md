@@ -132,6 +132,8 @@ Tek hedef eski nesne biçiminde, çoklu hedef liste biçiminde saklanır. Öncek
 
 Bir mesaj, birbirine bağlı ortak tanımlar, workflow değişiklikleri ve proje işlemleri isteyebilir. Yeni bir proje istendiyse önce bu proje onaya sunulur. Sunucu ardından açıkça istenen durdurmayı, ardından Agent ve kayıtlı adım tanımlarını, gereken taslak izinlerini, tek bir bütün olarak workflow'u, kaldırma ve proje işlemlerini, en son izleme veya yayın açılışını hazırlar. Aynı tür içindeki değişikliklerin sırası korunur. Her işlem için ayrı bir önizleme ve tek kullanımlık onay gerekir. Seçili adımın kimliği konuşma boyunca yerelde doğrulanır.
 
+İlk onaydan önce sunucu tüm grupları geçici bir veritabanı işleminde sırayla dener ve geri alır. Böylece son adımı hatalı bir öneri, öncesindeki projeyi veya ortak Agent’ı kaydetmeye kadar gelmez. Yeni model kimliklerinin erişilebilirliği kilit bırakıldıktan sonra denetlenir. Arayüzdeki onay bilgisi sunucunun hazırladığı öneriden gelir.
+
 Asistan her seferinde yalnız bir onay ister. Onaydan sonra sıradaki öneri yeni kayıtlı durum üzerinden hazırlanır. Bunun için ikinci bir model çağrısı yapılmaz. Sıradaki işlemler başlıklarıyla görünür. Kullanıcı bekleyen workflow taslağını değiştirebilir. Kalan önerileri atarsa daha önce onaylanan değişiklikler korunur. Sonraki işlem geçersizse uygulanmayan işlemler adlarıyla belirtilir. Yönetici onayı gerektiren bir eylem konuşma metniyle onaylanamaz.
 
 ### Workspace ve seçili proje
