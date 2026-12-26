@@ -210,7 +210,177 @@ test("Approval-only trials pin the target, survive idempotent retries and cancel
   dry(api);
 });
 
+async function parallelTrial(t, reply) {
+  const api = await fixture(t, {}, reply);
+  const server = await addAgent(api, api.cookie);
+  const claude = await account(api, "claude", "opus");
+  const codex = await account(api, "codex", "chosen");
+  const branches = ["claude", "codex", "server"];
+  await save(api, [
+    {
+      id: "reviews",
+      name: "Reviews",
+      agent: "parallel",
+      branches,
+      join: "summary",
+    },
+    read("claude", claude.actor),
+    read("codex", codex.actor),
+    read("server", server),
+    read("summary", server, {
+      instructions: "Summarize risk.",
+      inputs: branches,
+      outputs: { risk: "string" },
+      yes: "route",
+    }),
+    {
+      id: "route",
+      name: "Escalate risk",
+      agent: "condition",
+      condition: {
+        mode: "all",
+        rules: [
+          {
+            field: "output",
+            step: "summary",
+            key: "risk",
+            op: "equals",
+            value: "high",
+          },
+        ],
+      },
+      yes: "gate",
+    },
+    gate,
+  ]);
+  const byStep = async () =>
+    Object.fromEntries((await api.snapshot()).runs.map((r) => [r.step, r]));
+  return { api, body: trial([claude.choice, codex.choice]), byStep };
+}
+
 if (mac) {
+  for (const risk of ["high", "low"])
+    test(
+      "Manual parallel Claude, Codex and Server API reviews route on " +
+        risk +
+        " risk",
+      async (t) => {
+        // Keep the API branch open while both personal programs finish.
+        let release;
+        const branch = new Promise((resolve) => {
+          release = resolve;
+        });
+        t.after(() => release());
+        const { api, body, byStep } = await parallelTrial(t, (payload) =>
+          payload.system.includes("Summarize risk.")
+            ? { answer: true, report: "Combined review", data: { risk } }
+            : () => branch,
+        );
+        const { id } = await start(api, body);
+        const waiting = await until(async () => {
+          const rows = await byStep();
+          return (
+            api.requests.length &&
+            rows.claude?.state === "Done" &&
+            rows.codex?.state === "Done" &&
+            rows
+          );
+        });
+        assert.equal(waiting.reviews.id, id);
+        assert.equal(waiting.reviews.state, "Waiting");
+        assert.equal(waiting.server.state, "Reviewing");
+        assert.equal(waiting.summary, undefined);
+        for (const step of ["claude", "codex", "server"]) {
+          assert.equal(waiting[step].branchRoot, step);
+          assert.equal(waiting[step].parent, id);
+        }
+        assert.deepEqual(
+          turns(api)
+            .map((r) => [r.provider, r.model])
+            .sort(),
+          [
+            ["claude", "opus"],
+            ["codex", "chosen"],
+          ],
+        );
+        assert.equal(api.requests.length, 1);
+        release({ answer: true, report: "Server review" });
+        const rows = await until(async () => {
+          const s = await byStep();
+          return s.route?.state === "Done" && s;
+        });
+        assert.equal(rows.reviews.state, "Done");
+        assert.equal(rows.summary.joinedFork, id);
+        assert.deepEqual(rows.summary.data, { risk });
+        assert.equal(rows.route.answer, Number(risk === "high"));
+        assert.deepEqual(
+          api.requests.map((p) => p.model),
+          ["fixture", "fixture"],
+        );
+        const { untrustedStepOutputs } = JSON.parse(
+          api.requests[1].messages[0].content,
+        );
+        assert.deepEqual(
+          untrustedStepOutputs.map(({ step, answer, text }) => [
+            step,
+            answer,
+            text,
+          ]),
+          [
+            ["claude", true, "Reviewed by claude"],
+            ["codex", true, "Reviewed by codex"],
+            ["server", true, "Server review"],
+          ],
+        );
+        assert.equal(count(api, "approvals"), 0);
+        if (risk === "high") {
+          assert.equal(rows.gate.state, "Awaiting approval");
+          await answer(api, rows.gate.id);
+        } else {
+          assert.equal(rows.gate, undefined);
+        }
+        const { runs } = await api.snapshot();
+        assert.equal(runs.length, risk === "high" ? 7 : 6);
+        assert(
+          runs.every(
+            (r) =>
+              r.manualChain === id && r.sha === "abc" && r.state === "Done",
+          ),
+        );
+        assert.equal(count(api, "approvals"), Number(risk === "high"));
+        dry(api);
+        api.original();
+      },
+    );
+
+  test("Changed accounts block the parallel join even with a working Server API", async (t) => {
+    const { api, body, byStep } = await parallelTrial(t);
+    api.mode("changed");
+    const { id } = await start(api, body);
+    const rows = await until(async () => {
+      const s = await byStep();
+      return (
+        s.server?.state === "Done" &&
+        s.claude?.state === "Blocked" &&
+        s.codex?.state === "Blocked" &&
+        s
+      );
+    });
+    assert.equal(rows.reviews.state, "Waiting");
+    assert.equal(rows.summary, undefined);
+    for (const step of ["claude", "codex"])
+      assert.match(rows[step].result, /account changed/);
+    assert.equal(api.requests.length, 1);
+    assert.deepEqual(turns(api), []);
+    await api.call("runs/" + id + "/cancel", {});
+    const stopped = await byStep();
+    assert.equal(stopped.server.state, "Done");
+    for (const step of ["reviews", "claude", "codex"])
+      assert.equal(stopped[step].state, "Cancelled");
+    dry(api);
+    api.original();
+  });
+
   test("One explicit PR trial dispatches Server API, Claude and Codex with the pinned workflow and exactly one human decision", async (t) => {
     const api = await fixture(t);
     const server = await addAgent(api, api.cookie);
