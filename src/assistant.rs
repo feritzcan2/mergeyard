@@ -1,0 +1,408 @@
+//! Only the message typed by an administrator can reach the model. The fixed
+//! vocabulary is translated locally against one project, never a global snapshot.
+//! Do not add a project name, conversation history or a tool callback to ask().
+mod intent;
+use crate::{
+    Access, App,
+    changes::{self, Change, Impact, Problem, Project, Result},
+    connections,
+    edits::fingerprint,
+    projects, review,
+    workflow::{self, Flow, StepKind, inputs::redact},
+};
+use axum::{
+    Extension, Json,
+    extract::{Path, State},
+};
+use rusqlite::{Connection, OptionalExtension, Transaction, params};
+use serde::Deserialize;
+use serde_json::{Value, json};
+use std::{
+    collections::HashMap,
+    sync::{Arc, Mutex},
+    time::{Duration, Instant},
+};
+
+const INSTRUCTIONS: &str = include_str!("assistant/instructions.txt");
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct Message {
+    message: String,
+    thread: Option<String>,
+}
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct Answer {
+    reply: String,
+    action: Option<intent::Intent>,
+}
+
+// Store only a scope-bound opaque handle. Never save the conversation transcript.
+pub struct Conversation {
+    thread: String,
+    expires: Instant,
+    latest: String,
+}
+pub type Conversations = Arc<Mutex<HashMap<(String, String), Conversation>>>;
+
+pub(crate) struct Scope {
+    pub repo: String,
+    guard: String,
+}
+impl Scope {
+    fn capture(db: &Connection, repo: &str) -> Result<Self> {
+        // Pin settings, never activity or queue length. This data stays here.
+        let versions=db.query_row("SELECT json_array(
+            coalesce((SELECT max(version) FROM workflows WHERE repo=p.repo),0),
+            coalesce((SELECT version FROM policies WHERE repo=p.repo),0),
+            coalesce((SELECT max(revision) FROM scopes WHERE repo=p.repo),1),
+            coalesce((SELECT version FROM draft_policy WHERE repo=p.repo),0),
+            coalesce((SELECT maximum FROM limits WHERE repo=p.repo),3),
+            (SELECT json_group_array(json_array(id,version)) FROM (SELECT id,version FROM agents ORDER BY id)),
+            (SELECT json_group_array(json_array(name,version)) FROM (SELECT name,version FROM profiles ORDER BY name)),
+            (SELECT coalesce(max(rowid),0) FROM connection_log))
+            FROM projects p WHERE p.repo=?",[repo],|r|r.get::<_,String>(0)).optional()?
+            .ok_or_else(||Problem::invalid("Select an existing project."))?;
+        Ok(Self {
+            repo: repo.into(),
+            guard: fingerprint(&versions),
+        })
+    }
+    pub fn check(&self, db: &Connection) -> Result<()> {
+        if Self::capture(db, &self.repo)?.guard != self.guard {
+            return Err(Problem::conflict(
+                "Settings changed while you were reviewing. Ask for a new suggestion.",
+            ));
+        }
+        Ok(())
+    }
+}
+
+fn protected(value: &Value, secrets: &[String]) -> bool {
+    match value {
+        Value::String(s) => {
+            s.contains("[redacted]")
+                || s.chars()
+                    .any(|c| matches!(c,'\0'|'\u{202a}'..='\u{202e}'|'\u{2066}'..='\u{2069}'))
+                || redact(s.clone(), secrets) != *s
+        }
+        Value::Array(values) => values.iter().any(|v| protected(v, secrets)),
+        Value::Object(obj) => {
+            obj.contains_key("identity") || obj.values().any(|v| protected(v, secrets))
+        }
+        _ => false,
+    }
+}
+
+// This is the entire provider boundary. No access to App, Store or history.
+async fn interpret(message: String) -> Result<Answer> {
+    let client = reqwest::Client::builder()
+        .user_agent("MergeYard")
+        .redirect(reqwest::redirect::Policy::none())
+        .timeout(Duration::from_secs(90))
+        .build()
+        .map_err(|_| Problem::upstream("Cannot start Assistant."))?;
+    let text = review::ask(&client, INSTRUCTIONS, message, true, None)
+        .await
+        .map_err(|_| {
+            Problem::upstream(
+                "Assistant is unavailable. Check the model, provider connection and quota.",
+            )
+        })?;
+    let invalid =
+        || Problem::invalid("Assistant returned an unsupported suggestion. Nothing was changed.");
+    let answer: Answer = serde_json::from_str(review::json_body(&text)).map_err(|_| invalid())?;
+    if answer.reply.trim().is_empty() || answer.reply.len() > 16_000 {
+        return Err(invalid());
+    }
+    Ok(answer)
+}
+
+pub async fn respond(
+    State(app): State<App>,
+    Extension(actor): Extension<Access>,
+    Path((owner, name)): Path<(String, String)>,
+    Json(input): Json<Message>,
+) -> Result<Json<Value>> {
+    let repo = format!("{owner}/{name}");
+    if !projects::valid_repo(&repo)
+        || input.message.trim().is_empty()
+        || input.message.chars().count() > 4000
+    {
+        return Err(Problem::invalid(
+            "Choose a project and enter a message of up to 4000 characters.",
+        ));
+    }
+    let secrets = connections::secrets();
+    if protected(&json!(input.message), &secrets) {
+        return Err(Problem::invalid(
+            "Remove credentials and hidden control characters from the message.",
+        ));
+    }
+    let scope = {
+        let mut db = app.db.0.lock().unwrap();
+        let tx = db.transaction()?;
+        changes::verify_admin(&tx, &actor.device)?;
+        Scope::capture(&tx, &repo)?
+    };
+    let key = (actor.device.clone(), repo.clone());
+    let ticket = uuid::Uuid::new_v4().to_string();
+    {
+        let mut threads = app.conversations.lock().unwrap();
+        let now = Instant::now();
+        threads.retain(|_, t| t.expires > now);
+        if let Some(thread) = input.thread {
+            if threads.get(&key).is_none_or(|t| t.thread != thread) {
+                return Err(Problem::conflict(
+                    "Conversation expired or belongs to a different project. Reopen Assistant.",
+                ));
+            }
+        } else {
+            threads.insert(
+                key.clone(),
+                Conversation {
+                    thread: uuid::Uuid::new_v4().to_string(),
+                    expires: now + Duration::from_secs(1800),
+                    latest: String::new(),
+                },
+            );
+        }
+        threads.get_mut(&key).unwrap().latest = ticket.clone();
+        app.previews
+            .lock()
+            .unwrap()
+            .remove(&(actor.device.clone(), Some(repo.clone())));
+    }
+    let answer = interpret(input.message).await?;
+    let mut reply = redact(answer.reply, &secrets);
+    let mut suggestion = {
+        let mut db = app.db.0.lock().unwrap();
+        let tx = db.transaction()?;
+        changes::verify_admin(&tx, &actor.device)?;
+        scope.check(&tx)?;
+        match answer.action {
+            Some(action) => action.resolve(&tx, &repo, &mut reply)?,
+            None => None,
+        }
+    };
+    if let Some(ref mut edit) = suggestion {
+        if protected(&json!(edit), &secrets) {
+            return Err(Problem::invalid(
+                "Review sensitive fields in the editor instead.",
+            ));
+        }
+        edit.validate(&app).await?;
+    }
+    let mut threads = app.conversations.lock().unwrap();
+    let thread = threads
+        .get_mut(&key)
+        .filter(|t| t.latest == ticket && t.expires > Instant::now())
+        .ok_or_else(|| Problem::conflict("Another conversation replaced this request."))?;
+    let mut response = json!({"thread":thread.thread,"reply":redact(reply,&secrets)});
+    if let Some(change) = suggestion {
+        response["preview"] = changes::prepare(&app, &actor, Some(scope), change)?.0;
+    }
+    thread.expires = Instant::now() + Duration::from_secs(1800);
+    Ok(Json(response))
+}
+
+fn target(steps: &[workflow::Step], id: Option<&str>) -> String {
+    steps
+        .iter()
+        .find(|s| Some(s.id.as_str()) == id)
+        .map(|s| s.name.clone())
+        .unwrap_or_else(|| "End".into())
+}
+
+pub fn workflow_change(
+    tx: &Transaction<'_>,
+    repo: &str,
+    version: i64,
+    flow: &mut Flow,
+    replacement: bool,
+    impact: &mut Impact,
+) -> Result<()> {
+    let old = tx
+        .query_row(
+            "SELECT body FROM workflows WHERE repo=? AND version=?",
+            params![repo, version],
+            |r| r.get::<_, String>(0),
+        )
+        .optional()?
+        .map(|s| serde_json::from_str::<Flow>(&s))
+        .transpose()
+        .map_err(|_| Problem::conflict("Cannot load this workflow."))?;
+    if workflow::save_in(tx, repo, version, flow)? != 1 {
+        return Err(Problem::conflict(
+            "Check this workflow's version, linked steps, agents and project permissions.",
+        ));
+    }
+    let previous = old.as_ref().map(|f| f.steps.as_slice()).unwrap_or_default();
+    let mut project = Project {
+        repo: repo.into(),
+        version: version + 1,
+        steps: vec![],
+        trials: vec![],
+    };
+    for s in &flow.steps {
+        let before = previous.iter().find(|p| p.id == s.id);
+        if before.is_some_and(|p| json!(p) == json!(s)) {
+            continue;
+        }
+        project.steps.push(s.name.clone());
+        if !matches!(
+            s.agent,
+            StepKind::Approval | StepKind::Proposal | StepKind::Wait
+        ) {
+            let digest = workflow::trials::digest(tx, repo, s)?;
+            if !tx.query_row("SELECT EXISTS(SELECT 1 FROM first_trials WHERE repo=? AND digest=? AND accepted IS NOT NULL)",params![repo,digest],|r|r.get::<_,bool>(0))? {
+                project.trials.push(s.name.clone());
+            }
+        }
+        let mut warn = |text: &str| impact.warnings.push(format!("{} · {text}", s.name));
+        if s.publish && !before.is_some_and(|p| p.publish) {
+            warn("Enables publishing a GitHub review when project publication is on.")
+        }
+        if !s.inputs.is_empty() && before.is_none_or(|p| p.inputs != s.inputs) {
+            warn("Sends selected prior results to the model provider.")
+        }
+        if s.retry.is_some() && json!(before.and_then(|p| p.retry.as_ref())) != json!(s.retry) {
+            warn("Includes an automatic retry. Check the target and retry limit.")
+        }
+        let changed_kind = before.is_none_or(|p| p.agent != s.agent);
+        let changed_content = changed_kind
+            || before.is_some_and(|p| {
+                p.instructions != s.instructions
+                    || p.project != s.project
+                    || p.exclusive != s.exclusive
+            });
+        match s.agent {
+            StepKind::Command | StepKind::Dotnet if changed_content => warn(
+                "Runs repository code with network and package access after first result approval.",
+            ),
+            StepKind::Notify if changed_content => {
+                warn("Can send a Slack direct message to the mapped PR author.")
+            }
+            StepKind::Proposal if changed_kind => {
+                warn("Can open a draft PR following human approval.")
+            }
+            StepKind::Write
+                if changed_kind
+                    || before.is_some_and(|p| p.path != s.path || p.actor != s.actor) =>
+            {
+                warn("Can generate a code change within the current draft permissions.")
+            }
+            _ => (),
+        }
+        if let Some(p) = before {
+            for (label, a, b) in [("Yes", &p.yes, &s.yes), ("No", &p.no, &s.no)] {
+                if a != b {
+                    project.steps.push(format!(
+                        "{} · {label}: {} → {}",
+                        s.name,
+                        target(previous, a.as_deref()),
+                        target(&flow.steps, b.as_deref())
+                    ));
+                }
+            }
+        }
+    }
+    let mut removed = 0;
+    for step in previous
+        .iter()
+        .filter(|p| !flow.steps.iter().any(|s| s.id == p.id))
+    {
+        project.steps.push(format!("Remove {}", step.name));
+        removed += 1;
+    }
+    if let Some(old) = &old {
+        if json!(old) == json!(flow) {
+            return Err(Problem::invalid(
+                "This workflow already has those settings.",
+            ));
+        }
+        if replacement {
+            impact.warnings.insert(
+                0,
+                format!("Replace the entire workflow. Steps removed: {removed}."),
+            );
+        } else if removed > 0 {
+            impact
+                .warnings
+                .push("Remove the listed step and reconnect its incoming paths.".into());
+        }
+        if flow.entry != old.entry {
+            impact.warnings.push(format!(
+                "Pull request trigger: {} → {}",
+                target(previous, Some(&old.entry)),
+                target(&flow.steps, Some(&flow.entry))
+            ));
+        }
+        if json!(old.merged) != json!(flow.merged) {
+            let merge = |f: &Flow| {
+                f.merged
+                    .as_ref()
+                    .map(|m| format!("{} · {}", m.branch, target(&f.steps, Some(&m.entry))))
+                    .unwrap_or_else(|| "Off".into())
+            };
+            impact
+                .warnings
+                .push(format!("Merge trigger: {} → {}", merge(old), merge(flow)));
+        }
+        for gate in previous
+            .iter()
+            .filter(|s| matches!(s.agent, StepKind::Approval | StepKind::Wait))
+        {
+            if !flow
+                .steps
+                .iter()
+                .any(|s| s.id == gate.id && s.agent == gate.agent)
+                || flow.steps.iter().any(|s| {
+                    s.id != gate.id
+                        && previous.iter().any(|p| p.id == s.id)
+                        && !old.bypasses(&gate.id, &s.id)
+                        && flow.bypasses(&gate.id, &s.id)
+                })
+            {
+                impact.warnings.push(format!(
+                    "A route can skip the previous gate: {}.",
+                    gate.name
+                ));
+            }
+        }
+    }
+    impact
+        .dependencies
+        .push(fingerprint(&json!(flow).to_string()));
+    impact.project(tx, project)
+}
+
+pub fn record(tx: &Transaction<'_>, device: &str, repo: &str, change: &Change) -> Result<()> {
+    let (kind, target, version) = match change {
+        Change::Agent(e) => (
+            "agent",
+            e.name.as_str(),
+            tx.query_row("SELECT version FROM agents WHERE name=?", [&e.name], |r| {
+                r.get::<_, i64>(0)
+            })
+            .optional()?
+            .unwrap_or(e.version),
+        ),
+        Change::SavedStep(e) => (
+            "savedStep",
+            e.name.as_str(),
+            tx.query_row(
+                "SELECT version FROM profiles WHERE name=?",
+                [&e.name],
+                |r| r.get(0),
+            )?,
+        ),
+        Change::Workflow { version, .. } => ("workflow", repo, version + 1),
+    };
+    tx.execute(
+        "INSERT INTO assistant_changes(device,repo,kind,target,version) VALUES(?,?,?,?,?)",
+        params![device, repo, kind, target, version],
+    )?;
+    Ok(())
+}

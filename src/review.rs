@@ -74,7 +74,7 @@ pub(crate) async fn request_json(
     }
     serde_json::from_slice(&body).map_err(|_| issue)
 }
-async fn ask(
+pub(crate) async fn ask(
     client: &Client,
     system: &str,
     payload: String,

@@ -104,7 +104,7 @@ pub(crate) fn propagate(
                 "Saved step {name} requires its linked agent and access to its draft path."
             )));
         }
-        if step.actor.as_deref() == agent {
+        if agent.is_some() && step.actor.as_deref() == agent {
             impact.profiles.push(name);
         }
     }

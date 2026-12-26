@@ -50,8 +50,8 @@ impl Agent {
 #[serde(deny_unknown_fields)]
 pub struct Edit {
     pub id: Option<String>,
-    version: i64,
-    name: String,
+    pub(crate) version: i64,
+    pub(crate) name: String,
     // Require an explicit delete so a missing field cannot remove an agent.
     agent: Option<Agent>,
     #[serde(default)]

@@ -6,7 +6,7 @@ use std::collections::HashSet;
 impl Flow {
     // Removing a required source must cut every route to the consumer,
     // including the second trigger and bounded retry edges.
-    fn bypasses(&self, source: &str, target: &str) -> bool {
+    pub(crate) fn bypasses(&self, source: &str, target: &str) -> bool {
         let mut pending = vec![self.entry.as_str()];
         if let Some(m) = &self.merged {
             pending.push(&m.entry)
@@ -51,12 +51,12 @@ impl Flow {
     }
 }
 
-fn bounded(mut text: String, secrets: &[String]) -> (String, bool) {
+pub(crate) fn redact(mut text: String, secrets: &[String]) -> String {
     for value in secrets {
         text = text.replace(value, "[redacted]")
     }
     let mut output = String::new();
-    for line in text.lines() {
+    for (index, line) in text.split('\n').enumerate() {
         let lower = line.to_ascii_lowercase();
         let hidden = [
             "authorization:",
@@ -79,11 +79,16 @@ fn bounded(mut text: String, secrets: &[String]) -> (String, bool) {
         ]
         .iter()
         .any(|key| lower.contains(key));
-        if !output.is_empty() {
+        if index > 0 {
             output.push('\n')
         }
         output.push_str(if hidden { "[redacted]" } else { line });
     }
+    output
+}
+
+fn bounded(text: String, secrets: &[String]) -> (String, bool) {
+    let mut output = redact(text, secrets);
     let cut = output.len() > 5000;
     if cut {
         // Keep the command and its final failure summary, even for long restores.

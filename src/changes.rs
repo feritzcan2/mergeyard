@@ -2,6 +2,7 @@
 //! The server holds only the latest unconfirmed edit per device and scope.
 use crate::{
     Access, App, agents,
+    assistant::{self, Scope},
     workflow::{ProfileEdit, library},
 };
 use axum::{
@@ -92,17 +93,39 @@ impl Impact {
 pub enum Change {
     Agent(agents::Edit),
     SavedStep(Box<ProfileEdit>),
+    Workflow {
+        version: i64,
+        flow: crate::workflow::Flow,
+        #[serde(skip)]
+        replacement: bool,
+    },
 }
 
 impl Change {
-    async fn validate(&mut self, app: &App) -> Result<()> {
+    pub(crate) async fn validate(&mut self, app: &App) -> Result<()> {
         match self {
             Self::Agent(edit) => edit.validate(app).await,
             Self::SavedStep(edit) => edit.normalize(),
+            Self::Workflow { version, flow, .. } => {
+                if !(0..i64::MAX).contains(version)
+                    || !flow.valid()
+                    || flow.steps.iter().any(|s| s.identity.is_some())
+                {
+                    return Err(Problem::invalid(
+                        "Check the proposed workflow, its step types, required fields and connections.",
+                    ));
+                }
+                Ok(())
+            }
         }
     }
 
-    fn stage(&self, tx: &Transaction<'_>, impact: &mut Impact) -> Result<()> {
+    fn stage(
+        &mut self,
+        tx: &Transaction<'_>,
+        scope: Option<&Scope>,
+        impact: &mut Impact,
+    ) -> Result<()> {
         let agent = match self {
             Self::Agent(edit) => {
                 edit.write(tx, impact)?;
@@ -112,12 +135,31 @@ impl Change {
                 edit.write(tx, impact)?;
                 None
             }
+            Self::Workflow {
+                version,
+                flow,
+                replacement,
+            } => {
+                let scope = scope.ok_or_else(Problem::forbidden)?;
+                return assistant::workflow_change(
+                    tx,
+                    &scope.repo,
+                    *version,
+                    flow,
+                    *replacement,
+                    impact,
+                );
+            }
         };
-        library::propagate(tx, impact, agent)
+        library::propagate(tx, impact, agent)?;
+        if scope.is_some() {
+            impact.warnings.insert(0,format!("This shared definition is available to every project. {} linked workflows will change.",impact.projects.len()));
+        }
+        Ok(())
     }
 }
 
-fn verify_admin(tx: &Transaction<'_>, device: &str) -> Result<()> {
+pub(crate) fn verify_admin(tx: &Transaction<'_>, device: &str) -> Result<()> {
     if !tx.query_row("SELECT EXISTS(SELECT 1 FROM devices WHERE device=? AND role='admin' AND pending=0 AND revoked IS NULL AND expires>unixepoch())",[device],|r|r.get::<_,bool>(0))? {
         return Err(Problem::forbidden());
     }
@@ -128,6 +170,7 @@ pub struct Pending {
     id: String,
     expires: Instant,
     change: Change,
+    scope: Option<Scope>,
     impact: Impact,
 }
 pub type Previews = Arc<Mutex<HashMap<(String, Option<String>), Pending>>>;
@@ -135,7 +178,8 @@ pub type Previews = Arc<Mutex<HashMap<(String, Option<String>), Pending>>>;
 fn transact(
     app: &App,
     actor: &Access,
-    change: &Change,
+    change: &mut Change,
+    scope: Option<&Scope>,
     commit: bool,
     expected: Option<&Impact>,
 ) -> Result<Impact> {
@@ -143,7 +187,10 @@ fn transact(
     let tx = conn.transaction()?;
     verify_admin(&tx, &actor.device)?;
     let mut impact = Impact::default();
-    change.stage(&tx, &mut impact)?;
+    if let Some(scope) = scope {
+        scope.check(&tx)?;
+    }
+    change.stage(&tx, scope, &mut impact)?;
     if commit
         && expected.is_none()
         && (!impact.projects.is_empty()
@@ -160,6 +207,9 @@ fn transact(
         ));
     }
     if commit {
+        if let Some(scope) = scope {
+            assistant::record(&tx, &actor.device, &scope.repo, change)?;
+        }
         tx.execute("INSERT INTO events(run) VALUES(NULL)", [])?;
         tx.commit()?;
     }
@@ -168,18 +218,23 @@ fn transact(
 
 pub async fn direct(app: App, actor: Access, mut change: Change) -> Result<StatusCode> {
     change.validate(&app).await?;
-    transact(&app, &actor, &change, true, None)?;
+    transact(&app, &actor, &mut change, None, true, None)?;
     Ok(StatusCode::NO_CONTENT)
 }
 
-pub async fn plan(
+pub async fn plan(app: &App, actor: &Access, mut change: Change) -> Result<Json<Value>> {
+    change.validate(app).await?;
+    prepare(app, actor, None, change)
+}
+
+pub(crate) fn prepare(
     app: &App,
     actor: &Access,
-    repo: Option<String>,
+    scope: Option<Scope>,
     mut change: Change,
 ) -> Result<Json<Value>> {
-    change.validate(app).await?;
-    let impact = transact(app, actor, &change, false, None)?;
+    let impact = transact(app, actor, &mut change, scope.as_ref(), false, None)?;
+    let repo = scope.as_ref().map(|s| s.repo.clone());
     let id = uuid::Uuid::new_v4().to_string();
     let response = Json(json!({"id":id,"repo":repo,"change":change,"impact":impact}));
     let mut pending = app.previews.lock().unwrap();
@@ -191,6 +246,7 @@ pub async fn plan(
             id,
             expires: now + Duration::from_secs(600),
             change,
+            scope,
             impact,
         },
     );
@@ -202,7 +258,7 @@ pub async fn preview(
     Extension(actor): Extension<Access>,
     Json(edit): Json<Change>,
 ) -> Result<Json<Value>> {
-    plan(&app, &actor, None, edit).await
+    plan(&app, &actor, edit).await
 }
 
 #[derive(Deserialize)]
@@ -219,7 +275,7 @@ pub async fn apply(
     Json(request): Json<Apply>,
 ) -> Result<StatusCode> {
     let key = (actor.device.clone(), request.repo);
-    let pending = {
+    let mut pending = {
         let mut previews = app.previews.lock().unwrap();
         let Some(p) = previews
             .get(&key)
@@ -236,7 +292,14 @@ pub async fn apply(
         }
         previews.remove(&key).unwrap()
     };
-    transact(&app, &actor, &pending.change, true, Some(&pending.impact))?;
+    transact(
+        &app,
+        &actor,
+        &mut pending.change,
+        pending.scope.as_ref(),
+        true,
+        Some(&pending.impact),
+    )?;
     Ok(StatusCode::NO_CONTENT)
 }
 
@@ -280,7 +343,6 @@ pub async fn previous(
     plan(
         &app,
         &actor,
-        None,
         serde_json::from_value(data)
             .map_err(|_| Problem::conflict("The previous version is incompatible."))?,
     )

@@ -91,6 +91,7 @@ impl Store {
           CREATE TABLE IF NOT EXISTS policies(repo TEXT PRIMARY KEY,enabled INTEGER NOT NULL,version INTEGER NOT NULL DEFAULT 1,seeded INTEGER NOT NULL DEFAULT 0,error TEXT);
           CREATE TABLE IF NOT EXISTS seen(repo TEXT,number INTEGER,sha TEXT, PRIMARY KEY(repo,number,sha));
           CREATE TABLE IF NOT EXISTS automatic(run INTEGER PRIMARY KEY,base TEXT NOT NULL,version INTEGER NOT NULL,publish INTEGER NOT NULL);
+          CREATE TABLE IF NOT EXISTS assistant_changes(device TEXT NOT NULL,repo TEXT NOT NULL REFERENCES projects,kind TEXT NOT NULL,target TEXT NOT NULL,version INTEGER,created INTEGER NOT NULL DEFAULT(unixepoch()));
           CREATE TABLE IF NOT EXISTS connection_log(device TEXT,key TEXT,removed INTEGER,created INTEGER DEFAULT(unixepoch()));
           CREATE TABLE IF NOT EXISTS senders(run INTEGER PRIMARY KEY REFERENCES runs,actor INTEGER NOT NULL);
           CREATE TABLE IF NOT EXISTS effects(run INTEGER PRIMARY KEY,marker TEXT UNIQUE NOT NULL,state TEXT NOT NULL,remote INTEGER);

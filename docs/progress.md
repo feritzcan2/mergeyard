@@ -219,3 +219,13 @@ Gerçek 60 saniyede süreç kesildi, aynı bitiş zamanı korundu. İlk okumaya 
 Fable 48287bb8-df9e-4e73-8005-864c67339465 ve tasarım 12e465ab-1b15-4d2a-ae34-e22f56fceebb. Düzenleme önce aynı veritabanı işlemi içinde denenir ve geri alınır. Projeler, adımlar, yeni sürümler, yeniden ilk sonuç istenecek adımlar ve yetki artışı gösterilir. Onay aynı cihaza ve gösterilen etkiye bağlı, tek kullanımlık ve 10 dakika geçerli. Aktif iş sayısı yalnız bilgi amaçlı. Etkili değişiklikleri doğrudan kayıt reddeder. Bir önceki sürüm aynı önizleme ve onay yolundan geri yüklenebilir. Kütüphane değişirken açık düzenleyicinin kaydedilmemiş içeriği korunur.
 
 pnpm check, 13 Rust, 30 Node, 4 Chrome geçti. Doğrudan kayıt, iki yönetici, cihaz iptali, viewer, çift onay, ara bağlantı, arada iş başlaması, atomik geri alma, ad ve taslak yetkisi geri yükleme, iki sekmede çakışma, 390 pikselde onay kutusu ve Escape sınandı. Eski veriler okunmadı. Mac paketi henüz yenilenmedi.
+
+### P22 · Proje asistanı
+
+- [x] A. Yalnız seçili proje bağlamı, ortak kütüphaneler, workflow değişiklikleri, cihaz ve sürüm denetimleri.
+- [ ] B. Proje ayarları, runner, denemeler ve iş yönetimi için ortak kayıt ve önizleme.
+- [ ] C. Masaüstü ve web paneli, etki gösterimi, kapsam ve onay testleri.
+
+P22A · Fable 9b54e893-8a83-4640-8f5f-1a01f91a37df. Yönetici mesajını yorumlayan sağlayıcı yalnız sabit yönergeyi ve o anda girilen mesajı alır. Proje, önceki mesajlar, tanımlar ve değişiklik kapsamı sunucuda kalır. Yeni bir adım girilen dala eklenirken eski hedef korunur. Silme, tetikleyici, bağlantı ve tam akış değişiklikleri ayrı biçimde gösterilir. Aşılan onay veya bekleme adıyla belirtilir. Yönetici kabulü olmadan uygulama yoktur. Agent, kayıtlı adım, workflow ve tek adım işlemleri P21D kayıt yolunu kullanır.
+
+pnpm check ve 14 odaklı servis testi geçti. 6 asistan testi yerel sağlayıcı taklidiyle giden mesajın tam içeriğini, kapsamı, ikinci cihazı, geç gelen yanıtı, ortak düzenleme ve silmeyi, sürüm çakışmasını, onay tekrarını ve hedef değiştirme girişimlerini sınadı. Gerçek sağlayıcıya mesaj gönderilmedi.

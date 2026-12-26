@@ -11,7 +11,7 @@ use rusqlite::{OptionalExtension, Result, Transaction, params};
 use serde::Deserialize;
 use serde_json::{Value, json};
 
-pub(super) fn digest(tx: &Transaction<'_>, repo: &str, s: &Step) -> Result<String> {
+pub(crate) fn digest(tx: &Transaction<'_>, repo: &str, s: &Step) -> Result<String> {
     // Names, graph placement and outgoing edges do not change the calculation.
     let mut definition = s.clone();
     definition.name.clear();

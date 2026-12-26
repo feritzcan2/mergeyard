@@ -3,6 +3,7 @@ use access::{Access, issue};
 mod agents;
 mod api;
 mod assignments;
+mod assistant;
 mod capacity;
 mod changes;
 mod checks;
@@ -48,6 +49,7 @@ struct App {
     origin: String,
     tickets: Tickets,
     previews: changes::Previews,
+    conversations: assistant::Conversations,
 }
 fn cookie(req: &Request) -> &str {
     req.headers()
@@ -161,6 +163,7 @@ async fn main() -> std::io::Result<()> {
         origin: origin.clone(),
         tickets: Default::default(),
         previews: Default::default(),
+        conversations: Default::default(),
         db: store::Store::open().map_err(std::io::Error::other)?,
     };
     let tickets = app.tickets.clone();
@@ -198,6 +201,10 @@ async fn main() -> std::io::Result<()> {
         .route("/api/v1/workflows", post(workflow::save))
         .route("/api/v1/workflows/preview", post(workflow::prompt::preview))
         .route("/api/v1/projects", post(projects::save))
+        .route(
+            "/api/v1/projects/{owner}/{project}/assistant",
+            post(assistant::respond),
+        )
         .route("/api/v1/projects/drafts", post(projects::drafts))
         .route("/api/v1/policy", post(api::policy))
         .route("/api/v1/limit", post(api::limit))

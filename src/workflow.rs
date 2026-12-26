@@ -77,22 +77,22 @@ pub struct Step {
 #[derive(Clone, Deserialize, Serialize, Debug)]
 #[serde(deny_unknown_fields)]
 pub struct Retry {
-    target: String,
-    limit: u8,
+    pub(crate) target: String,
+    pub(crate) limit: u8,
 }
 #[derive(Deserialize, Serialize)]
 #[serde(deny_unknown_fields)]
 pub struct Merge {
-    branch: String,
-    entry: String,
+    pub(crate) branch: String,
+    pub(crate) entry: String,
 }
 #[derive(Deserialize, Serialize)]
 #[serde(deny_unknown_fields)]
 pub struct Flow {
     #[serde(default, skip_serializing_if = "Option::is_none")]
-    merged: Option<Merge>,
-    entry: String,
-    steps: Vec<Step>,
+    pub(crate) merged: Option<Merge>,
+    pub(crate) entry: String,
+    pub(crate) steps: Vec<Step>,
 }
 #[derive(Deserialize)]
 pub struct Edit {
@@ -129,7 +129,7 @@ impl Flow {
         done.insert(id);
         true
     }
-    fn valid(&self) -> bool {
+    pub(crate) fn valid(&self) -> bool {
         if self.steps.is_empty() || self.steps.len() > 32 {
             return false;
         }
@@ -310,32 +310,44 @@ impl Store {
     fn save_flow(&self, mut e: Edit) -> rusqlite::Result<usize> {
         let mut db = self.0.lock().unwrap();
         let tx = db.transaction()?;
-        for s in &mut e.flow.steps {
-            if !s.resolve(&tx, true)?
-                || !s.has_required_actor()
-                || (s.agent == StepKind::Write
-                    && !crate::projects::allows_draft(&tx, &e.repo, &s.path)?)
-            {
-                return Ok(0);
-            }
-        }
-        if !e.flow.valid() {
-            return Ok(0);
-        }
-        let n = tx.execute(
-            "INSERT INTO workflows(repo,version,body)
-          SELECT repo,?2+1,?3 FROM projects WHERE repo=?1
-          AND coalesce((SELECT max(version) FROM workflows WHERE repo=?1),0)=?2",
-            params![e.repo, e.version, serde_json::to_string(&e.flow).unwrap()],
-        )?;
+        let n = save_in(&tx, &e.repo, e.version, &mut e.flow)?;
         if n > 0 {
-            sync_trigger(&tx, &e.repo)?;
-            refresh_draft_problem(&tx, &e.repo)?;
             tx.execute("INSERT INTO events(run) VALUES(NULL)", [])?;
+            tx.commit()?;
         }
-        tx.commit()?;
         Ok(n)
     }
+}
+pub(crate) fn save_in(
+    tx: &Transaction<'_>,
+    repo: &str,
+    version: i64,
+    flow: &mut Flow,
+) -> rusqlite::Result<usize> {
+    for s in &mut flow.steps {
+        if !s.resolve(tx, true)?
+            || !s.has_required_actor()
+            || (s.agent == StepKind::Write && !crate::projects::allows_draft(tx, repo, &s.path)?)
+        {
+            return Ok(0);
+        }
+    }
+    if !flow.valid() {
+        return Ok(0);
+    }
+    let n = tx.execute(
+        "INSERT INTO workflows(repo,version,body)
+          SELECT repo,?2+1,?3 FROM projects WHERE repo=?1
+          AND coalesce((SELECT max(version) FROM workflows WHERE repo=?1),0)=?2",
+        params![repo, version, serde_json::to_string(&flow).unwrap()],
+    )?;
+    if n > 0 {
+        sync_trigger(tx, repo)?;
+        refresh_draft_problem(tx, repo)?;
+    }
+    Ok(n)
+}
+impl Store {
     pub fn step(&self, id: i64) -> rusqlite::Result<Option<Step>> {
         let db = self.0.lock().unwrap();
         db.query_row("SELECT body,step FROM bindings b JOIN runs r ON r.id=b.run JOIN workflows w ON w.repo=r.repo AND w.version=b.workflow WHERE run=?",[id],|r|{
@@ -733,10 +745,10 @@ impl Store {
 #[derive(Deserialize, Serialize)]
 #[serde(deny_unknown_fields)]
 pub struct ProfileEdit {
-    name: String,
-    version: i64,
+    pub(crate) name: String,
+    pub(crate) version: i64,
     #[serde(deserialize_with = "Option::deserialize")]
-    step: Option<Step>,
+    pub(crate) step: Option<Step>,
 }
 pub async fn profile(
     State(app): State<App>,
