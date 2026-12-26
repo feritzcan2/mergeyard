@@ -12,6 +12,6 @@ trap 'limactl stop "$name" >/dev/null 2>&1 || true' EXIT
 if test -f "$LIMA_HOME/$name/lima.yaml"; then
   limactl start --tty=false "$name"
 else
-  limactl start --name="$name" --plain --vm-type="$driver" --tty=false --cpus=2 --memory=2 --disk=20 template:ubuntu-24.04
+  limactl start --name="$name" --plain --vm-type="$driver" --tty=false --cpus=4 --memory=8 --disk=20 template:ubuntu-24.04
 fi
 limactl shell --workdir / "$name" bash -ec 'test -f /sys/fs/cgroup/cgroup.controllers; test -z "$(findmnt -nt virtiofs,9p)"; uname -ms; cat /etc/os-release | head -2'

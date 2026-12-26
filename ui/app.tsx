@@ -7,6 +7,8 @@ declare global {
   }
 }
 type Run = {
+  cpu: number | null;
+  memory: number | null;
   setup: number | null;
   automatic: number;
   delivery: string | null;
@@ -40,6 +42,9 @@ type Snapshot = {
     error: string | null;
     seeded: number;
     runner: string | null;
+    slots: number;
+    peak: number | null;
+    docker: boolean;
   }[];
   problems: Problem[];
 };
@@ -194,18 +199,25 @@ function App() {
     select(undefined);
     setError("");
   };
-  function command(repo: string, number: number, setup: boolean) {
+  function command(
+    repo: string,
+    number: number,
+    setup: boolean,
+    docker = false,
+  ) {
     if (
       !confirm(
         setup
           ? "Create a dedicated Ubuntu VM with 4 CPUs, 8 GiB RAM and 64 GiB disk? This installs Git, Docker, Compose and .NET 10.0.302 as root inside the VM."
-          : "Run this trusted PR’s .NET build and tests with network access in the project VM? Only use code you trust.",
+          : docker
+            ? "Give this trusted test exclusive Docker access? Docker grants control of the entire project VM, including persistent tools and network access. Only continue for trusted commits."
+            : "Run this trusted PR’s .NET build and tests with network access in the project VM? Only use code you trust.",
       )
     )
       return;
     send(
       "commands",
-      { repo, number, key: crypto.randomUUID(), setup, approve: true },
+      { repo, number, key: crypto.randomUUID(), setup, docker, approve: true },
       ({ id }) => {
         go(0);
         setFilter("");
@@ -402,6 +414,23 @@ function App() {
                         : "Manual trials only")}
                   </small>
                 </div>
+                {p.runner && (
+                  <select
+                    aria-label={"Parallel jobs for " + p.repo}
+                    value={p.slots}
+                    onChange={(e) =>
+                      send(
+                        "limit",
+                        { repo: p.repo, max: Number(e.target.value) },
+                        () => {},
+                      )
+                    }
+                  >
+                    <option value="3">Auto · up to 3</option>
+                    <option value="2">Up to 2</option>
+                    <option value="1">One at a time</option>
+                  </select>
+                )}
                 <button
                   disabled={busy || p.runner === "Busy"}
                   onClick={() => command(p.repo, 0, true)}
@@ -483,6 +512,24 @@ function App() {
                     onClick={() => command(current.repo, current.number, false)}
                   >
                     Run .NET tests
+                  </button>
+                )}
+              {current.memory && (
+                <p>
+                  {current.cpu} vCPU · {current.memory} MiB reserved
+                </p>
+              )}
+              {current.number > 0 &&
+                projects.some(
+                  (p) => p.repo === current.repo && p.docker && p.runner,
+                ) && (
+                  <button
+                    disabled={busy}
+                    onClick={() =>
+                      command(current.repo, current.number, false, true)
+                    }
+                  >
+                    Run with Docker
                   </button>
                 )}
               <pre>{current.result || "Waiting for the review…"}</pre>

@@ -30,6 +30,22 @@ test("P07 — real VM, mock GitHub tarball, restore, build and test", async (t) 
   const pkg = execFileSync("zip", ["-q", "-", "Fixture.Lib.nuspec"], {
     cwd: dir,
   });
+  const docker = process.env.MERGEYARD_TEST_DOCKER === "1";
+  if (docker) {
+    const proj = join(dir, "repo", "Sample.csproj");
+    const { readFileSync } = await import("node:fs");
+    writeFileSync(
+      proj,
+      readFileSync(proj, "utf8").replace(
+        "<ItemGroup>",
+        '<ItemGroup><PackageReference Include="Testcontainers" Version="4.7.0"/>',
+      ),
+    );
+    writeFileSync(
+      join(dir, "repo", "Container.cs"),
+      'using DotNet.Testcontainers.Builders; public class DockerTest { [Xunit.Fact] public async System.Threading.Tasks.Task StartsAlpine(){ await using var container=new ContainerBuilder().WithImage("alpine:3.21").WithCommand("sleep","60").Build(); await container.StartAsync(); var check=await container.ExecAsync(new[]{"echo","ok"}); Xunit.Assert.Equal("ok",check.Stdout.Trim()); }}',
+    );
+  }
   let packages = 0;
   const sample = process.env.MERGEYARD_SAMPLE_REPO;
   const sha = sample
@@ -112,6 +128,7 @@ test("P07 — real VM, mock GitHub tarball, restore, build and test", async (t) 
     MERGEYARD_NUGET_TOKEN: "private-fixture",
     MERGEYARD_NUGET_FLAT_URL:
       "http://127.0.0.1:" + mock.address().port + "/feed/",
+    MERGEYARD_TRUSTED_DOCKER_REPO: docker ? "org/repo" : "",
     MERGEYARD_GITHUB_TOKEN: "test",
     MERGEYARD_TEST_LIMA_HOME: resolve("target/lima"),
   });
@@ -122,15 +139,18 @@ test("P07 — real VM, mock GitHub tarball, restore, build and test", async (t) 
     api.options.env.MERGEYARD_HOME + "/mergeyard.db",
     "INSERT INTO projects(repo) VALUES('org/repo'); INSERT INTO runners VALUES('org/repo','probe','Stopped');",
   ]);
-  const run = async (setup) => {
+  let overlap = 0,
+    cancelled = false;
+  const run = async (setup, n = 1) => {
     const response = await api.post(
       "/api/v1/commands",
       {
         key: crypto.randomUUID(),
         repo: "org/repo",
-        number: setup ? 0 : 1,
+        number: setup ? 0 : n,
         setup,
         approve: true,
+        docker: !setup && docker,
       },
       cookie,
     );
@@ -142,6 +162,21 @@ test("P07 — real VM, mock GitHub tarball, restore, build and test", async (t) 
         await fetch(api.origin + "/api/v1/snapshot", { headers: { cookie } })
       ).json();
       const row = s.runs.find((r) => r.id === id);
+      const count = s.runs.filter(
+        (r) =>
+          r.memory &&
+          r.state === "Preparing" &&
+          r.result?.startsWith("Restoring"),
+      ).length;
+      overlap = Math.max(overlap, count);
+      if (n === 4 && count === 3 && !cancelled) {
+        cancelled = true;
+        assert.equal(
+          (await api.post("/api/v1/runs/" + id + "/cancel", {}, cookie)).status,
+          204,
+        );
+      }
+      if (n === 4 && row.state === "Cancelled") return;
       if (row.state === "Blocked") assert.fail(row.result.slice(-1600));
       if (row.state === "Done") {
         if (!setup)
@@ -164,4 +199,17 @@ test("P07 — real VM, mock GitHub tarball, restore, build and test", async (t) 
   await run(true);
   await run(false);
   if (!sample) assert(packages > 0);
+  if (process.env.MERGEYARD_PARALLEL) {
+    await Promise.all([run(false, 2), run(false, 3), run(false, 4)]);
+    assert.equal(overlap, 3);
+    assert.equal(cancelled, true);
+  }
+  for (let n = 0; n < 100; n++) {
+    const snap = await (
+      await fetch(api.origin + "/api/v1/snapshot", { headers: { cookie } })
+    ).json();
+    if (snap.projects[0].runner === "Stopped") return;
+    await delay(250);
+  }
+  assert.fail("Runner did not stop cleanly");
 });

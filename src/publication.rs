@@ -297,7 +297,8 @@ pub async fn work(db: Store) {
                     continue;
                 }
                 let prs = poll(&client, &repo).await;
-                let delay = if cfg!(debug_assertions) && setting("MERGEYARD_FIXTURE_URL").is_some() {
+                let delay = if cfg!(debug_assertions) && setting("MERGEYARD_FIXTURE_URL").is_some()
+                {
                     1
                 } else {
                     120

@@ -6,9 +6,9 @@
 | 1 Platform | Reviewed, distribution pending | Mac shell and service, Linux KVM preflight, provider boundary |
 | 2 First trial | Reviewed | End-to-end local PR, Runs, Problems and session |
 | 3 Publishing | Reviewed | Reconciliation, deduplication and crash recovery |
-| 4A Runner | Review requested | Real command execution and managed guest lifecycle |
-| 4B Parallelism | In progress | Capacity and exclusive jobs, P16–19 |
-| 5 Team workflows | Planned | Requests, notifications and role checks |
+| 4A Runner | Reviewed | Real command execution and managed guest lifecycle |
+| 4B Parallelism | Review requested | Capacity and exclusive jobs, P16–19 |
+| 5 Team workflows | In progress | Requests, notifications and role checks |
 | 6 Migration | Planned | Dry run, idempotent import and cutover checks |
 | 7 Distribution | Planned | DMG, Linux install and update tests |
 
@@ -49,3 +49,7 @@ Stage 3. tests/publication.test.mjs passes with a disposable GitHub double. It s
 Review 3. Authorized retry and confirmation decisions are recorded. Added no-post watch, cancellation, fork, stale head, initial seed and missing receipt tests. A policy change supersedes queued and active automatic reviews.
 
 Stage 4A. The signed, packaged Lima binary booted the local VZ probe. On Ubuntu ARM64 the test installed SDK 10.0.302 and Docker. A local fixture authenticated the scoped feed relay, followed by a selected Nucleus test project at cb626e35dd. All 10 ApiKey tests passed using five package requests served by the local cache fixture and a snapshot with GitVersionEnabled=false. This does not verify Azure credentials, Linux KVM or the complete solution. Cold restore exposed insufficient tmpfs space and missing version metadata. Use disk-backed private temporary directories and require TRX evidence. Nucleus trial command is MERGEYARD_SAMPLE_REPO=/path/to/project node --test tests/runner.mjs after preparing the isolated probe with bash tests/guest.sh.
+
+Review 4A and stage 4B. Jobs now have transactional reservations and isolated systemd units. The first run measures memory. A project can use up to three normal slots, subject to the budget and user cap. Setup and explicitly trusted Docker jobs run alone. On restart an interrupted VM is quarantined. No bulk deletion of Docker resources. VM cleanup waits for the Testcontainers reaper, then checks for residual containers, volumes and networks.
+
+Verified on a 4 vCPU, 8 GiB VZ probe with MERGEYARD_PARALLEL=1 node --test tests/runner.mjs. Three runs reached the restore stage concurrently, cancellation of one left two successful runs, and the VM stopped. MERGEYARD_TEST_DOCKER=1 node --test tests/runner.mjs passed with a real Alpine container and 2 xUnit tests. Full P16–19 isolation and resource stress coverage is pending.

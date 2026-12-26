@@ -27,7 +27,9 @@ pub fn prepare() -> io::Result<fs::File> {
     if dir.symlink_metadata()?.file_type().is_symlink()
         || dir.metadata()?.permissions().mode() & 0o077 != 0
     {
-        return Err(io::Error::other("MergeYard needs a private directory (0700)"));
+        return Err(io::Error::other(
+            "MergeYard needs a private directory (0700)",
+        ));
     }
     let lock = fs::File::create(dir.join("server.lock"))?;
     lock.try_lock()
@@ -191,4 +193,29 @@ pub async fn forward(vm: &str, port: u16) -> Result<tokio::process::Child, Strin
         return Err("Could not start package tunnel".into());
     }
     Ok(child)
+}
+pub fn capacity() -> usize {
+    let memory = if cfg!(target_os = "macos") {
+        std::process::Command::new("/usr/sbin/sysctl")
+            .args(["-n", "hw.memsize"])
+            .output()
+            .ok()
+            .and_then(|v| String::from_utf8(v.stdout).ok()?.trim().parse::<u64>().ok())
+    } else {
+        fs::read_to_string("/proc/meminfo")
+            .ok()
+            .and_then(|s| {
+                s.lines()
+                    .find(|l| l.starts_with("MemTotal:"))?
+                    .split_whitespace()
+                    .nth(1)?
+                    .parse::<u64>()
+                    .ok()
+            })
+            .map(|n| n * 1024)
+    };
+    let cores = std::thread::available_parallelism()
+        .map(|n| n.get())
+        .unwrap_or(1);
+    crate::capacity::host_slots((memory.unwrap_or_default() >> 30) as u32, cores as u32)
 }

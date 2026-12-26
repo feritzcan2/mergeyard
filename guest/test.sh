@@ -37,5 +37,8 @@ import pathlib, sys, xml.etree.ElementTree as ET
 counts=[ET.parse(f).find('.//{*}Counters') for f in pathlib.Path(sys.argv[1]).glob('*.trx')]
 passed=sum(int(n.get('passed','0')) for n in counts)
 if passed==0 or any(int(n.get('failed','0')) for n in counts): raise SystemExit('No passing test evidence. Check the selected project.')
+group=pathlib.Path('/proc/self/cgroup').read_text().strip().split('::')[-1]
+peak=pathlib.Path('/sys/fs/cgroup') / group.lstrip('/') / 'memory.peak'
+if peak.exists(): print('Peak MiB:', int(peak.read_text())//1048576+1)
 print('Verified test results:',passed)
 PYTEST

@@ -1,4 +1,5 @@
 use crate::{
+    capacity::{Budget, available},
     platform,
     review::{GITHUB, endpoint, read, setting},
     store::{Job, Store, Trial},
@@ -14,12 +15,16 @@ pub struct Request {
     pub trial: Trial,
     pub setup: bool,
     pub approve: bool,
+    #[serde(default)]
+    pub docker: bool,
 }
 #[derive(Debug)]
 struct Task {
     job: Job,
     vm: String,
     setup: bool,
+    docker: bool,
+    budget: Budget,
 }
 
 impl Store {
@@ -34,7 +39,7 @@ impl Store {
         )? {
             return Ok(None);
         }
-        if let Some(id)=tx.query_row("SELECT id FROM runs JOIN commands ON run=id WHERE request=? AND repo=? AND number=? AND setup=?",params![trial.key,trial.repo,trial.number,request.setup],|r|r.get(0)).optional()?{return Ok(Some(id))}
+        if let Some(id)=tx.query_row("SELECT id FROM runs JOIN commands ON run=id WHERE request=? AND repo=? AND number=? AND setup=? AND (id IN (SELECT run FROM docker_jobs))=?",params![trial.key,trial.repo,trial.number,request.setup,request.docker],|r|r.get(0)).optional()?{return Ok(Some(id))}
         if request.setup {
             tx.execute(
                 "INSERT OR IGNORE INTO runners(repo,vm,state) VALUES(?,?,'New')",
@@ -62,22 +67,94 @@ impl Store {
             "INSERT INTO commands(run,setup) VALUES(?,?)",
             params![id, request.setup],
         )?;
+        if request.docker {
+            tx.execute("INSERT INTO docker_jobs VALUES(?)", [id])?;
+        }
         tx.commit()?;
         Ok(Some(id))
     }
-    fn next_command(&self) -> rusqlite::Result<Option<Task>> {
+    pub fn limit(&self, repo: &str, max: u32) -> rusqlite::Result<()> {
         let mut db = self.0.lock().unwrap();
         let tx = db.transaction()?;
-        let task=tx.query_row("SELECT id,repo,number,vm,setup FROM runs r JOIN commands c ON c.run=id JOIN runners USING(repo) WHERE r.state='Queued' ORDER BY id LIMIT 1",[],|row|Ok(Task{job:Job{id:row.get(0)?,repo:row.get(1)?,number:row.get(2)?},vm:row.get(3)?,setup:row.get(4)?})).optional()?;
-        if let Some(t) = &task {
-            tx.execute("UPDATE runs SET state='Preparing',result='Starting Ubuntu',updated=unixepoch() WHERE id=?",[t.job.id])?;
-            tx.execute(
-                "UPDATE runners SET state='Busy' WHERE repo=?",
-                [&t.job.repo],
-            )?;
+        tx.execute("INSERT INTO limits(repo,maximum) VALUES(?,?) ON CONFLICT(repo) DO UPDATE SET maximum=excluded.maximum",params![repo,max])?;
+        tx.execute("INSERT INTO events(run) VALUES(NULL)", [])?;
+        tx.commit()
+    }
+    fn machines(&self, busy: bool) -> rusqlite::Result<Vec<String>> {
+        let db = self.0.lock().unwrap();
+        let sql = if busy {
+            "SELECT vm FROM runners WHERE state='Busy'"
+        } else {
+            "SELECT vm FROM runs r JOIN commands c ON c.run=id JOIN runners USING(repo) WHERE r.state='Queued' GROUP BY vm ORDER BY min(id)"
+        };
+        db.prepare(sql)?.query_map([], |r| r.get(0))?.collect()
+    }
+    fn reserve(&self, vm: &str) -> rusqlite::Result<Option<Task>> {
+        let mut db = self.0.lock().unwrap();
+        let tx = db.transaction()?;
+        let active=tx.prepare("SELECT memory,cpu,exclusive FROM reservations JOIN runs ON run=id JOIN runners USING(repo) WHERE vm=?")?
+            .query_map([vm],|r|Ok(Budget{memory:r.get(0)?,cpu:r.get(1)?,exclusive:r.get(2)?}))?.collect::<rusqlite::Result<Vec<_>>>()?;
+        let Some((job,setup,docker,max,peak,failed))=tx.query_row("SELECT id,repo,number,setup,id IN (SELECT run FROM docker_jobs),coalesce(maximum,3),coalesce(peak,0),m.state='Failed' FROM runs r JOIN commands c ON c.run=id JOIN runners m USING(repo) LEFT JOIN limits USING(repo) WHERE r.state='Queued' AND vm=? ORDER BY id LIMIT 1",[vm],|row|Ok((Job{id:row.get(0)?,repo:row.get(1)?,number:row.get(2)?},row.get::<_,bool>(3)?,row.get::<_,bool>(4)?,row.get(5)?,row.get(6)?,row.get::<_,bool>(7)?))).optional()? else{return Ok(None)};
+        let budget = Budget::job(peak, setup || docker);
+        if failed && !setup {
+            tx.execute("UPDATE runs SET state='Blocked',result='Runner requires setup before it can accept jobs.' WHERE id=?",[job.id])?;
+            tx.commit()?;
+            return Ok(None);
         }
+        if !available(&active, budget, max) {
+            let reason = if budget.exclusive || active.iter().any(|b| b.exclusive) {
+                "Waiting for exclusive runner access"
+            } else {
+                "Waiting for CPU, memory or a free slot"
+            };
+            tx.execute(
+                "UPDATE runs SET result=? WHERE id=? AND result IS NOT ?",
+                params![reason, job.id, reason],
+            )?;
+            tx.commit()?;
+            return Ok(None);
+        }
+        tx.execute(
+            "INSERT INTO reservations VALUES(?,?,?,?)",
+            params![job.id, budget.memory, budget.cpu, budget.exclusive],
+        )?;
+        tx.execute("UPDATE runs SET state='Preparing',result='Starting Ubuntu',updated=unixepoch() WHERE id=?",[job.id])?;
+        tx.execute("UPDATE runners SET state='Busy' WHERE vm=?", [vm])?;
         tx.commit()?;
-        Ok(task)
+        Ok(Some(Task {
+            job,
+            setup,
+            docker,
+            budget,
+            vm: vm.to_owned(),
+        }))
+    }
+    fn release(&self, task: &Task, result: &Result<String, String>) -> rusqlite::Result<()> {
+        let mut db = self.0.lock().unwrap();
+        let tx = db.transaction()?;
+        if !task.budget.exclusive
+            && let Ok(log) = result
+            && let Some(peak) = log
+                .lines()
+                .rev()
+                .find_map(|s| s.strip_prefix("Peak MiB: ")?.parse::<u32>().ok())
+        {
+            tx.execute("INSERT INTO limits(repo,peak) VALUES(?,?) ON CONFLICT(repo) DO UPDATE SET peak=max(peak,excluded.peak)",params![task.job.repo,peak])?;
+        }
+        tx.execute("DELETE FROM reservations WHERE run=?", [task.job.id])?;
+        tx.execute("INSERT INTO events(run) VALUES(?)", [task.job.id])?;
+        tx.commit()
+    }
+    fn stopped(&self, vm: &str, ok: bool) -> rusqlite::Result<()> {
+        let mut db = self.0.lock().unwrap();
+        let tx = db.transaction()?;
+        tx.execute(
+            "UPDATE runners SET state=? WHERE vm=?",
+            params![if ok { "Stopped" } else { "Failed" }, vm],
+        )?;
+        tx.execute("DELETE FROM reservations WHERE run IN(SELECT id FROM runs JOIN runners USING(repo) WHERE vm=?)",[vm])?;
+        tx.execute("INSERT INTO events(run) VALUES(NULL)", [])?;
+        tx.commit()
     }
     fn progress(&self, id: i64, msg: &str) -> Result<(), String> {
         self.0
@@ -193,7 +270,7 @@ async fn start(name: &str) -> Result<(), String> {
 async fn execute(db: &Store, t: &Task) -> Result<String, String> {
     let id = t.job.id;
     let name = t.vm.as_str();
-    start(name).await?;
+
     if t.setup {
         db.progress(id, "Installing Git, Docker, Compose and .NET 10.0.302")?;
         return platform::guest(
@@ -256,9 +333,12 @@ async fn execute(db: &Store, t: &Task) -> Result<String, String> {
             "-p",
             "NoNewPrivileges=yes",
             "-p",
-            "MemoryMax=5G",
+            &format!("MemoryMax={}M",t.budget.memory),
+            "-p","IPAddressDeny=10.0.0.0/8 172.16.0.0/12 192.168.0.0/16 169.254.0.0/16 fc00::/7 fe80::/10",
+            "-p",if t.docker{"SupplementaryGroups=docker"}else{"PrivateDevices=yes"},
+            "-p","ProtectKernelTunables=yes",
             "-p",
-            "CPUQuota=300%",
+            &format!("CPUQuota={}%",t.budget.cpu*100),
             "-p",
             "RuntimeMaxSec=1800",
             "-p",
@@ -285,33 +365,167 @@ async fn execute(db: &Store, t: &Task) -> Result<String, String> {
         }
     })
 }
-pub async fn work(db: Store) {
-    loop {
-        let Ok(Some(task)) = db.next_command() else {
-            tokio::time::sleep(Duration::from_millis(500)).await;
-            continue;
-        };
-        let id = task.job.id;
-        let result = tokio::select! {
-          value=tokio::time::timeout(Duration::from_secs(2400),execute(&db,&task))=>value.unwrap_or_else(|_|Err("Runner timed out".into())),
-          _=async{while db.active(id){tokio::time::sleep(Duration::from_millis(200)).await}}=>Err("Cancelled".into())
-        };
-        let stopped = platform::guest(&["stop", &task.vm], vec![]).await.is_ok();
-        let state = if !stopped || (task.setup && result.is_err()) {
-            "Failed"
-        } else {
-            "Stopped"
-        };
-        let _ = db.0.lock().unwrap().execute(
-            "UPDATE runners SET state=? WHERE repo=?",
-            params![state, task.job.repo],
-        );
-        let value = match result {
-            Ok(out) => Ok(out),
-            Err(ref msg) => Err(("runner", msg.as_str())),
-        };
-        if db.finish(&task.job, value).is_err() {
-            eprintln!("Cannot finish runner job {id}")
+async fn stop(vm: &str) -> bool {
+    matches!(
+        tokio::time::timeout(
+            Duration::from_secs(90),
+            platform::guest(&["stop", vm], vec![])
+        )
+        .await,
+        Ok(Ok(_))
+    )
+}
+async fn cleanup(t: &Task) -> bool {
+    let script = r#"set -eu
+unit="$1"
+systemctl stop "$unit" 2>/dev/null || true
+case "$(systemctl show "$unit" --property ActiveState --value)" in inactive|failed) ;; *) exit 1 ;; esac
+if [ "$2" = docker ]; then
+  for i in {1..75}; do
+    containers=$(docker ps -aq)
+    volumes=$(docker volume ls -q)
+    networks=$(docker network ls -q --filter type=custom)
+    if [ -z "$containers$volumes$networks" ]; then exit 0; fi
+    sleep 1
+  done
+  exit 1
+fi"#;
+    matches!(
+        tokio::time::timeout(
+            Duration::from_secs(95),
+            platform::guest(
+                &[
+                    "shell",
+                    "--workdir",
+                    "/",
+                    &t.vm,
+                    "sudo",
+                    "bash",
+                    "-ec",
+                    script,
+                    "cleanup",
+                    &format!("mergeyard-{}.service", t.job.id),
+                    if t.docker { "docker" } else { "normal" }
+                ],
+                vec![]
+            )
+        )
+        .await,
+        Ok(Ok(_))
+    )
+}
+async fn run_slot(db: Store, task: Task) -> bool {
+    let id = task.job.id;
+    let mut result = tokio::select! {
+      value=tokio::time::timeout(Duration::from_secs(2400),execute(&db,&task))=>value.unwrap_or_else(|_|Err("Runner timed out".into())),
+      _=async{while db.active(id){tokio::time::sleep(Duration::from_millis(200)).await}}=>Err("Cancelled".into())
+    };
+    let clean = if task.setup {
+        result.is_ok()
+    } else {
+        cleanup(&task).await
+    };
+    if !clean && result.is_ok() {
+        result = Err("Runner cleanup could not be verified. Check the VM before setup.".into())
+    }
+    let saved = clean && db.release(&task, &result).is_ok();
+    let value = match result {
+        Ok(out) => Ok(out),
+        Err(ref msg) => Err(("runner", msg.as_str())),
+    };
+    db.finish(&task.job, value).is_ok() && clean && saved
+}
+async fn machine(db: Store, vm: String) {
+    let Ok(Some(first)) = db.reserve(&vm) else {
+        return;
+    };
+    let mut jobs = tokio::task::JoinSet::new();
+    let mut clean = true;
+    match tokio::time::timeout(Duration::from_secs(900), start(&vm)).await {
+        Ok(Ok(())) => {
+            jobs.spawn(run_slot(db.clone(), first));
         }
+        other => {
+            let message = if other.is_err() {
+                "VM start timed out"
+            } else {
+                "VM startup failed. Check Lima, disk and virtualization."
+            };
+            let _ = db.finish(&first.job, Err(("runner", message)));
+            clean = false
+        }
+    }
+    while !jobs.is_empty() {
+        if clean && let Ok(Some(task)) = db.reserve(&vm) {
+            jobs.spawn(run_slot(db.clone(), task));
+            continue;
+        }
+        tokio::select! {
+           done=jobs.join_next()=>{clean &= matches!(done,Some(Ok(true)))},
+           _=tokio::time::sleep(Duration::from_millis(300))=>{}
+        }
+    }
+    let stopped = stop(&vm).await;
+    let _ = db.stopped(&vm, stopped && clean);
+}
+pub async fn work(db: Store) {
+    for vm in db.machines(true).unwrap_or_default() {
+        let _ = stop(&vm).await;
+        let _ = db.stopped(&vm, false);
+    }
+    let capacity = platform::capacity();
+    let mut running = std::collections::HashMap::<String, tokio::task::JoinHandle<()>>::new();
+    loop {
+        running.retain(|_, handle| !handle.is_finished());
+        for vm in db.machines(false).unwrap_or_default() {
+            if running.contains_key(&vm) {
+                continue;
+            }
+            if running.len() >= capacity {
+                let _=db.0.lock().unwrap().execute("UPDATE runs SET result='Waiting for 8 GiB host capacity' WHERE state='Queued' AND repo=(SELECT repo FROM runners WHERE vm=?) AND id IN(SELECT run FROM commands) AND result IS NOT 'Waiting for 8 GiB host capacity'",[vm]);
+                continue;
+            }
+            running.insert(vm.clone(), tokio::spawn(machine(db.clone(), vm)));
+        }
+        tokio::time::sleep(Duration::from_millis(300)).await
+    }
+}
+#[cfg(test)]
+mod tests {
+    use super::*;
+    #[test]
+    fn reservations_block_setup_and_preserve_the_next_job() {
+        let db = Store::init(rusqlite::Connection::open_in_memory().unwrap()).unwrap();
+        db.0.lock().unwrap().execute_batch("INSERT INTO projects VALUES('a/b',0); INSERT INTO runners VALUES('a/b','test','Stopped'); INSERT INTO limits VALUES('a/b',2,800);").unwrap();
+        for n in 1..=5 {
+            let trial = Trial {
+                repo: "a/b".into(),
+                number: n,
+                key: format!("test-key-{n}"),
+            };
+            db.command(Request {
+                trial,
+                setup: false,
+                docker: n == 4,
+                approve: true,
+            })
+            .unwrap();
+        }
+        let first = db.reserve("test").unwrap().unwrap();
+        let second = db.reserve("test").unwrap().unwrap();
+        assert!(db.reserve("test").unwrap().is_none());
+        db.cancel(first.job.id).unwrap();
+        assert!(db.reserve("test").unwrap().is_none());
+        db.release(&first, &Err("cancelled".into())).unwrap();
+        let third = db.reserve("test").unwrap().unwrap();
+        assert!(db.reserve("test").unwrap().is_none());
+        for task in [second, third] {
+            db.release(&task, &Ok(String::new())).unwrap()
+        }
+        let docker = db.reserve("test").unwrap().unwrap();
+        assert!(docker.docker);
+        assert!(db.reserve("test").unwrap().is_none());
+        db.release(&docker, &Ok(String::new())).unwrap();
+        assert_eq!(db.reserve("test").unwrap().unwrap().job.number, 5)
     }
 }

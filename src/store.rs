@@ -37,6 +37,9 @@ pub struct Job {
 impl Store {
     pub fn open() -> Result<Self> {
         let db = Connection::open(platform::home().join("mergeyard.db"))?;
+        Self::init(db)
+    }
+    pub(crate) fn init(db: Connection) -> Result<Self> {
         if db.query_row("PRAGMA user_version", [], |row| row.get::<_, i64>(0))? > 1 {
             return Err(rusqlite::Error::InvalidQuery);
         }
@@ -45,6 +48,9 @@ impl Store {
           CREATE TABLE IF NOT EXISTS runs(id INTEGER PRIMARY KEY, repo TEXT NOT NULL REFERENCES projects, number INTEGER NOT NULL, request TEXT UNIQUE NOT NULL, sha TEXT, title TEXT, state TEXT NOT NULL, result TEXT, created INTEGER NOT NULL DEFAULT(unixepoch()), updated INTEGER NOT NULL DEFAULT(unixepoch()));
           CREATE TABLE IF NOT EXISTS problems(repo TEXT,code TEXT,detail TEXT,run INTEGER REFERENCES runs,hits INTEGER NOT NULL DEFAULT 1,PRIMARY KEY(repo,code));
           CREATE TABLE IF NOT EXISTS runners(repo TEXT PRIMARY KEY,vm TEXT NOT NULL UNIQUE,state TEXT NOT NULL);
+          CREATE TABLE IF NOT EXISTS limits(repo TEXT PRIMARY KEY,maximum INTEGER DEFAULT 3, peak INTEGER DEFAULT 0);
+          CREATE TABLE IF NOT EXISTS reservations(run INTEGER PRIMARY KEY,memory INTEGER NOT NULL,cpu INTEGER NOT NULL,exclusive INTEGER NOT NULL);
+          CREATE TABLE IF NOT EXISTS docker_jobs(run INTEGER PRIMARY KEY);
           CREATE TABLE IF NOT EXISTS commands(run INTEGER PRIMARY KEY,setup INTEGER NOT NULL);
           CREATE TABLE IF NOT EXISTS policies(repo TEXT PRIMARY KEY,enabled INTEGER NOT NULL,version INTEGER NOT NULL DEFAULT 1,seeded INTEGER NOT NULL DEFAULT 0,error TEXT);
           CREATE TABLE IF NOT EXISTS seen(repo TEXT,number INTEGER,sha TEXT, PRIMARY KEY(repo,number,sha));
@@ -56,7 +62,7 @@ impl Store {
           PRAGMA user_version=1;
           CREATE TABLE IF NOT EXISTS decisions(id INTEGER PRIMARY KEY,run INTEGER,decision TEXT,created INTEGER DEFAULT(unixepoch()));
           UPDATE runs SET state='Queued' WHERE state IN ('Preparing','Reviewing') AND id IN (SELECT run FROM automatic);
-           UPDATE runs SET state='Interrupted',result='Service restarted. Retry this review.' WHERE state IN ('Preparing','Reviewing');")?;
+           UPDATE runs SET state='Interrupted',result='Service restarted. Check the runner and retry.' WHERE state IN ('Preparing','Reviewing');")?;
         Ok(Self(Arc::new(Mutex::new(db))))
     }
     pub fn enqueue(&self, trial: &Trial) -> Result<Option<i64>> {
@@ -155,8 +161,8 @@ impl Store {
         };
         Ok(
             json!({"cursor":db.query_row("SELECT coalesce(max(seq),0) FROM events",[],|r|r.get::<_,i64>(0))?,
-         "projects":query("SELECT repo,publish,enabled,seeded,error,runners.state AS runner FROM projects LEFT JOIN policies USING(repo) LEFT JOIN runners USING(repo) ORDER BY repo")?,
-         "runs":query("SELECT id,repo,number,title,sha,state,result,created,updated,(SELECT setup FROM commands WHERE run=id) AS setup,(SELECT state FROM effects WHERE run=id) AS delivery,EXISTS(SELECT 1 FROM automatic WHERE run=id) AS automatic FROM runs ORDER BY id DESC LIMIT 200")?,
+         "projects":query("SELECT repo,publish,enabled,seeded,error,runners.state AS runner, coalesce(maximum,3) AS slots,peak FROM projects LEFT JOIN limits USING(repo) LEFT JOIN policies USING(repo) LEFT JOIN runners USING(repo) ORDER BY repo")?,
+         "runs":query("SELECT id,repo,number,title,sha,state,result,created,updated,(SELECT memory FROM reservations WHERE run=id) AS memory,(SELECT cpu FROM reservations WHERE run=id) AS cpu,(SELECT setup FROM commands WHERE run=id) AS setup,(SELECT state FROM effects WHERE run=id) AS delivery,EXISTS(SELECT 1 FROM automatic WHERE run=id) AS automatic FROM runs ORDER BY id DESC LIMIT 200")?,
          "problems":query("SELECT p.*,r.number,(SELECT setup FROM commands WHERE run=r.id) AS setup,EXISTS(SELECT 1 FROM automatic WHERE run=r.id) AS automatic,(SELECT state FROM effects WHERE run=r.id) AS delivery FROM problems p JOIN runs r ON r.id=p.run ORDER BY run DESC")?}),
         )
     }

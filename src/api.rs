@@ -11,10 +11,17 @@ use axum::{
 use serde_json::{Value, json};
 use std::time::{Duration, Instant};
 pub async fn snapshot(State(app): State<App>) -> Result<Json<Value>, StatusCode> {
-    app.db
+    let mut snapshot = app
+        .db
         .snapshot()
-        .map(Json)
-        .map_err(|_| StatusCode::INTERNAL_SERVER_ERROR)
+        .map_err(|_| StatusCode::INTERNAL_SERVER_ERROR)?;
+    for p in snapshot["projects"].as_array_mut().unwrap() {
+        p["docker"] = json!(
+            crate::review::setting("MERGEYARD_TRUSTED_DOCKER_REPO").as_deref()
+                == p["repo"].as_str()
+        );
+    }
+    Ok(Json(snapshot))
 }
 pub async fn trial(
     State(app): State<App>,
@@ -88,6 +95,13 @@ pub async fn command(
     State(app): State<App>,
     Json(data): Json<crate::runner::Request>,
 ) -> Result<Json<Value>, StatusCode> {
+    if data.docker
+        && (data.setup
+            || crate::review::setting("MERGEYARD_TRUSTED_DOCKER_REPO").as_deref()
+                != Some(&data.trial.repo))
+    {
+        return Err(StatusCode::FORBIDDEN);
+    }
     if !data.approve || (data.setup != (data.trial.number == 0)) {
         return Err(StatusCode::BAD_REQUEST);
     }
@@ -102,4 +116,14 @@ pub async fn command(
         .map_err(|_| StatusCode::INTERNAL_SERVER_ERROR)?
         .ok_or(StatusCode::CONFLICT)?;
     Ok(Json(json!({"id":id})))
+}
+pub async fn limit(State(app): State<App>, Json(data): Json<Value>) -> StatusCode {
+    let (Some(repo), Some(max @ 1..=3)) = (data["repo"].as_str(), data["max"].as_u64()) else {
+        return StatusCode::BAD_REQUEST;
+    };
+    if app.db.limit(repo, max as u32).is_ok() {
+        StatusCode::NO_CONTENT
+    } else {
+        StatusCode::INTERNAL_SERVER_ERROR
+    }
 }
