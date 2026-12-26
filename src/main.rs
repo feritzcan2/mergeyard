@@ -7,6 +7,7 @@ mod edits;
 mod feed;
 mod platform;
 mod projects;
+mod proposal;
 mod publication;
 mod review;
 mod runner;

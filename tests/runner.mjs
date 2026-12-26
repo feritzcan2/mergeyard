@@ -30,7 +30,8 @@ test("P07 — real VM, mock GitHub tarball, restore, build and test", async (t) 
   const pkg = execFileSync("zip", ["-q", "-", "Fixture.Lib.nuspec"], {
     cwd: dir,
   });
-  const retry = process.env.MERGEYARD_WORKFLOW === "retry";
+  const proposal = process.env.MERGEYARD_WORKFLOW === "proposal";
+  const retry = proposal || process.env.MERGEYARD_WORKFLOW === "retry";
   const write = retry || process.env.MERGEYARD_WORKFLOW === "write";
   const stale = process.env.MERGEYARD_WORKFLOW === "stale";
   let archived = false,
@@ -87,6 +88,12 @@ test("P07 — real VM, mock GitHub tarball, restore, build and test", async (t) 
         { maxBuffer: 128 * 1024 * 1024 },
       )
     : execFileSync("/usr/bin/tar", ["-czf", "-", "-C", dir, "repo"]);
+  const root = "d".repeat(40),
+    blob = "e".repeat(40),
+    tip = "f".repeat(40);
+  let ref,
+    remote,
+    approved = false;
   const mock = createServer(async (req, res) => {
     if (req.url.startsWith("/feed/")) {
       if (
@@ -182,9 +189,64 @@ test("P07 — real VM, mock GitHub tarball, restore, build and test", async (t) 
       user: { login: "alice" },
       changed_files: 1,
       base: { sha: "b".repeat(40) },
-      head: { sha, repo: { full_name: "org/repo" } },
+      head: { sha, ref: "feature", repo: { full_name: "org/repo" } },
     };
-    if (req.url.includes("/pulls?")) return send(opened ? [pr] : []);
+    if (proposal && req.headers.authorization === "Bearer publish-fixture") {
+      const path = req.url.replace("/repos/org/repo", "");
+      if (req.method === "POST") {
+        let text = "";
+        for await (const buf of req) text += buf;
+        const body = JSON.parse(text);
+        if (path === "/git/trees") {
+          assert.equal(body.base_tree, root);
+          assert.equal(
+            body.tree[0].content,
+            "public class Broken { public int Value => 1; }",
+          );
+          return send({ sha: blob });
+        }
+        if (path === "/git/commits") {
+          assert.deepEqual(body.parents, [sha]);
+          return send({ sha: tip });
+        }
+        if (path === "/git/refs") {
+          assert.equal(body.sha, tip);
+          assert.match(body.ref, /^refs[/]heads[/]mergeyard[/]1-/);
+          ref = body.ref.slice(11);
+          return send({});
+        }
+        assert.equal(path, "/pulls");
+        assert.equal(body.base, "feature");
+        assert.equal(body.head, ref);
+        assert.ok(body.draft);
+        remote = {
+          ...pr,
+          number: 17,
+          body: body.body,
+          base: { ref: "feature" },
+          head: { ...pr.head, ref, sha: tip },
+        };
+        return res.destroy();
+      }
+      if (path === "/git/commits/" + sha) return send({ tree: { sha: root } });
+      if (path === "/git/trees/" + root)
+        return send({
+          tree: [
+            { type: "blob", path: "Broken.cs", mode: "100644", sha: blob },
+          ],
+        });
+      if (path === "/git/blobs/" + blob)
+        return send({
+          content: Buffer.from(
+            "public class Broken { missing\r\nsyntax }",
+          ).toString("base64"),
+        });
+      if (path === "/git/ref/heads/" + ref)
+        return send({ object: { type: "commit", sha: tip } });
+      if (path.includes("state=all")) return send([remote]);
+    }
+    if (req.url.includes("/pulls?"))
+      return send(opened ? (remote ? [pr, remote] : [pr]) : []);
     if (req.url.includes("/files"))
       return send([{ filename: "Test.cs", patch: "+// test" }]);
     if (stale && archived) {
@@ -214,6 +276,7 @@ test("P07 — real VM, mock GitHub tarball, restore, build and test", async (t) 
       "http://127.0.0.1:" + mock.address().port + "/feed/",
     MERGEYARD_TRUSTED_DOCKER_REPO: docker ? "org/repo" : "",
     MERGEYARD_GITHUB_TOKEN: "test",
+    MERGEYARD_GITHUB_WRITE_TOKEN: proposal ? "publish-fixture" : "",
     MERGEYARD_ANTHROPIC_KEY: "fixture",
     MERGEYARD_MODEL: "fixture",
     MERGEYARD_TEST_LIMA_HOME: resolve("target/lima"),
@@ -377,7 +440,17 @@ test("P07 — real VM, mock GitHub tarball, restore, build and test", async (t) 
                           ? { retry: { target: "review", limit: 2 } }
                           : {}),
                         project: api.options.env.MERGEYARD_TEST_PROJECT,
+                        yes: proposal ? "publish" : null,
                       },
+                      ...(proposal
+                        ? [
+                            {
+                              id: "publish",
+                              agent: "proposal",
+                              name: "Draft PR",
+                            },
+                          ]
+                        : []),
                     ],
                   },
           },
@@ -390,7 +463,7 @@ test("P07 — real VM, mock GitHub tarball, restore, build and test", async (t) 
       (
         await api.post(
           "/api/v1/policy",
-          { repo, watch: true, publish: false },
+          { repo, watch: true, publish: proposal },
           cookie,
         )
       ).status,
@@ -447,6 +520,40 @@ test("P07 — real VM, mock GitHub tarball, restore, build and test", async (t) 
           "Build failed as expected. No branch reached administrator gate.",
         );
         break;
+      }
+      if (proposal) {
+        if (runs[0].step !== "publish") continue;
+        if (runs[0].state === "Awaiting approval" && !approved) {
+          const path = "/api/v1/runs/" + runs[0].id + "/answer";
+          assert.equal(writes, 0);
+          assert.equal(
+            (await api.post(path, { sha, yes: true }, cookie)).status,
+            409,
+          );
+          assert.equal(
+            (await api.post(path, { sha, yes: true, proposal: true }, cookie))
+              .status,
+            204,
+          );
+          assert.equal(
+            (await api.post(path, { sha, yes: true, proposal: true }, cookie))
+              .status,
+            409,
+          );
+          approved = true;
+        }
+        if (runs[0].state === "Done") {
+          assert.match(runs[0].result, /Draft PR #17/);
+          assert.equal(writes, 4);
+          await delay(2500);
+          assert.equal((await snap()).runs.length, 8);
+          assert.equal(writes, 4);
+          console.log(
+            "Approved draft, lost response reconciled, no duplicate or self-trigger",
+          );
+          break;
+        }
+        continue;
       }
       if (retry) {
         if (
@@ -525,7 +632,7 @@ test("P07 — real VM, mock GitHub tarball, restore, build and test", async (t) 
           r.parent &&
           r.state === (broken || custom ? "Awaiting approval" : "Done"),
       ).length,
-      stale ? 0 : retry ? 5 : 1,
+      stale ? 0 : proposal ? 6 : retry ? 5 : 1,
     );
   } else await run(false);
   if (!sample && !custom) assert(packages > 0);

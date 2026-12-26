@@ -109,6 +109,22 @@ test("browser — pair, trial, access problem and successful retry", async (t) =
     await page.getByLabel("Source path").inputValue(),
     "src/Invoice.cs",
   );
+  await page.getByText("Add step").click();
+  await page.getByLabel("Step 4 name").fill("Propose verified changes");
+  await page.getByLabel("Agent for step 4").selectOption("proposal");
+  await page
+    .getByLabel("yes after step 1")
+    .selectOption({ label: "Propose verified changes" });
+  page.once("dialog", (dialog) => dialog.accept());
+  await page.getByText("Save workflow").click();
+  await page.getByText(/v3 · Automation off/).waitFor();
+  await page.reload();
+  await page.getByRole("button", { name: "Workflow", exact: true }).click();
+  assert.equal(
+    await page.getByLabel("Agent for step 4").inputValue(),
+    "proposal",
+  );
+  assert.equal(await page.getByLabel("yes after step 4").count(), 0);
   await page.screenshot({ path: "target/workflow.png" });
   await page.getByRole("button", { name: "Members" }).click();
   await page.getByLabel("Viewer name").fill("QA viewer");

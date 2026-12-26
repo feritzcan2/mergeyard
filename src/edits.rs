@@ -61,9 +61,10 @@ struct Replacement {
 }
 #[derive(Serialize, Deserialize)]
 pub struct Edit {
-    path: String,
-    before: String,
-    after: String,
+    pub path: String,
+    pub before: String,
+    pub after: String,
+    pub source: String,
 }
 impl Store {
     pub fn inherited_edits(&self, id: i64) -> Result<Vec<Edit>, String> {
@@ -94,6 +95,14 @@ impl Store {
             .map_err(|_| "Cannot save draft")?;
         Ok(())
     }
+}
+pub fn fingerprint(text: &str) -> String {
+    use ring::digest::{SHA256, digest};
+    digest(&SHA256, text.replace("\r\n", "\n").as_bytes())
+        .as_ref()
+        .iter()
+        .map(|b| format!("{b:02x}"))
+        .collect()
 }
 pub async fn propose(
     job: &Job,
@@ -171,10 +180,12 @@ pub async fn propose(
         || edit.before == edit.after
         || source.matches(&edit.before).count() != 1
         || edit.after.contains('\0')
+        || edit.after.chars().chain(edit.before.chars()).any(|c|matches!(c,'\u{061c}'|'\u{200e}'|'\u{200f}'|'\u{202a}'..='\u{202e}'|'\u{2066}'..='\u{2069}'))
     {
         return Err("The proposed replacement is ambiguous or unchanged".into());
     }
     Ok(Edit {
+        source: fingerprint(&source),
         path: step.path.clone(),
         before: edit.before,
         after: edit.after,

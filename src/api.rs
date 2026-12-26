@@ -142,9 +142,16 @@ pub async fn draft(State(app): State<App>, Path(id): Path<i64>) -> Result<Json<V
         "SELECT body FROM drafts JOIN runs ON run=id WHERE run=? AND state IN ('Done','Awaiting approval')",
         [id],|row|row.get::<_,String>(0)).optional().map_err(|_|StatusCode::INTERNAL_SERVER_ERROR)?;
     match body {
-        Some(text) => serde_json::from_str(&text)
-            .map(Json)
-            .map_err(|_| StatusCode::INTERNAL_SERVER_ERROR),
+        Some(text) => {
+            let changes: Vec<crate::edits::Edit> =
+                serde_json::from_str(&text).map_err(|_| StatusCode::INTERNAL_SERVER_ERROR)?;
+            Ok(Json(json!(
+                changes
+                    .iter()
+                    .map(|c| json!({"path":c.path,"before":c.before,"after":c.after}))
+                    .collect::<Vec<_>>()
+            )))
+        }
         None => Ok(Json(json!([]))),
     }
 }

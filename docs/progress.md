@@ -97,3 +97,13 @@ The editor allows one optional retry path per workflow. The author chooses its s
 - node --test tests/browser.mjs saved a Write path and a two-retry route, reloaded and verified both in Chrome.
 - MERGEYARD_WORKFLOW=retry node --test tests/runner.mjs passed in a real VM. Two compile failures, two successive edits to one file and a passing test, one SHA, zero GitHub writes. The model and GitHub used local fixtures.
 - After Fable's review PR reads retry temporary failures twice. MERGEYARD_WORKFLOW=stale node --test tests/runner.mjs passed in the VM with a simulated 503 after download, then a different head. The old run became Superseded with no child.
+
+### 5G · Administrator-approved draft PRs
+
+An optional terminal step can follow the Yes edge of a VM command or .NET check. The author connects the steps. A draft, an enabled project publication policy and explicit administrator approval are required. The server verifies the approved draft digest, source file fingerprints and Git tree modes, creates a commit based on the pinned head, creates a new unique ref and requests a draft PR targeting the source branch. Existing refs are never updated. Generated heads, branches and PRs are excluded from polling. Each original PR allows three proposals and each head at most one. A push can start repository CI. Admins must review the changes and repository permissions.
+
+Fable reviewed 5G. Recovery now includes a human-authorized retry, lookup of closed and open PRs, and an option to abandon tracking. A missing ref can be created again using its reserved name and recorded commit. Ambiguous results never cause an automatic second PR creation. Concurrent third-party changes between the last check and PR creation are still possible. No live GitHub write or CI has been performed.
+
+- pnpm check, pnpm test (5 Rust, 11 service tests), browser and tabs passed. Chrome saved and reopened the final approval step.
+- MERGEYARD_WORKFLOW=proposal node --test tests/runner.mjs passed in a real Lima VM with local model, feed and GitHub fixtures. Two incremental fixes, a passing test, explicit approval, simulated response loss, one draft PR and no self-trigger.
+- tests/proposal.test.mjs seeds the persisted phases Pending, Ref and Pull, kills the engine during recovery and resumes the same operation. It also checks read-only lookup after an uncertain delivery and rejection of altered draft data. The graph rejects initial, read-only and No-edge publication.

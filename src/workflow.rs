@@ -15,6 +15,7 @@ pub enum Agent {
     Write,
     Command,
     Approval,
+    Proposal,
 }
 
 #[derive(Clone, Deserialize, Serialize, Debug)]
@@ -112,6 +113,20 @@ impl Flow {
                             && s.project.is_empty()
                             && !s.instructions.trim().is_empty()
                             && !s.instructions.contains('\0')
+                    }
+                    Agent::Proposal => {
+                        !s.publish
+                            && s.project.is_empty()
+                            && s.instructions.is_empty()
+                            && s.yes.is_none()
+                            && s.no.is_none()
+                            && s.retry.is_none()
+                            && s.id != self.entry
+                            && self.steps.iter().all(|other| {
+                                other.no.as_ref() != Some(&s.id)
+                                    && (other.yes.as_ref() != Some(&s.id)
+                                        || matches!(other.agent, Agent::Dotnet | Agent::Command))
+                            })
                     }
                     Agent::Approval => {
                         !s.publish && s.project.is_empty() && !s.instructions.trim().is_empty()
@@ -230,6 +245,9 @@ fn bind(
     if !step.publish {
         tx.execute("UPDATE automatic SET publish=0 WHERE run=?", [id])?;
     }
+    if step.agent == Agent::Proposal {
+        crate::proposal::bind(tx, id)?;
+    }
     if step.agent == Agent::Approval {
         tx.execute(
             "UPDATE runs SET state='Awaiting approval',result=? WHERE id=?",
@@ -332,6 +350,8 @@ pub fn advance(tx: &Transaction<'_>, job: &Job, yes: bool) -> rusqlite::Result<(
 
 #[derive(Deserialize)]
 pub struct Answer {
+    #[serde(default)]
+    proposal: bool,
     sha: String,
     yes: bool,
 }
@@ -397,6 +417,17 @@ async fn record_answer(
         "INSERT INTO approvals(run,device,sha,answer) VALUES(?,?,?,?)",
         params![id, device, input.sha, input.yes],
     )?;
+    let proposal: bool = tx.query_row(
+        "SELECT agent='proposal' FROM step_info WHERE run_id=?",
+        [id],
+        |r| r.get(0),
+    )?;
+    if proposal
+        && input.yes
+        && (!input.proposal || !crate::proposal::enqueue(&tx, &job, &input.sha, &pr)?)
+    {
+        return Ok(StatusCode::CONFLICT);
+    }
     advance(&tx, &job, input.yes)?;
     tx.commit()?;
     Ok(StatusCode::NO_CONTENT)
@@ -444,7 +475,7 @@ impl Store {
         let Some(step) = flow.find(&data.step) else {
             return Ok(None);
         };
-        if step.agent == Agent::Approval
+        if matches!(step.agent, Agent::Approval | Agent::Proposal)
             || matches!(step.agent, Agent::Dotnet | Agent::Command | Agent::Write) && !data.approve
         {
             return Ok(None);

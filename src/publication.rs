@@ -58,7 +58,13 @@ impl Store {
         let count=match decision{
            "delivered"=>tx.execute("UPDATE effects SET state='Confirmed' WHERE run=? AND state='Uncertain'",[id])?,
            "retry"=>tx.execute("UPDATE effects SET state=CASE state WHEN 'Uncertain' THEN 'Recheck' ELSE 'Pending' END WHERE run=? AND state IN ('Uncertain','Failed')",[id])?,
-           "resume"=>tx.execute("UPDATE runs SET state='Queued',result=NULL WHERE id=? AND state IN ('Blocked','Interrupted') AND (id NOT IN (SELECT run FROM commands) OR EXISTS(SELECT 1 FROM runners WHERE repo=runs.repo AND state IN ('Stopped','Ready','Busy'))) AND EXISTS (SELECT 1 FROM automatic a JOIN policies p ON p.repo=runs.repo WHERE a.run=runs.id AND p.enabled AND p.version=a.version)",[id])?,
+           "lookup"|"abandon"|"retry-proposal"=>{
+               let lookup=decision!="abandon";
+               let n=tx.execute("UPDATE proposals SET stage=? WHERE run=? AND stage='Check'",params![if decision=="retry-proposal"{"Retry"}else if lookup{"Lookup"}else{"Abandoned"},id])?;
+               if n==1{tx.execute("UPDATE runs SET state=?,result=? WHERE id=?",params![if lookup{"Publishing"}else{"Cancelled"},if lookup{"Checking GitHub"}else{"Tracking stopped by administrator."},id])?;}
+               n
+           },
+           "resume"=>tx.execute("UPDATE runs SET state='Queued',result=NULL WHERE id=? AND id NOT IN(SELECT run FROM proposals) AND state IN ('Blocked','Interrupted') AND (id NOT IN (SELECT run FROM commands) OR EXISTS(SELECT 1 FROM runners WHERE repo=runs.repo AND state IN ('Stopped','Ready','Busy'))) AND EXISTS (SELECT 1 FROM automatic a JOIN policies p ON p.repo=runs.repo WHERE a.run=runs.id AND p.enabled AND p.version=a.version)",[id])?,
            _=>0,
         };
         if count == 0 {
@@ -110,6 +116,7 @@ impl Store {
                 {
                     continue;
                 }
+                if tx.query_row("SELECT EXISTS(SELECT 1 FROM proposals WHERE repo=? AND (branch=? OR tip=? OR remote=?))",params![repo,pr["head"]["ref"].as_str(),sha,n],|r|r.get::<_,bool>(0))?{continue}
                 if tx.execute(
                     "INSERT OR IGNORE INTO seen VALUES(?,?,?)",
                     params![repo, n, sha],
@@ -316,6 +323,9 @@ pub async fn work(db: Store) {
         .unwrap();
     let mut next = std::collections::HashMap::new();
     loop {
+        if crate::proposal::work(&db, &client).await.is_err() {
+            eprintln!("Cannot record draft PR status");
+        }
         if let Ok(items) = db.pending() {
             for e in items {
                 if publish(&client, &db, e).await.is_err() {

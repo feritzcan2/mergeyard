@@ -2,7 +2,7 @@ import { useState } from "react";
 type Step = {
   id: string;
   name: string;
-  agent: "read" | "dotnet" | "approval" | "command" | "write";
+  agent: "read" | "dotnet" | "approval" | "command" | "write" | "proposal";
   path?: string;
   instructions: string;
   project: string;
@@ -43,6 +43,14 @@ function valid(graph: Graph) {
     if (
       !step ||
       !step.name.trim() ||
+      (step.agent === "proposal" &&
+        (graph.entry === id ||
+          graph.steps.some(
+            (t) =>
+              t.no === id ||
+              t.retry?.target === id ||
+              (t.yes === id && t.agent !== "command" && t.agent !== "dotnet"),
+          ))) ||
       (step.agent === "write" && !step.path?.trim()) ||
       ((step.agent === "write" ||
         step.agent === "approval" ||
@@ -228,6 +236,9 @@ export function Workflow({
                       onChange={(e) =>
                         modify(s.id, {
                           agent: e.target.value as Step["agent"],
+                          ...(e.target.value === "proposal"
+                            ? { yes: null, no: null, retry: undefined }
+                            : {}),
                           path: "",
                           project: "",
                           instructions: "",
@@ -236,6 +247,9 @@ export function Workflow({
                       }
                     >
                       <option value="read">Read · Analyze PR</option>
+                      <option value="proposal">
+                        Open draft PR · Admin approval
+                      </option>
                       <option value="approval">Human · Admin decision</option>
                       <option value="write">Write · Draft an edit</option>
                       <option value="command">Run · Custom command</option>
@@ -312,6 +326,13 @@ export function Workflow({
                         Keep secrets out of the script.
                       </small>
                     </label>
+                  ) : s.agent === "proposal" ? (
+                    <small>
+                      Connect the Yes path of a command or test that checks a
+                      draft. An administrator reviews the changes before
+                      MergeYard opens a draft PR against the source branch.
+                      Publication must be enabled.
+                    </small>
                   ) : s.agent === "approval" ? (
                     <label>
                       Question for the administrator
@@ -347,32 +368,34 @@ export function Workflow({
                       Run alone for fixed ports
                     </label>
                   )}
-                  {(["yes", "no"] as const).map((key) => (
-                    <label key={key} className={key}>
-                      {key === "yes"
-                        ? "Yes"
-                        : s.retry
-                          ? "No after retries"
-                          : "No"}
-                      <select
-                        aria-label={key + " after step " + (i + 1)}
-                        value={s[key] || ""}
-                        onChange={(e) =>
-                          modify(s.id, { [key]: e.target.value || null })
-                        }
-                      >
-                        <option value="">End</option>
-                        {graph.steps
-                          .filter((t) => t.id !== s.id)
-                          .map((t) => (
-                            <option key={t.id} value={t.id}>
-                              {t.name}
-                            </option>
-                          ))}
-                      </select>
-                    </label>
-                  ))}
-                  {(s.retry || !graph.steps.some((t) => t.retry)) &&
+                  {s.agent !== "proposal" &&
+                    (["yes", "no"] as const).map((key) => (
+                      <label key={key} className={key}>
+                        {key === "yes"
+                          ? "Yes"
+                          : s.retry
+                            ? "No after retries"
+                            : "No"}
+                        <select
+                          aria-label={key + " after step " + (i + 1)}
+                          value={s[key] || ""}
+                          onChange={(e) =>
+                            modify(s.id, { [key]: e.target.value || null })
+                          }
+                        >
+                          <option value="">End</option>
+                          {graph.steps
+                            .filter((t) => t.id !== s.id)
+                            .map((t) => (
+                              <option key={t.id} value={t.id}>
+                                {t.name}
+                              </option>
+                            ))}
+                        </select>
+                      </label>
+                    ))}
+                  {s.agent !== "proposal" &&
+                    (s.retry || !graph.steps.some((t) => t.retry)) &&
                     graph.steps.length > 1 && (
                       <>
                         <label>
@@ -432,9 +455,11 @@ export function Workflow({
                           : "No"}
                     </button>
                   )}
-                  {!dirty && s.agent !== "approval" && (
-                    <button onClick={() => trial(s)}>Try this step</button>
-                  )}
+                  {!dirty &&
+                    s.agent !== "proposal" &&
+                    s.agent !== "approval" && (
+                      <button onClick={() => trial(s)}>Try this step</button>
+                    )}
                   <button onClick={() => remove(s.id)}>Remove step</button>
                 </div>
               );

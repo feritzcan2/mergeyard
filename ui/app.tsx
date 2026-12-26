@@ -8,7 +8,7 @@ declare global {
     mergeyardReady?: Promise<void>;
   }
 }
-function Draft({ id }: { id: number }) {
+function Draft({ id, approve }: { id: number; approve?: () => void }) {
   const [changes, setChanges] = useState<
     { path: string; before: string; after: string }[]
   >([]);
@@ -44,6 +44,21 @@ function Draft({ id }: { id: number }) {
           <pre>{change.after}</pre>
         </div>
       ))}
+      {approve && (
+        <button
+          className="primary"
+          onClick={() => {
+            if (
+              confirm(
+                "Create a branch and open a draft PR? This may trigger repository CI with access to secrets.",
+              )
+            )
+              approve();
+          }}
+        >
+          Approve and open draft PR
+        </button>
+      )}
     </section>
   ) : null;
 }
@@ -492,6 +507,52 @@ function App() {
                   <button onClick={() => command(p.repo, p.number, !!p.setup)}>
                     Retry {p.setup ? "setup" : "tests"}
                   </button>
+                ) : p.agent === "proposal" ? (
+                  <div className="buttons">
+                    <button
+                      onClick={() => {
+                        if (
+                          confirm(
+                            "Check GitHub first, then retry creating the approved draft if it is missing?",
+                          )
+                        )
+                          send(
+                            "runs/" + p.run + "/decision",
+                            { decision: "retry-proposal" },
+                            () => {},
+                          );
+                      }}
+                    >
+                      Retry approved draft
+                    </button>
+                    <button
+                      onClick={() =>
+                        send(
+                          "runs/" + p.run + "/decision",
+                          { decision: "lookup" },
+                          () => {},
+                        )
+                      }
+                    >
+                      Check GitHub
+                    </button>
+                    <button
+                      onClick={() => {
+                        if (
+                          confirm(
+                            "Stop tracking this draft? Existing branches and PRs will stay on GitHub.",
+                          )
+                        )
+                          send(
+                            "runs/" + p.run + "/decision",
+                            { decision: "abandon" },
+                            () => {},
+                          );
+                      }}
+                    >
+                      Stop tracking
+                    </button>
+                  </div>
                 ) : p.automatic ? (
                   <>
                     {p.delivery === "Uncertain" && (
@@ -672,7 +733,7 @@ function App() {
                           !confirm(
                             "Start your saved workflow on future same-repository PR commits? " +
                               (mode === "publish"
-                                ? "Steps with publication enabled may post PR comments."
+                                ? "Configured steps may post PR comments or open draft PRs after approval."
                                 : "Results stay on this server."),
                           )
                         )
@@ -982,28 +1043,49 @@ function App() {
                 current.step &&
                 (current.state === "Done" ||
                   current.state === "Awaiting approval") && (
-                  <Draft key={current.id} id={current.id} />
+                  <Draft
+                    key={current.id}
+                    id={current.id}
+                    approve={
+                      current.agent === "proposal" &&
+                      current.state === "Awaiting approval"
+                        ? () =>
+                            send(
+                              "runs/" + current.id + "/answer",
+                              { sha: current.sha, yes: true, proposal: true },
+                              () => {},
+                            )
+                        : undefined
+                    }
+                  />
                 )}
               {admin && current.state === "Awaiting approval" && (
                 <div className="buttons">
-                  {[true, false].map((yes) => (
-                    <button
-                      key={String(yes)}
-                      disabled={busy}
-                      onClick={() =>
-                        send(
-                          "runs/" + current.id + "/answer",
-                          { sha: current.sha, yes },
-                          () => {},
-                        )
-                      }
-                    >
-                      {yes ? "Yes" : "No"}
-                    </button>
-                  ))}
+                  {(current.agent === "proposal" ? [false] : [true, false]).map(
+                    (yes) => (
+                      <button
+                        key={String(yes)}
+                        disabled={busy}
+                        onClick={() =>
+                          send(
+                            "runs/" + current.id + "/answer",
+                            { sha: current.sha, yes },
+                            () => {},
+                          )
+                        }
+                      >
+                        {current.agent === "proposal"
+                          ? "Decline draft"
+                          : yes
+                            ? "Yes"
+                            : "No"}
+                      </button>
+                    ),
+                  )}
                 </div>
               )}
-              {!admin ? null : current.automatic &&
+              {!admin ||
+              current.agent === "proposal" ? null : current.automatic &&
                 ["Interrupted", "Blocked"].includes(current.state) ? (
                 <button
                   disabled={busy}

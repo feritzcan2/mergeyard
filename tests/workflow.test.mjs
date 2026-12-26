@@ -95,6 +95,15 @@ test("P01/P02 — user-defined routes, pinned run and explicit answers", async (
   const c = { id: "c", name: "Inspect logging", agent: "read" };
   const edit = (version, steps, entry = "a", status = 204) =>
     send("workflows", { version, flow: { entry, steps } }, status);
+  const proposal = { id: "b", name: "Draft PR", agent: "proposal" };
+  await edit(0, [proposal], "b", 400);
+  await edit(0, [a, proposal, c], "a", 400);
+  await edit(
+    0,
+    [{ ...a, agent: "command", no: "b", yes: "c" }, proposal, c],
+    "a",
+    400,
+  );
   await edit(0, [a, b], "a", 400);
   await edit(0, [a, b, { ...c, no: "a" }], "a", 400);
   await edit(0, [a, b, c, b], "a", 400);

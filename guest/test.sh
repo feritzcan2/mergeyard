@@ -11,7 +11,7 @@ cd source
 tar --exclude='*/._*' --no-same-owner --no-same-permissions -xzf - --strip-components=1
 if [[ "$edits" != '[]' ]]; then
     CHANGES="$edits" python3 - <<'PYEDIT'
-import json, os, pathlib, stat
+import hashlib, json, os, pathlib, stat
 for change in json.loads(os.environ["CHANGES"]):
     parts = change["path"].split("/")
     path = pathlib.Path.cwd()
@@ -25,6 +25,8 @@ for change in json.loads(os.environ["CHANGES"]):
     if not stat.S_ISREG(info.st_mode) or info.st_nlink != 1 or info.st_size > 160000:
         raise SystemExit("Expected a single regular source file")
     source = path.read_bytes().decode("utf8")
+    if hashlib.sha256(source.replace("\r\n","\n").encode()).hexdigest() != change["source"]:
+        raise SystemExit("Archive source differs from the proposed file")
     before = change["before"]
     after = change["after"]
     if source.count(before) == 0:
