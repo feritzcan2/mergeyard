@@ -498,6 +498,14 @@ pub(crate) fn save_in(
         }
     }
     flow.validate()?;
+    outputs::check_names(&flow.steps, || {
+        tx.query_row(
+            "SELECT body FROM workflows WHERE repo=? AND version=?",
+            (repo, version),
+            |r| Ok(decode(r.get(0)?)?.steps),
+        )
+        .optional()
+    })?;
     flow.check_policy(tx, repo)?;
     let n = tx.execute(
         "INSERT INTO workflows(repo,version,body)
@@ -1087,6 +1095,18 @@ impl ProfileEdit {
             .as_ref()
             .map(|s| serde_json::to_string(s).unwrap());
         if let Some(step) = &self.step {
+            outputs::check_names(std::slice::from_ref(step), || {
+                tx.query_row(
+                    "SELECT body FROM profiles WHERE name=? AND version=? AND body IS NOT NULL",
+                    (&self.name, self.version),
+                    |r| {
+                        let old = serde_json::from_str(&r.get::<_, String>(0)?)
+                            .map_err(|_| rusqlite::Error::InvalidQuery)?;
+                        Ok(vec![old])
+                    },
+                )
+                .optional()
+            })?;
             if let Some(id) = &step.actor {
                 let Some(version) = tx
                     .query_row("SELECT version FROM agents WHERE id=?", [id], |r| {
