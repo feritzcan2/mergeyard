@@ -218,6 +218,7 @@ impl Edit {
                 serde_json::from_str(&old).map_err(|_| rusqlite::Error::InvalidQuery)?;
             if let Some(next) = &self.agent {
                 if old.provider != next.provider {
+                    impact.separate("Changes the Agent provider.");
                     impact.warnings.push(format!(
                         "Provider changes from {} to {}.",
                         old.provider.title(),

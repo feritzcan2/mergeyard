@@ -545,12 +545,14 @@ pub async fn apply(
     let verified = checks.verify().await;
     // A discard, a newer turn or a concurrent approval during provider checks
     // invalidates this exact request. Never consume a different preview.
-    let mut pending = {
+    let (mut pending, verified) = {
         let mut previews = app.previews.lock().unwrap();
         previews.get(&key).filter(current).ok_or_else(expired)?;
-        previews.remove(&key).unwrap()
+        // A failed provider check leaves the reviewed plan and its original
+        // deadline intact for another explicit approval.
+        let verified = verified?;
+        (previews.remove(&key).unwrap(), verified)
     };
-    let verified = verified?;
     let created = pending.plan.created().map(str::to_owned);
     let mut group = pending.plan.groups.pop_front().unwrap();
     commit(
