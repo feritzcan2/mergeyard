@@ -11,6 +11,7 @@
     (literal "/opt/homebrew/etc/openssl@3/openssl.cnf") (literal "/usr/local/etc/openssl@3/openssl.cnf")
     (subpath "/opt/homebrew/etc/ca-certificates") (subpath "/usr/local/etc/ca-certificates")
     (subpath "/opt/homebrew/Cellar") (subpath "/usr/local/Cellar")
+    (literal (param "LOGIN_KEYCHAIN"))
     (literal (param "PROGRAM")) (literal (param "REAL_PROGRAM"))
     (literal (param "NODE")) (subpath (param "PACKAGE")))
 (allow file-read-data file-write*

@@ -269,7 +269,9 @@ impl Change {
             if impact.projects.iter().any(|p| p.repo != scope.repo) {
                 impact.separate("Changes linked workflows in other projects.");
             }
-            impact.warnings.insert(0,format!("This shared definition is available to every project. {} linked workflows will change.",impact.projects.len()));
+            let count = impact.projects.len();
+            let noun = if count == 1 { "workflow" } else { "workflows" };
+            impact.warnings.insert(0, format!("This shared definition is available to every project. {count} linked {noun} will change."));
         }
         Ok(())
     }

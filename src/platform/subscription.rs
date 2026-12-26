@@ -61,6 +61,7 @@ pub struct Profile {
     program: PathBuf,
     root: PathBuf,
     dir: PathBuf,
+    keychain: Option<(PathBuf, PathBuf)>,
 }
 
 fn private(path: &Path) -> Result<()> {
@@ -110,6 +111,7 @@ impl Profile {
             program,
             root,
             dir,
+            keychain: None,
         })
     }
     pub fn linked(&self) -> bool {
@@ -191,6 +193,57 @@ impl Profile {
         }
         cmd
     }
+    // securityd checks whether the calling sandbox may read the user's
+    // login keychain. Never grant that access to a PATH substitute, to
+    // another provider, or to an arbitrary path read from user preferences.
+    async fn claude_keychain(&self, work: &Path) -> Result<Option<(PathBuf, PathBuf)>> {
+        if self.provider != Provider::Claude || !cfg!(target_os = "macos") {
+            return Ok(None);
+        }
+        let exe = self.program.canonicalize().map_err(|_| FAILED)?;
+        let signed = self.launcher(work)
+            .args(["/usr/bin/codesign","--verify","--strict",
+                   r#"-R=anchor apple generic and identifier "com.anthropic.claude-code" and certificate leaf[subject.OU] = "Q6L2SF6YDW""#])
+            .arg(&exe).status().await.map_err(|_|FAILED)?;
+        if !signed.success() {
+            if cfg!(debug_assertions)
+                && exe.starts_with(home().canonicalize().map_err(|_| PROFILE)?)
+            {
+                // Isolated fixture programs have no entitlement to the login keychain.
+                return Ok(None);
+            }
+            return Err(
+                "Cannot verify the Anthropic signature. Install the official Claude Code program.",
+            );
+        }
+        const KEYCHAIN: &str = "The Mac login keychain is not available. Open MergeYard from your normal Mac account. Do not reset the keychain.";
+        let (ok, bytes) = output(self.launcher(work).args([
+            "/usr/bin/security",
+            "default-keychain",
+            "-d",
+            "user",
+        ]))
+        .await?;
+        let path = PathBuf::from(
+            std::str::from_utf8(&bytes)
+                .map_err(|_| KEYCHAIN)?
+                .trim()
+                .trim_matches('"'),
+        );
+        let dir = PathBuf::from(env::var_os("HOME").ok_or(KEYCHAIN)?).join("Library/Keychains");
+        if !ok
+            || !path.is_absolute()
+            || path.parent() != Some(&dir)
+            || !matches!(
+                path.file_name().and_then(|v| v.to_str()),
+                Some("login.keychain-db" | "login.keychain")
+            )
+            || !path.symlink_metadata().is_ok_and(|s| s.is_file())
+        {
+            return Err(KEYCHAIN);
+        }
+        Ok(Some((exe, path)))
+    }
     pub async fn login(&self) -> Result<()> {
         if self.linked() {
             return Err("Disconnect the current account first.");
@@ -206,6 +259,7 @@ impl Profile {
         private(&self.root)?;
         private(&self.dir)?;
         let work = Work::new(&self.root)?;
+        self.claude_keychain(&work.0).await?;
         // Validate the effective account location before opening a browser.
         if self.account_in(&work.0, None).await?.is_some() {
             return Err(UNSAFE);

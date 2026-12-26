@@ -89,6 +89,11 @@ type BoundStep = {
   number: number;
 };
 type Run = BoundStep & {
+  manualChain?: number | null;
+  manualOwner?: boolean;
+  branchRoot?: string | null;
+  joinedFork?: number | null;
+  data?: Record<string, string | boolean | number> | null;
   provider?: "codex" | "claude" | null;
   personalModel?: string | null;
   assignment: string | null;
@@ -1899,6 +1904,13 @@ function App() {
                 {current.helper_version &&
                   " · Workflow v" + current.helper_version}
               </p>
+              {current.manualChain && (
+                <small>
+                  Workflow trial #{current.manualChain} · v{current.version} ·
+                  No publication
+                  {!current.manualOwner && " · Started on another device"}
+                </small>
+              )}
               {current.provider && (
                 <small>
                   Personal ·{" "}
@@ -2000,10 +2012,14 @@ function App() {
                   }
                 />
               )}
-              {admin && current.state === "Awaiting approval" && (
-                <div className="buttons">
-                  {(current.agent === "proposal" ? [false] : [true, false]).map(
-                    (yes) => (
+              {admin &&
+                (!current.manualChain || current.manualOwner) &&
+                current.state === "Awaiting approval" && (
+                  <div className="buttons">
+                    {(current.agent === "proposal"
+                      ? [false]
+                      : [true, false]
+                    ).map((yes) => (
                       <button
                         key={String(yes)}
                         disabled={busy}
@@ -2021,25 +2037,39 @@ function App() {
                             ? "Yes"
                             : "No"}
                       </button>
-                    ),
-                  )}
-                </div>
-              )}
+                    ))}
+                  </div>
+                )}
               {!admin ||
               current.agent === "proposal" ||
-              current.state === "Trial ready" ? null : current.automatic &&
+              current.state === "Trial ready" ? null : (current.automatic ||
+                  current.manualOwner) &&
+                current.agent !== "parallel" &&
                 ["Interrupted", "Blocked"].includes(current.state) ? (
                 <button
                   disabled={busy}
-                  onClick={() =>
+                  onClick={() => {
+                    if (
+                      current.manualChain &&
+                      !confirm(
+                        "Resume this trial with the original workflow and accounts? The step will check the pull request again. Nothing will be published.",
+                      )
+                    )
+                      return;
                     send(
                       "runs/" + current.id + "/decision",
                       { decision: "resume" },
                       () => {},
-                    )
-                  }
+                      current.manualChain
+                        ? () =>
+                            setError(
+                              "Resume from the original device with the same accounts connected.",
+                            )
+                        : undefined,
+                    );
+                  }}
                 >
-                  Resume workflow
+                  {current.manualChain ? "Resume trial" : "Resume workflow"}
                 </button>
               ) : [
                   "Preparing",
@@ -2047,13 +2077,16 @@ function App() {
                   "Reviewing",
                   "Queued",
                   "Awaiting approval",
-                ].includes(current.state) ? (
+                ].includes(current.state) ||
+                (current.agent === "parallel" &&
+                  current.state === "Blocked") ? (
                 <button
+                  disabled={busy}
                   onClick={() =>
                     send("runs/" + current.id + "/cancel", {}, () => {})
                   }
                 >
-                  Cancel
+                  {current.manualChain ? "Cancel trial" : "Cancel"}
                 </button>
               ) : current.assignment ? (
                 ["Blocked", "Interrupted"].includes(current.state) && (
@@ -2083,7 +2116,7 @@ function App() {
                     Retry task
                   </button>
                 )
-              ) : current.step ? (
+              ) : current.manualChain ? null : current.step ? (
                 current.agent !== "approval" &&
                 current.agent !== "wait" &&
                 current.agent !== "parallel" && (

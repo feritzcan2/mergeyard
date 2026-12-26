@@ -7,6 +7,7 @@ use tokio::io::{AsyncReadExt, AsyncWriteExt};
 
 pub(super) const TOOL: &str = "The program requested a tool. Personal requests have no tools.";
 const LIMIT: &str = "This subscription reached its usage limit. Check your plan or try later.";
+const UNREADABLE: &str = "The selected program could not read this subscription in the isolated session. Check Connections. No other provider was used.";
 const ACCOUNT: &str = "The signed-in account changed. Confirm your account again in Connections.";
 const TURN: &str =
     "The selected program did not finish. Check your sign-in, model and usage limit.";
@@ -27,6 +28,11 @@ impl Profile {
         // Claude can use macOS Keychain without gaining filesystem access
         // to the login user's home or other application profiles.
         let exe = self.program.canonicalize().map_err(|_| FAILED)?;
+        let keychain = match &self.keychain {
+            Some((program, path)) if *program == exe => path.as_path(),
+            Some(_) => return Err(UNSAFE),
+            None => Path::new("/dev/null"),
+        };
         let mut package = exe.clone();
         let mut native = exe.clone();
         if self.provider == Provider::Codex && exe.ends_with("@openai/codex/bin/codex.js") {
@@ -57,6 +63,7 @@ impl Profile {
             ("PACKAGE", &package),
             ("CODEX_NATIVE", &native),
             ("SECURITY", security),
+            ("LOGIN_KEYCHAIN", keychain),
             ("HOME", home),
             ("CONFIG", &self.dir),
         ] {
@@ -64,24 +71,21 @@ impl Profile {
                 .arg(format!("{key}={}", path.to_str().ok_or(UNSAFE)?));
         }
         cmd.args(["-p", include_str!("personal.sb")])
-            .arg(&self.program);
+            .arg(if self.keychain.is_some() {
+                &exe
+            } else {
+                &self.program
+            });
         Ok(cmd)
     }
 
     pub async fn turn(
-        &self,
+        mut self,
         expected: &str,
         model: &str,
         system: &str,
         message: &str,
     ) -> Result<String> {
-        let verify = |a: Account| {
-            if self.confirmed(&a) && a.identity == expected {
-                Ok(())
-            } else {
-                Err(ACCOUNT)
-            }
-        };
         if !self.linked() {
             return Err(ACCOUNT);
         }
@@ -89,10 +93,18 @@ impl Profile {
         // Concurrent requests cannot read one another's files or our markers.
         let home = Work::new(&self.root)?;
         let work = Work::new(&home.0)?;
+        self.keychain = self.claude_keychain(&work.0).await?;
+        let verify = |a: Account| {
+            if self.confirmed(&a) && a.identity == expected {
+                Ok(())
+            } else {
+                Err(ACCOUNT)
+            }
+        };
         // Both account checks must see exactly the same HOME, sandbox,
         // configuration and working directory as the actual request.
         let current = || self.account_in(&work.0, Some(&home.0));
-        verify(current().await?.ok_or(ACCOUNT)?)?;
+        verify(current().await?.ok_or(UNREADABLE)?)?;
         let command = self.isolated(&home.0, &work.0)?;
         let result = match self.provider {
             Provider::Claude => {
@@ -104,7 +116,7 @@ impl Profile {
                     .await?
             }
         };
-        verify(current().await?.ok_or(ACCOUNT)?)?;
+        verify(current().await?.ok_or(UNREADABLE)?)?;
         if result.trim().is_empty() || result.len() > 64 * 1024 {
             return Err(TURN);
         }
