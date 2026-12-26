@@ -48,7 +48,7 @@ impl Task {
         linux::Unit {
             name: &self.vm,
             id: self.job.id,
-            docker: self.docker,
+            docker: false,
             budget: self.budget,
         }
     }
@@ -77,7 +77,29 @@ struct Task {
     isolated_trial: bool,
 }
 
+const DOCKER_WAIT: &str =
+    "Docker is unavailable. Run setup again in Projects to resume the waiting jobs.";
+
 impl Store {
+    fn wait_for_docker(&self, job: &Job) -> rusqlite::Result<()> {
+        let mut db = self.0.lock().unwrap();
+        let tx = db.transaction()?;
+        // Never start untrusted code before the isolation rules and baseline
+        // are ready. Keep unrelated work and a new setup eligible to run.
+        tx.execute(
+            "INSERT OR IGNORE INTO problems(repo,code,detail) VALUES(?,'runner-docker',?)",
+            params![job.repo, DOCKER_WAIT],
+        )?;
+        tx.execute(
+            "UPDATE runs SET state='Waiting',result=?,updated=unixepoch()
+             WHERE repo=? AND id IN (SELECT run FROM docker_jobs)
+               AND (state='Queued' OR (id=? AND state='Preparing'))",
+            params![DOCKER_WAIT, job.repo, job.id],
+        )?;
+        tx.execute("INSERT INTO events(run) VALUES(?)", [job.id])?;
+        tx.commit()
+    }
+
     pub async fn prepare_command(&self, request: Request) -> rusqlite::Result<Option<i64>> {
         let old = if request.rebuild && request.setup {
             self.0
@@ -173,6 +195,11 @@ impl Store {
         )?;
         if request.docker {
             tx.execute("INSERT INTO docker_jobs VALUES(?)", [id])?;
+            tx.execute(
+                "UPDATE runs SET state='Waiting',result=? WHERE id=? AND EXISTS(
+                 SELECT 1 FROM problems WHERE repo=? AND code='runner-docker')",
+                params![DOCKER_WAIT, id, trial.repo],
+            )?;
         }
         Ok(Some(id))
     }
@@ -335,6 +362,20 @@ impl Store {
     fn release(&self, task: &Task, peak: Option<u32>) -> rusqlite::Result<()> {
         let mut db = self.0.lock().unwrap();
         let tx = db.transaction()?;
+        // Setup is released only after the fixed setup script succeeds.
+        if task.setup
+            && tx.execute(
+                "DELETE FROM problems WHERE code='runner-docker' AND repo=? AND EXISTS(
+                SELECT 1 FROM runs WHERE id=? AND state='Preparing')",
+                params![task.job.repo, task.job.id],
+            )? > 0
+        {
+            tx.execute(
+                "UPDATE runs SET state='Queued',result=NULL,updated=unixepoch()
+                 WHERE repo=? AND state='Waiting' AND id IN (SELECT run FROM docker_jobs)",
+                [&task.job.repo],
+            )?;
+        }
         if !task.budget.exclusive
             && let Some(peak) = peak.filter(|p| *p > 0)
             && tx.query_row(
@@ -525,7 +566,11 @@ async fn archive(db: &Store, job: &Job) -> Result<(String, Vec<u8>), String> {
     }
     Ok((sha.to_owned(), bytes))
 }
-async fn execute<M: Machine>(db: &Store, t: &Task) -> Result<(String, bool), String> {
+async fn execute<M: Machine>(
+    db: &Store,
+    t: &Task,
+    unit: &mut linux::Unit<'_>,
+) -> Result<(String, bool), String> {
     let id = t.job.id;
     let name = t.vm.as_str();
 
@@ -536,13 +581,18 @@ async fn execute<M: Machine>(db: &Store, t: &Task) -> Result<(String, bool), Str
     linux::disk::<M>(name).await?;
     db.progress(id, "Fetching the pull request commit")?;
     let (sha, mut input) = archive(db, &t.job).await?;
-    db.0.lock()
+    let pinned = db.0.lock()
         .unwrap()
         .execute(
             "UPDATE runs SET sha=?1,result='Restoring, building and testing' WHERE id=?2 AND state='Preparing' AND (sha IS NULL OR sha=?1)",
             params![sha, id],
         )
         .map_err(|_| "Cannot save revision")?;
+    if pinned == 0 {
+        return Err(
+            "The job stopped or the PR changed. Start a new run for the current commit.".into(),
+        );
+    }
     if !db.active(id) {
         return Err("Run no longer active".into());
     }
@@ -603,8 +653,12 @@ async fn execute<M: Machine>(db: &Store, t: &Task) -> Result<(String, bool), Str
         Some(secret) if !secret.is_empty() => text.replace(secret, "[private-feed]"),
         _ => text,
     };
-    let (code, out) = t
-        .unit()
+    if t.docker && unit.prepare_docker::<M>().await.is_err() {
+        db.wait_for_docker(&t.job)
+            .map_err(|_| "Cannot record Docker outage")?;
+        return Err(DOCKER_WAIT.into());
+    }
+    let (code, out) = unit
         .execute::<M>(&target, writer.is_some(), t.isolated_trial, input)
         .await
         .map_err(redact)?;
@@ -635,15 +689,16 @@ async fn execute<M: Machine>(db: &Store, t: &Task) -> Result<(String, bool), Str
 }
 async fn run_slot<M: Machine>(db: Store, task: Task) -> bool {
     let id = task.job.id;
+    let mut unit = task.unit();
     let mut result = tokio::select! {
-      value=tokio::time::timeout(Duration::from_secs(2400),execute::<M>(&db,&task))=>value.unwrap_or_else(|_|Err("Runner timed out".into())),
+      value=tokio::time::timeout(Duration::from_secs(2400),execute::<M>(&db,&task,&mut unit))=>value.unwrap_or_else(|_|Err("Runner timed out".into())),
       _=async{while db.active(id){tokio::time::sleep(Duration::from_millis(200)).await}}=>Err("Cancelled".into())
     };
     let mut peak = None;
     let clean = if task.setup {
         result.is_ok()
     } else {
-        match task.unit().cleanup::<M>().await {
+        match unit.cleanup::<M>().await {
             Ok(status) => {
                 if let Ok((out, true)) = &mut result {
                     peak = status
@@ -930,9 +985,18 @@ mod machine_tests {
         async fn run(name: &str, args: &[&str], _: Vec<u8>) -> Result<(i32, String), String> {
             if args.contains(&"cleanup") {
                 assert!(args.contains(&"mergeyard-1.service"));
+                if name == "denied" {
+                    assert!(
+                        args.contains(&"normal"),
+                        "No Docker baseline exists before dispatch"
+                    );
+                }
                 return Ok((if name == "dirty" { 1 } else { 0 }, String::new()));
             }
             if args.contains(&"df") {
+                if name == "denied" {
+                    return Err("Workspace check failed".into());
+                }
                 return std::future::pending().await;
             }
             assert!(args.contains(&"bash"));
@@ -970,6 +1034,83 @@ mod machine_tests {
             );
         }
     }
+    #[tokio::test]
+    async fn docker_preflight_error_does_not_quarantine_an_unused_runner() {
+        let db = queue("denied", false);
+        db.0.lock()
+            .unwrap()
+            .execute("INSERT INTO docker_jobs VALUES(1)", [])
+            .unwrap();
+        machine::<Fake>(db.clone(), "denied".into()).await;
+        let snap = db.snapshot(None).unwrap();
+        assert_eq!(snap["runs"][0]["state"], "Blocked");
+        assert_eq!(snap["runs"][0]["result"], "Workspace check failed");
+        assert_eq!(snap["projects"][0]["runner"], "Stopped");
+    }
+    #[test]
+    fn failed_docker_setup_parks_only_docker_jobs_until_repaired() {
+        let db = queue("clean", false);
+        db.0.lock()
+            .unwrap()
+            .execute("INSERT INTO docker_jobs VALUES(1)", [])
+            .unwrap();
+        let submit = |n, setup, docker| {
+            db.command(
+                Request {
+                    trial: Trial {
+                        repo: "a/b".into(),
+                        number: n,
+                        key: format!("request-{n}"),
+                    },
+                    setup,
+                    docker,
+                    approve: true,
+                    rebuild: false,
+                },
+                None,
+            )
+            .unwrap()
+            .unwrap()
+        };
+        let reserve = || db.reserve("clean", Fake::LIMITS, 1).unwrap().unwrap();
+        let second = submit(2, false, true);
+        let first = reserve();
+        db.wait_for_docker(&first.job).unwrap();
+        db.release(&first, None).unwrap();
+        db.finish(&first.job, Err(("runner", DOCKER_WAIT))).unwrap();
+        let third = submit(3, false, true);
+        let snap = db.snapshot(None).unwrap();
+        assert_eq!(snap["problems"].as_array().unwrap().len(), 1);
+        assert!(
+            snap["runs"]
+                .as_array()
+                .unwrap()
+                .iter()
+                .all(|r| r["state"] == "Waiting" && r["memory"].is_null())
+        );
+        assert!(db.machines(false).unwrap().is_empty());
+        assert!(db.cancel(second).unwrap());
+        let ordinary = submit(4, false, false);
+        let job = reserve();
+        assert_eq!(job.job.id, ordinary);
+        db.release(&job, None).unwrap();
+        let setup = submit(0, true, false);
+        let repair = reserve();
+        assert_eq!(repair.job.id, setup);
+        db.release(&repair, None).unwrap();
+        assert_eq!(
+            db.snapshot(None).unwrap()["problems"]
+                .as_array()
+                .unwrap()
+                .len(),
+            0
+        );
+        let resumed = reserve();
+        assert_eq!(resumed.job.id, first.job.id);
+        db.release(&resumed, None).unwrap();
+        assert_eq!(reserve().job.id, third);
+    }
+
     #[tokio::test]
     async fn cancellation_waits_for_cleanup_and_quarantines_only_on_failure() {
         for (name, expected) in [("clean", "Stopped"), ("dirty", "Failed")] {

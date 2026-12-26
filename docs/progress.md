@@ -7,10 +7,10 @@
 | 2 First trial | Reviewed | End-to-end local PR, Runs, Problems and session |
 | 3 Publishing | Reviewed | Reconciliation, deduplication and crash recovery |
 | 4A Runner | Reviewed | Real command execution and managed guest lifecycle |
-| 4B Parallelism | Mac VZ tested | Per-step capacity, cancellation, exclusivity and restart. Full-size Linux KVM and same-target publication races pending |
+| 4B Parallelism | Mac VZ and ARM64 Linux KVM tested | Per-step capacity, cancellation, exclusivity and restart. Same-target contention tested against a local GitHub fixture |
 | 5 Team workflows | Reviewed through 5M, live checks pending | Requests, notifications and role checks |
 | 6 Clean start | Reviewed | Empty state, initial scan, failed page, restart and re-enable |
-| 7 Distribution | Local previews tested | Apple Silicon DMG, Ubuntu ARM64 service, emulated x86_64 service and offline restore. Reduced ARM64 KVM trial passed. Full-size Linux VM trials and notarization pending |
+| 7 Distribution | Local previews tested | Apple Silicon DMG, Ubuntu ARM64 service, emulated x86_64 service and offline restore. Full-size ARM64 KVM trial passed. x86_64 KVM and notarization pending |
 | P20 Execution providers | Implemented and reviewed | Real VZ and fake provider. Only Lima is selectable |
 | P21 Workflow model | A–D reviewed | Identity, live propagation, permissions, preview, inputs, first trials, wait and shared-change impact tested. Mac verification pending |
 | P22 Project assistant | A–D reviewed | Project and shared libraries only. Browser and API verified with local provider fixtures. Mac verification pending |
@@ -312,13 +312,29 @@ P24D incelemesi Fable 92094ea0-23a6-47f5-9389-16eb3e829700. `node --test --test-
 Modelin Türkçe talebi yorumlaması, yama içindeki talimata gerçek modelin tepkisi veya gerçek bir dış yayın bu testte sınanmadı. GitHub ve model yanıtlarını yerel test sunucusu verdi. Onay bekleyen taslaklar yalnız bellekte tutulur ve motor yeniden başlatıldığında düşer.
 - [ ] P24D canlı dil denemesi · Aynı Türkçe talebi gerçek sağlayıcının çıktısıyla değerlendir ve kaç turda kurulduğunu kaydet.
 
+### P07, P12 ve P16–P19 · Üretim kapasitesiyle ARM64 denemesi
+
+İnceleme Fable c9ec33bb-174c-43c6-8e20-0bcf730d327f. Ayrı bir Ubuntu 24.04 ARM64 test makinesi üzerinde KVM kullanan QEMU misafirinde 4 vCPU, 8 GiB ve Lima 2.3.0 kullanıldı. Test makinesinin kendisi Apple Silicon üzerinde iç içe sanallaştırmaya izin veren bir VZ misafiriydi. Misafire ana makine dizini bağlanmadı. Debug motorunda üretim kapasite denetimleri ve Lima sürücüsü çalıştı. Yerel test sunucuları GitHub, model ve özel NuGet kaynağının yerini aldı.
+
+| Deneme | Ölçülen sonuç |
+| --- | --- |
+| .NET ve Testcontainers | Soğuk restore, gerçek Docker ve Alpine ile iki test başarılı. 117 saniye. |
+| Üç eşzamanlı iş | Farklı iki iş için 2048 ve 2187 MiB. Üç ayrı birim, iptal, özel erişim ve motorun zorla kapanmasından sonra toparlanma geçti. 294 saniye. |
+| Taslak PR | İki düzeltme, son test, onay ve kayıp yanıttan sonra tek PR doğrulandı. 243 saniye. |
+| Fork ve özel paket erişimi | Kaynak indirilmeden ret. Ardından iki başarılı test. Erişim geri çekildiğinde sıcak önbelleğe karşın restore engellendi. Yeniden izin verilince iki test geçti. Toplam tek paket indirmesi. 194 saniye. |
+
+Mac’te VZ ile aynı fork, Docker ve özel paket erişimi denemesi 98 saniyede geçti. Her koşunun sonunda probe durumunun Stopped olduğu ayrıca denetlendi. Bu sonuçlar fiziksel x86_64 KVM veya gerçek Azure Artifacts erişimini kanıtlamaz. P18 için Mac ve Linux testlerinde aynı hedef dala iki onaylanmış yazar geldi. İlk istek yanıtlanmadan ikinci iş başlamadı. Hedef SHA değişince ikinci iş durdu ve yazma yapmadı. Bu, aynı motor için yerel GitHub sunucusuyla sınandı.
+
+Erken reddedilen Docker işi henüz hazırlanmamış nesne listesini aramaz. Ağ ve Docker dökümü doğrulanmadan iş başlamaz. Temizlikte komut zincirindeki hata karşılaştırmanın başarılı sayılmasını engeller. Ağ kuralı proje VM’inde kalması gereken erişim engelidir. Docker altyapısı çalışmıyorsa proje başına tek Problem oluşur. Docker işleri sıradaki yerlerini koruyarak Waiting durumunda kalır. Diğer işler ve yönetici onaylı kurulum çalışabilir. Başarılı kurulum bekleyenleri tekrar sıraya alır. İptal edilen işler geri gelmez. Bu son davranış bellek içi veritabanı ve test sağlayıcısıyla sınandı.
+
 ### Kalan kabul çalışması
 
 - [x] Son workflow haritasını ve önceki sürümde kalan işlerin görünürlüğünü denetle.
 - [x] Ayrı Ubuntu ARM64 makinesinde KVM ve Testcontainers denemesini yap.
 - [x] Linux x86_64 paketiyle kurulum, yeni olay, yeniden başlatma ve güncelleme deneyi. Emülasyonu fiziksel makineden ayrı belirt.
 - [x] Aşama 7 için çevrimdışı yedekleme, doğrulama ve boş hedefe geri yükleme. Mevcut veri ve önceki ürün dizinleri korunmalı.
-- [ ] P12–P13 ve P16–P19 için kalan kaynak, erişim, kesinti ve çakışma kontrollerini tamamla.
+- [x] P12 ve P18 için fork, sırların ayrılması, özel paket iptali, ön hazırlık ve aynı hedefe yazan iki işi denetle.
+- [ ] P13 ve P16–P19 için Mac güncellemesini, iki projeyi, kesintiyi ve kalıcı Nucleus betiğiyle süre karşılaştırmasını doğrula.
 - [ ] Mac paketinde P21 ve P22 konuşma akışını ve güncelleme sırasında devam eden işi doğrula.
 - [ ] P23A · İlk kurulum ve Connections üzerinden iki sağlayıcıda ayrı ayrı giriş, iptal, yeniden deneme, süre aşımı, yeniden açılış ve bağlantı kesme. Başka cihazın veya viewer’ın giriş işlemini göremediğini ve tamamlayamadığını doğrula.
 - [ ] P23B · Her abonelikle anahtar girmeden bir Assistant mesajı ve yayınsız PR denemesi çalıştır. Kota, geçersiz hesap ve bağlantı kaybında ücretli API’ye veya diğer hesaba geçilmediğini doğrula.

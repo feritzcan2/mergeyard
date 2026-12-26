@@ -10,7 +10,7 @@ The app starts a separate engine. Closing the window keeps the engine running. I
 
 ## Linux preview
 
-Use a regular systemd user on Linux with glibc 2.35 or later. Ubuntu 24.04 was tested on ARM64 and in an emulated x86_64 guest. A small ARM64 KVM guest also ran .NET and Testcontainers jobs. Full-size Linux VM concurrency and x86_64 KVM still need validation. Use the dashboard and read-only review for this preview.
+Use a regular systemd user on Linux with glibc 2.35 or later. Ubuntu 24.04 was tested on ARM64 and in an emulated x86_64 guest. On ARM64 with KVM, a 4-vCPU, 8 GiB guest ran .NET, Testcontainers and three concurrent jobs. Ubuntu on ARM64 needed ipxe-qemu in addition to QEMU and its UEFI firmware. x86_64 KVM is still unverified. Use the dashboard and read-only review on systems without a verified runner.
 
 Verify the archive against a separately supplied SHA-256 digest. The checksums inside the archive only detect corruption. On the server, run these commands from the directory containing the archive.
 
@@ -69,8 +69,27 @@ export CARGO_TARGET_DIR="$PWD/target"
 pnpm install --frozen-lockfile
 pnpm check
 pnpm test
-node --test tests/browser.mjs tests/tabs.mjs
+node --test tests/browser.mjs tests/assistant-browser.mjs tests/tabs.mjs
 pnpm build
 ```
+
+### Optional runner tests
+
+Use a dedicated checkout with at least 12 GiB of host RAM, Lima, and either Apple Silicon with VZ or Linux with KVM. The tests use only the stopped, unmounted `probe` in this checkout's `target/lima`. Run these commands in order after the debug build. The guest downloads Ubuntu, .NET and Docker images. The private package endpoint and GitHub are loopback test servers.
+
+```sh
+bash tests/guest.sh
+MERGEYARD_TEST_DOCKER=1 MERGEYARD_TEST_TRUST=1 node --test tests/runner.mjs
+node --test tests/slots.mjs
+MERGEYARD_WORKFLOW=proposal node --test tests/runner.mjs
+```
+
+The optional Nucleus measurement uses a local checkout, Python 3, and a populated host NuGet package directory. The test archives the selected ApiKey test project's source dependencies at HEAD and compares three serial runs with three concurrent runs. It checks the test count, actual cgroup overlap, package requests, cancellation and clean shutdown. The sample excludes other projects, assets and untracked files. Use the measurement only for this workload.
+
+```sh
+MERGEYARD_SAMPLE_REPO=/path/to/Nucleus MERGEYARD_LOAD=1 node --test tests/runner.mjs
+```
+
+### Packaging
 
 On Mac use `MERGEYARD_SIGN_IDENTITY="Apple Development" bash packaging/dmg.sh` with Xcode tools and Lima installed. On Linux run `bash packaging/linux.sh` after the native release build. Artifacts are under target/release. See docs/progress.md for verification scope.

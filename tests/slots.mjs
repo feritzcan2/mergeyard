@@ -4,25 +4,14 @@ import { execFileSync } from "node:child_process";
 import assert from "node:assert/strict";
 import { createServer } from "node:http";
 import { setTimeout as delay } from "node:timers/promises";
-import { resolve } from "node:path";
+import { claimProbe, home, lima, status } from "./probe.mjs";
 
 // Run separately after tests/runner.mjs. Never use a user's Lima home.
 test(
   "P16–P19 — real guest isolation, measured capacity, exclusivity and recovery",
-  { timeout: 300000 },
+  { timeout: 600000 },
   async (t) => {
-    const home = resolve("target/lima");
-    const lima = (...args) =>
-      execFileSync("limactl", args, {
-        env: { ...process.env, LIMA_HOME: home },
-        timeout: 60000,
-        encoding: "utf8",
-      }).trim();
-    const status = () => lima("list", "--format", "{{.Status}}", "probe");
-    assert.equal(status(), "Stopped");
-    t.after(() => {
-      if (status() === "Running") lima("stop", "probe");
-    });
+    claimProbe(t);
     const units = () =>
       Number(
         lima(
@@ -78,7 +67,7 @@ test(
     };
     const wait = async (match) => {
       let s;
-      for (let i = 0; i < 350; i++) {
+      for (let i = 0; i < 600; i++) {
         s = await (
           await fetch(api.origin + "/api/v1/snapshot", { headers: { cookie } })
         ).json();

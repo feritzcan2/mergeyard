@@ -935,7 +935,8 @@ function App() {
                   </div>
                 ) : p.code.startsWith("slack-") ? (
                   <button onClick={() => go(6)}>Open Requests</button>
-                ) : p.code === "runner-quarantine" ? (
+                ) : p.code === "runner-quarantine" ||
+                  p.code === "runner-docker" ? (
                   <button onClick={() => go(2)}>Open Projects</button>
                 ) : p.step && !p.automatic ? (
                   <button onClick={() => retryStep(p)}>Retry step trial</button>
