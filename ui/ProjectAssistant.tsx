@@ -2,7 +2,14 @@ import { useEffect, useId, useRef, useState } from "react";
 import "./project-assistant.css";
 import type { ModelSource } from "./ModelChoice";
 
-import type { Applied, Preview } from "./Shared";
+import {
+  SeparateApprovals,
+  subflowLabel,
+  workflowDraft,
+  type Applied,
+  type ChangeDetail,
+  type Preview,
+} from "./Shared";
 export const WORKSPACE = "@workspace";
 export type AssistantPlan = Preview & { repo: string };
 export type Selection = { repo: string; name: string } & (
@@ -17,8 +24,9 @@ export type AssistantResult = {
 };
 type Line = { from: "you" | "assistant" | "note"; text: string };
 
-function describe({ change, impact }: AssistantPlan): string {
+function describe({ change, impact }: ChangeDetail): string {
   if (change.kind === "createProject") return "Create project · " + change.name;
+  if (change.kind === "subflow") return subflowLabel(change);
   if (change.kind === "workflow") {
     const labels = impact.projects[0]?.steps ?? [];
     if (!change.version)
@@ -74,11 +82,53 @@ function describe({ change, impact }: AssistantPlan): string {
   return (change.kind === "agent" ? "Agent · " : "Saved step · ") + change.name;
 }
 
-/**
- * Chat panel for one project. It only proposes: a suggested change is handed
- * to `preview`, and the parent shows, confirms and applies it. Mount with
- * `key={repo}` so switching projects drops the thread and any open request.
- */
+function summary(plan: AssistantPlan) {
+  const count = plan.groups?.[0]?.items.length ?? 1;
+  return count > 1 ? count + " changes" : describe(plan);
+}
+
+function PlanSummary({ plan }: { plan: AssistantPlan }) {
+  const groups = plan.groups ?? [];
+  const first = groups[0];
+  const items = first?.items ?? [plan];
+  return (
+    <>
+      {items.length > 1 && <h3>Save {items.length} changes together</h3>}
+      {first?.reason && <strong className="paReason">{first.reason}</strong>}
+      <ul>
+        {items.map((item, index) => {
+          if (
+            (item.change.kind !== "workflow" &&
+              item.change.kind !== "subflow") ||
+            !item.change.flow
+          )
+            return <li key={index}>{describe(item)}</li>;
+          const { steps } = item.change.flow;
+          return (
+            <li key={index}>
+              <span>
+                {item.change.kind === "subflow"
+                  ? describe(item)
+                  : "Unsaved workflow"}{" "}
+                · {steps.length} {steps.length === 1 ? "step" : "steps"}
+              </span>
+              <small>
+                {steps
+                  .slice(0, 4)
+                  .map((s) => s.name)
+                  .join(" · ")}
+                {steps.length > 4 && " · +" + (steps.length - 4)}
+              </small>
+            </li>
+          );
+        })}
+      </ul>
+      <SeparateApprovals groups={groups} />
+    </>
+  );
+}
+
+// Mount by device and scope. Reviews always go through the parent dialog.
 export function ProjectAssistant({
   repo,
   source,
@@ -88,7 +138,6 @@ export function ProjectAssistant({
   focus,
   clear,
   hidden,
-  discard,
   expired,
   changed,
   targets,
@@ -109,14 +158,13 @@ export function ProjectAssistant({
   focus?: Selection;
   clear: () => void;
   hidden: boolean;
-  discard: (plan: Preview, done: () => void) => void;
   expired: () => void;
   changed: (plan?: AssistantPlan) => void;
   targets: string[];
   choose: (target: string) => void;
   created: (name: string, notice?: string) => void;
   onWorkflow: boolean;
-  showDraft: () => void;
+  showDraft: (openMap: boolean) => void;
   applied: () => void;
 }) {
   const [lines, setLines] = useState<Line[]>([]);
@@ -129,7 +177,8 @@ export function ProjectAssistant({
   useEffect(() => {
     changed(plan);
   }, [plan, changed]);
-  const thread = useRef<string | undefined>(undefined);
+  const [thread, setThread] = useState<string>();
+  const draft = workflowDraft(plan);
   const request = useRef<AbortController | undefined>(undefined);
   const space = repo === WORKSPACE;
   const endpoint = space
@@ -153,7 +202,7 @@ export function ProjectAssistant({
       mounted.current = false;
       request.current?.abort();
       if (turn.current)
-        void fetch(endpoint + "/stop", stopRequest(turn.current)).catch(
+        void fetch(endpoint + "/stop", post({ turn: turn.current })).catch(
           () => {},
         );
     };
@@ -162,11 +211,11 @@ export function ProjectAssistant({
     if (log.current) log.current.scrollTop = log.current.scrollHeight;
   }, [lines, pending, plan, error]);
 
-  function stopRequest(id: string) {
+  function post(body: object) {
     return {
       method: "POST",
       headers: { "Content-Type": "application/json" },
-      body: JSON.stringify({ turn: id }),
+      body: JSON.stringify(body),
       keepalive: true,
     };
   }
@@ -176,7 +225,7 @@ export function ProjectAssistant({
     restore(true);
     try {
       const response = await fetch(endpoint + (stopped ? "/stop" : ""), {
-        ...(stopped ? stopRequest(stopped) : {}),
+        ...(stopped ? post({ turn: stopped }) : {}),
         cache: "no-store",
         signal: controller.signal,
       });
@@ -189,7 +238,7 @@ export function ProjectAssistant({
       if (!mounted.current || request.current !== controller) return;
       if (space) setContinuations(saved.continuations ?? []);
       const previous = saved.preview;
-      thread.current = saved.thread;
+      setThread(saved.thread);
       if (stopped && (!previous || previous.id === plan?.id))
         setLines((all) => [...all, { from: "note", text: "Stopped." }]);
       if (previous?.repo === repo && typeof previous.id === "string") {
@@ -242,7 +291,7 @@ export function ProjectAssistant({
           message,
           personal: source.personal,
           turn: turn.current,
-          thread: thread.current,
+          thread,
           prior: plan?.id,
           focus:
             focus && "step" in focus
@@ -295,12 +344,14 @@ export function ProjectAssistant({
       field.current?.focus();
       return;
     }
-    thread.current = result.thread;
+    setThread(result.thread);
     setLines((all) => [...all, { from: "assistant", text: result.reply }]);
     const next = result.preview;
     if (next && typeof next === "object") {
-      if (next.repo === repo && typeof next.id === "string") setPlan(next);
-      else setError("A suggestion for another project was ignored.");
+      if (next.repo === repo && typeof next.id === "string") {
+        setPlan(next);
+        if (!draft && workflowDraft(next)) showDraft(false);
+      } else setError("A suggestion for another project was ignored.");
     }
     field.current?.focus();
   }
@@ -312,6 +363,61 @@ export function ProjectAssistant({
     turn.current = undefined;
     void recover(stopped);
   }
+  async function reset(newChat: boolean) {
+    if (pending || reviewing || restoring) return;
+    if (
+      newChat &&
+      plan &&
+      !confirm(
+        "Discard the unsaved plan and start a new chat? Applied changes will stay.",
+      )
+    )
+      return;
+    const controller = new AbortController();
+    request.current = controller;
+    restore(true);
+    setError("");
+    const updates: [string, object][] = [];
+    if (plan) updates.push(["/api/v1/changes/discard", { repo, id: plan.id }]);
+    if (newChat && thread) updates.push([endpoint + "/stop", { thread }]);
+    try {
+      for (const [url, body] of updates) {
+        const response = await fetch(url, {
+          ...post(body),
+          signal: controller.signal,
+        });
+        if (!mounted.current || request.current !== controller) return;
+        if (response.status === 401) return expired();
+        if (!response.ok) throw Error();
+      }
+      setPlan(undefined);
+      clear();
+      if (newChat) {
+        setThread(undefined);
+        setLines([]);
+        setText("");
+      } else if (plan) {
+        setLines((all) => [
+          ...all,
+          { from: "note", text: summary(plan) + " · Discarded" },
+        ]);
+      }
+    } catch {
+      if (controller.signal.aborted || !mounted.current) return;
+      clear();
+      setError(
+        newChat
+          ? "Could not start a new chat. Check this conversation and try again."
+          : "Could not discard the plan. Try again.",
+      );
+      void recover();
+    } finally {
+      if (mounted.current && request.current === controller) {
+        request.current = undefined;
+        restore(false);
+      }
+    }
+  }
   function review(current: AssistantPlan) {
     setReviewing(true);
     preview(
@@ -322,10 +428,10 @@ export function ProjectAssistant({
         setReviewing(false);
         if (
           space &&
-          current.change.kind === "createProject" &&
-          status?.createdProject === current.change.name
+          status?.createdProject &&
+          status.createdProject === current.target
         ) {
-          created(current.change.name, status.notice);
+          created(status.createdProject, status.notice);
           return;
         }
         const next = status?.next;
@@ -340,7 +446,7 @@ export function ProjectAssistant({
         );
         setLines((all) => [
           ...all,
-          { from: "note", text: describe(current) + " · Applied" },
+          { from: "note", text: summary(current) + " · Applied" },
         ]);
       },
       () => {
@@ -379,6 +485,18 @@ export function ProjectAssistant({
             ))}
           </select>
         </div>
+        <button
+          className="paNew"
+          disabled={
+            pending ||
+            reviewing ||
+            restoring ||
+            (!thread && !plan && !lines.length && !text && !focus)
+          }
+          onClick={() => reset(true)}
+        >
+          New chat
+        </button>
         <button
           aria-label="Close assistant"
           onClick={() => {
@@ -421,10 +539,13 @@ export function ProjectAssistant({
               </button>
             </div>
           ))}
+        {thread && !lines.length && (
+          <p className="paNote">Continuing your recent chat in this scope.</p>
+        )}
         {!lines.length && (
           <p className="paHint">
             {space
-              ? "Ask about the workspace, add a project or define a shared agent. Select a project to discuss its workflow."
+              ? "Describe a project, its agents and when the workflow should run. Review the whole plan before saving."
               : focus && "run" in focus
                 ? "Ask about the recorded result, or request a retry or cancellation."
                 : focus
@@ -450,69 +571,28 @@ export function ProjectAssistant({
           </p>
         )}
         {plan && !pending && !restoring && (
-          <div className="paPlan">
-            <small>
-              {plan.change.kind === "workflow"
-                ? "Unsaved workflow · " +
-                  plan.change.flow.steps.length +
-                  (plan.change.flow.steps.length === 1 ? " step" : " steps")
-                : describe(plan)}
-            </small>
-            {plan.change.kind === "workflow" && (
-              <span className="paNames">
-                {plan.change.flow.steps
-                  .slice(0, 4)
-                  .map((s) => s.name)
-                  .join(" · ")}
-                {plan.change.flow.steps.length > 4 &&
-                  " · +" + (plan.change.flow.steps.length - 4)}
-              </span>
-            )}
-            {(plan.total ?? 0) > 1 && (
-              <small>
-                Change {(plan.total ?? 1) - (plan.later?.length ?? 0)} of{" "}
-                {plan.total}
-                {!!plan.later?.length && " · Next · " + plan.later.join(" → ")}
-              </small>
-            )}
+          <div className="paPlan" role="group" aria-label="Proposed plan">
+            <PlanSummary plan={plan} />
             <button
               className="primary"
               disabled={reviewing}
               onClick={() => review(plan)}
             >
-              Review change
+              {(plan.groups?.[0]?.items.length ?? 1) > 1
+                ? "Review plan"
+                : "Review change"}
             </button>
-            {plan.change.kind === "workflow" && (
+            {draft && (
               <button
                 className={onWorkflow ? "paShowDraft" : undefined}
                 disabled={reviewing}
-                onClick={showDraft}
+                onClick={() => showDraft(true)}
               >
                 {onWorkflow ? "View draft" : "Show on Workflow"}
               </button>
             )}
-            <button
-              disabled={reviewing}
-              title={
-                plan.total && plan.total > 1
-                  ? "Earlier changes will remain applied."
-                  : undefined
-              }
-              onClick={() =>
-                discard(plan, () => {
-                  if (!mounted.current) return;
-                  setPlan(undefined);
-                  clear();
-                  setError("");
-                  setLines((all) => [
-                    ...all,
-                    { from: "note", text: describe(plan) + " · Discarded" },
-                  ]);
-                  field.current?.focus();
-                })
-              }
-            >
-              {plan.later?.length ? "Discard remaining" : "Discard"}
+            <button disabled={reviewing} onClick={() => reset(false)}>
+              {(plan.groups?.length ?? 0) > 1 ? "Discard plan" : "Discard"}
             </button>
           </div>
         )}
@@ -534,10 +614,7 @@ export function ProjectAssistant({
                 </>
               ) : (
                 <>
-                  Step · {focus.name} ·{" "}
-                  {plan?.change.kind === "workflow"
-                    ? "Draft"
-                    : "v" + focus.version}
+                  Step · {focus.name} · {draft ? "Draft" : "v" + focus.version}
                   {focus.trigger && <span>{focus.trigger}</span>}
                 </>
               )}
@@ -560,7 +637,7 @@ export function ProjectAssistant({
           placeholder={
             focus && "run" in focus
               ? "Discuss run #" + focus.run + "…"
-              : plan?.change.kind === "workflow"
+              : draft
                 ? "Refine the suggested workflow…"
                 : focus
                   ? "Discuss this step…"
@@ -583,11 +660,19 @@ export function ProjectAssistant({
           }}
         />
         <div className="paSend">
-          <p id={sent}>
-            {source.personal
-              ? "MergeYard sends only your message and fixed instructions to this program. Omit secrets."
-              : "Your provider sees only your message. Omit secrets."}
-          </p>
+          <details className="paContext">
+            <summary id={sent}>
+              {source.personal ? "This program" : "The model"} receives your
+              message, recent chat and relevant app data. Omit secrets.
+            </summary>
+            <p>
+              Up to six recent exchanges from this device and scope can be
+              shared for 30 minutes. The assistant can read filtered details
+              about your project, workflow, draft, selected step or run, and
+              request related agents, saved steps, results and problems. New
+              chat clears the conversation for this scope.
+            </p>
+          </details>
           {pending ? (
             <button type="button" onClick={stop}>
               Stop

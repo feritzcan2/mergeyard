@@ -3,9 +3,9 @@ import {
   mkdirSync,
   writeFileSync,
   readFileSync,
+  readdirSync,
   existsSync,
   realpathSync,
-  readdirSync,
 } from "node:fs";
 import { createConnection } from "node:net";
 import { join } from "node:path";
@@ -102,4 +102,23 @@ export async function desktop(api) {
   assert.equal(actor.name, "This Mac");
   assert(!("profile" in actor));
   return { cookie, device: actor.device };
+}
+
+export async function connect(api, provider) {
+  await api.action(provider, "login", { attempt: crypto.randomUUID() });
+  const { identity } = await api.get(provider);
+  await api.action(provider, "confirm", { identity });
+  return { provider, identity, model: "default" };
+}
+
+export function turns(api) {
+  const folder = join(api.dir, "accounts");
+  return readdirSync(folder, { recursive: true })
+    .filter((name) => name.endsWith("/turns"))
+    .flatMap((name) =>
+      readFileSync(join(folder, name), "utf8")
+        .trim()
+        .split("\n")
+        .map((line) => JSON.parse(line)),
+    );
 }

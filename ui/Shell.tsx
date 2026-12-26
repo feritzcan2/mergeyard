@@ -111,17 +111,20 @@ export function Sidebar({
   );
 }
 
-/** Window toolbar: title on the left, actions pushed right. */
+/** Window toolbar: title and its project scope on the left, actions right. */
 export function Toolbar({
   title,
+  scope,
   children,
 }: {
   title: ReactNode;
+  scope?: ReactNode;
   children?: ReactNode;
 }) {
   return (
     <header>
       <h2>{title}</h2>
+      {scope && <div className="scope">{scope}</div>}
       {children}
     </header>
   );

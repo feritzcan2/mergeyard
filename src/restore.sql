@@ -1,6 +1,14 @@
 -- Only the new, unpublished copy is opened for recovery. Keep the trail of
 -- previous results and remote identifiers. Never resume from stale evidence.
 DROP TABLE IF EXISTS desktop;
+-- A manual PR trial is scoped to the initiating device and account selection.
+DROP TRIGGER IF EXISTS cancel_manual_chains;
+CREATE TABLE IF NOT EXISTS manual_chains(run INTEGER PRIMARY KEY);
+UPDATE runs SET state='Superseded',updated=unixepoch(),
+    result='Workflow trial not restored. Start a new trial on this device.'
+    WHERE id IN (SELECT run FROM manual_chains)
+      AND state IN ('Queued','Preparing','Reviewing','Awaiting approval','Interrupted','Blocked');
+DROP TABLE manual_chains;
 -- Older backups have no subscription records. Retire manual requests
 -- before removing account bindings so no retry could use the server API.
 CREATE TABLE IF NOT EXISTS personal_runs(run INTEGER PRIMARY KEY);
@@ -29,6 +37,8 @@ DELETE FROM problems WHERE code='runner-docker';
 DELETE FROM retired;
 UPDATE limits SET peak=0;
 UPDATE first_trials SET digest='archived-' || digest WHERE accepted IS NOT NULL AND digest NOT LIKE 'archived-%';
+-- Keep the Assistant audit trail, but do not transfer review grants to a new installation.
+DROP TABLE IF EXISTS reviewed_flows;
 UPDATE runs SET state='Superseded', updated=unixepoch(),
     result=coalesce(result || char(10), '') || 'Stopped during database restore. Check the original installation before starting a new run.'
     WHERE state IN ('Queued','Preparing','Reviewing','Waiting','Trial ready','Awaiting approval');

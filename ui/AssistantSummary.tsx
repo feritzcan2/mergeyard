@@ -1,6 +1,8 @@
-import { mergeTriggers } from "./WorkflowMap";
+import { mergeTriggers, WorkflowMap } from "./WorkflowMap";
+import { describeAgentModel } from "./ModelChoice";
 import type { Impact } from "./LibraryImpact";
-import { rulesText, kinds, type Graph } from "./Workflow";
+import type { SubflowChange } from "./Shared";
+import { rulesText, kinds, type Graph, type Step } from "./Workflow";
 
 type Operation =
   | { type: "automation"; watch: boolean; publish: boolean }
@@ -13,6 +15,61 @@ type Operation =
 export type AssistantChange =
   | { kind: "workflow"; version: number; flow: Graph }
   | { kind: "project"; operation: Operation };
+
+// An omitted route inside a parallel branch returns to its innermost join.
+function destinations(steps: Step[], subflow: boolean) {
+  const byId = new Map(steps.map((step) => [step.id, step]));
+  const joins = new Map<string, string>();
+  const name = (id?: string | null) =>
+    id ? (byId.get(id)?.name ?? id) : "End";
+  function walk(id: string | null | undefined, join: string) {
+    if (!id || id === join || joins.has(id)) return;
+    const step = byId.get(id);
+    if (!step) return;
+    joins.set(id, join);
+    if (step.join) {
+      walk(step.join, join);
+    } else {
+      walk(step.yes, join);
+      walk(step.no, join);
+      walk(step.retry?.target, join);
+    }
+  }
+  for (const step of steps)
+    if (step.join)
+      for (const branch of step.branches ?? []) walk(branch, step.join);
+
+  function routes(step: Step) {
+    if (step.branches?.length)
+      return (
+        "In parallel · " +
+        step.branches.map(name).join(", ") +
+        " · Join at " +
+        name(step.join)
+      );
+    const join = joins.get(step.id);
+    const next = (id: string | null) =>
+      join && (!id || id === join)
+        ? "Join at " + name(join)
+        : id
+          ? name(id)
+          : subflow
+            ? "Exit to caller"
+            : "End";
+    if (["notify", "proposal"].includes(step.agent) && !join)
+      return "Ends here";
+    if (["wait", "notify", "proposal"].includes(step.agent))
+      return "Next → " + next(step.yes);
+    if (!step.yes && !step.no)
+      return join
+        ? "Join at " + name(join)
+        : subflow
+          ? "Return Yes or No to the calling workflow"
+          : "Ends here";
+    return "Yes → " + next(step.yes) + " · No → " + next(step.no);
+  }
+  return { name, routes };
+}
 
 function ProjectAction({
   op,
@@ -76,19 +133,147 @@ function ProjectAction({
   }
 }
 
+// The confirmation controls stay pinned over the lower part of the dialog.
+// Reveal the selected step there without scrolling the whole page.
+function revealStep(panel: HTMLDivElement | null) {
+  const dialog = panel?.closest("dialog");
+  const controls = dialog?.querySelector(".impactConfirm");
+  if (!panel || !dialog || !controls) return;
+  const { top, bottom } = panel.getBoundingClientRect();
+  const overlap = bottom - controls.getBoundingClientRect().top;
+  if (overlap > 0) {
+    dialog.scrollTop += Math.min(
+      overlap,
+      top - dialog.getBoundingClientRect().top,
+    );
+  }
+}
+
 export function AssistantSummary({
   change,
   impact,
+  agentOf,
 }: {
-  change: AssistantChange;
+  change: AssistantChange | SubflowChange;
   impact: Impact;
+  agentOf: (id: string) => Step["identity"];
 }) {
   if (change.kind === "project")
     return <ProjectAction op={change.operation} lists={impact.lists} />;
-  const { steps, entry } = change.flow;
+  if (!change.flow)
+    return (
+      <p>
+        Removes the shared definition from the library. Existing runs keep their
+        original settings.
+      </p>
+    );
+  const { entry } = change.flow;
+  const steps = change.flow.steps.map((step) =>
+    !step.identity && step.actor
+      ? { ...step, identity: agentOf(step.actor) }
+      : step,
+  );
+  const { name, routes } = destinations(steps, change.kind === "subflow");
+  const summary = (s: Step, i: number) => (
+    <div className="proposalStep" key={s.id}>
+      <strong>
+        {i + 1}. {s.name}
+      </strong>
+      <small>{kinds[s.agent]}</small>
+      {s.condition && <pre>{rulesText(s, steps)}</pre>}
+      {s.identity && (
+        <p>
+          Agent · {s.identity.name} v{s.identity.version} ·{" "}
+          {describeAgentModel(s.identity.config)}
+        </p>
+      )}
+      {s.origin?.linked && (
+        <p>
+          Linked to {s.origin.name} v{s.origin.version}
+        </p>
+      )}
+      {s.subflow && (
+        <p>
+          Subflow · {s.subflow.name} v{s.subflow.version}
+        </p>
+      )}
+      {s.instructions && <pre>{s.instructions}</pre>}
+      {s.criteria && <p>Yes when · {s.criteria}</p>}
+      {s.path && <p>Source · {s.path}</p>}
+      {s.project && <p>Test project · {s.project}</p>}
+      {s.delayMinutes && (
+        <p>
+          Wait {s.delayMinutes} {s.delayMinutes === 1 ? "minute" : "minutes"}
+        </p>
+      )}
+      {s.check && (
+        <p>
+          Every {s.check.interval} min for up to {s.check.timeout} min
+          {s.agent === "newrelic" &&
+            " · Account " + s.check.account + " (" + s.check.region + ")"}
+        </p>
+      )}
+      {s.inputs?.length ? (
+        <p>Inputs · {s.inputs.map(name).join(", ")}</p>
+      ) : null}
+      {s.outputs && Object.keys(s.outputs).length > 0 && (
+        <p>
+          Outputs ·{" "}
+          {Object.entries(s.outputs)
+            .map(([field, type]) => field + " (" + type + ")")
+            .join(", ")}
+        </p>
+      )}
+      {s.exclusive && <p>Uses the whole runner</p>}
+      {s.publish && <p>May post a GitHub review</p>}
+      {s.retry && (
+        <p>
+          On No, retry via {name(s.retry.target)} up to {s.retry.limit}×
+        </p>
+      )}
+      <small>{routes(s)}</small>
+    </div>
+  );
+  if (change.kind === "subflow") {
+    return (
+      <>
+        <p>
+          This shared subflow has no trigger of its own. A workflow calls it at
+          “{name(entry)}” and chooses where each exit leads.
+        </p>
+        {impact.projects.length > 0 && (
+          <p>
+            Linked workflows ·{" "}
+            {impact.projects.map((p) => p.repo + " v" + p.version).join(", ")}
+          </p>
+        )}
+        <WorkflowMap
+          subflow={change.name}
+          graph={{ entry, steps }}
+          version={change.version}
+          runs={[]}
+          denied={() => ""}
+          selectRun={() => {}}
+          detail={(step) => (
+            <div
+              key={step.id}
+              ref={revealStep}
+              className="wfDetail"
+              aria-label="Subflow step details"
+              role="group"
+            >
+              {summary(step, steps.indexOf(step))}
+            </div>
+          )}
+        />
+        <details open>
+          <summary>All step settings</summary>
+          {steps.map(summary)}
+        </details>
+      </>
+    );
+  }
   const merges = mergeTriggers(change.flow);
-  const name = (id?: string | null) =>
-    steps.find((s) => s.id === id)?.name ?? "End";
   return (
     <>
       <b>Proposed workflow v{change.version + 1}</b>
@@ -102,60 +287,7 @@ export function AssistantSummary({
           </p>
         ))
       )}
-      {steps.map((s, i) => (
-        <div className="proposalStep" key={s.id}>
-          <strong>
-            {i + 1}. {s.name}
-          </strong>
-          <small>{kinds[s.agent]}</small>
-          {s.condition && <pre>{rulesText(s, steps)}</pre>}
-          {s.identity && (
-            <p>
-              Agent · {s.identity.name} v{s.identity.version} ·{" "}
-              {s.identity.config.model}
-            </p>
-          )}
-          {s.origin?.linked && (
-            <p>
-              Linked to {s.origin.name} v{s.origin.version}
-            </p>
-          )}
-          {s.instructions && <pre>{s.instructions}</pre>}
-          {s.criteria && <p>Yes when · {s.criteria}</p>}
-          {s.path && <p>Source · {s.path}</p>}
-          {s.project && <p>Test project · {s.project}</p>}
-          {s.delayMinutes && (
-            <p>
-              Wait {s.delayMinutes}{" "}
-              {s.delayMinutes === 1 ? "minute" : "minutes"}
-            </p>
-          )}
-          {s.check && (
-            <p>
-              Every {s.check.interval} min for up to {s.check.timeout} min
-              {s.agent === "newrelic" &&
-                " · Account " + s.check.account + " (" + s.check.region + ")"}
-            </p>
-          )}
-          {s.inputs?.length ? (
-            <p>Inputs · {s.inputs.map(name).join(", ")}</p>
-          ) : null}
-          {s.exclusive && <p>Uses the whole runner</p>}
-          {s.publish && <p>May post a GitHub review</p>}
-          {s.retry && (
-            <p>
-              On No, retry via {name(s.retry.target)} up to {s.retry.limit}×
-            </p>
-          )}
-          <small>
-            {s.agent === "wait"
-              ? "Next → " + name(s.yes)
-              : s.yes || s.no
-                ? "Yes → " + name(s.yes) + " · No → " + name(s.no)
-                : "Ends here"}
-          </small>
-        </div>
-      ))}
+      {steps.map(summary)}
     </>
   );
 }

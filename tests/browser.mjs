@@ -1,5 +1,5 @@
 import { makeWorkflowExample } from "./workflow-map-fixture.mjs";
-import { assistantServer } from "./assistant-fixture.mjs";
+import { assistantData, assistantServer } from "./assistant-fixture.mjs";
 import { firstTrial } from "./first-fixture.mjs";
 import { chromium } from "playwright-core";
 import { server } from "./fixture.mjs";
@@ -388,8 +388,19 @@ test("P22D · design, refine, approve and inspect a workflow through the scoped 
   const submit = async (warn = true) => {
     await modal.waitFor();
     assert.equal(await button("Apply changes").isDisabled(), warn);
-    if (warn) await modal.getByLabel("I understand the change").check();
+    const checkbox = modal.getByLabel("I understand the change");
+    assert.equal(await checkbox.count(), warn ? 1 : 0);
+    if (warn) {
+      await checkbox.check();
+      await checkbox.uncheck();
+      assert(await button("Apply changes").isDisabled());
+      await checkbox.check();
+    }
+    const confirmation = page.waitForRequest(
+      (r) => r.method() === "POST" && r.url().endsWith("/api/v1/changes/apply"),
+    );
     await button("Apply changes").click();
+    assert.equal((await confirmation).postDataJSON().acknowledge, warn);
     await modal.waitFor({ state: "hidden" });
     await review.waitFor({ state: "hidden" });
   };
@@ -636,9 +647,10 @@ test("P22D · design, refine, approve and inspect a workflow through the scoped 
     (await snapshot()).projects.find((p) => p.repo === other).workflow,
     0,
   );
+  assert.ok(requests.every((payload) => assistantData(payload).scope === repo));
   assert.doesNotMatch(
     JSON.stringify(requests),
-    /unsent private thought|org\/payments|org\/analytics|Look for concurrency issues|src\/Invoices.cs|Evet, uygula|Step · Settle/,
+    /unsent private thought|org\/analytics|Evet, uygula|Step · Settle/,
   );
   assert.deepEqual(errors, []);
 });

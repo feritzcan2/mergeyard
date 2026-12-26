@@ -11,7 +11,7 @@ use axum::{
 use serde_json::{Value, json};
 use std::time::Duration;
 pub async fn snapshot(State(app): State<App>, req: Request) -> Result<Json<Value>, StatusCode> {
-    let user = crate::access::current(&app, cookie(&req)).ok_or(StatusCode::UNAUTHORIZED)?;
+    let user = crate::access::current(&app, cookie(&app, &req)).ok_or(StatusCode::UNAUTHORIZED)?;
     let mut snapshot = app
         .db
         .snapshot(user.repo.as_deref())
@@ -73,7 +73,7 @@ pub async fn cancel(State(app): State<App>, Path(id): Path<i64>) -> StatusCode {
     }
 }
 pub async fn events(State(app): State<App>, req: Request) -> impl IntoResponse {
-    let token = cookie(&req).to_owned();
+    let token = cookie(&app, &req).to_owned();
     let mut last = req
         .headers()
         .get("last-event-id")
@@ -95,15 +95,15 @@ pub async fn events(State(app): State<App>, req: Request) -> impl IntoResponse {
 pub async fn policy(
     State(app): State<App>,
     Json(p): Json<crate::publication::Policy>,
-) -> StatusCode {
+) -> crate::changes::Result<StatusCode> {
     if p.publish && !p.watch {
-        return StatusCode::BAD_REQUEST;
+        return Ok(StatusCode::BAD_REQUEST);
     }
-    match app.db.policy(&p) {
-        Ok(true) => StatusCode::NO_CONTENT,
-        Ok(false) => StatusCode::CONFLICT,
-        _ => StatusCode::INTERNAL_SERVER_ERROR,
-    }
+    Ok(if app.db.policy(&p)? {
+        StatusCode::NO_CONTENT
+    } else {
+        StatusCode::CONFLICT
+    })
 }
 pub async fn decision(
     State(app): State<App>,

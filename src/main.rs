@@ -53,13 +53,35 @@ struct App {
     previews: changes::Previews,
     conversations: assistant::Conversations,
 }
-fn cookie(req: &Request) -> &str {
+impl App {
+    fn team(&self) -> bool {
+        self.origin.starts_with("https://")
+    }
+    fn cookie_name(&self) -> &'static str {
+        if self.team() {
+            "__Host-mergeyard"
+        } else {
+            "mergeyard"
+        }
+    }
+    fn session_cookie(&self, token: &str, ttl: i64) -> String {
+        let secure = if self.team() { "; Secure" } else { "" };
+        format!(
+            "{}={token}; HttpOnly; SameSite=Strict; Path=/; Max-Age={ttl}{secure}",
+            self.cookie_name()
+        )
+    }
+}
+fn cookie<'a>(app: &App, req: &'a Request) -> &'a str {
     req.headers()
         .get("cookie")
         .and_then(|v| v.to_str().ok())
         .unwrap_or_default()
         .split(';')
-        .find_map(|s| s.trim().strip_prefix("mergeyard="))
+        .find_map(|pair| {
+            let (name, value) = pair.trim().split_once('=')?;
+            (name == app.cookie_name()).then_some(value)
+        })
         .unwrap_or_default()
 }
 async fn gate(State(app): State<App>, mut req: Request, next: Next) -> Response {
@@ -73,9 +95,18 @@ async fn gate(State(app): State<App>, mut req: Request, next: Next) -> Response 
     }
     let host = app.origin.split_once("://").unwrap().1;
     let headers = req.headers();
-    if headers
-        .get("sec-fetch-site")
-        .is_some_and(|v| v != "same-origin" && v != "none")
+    // The listener is loopback-only. A team deployment uses a single
+    // configured origin and a TLS terminator that overwrites this header.
+    // Forwarded host names never determine where a pairing request belongs.
+    let scheme = headers.get("x-forwarded-proto");
+    if (app.team() && scheme.is_none_or(|v| v != "https"))
+        || (!app.team() && scheme.is_some())
+        || ["host", "origin", "x-forwarded-proto"]
+            .iter()
+            .any(|key| headers.get_all(*key).iter().nth(1).is_some())
+        || headers
+            .get("sec-fetch-site")
+            .is_some_and(|v| v != "same-origin" && v != "none")
         || headers.get("host").is_none_or(|v| v != host)
         || headers
             .get("origin")
@@ -85,7 +116,7 @@ async fn gate(State(app): State<App>, mut req: Request, next: Next) -> Response 
         return StatusCode::FORBIDDEN.into_response();
     }
     if req.uri().path().starts_with("/api/") && req.uri().path() != "/api/v1/pair" {
-        let Some(user) = access::current(&app, cookie(&req)) else {
+        let Some(user) = access::current(&app, cookie(&app, &req)) else {
             return StatusCode::UNAUTHORIZED.into_response();
         };
         if !user.admin()
@@ -124,22 +155,19 @@ async fn login(State(app): State<App>, Json(data): Json<Value>) -> Response {
         Ok(None) => return StatusCode::UNAUTHORIZED.into_response(),
         Err(_) => return StatusCode::INTERNAL_SERVER_ERROR.into_response(),
     };
-    let secure = if app.origin.starts_with("https://") {
-        "; Secure"
-    } else {
-        ""
-    };
     (
-        [(
-            "set-cookie",
-            format!("mergeyard={token}; HttpOnly; SameSite=Strict; Path=/; Max-Age={ttl}{secure}"),
-        )],
+        [("set-cookie", app.session_cookie(&token, ttl))],
         Json(json!({"ok":true})),
     )
         .into_response()
 }
-async fn logout(State(app): State<App>, req: Request) -> StatusCode {
-    access::logout(&app, cookie(&req))
+async fn logout(State(app): State<App>, req: Request) -> Response {
+    let status = access::logout(&app, cookie(&app, &req));
+    if status == StatusCode::NO_CONTENT {
+        (status, [("set-cookie", app.session_cookie("", 0))]).into_response()
+    } else {
+        status.into_response()
+    }
 }
 #[tokio::main]
 async fn main() -> std::io::Result<()> {
@@ -203,9 +231,10 @@ where
     workers.spawn(run(app.db.clone()));
     workers.spawn(slack::work(app.db.clone()));
     workers.spawn(publication::work(app.db.clone()));
-    for _ in 0..2 {
+    // Bound each pool independently. A full personal review must not
+    // consume any server slots (or serialize the third parallel branch).
+    for _ in 0..3 {
         workers.spawn(review::work(app.db.clone(), false));
-        // Slow subscription calls must not consume the server review workers.
         if cfg!(target_os = "macos") && local == app.origin {
             workers.spawn(review::work(app.db.clone(), true));
         }
@@ -227,6 +256,7 @@ where
         .route("/api/v1/runs/{id}/answer", post(workflow::answer))
         .route("/api/v1/runs/{id}/decision", post(api::decision))
         .route("/api/v1/step-trials", post(workflow::trial))
+        .route("/api/v1/workflow-trials", post(workflow::manual::start))
         .route(
             "/api/v1/runs/{id}/accept-trial",
             post(workflow::trials::accept),

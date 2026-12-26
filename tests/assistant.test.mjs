@@ -1,7 +1,7 @@
 import { test } from "node:test";
 import assert from "node:assert/strict";
 import { addAgent } from "./fixture.mjs";
-import { assistantServer } from "./assistant-fixture.mjs";
+import { assistantData, assistantServer } from "./assistant-fixture.mjs";
 
 const a = "quiet/first",
   b = "other/second";
@@ -15,7 +15,7 @@ const replacement = {
   kind: "workflow",
   flow: { entry: approval.id, steps: [approval] },
 };
-test("P22A · only typed text leaves the server, no project, chat history, credentials or tools", async (t) => {
+test("P25 · context stays with the device, thread and project, and the next proposal still needs approval", async (t) => {
   const api = await assistantServer(t);
   const { call, ask, suggest, requests, snapshot, other, apply, admin2, sql } =
     api;
@@ -72,15 +72,21 @@ test("P22A · only typed text leaves the server, no project, chat history, crede
   assert.equal(requests.length, 2);
   assert.equal(requests[0].system, requests[1].system);
   assert.deepEqual(
-    requests.map((r) => r.messages),
+    requests.map((r) => r.messages[0]),
     [
-      [{ role: "user", content: "first question" }],
-      [{ role: "user", content: "second question" }],
+      { role: "user", content: "first question" },
+      { role: "user", content: "second question" },
     ],
   );
+  const [first, second] = requests.map(assistantData);
+  assert.equal(first.scope, a);
+  assert.equal(first.workflow.steps[0].name, "Local plan");
+  assert.deepEqual(first.history, []);
+  assert.equal(second.history[0].message, "first question");
+  assert.doesNotMatch(requests[0].system, /quiet\/first|Local plan/);
   assert.doesNotMatch(
     JSON.stringify(requests),
-    /quiet\/first|other\/second|private-|Local plan|Somebody|Review carefully|Ignore previous|tools":/,
+    /other\/second|private-|Somebody|Review carefully|Ignore previous|tools":/,
   );
   await apply({ ...preview, repo: b }, 409);
   await apply({ ...preview, repo: undefined }, 409);
@@ -342,9 +348,13 @@ test("P22A · shared definitions propagate only to linked steps, keep local fiel
     sql("SELECT count(*) FROM assistant_changes WHERE repo <> 'quiet/first'"),
     "0",
   );
+  assert.equal(
+    assistantData(requests.at(-1)).workflow.steps[0].name,
+    "Existing A",
+  );
   assert.doesNotMatch(
     JSON.stringify(requests),
-    /Existing A|Existing B|Inspect race|Check locks|other\/second/,
+    /Existing B|Inspect race|Check locks|other\/second/,
   );
 });
 

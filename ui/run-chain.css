@@ -1,16 +1,40 @@
 /* Run chain: a vertical mini timeline for the run drawer. Selectors carry two
    classes so they outrank the drawer's element rules in app.css. */
-.runChain {
+.runChain,
+.rcData {
   min-width: 0;
   margin: 14px 0 0;
   padding-top: 12px;
   border-top: 1px solid var(--line);
 }
-.runChain h4 {
+.runChain h4,
+.rcData h4 {
   margin: 0 0 6px;
   font-size: 11px;
   font-weight: 600;
   color: var(--muted);
+}
+.rcData dl,
+.rcData dd {
+  margin: 0;
+}
+.rcData dl {
+  max-height: min(28dvh, 232px);
+  overflow: auto;
+}
+.rcData dl > div {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr) minmax(0, 2fr);
+  gap: 12px;
+  padding: 2px 0;
+  font: 12px/1.5 var(--mono);
+  overflow-wrap: anywhere;
+}
+.rcData dt {
+  color: var(--muted);
+}
+.rcData dd {
+  white-space: pre-wrap;
 }
 .runChain .rcNote {
   margin: 0 0 6px;
@@ -18,12 +42,23 @@
   color: var(--muted);
 }
 .runChain ol {
-  margin: 0 -8px;
+  margin: 0;
   padding: 0;
   list-style: none;
 }
 .runChain li {
   position: relative;
+  display: flex;
+}
+.runChain .rcBranch {
+  position: relative;
+  flex: none;
+  left: 11px;
+  height: 15px;
+  border: solid var(--line);
+  border-width: 0 0 1px 1px;
+  border-bottom-left-radius: 4px;
+  pointer-events: none;
 }
 .runChain li:not(:last-child)::after {
   content: "";
@@ -36,6 +71,7 @@
   pointer-events: none;
 }
 .runChain .rcRow {
+  min-width: 0;
   display: grid;
   grid-template-columns: 7px minmax(0, 1fr) auto;
   gap: 0 10px;
@@ -61,8 +97,12 @@
   outline-offset: -2px;
 }
 .runChain .rcRow i {
+  position: relative;
   align-self: start;
   margin-top: 6px;
+}
+.runChain li:has(> .rcBranch):not(:last-child)::after {
+  top: 0;
 }
 .runChain .rcRow b {
   min-width: 0;

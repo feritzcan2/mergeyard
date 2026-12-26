@@ -162,3 +162,30 @@
   margin: 6px 0;
   line-height: 1.55;
 }
+.separateApprovals {
+  width: 100%;
+  padding-left: 10px;
+  border-left: 2px solid var(--warn);
+  overflow-wrap: anywhere;
+}
+.separateApprovals strong,
+.impact .approvalReason {
+  color: var(--warn);
+  font-size: 12px;
+}
+.separateApprovals > div {
+  margin-top: 5px;
+}
+.separateApprovals small {
+  display: block;
+}
+.impact .approvalItem + .approvalItem,
+.impact .separateApprovals + .approvalItem {
+  margin-top: 12px;
+  padding-top: 12px;
+  border-top: 1px solid var(--line);
+}
+.impact .approvalItem h3 {
+  margin-bottom: 4px;
+  font-weight: 600;
+}

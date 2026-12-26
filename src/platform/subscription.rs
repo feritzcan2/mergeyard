@@ -61,6 +61,7 @@ pub struct Profile {
     program: PathBuf,
     root: PathBuf,
     dir: PathBuf,
+    keychain: Option<(PathBuf, PathBuf)>,
 }
 
 fn private(path: &Path) -> Result<()> {
@@ -110,6 +111,7 @@ impl Profile {
             program,
             root,
             dir,
+            keychain: None,
         })
     }
     pub fn linked(&self) -> bool {
@@ -146,10 +148,14 @@ impl Profile {
     fn config(&self) -> PathBuf {
         self.dir.clone()
     }
-    fn command(&self, work: &Path) -> Command {
+    // Resolve and verify the actual executable before any non-sandboxed
+    // Claude operation, including version, status and logout. Never execute
+    // the original symlink after checking its target.
+    async fn command(&self, work: &Path) -> Result<Command> {
         let mut command = self.launcher(work);
-        command.arg(&self.program);
-        command
+        let program = self.signed_claude(work).await?;
+        command.arg(program.as_ref().unwrap_or(&self.program));
+        Ok(command)
     }
     fn launcher(&self, work: &Path) -> Command {
         // A closed HTTP request or a killed engine must not leave the browser
@@ -162,7 +168,6 @@ impl Profile {
             .process_group(0)
             .kill_on_drop(true)
             .env_clear()
-            .env("HOME", &self.root)
             .env("CFFIXED_USER_HOME", &self.root)
             .env("LANG", "en_US.UTF-8")
             .env("PATH", TOOL_PATH)
@@ -173,6 +178,13 @@ impl Profile {
             .stderr(Stdio::null());
         match self.provider {
             Provider::Claude => {
+                // macOS resolves the login keychain via HOME. Giving security(1)
+                // a scratch HOME opens a "Reset To Defaults" dialog on save.
+                // Claude scopes BOTH the keychain service and its files by
+                // CLAUDE_CONFIG_DIR. Keep that private for the whole login.
+                if let Some(home) = env::var_os("HOME") {
+                    cmd.env("HOME", home);
+                }
                 cmd.env("CLAUDE_CONFIG_DIR", self.config())
                     .env("CLAUDE_CODE_TMPDIR", work)
                     .env("CLAUDE_CODE_DISABLE_NONESSENTIAL_TRAFFIC", "1")
@@ -180,10 +192,79 @@ impl Profile {
                     .env("CLAUDE_CODE_SAFE_MODE", "1");
             }
             Provider::Codex => {
-                cmd.env("CODEX_HOME", self.config());
+                cmd.env("HOME", &self.root).env("CODEX_HOME", self.config());
             }
         }
         cmd
+    }
+    async fn signed_claude(&self, work: &Path) -> Result<Option<PathBuf>> {
+        if self.provider != Provider::Claude || !cfg!(target_os = "macos") {
+            return Ok(None);
+        }
+        let exe = self.program.canonicalize().map_err(|_| FAILED)?;
+        // A debug fixture may execute only its own test program, with
+        // HOME confined to its temporary app directory and no keychain.
+        #[cfg(debug_assertions)]
+        if env::var("MERGEYARD_FIXTURE_URL").is_ok_and(|url| url.starts_with("http://127.0.0.1:"))
+            && env::var_os("HOME").map(PathBuf::from).as_deref() == Some(home().as_path())
+            && exe
+                == home()
+                    .canonicalize()
+                    .map_err(|_| PROFILE)?
+                    .join(".local/bin/claude")
+        {
+            return Ok(None);
+        }
+        const REQUIREMENT: &str = r#"-R=anchor apple generic and identifier "com.anthropic.claude-code" and certificate leaf[subject.OU] = "Q6L2SF6YDW" and certificate 1[field.1.2.840.113635.100.6.2.6] exists and certificate leaf[field.1.2.840.113635.100.6.1.13] exists"#;
+        let signed = self
+            .launcher(work)
+            .args(["/usr/bin/codesign", "--verify", "--strict", REQUIREMENT])
+            .arg(&exe)
+            .status()
+            .await
+            .map_err(|_| FAILED)?;
+        if !signed.success() {
+            return Err(
+                "Cannot verify the Anthropic signature. Install the official Claude Code program.",
+            );
+        }
+        Ok(Some(exe))
+    }
+
+    // securityd needs read access to the default login keychain. Individual
+    // entries are separated by Claude's config directory and the OS ACL,
+    // not by the file-level sandbox rule.
+    async fn claude_keychain(&self, work: &Path) -> Result<Option<(PathBuf, PathBuf)>> {
+        let Some(exe) = self.signed_claude(work).await? else {
+            return Ok(None);
+        };
+        const KEYCHAIN: &str = "The Mac login keychain is not available. Open MergeYard from your normal Mac account. Do not reset the keychain.";
+        let (ok, bytes) = output(self.launcher(work).args([
+            "/usr/bin/security",
+            "default-keychain",
+            "-d",
+            "user",
+        ]))
+        .await?;
+        let path = PathBuf::from(
+            std::str::from_utf8(&bytes)
+                .map_err(|_| KEYCHAIN)?
+                .trim()
+                .trim_matches('"'),
+        );
+        let dir = PathBuf::from(env::var_os("HOME").ok_or(KEYCHAIN)?).join("Library/Keychains");
+        if !ok
+            || !path.is_absolute()
+            || path.parent() != Some(&dir)
+            || !matches!(
+                path.file_name().and_then(|v| v.to_str()),
+                Some("login.keychain-db" | "login.keychain")
+            )
+            || !path.symlink_metadata().is_ok_and(|s| s.is_file())
+        {
+            return Err(KEYCHAIN);
+        }
+        Ok(Some((exe, path)))
     }
     pub async fn login(&self) -> Result<()> {
         if self.linked() {
@@ -200,6 +281,7 @@ impl Profile {
         private(&self.root)?;
         private(&self.dir)?;
         let work = Work::new(&self.root)?;
+        self.claude_keychain(&work.0).await?;
         // Validate the effective account location before opening a browser.
         if self.account_in(&work.0, None).await?.is_some() {
             return Err(UNSAFE);
@@ -207,7 +289,7 @@ impl Profile {
         // Persist the isolated directory name before the program can write
         // to the Keychain. An interrupted attempt can now be signed out.
         self.write("pending", self.dir.file_name().unwrap().to_str().unwrap())?;
-        let mut login = self.command(&work.0);
+        let mut login = self.command(&work.0).await?;
         match self.provider {
             Provider::Claude => login.args(["--safe-mode", "auth", "login", "--claudeai"]),
             Provider::Codex => login.args(CODEX_CONFIG).arg("login"),
@@ -226,11 +308,13 @@ impl Profile {
             .ok_or("The account is signed out. Disconnect and sign in again.")
     }
     async fn account_in(&self, work: &Path, home: Option<&Path>) -> Result<Option<Account>> {
-        let command = || match home {
-            Some(home) => self.isolated(home, work),
-            None => Ok(self.command(work)),
+        let command = || async {
+            match home {
+                Some(home) => self.isolated(home, work),
+                None => self.command(work).await,
+            }
         };
-        let (_, v) = output(command()?.arg("--version")).await?;
+        let (_, v) = output(command().await?.arg("--version")).await?;
         let version = String::from_utf8_lossy(&v);
         let release = version
             .trim()
@@ -255,7 +339,7 @@ impl Profile {
         let (email, plan, account) = match self.provider {
             Provider::Claude => {
                 let (success, bytes) =
-                    output(command()?.args(["--safe-mode", "auth", "status"])).await?;
+                    output(command().await?.args(["--safe-mode", "auth", "status"])).await?;
                 let data: Value = serde_json::from_slice(&bytes).map_err(|_| FAILED)?;
                 if data["configDirectory"]
                     .as_str()
@@ -285,7 +369,7 @@ impl Profile {
                 )
             }
             Provider::Codex => {
-                let mut server = self.codex(command()?).await?;
+                let mut server = self.codex(command().await?).await?;
                 let data = server
                     .request("account/read", json!({"refreshToken":false}))
                     .await?;
@@ -351,7 +435,7 @@ impl Profile {
                 {
                     return Err(e);
                 }
-                let mut cmd = self.command(&work.0);
+                let mut cmd = self.command(&work.0).await?;
                 match self.provider {
                     Provider::Claude => cmd.args(["--safe-mode", "auth", "logout"]),
                     Provider::Codex => cmd.args(CODEX_CONFIG).arg("logout"),

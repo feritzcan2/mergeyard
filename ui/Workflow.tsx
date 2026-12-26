@@ -1,8 +1,10 @@
 import { draftPaths, type ProjectAccess } from "./DraftPolicy";
 import { config, type AgentRow } from "./Agents";
+import { describeAgentModel, type AgentModel } from "./ModelChoice";
 import { useMemo, useState, type ReactNode } from "react";
 import "./workflow.css";
 import { WorkflowMap, type MapRun } from "./WorkflowMap";
+import { WorkflowTrial } from "./WorkflowTrial";
 export type Profile = {
   canUndo?: number;
   name: string;
@@ -11,8 +13,12 @@ export type Profile = {
 };
 export type Step = {
   inputs?: string[];
+  outputs?: Record<string, "string" | "boolean" | "number">;
+  branches?: string[];
+  join?: string;
+  subflow?: { name: string; version: number; instance: string; source: string };
   actor?: string;
-  identity?: { name: string; version: number; config: { model: string } };
+  identity?: { name: string; version: number; config: AgentModel };
   origin?: { name: string; version: number; linked?: boolean };
   id: string;
   name: string;
@@ -21,6 +27,7 @@ export type Step = {
     | "dotnet"
     | "approval"
     | "condition"
+    | "parallel"
     | "wait"
     | "command"
     | "write"
@@ -32,9 +39,25 @@ export type Step = {
     mode: "all" | "any";
     rules: {
       field:
-        "base" | "head" | "author" | "label" | "path" | "title" | "outcome";
-      op: "equals" | "contains" | "startsWith" | "endsWith";
-      value: string;
+        | "base"
+        | "head"
+        | "author"
+        | "label"
+        | "path"
+        | "title"
+        | "outcome"
+        | "output";
+      op:
+        | "equals"
+        | "contains"
+        | "startsWith"
+        | "endsWith"
+        | "gt"
+        | "gte"
+        | "lt"
+        | "lte";
+      value: string | number | boolean;
+      key?: string;
       negate?: boolean;
       step?: string;
     }[];
@@ -72,6 +95,7 @@ type Props = {
   };
   runs: MapRun[];
   select: (id: number) => void;
+  trialStarted?: (id: number) => void;
   onDiscuss: (step?: Step, trigger?: string) => void;
   assistantOpen: boolean;
   settings: () => void;
@@ -83,6 +107,7 @@ export const kinds: Record<Step["agent"], string> = {
   dotnet: "Run command · .NET tests",
   approval: "Human approval · Admin decision",
   condition: "Condition · Branch on rules",
+  parallel: "Parallel · Run branches together",
   wait: "Wait · Pause for a duration",
   deployment: "Check · GitHub deployment",
   newrelic: "Check · New Relic",
@@ -99,19 +124,25 @@ export function rulesText(step: Step, steps: Step[]) {
     title: "PR title",
     label: "Any label",
     path: "Any changed path",
-    outcome: "Result",
   };
   const operators = {
     equals: "equals",
     contains: "contains",
     startsWith: "starts with",
     endsWith: "ends with",
+    gt: "is greater than",
+    gte: "is at least",
+    lt: "is less than",
+    lte: "is at most",
   };
   const rows = rules.map((r, i) => {
+    const source = steps.find((s) => s.id === r.step)?.name ?? r.step;
     const subject =
       r.field === "outcome"
-        ? "Result of " + (steps.find((s) => s.id === r.step)?.name ?? r.step)
-        : labels[r.field];
+        ? "Result of " + source
+        : r.field === "output"
+          ? source + " → " + r.key
+          : labels[r.field];
     const clause =
       subject + " " + operators[r.op] + " " + JSON.stringify(r.value);
     return i + 1 + ". " + (r.negate ? "Exclude if " + clause : clause);
@@ -119,8 +150,42 @@ export function rulesText(step: Step, steps: Step[]) {
   return [
     mode === "all" ? "Match all" : "Match any",
     ...rows,
-    "Labels and authors ignore case. Checked when the step runs. Editing a label alone does not start a run.",
+    ...(rules.some((r) => r.field === "label" || r.field === "author")
+      ? [
+          "Labels and authors ignore case. Checked when the step runs. Editing a label alone does not start a run.",
+        ]
+      : []),
   ].join("\n");
+}
+
+export function stepFacts(
+  step: Step,
+  steps: Step[],
+  join?: string,
+): [string, ReactNode][] {
+  const name = (id: string) => steps.find((s) => s.id === id)?.name ?? id;
+  const rows: [string, ReactNode][] = [];
+  if (step.subflow) {
+    rows.push(["Subflow", step.subflow.name + " · v" + step.subflow.version]);
+  }
+  if (step.branches?.length && step.join) {
+    rows.push(
+      ["Branches", step.branches.map(name).join(", ")],
+      ["Join", "“" + name(step.join) + "” starts after all branches finish."],
+    );
+  }
+  if (join) rows.push(["Branch joins", name(join)]);
+  if (step.outputs && Object.keys(step.outputs).length) {
+    rows.push([
+      "Outputs",
+      Object.entries(step.outputs).map(([key, type]) => (
+        <p key={key}>
+          <code>{key}</code> · {type}
+        </p>
+      )),
+    ]);
+  }
+  return rows;
 }
 const outcome = (run: { answer: number | null; state: string }) =>
   run.answer === null ? run.state : run.answer ? "Yes" : "No";
@@ -130,6 +195,7 @@ export function Workflow({
   agents,
   runs,
   select,
+  trialStarted,
   settings,
   onDiscuss,
   assistantOpen,
@@ -194,7 +260,11 @@ export function Workflow({
         ];
       case "condition":
         return [
-          "Checks pull request details and earlier decisions without a model or runner.",
+          "Checks pull request details, earlier decisions or outputs without a model or runner.",
+        ];
+      case "parallel":
+        return [
+          "Starts each branch and waits for all of them without holding a runner.",
         ];
       case "approval":
         return ["Decided by an administrator."];
@@ -215,11 +285,12 @@ export function Workflow({
     }
   }
   /** The step's settings as label and value rows; empty values are skipped. */
-  function facts(step: Step): [string, ReactNode][] {
+  function facts(step: Step, join?: string): [string, ReactNode][] {
     const actor = agentOf(step);
     const ai = step.agent === "read" || step.agent === "write";
     const rows: [string, ReactNode][] = [
       ["Step type", kinds[step.agent]],
+      ...stepFacts(step, graph.steps, join),
       ["Yes when", step.condition && <p>{rulesText(step, graph.steps)}</p>],
       [
         "Saved step",
@@ -237,8 +308,7 @@ export function Workflow({
               " · v" +
               actor.version +
               " · " +
-              config(actor).model +
-              " (Server API)"
+              describeAgentModel(step.identity?.config ?? config(actor))
             : step.actor
               ? "Unavailable agent"
               : "Not chosen"),
@@ -256,7 +326,7 @@ export function Workflow({
                 : step.agent === "notify"
                   ? "Message"
                   : "Task",
-        step.instructions.trim() &&
+        step.instructions?.trim() &&
           (step.agent === "command" || step.agent === "newrelic" ? (
             <pre>{step.instructions}</pre>
           ) : (
@@ -296,7 +366,12 @@ export function Workflow({
     return rows.filter((row) => row[1]);
   }
 
-  function detail(step: Step, run: MapRun | undefined, trigger: string) {
+  function detail(
+    step: Step,
+    run: MapRun | undefined,
+    trigger: string,
+    join?: string,
+  ) {
     const n = graph.steps.indexOf(step);
     const actor = agentOf(step);
     const problem = denied(step);
@@ -309,7 +384,7 @@ export function Workflow({
         <h3>{step.name}</h3>
         {problem && <p role="alert">{problem}</p>}
         <dl>
-          {facts(step).map(([label, value]) => (
+          {facts(step, join).map(([label, value]) => (
             <div key={label}>
               <dt>{label}</dt>
               <dd>{value}</dd>
@@ -360,6 +435,15 @@ export function Workflow({
             {p.enabled ? "Watching pull requests" : "Automation off"}
           </small>
         </div>
+        {p.workflow > 0 && graph.steps.length > 0 && (
+          <WorkflowTrial
+            key={p.workflow}
+            repo={p.repo}
+            version={p.workflow}
+            graph={graph}
+            started={trialStarted ?? select}
+          />
+        )}
         <button onClick={settings}>Project settings</button>
       </div>
       {!graph.steps.length ? (
@@ -425,7 +509,13 @@ function PromptPreview({ step, repo }: { step: Step; repo: string }) {
         </small>
       ) : preview ? (
         <>
-          <small>{preview.model} · System instructions</small>
+          <small>
+            {describeAgentModel({
+              provider: step.identity?.config.provider,
+              model: preview.model,
+            })}{" "}
+            · System instructions
+          </small>
           <pre>{preview.system}</pre>
           <small>
             Data placeholders · Filled at runtime. Preview stays on this server.

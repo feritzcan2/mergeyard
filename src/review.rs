@@ -1,4 +1,5 @@
 use crate::store::{Job, Store};
+use crate::workflow::outputs::Decision;
 use reqwest::{Client, RequestBuilder};
 use serde_json::{Value, json};
 use std::time::Duration;
@@ -81,13 +82,35 @@ pub(crate) async fn ask(
     standalone: bool,
     selected: Option<String>,
 ) -> Result<String, Issue> {
+    ask_with_context(client, system, &payload, standalone, selected, None).await
+}
+pub(crate) async fn ask_with_context(
+    client: &Client,
+    system: &str,
+    payload: &str,
+    standalone: bool,
+    selected: Option<String>,
+    context: Option<&str>,
+) -> Result<String, Issue> {
     let key = setting("MERGEYARD_ANTHROPIC_KEY").ok_or(MODEL)?;
     let model = selected
         .or_else(|| setting("MERGEYARD_MODEL"))
         .ok_or(MODEL)?;
+    let mut messages = vec![json!({"role":"user","content":payload})];
+    if let Some(data) = context {
+        messages.push(json!({"role":"user","content":data}));
+    }
     let reply=read(client.post(format!("{}/v1/messages",endpoint("https://api.anthropic.com")))
         .header("anthropic-version","2023-06-01").header("x-api-key",key)
-        .json(&json!({"model":model,"max_tokens":if standalone{4000}else{1600},"system":system,"messages":[{"role":"user","content":payload}]})),MODEL).await?;
+        .json(&json!({"model":model,"max_tokens":if standalone{4000}else{1600},"system":system,"messages":messages})),MODEL).await?;
+    if context.is_some()
+        && (reply["content"][0]["type"] != "text"
+            || reply["content"]
+                .as_array()
+                .is_none_or(|parts| parts.len() != 1))
+    {
+        return Err(MODEL);
+    }
 
     if reply["stop_reason"] == "max_tokens" {
         if standalone
@@ -114,7 +137,7 @@ pub(crate) async fn ask(
         .to_owned();
     Ok(text)
 }
-async fn review(client: &Client, db: &Store, job: &Job) -> Result<(String, bool), Issue> {
+async fn review(client: &Client, db: &Store, job: &Job) -> Result<Decision, Issue> {
     let personal =
         crate::subscriptions::Binding::read(&db.0.lock().unwrap(), job.id).map_err(|_| STORAGE)?;
     let assignment = db.assignment(job.id).map_err(|_| STORAGE)?;
@@ -126,12 +149,12 @@ async fn review(client: &Client, db: &Store, job: &Job) -> Result<(String, bool)
             return binding
                 .ask(db, &system, context)
                 .await
-                .map(|s| (s, true))
+                .map(|s| (s, true).into())
                 .map_err(|e| (binding.issue(), e));
         }
         return ask(client, &system, context.clone(), true, None)
             .await
-            .map(|s| (s, true));
+            .map(|s| (s, true).into());
     }
     let url = format!(
         "{}/repos/{}/pulls/{}",
@@ -148,6 +171,27 @@ async fn review(client: &Client, db: &Store, job: &Job) -> Result<(String, bool)
         }
     };
     let step = db.step(job.id).map_err(|_| STORAGE)?;
+    let manual = crate::workflow::manual::check_worker(db, job.id)?;
+    if step
+        .as_ref()
+        .is_some_and(|s| s.check_provider(personal.as_ref()).is_err())
+        || personal.is_some()
+            && db
+                .0
+                .lock()
+                .unwrap()
+                .query_row(
+                    "SELECT EXISTS(SELECT 1 FROM automatic WHERE run=?)",
+                    [job.id],
+                    |r| r.get(0),
+                )
+                .map_err(|_| STORAGE)?
+    {
+        return Err((
+            "provider",
+            "This step requires a manual request with its configured provider and model.",
+        ));
+    }
     let check_step = step.as_ref().filter(|s| {
         matches!(
             s.agent,
@@ -160,6 +204,9 @@ async fn review(client: &Client, db: &Store, job: &Job) -> Result<(String, bool)
     let pr = request_json(gh(""), GITHUB, check_step.is_some() || timer).await?;
     let branch = db.merged_branch(job.id).map_err(|_| STORAGE)?;
     let target = |pr: &Value| {
+        if manual && !crate::workflow::manual::eligible(pr, &job.repo, job.number) {
+            return None;
+        }
         crate::checks::target(pr, branch.as_deref()).map(|(h, b)| (h.to_string(), b.to_string()))
     };
     let stale = ("stale", "Review target changed.");
@@ -172,26 +219,49 @@ async fn review(client: &Client, db: &Store, job: &Job) -> Result<(String, bool)
         return Err(("stale", "Review target changed."));
     }
     let condition = step.as_ref().and_then(|s| s.condition.as_ref());
+    // A branch or its join can finish between two polling cycles. The SHA
+    // alone does not tell us that a formerly open PR is still eligible.
+    let guarded = timer
+        || condition.is_some()
+        || (step.is_some() && {
+            let connection = db.0.lock().unwrap();
+            connection
+                .query_row(
+                    "SELECT EXISTS(SELECT 1 FROM parallel_branches
+                 WHERE tip=?1 OR fork=(SELECT parent FROM bindings WHERE run=?1))",
+                    [job.id],
+                    |r| r.get::<_, bool>(0),
+                )
+                .map_err(|_| STORAGE)?
+        });
+    let changed = |pr: &Value| {
+        guarded
+            && ((branch.is_none() && (pr["state"] != "open" || pr["draft"] != false))
+                || !pr["head"]["repo"]["full_name"]
+                    .as_str()
+                    .is_some_and(|name| name.eq_ignore_ascii_case(&job.repo)))
+    };
+    if changed(&pr) {
+        return Err((
+            "stale",
+            "The pull request is closed, in draft or from another repository.",
+        ));
+    }
     if timer || condition.is_some() {
-        if (branch.is_none() && (pr["state"] != "open" || pr["draft"] != false))
-            || !pr["head"]["repo"]["full_name"]
-                .as_str()
-                .is_some_and(|name| name.eq_ignore_ascii_case(&job.repo))
-        {
-            return Err((
-                "stale",
-                "The pull request is closed, in draft or from another repository.",
-            ));
-        }
         if let Some(predicate) = condition {
-            return predicate.evaluate(db, job.id, &pr, gh).await;
+            return predicate
+                .evaluate(db, job.id, &pr, gh)
+                .await
+                .map(Into::into);
         }
-        return Ok(("Wait completed.".into(), true));
+        return Ok(("Wait completed.".into(), true).into());
     }
     if let Some(s) = &step
         && s.agent == crate::workflow::StepKind::Notify
     {
-        return crate::slack::notify::deliver(client, db, job, &pr, &s.instructions).await;
+        return crate::slack::notify::deliver(client, db, job, &pr, &s.instructions)
+            .await
+            .map(Into::into);
     }
     if let Some(s) = check_step {
         let config = s.check.as_ref().ok_or(STORAGE)?;
@@ -199,11 +269,12 @@ async fn review(client: &Client, db: &Store, job: &Job) -> Result<(String, bool)
         let current = request_json(gh(""), GITHUB, true).await?;
         if crate::checks::target(&current, branch.as_deref()) != Some((sha, base.as_str()))
             || (branch.is_none() && current["state"] != "open")
+            || changed(&current)
         {
             return Err(stale);
         }
         if let Some(answer) = result {
-            return Ok(answer);
+            return Ok(answer.into());
         }
         if db
             .defer_check(job.id, config.interval, "Not yet.")
@@ -211,7 +282,7 @@ async fn review(client: &Client, db: &Store, job: &Job) -> Result<(String, bool)
         {
             return Err(("waiting", "Not yet"));
         }
-        return Ok(("Check timed out without a positive result.".into(), false));
+        return Ok(("Check timed out without a positive result.".into(), false).into());
     }
     let files = read(gh("/files?per_page=100"), GITHUB).await?;
     let files = files.as_array().ok_or(GITHUB)?;
@@ -245,7 +316,10 @@ async fn review(client: &Client, db: &Store, job: &Job) -> Result<(String, bool)
     }
     let check = || async {
         let current = read(gh(""), GITHUB).await?;
-        if crate::checks::target(&current, branch.as_deref()) != Some((sha, base.as_str())) {
+        if manual {
+            crate::workflow::manual::check_worker(db, job.id)?;
+        }
+        if target(&current).is_none_or(|(h, b)| h != head || b != base) || changed(&current) {
             return Err(("stale", "The pull request changed. Start a new trial."));
         }
         Ok(())
@@ -273,32 +347,18 @@ async fn review(client: &Client, db: &Store, job: &Job) -> Result<(String, bool)
         .await?
     };
     check().await?;
-    let (text, answer) = if step.is_some() {
-        #[derive(serde::Deserialize)]
-        struct Decision {
-            answer: bool,
-            report: String,
-        }
-        let invalid = (
-            "decision",
-            "The agent returned no valid Yes or No decision. Check its instructions and retry.",
-        );
-        let d: Decision = serde_json::from_str(json_body(&text)).map_err(|_| invalid)?;
-        if d.report.trim().is_empty() {
-            return Err(invalid);
-        }
-        (d.report, d.answer)
+    let mut decision = if let Some(step) = &step {
+        Decision::parse(&text, step, &crate::connections::secrets())?
     } else {
-        (text, true)
+        (text, true).into()
     };
-    Ok((
-        if omitted > 0 {
-            format!("{omitted} files had no patch and were not reviewed.\n\n{text}")
-        } else {
-            text
-        },
-        answer,
-    ))
+    if omitted > 0 {
+        decision.report = format!(
+            "{omitted} files had no patch and were not reviewed.\n\n{}",
+            decision.report
+        );
+    }
+    Ok(decision)
 }
 pub async fn work(db: Store, personal: bool) {
     let client = Client::builder()
@@ -315,7 +375,7 @@ pub async fn work(db: Store, personal: bool) {
                     _=async{while db.active(job.id){tokio::time::sleep(Duration::from_millis(100)).await}}=>continue,
                 };
                 let outcome = match result {
-                    Ok((text, answer)) => db.complete(&job, Ok(text), answer),
+                    Ok(decision) => db.complete(&job, Ok(decision)),
                     Err(("waiting", _)) => continue,
                     Err(("transient", detail)) => {
                         let interval = db.step(job.id).ok().flatten().and_then(|s| match s.agent {

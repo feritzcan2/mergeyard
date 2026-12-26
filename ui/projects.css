@@ -59,3 +59,49 @@
 .projectSettings > details > summary::marker {
   color: var(--muted, #999ba2);
 }
+
+/* Add project: opened from the toolbar, one field */
+.body form.projectAdd {
+  display: grid;
+  gap: 8px;
+  width: 100%;
+  max-width: none;
+  margin: 0;
+  padding: 16px var(--gutter) 18px;
+  border: 0;
+  border-bottom: 1px solid var(--line);
+  border-radius: 0;
+  background: var(--surface);
+  box-shadow: none;
+}
+.body form.projectAdd h3 {
+  margin: 0 0 2px;
+  font-size: 13px;
+  font-weight: 600;
+}
+.body form.projectAdd label {
+  display: grid;
+  gap: 4px;
+  max-width: 420px;
+  font-size: 12px;
+  color: var(--muted);
+}
+.body form.projectAdd input {
+  width: 100%;
+  min-width: 0;
+  margin: 0;
+}
+.body form.projectAdd p {
+  max-width: 420px;
+  margin: 0;
+  font-size: 12px;
+  color: var(--muted);
+}
+.body form.projectAdd p[role="alert"] {
+  color: var(--warn);
+}
+.body form.projectAdd .buttons {
+  display: flex;
+  gap: 8px;
+  margin-top: 4px;
+}

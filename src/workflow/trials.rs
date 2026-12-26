@@ -1,6 +1,7 @@
-//! The first automatic result for a step is held before routing or publication.
+//! An approved Assistant plan covers read-only results for that exact version.
+//! Other automated steps retain their first-result gate before routing or publication.
 //! Manual trials are never eligible for promotion.
-use super::{Answer, Step, StepKind, record_answer};
+use super::{Answer, Flow, Step, StepKind, record_answer};
 use crate::{Access, App, store::Job};
 use axum::{
     Extension, Json,
@@ -11,7 +12,7 @@ use rusqlite::{OptionalExtension, Result, Transaction, params};
 use serde::Deserialize;
 use serde_json::{Value, json};
 
-pub(crate) fn digest(tx: &Transaction<'_>, repo: &str, s: &Step) -> Result<String> {
+pub(crate) fn digest(tx: &Transaction<'_>, repo: &str, s: &Step, flow: &Flow) -> Result<String> {
     // Names, graph placement and outgoing edges do not change the calculation.
     let mut definition = s.clone();
     definition.name.clear();
@@ -19,6 +20,7 @@ pub(crate) fn digest(tx: &Transaction<'_>, repo: &str, s: &Step) -> Result<Strin
     definition.no = None;
     definition.retry = None;
     definition.origin = None;
+    definition.subflow = None;
     if let Some(identity) = &mut definition.identity {
         identity.name.clear();
         identity.version = 0;
@@ -38,30 +40,52 @@ pub(crate) fn digest(tx: &Transaction<'_>, repo: &str, s: &Step) -> Result<Strin
         })?;
     let prompt =
         matches!(s.agent, StepKind::Read | StepKind::Write).then_some(super::prompt::VERSION);
-    Ok(crate::edits::fingerprint(
-        &json!([definition, scope, publishing, prompt]).to_string(),
-    ))
+    // Keep existing proofs for steps whose input contract did not change.
+    let mut settings = json!([definition, scope, publishing, prompt]);
+    let schemas = flow.input_schemas(s);
+    if !schemas.is_empty() {
+        settings.as_array_mut().unwrap().push(json!(schemas));
+    }
+    Ok(crate::edits::fingerprint(&settings.to_string()))
 }
 
-pub(super) fn register(tx: &Transaction<'_>, id: i64, step: &Step) -> Result<()> {
-    // Human decisions already have a gate. A timer has no result to approve.
-    if matches!(
-        step.agent,
-        StepKind::Approval | StepKind::Proposal | StepKind::Wait
-    ) {
-        return Ok(());
+// The preview and dispatch must classify effects identically. Publishing can
+// be enabled later without editing the graph, so check the live permission
+// again for each bound run. This grant never creates a reusable trial digest.
+pub(crate) fn requires_trial(step: &Step, reviewed: bool, publishing: bool) -> bool {
+    match step.agent {
+        StepKind::Read => !reviewed || (step.publish && publishing),
+        StepKind::Condition | StepKind::Deployment | StepKind::Newrelic => !reviewed,
+        StepKind::Write | StepKind::Dotnet | StepKind::Command | StepKind::Notify => true,
+        // Human decisions already have a gate. Timers and forks have no decision.
+        StepKind::Approval | StepKind::Proposal | StepKind::Wait | StepKind::Parallel => false,
     }
-    let Some(repo) = tx
+}
+
+pub(super) fn register(tx: &Transaction<'_>, id: i64, step: &Step, flow: &Flow) -> Result<()> {
+    let Some((repo, reviewed, publishing)) = tx
         .query_row(
-            "SELECT repo FROM runs JOIN automatic ON run=id WHERE id=?",
+            "SELECT r.repo,v.version IS NOT NULL,a.publish FROM runs r
+             JOIN automatic a ON a.run=r.id JOIN bindings b ON b.run=r.id
+             LEFT JOIN reviewed_flows v ON v.repo=r.repo AND v.version=b.workflow
+             WHERE r.id=?",
             [id],
-            |r| r.get::<_, String>(0),
+            |r| {
+                Ok((
+                    r.get::<_, String>(0)?,
+                    r.get::<_, bool>(1)?,
+                    r.get::<_, bool>(2)?,
+                ))
+            },
         )
         .optional()?
     else {
         return Ok(());
     };
-    let key = digest(tx, &repo, step)?;
+    if !requires_trial(step, reviewed, publishing) {
+        return Ok(());
+    }
+    let key = digest(tx, &repo, step, flow)?;
     tx.execute("INSERT INTO first_trials(run,repo,digest)
         SELECT ?1,?2,?3 WHERE NOT EXISTS(SELECT 1 FROM first_trials WHERE repo=?2 AND digest=?3 AND accepted IS NOT NULL)",
         params![id,repo,key])?;
@@ -100,7 +124,7 @@ pub(super) fn promote(tx: &Transaction<'_>, job: &Job, device: &str, pr: &Value)
         [job.id],|r|Ok((r.get(0)?,r.get::<_,String>(1)?,r.get::<_,String>(2)?,r.get::<_,bool>(3)?)))?;
     let flow = super::decode(body)?;
     let step = flow.find(&id).ok_or(rusqlite::Error::InvalidQuery)?;
-    if digest(tx, &job.repo, step)? != key {
+    if digest(tx, &job.repo, step, &flow)? != key {
         return obsolete(
             "Step settings or project permissions changed. This first result is no longer valid.",
         );

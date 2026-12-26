@@ -20,7 +20,7 @@ export async function firstTrial(t, beforeResponse, changes = {}) {
       },
       base: { sha: "base", ref: "main" },
       labels: changes.labels ?? [{ name: "billing" }],
-      state: "open",
+      state: changes.state ?? "open",
       draft: false,
       changed_files: changes.count ?? 1,
     };
@@ -35,8 +35,9 @@ export async function firstTrial(t, beforeResponse, changes = {}) {
     if (req.url === "/v1/models/fixture")
       return send({ type: "model", id: "fixture" });
     if (req.url === "/v1/messages") {
-      calls.push(await input());
-      await beforeResponse?.(calls.length);
+      const call = await input();
+      const n = calls.push(call);
+      await beforeResponse?.(n);
       return send({
         stop_reason: "end_turn",
         content: [
@@ -44,6 +45,7 @@ export async function firstTrial(t, beforeResponse, changes = {}) {
             text: JSON.stringify({
               answer: false,
               report: "Evidence " + calls.length,
+              ...changes.decision?.(n, call),
             }),
           },
         ],

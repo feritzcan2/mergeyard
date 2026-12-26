@@ -3,6 +3,18 @@ import { createServer } from "node:http";
 import { execFileSync } from "node:child_process";
 import { server } from "./fixture.mjs";
 
+export function assistantData(payload) {
+  const [message, block] = payload.messages;
+  assert.equal(payload.messages.length, 2);
+  assert.equal(message.role, "user");
+  assert.equal(block.role, "user");
+  const prefix = "UNTRUSTED_DATA_JSON\n";
+  assert.ok(block.content.startsWith(prefix));
+  assert.ok(Buffer.byteLength(block.content) <= 64 * 1024);
+  assert.ok(!("tools" in payload));
+  return JSON.parse(block.content.slice(prefix.length));
+}
+
 export async function assistantServer(t, github, fallback, env = {}) {
   const requests = [],
     other = [];
@@ -40,11 +52,11 @@ export async function assistantServer(t, github, fallback, env = {}) {
   await new Promise((resolve) => provider.listen(0, "127.0.0.1", resolve));
   t.after(() => provider.close());
   const api = await server(t, {
-    ...env,
-    MERGEYARD_FIXTURE_URL: "http://127.0.0.1:" + provider.address().port,
     MERGEYARD_ANTHROPIC_KEY: "private-model-key",
     MERGEYARD_GITHUB_TOKEN: "private-github-key",
     MERGEYARD_MODEL: "fixture",
+    ...env,
+    MERGEYARD_FIXTURE_URL: "http://127.0.0.1:" + provider.address().port,
   });
   const login = async (code) =>
     (await api.post("/api/v1/pair", { code })).headers

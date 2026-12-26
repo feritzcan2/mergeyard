@@ -1,8 +1,12 @@
 pub(crate) mod condition;
 pub(crate) mod inputs;
 pub(crate) mod library;
+pub(crate) mod manual;
 pub(crate) mod merge_triggers;
+pub(crate) mod outputs;
+mod parallel;
 pub(crate) mod prompt;
+pub(crate) mod subflows;
 pub(crate) mod trials;
 use crate::{
     Access, App,
@@ -19,6 +23,7 @@ use std::collections::HashSet;
 pub enum StepKind {
     Read,
     Condition,
+    Parallel,
     Notify,
     Deployment,
     Newrelic,
@@ -41,10 +46,22 @@ pub struct Origin {
 #[derive(Clone, Deserialize, Serialize, Debug)]
 #[serde(deny_unknown_fields)]
 pub struct Step {
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub branches: Vec<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub join: Option<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub condition: Option<condition::Condition>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub(crate) subflow: Option<subflows::Link>,
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub inputs: Vec<String>,
+    #[serde(
+        default,
+        deserialize_with = "outputs::fields",
+        skip_serializing_if = "outputs::Schema::is_empty"
+    )]
+    pub(crate) outputs: outputs::Schema,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub actor: Option<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -110,6 +127,13 @@ pub struct Edit {
     flow: Flow,
 }
 
+fn valid_id(id: &str) -> bool {
+    (1..=64).contains(&id.len())
+        && id
+            .bytes()
+            .all(|b| b.is_ascii_alphanumeric() || b"_-".contains(&b))
+}
+
 impl Flow {
     fn find(&self, id: &str) -> Option<&Step> {
         self.steps.iter().find(|s| s.id == id)
@@ -129,7 +153,7 @@ impl Flow {
         if !active.insert(id) {
             return false;
         }
-        for target in [&step.yes, &step.no].into_iter().flatten() {
+        for target in step.ordinary_routes() {
             if !self.visit(target, active, done) {
                 return false;
             }
@@ -175,6 +199,7 @@ impl Flow {
                 "Use 1–32 steps and choose an existing step for each trigger.",
             ));
         }
+        subflows::validate_links(self)?;
         let mut branches = HashSet::new();
         if self.merged.len() > 8 {
             return Err(Problem::invalid(
@@ -214,7 +239,7 @@ impl Flow {
             || ordinary.len() != self.steps.len()
         {
             return Err(Problem::invalid(
-                "Use unique step IDs and existing Yes and No destinations. Return to a previous step only with a bounded retry.",
+                "Use unique step IDs and existing route destinations. Return to a previous step only with a bounded retry.",
             ));
         }
         if let Some(s) = self
@@ -227,12 +252,15 @@ impl Flow {
                 s.name
             )));
         }
+        self.parallel_layout()?;
         for s in &self.steps {
-            let valid = !s.id.is_empty()
-                && s.id.len() <= 64
-                && s.id
-                    .bytes()
-                    .all(|b| b.is_ascii_alphanumeric() || b"_-".contains(&b))
+            if !s.valid_outputs() {
+                return Err(Problem::invalid(format!(
+                    "Only AI Read steps can declare outputs. In “{}” use up to 16 names with 1–64 letters, digits, hyphens or underscores.",
+                    s.name
+                )));
+            }
+            let valid = valid_id(&s.id)
                 && !s.name.trim().is_empty()
                 && s.name.len() <= 100
                 && s.origin.as_ref().is_none_or(|o| {
@@ -245,7 +273,22 @@ impl Flow {
                 && (s.criteria.is_empty() || matches!(s.agent, StepKind::Read | StepKind::Write))
                 && (s.agent == StepKind::Wait || s.delay.is_none())
                 && (s.agent == StepKind::Condition || s.condition.is_none())
+                && (s.agent == StepKind::Parallel || (s.branches.is_empty() && s.join.is_none()))
                 && match s.agent {
+                    StepKind::Parallel => {
+                        s.yes.is_none()
+                            && s.no.is_none()
+                            && s.retry.is_none()
+                            && s.actor.is_none()
+                            && s.identity.is_none()
+                            && s.origin.is_none()
+                            && !s.publish
+                            && !s.exclusive
+                            && s.project.is_empty()
+                            && s.path.is_empty()
+                            && s.check.is_none()
+                            && s.instructions.is_empty()
+                    }
                     StepKind::Condition => {
                         !s.publish
                             && !s.exclusive
@@ -386,14 +429,17 @@ impl Flow {
     }
 }
 impl Step {
+    fn ordinary_routes(&self) -> impl Iterator<Item = &str> {
+        self.yes
+            .iter()
+            .chain(&self.no)
+            .chain(&self.branches)
+            .chain(&self.join)
+            .map(String::as_str)
+    }
     fn routes(&self) -> impl Iterator<Item = &str> {
-        [
-            self.yes.as_deref(),
-            self.no.as_deref(),
-            self.retry.as_ref().map(|r| r.target.as_str()),
-        ]
-        .into_iter()
-        .flatten()
+        self.ordinary_routes()
+            .chain(self.retry.as_ref().map(|r| r.target.as_str()))
     }
 }
 pub fn valid_target(s: &str) -> bool {
@@ -404,18 +450,28 @@ pub fn valid_target(s: &str) -> bool {
         && s.bytes()
             .all(|c| c.is_ascii_alphanumeric() || b"/._-".contains(&c))
 }
-pub async fn save(State(app): State<App>, Json(edit): Json<Edit>) -> StatusCode {
-    if !edit.flow.valid() || edit.version < 0 || edit.version == i64::MAX {
-        return StatusCode::BAD_REQUEST;
+pub async fn save(
+    State(app): State<App>,
+    Json(mut edit): Json<Edit>,
+) -> changes::Result<StatusCode> {
+    // A linked step's output types come from its saved definition. Validate
+    // references only after save_in resolves that definition in its transaction.
+    if edit.flow.steps.len() > 32 || edit.version < 0 || edit.version == i64::MAX {
+        return Err(Problem::invalid(
+            "Check the workflow version and the 32-step limit.",
+        ));
     }
-    match app.db.save_flow(edit) {
-        Ok(1) => StatusCode::NO_CONTENT,
-        Ok(_) => StatusCode::CONFLICT,
-        Err(_) => StatusCode::INTERNAL_SERVER_ERROR,
+    if app.db.save_flow(&mut edit)? == 1 {
+        Ok(StatusCode::NO_CONTENT)
+    } else {
+        edit.flow.validate()?;
+        Err(Problem::conflict(
+            "Check this workflow's version, linked steps, agents and project permissions.",
+        ))
     }
 }
 impl Store {
-    fn save_flow(&self, mut e: Edit) -> rusqlite::Result<usize> {
+    fn save_flow(&self, e: &mut Edit) -> changes::Result<usize> {
         let mut db = self.0.lock().unwrap();
         let tx = db.transaction()?;
         let n = save_in(&tx, &e.repo, e.version, &mut e.flow)?;
@@ -431,7 +487,8 @@ pub(crate) fn save_in(
     repo: &str,
     version: i64,
     flow: &mut Flow,
-) -> rusqlite::Result<usize> {
+) -> changes::Result<usize> {
+    subflows::verify(tx, flow)?;
     for s in &mut flow.steps {
         if !s.resolve(tx, true)?
             || !s.has_required_actor()
@@ -440,9 +497,16 @@ pub(crate) fn save_in(
             return Ok(0);
         }
     }
-    if !flow.valid() {
-        return Ok(0);
-    }
+    flow.validate()?;
+    outputs::check_names(&flow.steps, || {
+        tx.query_row(
+            "SELECT body FROM workflows WHERE repo=? AND version=?",
+            (repo, version),
+            |r| Ok(decode(r.get(0)?)?.steps),
+        )
+        .optional()
+    })?;
+    flow.check_policy(tx, repo)?;
     let n = tx.execute(
         "INSERT INTO workflows(repo,version,body)
           SELECT repo,?2+1,?3 FROM projects WHERE repo=?1
@@ -466,7 +530,7 @@ impl Store {
         }).optional()
     }
 }
-fn decode(body: String) -> rusqlite::Result<Flow> {
+pub(crate) fn decode(body: String) -> rusqlite::Result<Flow> {
     serde_json::from_str(&body).map_err(|_| rusqlite::Error::InvalidQuery)
 }
 
@@ -507,9 +571,22 @@ fn bind(
     version: i64,
     parent: Option<i64>,
     step: &Step,
+    flow: &Flow,
 ) -> rusqlite::Result<()> {
+    if step.personal_agent().is_some()
+        && tx.query_row(
+            "SELECT EXISTS(SELECT 1 FROM automatic WHERE run=?)",
+            [id],
+            |r| r.get(0),
+        )?
+    {
+        return Err(rusqlite::Error::InvalidQuery);
+    }
+    // Keep the unique linear child (the join) in bindings. Each branch
+    // root has its own durable edge to the same parent in parallel_branches.
     tx.execute(
-        "INSERT INTO bindings(run,workflow,parent,step) VALUES(?,?,?,?)",
+        "INSERT INTO bindings(run,workflow,parent,step)
+         VALUES(?1,?2,nullif(?3,(SELECT fork FROM parallel_branches WHERE root=?1)),?4)",
         params![id, version, parent, step.id],
     )?;
     tx.execute(
@@ -541,7 +618,10 @@ fn bind(
     if !step.publish {
         tx.execute("UPDATE automatic SET publish=0 WHERE run=?", [id])?;
     }
-    trials::register(tx, id, step)?;
+    if step.agent == StepKind::Parallel {
+        return parallel::start(tx, id, version, step, flow);
+    }
+    trials::register(tx, id, step, flow)?;
     if step.agent == StepKind::Proposal {
         crate::proposal::bind(tx, id)?;
     }
@@ -625,6 +705,7 @@ pub fn begin(tx: &Transaction<'_>, id: i64, repo: &str) -> rusqlite::Result<()> 
         version,
         None,
         flow.find(entry).ok_or(rusqlite::Error::InvalidQuery)?,
+        &flow,
     )
 }
 pub fn advance(tx: &Transaction<'_>, job: &Job, yes: bool) -> rusqlite::Result<()> {
@@ -632,8 +713,10 @@ pub fn advance(tx: &Transaction<'_>, job: &Job, yes: bool) -> rusqlite::Result<(
         .query_row(
             "SELECT b.workflow,w.body,b.step FROM bindings b JOIN runs r ON r.id=b.run
          JOIN workflows w ON w.repo=r.repo AND w.version=b.workflow
-         JOIN automatic a ON a.run=b.run JOIN policies p ON p.repo=r.repo
-         WHERE b.run=? AND p.enabled AND p.version=a.version AND b.answer IS NULL",
+         WHERE b.run=? AND b.answer IS NULL
+           AND (EXISTS(SELECT 1 FROM automatic a JOIN policies p ON p.repo=r.repo
+                       WHERE a.run=b.run AND p.enabled AND p.version=a.version)
+                OR EXISTS(SELECT 1 FROM manual_chains WHERE run=b.run))",
             [job.id],
             |r| Ok((r.get::<_, i64>(0)?, r.get(1)?, r.get::<_, String>(2)?)),
         )
@@ -656,10 +739,8 @@ pub fn advance(tx: &Transaction<'_>, job: &Job, yes: bool) -> rusqlite::Result<(
     if !yes && let Some(rule) = &source.retry {
         // Count only this chain. Restarts and changes to other PRs cannot reset it.
         let prior: u32 = tx.query_row(
-            "WITH RECURSIVE history(run) AS (
-          SELECT parent FROM bindings WHERE run=? UNION ALL
-          SELECT b.parent FROM bindings b JOIN history h ON b.run=h.run WHERE b.parent < b.run)
-          SELECT count(*) FROM history JOIN bindings USING(run) WHERE step=? AND answer=0",
+            concat!(include_str!("workflow/history.sql"),
+                "SELECT count(*) FROM chain c JOIN bindings b ON b.run=c.id WHERE b.step=?2 AND b.answer=0"),
             params![job.id, source.id],
             |r| r.get(0),
         )?;
@@ -678,19 +759,39 @@ pub fn advance(tx: &Transaction<'_>, job: &Job, yes: bool) -> rusqlite::Result<(
             )?;
         }
     }
-    let Some(target) = route else {
-        return Ok(());
-    };
+    parallel::route(tx, job.id, version, &flow, route.map(String::as_str))
+}
+
+fn enqueue(
+    tx: &Transaction<'_>,
+    parent: i64,
+    version: i64,
+    flow: &Flow,
+    target: &str,
+    branch_root: bool,
+) -> rusqlite::Result<()> {
     let next = flow.find(target).ok_or(rusqlite::Error::InvalidQuery)?;
     tx.execute("INSERT INTO runs(repo,number,request,sha,title,state) SELECT repo,number,?,sha,?,'Queued' FROM runs WHERE id=?",
-        params![uuid::Uuid::new_v4().to_string(),next.name,job.id])?;
+        params![uuid::Uuid::new_v4().to_string(),next.name,parent])?;
     let child = tx.last_insert_rowid();
-    tx.execute("INSERT INTO automatic SELECT ?,base,version,projects.publish FROM automatic JOIN runs ON run=id JOIN projects USING(repo) WHERE run=?",params![child,job.id])?;
+    manual::inherit(tx, parent, child, next)?;
+    tx.execute("INSERT INTO automatic SELECT ?,base,version,projects.publish AND run NOT IN (SELECT run FROM merged) FROM automatic JOIN runs ON run=id JOIN projects USING(repo) WHERE run=?",params![child,parent])?;
     tx.execute(
         "INSERT INTO run_scope SELECT ?,revision,author FROM run_scope WHERE run=?",
-        params![child, job.id],
+        params![child, parent],
     )?;
-    bind(tx, child, version, Some(job.id), next)
+    if branch_root {
+        tx.execute(
+            "INSERT INTO parallel_branches(fork,branch,root,tip) VALUES(?1,?2,?3,?3)",
+            params![parent, target, child],
+        )?;
+    } else {
+        tx.execute(
+            "UPDATE parallel_branches SET tip=? WHERE tip=?",
+            params![child, parent],
+        )?;
+    }
+    bind(tx, child, version, Some(parent), next, flow)
 }
 
 #[derive(Deserialize)]
@@ -711,6 +812,26 @@ pub async fn answer(
         Err(_) => StatusCode::INTERNAL_SERVER_ERROR,
     }
 }
+async fn pull_request(repo: &str, number: u32) -> Result<serde_json::Value, crate::review::Issue> {
+    use crate::review::{GITHUB, endpoint, read, setting};
+    let client = reqwest::Client::builder()
+        .user_agent("MergeYard")
+        .redirect(reqwest::redirect::Policy::none())
+        .timeout(std::time::Duration::from_secs(30))
+        .build()
+        .map_err(|_| GITHUB)?;
+    let mut req = client.get(format!(
+        "{}/repos/{}/pulls/{}",
+        endpoint("https://api.github.com"),
+        repo,
+        number
+    ));
+    if let Some(token) = setting("MERGEYARD_GITHUB_TOKEN") {
+        req = req.bearer_auth(token)
+    }
+    read(req, GITHUB).await
+}
+
 async fn record_answer(
     db: &Store,
     id: i64,
@@ -718,41 +839,43 @@ async fn record_answer(
     input: Answer,
     trial: bool,
 ) -> rusqlite::Result<StatusCode> {
-    use crate::review::{GITHUB, endpoint, read, setting};
     let state = if trial {
         "Trial ready"
     } else {
         "Awaiting approval"
     };
-    let Some((job,base))=db.0.lock().unwrap().query_row(
-        "SELECT repo,number,base FROM runs JOIN automatic ON run=id WHERE id=? AND sha=? AND state=?",
-        params![id,input.sha,state],|r|Ok((Job{id,repo:r.get(0)?,number:r.get(1)?},r.get::<_,String>(2)?))
-    ).optional()? else{return Ok(StatusCode::CONFLICT)};
-    let client = match reqwest::Client::builder()
-        .user_agent("MergeYard")
-        .redirect(reqwest::redirect::Policy::none())
-        .timeout(std::time::Duration::from_secs(30))
-        .build()
-    {
-        Ok(c) => c,
-        Err(_) => return Ok(StatusCode::BAD_GATEWAY),
+    let Some((job, base, manual)) =
+        db.0.lock()
+            .unwrap()
+            .query_row(
+                "SELECT repo,number,coalesce(a.base,m.base),m.run IS NOT NULL FROM runs
+         LEFT JOIN automatic a ON a.run=id LEFT JOIN manual_chains m ON m.run=id
+         WHERE id=? AND sha=? AND state=? AND (a.run IS NOT NULL OR (?=0 AND m.device=?))",
+                params![id, input.sha, state, trial, device],
+                |r| {
+                    Ok((
+                        Job {
+                            id,
+                            repo: r.get(0)?,
+                            number: r.get(1)?,
+                        },
+                        r.get::<_, String>(2)?,
+                        r.get::<_, bool>(3)?,
+                    ))
+                },
+            )
+            .optional()?
+    else {
+        return Ok(StatusCode::CONFLICT);
     };
-    let mut req = client.get(format!(
-        "{}/repos/{}/pulls/{}",
-        endpoint("https://api.github.com"),
-        job.repo,
-        job.number
-    ));
-    if let Some(token) = setting("MERGEYARD_GITHUB_TOKEN") {
-        req = req.bearer_auth(token)
-    }
-    let Ok(pr) = read(req, GITHUB).await else {
+    let Ok(pr) = pull_request(&job.repo, job.number).await else {
         return Ok(StatusCode::BAD_GATEWAY);
     };
     let branch = db.merged_branch(id)?;
     let mut conn = db.0.lock().unwrap();
     let tx = conn.transaction()?;
     if (branch.is_none() && (pr["state"] != "open" || pr["draft"] != false))
+        || (manual && !manual::eligible(&pr, &job.repo, job.number))
         || crate::checks::target(&pr, branch.as_deref())
             != Some((input.sha.as_str(), base.as_str()))
         || !pr["head"]["repo"]["full_name"]
@@ -763,7 +886,11 @@ async fn record_answer(
         tx.commit()?;
         return Ok(StatusCode::CONFLICT);
     }
-    if tx.execute("UPDATE runs SET state='Done',updated=unixepoch() WHERE id=? AND state=? AND EXISTS(SELECT 1 FROM devices WHERE device=? AND role='admin' AND revoked IS NULL AND expires>unixepoch()) AND EXISTS(SELECT 1 FROM automatic a JOIN policies p ON p.repo=runs.repo WHERE a.run=runs.id AND p.enabled AND p.version=a.version)",params![id,state,device])?!=1{return Ok(StatusCode::CONFLICT)}
+    if tx.execute("UPDATE runs SET state='Done',updated=unixepoch() WHERE id=?1 AND state=?2
+        AND EXISTS(SELECT 1 FROM devices WHERE device=?3 AND role='admin' AND pending=0 AND revoked IS NULL AND expires>unixepoch())
+        AND (EXISTS(SELECT 1 FROM automatic a JOIN policies p ON p.repo=runs.repo WHERE a.run=runs.id AND p.enabled AND p.version=a.version)
+             OR (?4=0 AND EXISTS(SELECT 1 FROM manual_chains WHERE run=?1 AND device=?3)))",
+        params![id,state,device,trial])?!=1{return Ok(StatusCode::CONFLICT)}
     if trial {
         let promoted = trials::promote(&tx, &job, device, &pr)?;
         tx.commit()?;
@@ -827,7 +954,7 @@ impl Store {
         &self,
         data: StepTrial,
         personal: Option<&crate::subscriptions::Binding>,
-    ) -> rusqlite::Result<Option<i64>> {
+    ) -> changes::Result<Option<i64>> {
         let mut db = self.0.lock().unwrap();
         let tx = db.transaction()?;
         let out = Self::trial_step_in(&tx, data, personal)?;
@@ -840,7 +967,7 @@ impl Store {
         tx: &rusqlite::Transaction<'_>,
         data: StepTrial,
         personal: Option<&crate::subscriptions::Binding>,
-    ) -> rusqlite::Result<Option<i64>> {
+    ) -> changes::Result<Option<i64>> {
         let t = data.trial;
         let Some(body) = tx
             .query_row(
@@ -856,12 +983,10 @@ impl Store {
         let Some(step) = flow.find(&data.step) else {
             return Ok(None);
         };
-        if personal.is_some() && step.agent != StepKind::Read {
-            return Ok(None);
-        }
+        step.check_provider(personal)?;
         if matches!(
             step.agent,
-            StepKind::Approval | StepKind::Proposal | StepKind::Wait
+            StepKind::Approval | StepKind::Proposal | StepKind::Wait | StepKind::Parallel
         ) || matches!(
             step.agent,
             StepKind::Dotnet | StepKind::Command | StepKind::Write
@@ -874,11 +999,11 @@ impl Store {
             params![t.repo, t.number, t.key, step.name],
         )? == 0
         {
-            let old=tx.query_row("SELECT id FROM runs JOIN bindings ON run=id WHERE request=? AND repo=? AND number=? AND workflow=? AND step=? AND id NOT IN(SELECT run FROM automatic)",params![t.key,t.repo,t.number,data.version,step.id],|r|r.get(0)).optional()?;
-            return crate::subscriptions::Binding::matching(tx, old, personal);
+            let old=tx.query_row("SELECT id FROM runs JOIN bindings ON run=id WHERE request=? AND repo=? AND number=? AND workflow=? AND step=? AND id NOT IN(SELECT run FROM automatic UNION ALL SELECT run FROM manual_chains)",params![t.key,t.repo,t.number,data.version,step.id],|r|r.get(0)).optional()?;
+            return Ok(crate::subscriptions::Binding::matching(tx, old, personal)?);
         }
         let id = tx.last_insert_rowid();
-        bind(tx, id, data.version, None, step)?;
+        bind(tx, id, data.version, None, step, &flow)?;
         if let Some(b) = personal {
             b.save(tx, id)?;
         }
@@ -887,7 +1012,7 @@ impl Store {
 }
 
 // Linked steps follow library changes. Previous workflow versions are immutable.
-#[derive(Deserialize, Serialize)]
+#[derive(Clone, Deserialize, Serialize)]
 #[serde(deny_unknown_fields)]
 pub struct ProfileEdit {
     pub(crate) name: String,
@@ -915,6 +1040,11 @@ impl ProfileEdit {
             ));
         }
         self.step = if let Some(mut s) = self.step.take() {
+            if s.subflow.is_some() {
+                return Err(Problem::invalid(
+                    "Detach this step's subflow before saving it as an individual step.",
+                ));
+            }
             if !matches!(
                 s.agent,
                 StepKind::Read | StepKind::Write | StepKind::Dotnet | StepKind::Command
@@ -965,6 +1095,18 @@ impl ProfileEdit {
             .as_ref()
             .map(|s| serde_json::to_string(s).unwrap());
         if let Some(step) = &self.step {
+            outputs::check_names(std::slice::from_ref(step), || {
+                tx.query_row(
+                    "SELECT body FROM profiles WHERE name=? AND version=? AND body IS NOT NULL",
+                    (&self.name, self.version),
+                    |r| {
+                        let old = serde_json::from_str(&r.get::<_, String>(0)?)
+                            .map_err(|_| rusqlite::Error::InvalidQuery)?;
+                        Ok(vec![old])
+                    },
+                )
+                .optional()
+            })?;
             if let Some(id) = &step.actor {
                 let Some(version) = tx
                     .query_row("SELECT version FROM agents WHERE id=?", [id], |r| {

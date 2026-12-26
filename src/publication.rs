@@ -27,7 +27,7 @@ struct Effect {
 }
 
 impl Store {
-    pub fn policy(&self, p: &Policy) -> Result<bool> {
+    pub fn policy(&self, p: &Policy) -> crate::changes::Result<bool> {
         let mut db = self.0.lock().unwrap();
         let tx = db.transaction()?;
         let out = Self::policy_in(&tx, p)?;
@@ -37,15 +37,22 @@ impl Store {
         }
         Ok(out)
     }
-    pub(crate) fn policy_in(tx: &rusqlite::Transaction<'_>, p: &Policy) -> rusqlite::Result<bool> {
-        if p.watch
-            && !tx.query_row(
-                "SELECT EXISTS(SELECT 1 FROM workflows WHERE repo=?)",
-                [&p.repo],
-                |r| r.get::<_, bool>(0),
-            )?
-        {
-            return Ok(false);
+    pub(crate) fn policy_in(
+        tx: &rusqlite::Transaction<'_>,
+        p: &Policy,
+    ) -> crate::changes::Result<bool> {
+        if p.watch {
+            let Some(body) = tx
+                .query_row(
+                    "SELECT body FROM workflows WHERE repo=? ORDER BY version DESC LIMIT 1",
+                    [&p.repo],
+                    |r| r.get(0),
+                )
+                .optional()?
+            else {
+                return Ok(false);
+            };
+            crate::workflow::decode(body)?.check_monitoring(&p.repo)?;
         }
         if tx.execute(
             "UPDATE projects SET publish=? WHERE repo=?",
@@ -78,12 +85,24 @@ impl Store {
         decision: &str,
         device: &str,
     ) -> rusqlite::Result<bool> {
+        let manual = crate::workflow::manual::owner(tx, id)?;
+        if let Some(owner) = &manual
+            && (decision != "resume"
+                || device != owner
+                || crate::changes::verify_admin(tx, device).is_err())
+        {
+            return Ok(false);
+        }
         if let Some(binding) = crate::subscriptions::Binding::read(tx, id)?
-            && (decision != "retry-assignment" || !binding.available(tx, device))
+            && ((manual.is_none() && decision != "retry-assignment")
+                || !binding.available(tx, device))
         {
             return Ok(false);
         }
         let count=match decision{
+           "resume" if manual.is_some()=>tx.execute("UPDATE runs SET state='Queued',result=NULL,updated=unixepoch()
+                WHERE id=? AND state IN ('Interrupted','Blocked') AND sha IS NOT NULL
+                  AND EXISTS(SELECT 1 FROM bindings WHERE run=id AND answer IS NULL)", [id])?,
            "retry-assignment"=>tx.execute("UPDATE runs SET state='Queued',result=NULL,sha=NULL,updated=unixepoch() WHERE id=? AND id IN(SELECT run FROM assignments) AND state IN ('Interrupted','Blocked')",[id])?,
            "notice-confirm"|"notice-dismiss"=>{
              let confirmed=decision=="notice-confirm";
@@ -99,7 +118,7 @@ impl Store {
                if n==1{tx.execute("UPDATE runs SET state=?,result=? WHERE id=?",params![if lookup{"Publishing"}else{"Cancelled"},if lookup{"Checking GitHub"}else{"Tracking stopped by administrator."},id])?;}
                n
            },
-           "resume"=>tx.execute("UPDATE runs SET state='Queued',result=NULL WHERE id=? AND id NOT IN(SELECT run FROM proposals) AND state IN ('Blocked','Interrupted') AND (id NOT IN (SELECT run FROM commands) OR EXISTS(SELECT 1 FROM runners WHERE repo=runs.repo AND state IN ('Stopped','Ready','Busy'))) AND EXISTS (SELECT 1 FROM automatic a JOIN policies p ON p.repo=runs.repo WHERE a.run=runs.id AND p.enabled AND p.version=a.version)",[id])?,
+           "resume"=>tx.execute("UPDATE runs SET state='Queued',result=NULL WHERE id=? AND id NOT IN(SELECT run FROM proposals) AND id NOT IN(SELECT fork FROM parallel_branches) AND state IN ('Blocked','Interrupted') AND (id NOT IN (SELECT run FROM commands) OR EXISTS(SELECT 1 FROM runners WHERE repo=runs.repo AND state IN ('Stopped','Ready','Busy'))) AND EXISTS (SELECT 1 FROM automatic a JOIN policies p ON p.repo=runs.repo WHERE a.run=runs.id AND p.enabled AND p.version=a.version)",[id])?,
            _=>0,
         };
         if count == 0 {
@@ -176,11 +195,19 @@ impl Store {
                 ) else {
                     continue;
                 };
-                if pr["draft"] == true
-                    || !pr["head"]["repo"]["full_name"]
+                let trusted = pr["draft"] != true
+                    && pr["head"]["repo"]["full_name"]
                         .as_str()
-                        .is_some_and(|s| s.eq_ignore_ascii_case(repo))
-                {
+                        .is_some_and(|s| s.eq_ignore_ascii_case(repo));
+                if branch.is_none() {
+                    // This includes base changes on an already observed head.
+                    tx.execute("UPDATE runs SET state='Superseded',result='Parallel review target changed.',updated=unixepoch()
+                        WHERE repo=? AND number=? AND state='Waiting' AND id IN(SELECT fork FROM parallel_branches)
+                        AND id NOT IN(SELECT run FROM merged)
+                        AND (NOT ? OR sha<>? OR EXISTS(SELECT 1 FROM automatic WHERE run=id AND base<>?))",
+                        params![repo,n,trusted,sha,base])?;
+                }
+                if !trusted {
                     continue;
                 }
                 if tx.query_row("SELECT EXISTS(SELECT 1 FROM proposals WHERE repo=? AND (branch=? OR tip=? OR remote=?))",params![repo,pr["head"]["ref"].as_str(),sha,n],|r|r.get::<_,bool>(0))?{continue}

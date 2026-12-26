@@ -110,6 +110,35 @@ if (!mac)
 if (mac)
   for (const provider of ["claude", "codex"]) {
     test(
+      "P25 · application reads keep CLI tools off and stay on the selected provider · " +
+        provider,
+      async (t) => {
+        const api = await setup(t, provider);
+        await api.call("projects", { repo: "org/sample" });
+        const input = {
+          message: "Read application status",
+          personal: api.choice,
+        };
+        const response = await api.call("assistant", input, 200);
+        assert.match(response.reply, /Projects 1/);
+        const turns = api.turns();
+        assert.deepEqual(
+          turns.map((t) => t.provider),
+          [provider, provider],
+        );
+        assert.equal(turns[0].instructions, turns[1].instructions);
+        assert.doesNotMatch(
+          JSON.stringify(turns),
+          new RegExp(
+            api.choice.identity +
+              "|org/sample|fake-login-secret|private-model-key",
+          ),
+        );
+        assert.equal(api.sql("select count(*) from commands"), "0");
+        api.original();
+      },
+    );
+    test(
       "P23B · isolated Assistant and pinned PR trial · " + provider,
       async (t) => {
         const api = await setup(t, provider);
@@ -135,7 +164,12 @@ if (mac)
         assert.match(await api.wait(id), new RegExp("Reviewed by " + provider));
         const turns = api.turns();
         assert.equal(turns.length, 2);
-        assert.equal(turns[0].input, message);
+        const [requestText, block] = turns[0].input.split(
+          "\n\nUNTRUSTED_DATA_JSON\n",
+        );
+        assert.equal(requestText, message);
+        assert.equal(JSON.parse(block).scope, "@workspace");
+        assert.doesNotMatch(block, new RegExp(api.choice.identity));
         assert.equal(
           turns[0].instructions,
           readFileSync("src/assistant/instructions.txt", "utf8"),
@@ -229,7 +263,7 @@ if (mac)
 if (mac) {
   for (const provider of ["claude", "codex"])
     test(
-      "P23B · a chat and two personal PR trials overlap while automation still runs · " +
+      "P23B · a chat and three personal PR trials overlap while automation still runs · " +
         provider,
       async (t) => {
         const watched = [];
@@ -247,13 +281,11 @@ if (mac) {
         const chat = await until(() => api.turns()[0]);
         const one = await api.call("trials", trial(held, 11), 200);
         const two = await api.call("trials", trial(held, 12), 200);
-        await until(() => api.turns().length === 3);
+        const three = await api.call("trials", trial(held, 15), 200);
+        await until(() => api.turns().length === 4);
         const calls = api.turns();
-        assert.equal(new Set(calls.map((c) => c.work)).size, 3);
-        assert.deepEqual(
-          calls.map((c) => gone(c.pid)),
-          [false, false, false],
-        );
+        assert.equal(new Set(calls.map((c) => c.work)).size, 4);
+        assert(calls.every((c) => !gone(c.pid)));
         assert.equal((await api.get(provider)).state, "connected");
         for (const action of ["forget", "login", "confirm"])
           await api.action(
@@ -277,7 +309,7 @@ if (mac) {
         );
         assert.equal(
           api.sql("select count(*) from runs where state='Reviewing'"),
-          "2",
+          "3",
         );
         const sibling = calls.find((c) => c.input.includes("diff sample 12"));
         await api.call("runs/" + one.id + "/cancel", {});
@@ -297,6 +329,11 @@ if (mac) {
         await api.call("assistant/stop", { turn }, 200);
         await chatting;
         await until(() => gone(chat.pid));
+        await api.call("runs/" + three.id + "/cancel", {});
+        await api.wait(three.id, "Cancelled");
+        await until(() =>
+          gone(calls.find((c) => c.input.includes("diff sample 15")).pid),
+        );
         const closing = api.action(provider, "disconnect");
         await until(async () => (await api.get(provider)).state === "busy");
         assert(!gone(sibling.pid));
@@ -801,3 +838,80 @@ if (mac) {
       },
     );
 }
+
+if (mac)
+  test("P25 · revising setup cannot switch a pending personal job to a different account or model", async (t) => {
+    const api = await setup(t, "codex");
+    const repo = "org/billing";
+    await api.call("projects", { repo });
+    const path = "projects/" + repo + "/assistant";
+    const request =
+      "Suggest: " +
+      JSON.stringify({
+        reply: "Review",
+        actions: [
+          {
+            kind: "workflow",
+            flow: {
+              entry: "hold",
+              steps: [
+                { id: "hold", agent: "wait", delayMinutes: 3, name: "Pause" },
+              ],
+            },
+          },
+          { kind: "project", operation: { type: "runnerLimit", max: 2 } },
+          {
+            kind: "project",
+            operation: {
+              type: "assignment",
+              number: 3,
+              question: "Which files changed?",
+            },
+          },
+        ],
+      });
+    const { thread, preview } = await api.call(
+      path,
+      { message: request, personal: api.choice },
+      200,
+    );
+    assert.equal(preview.groups[0].items.length, 2);
+    assert.equal(preview.groups.length, 2);
+    const message =
+      "Suggest: " +
+      JSON.stringify({
+        reply: "Review",
+        action: { kind: "step", name: "hold", fields: { delayMinutes: 5 } },
+      });
+    const revise = { thread, prior: preview.id, message };
+    await api.call(path, revise, 409);
+    await api.call(
+      path,
+      { ...revise, personal: { ...api.choice, model: "other" } },
+      409,
+    );
+    assert.equal(api.turns().length, 1);
+    const { preview: revised } = await api.call(
+      path,
+      { ...revise, personal: api.choice },
+      200,
+    );
+    assert.equal(
+      revised.groups[0].items[0].change.flow.steps[0].delayMinutes,
+      5,
+    );
+    assert.deepEqual(revised.groups[1], preview.groups[1]);
+    assert.doesNotMatch(
+      JSON.stringify(revised),
+      new RegExp(api.choice.identity),
+    );
+    await api.apply(preview, 409);
+    const { next } = await api.apply(revised, 200);
+    assert.match(next.impact.warnings.join(" "), /ChatGPT via Codex/);
+    assert.equal(api.sql("select count(*) from assistant_changes"), "2");
+    await api.action("codex", "disconnect");
+    await api.apply(next, 409);
+    assert.equal(api.sql("select count(*) from runs"), "0");
+    assert.equal(api.sql("select count(*) from personal_runs"), "0");
+    api.original();
+  });

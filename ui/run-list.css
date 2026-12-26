@@ -1,0 +1,146 @@
+/* Runs: day headings and one thin line per run, as in TermLoop Teams. */
+.runList {
+  container-type: inline-size;
+  min-width: 0;
+}
+.runList section {
+  margin: 0;
+  padding: 0;
+  border: 0;
+}
+.runList h4 {
+  margin: 0;
+  padding: 9px var(--gutter) 8px;
+  border-bottom: 1px solid var(--line);
+  background: var(--bg);
+  font-size: 12px;
+  font-weight: 400;
+  line-height: 16px;
+  color: var(--muted);
+}
+.runList .runRow {
+  display: grid;
+  grid-template-columns:
+    16px 40px minmax(110px, 0.9fr) minmax(0, 3fr) minmax(0, 1.5fr)
+    minmax(88px, 0.6fr) 68px;
+  align-items: center;
+  gap: 12px;
+  min-height: 35px;
+  padding: 0 var(--gutter);
+  font-size: 13px;
+  line-height: 20px;
+}
+.runList .runRow > span,
+.runList .runRow > time {
+  min-width: 0;
+  overflow: hidden;
+  white-space: nowrap;
+  text-overflow: ellipsis;
+  font-size: 13px;
+  color: var(--text);
+}
+.runList .runRow > time {
+  display: block;
+  width: auto;
+  text-align: left;
+  font-variant-numeric: tabular-nums;
+  color: var(--muted);
+}
+.runList .runRow > .runWhere {
+  font-size: 12px;
+  color: var(--muted);
+}
+.runList .runRow > .runKind {
+  text-align: right;
+  font-size: 12px;
+  color: var(--muted);
+}
+.runList .runRow > .runResult.Trial.ready,
+.runList .runRow > .runResult.Blocked {
+  color: var(--warn);
+}
+
+/* Outcome mark */
+.runList .runRow > .runMark {
+  display: flex;
+  overflow: visible;
+}
+.runList .runMark svg {
+  width: 14px;
+  height: 14px;
+  fill: none;
+  stroke-width: 1.6;
+  stroke-linecap: round;
+  stroke-linejoin: round;
+}
+.runList .runMark circle {
+  stroke: none;
+  fill: #5d5f66;
+}
+.runList .runMark path {
+  stroke: var(--surface);
+}
+.runList .runMark.yes circle {
+  fill: #57ab5a;
+}
+.runList .runMark.no circle {
+  fill: #e5695f;
+}
+.runList .runMark.idle circle,
+.runList .runMark.held circle,
+.runList .runMark.live circle {
+  fill: none;
+  stroke: #6b6d75;
+  stroke-width: 1.4;
+}
+.runList .runMark.idle path {
+  stroke: #6b6d75;
+}
+.runList .runMark.held circle {
+  stroke: #c9a052;
+}
+.runList .runMark.held path.half {
+  fill: #c9a052;
+  stroke: none;
+}
+.runList .runMark.live circle {
+  stroke: var(--accent);
+}
+.runList .runMark.live circle.dot {
+  fill: var(--accent);
+  stroke: none;
+}
+
+/* Narrow: two lines per run */
+@container (max-width: 760px) {
+  .runList .runRow {
+    grid-template-columns: 16px 40px minmax(0, 1fr) auto;
+    grid-template-areas:
+      "mark time title result"
+      ". . where kind";
+    gap: 0 10px;
+    padding-top: 6px;
+    padding-bottom: 6px;
+  }
+  .runList .runRow > .runMark {
+    grid-area: mark;
+  }
+  .runList .runRow > time {
+    grid-area: time;
+  }
+  .runList .runRow > .runTitle {
+    grid-area: title;
+  }
+  .runList .runRow > .runResult {
+    grid-area: result;
+  }
+  .runList .runRow > .runWhere {
+    grid-area: where;
+  }
+  .runList .runRow > .runKind {
+    grid-area: kind;
+  }
+  .runList .runRow > .runWho {
+    display: none;
+  }
+}

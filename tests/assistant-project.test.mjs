@@ -1,6 +1,6 @@
 import { test } from "node:test";
 import assert from "node:assert/strict";
-import { assistantServer } from "./assistant-fixture.mjs";
+import { assistantData, assistantServer } from "./assistant-fixture.mjs";
 import { addAgent } from "./fixture.mjs";
 const a = "org/a",
   b = "org/b";
@@ -221,7 +221,7 @@ test("P22B · add and remove only the named list entries, show both lists and fl
   assert.match(task.impact.warnings.join(" "), /reworded/);
 });
 
-test("P24C · a selected run is local, scoped and redacted even with a pending suggestion", async (t) => {
+test("P25 · only selected run metadata is sent initially, even with a pending suggestion", async (t) => {
   const { call, sql, requests, suggest } = await fixture(t);
   sql(
     "INSERT INTO runs(id,repo,number,request,state,result) VALUES(10,'org/a',91,'a-run','Waiting','Recorded here'||char(10)||'private-github-key'||char(10)||'Authorization: unsafe'||char(10)||hex(zeroblob(4500))||'Final diagnostic'),(11,'org/b',42,'b-run','Waiting','private elsewhere')",
@@ -254,10 +254,15 @@ test("P24C · a selected run is local, scoped and redacted even with a pending s
   assert.match(info.reply, /Final diagnostic/);
   assert.doesNotMatch(info.reply, /private|unsafe|Authorization/);
   const payload = requests.at(-1);
-  assert.deepEqual(payload.messages, [{ role: "user", content: message }]);
+  assert.deepEqual(payload.messages[0], { role: "user", content: message });
+  const context = assistantData(payload);
+  assert.equal(context.scope, a);
+  assert.equal(context.selectedRun.id, 10);
+  assert.equal(context.selectedRun.number, 91);
+  assert.equal(context.history[0].message, "Lower the limit");
   assert.doesNotMatch(
     JSON.stringify(payload),
-    /org\/a|org\/b|Recorded here|Final diagnostic|Lower the limit|private-github-key/,
+    /org\/b|Recorded here|Final diagnostic|private-github-key/,
   );
   assert.equal(sql("SELECT count(*) FROM assistant_changes"), "0");
 });
@@ -373,8 +378,55 @@ test("P24C · the selected job supplies the PR locally, and a retry names the ex
   assert.equal(sql("SELECT state FROM runs WHERE id=10"), "Blocked");
   assert.equal(sql("SELECT count(*) FROM runs"), "2");
   assert.equal(sql("SELECT count(*) FROM assistant_changes"), "0");
+  const context = assistantData(requests.at(-1));
+  assert.equal(context.version, 2);
+  assert.equal(context.selectedRun.workflow, 1);
+  assert.equal(context.selectedRun.number, 91);
   assert.doesNotMatch(
     JSON.stringify(requests),
-    /Original check|Network interruption|org\/a|#91/,
+    /Original check|Network interruption|org\/b/,
   );
+});
+
+test("P25 · deleting a workflow step needs its own single-use approval", async (t) => {
+  const api = await fixture(t);
+  const step = {
+    id: "one",
+    name: "One",
+    agent: "approval",
+    instructions: "Approve?",
+    yes: "two",
+  };
+  const last = { id: "two", name: "Two", agent: "wait", delayMinutes: 1 };
+  await api.call("workflows", {
+    repo: a,
+    version: 0,
+    flow: { entry: "one", steps: [step, last] },
+  });
+  const message = "Create the Agent, delete the wait, reduce the runner limit";
+  api.responses.set(message, {
+    reply: "Review.",
+    actions: [
+      {
+        kind: "agent",
+        mode: "create",
+        name: "Planner",
+        fields: { expertise: "Review requirements" },
+      },
+      { kind: "removeStep", name: "two", keep: "yes" },
+      { kind: "project", operation: { type: "runnerLimit", max: 2 } },
+    ],
+  });
+  const { preview } = await api.ask(a, message);
+  assert.equal(preview.total, 3);
+  assert.match(preview.groups[1].reason, /Removes/);
+  const { next: removal } = await api.apply(preview, 200);
+  await api.apply(preview, 409);
+  await api.apply(removal, 400, undefined, false);
+  assert.equal(api.sql("select max(version) from workflows"), "1");
+  const { next: limit } = await api.apply(removal, 200);
+  assert.equal(api.sql("select max(version) from workflows"), "2");
+  await api.apply(removal, 409);
+  await api.call("changes/discard", { repo: a, id: limit.id });
+  assert.equal(api.sql("select count(*) from limits"), "0");
 });

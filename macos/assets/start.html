@@ -1,0 +1,67 @@
+<!doctype html>
+<html lang="en">
+  <head>
+    <meta charset="utf-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1" />
+    <title>MergeYard</title>
+    <link rel="stylesheet" href="start.css" />
+    <script src="start.js" defer></script>
+  </head>
+  <body>
+    <main>
+      <div class="intro">
+        <img src="mark.svg" width="40" height="40" alt="" />
+        <div>
+          <h1>Welcome to MergeYard</h1>
+          <p>Choose where your work runs. You can change this later.</p>
+        </div>
+      </div>
+
+      <section class="choice" aria-labelledby="local-title">
+        <div class="copy">
+          <h2 id="local-title">Use this Mac</h2>
+          <p id="local-note">
+            Starts the local engine on this Mac. Work keeps running after you
+            close this window.
+          </p>
+        </div>
+        <button
+          id="local"
+          type="button"
+          class="primary"
+          aria-describedby="local-note"
+        >
+          Use this Mac
+        </button>
+      </section>
+
+      <form class="choice" id="team" novalidate aria-labelledby="team-title">
+        <div class="copy">
+          <h2 id="team-title">Open team server</h2>
+          <p id="team-note">
+            Saves the address and opens it in your browser. Nothing is started
+            on this Mac.
+          </p>
+        </div>
+        <div class="field">
+          <input
+            id="url"
+            name="url"
+            type="text"
+            inputmode="url"
+            autocomplete="off"
+            autocapitalize="off"
+            autocorrect="off"
+            spellcheck="false"
+            placeholder="https://mergeyard.example.com"
+            aria-label="Team server address"
+            aria-describedby="team-note error"
+          />
+          <button id="open" type="submit">Open team server</button>
+        </div>
+      </form>
+
+      <p id="error" role="alert" hidden></p>
+    </main>
+  </body>
+</html>

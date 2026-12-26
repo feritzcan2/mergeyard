@@ -30,6 +30,33 @@ const DENIED: &str = "The selected device no longer has access. Sign in on this 
 const UNAVAILABLE: &str = "This program is unavailable. Check Personal subscriptions on this Mac.";
 
 impl Choice {
+    pub(crate) fn for_agent(agent: &crate::agents::Agent, identity: &str) -> Option<Self> {
+        Some(Self {
+            provider: agent.provider.program()?,
+            model: agent.model.clone(),
+            identity: identity.to_owned(),
+        })
+    }
+
+    // All accounts were confirmed by the initiating device before the PR was
+    // pinned. Recheck ownership now and the actual sign-in at each CLI turn.
+    pub(crate) fn save_chain_step(
+        self,
+        tx: &Connection,
+        id: i64,
+        device: String,
+    ) -> rusqlite::Result<()> {
+        Binding {
+            device,
+            choice: self,
+        }
+        .save(tx, id)
+    }
+
+    pub(crate) fn supported() -> bool {
+        local()
+    }
+
     pub fn bind(self, app: &App, actor: &Access) -> changes::Result<Binding> {
         if !local() || !app.origin.starts_with("http://127.0.0.1:") || !actor.admin() {
             return Err(Problem::forbidden());
@@ -69,6 +96,25 @@ impl Choice {
 }
 
 impl Binding {
+    fn supports_agent(&self, agent: &crate::agents::Agent) -> bool {
+        agent.provider.program() == Some(self.choice.provider) && Choice::valid_model(&agent.model)
+    }
+
+    pub(crate) fn matches_agent(&self, agent: &crate::agents::Agent) -> bool {
+        self.supports_agent(agent) && self.choice.model == agent.model
+    }
+
+    /// A step trial proposed by Assistant can reuse the selected account only
+    /// for the same program. Its review screen names the exact Agent model.
+    pub(crate) fn for_agent(&self, agent: &crate::agents::Agent) -> Option<Self> {
+        if !self.supports_agent(agent) {
+            return None;
+        }
+        let mut request = self.clone();
+        request.choice.model.clone_from(&agent.model);
+        Some(request)
+    }
+
     fn open(&self, key: &str) -> Result<Profile, &'static str> {
         let provider = self.choice.provider;
         Profile::open(provider, key, provider.program().ok_or(UNAVAILABLE)?)

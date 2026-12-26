@@ -1,7 +1,11 @@
 // Materialize shared settings when saving. Existing bindings keep their version.
 // Clients can select an identity, but never supply its model or permissions.
-use super::{Step, StepKind, decode};
-use crate::agents::Agent;
+use super::{Flow, Step, StepKind, decode, subflows};
+use crate::{
+    agents::Agent,
+    changes::{self, Problem},
+    subscriptions::Binding,
+};
 use rusqlite::{OptionalExtension, Transaction, params};
 use serde::{Deserialize, Serialize};
 
@@ -20,6 +24,31 @@ impl Step {
     }
     pub fn model(&self) -> Option<String> {
         self.identity.as_ref().map(|a| a.config.model.clone())
+    }
+    pub(crate) fn personal_agent(&self) -> Option<&Agent> {
+        let config = &self.identity.as_ref()?.config;
+        (!config.provider.is_server()).then_some(config)
+    }
+
+    // A server Agent may still be tried with an explicitly chosen personal
+    // account. A personal Agent requires its exact program and model.
+    pub(crate) fn check_provider(&self, selected: Option<&Binding>) -> changes::Result<()> {
+        if self.agent != StepKind::Read && (selected.is_some() || self.personal_agent().is_some()) {
+            return Err(Problem::conflict(
+                "Only read-only AI steps can use a personal subscription.",
+            ));
+        }
+        if let Some(agent) = self.personal_agent()
+            && !selected.is_some_and(|b| b.matches_agent(agent))
+        {
+            return Err(Problem::conflict(format!(
+                "“{}” requires {} · {}. Connect your own account on this Mac and choose that source for the trial.",
+                self.name,
+                agent.provider.title(),
+                agent.model
+            )));
+        }
+        Ok(())
     }
     pub fn has_required_actor(&self) -> bool {
         matches!(self.agent, StepKind::Read | StepKind::Write) == self.actor.is_some()
@@ -48,6 +77,7 @@ impl Step {
             self.actor = source.actor;
             self.instructions = source.instructions;
             self.criteria = source.criteria;
+            self.outputs = source.outputs;
             // Source files and build targets belong to the repository.
             self.exclusive = source.exclusive;
         }
@@ -75,10 +105,11 @@ impl Step {
             let config: Agent =
                 serde_json::from_str(&body).map_err(|_| rusqlite::Error::InvalidQuery)?;
             if self.agent == StepKind::Write
-                && !config
-                    .draft_paths
-                    .iter()
-                    .any(|dir| self.path.starts_with(dir))
+                && (!config.provider.is_server()
+                    || !config
+                        .draft_paths
+                        .iter()
+                        .any(|dir| self.path.starts_with(dir)))
             {
                 return Ok(false);
             }
@@ -92,13 +123,55 @@ impl Step {
     }
 }
 
+impl Flow {
+    // Check the materialized identities, including linked saved steps, inside
+    // the same transaction that writes a new workflow or enables its triggers.
+    pub(crate) fn check_monitoring(&self, repo: &str) -> changes::Result<()> {
+        for step in &self.steps {
+            if let Some(agent) = step.personal_agent() {
+                return Err(Problem::conflict(format!(
+                    "{repo} · “{}” requires {} · {}. Personal subscriptions require a manual request on this Mac. Turn off monitoring or choose a Server API agent for unattended runs.",
+                    step.name,
+                    agent.provider.title(),
+                    agent.model
+                )));
+            }
+        }
+        Ok(())
+    }
+
+    pub(super) fn check_policy(&self, tx: &Transaction<'_>, repo: &str) -> changes::Result<()> {
+        if !self.steps.iter().any(|s| s.personal_agent().is_some()) {
+            return Ok(());
+        }
+        if tx.query_row(
+            "SELECT EXISTS(SELECT 1 FROM policies WHERE repo=? AND enabled)",
+            [repo],
+            |r| r.get(0),
+        )? {
+            self.check_monitoring(repo)?;
+        }
+        if let Some(step) = self
+            .steps
+            .iter()
+            .find(|s| s.publish && s.personal_agent().is_some())
+        {
+            return Err(Problem::conflict(format!(
+                "“{}” uses a personal subscription. Turn off publishing for this read-only step.",
+                step.name
+            )));
+        }
+        Ok(())
+    }
+}
+
 // A failed resolution rolls back all earlier workflow versions and the edit.
 pub(crate) fn propagate(
     tx: &Transaction<'_>,
     impact: &mut crate::changes::Impact,
     agent: Option<&str>,
 ) -> crate::changes::Result<()> {
-    use crate::changes::{Problem, Project};
+    use crate::changes::Project;
     let mut profiles=tx.prepare("SELECT name,body FROM profiles WHERE body IS NOT NULL AND json_extract(body,'$.actor') IS NOT NULL ORDER BY name")?;
     for row in profiles.query_map([], |r| Ok((r.get::<_, String>(0)?, r.get::<_, String>(1)?)))? {
         let (name, body) = row?;
@@ -114,6 +187,7 @@ pub(crate) fn propagate(
             impact.profiles.push(name);
         }
     }
+    subflows::refresh_definitions(tx, impact)?;
     let latest=tx.prepare("SELECT repo,version,body FROM workflows w WHERE version=(SELECT max(version) FROM workflows WHERE repo=w.repo) ORDER BY repo")?
         .query_map([],|r|Ok((r.get::<_,String>(0)?,r.get::<_,i64>(1)?,r.get::<_,String>(2)?)))?.collect::<rusqlite::Result<Vec<_>>>()?;
     for (repo, version, body) in latest {
@@ -122,39 +196,67 @@ pub(crate) fn propagate(
         })?;
         let mut changed = Project {
             repo: repo.clone(),
-            version: version + 1,
+            version: version
+                .checked_add(1)
+                .ok_or_else(|| Problem::conflict("Workflow version limit reached."))?,
             steps: Vec::new(),
             trials: Vec::new(),
         };
+        let previous = flow.clone();
+        subflows::refresh_instances(tx, &mut flow)?;
         for step in &mut flow.steps {
-            let old = step.clone();
             if !step.resolve(tx, false)? {
                 return Err(Problem::conflict(format!(
                     "{repo} · {} requires its saved step, agent and draft permissions. Unlink it or adjust the scope first.",
                     step.name
                 )));
             }
-            if serde_json::to_string(&old).unwrap() != serde_json::to_string(&step).unwrap() {
-                changed.steps.push(step.name.clone());
-                let key = super::trials::digest(tx, &repo, step)?;
-                if key != super::trials::digest(tx,&repo,&old)? && !tx.query_row(
+        }
+        // Resolve every producer first. The consumer may precede it in the step list.
+        for step in &flow.steps {
+            let old = previous.find(&step.id);
+            if old.is_some_and(|s| {
+                serde_json::json!(s) == serde_json::json!(step)
+                    && previous.input_schemas(s) == flow.input_schemas(step)
+            }) {
+                continue;
+            }
+            changed.steps.push(step.name.clone());
+            let key = super::trials::digest(tx, &repo, step, &flow)?;
+            let previous_key = old
+                .map(|s| super::trials::digest(tx, &repo, s, &previous))
+                .transpose()?;
+            if step.personal_agent().is_none() && super::trials::requires_trial(step,false,false)
+                && previous_key.as_ref() != Some(&key)
+                && !tx.query_row(
                     "SELECT EXISTS(SELECT 1 FROM first_trials WHERE repo=? AND digest=? AND accepted IS NOT NULL)",
-                    params![repo,key],|r|r.get::<_,bool>(0))? {
-                    changed.trials.push(step.name.clone());
-                }
-                impact.dependencies.push(key);
+                    params![repo, key], |r| r.get::<_, bool>(0),
+                )?
+            {
+                changed.trials.push(step.name.clone());
+            }
+            impact.dependencies.push(key);
+        }
+        for old in &previous.steps {
+            if flow.find(&old.id).is_none() {
+                changed.steps.push(format!("Remove {}", old.name));
             }
         }
         if !changed.steps.is_empty() {
+            flow.check_policy(tx, &repo)?;
             if !flow.valid() {
                 return Err(Problem::conflict(format!(
                     "The edit would make the workflow in {repo} invalid."
                 )));
             }
-            tx.execute(
-                "INSERT INTO workflows(repo,version,body) VALUES(?,?,?)",
-                params![repo, version + 1, serde_json::to_string(&flow).unwrap()],
-            )?;
+            if super::save_in(tx, &repo, version, &mut flow)? != 1 {
+                return Err(Problem::conflict(format!(
+                    "The edit conflicts with the workflow or draft permissions in {repo}."
+                )));
+            }
+            for warning in flow.new_approval_warnings(Some(&previous)) {
+                impact.warnings.push(format!("{repo} · {warning}"));
+            }
             impact.project(tx, changed)?;
         }
     }
