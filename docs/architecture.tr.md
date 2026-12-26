@@ -253,6 +253,7 @@ Agent raporu hata kodu, kısa açıklama, kanıt referansı, etkilenen kaynak ve
 | P19 | Paralel restore, kirli cache ve motorun çökmesi | İşler birbirinin yazılabilir katmanını göremez. Kurtarma sonrası sahipsiz slot veya çift yayın kalmaz. |
 | P20 | Yürütme yönteminden bağımsız runner yönetimi | Aynı yönetici gerçek Lima ve test uygulamasıyla çalışır. İptal ve hata temizliği, kapasite, karantina ve yeniden başlatma korunur. Workflow’da yöntem seçimi yoktur. |
 | P21 | [Agent, görev, deterministik adımlar ve editör](workflow.tr.md) | Tek Agent ile dört farklı görev, sabit sürüm, daraltılan izinler, güvenli bağlam ve agentsız akış Mac ve webde doğrulanır. |
+| P22 | [Proje Assistant’ı ve ortak kütüphaneler](workflow.tr.md) | Seçili proje ve ortak Agents ile Saved steps yönetilir. Başka projeler ve sunucu yönetimi erişim dışıdır. Sürüm, onay ve kapsam testleri geçer. |
 
 ## 11. Claude Fable incelemesi ve karar kaydı
 

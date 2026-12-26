@@ -63,3 +63,18 @@ Girdiler adım kimlikleriyle seçilir. Kaynak aynı akışta önce çalışmış
 - İzin ve yol matrisi, trial ve yayın kapısı, güncel iptal, viewer gizliliği, SHA değişikliği ve doğrulanmamış taslak testleri geçer.
 - Yanlış dal girdisi, kesilmiş yanıt, model hatası, önceki çıktıdaki kötü niyetli talimat, büyük ve gizli log, bekleme sırasında yeniden başlatma ve tekrarlanan bildirim sınanır.
 - Yalnız deterministik adımlı bir akış sıfır model çağrısıyla çalışır. Aynı düzenleme ve deneme senaryosu Mac kabuğu ile webde doğrulanır.
+
+## P22 · Proje Assistant'ı ve ortak kütüphaneler
+
+Kullanıcı kararıyla Assistant seçili projeyi ve ortak kütüphaneleri yönetir. Assistant'ın kapsamı oturum sahibinin izinleriyle sınırlıdır. Workflow içindeki AI adımlarına Assistant yetkisi verilmez.
+
+| Hedef | İşlem |
+|---|---|
+| Bağlı proje | Workflow, tetikleyici, adımlar, görevler, yönlendirme, denemeler, proje ayarları, proje runner ayarları ve işler oluşturulabilir veya yönetilebilir. Kod değişikliği mevcut taslak, doğrulama ve onay yolunu izler. |
+| Ortak Agents ve Saved steps | Görüntüleme, oluşturma, sürüm kontrollü düzenleme ve kaldırma. Önizleme ortak kapsamı belirtir. Kopyalayan projelerin sabitlenmiş sürümleri ve çalışan işler korunur. |
+| Diğer projeler ve sunucu | Başka proje bağlamı, yeni proje oluşturma, başka projenin ayarlarını veya işlerini değiştirme, cihazlar, ekip yetkileri, sunucu bağlantıları ve gizli değerler kapsam dışında. |
+
+- Panelde bağlı proje daima görünür. Proje değişirse konuşma ve bekleyen öneriler yeni projeye taşınmaz. Proje kimliğini oturumun yetkili isteğinden motor alır. Modelin yanıtı hedef proje veya serbest API adresi belirleyemez.
+- P22A. Motor yalnız izin verilen tipli değişiklikleri kabul eder. Yetki, kapsam, nesne kimliği ve sürüm hem öneri hem uygulama anında denetlenir. Sunucudaki işlem doğrulamaları normal arayüzle paylaşılır. Serbest SQL, terminal veya HTTP vekili yoktur.
+- P22B. Kullanıcı değişecek alanları ve kapsamı görür. Ortak tanım değişikliği, silme, izin genişletme ve dış etki açık onay gerektirir. Uygulama yalnız önizlenen değişikliği bir kez gerçekleştirir. Çakışmada eski öneri geçersizdir. Kim, hangi projede, hangi ortak sürümü veya proje ayarını değiştirdiği kaydedilir. Sırlar saklanmaz.
+- P22C. Aynı yönetici A ve B projelerini yönetebilse bile A Assistant'ı B'yi okuyamaz veya değiştiremez. A'dan ortak Agent ve kayıtlı adım ekleme, düzenleme ve silme sınanır. B'deki kopya, kayıtlı workflow ve çalışan run değişmez. Viewer, sahte hedef, yetki iptali, sürüm yarışı, çift onay, prompt enjeksiyonu ve global sunucu eylemleri için negatif testler çalışır. Mac ve webde aynı panel doğrulanır.
