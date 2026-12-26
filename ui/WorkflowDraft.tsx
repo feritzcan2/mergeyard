@@ -1,4 +1,5 @@
 import type { ReactNode } from "react";
+import { describeAgentModel } from "./ModelChoice";
 import { rulesText, kinds, type Graph, type Step } from "./Workflow";
 import { WorkflowMap, mergeTriggers } from "./WorkflowMap";
 import "./workflow-draft.css";
@@ -77,8 +78,7 @@ export function WorkflowDraft({ flow, version, repo, discuss }: Props) {
           (step.identity
             ? step.identity.name +
               " · " +
-              step.identity.config.model +
-              " (Server API)"
+              describeAgentModel(step.identity.config)
             : "No agent chosen"),
       ],
       ["File", step.agent === "write" && step.path],

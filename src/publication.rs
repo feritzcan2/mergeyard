@@ -27,7 +27,7 @@ struct Effect {
 }
 
 impl Store {
-    pub fn policy(&self, p: &Policy) -> Result<bool> {
+    pub fn policy(&self, p: &Policy) -> crate::changes::Result<bool> {
         let mut db = self.0.lock().unwrap();
         let tx = db.transaction()?;
         let out = Self::policy_in(&tx, p)?;
@@ -37,15 +37,22 @@ impl Store {
         }
         Ok(out)
     }
-    pub(crate) fn policy_in(tx: &rusqlite::Transaction<'_>, p: &Policy) -> rusqlite::Result<bool> {
-        if p.watch
-            && !tx.query_row(
-                "SELECT EXISTS(SELECT 1 FROM workflows WHERE repo=?)",
-                [&p.repo],
-                |r| r.get::<_, bool>(0),
-            )?
-        {
-            return Ok(false);
+    pub(crate) fn policy_in(
+        tx: &rusqlite::Transaction<'_>,
+        p: &Policy,
+    ) -> crate::changes::Result<bool> {
+        if p.watch {
+            let Some(body) = tx
+                .query_row(
+                    "SELECT body FROM workflows WHERE repo=? ORDER BY version DESC LIMIT 1",
+                    [&p.repo],
+                    |r| r.get(0),
+                )
+                .optional()?
+            else {
+                return Ok(false);
+            };
+            crate::workflow::decode(body)?.check_monitoring(&p.repo)?;
         }
         if tx.execute(
             "UPDATE projects SET publish=? WHERE repo=?",

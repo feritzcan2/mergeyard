@@ -510,7 +510,12 @@ pub fn workflow_change(
             continue;
         }
         project.steps.push(s.name.clone());
-        if !matches!(
+        if let Some(agent) = s.personal_agent() {
+            impact.warnings.push(format!(
+                "{} · {} · {}. Start this read-only step manually with your own account on this Mac. Monitoring cannot run this workflow.",
+                s.name, agent.provider.title(), agent.model
+            ));
+        } else if !matches!(
             s.agent,
             StepKind::Approval | StepKind::Proposal | StepKind::Wait
         ) {

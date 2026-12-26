@@ -148,6 +148,26 @@ async fn review(client: &Client, db: &Store, job: &Job) -> Result<(String, bool)
         }
     };
     let step = db.step(job.id).map_err(|_| STORAGE)?;
+    if step
+        .as_ref()
+        .is_some_and(|s| s.check_provider(personal.as_ref()).is_err())
+        || personal.is_some()
+            && db
+                .0
+                .lock()
+                .unwrap()
+                .query_row(
+                    "SELECT EXISTS(SELECT 1 FROM automatic WHERE run=?)",
+                    [job.id],
+                    |r| r.get(0),
+                )
+                .map_err(|_| STORAGE)?
+    {
+        return Err((
+            "provider",
+            "This step requires a manual request with its configured provider and model.",
+        ));
+    }
     let check_step = step.as_ref().filter(|s| {
         matches!(
             s.agent,

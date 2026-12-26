@@ -1,4 +1,10 @@
 import { useState } from "react";
+import {
+  agentProviders,
+  describeAgentModel,
+  type AgentModel,
+  type AgentProvider,
+} from "./ModelChoice";
 import "./agents.css";
 
 export type AgentRow = {
@@ -8,19 +14,24 @@ export type AgentRow = {
   body: string;
   canUndo?: number;
 };
-type Config = { model: string; expertise: string; draftPaths: string[] };
+export type AgentConfig = AgentModel & {
+  expertise: string;
+  draftPaths: string[];
+};
 export type AgentProps = {
   agents: AgentRow[];
   model?: string;
+  local?: boolean;
   busy: boolean;
   send: (path: string, data: unknown, done: () => void) => void;
 };
-export function config(a: AgentRow): Config {
+export function config(a: AgentRow): AgentConfig {
   return JSON.parse(a.body);
 }
 export function AgentEditor({
   current,
   model,
+  local,
   busy,
   send,
   close,
@@ -29,6 +40,9 @@ export function AgentEditor({
   "agents"
 >) {
   const original = current && config(current);
+  const initial = original?.provider ?? "server";
+  const [provider, setProvider] = useState<AgentProvider>(initial);
+  const personal = provider !== "server";
   return (
     <form
       className="agentEdit"
@@ -36,7 +50,8 @@ export function AgentEditor({
         e.preventDefault();
         const data = new FormData(e.currentTarget);
         const read = (key: string) => String(data.get(key) || "").trim();
-        const agent: Config = {
+        const agent: AgentConfig = {
+          provider,
           model: read("model"),
           expertise: read("expertise"),
           draftPaths: read("paths")
@@ -63,14 +78,39 @@ export function AgentEditor({
         />
       </label>
       <label>
-        Model ID
-        <input
-          name="model"
-          required
-          maxLength={128}
-          defaultValue={original?.model ?? model}
-        />
+        Provider
+        <select
+          name="provider"
+          value={provider}
+          onChange={(e) => setProvider(e.target.value as AgentProvider)}
+        >
+          {Object.entries(agentProviders).map(([id, label]) => (
+            <option key={id} value={id} disabled={!local && id !== "server"}>
+              {label}
+              {!local && id !== "server" ? " · local Mac only" : ""}
+            </option>
+          ))}
+        </select>
       </label>
+      {personal ? (
+        <PersonalModel
+          key={provider}
+          provider={provider}
+          original={provider === initial ? original?.model : undefined}
+        />
+      ) : (
+        <label>
+          Model ID
+          <input
+            name="model"
+            required
+            maxLength={128}
+            defaultValue={
+              initial === "server" ? (original?.model ?? model) : model
+            }
+          />
+        </label>
+      )}
       <label>
         Expertise
         <textarea
@@ -82,19 +122,29 @@ export function AgentEditor({
           placeholder="What should this agent know across tasks?"
         />
       </label>
-      <label>
-        Draft directories
-        <input
-          name="paths"
-          defaultValue={original?.draftPaths.join(", ")}
-          placeholder="src/, tests/"
-        />
-      </label>
-      <small>
-        Leave blank for read-only access. Drafts cannot publish code.
-      </small>
+      {personal ? (
+        <small>
+          Read only. Each person starts a trial with their own connected account
+          on this Mac. The shared agent cannot run under monitoring or draft
+          changes.
+        </small>
+      ) : (
+        <>
+          <label>
+            Draft directories
+            <input
+              name="paths"
+              defaultValue={original?.draftPaths.join(", ")}
+              placeholder="src/, tests/"
+            />
+          </label>
+          <small>
+            Leave blank for read-only access. Drafts cannot publish code.
+          </small>
+        </>
+      )}
       <div className="buttons">
-        <button className="primary" disabled={busy}>
+        <button className="primary" disabled={busy || (personal && !local)}>
           {current ? "Save agent" : "Create agent"}
         </button>
         <button type="button" onClick={() => close()}>
@@ -102,6 +152,49 @@ export function AgentEditor({
         </button>
       </div>
     </form>
+  );
+}
+function PersonalModel({
+  provider,
+  original = "default",
+}: {
+  provider: "claude" | "codex";
+  original?: string;
+}) {
+  const claude = provider === "claude";
+  const preset = original === "default" || (claude && original === "opus");
+  const [selection, select] = useState(preset ? original : "");
+  return (
+    <>
+      <label>
+        Model
+        <select
+          name={selection ? "model" : undefined}
+          value={selection}
+          onChange={(e) => select(e.target.value)}
+        >
+          <option value="default">
+            {claude ? "Claude Code" : "Codex"} default
+          </option>
+          {claude && <option value="opus">Opus</option>}
+          <option value="">Other model ID</option>
+        </select>
+      </label>
+      {!selection && (
+        <label>
+          Model ID
+          <input
+            name="model"
+            required
+            maxLength={80}
+            autoCapitalize="off"
+            spellCheck={false}
+            pattern="[a-zA-Z0-9][a-zA-Z0-9._\-]*"
+            defaultValue={preset ? "" : original}
+          />
+        </label>
+      )}
+    </>
   );
 }
 export function Agents(props: AgentProps) {
@@ -136,7 +229,7 @@ export function Agents(props: AgentProps) {
                 {a.name} · v{a.version}
               </h3>
               <small>
-                Server API · {c.model} ·{" "}
+                {describeAgentModel(c)} ·{" "}
                 {c.draftPaths.length
                   ? "Drafts in " + c.draftPaths.join(", ")
                   : "Read only"}

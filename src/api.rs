@@ -95,15 +95,15 @@ pub async fn events(State(app): State<App>, req: Request) -> impl IntoResponse {
 pub async fn policy(
     State(app): State<App>,
     Json(p): Json<crate::publication::Policy>,
-) -> StatusCode {
+) -> crate::changes::Result<StatusCode> {
     if p.publish && !p.watch {
-        return StatusCode::BAD_REQUEST;
+        return Ok(StatusCode::BAD_REQUEST);
     }
-    match app.db.policy(&p) {
-        Ok(true) => StatusCode::NO_CONTENT,
-        Ok(false) => StatusCode::CONFLICT,
-        _ => StatusCode::INTERNAL_SERVER_ERROR,
-    }
+    Ok(if app.db.policy(&p)? {
+        StatusCode::NO_CONTENT
+    } else {
+        StatusCode::CONFLICT
+    })
 }
 pub async fn decision(
     State(app): State<App>,
