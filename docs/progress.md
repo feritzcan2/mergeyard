@@ -3,8 +3,8 @@
 | Stage | Status | Evidence required |
 |---|---|---|
 | 0 Reference | Reviewed, fixes verified | Isolated legacy daemon, fake integrations and workflow observations |
-| 1 Platform | In progress | Mac shell and service, Linux KVM preflight, provider boundary |
-| 2 First trial | Planned | End-to-end local PR, Runs, Problems and session |
+| 1 Platform | Review requested | Mac shell and service, Linux KVM preflight, provider boundary |
+| 2 First trial | In progress | End-to-end local PR, Runs, Problems and session |
 | 3 Publishing | Planned | Reconciliation, deduplication and crash recovery |
 | 4A Runner | Planned | Real command execution and managed guest lifecycle |
 | 4B Parallelism | Planned | Capacity and exclusive jobs, P16–19 |
@@ -35,3 +35,5 @@ The existing tests provide baseline evidence only. They are not passing results 
 Only P08 uses an independent client. The internal Rust and UI tests do not run against Mergeon. Reference case names for comparison are a_fix_closed_unmerged_is_left_to_a_person (zero merges), a_trial_by_hand_acts_once_for_real_and_follows_no_answer (one legacy send versus zero for Mergeon), a_mention_becomes_an_approved_definition (one request), manual_trial_is_listed_before_launch_and_replaced_in_place (one row), and a_crash_after_posting_does_not_post_twice (one Slack post). GitHub reconciliation, deep links and live revocation need separate acceptance tests.
 
 Fable review 0 addressed. The script exports the fixed commit, turns fixture skips into failures, requires both nonzero counts and probes valid, forbidden and invalid credentials.
+
+Stage 1. Apple Development signed a local debug app. tests/mac-smoke.sh probed /health before and after the shell exited. tests/guest.sh verified Ubuntu 24.04.5 aarch64, cgroup v2 and no host mounts on macOS VZ. tests/service.test.mjs checked one-time pairing, logout and Origin. Linux KVM still needs a compatible host. No provider CLI is launched. The initial model adapter will use a direct API. The current child process prototype will need lifecycle management for packaging. Distribution identity and notarization are unverified.

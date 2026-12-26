@@ -1,0 +1,14 @@
+[Unit]
+Description=Mergeon
+After=network-online.target
+
+[Service]
+Type=simple
+ExecStart=%h/.local/bin/mergeon serve
+Environment=MERGEON_PORT=8480
+EnvironmentFile=-%h/.config/mergeon/server.env
+Restart=on-failure
+UMask=0077
+
+[Install]
+WantedBy=default.target

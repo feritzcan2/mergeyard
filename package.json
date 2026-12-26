@@ -1,0 +1,14 @@
+{
+  "name": "mergeon",
+  "private": true,
+  "packageManager": "pnpm@10.14.0",
+  "scripts": {
+    "ui": "node ui/build.mjs",
+    "build": "pnpm ui && cargo build --locked --release",
+    "check": "tsc --noEmit && cargo fmt --check && cargo clippy --locked --all-targets -- -D warnings",
+    "test": "pnpm ui && cargo test --locked && node --test tests/*.test.mjs"
+  },
+  "dependencies": {"react":"19.1.1","react-dom":"19.1.1"},
+  "devDependencies": {"@types/react":"19.1.10","@types/react-dom":"19.1.7","esbuild":"0.28.1","typescript":"7.0.2"},
+  "pnpm":{"onlyBuiltDependencies":["esbuild"]}
+}

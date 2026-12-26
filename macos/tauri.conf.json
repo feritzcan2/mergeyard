@@ -1,0 +1,8 @@
+{
+  "productName": "Mergeon",
+  "version": "0.1.0",
+  "identifier": "app.mergeon.desktop",
+  "build": {"frontendDist":"assets"},
+  "app": {"windows": [], "security":{"csp":"default-src 'self'","capabilities":[]}},
+  "bundle":{"active":false}
+}
