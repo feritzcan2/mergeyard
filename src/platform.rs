@@ -41,10 +41,78 @@ pub fn prepare() -> io::Result<fs::File> {
             "MergeYard needs a private directory (0700)",
         ));
     }
-    let lock = fs::File::create(dir.join("server.lock"))?;
+    use std::os::unix::fs::OpenOptionsExt;
+    let path = dir.join("server.lock");
+    if path.symlink_metadata().is_ok_and(|m| !m.is_file()) {
+        return Err(io::Error::other("Expected a regular server lock file"));
+    }
+    let lock = fs::OpenOptions::new()
+        .read(true)
+        .write(true)
+        .create(true)
+        .truncate(false)
+        .mode(0o600)
+        .open(path)?;
     lock.try_lock()
         .map_err(|_| io::Error::other("MergeYard is already running"))?;
     Ok(lock)
+}
+
+pub fn check_empty_home() -> io::Result<()> {
+    for entry in fs::read_dir(home())? {
+        if entry?.file_name() != "server.lock" {
+            return Err(io::Error::other(
+                "Restore needs an empty MERGEYARD_HOME. Choose a new directory if a prior attempt was interrupted.",
+            ));
+        }
+    }
+    Ok(())
+}
+
+pub fn database_path(path: &std::path::Path, private: bool) -> io::Result<PathBuf> {
+    let meta = path.symlink_metadata()?;
+    if !meta.is_file() || (private && meta.permissions().mode() & 0o077 != 0) {
+        return Err(io::Error::other(
+            "Expected a regular file. Backups must be private (0600).",
+        ));
+    }
+    path.canonicalize()
+}
+
+/// Stage in a new private directory on the destination filesystem. Hard-link
+/// only the closed, verified file, atomically refusing any existing target.
+pub fn publish_database(
+    destination: &std::path::Path,
+    build: impl FnOnce(&std::path::Path) -> io::Result<()>,
+) -> io::Result<()> {
+    use std::os::unix::fs::OpenOptionsExt;
+    let parent = destination
+        .parent()
+        .filter(|p| !p.as_os_str().is_empty())
+        .unwrap_or_else(|| std::path::Path::new("."))
+        .canonicalize()?;
+    if destination != home().join("mergeyard.db") && parent.starts_with(home().canonicalize()?) {
+        return Err(io::Error::other(
+            "Choose a backup file outside the MergeYard data directory.",
+        ));
+    }
+    let staging = parent.join(format!(".mergeyard-{}", uuid::Uuid::new_v4()));
+    fs::DirBuilder::new().mode(0o700).create(&staging)?;
+    let path = staging.join("snapshot.db");
+    let result = (|| {
+        let handle = fs::OpenOptions::new()
+            .create_new(true)
+            .write(true)
+            .mode(0o600)
+            .open(&path)?;
+        build(&path)?;
+        handle.sync_all()?;
+        fs::hard_link(&path, destination)?;
+        fs::File::open(&parent)?.sync_all()
+    })();
+    // Only the private staging directory created by this invocation is removed.
+    let _ = fs::remove_dir_all(&staging);
+    result
 }
 
 pub fn socket() -> io::Result<UnixListener> {

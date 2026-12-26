@@ -10,6 +10,7 @@ mod checks;
 mod connections;
 mod edits;
 mod feed;
+mod maintenance;
 mod platform;
 mod projects;
 mod proposal;
@@ -141,10 +142,19 @@ async fn logout(State(app): State<App>, req: Request) -> StatusCode {
 }
 #[tokio::main]
 async fn main() -> std::io::Result<()> {
-    match env::args().nth(1).as_deref() {
-        Some("pair") => return platform::print_code(),
-        Some("serve") => {}
-        _ => return Err(std::io::Error::other("Usage: mergeyard serve | pair")),
+    let args: Vec<_> = env::args_os().skip(1).collect();
+    match args.as_slice() {
+        [cmd] if cmd == "pair" => return platform::print_code(),
+        [cmd] if cmd == "diagnose" => return maintenance::diagnose(),
+        [cmd, file] if cmd == "backup" || cmd == "restore" => {
+            return maintenance::snapshot(std::path::Path::new(file), cmd == "restore");
+        }
+        [cmd] if cmd == "serve" => {}
+        _ => {
+            return Err(std::io::Error::other(
+                "Usage: mergeyard serve | pair | diagnose | backup FILE | restore FILE",
+            ));
+        }
     }
     serve(runner::work).await
 }

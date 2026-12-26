@@ -10,7 +10,7 @@
 | 4B Parallelism | Reviewed, load tests pending | Capacity and exclusive jobs, P16–19 |
 | 5 Team workflows | Reviewed through 5M, live checks pending | Requests, notifications and role checks |
 | 6 Clean start | Reviewed | Empty state, initial scan, failed page, restart and re-enable |
-| 7 Distribution | Local previews tested | Apple Silicon DMG and Ubuntu ARM64 service. Reduced ARM64 KVM trial passed, x86_64 runtime and notarization pending |
+| 7 Distribution | Local previews tested | Apple Silicon DMG, Ubuntu ARM64 service, emulated x86_64 service and offline restore. Reduced ARM64 KVM trial passed. Full-size Linux VM trials and notarization pending |
 | P20 Execution providers | Implemented and reviewed | Real VZ and fake provider. Only Lima is selectable |
 | P21 Workflow model | A–D reviewed | Identity, live propagation, permissions, preview, inputs, first trials, wait and shared-change impact tested. Mac verification pending |
 | P22 Project assistant | A–D reviewed | Project and shared libraries only. Browser and API verified with local provider fixtures. Mac verification pending |
@@ -257,12 +257,20 @@ Fable 1c7878a3-7b7c-43a6-adaa-57fe1ea111e7. Ubuntu 24.04 ARM64 üzerindeki 4 GiB
 
 Betiğin sonunda motorun VM'i kapatması sınanır. Test hata verirse çıkışta yalnız aynı dizindeki, başlangıçta durduğu doğrulanan probe için kapatma denenir. Aynı test dizininde ikinci eşzamanlı çağrı reddedilir. Gerçek NuGet indirmesi ilk örnekte aranıyordu. Denetim Nucleus örneğini de kapsayacak şekilde genişletildi. Bir tekrarda .NET iki testten birini başarısız saydı. systemd birimi 10 ile çıktı, ancak eski Node testi tek başarılı test gördüğü için geçti. Koşunun asıl hata metni saklanmadı. Dış test artık TRX özetiyle birlikte beklenen test sayısını doğruluyor. Aynı örnek bu düzeltmeyle 151,14 saniyede iki başarı ve sıfır hatayla tamamlandı. Karışık sonuç ayrıca regresyon testinde reddedildi. Bu küçük makinede üretim kapasitesi, üç paralel slot, x86_64 KVM ve canlı Azure Artifacts kanıtlanmadı.
 
+### P13 ve P15 · Çevrimdışı bakım ve bağımsız Linux
+
+26 Aralık. Fable cfd31376-4e10-41fc-8a70-0ae9503cbd20. `diagnose`, `backup FILE` ve `restore FILE` motorla aynı kilidi kullanır. Kaynağın ana veritabanı salt okunur açılır. SQLite çökmüş bir kaynağın yanında paylaşımlı bellek dosyası oluşturabilir. Yeni kopya doğrulandıktan sonra hedefe eklenir. Var olan dosya değiştirilmez. Yalnız aynı MergeYard sürümünün güvenilen yedeği desteklenir. Önceki üründen aktarım yapılmaz.
+
+- Mac’te 13 Rust ve 48 Node testi geçti. Ubuntu 24.04 ARM64’te 48 Node testi geçti. SQLite WAL içinde tamamlanmış işlem, durdurulmamış servis, özel dosya modları, tekrar yükleme, askıdaki yayınlar, eski cihazın reddi ve kaynağın değişmediği denetlendi.
+- İnceleme sonrası geri yükleme merge penceresini kaldırır, Slack başlangıcını sıfırlar ve çift yayın riski hakkında uyarır. Mac’te ek denemeler eski tarihli Slack bahsetmesi ve merge, bozuk veya eksik tablo içeren kopya, geçici dosya temizliği ve yeniden denemeyi doğruladı.
+- İzole Ubuntu 24.04 x86_64 QEMU yazılım emülasyonunda kullanıcı servisi yeniden başlatma ve sistem açılışı sonrası projeyi korudu. Güncelleme mevcut süreci değiştirmedi. Servis durduktan sonra release motorunun yedekleme, boş dizine geri yükleme, aynı hedefi reddetme ve tanılama komutları geçti. Asıl servis yeniden açıldı. Ayrı debug motorunda yerel GitHub ilk taramasında sıfır iş, sonraki commit’te tek iş, SIGKILL ve yeniden açılışla toplam beş okumada aynı tek iş ve sıfır dış yazım doğrulandı. Bu test fiziksel x86_64 makine veya x86_64 KVM performansını ölçmez.
+
 ### Kalan kabul çalışması
 
 - [x] Son workflow haritasını ve önceki sürümde kalan işlerin görünürlüğünü denetle.
 - [x] Ayrı Ubuntu ARM64 makinesinde KVM ve Testcontainers denemesini yap.
-- [ ] Linux x86_64 paketiyle kurulum, yeni olay, yeniden başlatma ve güncelleme deneyi. Emülasyonu fiziksel makineden ayrı belirt.
-- [ ] Aşama 7 için çevrimdışı yedekleme, doğrulama ve boş hedefe geri yükleme. Mevcut veri ve önceki ürün dizinleri korunmalı.
+- [x] Linux x86_64 paketiyle kurulum, yeni olay, yeniden başlatma ve güncelleme deneyi. Emülasyonu fiziksel makineden ayrı belirt.
+- [x] Aşama 7 için çevrimdışı yedekleme, doğrulama ve boş hedefe geri yükleme. Mevcut veri ve önceki ürün dizinleri korunmalı.
 - [ ] P12–P13 ve P16–P19 için kalan kaynak, erişim, kesinti ve çakışma kontrollerini tamamla.
 - [ ] Mac paketinde P21 ve P22 konuşma akışını ve güncelleme sırasında devam eden işi doğrula.
 - [ ] P01–P22 kanıtlarını, açık kalan bağımlılıkları ve iki paketin son test sonuçlarını birlikte değerlendir.

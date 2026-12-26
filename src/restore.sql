@@ -1,0 +1,33 @@
+-- Only the new, unpublished copy is opened for recovery. Keep the trail of
+-- previous results and remote identifiers. Never resume from stale evidence.
+UPDATE devices SET revoked=unixepoch() WHERE revoked IS NULL;
+UPDATE projects SET publish=0;
+UPDATE policies SET enabled=0, seeded=0, version=version+1;
+-- Re-enabling a policy recreates the window at that moment.
+DELETE FROM merge_watch;
+UPDATE slack_links SET enabled=0, oldest=unixepoch();
+DELETE FROM responders;
+DELETE FROM slack_status;
+UPDATE replies SET refresh=-1;
+UPDATE requests SET state='Uncertain' WHERE state IN ('Sending','Resend');
+
+-- Host resources and active leases are not part of a database snapshot.
+DELETE FROM reservations;
+DELETE FROM runners;
+DELETE FROM retired;
+UPDATE limits SET peak=0;
+UPDATE first_trials SET digest='archived-' || digest WHERE accepted IS NOT NULL AND digest NOT LIKE 'archived-%';
+UPDATE runs SET state='Superseded', updated=unixepoch(),
+    result=coalesce(result || char(10), '') || 'Stopped during database restore. Check the original installation before starting a new run.'
+    WHERE state IN ('Queued','Preparing','Reviewing','Waiting','Trial ready','Awaiting approval');
+UPDATE effects SET state='Uncertain' WHERE state IN ('Pending','Sending','Recheck');
+INSERT OR IGNORE INTO problems(repo,code,run,detail)
+    SELECT repo,'publication-' || id,id,'Restored a pending publication. Check the original PR before any retry.'
+    FROM effects JOIN runs ON runs.id=effects.run WHERE effects.state='Uncertain';
+UPDATE proposals SET stage='Check' WHERE stage IN ('Pending','Ref','Pull','Lookup','Retry');
+UPDATE runs SET state='Blocked',result='Restored a pending draft. Look up the remote PR before taking action.'
+    WHERE state='Publishing' AND id IN (SELECT run FROM proposals WHERE stage='Check');
+INSERT OR IGNORE INTO problems(repo,code,run,detail)
+    SELECT repo,'proposal-' || id,id,result FROM runs WHERE state='Blocked'
+    AND id IN (SELECT run FROM proposals WHERE stage='Check');
+INSERT INTO events(run) VALUES(NULL);

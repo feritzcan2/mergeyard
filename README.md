@@ -10,7 +10,7 @@ The app starts a separate engine. Closing the window keeps the engine running. I
 
 ## Linux preview
 
-Use a regular systemd user on Linux with glibc 2.35 or later. ARM64 has been tested on Ubuntu 24.04. The x86_64 package is cross-compiled. Linux VM jobs still require independent validation with KVM, QEMU and Lima. Use the dashboard and read-only review for this preview.
+Use a regular systemd user on Linux with glibc 2.35 or later. Ubuntu 24.04 was tested on ARM64 and in an emulated x86_64 guest. A small ARM64 KVM guest also ran .NET and Testcontainers jobs. Full-size Linux VM concurrency and x86_64 KVM still need validation. Use the dashboard and read-only review for this preview.
 
 Verify the archive against a separately supplied SHA-256 digest. The checksums inside the archive only detect corruption. On the server, run these commands from the directory containing the archive.
 
@@ -35,6 +35,30 @@ The installer updates the binary without restarting an active service. Stop afte
 4. Ask Assistant to try a step on a specific PR. Trials never advance the workflow or publish results. Commands run repository code in a VM. Use trusted repositories only. Docker jobs have root-equivalent access inside the VM.
 5. Enable monitoring in Projects. The first successful scan records current PR commits without launching jobs. The same applies after monitoring resumes. New commits trigger the saved workflow.
 6. Keep publication off during testing. Only one installation should publish to a repository. Publishing requires a separate GitHub write token and explicit permission.
+
+## Offline maintenance
+
+Use the engine from the same release as the installation. On Mac the binary is `/Applications/MergeYard.app/Contents/MacOS/mergeyard-engine`. On Linux it is `~/.local/bin/mergeyard`. Use the service's data directory. If the installation sets `MERGEYARD_HOME`, set it to the same value in the terminal. First use **Stop after active jobs** in Health and wait for the service to exit. Maintenance takes the same exclusive lock as the service.
+
+```sh
+engine="$HOME/.local/bin/mergeyard"
+backup="$HOME/mergeyard-$(date -u +%Y%m%dT%H%M%SZ).backup"
+"$engine" diagnose
+"$engine" backup "$backup"
+if command -v shasum >/dev/null; then shasum -a 256 "$backup"; else sha256sum "$backup"; fi
+```
+
+Record the digest independently and verify it before restoring a trusted backup. Keep the backup private. It contains project settings, prompts, draft code, run output and Slack history in plain text. The database copy includes committed changes in the write-ahead log. It excludes connection files, environment settings, VM disks and runtime binaries. Choose a new file outside the installation directory. Existing files are never overwritten.
+
+To verify recovery in a different, empty directory, keep the same shell and use a separate path. After an interrupted restore, inspect any partial staging files and retry in a fresh directory. Opening a database after a crash may create SQLite shared-memory files beside it.
+
+```sh
+recovery="$(mktemp -d "$HOME/mergeyard-recovery.XXXXXX")" &&
+  MERGEYARD_HOME="$recovery" "$engine" restore "$backup" &&
+  MERGEYARD_HOME="$recovery" "$engine" diagnose
+```
+
+Use `MERGEYARD_HOME="$recovery"` when starting the restored engine and pairing. A restored instance needs fresh pairing, runner setup and connection settings. Monitoring, publication and Slack channels start disabled. Re-enabling monitoring starts a fresh scan. Review changes made during the outage separately. Incomplete runs are stopped. Review uncertain effects against GitHub or Slack before resuming automation. Ensure the original installation has stopped publishing for those projects. Keep the original data directory until recovery is verified.
 
 ## Build and verification
 

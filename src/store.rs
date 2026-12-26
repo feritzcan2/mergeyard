@@ -33,7 +33,10 @@ impl Store {
     }
     pub(crate) fn init(db: Connection) -> Result<Self> {
         let version = db.query_row("PRAGMA user_version", [], |row| row.get::<_, i64>(0))?;
-        if version > 1 {
+        // A backup must pass through offline restore so old device credentials
+        // and queued external writes cannot become live by copying a file.
+        let application: i32 = db.query_row("PRAGMA application_id", [], |row| row.get(0))?;
+        if application != 0 || version > 1 {
             return Err(rusqlite::Error::InvalidQuery);
         }
         db.execute_batch("PRAGMA journal_mode=WAL; PRAGMA synchronous=FULL; PRAGMA foreign_keys=ON;
