@@ -275,3 +275,72 @@ test("P24B · PR and two branch lanes keep selection and review destinations ind
     2,
   );
 });
+
+test("P24C · a user can review dependent changes one by one, reload the draft and discard the last operation", async (t) => {
+  const repo = "org/sequence";
+  const { page, btn, panel, send, responses, snapshot, requests } = await start(
+    t,
+    "projects/org%2Fsequence/workflow",
+    (a) => a.call("projects", { repo }),
+  );
+  const message =
+    "Create the API reviewer, use it for the first check and start watching PRs.";
+  responses.set(message, {
+    reply:
+      "First review the shared agent. Then review the new workflow and monitoring.",
+    actions: [
+      {
+        kind: "agent",
+        mode: "create",
+        name: "API reviewer",
+        fields: { expertise: "Assess backwards compatibility." },
+      },
+      {
+        kind: "workflow",
+        flow: {
+          entry: "check",
+          steps: [
+            {
+              id: "check",
+              name: "Contract changes",
+              agent: "read",
+              actor: "API reviewer",
+              instructions: "Check public interfaces.",
+            },
+          ],
+        },
+      },
+      {
+        kind: "project",
+        operation: { type: "automation", watch: true, publish: false },
+      },
+    ],
+  });
+  await send(message);
+  const review = btn("Review change");
+  await panel
+    .getByText("To review next · Workflow → Start monitoring")
+    .waitFor();
+  const modal = page.getByRole("dialog", { name: "Review assistant change" });
+  const confirm = async () => {
+    await modal.getByRole("checkbox").check();
+    await btn("Apply changes").click();
+    await modal.waitFor({ state: "hidden" });
+  };
+  await review.click();
+  await modal.getByText(/Only this change will be applied/).waitFor();
+  await confirm();
+  await panel.getByText("Unsaved workflow · 1 step").waitFor();
+  await page.reload();
+  await panel.getByText("To review next · Start monitoring").waitFor();
+  await page.screenshot({ path: "target/assistant-sequence.png" });
+  assert.equal((await snapshot()).projects[0].workflow, 0);
+  await review.click();
+  await confirm();
+  await panel.getByText("Monitoring on · Publication off").waitFor();
+  await btn("Discard").click();
+  await review.waitFor({ state: "hidden" });
+  assert.equal((await snapshot()).projects[0].workflow, 1);
+  assert.equal((await snapshot()).runs.length, 0);
+  assert.equal(requests.length, 1);
+});

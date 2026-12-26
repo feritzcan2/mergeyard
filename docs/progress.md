@@ -293,7 +293,11 @@ P24B incelemesi Fable 06cc4ddc-b016-4bda-9285-0bca08624faa. İlk koşul kabulün
 P24B2 incelemesi Fable 52e3dc07-186e-4fb0-ae9c-1db5eb7eadb6. Adı farklı hedef eklenirken diğer dallar korunur, kaldırılan hedefin adı ve tekrar eklendiğinde aradaki olayların işlenmeyeceği gösterilir. Sayfalama en eski güncelleme kayıtlı zamandan eski olduğunda durur. Eski MergeYard takip zamanının korunması, dal kesintisi, yeniden başlatma ve kaldırılan dalın başlamış zinciri sınandı. Eski Teams verisine erişilmedi. Bu dilimin geçici kopyasında pnpm check, 20 Rust testi, 60 Node testi ve gerçek Chrome’da 10 tarayıcı testi geçti. Testlerde dış hizmetler yerel sunucularla temsil edildi.
 
 - [x] P24B2 · Farklı hedef dallarda bağımsız merge tetikleyicileri ve ayrı harita satırları.
-- [ ] P24C · Sohbet bağlamı, tüm ekranlardan erişim, uygulama ve proje işlemleri. Yetki ve onaylar korunur.
+- [x] P24C1 · Bir mesajdaki ortak tanım, workflow ve proje işlemlerine ayrı onaylar.
+- [ ] P24C2 · Uygulama ve proje bağlamı, tüm ekranlardan erişim, modelden bağımsız yerel sorgular ve proje oluşturma.
+- [ ] P24C3 · Seçili işle ve adımla konuşma, bağlamı görme ve kaldırma, diğer ekranlardan taslağa dönme.
+
+P24C1 incelemesi Fable 12157592-a33d-4293-b968-dfa35c13b95e. Seçili adımın kimliği sıradaki öneri hazırlanırken tekrar denetleniyor. Sunucu, Agent ve kayıtlı adımı birbirine bağlı workflow düzenlemelerinden önce hazırlıyor. İzleme ve yayın açılışı sona bırakılıyor. Sıra değiştirilmeye karşı korunuyor. Başarısız bir önizleme kalan önerileri adıyla bildiriyor. `pnpm check`, hedefli 27 Node testi ve Chrome’da tek mesajdan Agent, workflow, yenileme, izleme önerisini atma senaryosu geçti. Model yanıtları yerel test sunucusundan geldi.
 - [ ] P24D · Başarılı ve reddedilen değişiklikleri, işleyen akışı ve dar ekranı uçtan uca doğrula.
 
 ### Kalan kabul çalışması

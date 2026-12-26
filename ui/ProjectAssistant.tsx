@@ -1,7 +1,7 @@
 import { useEffect, useId, useRef, useState } from "react";
 import "./project-assistant.css";
 
-import type { Preview } from "./Shared";
+import type { Applied, Preview } from "./Shared";
 export type AssistantPlan = Preview & { repo: string };
 export type Selection = { step: string; name: string; version: number };
 export type AssistantResult = {
@@ -89,7 +89,7 @@ export function ProjectAssistant({
   close: () => void;
   preview: (
     plan: Preview,
-    applied: () => void,
+    applied: (status?: Applied | null) => void,
     cancelled: () => void,
     conflict: (reason: string) => void,
   ) => void;
@@ -292,11 +292,20 @@ export function ProjectAssistant({
     setReviewing(true);
     preview(
       current,
-      () => {
+      (status) => {
         if (!mounted.current) return;
         applied();
         setReviewing(false);
-        setPlan((now) => (now === current ? undefined : now));
+        const next = status?.next;
+        const valid = next?.repo === repo && typeof next.id === "string";
+        setPlan((now) =>
+          now === current ? (valid ? { ...next, repo } : undefined) : now,
+        );
+        setError(
+          next && !valid
+            ? "A suggestion for another project was ignored."
+            : (status?.notice ?? ""),
+        );
         setLines((all) => [
           ...all,
           { from: "note", text: describe(current) + " · Applied" },
@@ -395,6 +404,9 @@ export function ProjectAssistant({
                   (plan.change.flow.steps.length === 1 ? " step" : " steps")
                 : describe(plan)}
             </small>
+            {!!plan.later?.length && (
+              <small>To review next · {plan.later.join(" → ")}</small>
+            )}
             {plan.change.kind === "workflow" && (
               <button
                 className="paShowDraft"
@@ -403,6 +415,9 @@ export function ProjectAssistant({
               >
                 View draft
               </button>
+            )}
+            {!!plan.later?.length && (
+              <small>Discarding leaves earlier approvals in effect.</small>
             )}
             <button
               className="primary"
@@ -427,7 +442,7 @@ export function ProjectAssistant({
                 })
               }
             >
-              Discard
+              {plan.later?.length ? "Discard remaining" : "Discard"}
             </button>
           </div>
         )}

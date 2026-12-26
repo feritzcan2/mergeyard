@@ -127,3 +127,9 @@ Workflow tek bir açık PR girişine ve sekize kadar farklı merge dalına bağl
 Farklı bir dal eklemek önceki hedefleri korur. Bir hedefi değiştirmek için aynı öneride eski dalı adıyla kaldırıp yenisini eklemek gerekir. Yönetici kaldırılan dalı onay ekranında görür. Başlamış zincirler ilk sürümleri ve merge commit’leriyle devam eder. Başarısız bir okuma ilgili dalın takip zamanını ilerletmez. Yeni veya yeniden eklenmiş dal açılış anından itibaren izlenir. Kapalı olduğu dönemdeki merge’ler çalıştırılmaz.
 
 Tek hedef eski nesne biçiminde, çoklu hedef liste biçiminde saklanır. Önceki sürümler çoklu hedef ve koşul kurallarını okuyamaz. Güncellemeden önce MergeYard servisini boşaltıp çevrimdışı yedek alın. Önceki sürümü açmak için o sürümün yedeğini ayrı bir boş dizine geri yükleyin.
+
+### Tek mesajdan ayrı onaylar
+
+Bir mesaj, birbirine bağlı ortak tanımlar, workflow değişiklikleri ve proje işlemleri isteyebilir. Sunucu önce açıkça istenen durdurmayı, ardından Agent ve kayıtlı adım tanımlarını, gereken taslak izinlerini, tek bir bütün olarak workflow'u, kaldırma ve proje işlemlerini, en son izleme veya yayın açılışını hazırlar. Aynı tür içindeki değişikliklerin sırası korunur. Her işlem için ayrı bir önizleme ve tek kullanımlık onay gerekir. Seçili adımın kimliği konuşma boyunca yerelde doğrulanır.
+
+Asistan her seferinde yalnız bir onay ister. Onaydan sonra sıradaki öneri yeni kayıtlı durum üzerinden hazırlanır. Bunun için ikinci bir model çağrısı yapılmaz. Sıradaki işlemler başlıklarıyla görünür. Kullanıcı bekleyen workflow taslağını değiştirebilir. Kalan önerileri atarsa daha önce onaylanan değişiklikler korunur. Sonraki işlem geçersizse uygulanmayan işlemler adlarıyla belirtilir. Yönetici onayı gerektiren bir eylem konuşma metniyle onaylanamaz.
