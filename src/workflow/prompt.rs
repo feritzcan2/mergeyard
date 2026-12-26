@@ -14,7 +14,7 @@ impl Step {
                 "Produce a minimal applicable replacement. Verification runs separately.",
             ),
             _ => (
-                "Assess the change. Return only JSON containing a boolean answer and a non-empty string report. True means the criteria are satisfied. Do not claim tests ran.",
+                "Assess the change. Return only a JSON object with the exact keys \"answer\" and \"report\". The boolean answer must be true if the success criteria are satisfied, false otherwise. Write a non-empty string report giving the reason. Do not claim tests ran.",
                 "Review the pull request for concrete bugs.",
                 "No concrete bugs in the patch.",
             ),

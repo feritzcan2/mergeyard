@@ -465,8 +465,8 @@ fn run(tx: &Transaction<'_>, repo: &str, id: i64, detailed: bool) -> Result<Valu
         .query_row(
             "SELECT r.number,r.state,b.workflow,b.step,b.answer,
                 CASE WHEN NOT ?3 THEN NULL WHEN length(CAST(r.result AS BLOB)) > 262144
-                     THEN '[truncated]' ELSE r.result END
-           FROM runs r LEFT JOIN bindings b ON b.run=r.id
+                     THEN '[truncated]' ELSE r.result END, CASE WHEN ?3 THEN o.data END
+           FROM runs r LEFT JOIN bindings b ON b.run=r.id LEFT JOIN step_outputs o ON o.run=r.id
           WHERE r.repo=?1 AND r.id=?2",
             params![repo, id, detailed],
             |r| {
@@ -477,6 +477,10 @@ fn run(tx: &Transaction<'_>, repo: &str, id: i64, detailed: bool) -> Result<Valu
                 });
                 if detailed {
                     value["result"] = json!(r.get::<_, Option<String>>(5)?);
+                    if let Some(data) = r.get::<_, Option<String>>(6)? {
+                        value["data"] = serde_json::from_str(&data)
+                            .map_err(|_| rusqlite::Error::InvalidQuery)?;
+                    }
                 }
                 Ok(value)
             },

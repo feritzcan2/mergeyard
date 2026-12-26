@@ -15,7 +15,7 @@ import { Agents, type AgentRow } from "./Agents";
 import { Brand, Sidebar, Toolbar, Empty } from "./Shell";
 import { Requests, type Intake } from "./Requests";
 import { pages as names, route } from "./routes";
-import { Workflow, type Profile } from "./Workflow";
+import { Workflow, type Profile, type Graph } from "./Workflow";
 import { watch } from "./live";
 import { useEffect, useState, useRef } from "react";
 import { createRoot } from "react-dom/client";
@@ -145,6 +145,7 @@ type Snapshot = Intake & {
     blocked: number;
     uncertain: number;
     os: string;
+    personalModels: boolean;
     arch: string;
     version: string;
     ram: number;
@@ -268,6 +269,22 @@ function App() {
     (discuss || show) && !accountPanel,
   );
   const chooseModel = !testStep || testStep.read;
+  const targetStep = task?.step ? task : testStep;
+  const stepConfig = () => {
+    if (!targetStep?.step) return;
+    const project = snapshot?.projects.find(
+      (p) => p.repo === repo && p.workflow === targetStep.version,
+    );
+    if (!project?.graph) return;
+    try {
+      return (JSON.parse(project.graph) as Graph).steps.find(
+        (s) => s.id === targetStep.step,
+      )?.identity?.config;
+    } catch {
+      return;
+    }
+  };
+  const trialSource = source.forAgent(stepConfig());
   useEffect(() => {
     if (!signed || snapshot?.me.role !== "admin") {
       setAssistantTarget(WORKSPACE);
@@ -1367,6 +1384,7 @@ function App() {
         {page === 7 && admin && (
           <>
             <Agents
+              local={snapshot.server?.personalModels}
               agents={snapshot.agents ?? []}
               busy={busy}
               model={
@@ -1657,6 +1675,10 @@ function App() {
                   agents={snapshot.agents ?? []}
                   runs={runs.filter((r) => r.repo === workflowProject.repo)}
                   select={select}
+                  trialStarted={(id) => {
+                    openRun(id);
+                    void refresh().catch(() => online(false));
+                  }}
                   settings={() => go(2)}
                   assistantOpen={discuss && !current}
                   onDiscuss={(step, trigger) => {
@@ -2063,7 +2085,8 @@ function App() {
                 )
               ) : current.step ? (
                 current.agent !== "approval" &&
-                current.agent !== "wait" && (
+                current.agent !== "wait" &&
+                current.agent !== "parallel" && (
                   <button onClick={() => retryStep(current)}>
                     Try this step
                   </button>
@@ -2090,7 +2113,7 @@ function App() {
             aria-label={task ? "Agent task" : "Run trial"}
             onSubmit={(e) => {
               e.preventDefault();
-              if (chooseModel && !source.ready) return;
+              if (chooseModel && !trialSource.ready) return;
               send(
                 task ? "assignments" : testStep ? "step-trials" : "trials",
                 task
@@ -2100,14 +2123,14 @@ function App() {
                       key,
                       step: task.step,
                       version: task.version,
-                      personal: source.personal,
+                      personal: trialSource.personal,
                       question: new FormData(e.currentTarget).get("question"),
                     }
                   : {
                       repo: repo.trim(),
                       number: Number(number),
                       key,
-                      personal: chooseModel ? source.personal : undefined,
+                      personal: chooseModel ? trialSource.personal : undefined,
                       step: testStep?.step,
                       version: testStep?.version,
                       approve: testStep?.approve,
@@ -2173,7 +2196,7 @@ function App() {
                 read-only review. No comments will be published.
               </p>
             )}
-            {chooseModel && source.field(busy)}
+            {chooseModel && trialSource.field(busy)}
             {!task && (
               <label>
                 GitHub repository
@@ -2207,7 +2230,7 @@ function App() {
                 Cancel
               </button>
               <button
-                disabled={busy || (chooseModel && !source.ready)}
+                disabled={busy || (chooseModel && !trialSource.ready)}
                 className="primary"
               >
                 {task
