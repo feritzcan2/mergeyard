@@ -1,6 +1,6 @@
 // Materialize shared settings when saving. Existing bindings keep their version.
 // Clients can select an identity, but never supply its model or permissions.
-use super::{Step, StepKind, decode};
+use super::{Step, StepKind, decode, subflows};
 use crate::agents::Agent;
 use rusqlite::{OptionalExtension, Transaction, params};
 use serde::{Deserialize, Serialize};
@@ -115,6 +115,7 @@ pub(crate) fn propagate(
             impact.profiles.push(name);
         }
     }
+    subflows::refresh_definitions(tx, impact)?;
     let latest=tx.prepare("SELECT repo,version,body FROM workflows w WHERE version=(SELECT max(version) FROM workflows WHERE repo=w.repo) ORDER BY repo")?
         .query_map([],|r|Ok((r.get::<_,String>(0)?,r.get::<_,i64>(1)?,r.get::<_,String>(2)?)))?.collect::<rusqlite::Result<Vec<_>>>()?;
     for (repo, version, body) in latest {
@@ -123,11 +124,14 @@ pub(crate) fn propagate(
         })?;
         let mut changed = Project {
             repo: repo.clone(),
-            version: version + 1,
+            version: version
+                .checked_add(1)
+                .ok_or_else(|| Problem::conflict("Workflow version limit reached."))?,
             steps: Vec::new(),
             trials: Vec::new(),
         };
         let previous = flow.clone();
+        subflows::refresh_instances(tx, &mut flow)?;
         for step in &mut flow.steps {
             if !step.resolve(tx, false)? {
                 return Err(Problem::conflict(format!(
@@ -137,18 +141,33 @@ pub(crate) fn propagate(
             }
         }
         // Resolve every producer first. The consumer may precede it in the step list.
-        for (old, step) in previous.steps.iter().zip(&flow.steps) {
-            if serde_json::to_string(old).unwrap() != serde_json::to_string(step).unwrap()
-                || previous.input_schemas(old) != flow.input_schemas(step)
-            {
-                changed.steps.push(step.name.clone());
-                let key = super::trials::digest(tx, &repo, step, &flow)?;
-                if key != super::trials::digest(tx,&repo,old,&previous)? && !tx.query_row(
+        for step in &flow.steps {
+            let old = previous.find(&step.id);
+            if old.is_some_and(|s| {
+                serde_json::json!(s) == serde_json::json!(step)
+                    && previous.input_schemas(s) == flow.input_schemas(step)
+            }) {
+                continue;
+            }
+            changed.steps.push(step.name.clone());
+            let key = super::trials::digest(tx, &repo, step, &flow)?;
+            let previous_key = old
+                .map(|s| super::trials::digest(tx, &repo, s, &previous))
+                .transpose()?;
+            if !matches!(step.agent, StepKind::Approval | StepKind::Proposal | StepKind::Wait)
+                && previous_key.as_ref() != Some(&key)
+                && !tx.query_row(
                     "SELECT EXISTS(SELECT 1 FROM first_trials WHERE repo=? AND digest=? AND accepted IS NOT NULL)",
-                    params![repo,key],|r|r.get::<_,bool>(0))? {
-                    changed.trials.push(step.name.clone());
-                }
-                impact.dependencies.push(key);
+                    params![repo, key], |r| r.get::<_, bool>(0),
+                )?
+            {
+                changed.trials.push(step.name.clone());
+            }
+            impact.dependencies.push(key);
+        }
+        for old in &previous.steps {
+            if flow.find(&old.id).is_none() {
+                changed.steps.push(format!("Remove {}", old.name));
             }
         }
         if !changed.steps.is_empty() {
@@ -157,10 +176,11 @@ pub(crate) fn propagate(
                     "The edit would make the workflow in {repo} invalid."
                 )));
             }
-            tx.execute(
-                "INSERT INTO workflows(repo,version,body) VALUES(?,?,?)",
-                params![repo, version + 1, serde_json::to_string(&flow).unwrap()],
-            )?;
+            if super::save_in(tx, &repo, version, &mut flow)? != 1 {
+                return Err(Problem::conflict(format!(
+                    "The edit conflicts with the workflow or draft permissions in {repo}."
+                )));
+            }
             impact.project(tx, changed)?;
         }
     }
