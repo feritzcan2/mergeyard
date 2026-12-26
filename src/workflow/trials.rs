@@ -1,4 +1,5 @@
-//! The first automatic result for a step is held before routing or publication.
+//! An approved Assistant plan covers read-only results for that exact version.
+//! Other automated steps retain their first-result gate before routing or publication.
 //! Manual trials are never eligible for promotion.
 use super::{Answer, Flow, Step, StepKind, record_answer};
 use crate::{Access, App, store::Job};
@@ -47,24 +48,42 @@ pub(crate) fn digest(tx: &Transaction<'_>, repo: &str, s: &Step, flow: &Flow) ->
     Ok(crate::edits::fingerprint(&settings.to_string()))
 }
 
-pub(super) fn register(tx: &Transaction<'_>, id: i64, step: &Step, flow: &Flow) -> Result<()> {
-    // Human decisions already have a gate. A timer has no result to approve.
-    if matches!(
-        step.agent,
-        StepKind::Approval | StepKind::Proposal | StepKind::Wait | StepKind::Parallel
-    ) {
-        return Ok(());
+// The preview and dispatch must classify effects identically. Publishing can
+// be enabled later without editing the graph, so check the live permission
+// again for each bound run. This grant never creates a reusable trial digest.
+pub(crate) fn requires_trial(step: &Step, reviewed: bool, publishing: bool) -> bool {
+    match step.agent {
+        StepKind::Read => !reviewed || (step.publish && publishing),
+        StepKind::Condition | StepKind::Deployment | StepKind::Newrelic => !reviewed,
+        StepKind::Write | StepKind::Dotnet | StepKind::Command | StepKind::Notify => true,
+        // Human decisions already have a gate. Timers and forks have no decision.
+        StepKind::Approval | StepKind::Proposal | StepKind::Wait | StepKind::Parallel => false,
     }
-    let Some(repo) = tx
+}
+
+pub(super) fn register(tx: &Transaction<'_>, id: i64, step: &Step, flow: &Flow) -> Result<()> {
+    let Some((repo, reviewed, publishing)) = tx
         .query_row(
-            "SELECT repo FROM runs JOIN automatic ON run=id WHERE id=?",
+            "SELECT r.repo,v.version IS NOT NULL,a.publish FROM runs r
+             JOIN automatic a ON a.run=r.id JOIN bindings b ON b.run=r.id
+             LEFT JOIN reviewed_flows v ON v.repo=r.repo AND v.version=b.workflow
+             WHERE r.id=?",
             [id],
-            |r| r.get::<_, String>(0),
+            |r| {
+                Ok((
+                    r.get::<_, String>(0)?,
+                    r.get::<_, bool>(1)?,
+                    r.get::<_, bool>(2)?,
+                ))
+            },
         )
         .optional()?
     else {
         return Ok(());
     };
+    if !requires_trial(step, reviewed, publishing) {
+        return Ok(());
+    }
     let key = digest(tx, &repo, step, flow)?;
     tx.execute("INSERT INTO first_trials(run,repo,digest)
         SELECT ?1,?2,?3 WHERE NOT EXISTS(SELECT 1 FROM first_trials WHERE repo=?2 AND digest=?3 AND accepted IS NOT NULL)",

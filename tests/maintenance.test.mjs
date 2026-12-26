@@ -93,6 +93,7 @@ INSERT INTO reservations VALUES(2,2048,1,0);
 INSERT INTO slack_links(repo,team,channel,enabled,oldest) VALUES('org/private','T1','C1',1,1);
 INSERT INTO responders VALUES('T1','C1',0);
 INSERT INTO first_trials VALUES(1,'org/private','old-proof',1,'test',1);
+INSERT INTO reviewed_flows VALUES('org/private',1);
 COMMIT;
 """)
 os._exit(0)
@@ -168,6 +169,10 @@ os._exit(0)
   assert.equal(read("SELECT count(*) FROM runners"), "0");
   assert.equal(read("SELECT count(*) FROM reservations"), "0");
   assert.equal(read("SELECT digest FROM first_trials"), "archived-old-proof");
+  assert.equal(
+    read("SELECT count(*) FROM sqlite_master WHERE name='reviewed_flows'"),
+    "0",
+  );
 
   let calls = 0,
     historyStart = 0,

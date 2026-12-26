@@ -504,7 +504,16 @@ pub fn workflow_change(
         steps: vec![],
         trials: vec![],
     };
+    let publishing = tx.query_row("SELECT publish FROM projects WHERE repo=?", [repo], |r| {
+        r.get(0)
+    })?;
     for s in &flow.steps {
+        if workflow::trials::requires_trial(s, true, publishing) {
+            let digest = workflow::trials::digest(tx, repo, s, flow)?;
+            if !tx.query_row("SELECT EXISTS(SELECT 1 FROM first_trials WHERE repo=? AND digest=? AND accepted IS NOT NULL)",params![repo,digest],|r|r.get::<_,bool>(0))? {
+                project.trials.push(s.name.clone());
+            }
+        }
         let before = previous.iter().find(|p| p.id == s.id);
         let inputs_changed = before.zip(old.as_ref()).is_some_and(|(p, prior)| {
             p.inputs != s.inputs || prior.input_schemas(p) != flow.input_schemas(s)
@@ -518,14 +527,6 @@ pub fn workflow_change(
                 "{} · {} · {}. Start this read-only step manually with your own account on this Mac. Monitoring cannot run this workflow.",
                 s.name, agent.provider.title(), agent.model
             ));
-        } else if !matches!(
-            s.agent,
-            StepKind::Approval | StepKind::Proposal | StepKind::Wait
-        ) {
-            let digest = workflow::trials::digest(tx, repo, s, flow)?;
-            if !tx.query_row("SELECT EXISTS(SELECT 1 FROM first_trials WHERE repo=? AND digest=? AND accepted IS NOT NULL)",params![repo,digest],|r|r.get::<_,bool>(0))? {
-                project.trials.push(s.name.clone());
-            }
         }
         let mut warn = |text: &str| impact.warnings.push(format!("{} · {text}", s.name));
         if s.has_origin() != before.is_some_and(|p| p.has_origin()) {
@@ -643,7 +644,7 @@ pub fn workflow_change(
         for gate in previous.iter().filter(|s| {
             matches!(
                 s.agent,
-                StepKind::Approval | StepKind::Wait | StepKind::Condition
+                StepKind::Approval | StepKind::Wait | StepKind::Condition | StepKind::Parallel
             )
         }) {
             if !flow
@@ -691,7 +692,16 @@ pub fn record(tx: &Transaction<'_>, device: &str, repo: &str, change: &Change) -
                 |r| r.get(0),
             )?,
         ),
-        Change::Workflow { version, .. } => ("workflow", repo, version + 1),
+        Change::Workflow { version, .. } => {
+            // Only a committed, device-bound Assistant confirmation reaches
+            // this point. Never infer grants from historical audit entries,
+            // direct API saves, previews or shared-library propagation.
+            tx.execute(
+                "INSERT INTO reviewed_flows(repo,version) VALUES(?,?)",
+                params![repo, version + 1],
+            )?;
+            ("workflow", repo, version + 1)
+        }
         Change::Project { operation, audit } => {
             let kind = json!(operation);
             tx.execute(

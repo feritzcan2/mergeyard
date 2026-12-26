@@ -270,7 +270,7 @@ test("P24B · Assistant resolves named decisions, merges branches and preserves 
     preview.change.flow.steps.at(-1).condition.rules[0].step,
     "review",
   );
-  assert.ok(preview.impact.projects[0].trials.includes("route"));
+  assert.deepEqual(preview.impact.projects[0].trials, []);
   await api.apply(preview);
   assert.equal((await api.snapshot()).projects[0].workflow, 1);
 });
