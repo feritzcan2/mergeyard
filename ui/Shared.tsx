@@ -7,7 +7,7 @@ import {
   type AgentProps,
 } from "./Agents";
 import { describeAgentModel } from "./ModelChoice";
-import type { Profile, Step } from "./Workflow";
+import type { Graph, Profile, Step } from "./Workflow";
 import { AssistantSummary, type AssistantChange } from "./AssistantSummary";
 
 type Shared = {
@@ -18,9 +18,19 @@ type Shared = {
   agent?: AgentConfig;
   step?: Step;
 };
+export type SubflowChange = {
+  kind: "subflow";
+  name: string;
+  version: number;
+  flow?: Graph | null;
+};
 export type ChangeDetail = {
   impact: Impact;
-  change: Shared | AssistantChange | { kind: "createProject"; name: string };
+  change:
+    | Shared
+    | AssistantChange
+    | SubflowChange
+    | { kind: "createProject"; name: string };
 };
 type Approval = {
   reason: string | null;
@@ -142,7 +152,14 @@ export function useLibrary(
   return { shared, modal, reviewAssistant };
 }
 
+export function subflowLabel({ name, version, flow }: SubflowChange) {
+  if (!flow) return "Remove subflow · " + name + " · v" + version;
+  if (!version) return "Create subflow · " + name;
+  return "Update subflow · " + name + " · v" + version + " → v" + (version + 1);
+}
+
 function actionTitle(change: ChangeDetail["change"], undo: boolean) {
+  if (change.kind === "subflow") return subflowLabel(change);
   if (change.kind === "createProject") return "Create project";
   if (change.kind === "workflow")
     return change.version ? "Update workflow" : "Create workflow";
@@ -186,11 +203,32 @@ function ReviewDialog({
   const items = current?.items ?? [preview];
   const together = items.length > 1;
   const scope = preview.target ?? preview.repo;
+  // Subflow definitions store agent references. A proposal may create the
+  // referenced agent in this same approval, before it appears in the library.
   const definitions = items.flatMap(({ change }) =>
-    change.kind === "agent" && change.id
-      ? [{ id: change.id, name: change.name }]
+    change.kind === "agent" && change.id && change.agent
+      ? [
+          {
+            id: change.id,
+            name: change.name,
+            version: change.version + 1,
+            config: change.agent,
+          },
+        ]
       : [],
   );
+  function agentOf(id: string) {
+    const proposed = definitions.find((a) => a.id === id);
+    if (proposed) return proposed;
+    const saved = agents.find((a) => a.id === id);
+    return (
+      saved && {
+        name: saved.name,
+        version: saved.version,
+        config: config(saved),
+      }
+    );
+  }
   return (
     <dialog
       className="changeDialog"
@@ -225,7 +263,10 @@ function ReviewDialog({
           <div className="approvalItem" key={index}>
             {together && (
               <h3>
-                {index + 1}. {current.items[index].title}
+                {index + 1}.{" "}
+                {change.kind === "subflow"
+                  ? subflowLabel(change)
+                  : current.items[index].title}
               </h3>
             )}
             {change.kind === "createProject" ? (
@@ -233,8 +274,14 @@ function ReviewDialog({
                 Add <b>{change.name}</b> to MergeYard. This makes no changes on
                 GitHub.
               </p>
-            ) : change.kind === "workflow" || change.kind === "project" ? (
-              <AssistantSummary change={change} impact={impact} />
+            ) : change.kind === "workflow" ||
+              change.kind === "project" ||
+              change.kind === "subflow" ? (
+              <AssistantSummary
+                change={change}
+                impact={impact}
+                agentOf={agentOf}
+              />
             ) : (
               <Definition
                 change={change}

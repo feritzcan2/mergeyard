@@ -17,6 +17,7 @@ export type MapRun = RunLink & {
 };
 type Props = {
   graph: Graph;
+  subflow?: string;
   version: number;
   runs: MapRun[];
   denied: (step: Step) => string;
@@ -277,6 +278,7 @@ function way(route: Path, ...leads: ReactNode[]) {
 
 export function WorkflowMap({
   graph,
+  subflow,
   version,
   runs,
   denied,
@@ -314,7 +316,12 @@ export function WorkflowMap({
       ref?.focus({ preventScroll: true });
       ref?.scrollIntoView({ block: "nearest", inline: "center" });
     }
-    const label = branch ? "Merged to " + branch : "Pull request opened";
+    const label = subflow
+      ? "Subflow map · " + subflow
+      : branch
+        ? "Merged to " + branch
+        : "Pull request opened";
+    const end = subflow ? "Exit" : "End";
     // Expand a shared destination once per trigger. Further edges are links,
     // including the return from a retry, so the graph stays bounded.
     function lead(
@@ -353,6 +360,7 @@ export function WorkflowMap({
               {recap}
               {s ? (
                 <button
+                  type="button"
                   className="line-exit retry"
                   onClick={() => follow(s.id)}
                 >
@@ -360,7 +368,7 @@ export function WorkflowMap({
                 </button>
               ) : (
                 <span className="line-exit">
-                  {id ? "Step unavailable · " + id : "End"}
+                  {id ? "Step unavailable · " + id : end}
                 </span>
               )}
             </div>
@@ -382,6 +390,7 @@ export function WorkflowMap({
               : "";
       const selected = picked === s;
       if (selected) selectedJoin = join;
+      const localEntry = subflow && s.id === entry;
       const parallel = s.agent === "parallel";
       const outputs = Object.keys(s.outputs ?? {}).join(", ");
       const terminal =
@@ -415,13 +424,15 @@ export function WorkflowMap({
       return (
         <li
           key={key}
+          style={localEntry ? { paddingLeft: 0 } : undefined}
           className={
             "line-lead" + (active ? " is-live" : "") + (retry ? " detour" : "")
           }
         >
-          <span className="line-tip" aria-hidden="true" />
+          {!localEntry && <span className="line-tip" aria-hidden="true" />}
           <div className="line-main">
             <button
+              type="button"
               className={"line-card " + state + (selected ? " selected" : "")}
               aria-label={"Step " + (index + 1) + ": " + s.name}
               id={cardId(s.id)}
@@ -475,7 +486,7 @@ export function WorkflowMap({
                       ? byId.get(s.no)?.name || s.no
                       : join
                         ? byId.get(join)?.name || join
-                        : "End"}
+                        : end}
                   </span>
                 )}
                 {loops && (
@@ -499,10 +510,10 @@ export function WorkflowMap({
                 <div className="line-outcomes">
                   <span className={"line-end" + (loops ? " negative" : "")}>
                     {loops
-                      ? "No · End"
+                      ? "No · " + end
                       : s.agent === "wait"
-                        ? "End"
-                        : "Yes · End"}
+                        ? end
+                        : "Yes · " + end}
                   </span>
                 </div>
               )}
@@ -543,7 +554,9 @@ export function WorkflowMap({
     return (
       <details key={lane} className="workflow-group" open>
         <summary>
-          <span>{label}</span>
+          <span>
+            {subflow ? "Entry · " + (byId.get(entry)?.name ?? entry) : label}
+          </span>
           <span>
             {seen.size} {seen.size === 1 ? "step" : "steps"}
           </span>
@@ -556,18 +569,20 @@ export function WorkflowMap({
           tabIndex={0}
         >
           <div className={"line" + (branch ? "" : " opens")}>
-            <div className="line-event">
-              <h3>
-                <Icon name={branch ? "merge" : "open"} />
-                {branch ? label : "PR opened"}
-              </h3>
-              {!branch && <p>or updated</p>}
-              <p title="Unique pull requests in recent workflow runs">
-                {changes} {changes === 1 ? "change" : "changes"}
-              </p>
-            </div>
+            {!subflow && (
+              <div className="line-event">
+                <h3>
+                  <Icon name={branch ? "merge" : "open"} />
+                  {branch ? label : "PR opened"}
+                </h3>
+                {!branch && <p>or updated</p>}
+                <p title="Unique pull requests in recent workflow runs">
+                  {changes} {changes === 1 ? "change" : "changes"}
+                </p>
+              </div>
+            )}
             <ul className="line-ways" role="list">
-              {way("start", tree)}
+              {subflow ? tree : way("start", tree)}
             </ul>
           </div>
         </div>
@@ -576,14 +591,17 @@ export function WorkflowMap({
           detail(
             picked,
             activity.get(picked.id)?.[0],
-            branch ? "Merged into " + branch : "Pull request opened",
+            branch ? "Merged into " + branch : label,
             selectedJoin,
           )}
       </details>
     );
   }
   return (
-    <div className="wfMap">
+    <div
+      className="wfMap"
+      style={subflow ? { containerType: "inline-size" } : undefined}
+    >
       {earlier.length > 0 && (
         <details className="wfEarlier">
           <summary>
@@ -591,7 +609,7 @@ export function WorkflowMap({
             earlier workflow versions
           </summary>
           {earlier.map((r) => (
-            <button key={r.id} onClick={() => selectRun(r.id)}>
+            <button type="button" key={r.id} onClick={() => selectRun(r.id)}>
               Run #{r.id} · v{r.version} · PR #{r.number} · {r.label || r.step}{" "}
               · {r.state}
             </button>
@@ -599,7 +617,7 @@ export function WorkflowMap({
         </details>
       )}
       {graph.entry && group(graph.entry)}
-      {mergeTriggers(graph).map((m) => group(m.entry, m.branch))}
+      {!subflow && mergeTriggers(graph).map((m) => group(m.entry, m.branch))}
     </div>
   );
 }

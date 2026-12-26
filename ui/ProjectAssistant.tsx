@@ -4,6 +4,7 @@ import type { ModelSource } from "./ModelChoice";
 
 import {
   SeparateApprovals,
+  subflowLabel,
   workflowDraft,
   type Applied,
   type ChangeDetail,
@@ -25,6 +26,7 @@ type Line = { from: "you" | "assistant" | "note"; text: string };
 
 function describe({ change, impact }: ChangeDetail): string {
   if (change.kind === "createProject") return "Create project · " + change.name;
+  if (change.kind === "subflow") return subflowLabel(change);
   if (change.kind === "workflow") {
     const labels = impact.projects[0]?.steps ?? [];
     if (!change.version)
@@ -95,14 +97,20 @@ function PlanSummary({ plan }: { plan: AssistantPlan }) {
       {first?.reason && <strong className="paReason">{first.reason}</strong>}
       <ul>
         {items.map((item, index) => {
-          if (item.change.kind !== "workflow")
+          if (
+            (item.change.kind !== "workflow" &&
+              item.change.kind !== "subflow") ||
+            !item.change.flow
+          )
             return <li key={index}>{describe(item)}</li>;
           const { steps } = item.change.flow;
           return (
             <li key={index}>
               <span>
-                Unsaved workflow · {steps.length}{" "}
-                {steps.length === 1 ? "step" : "steps"}
+                {item.change.kind === "subflow"
+                  ? describe(item)
+                  : "Unsaved workflow"}{" "}
+                · {steps.length} {steps.length === 1 ? "step" : "steps"}
               </span>
               <small>
                 {steps
