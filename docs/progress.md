@@ -14,7 +14,7 @@
 | P20 Execution providers | Implemented and reviewed | Real VZ and fake provider. Only Lima is selectable |
 | P21 Workflow model | A–D reviewed | Identity, live propagation and draft revocation verified in Chrome and a Mac test window. Inputs, first results, waits and shared changes covered separately |
 | P22 Project assistant | A–D reviewed | Project and library changes tested in Chrome, a Mac test window and the API with local providers. P24 adds workspace scope |
-| P23 Subscription sign-in | Planned | TermLoop-style sign-in for Claude Code and ChatGPT via Codex. Provider limits, isolation and real sign-in trials pending |
+| P23 Subscription sign-in | Local sign-in and recovery tested with CLI fixtures | Real accounts and provider-specific usage checks are pending. The Linux service and HTTPS team server have no personal sign-in routes |
 | P24 Conversational workflows | Browser and engine verified, live provider pending | Draft revisions, decisions, independent merge triggers and controlled actions. Real model interpretation is tracked with P23. |
 
 ## Reference observations
@@ -278,7 +278,17 @@ Betiğin sonunda motorun VM'i kapatması sınanır. Test hata verirse çıkışt
 
 ### P23 · TermLoop tarzı abonelik girişi
 
-Plan incelemesi Fable b0868fb2-670a-4e9a-915d-0eedd6f07bbf. Uygulama ve gerçek giriş testleri henüz yapılmadı. İzole test hesaplarında giriş ve bağlantı kesme sonrasında dış oturum dosyaları değişmemeli. İptal ve zaman aşımında yarım oturum, açık port veya alt süreç kalmamalı. Hesaba özel dizin yedeğe girmez, geri yüklemede yeniden giriş gerekir. Yetki iptalinde etkilenen iş Blocked olur, kuyruk korunur ve proje başına tek Problem gösterilir. Linux servisinde kişisel abonelik kullanımı varsayılan kapalıdır. Gözetimsiz kullanıma yalnız dağıtım ve iş türü için sağlayıcı desteği doğrulandığında izin verilir.
+Plan incelemesi Fable b0868fb2-670a-4e9a-915d-0eedd6f07bbf. Gerçek hesapla giriş henüz denenmedi. İzole test hesaplarında giriş ve bağlantı kesme sonrasında dış oturum dosyaları değişmemeli. İptal ve zaman aşımında yarım oturum, açık port veya alt süreç kalmamalı. Hesaba özel dizin yedeğe girmez, geri yüklemede yeniden giriş gerekir. Yetki iptalinde etkilenen iş Blocked olur, kuyruk korunur ve proje başına tek Problem gösterilir. Linux servisinde kişisel abonelik kullanımı varsayılan kapalıdır. Gözetimsiz kullanıma yalnız dağıtım ve iş türü için sağlayıcı desteği doğrulandığında izin verilir.
+
+- [x] P23A · İlk kullanım ve Connections ekranlarında resmî programla giriş, hesap doğrulama, yeniden açma, iptal ve bağlantıyı kaldırma. Tasarım 52ea11e5-86d6-4c2e-9611-8e68aa2a8867, arayüz a8e00f77-4863-4ea6-ba1a-a648a3f6ddc0, ilk inceleme c8a33111-8530-4b12-ad75-e44f347e9e56.
+- [ ] P23B · Assistant ve salt okunur PR denemesinde kişisel hesap ve model seçimi, tek seferlik araçsız çalıştırma, hesap/kota değişikliği ve iptal sınamaları.
+- [ ] P23C · Dağıtım koşulları ve iki sağlayıcıda gerçek hesapla kullanıcı eşliğinde Mac kabul denemesi. Mevcut Terminal ve TermLoop oturumlarının korunduğu burada doğrulanmalı.
+
+İki kez açılan imzalı, test sürücülü Mac penceresinde önce iki ayrı giriş ölçüldü. Düzeltmeden sonra tek yerel profil ve tek giriş var. Masaüstü bileti yalnız yerel Unix soketinden verilir. Yeniden eşleşme eski çerezi geçersiz kılar. Süresi bitmiş yönetici kaydı tekrar yetkilendirilmez. Cihaz iptal edilince yeni eşleşme ayrı bir profil alır. Konsol bileti ve HTTP alanları başka cihazın kişisel hesabını devralamaz.
+
+İkinci inceleme 80ba7fbc-8006-4f44-a822-cc95b7ac6059. Konsol ve süresi bitmiş cihazların masaüstü oturumunu kullanamadığı doğrulandı. İptal edilen bir profil için başarısız çıkış en çok iki kez denenir. Uyarı, program düzeltildikten sonra motor yeniden başlatıldığında tekrar deneneceğini söyler. Etkin, okunabilir bir hesapta resmî çıkışı atlayarak silme isteği reddedilir. Masaüstü soketi varken kabuk bir bağlantı hatasında konsol kimliğine geçmez.
+
+Gerçek programlar yalnız boş, yalıtılmış dizinlerde denetlendi. Claude Code 2.1.358 ve Codex 0.180.0 bu dizinlerde kapalı oturum bildirdi. Başarılı girişler, değiştirilmiş hesap, uyumsuz sürüm, süre aşımı, iptal, cihaz yetkisinin kaldırılması, motorun zorla kapatılması ve yedekten dönüş sahte sağlayıcılarla sınandı. Eski bir programla resmî çıkış yapılamayınca yerel dizini kaldırmak sağlayıcıdaki oturumu veya Anahtar Zinciri kaydını kapatmayı garanti etmez.
 
 ### P24 · Doğal sohbet ve esnek workflow
 

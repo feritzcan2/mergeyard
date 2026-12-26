@@ -74,6 +74,7 @@ impl Store {
           CREATE TABLE IF NOT EXISTS docker_jobs(run INTEGER PRIMARY KEY);
           CREATE TABLE IF NOT EXISTS commands(run INTEGER PRIMARY KEY,setup INTEGER NOT NULL);
           CREATE TABLE IF NOT EXISTS devices(device TEXT PRIMARY KEY, name TEXT NOT NULL, repo TEXT REFERENCES projects, role TEXT NOT NULL, digest BLOB UNIQUE NOT NULL, pending INTEGER NOT NULL, expires INTEGER NOT NULL, revoked INTEGER);
+          CREATE TABLE IF NOT EXISTS desktop(id INTEGER PRIMARY KEY CHECK(id=1), device TEXT NOT NULL UNIQUE REFERENCES devices, profile TEXT NOT NULL);
           CREATE TABLE IF NOT EXISTS scopes(repo TEXT REFERENCES projects, revision INTEGER, excluded TEXT NOT NULL, PRIMARY KEY(repo,revision));
           CREATE TABLE IF NOT EXISTS approvals(run INTEGER PRIMARY KEY REFERENCES runs,device TEXT NOT NULL,sha TEXT NOT NULL,answer INTEGER NOT NULL,created INTEGER DEFAULT(unixepoch()));
           CREATE TABLE IF NOT EXISTS workflows(repo TEXT REFERENCES projects,version INTEGER,body TEXT NOT NULL,PRIMARY KEY(repo,version));

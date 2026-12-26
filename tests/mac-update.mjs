@@ -132,12 +132,12 @@ test(
         );
       }
     };
-    const devices = (file = database) =>
-      Number(
-        sql(
-          "select count(*) from devices where role='admin' and pending=0",
-          file,
-        ),
+    // Current shells rotate the token for a known device. Earlier builds
+    // inserted a device on every open. Observe successful pairing in either.
+    const sessions = (file = database) =>
+      sql(
+        "SELECT hex(digest) FROM devices WHERE role='admin' AND pending=0 AND revoked IS NULL ORDER BY device",
+        file,
       );
     function owned(pid) {
       if (!pid) return false;
@@ -207,7 +207,7 @@ test(
       MERGEYARD_GITHUB_TOKEN: "local-fixture",
     };
     const open = async (first, original = database) => {
-      const before = first ? 0 : devices(original);
+      const before = first ? "" : sessions(original);
       win = spawn(join(app, "Contents/MacOS/MergeYard"), [], {
         cwd: home,
         env,
@@ -233,7 +233,8 @@ test(
         assert.ok(owned(engine), "Local engine lost");
         assert.equal(win.exitCode, null, "Mac shell exited");
         try {
-          return devices() > before;
+          const current = sessions();
+          return current.length > 0 && current !== before;
         } catch {
           return false;
         }

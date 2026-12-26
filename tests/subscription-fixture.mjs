@@ -1,0 +1,82 @@
+import { assistantServer } from "./assistant-fixture.mjs";
+import {
+  mkdirSync,
+  writeFileSync,
+  readFileSync,
+  existsSync,
+  realpathSync,
+} from "node:fs";
+import { join } from "node:path";
+import { setTimeout as delay } from "node:timers/promises";
+import assert from "node:assert/strict";
+
+export async function until(fn) {
+  for (let i = 0; i < 200; i++) {
+    const answer = await fn();
+    if (answer) return answer;
+    await delay(50);
+  }
+  assert.fail("Timed out waiting for the isolated subscription program");
+}
+export async function personal(t, env = {}, github) {
+  const api = await assistantServer(t, github, undefined, env);
+  const dir = realpathSync(api.options.env.HOME);
+  assert.equal(dir, realpathSync(api.options.env.MERGEYARD_HOME));
+  const folder = join(dir, ".local/bin");
+  mkdirSync(folder, { recursive: true });
+  const fixture = readFileSync("tests/cli-fixture.mjs", "utf8");
+  for (const program of ["claude", "codex"]) {
+    writeFileSync(
+      join(folder, program),
+      "#!" + process.execPath + "\n" + fixture,
+      { mode: 0o700, flag: "wx" },
+    );
+    const external = join(dir, "." + program);
+    mkdirSync(external);
+    writeFileSync(join(external, "test-session"), "original " + program);
+  }
+  const events = () =>
+    existsSync(join(dir, "actions"))
+      ? readFileSync(join(dir, "actions"), "utf8")
+          .trim()
+          .split("\n")
+          .map((v) => JSON.parse(v))
+      : [];
+  const get = async (provider = "claude", cookie = api.cookie, app = api) => {
+    const response = await fetch(app.origin + "/api/v1/subscriptions", {
+      headers: { cookie },
+    });
+    const content = await response.text();
+    assert.equal(response.status, 200, content);
+    assert.doesNotMatch(
+      content,
+      /fake-login-secret|private-model-key|private-org|private-github-key/,
+    );
+    const item = JSON.parse(content).accounts.find(
+      (a) => a.provider === provider,
+    );
+    assert.equal(realpathSync(item.program), join(folder, provider));
+    return item;
+  };
+  return {
+    ...api,
+    dir,
+    get,
+    events,
+    mode: (value) => writeFileSync(join(dir, "mode"), value),
+    action: (provider, action, fields = {}, status = 204, cookie) =>
+      api.call(
+        "subscriptions",
+        { provider, action, ...fields },
+        status,
+        cookie,
+      ),
+    original: () => {
+      for (const program of ["claude", "codex"])
+        assert.equal(
+          readFileSync(join(dir, "." + program, "test-session"), "utf8"),
+          "original " + program,
+        );
+    },
+  };
+}

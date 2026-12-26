@@ -5,6 +5,8 @@ use std::{
 };
 use tokio::{io::AsyncWriteExt, net::UnixListener};
 
+pub mod subscription;
+
 pub fn listen_for_drain() -> io::Result<()> {
     use tokio::signal::unix::{SignalKind, signal};
     let mut stop = signal(SignalKind::user_defined1())?;
@@ -115,8 +117,8 @@ pub fn publish_database(
     result
 }
 
-pub fn socket() -> io::Result<UnixListener> {
-    let path = home().join("control.sock");
+pub fn socket(name: &str) -> io::Result<UnixListener> {
+    let path = home().join(name);
     if path.exists() {
         fs::remove_file(&path)?
     }

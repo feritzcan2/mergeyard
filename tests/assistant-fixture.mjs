@@ -3,7 +3,7 @@ import { createServer } from "node:http";
 import { execFileSync } from "node:child_process";
 import { server } from "./fixture.mjs";
 
-export async function assistantServer(t, github, fallback) {
+export async function assistantServer(t, github, fallback, env = {}) {
   const requests = [],
     other = [];
   const responses = new Map();
@@ -40,6 +40,7 @@ export async function assistantServer(t, github, fallback) {
   await new Promise((resolve) => provider.listen(0, "127.0.0.1", resolve));
   t.after(() => provider.close());
   const api = await server(t, {
+    ...env,
     MERGEYARD_FIXTURE_URL: "http://127.0.0.1:" + provider.address().port,
     MERGEYARD_ANTHROPIC_KEY: "private-model-key",
     MERGEYARD_GITHUB_TOKEN: "private-github-key",

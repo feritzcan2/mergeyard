@@ -16,7 +16,7 @@ import { promisify } from "node:util";
 
 const execute = promisify(execFile);
 
-export async function runWindow(api, exercise, input) {
+export async function runWindow(api, exercise, input, openings = 1) {
   assert.equal(process.platform, "darwin");
   assert.match(api.origin, /^http:\/\/127\.0\.0\.1:\d+$/);
   const home = await mkdtemp("/private/tmp/mw-");
@@ -95,23 +95,25 @@ export async function runWindow(api, exercise, input) {
     const support = join(home, "Library/Application Support");
     await mkdir(support, { recursive: true });
     await symlink(api.options.env.MERGEYARD_HOME, join(support, "MergeYard"));
-    const { stdout, stderr } = await execute(window, [], {
-      cwd: home,
-      timeout: 75000,
-      env: {
-        HOME: home,
-        CFFIXED_USER_HOME: home,
-        TEMP: home,
-        TMPDIR: home,
-        PATH: "/usr/bin:/bin",
-      },
-    });
-    const result = /^result=(.+)$/m.exec(stdout);
-    assert.ok(
-      result,
-      "Missing result from the Mac window. " + stderr.slice(-750),
-    );
-    assert.equal(decodeURIComponent(result[1]), "verified");
+    for (let visit = 0; visit < openings; visit++) {
+      const { stdout, stderr } = await execute(window, [], {
+        cwd: home,
+        timeout: 75000,
+        env: {
+          HOME: home,
+          CFFIXED_USER_HOME: home,
+          TEMP: home,
+          TMPDIR: home,
+          PATH: "/usr/bin:/bin",
+        },
+      });
+      const result = /^result=(.+)$/m.exec(stdout);
+      assert.ok(
+        result,
+        "Missing result from the Mac window. " + stderr.slice(-750),
+      );
+      assert.equal(decodeURIComponent(result[1]), "verified");
+    }
   } finally {
     await rm(home, { recursive: true, force: true });
   }

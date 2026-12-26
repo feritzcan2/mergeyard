@@ -1,5 +1,6 @@
 -- Only the new, unpublished copy is opened for recovery. Keep the trail of
 -- previous results and remote identifiers. Never resume from stale evidence.
+DROP TABLE IF EXISTS desktop;
 UPDATE devices SET revoked=unixepoch() WHERE revoked IS NULL;
 UPDATE projects SET publish=0;
 UPDATE policies SET enabled=0, seeded=0, version=version+1;
