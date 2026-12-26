@@ -156,7 +156,7 @@ fn replay(
 pub(crate) fn eligible(pr: &Value, repo: &str, number: u32) -> bool {
     pr["state"] == "open"
         && pr["draft"] == false
-        && pr.get("number").is_none_or(|value| *value == number)
+        && pr["number"].as_u64() == Some(u64::from(number))
         && pr["head"]["repo"]["full_name"]
             .as_str()
             .is_some_and(|s| s.eq_ignore_ascii_case(repo))

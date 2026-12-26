@@ -263,7 +263,7 @@ if (mac)
 if (mac) {
   for (const provider of ["claude", "codex"])
     test(
-      "P23B · a chat and two personal PR trials overlap while automation still runs · " +
+      "P23B · a chat and three personal PR trials overlap while automation still runs · " +
         provider,
       async (t) => {
         const watched = [];
@@ -281,13 +281,11 @@ if (mac) {
         const chat = await until(() => api.turns()[0]);
         const one = await api.call("trials", trial(held, 11), 200);
         const two = await api.call("trials", trial(held, 12), 200);
-        await until(() => api.turns().length === 3);
+        const three = await api.call("trials", trial(held, 15), 200);
+        await until(() => api.turns().length === 4);
         const calls = api.turns();
-        assert.equal(new Set(calls.map((c) => c.work)).size, 3);
-        assert.deepEqual(
-          calls.map((c) => gone(c.pid)),
-          [false, false, false],
-        );
+        assert.equal(new Set(calls.map((c) => c.work)).size, 4);
+        assert(calls.every((c) => !gone(c.pid)));
         assert.equal((await api.get(provider)).state, "connected");
         for (const action of ["forget", "login", "confirm"])
           await api.action(
@@ -311,7 +309,7 @@ if (mac) {
         );
         assert.equal(
           api.sql("select count(*) from runs where state='Reviewing'"),
-          "2",
+          "3",
         );
         const sibling = calls.find((c) => c.input.includes("diff sample 12"));
         await api.call("runs/" + one.id + "/cancel", {});
@@ -331,6 +329,11 @@ if (mac) {
         await api.call("assistant/stop", { turn }, 200);
         await chatting;
         await until(() => gone(chat.pid));
+        await api.call("runs/" + three.id + "/cancel", {});
+        await api.wait(three.id, "Cancelled");
+        await until(() =>
+          gone(calls.find((c) => c.input.includes("diff sample 15")).pid),
+        );
         const closing = api.action(provider, "disconnect");
         await until(async () => (await api.get(provider)).state === "busy");
         assert(!gone(sibling.pid));

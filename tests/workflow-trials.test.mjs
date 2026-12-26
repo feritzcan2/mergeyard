@@ -168,6 +168,7 @@ test("Approval-only trials pin the target, survive idempotent retries and cancel
     [api.pr, "state", "closed"],
     [api.pr.head.repo, "full_name", "fork/other"],
     [api.pr, "number", 8],
+    [api.pr, "number", undefined],
   ]) {
     const old = object[key];
     object[key] = value;
@@ -207,6 +208,28 @@ test("Approval-only trials pin the target, survive idempotent retries and cancel
   assert.equal(count(api, "approvals"), 1);
   assert.equal(count(api, "runs"), 3);
   assert.deepEqual(api.requests, []);
+  dry(api);
+});
+
+test("An idle engine restart keeps the original pending human decision and workflow version", async (t) => {
+  const api = await fixture(t);
+  await save(api, [gate]);
+  const { id } = await start(api, trial());
+  await save(api, [{ ...gate, name: "Updated human check" }], 1);
+  assert.equal(state(api, id), "Awaiting approval");
+  const restarted = await api.restart();
+  assert.equal(state(api, id), "Awaiting approval");
+  assert.equal(api.sql("select workflow from bindings where run=" + id), "1");
+  assert.equal(count(api, "approvals"), 0);
+  assert.equal(count(api, "runs"), 1);
+  const r = await restarted.post(
+    "/api/v1/runs/" + id + "/answer",
+    { sha: "abc", yes: true },
+    api.cookie,
+  );
+  assert.equal(r.status, 204);
+  assert.equal(state(api, id), "Done");
+  assert.equal(count(api, "approvals"), 1);
   dry(api);
 });
 
