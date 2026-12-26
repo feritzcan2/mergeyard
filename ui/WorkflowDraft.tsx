@@ -1,5 +1,5 @@
 import type { ReactNode } from "react";
-import { rulesText, kinds, type Graph, type Step } from "./Workflow";
+import { rulesText, stepFacts, kinds, type Graph, type Step } from "./Workflow";
 import { WorkflowMap, mergeTriggers } from "./WorkflowMap";
 import "./workflow-draft.css";
 
@@ -20,8 +20,10 @@ export function WorkflowDraft({ flow, version, repo, discuss }: Props) {
   const name = (id: string) => byId.get(id)?.name ?? "Unavailable step · " + id;
   const count = flow.steps.length;
 
-  function links(step: Step) {
-    const end = "Ends here";
+  function links(step: Step, join?: string) {
+    const end = join ? "Join at “" + name(join) + "”" : "Ends here";
+    const destination = (id: string | null) =>
+      id && id !== join ? name(id) : end;
     const rows: [string, string][] = [];
     const starts = [
       flow.entry === step.id && "pull request opened or updated",
@@ -30,23 +32,38 @@ export function WorkflowDraft({ flow, version, repo, discuss }: Props) {
         .map((m) => "merge to " + m.branch),
     ].filter(Boolean);
     if (starts.length) rows.push(["Starts on", starts.join(", ")]);
+    const fork = flow.steps.find((s) => s.join === step.id);
     const from = flow.steps
       .filter(
         (s) =>
           s.id !== step.id &&
           (s.yes === step.id ||
             s.no === step.id ||
-            s.retry?.target === step.id),
+            s.retry?.target === step.id ||
+            s.branches?.includes(step.id)),
       )
       .map((s) => s.name);
-    if (from.length) rows.push(["Comes from", from.join(", ")]);
-    if (step.agent === "wait")
-      rows.push(["Next", step.yes ? name(step.yes) : end]);
-    else if (step.agent === "notify" || step.agent === "proposal") {
-      if (step.yes) rows.push(["Next", name(step.yes)]);
-      else rows.push(["Next", end]);
-    } else {
-      rows.push(["Yes", step.yes ? name(step.yes) : end]);
+    if (fork?.branches)
+      rows.push(["After all", fork.branches.map(name).join(", ")]);
+    else if (from.length) rows.push(["Comes from", from.join(", ")]);
+    if (step.agent === "parallel") return rows;
+    if (
+      join &&
+      !step.retry &&
+      (!step.yes || step.yes === join) &&
+      (!step.no || step.no === join)
+    ) {
+      rows.push(["Branch joins", name(join)]);
+      return rows;
+    }
+    if (
+      step.agent === "wait" ||
+      step.agent === "notify" ||
+      step.agent === "proposal"
+    )
+      rows.push(["Next", destination(step.yes)]);
+    else {
+      rows.push(["Yes", destination(step.yes)]);
       rows.push([
         "No",
         step.retry
@@ -55,10 +72,8 @@ export function WorkflowDraft({ flow, version, repo, discuss }: Props) {
             step.retry.limit +
             (step.retry.limit === 1 ? " time" : " times") +
             ". Then: " +
-            (step.no ? name(step.no) : end)
-          : step.no
-            ? name(step.no)
-            : end,
+            destination(step.no)
+          : destination(step.no),
       ]);
     }
     return rows;
@@ -67,9 +82,10 @@ export function WorkflowDraft({ flow, version, repo, discuss }: Props) {
   function facts(step: Step) {
     const ai = step.agent === "read" || step.agent === "write";
     const code = step.agent === "command" || step.agent === "newrelic";
-    const text = step.instructions.trim();
+    const text = step.instructions?.trim();
     const rows: [string, ReactNode][] = [
       ["Step type", kinds[step.agent]],
+      ...stepFacts(step, flow.steps),
       ["Yes when", step.condition && <p>{rulesText(step, flow.steps)}</p>],
       [
         "Agent",
@@ -123,7 +139,12 @@ export function WorkflowDraft({ flow, version, repo, discuss }: Props) {
     return rows.filter((row) => row[1]);
   }
 
-  function detail(step: Step, _latest: unknown, trigger: string) {
+  function detail(
+    step: Step,
+    _latest: unknown,
+    trigger: string,
+    join?: string,
+  ) {
     const n = flow.steps.indexOf(step);
     return (
       <div
@@ -142,7 +163,7 @@ export function WorkflowDraft({ flow, version, repo, discuss }: Props) {
         </dl>
         <h4>Connections</h4>
         <dl>
-          {links(step).map(([label, value]) => (
+          {links(step, join).map(([label, value]) => (
             <div key={label}>
               <dt>{label}</dt>
               <dd>{value}</dd>
