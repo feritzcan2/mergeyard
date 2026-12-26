@@ -5,6 +5,7 @@ import {
   readFileSync,
   existsSync,
   realpathSync,
+  readdirSync,
 } from "node:fs";
 import { createConnection } from "node:net";
 import { join } from "node:path";
@@ -63,7 +64,14 @@ export async function personal(t, env = {}, github, fallback) {
     dir,
     get,
     events,
-    mode: (value) => writeFileSync(join(dir, "mode"), value),
+    mode: (value) => {
+      writeFileSync(join(dir, "mode"), value);
+      const folder = join(dir, "accounts");
+      if (existsSync(folder))
+        for (const file of readdirSync(folder, { recursive: true }))
+          if (file.endsWith("/test-session"))
+            writeFileSync(join(folder, file, "..", "test-mode"), value);
+    },
     action: (provider, action, fields = {}, status = 204, cookie) =>
       api.call(
         "subscriptions",

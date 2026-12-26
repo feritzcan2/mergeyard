@@ -137,6 +137,14 @@ impl Store {
                 DROP TABLE single_merge_watch;
                 COMMIT;")?;
         }
+        if !cfg!(target_os = "macos") || std::env::var_os("MERGEYARD_ORIGIN").is_some() {
+            db.execute(
+                "UPDATE runs SET state='Blocked',updated=unixepoch(),
+                result='This personal request requires the original local Mac and account.'
+                WHERE state='Queued' AND id IN (SELECT run FROM personal_runs)",
+                [],
+            )?;
+        }
         crate::slack::notify::uncertain(&db, None)?;
         Ok(Self(Arc::new(Mutex::new(db))))
     }

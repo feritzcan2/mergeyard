@@ -18,18 +18,24 @@ if (provider === "claude")
   assert.equal(process.env.CLAUDE_CODE_TMPDIR, process.cwd());
 const inference =
   args.includes("--print") || args.includes('sandbox_mode="read-only"');
-assert.equal(dirname(config), inference ? dirname(home) : home);
+const isolated = dirname(config) === dirname(home);
+assert.equal(dirname(config), isolated ? dirname(home) : home);
+if (inference) assert(isolated);
+if (isolated)
+  assert.throws(() => fs.readFileSync(join(dirname(config), "linked")), {
+    code: "EPERM",
+  });
 assert.equal(fs.realpathSync(config), config);
 assert.equal(fs.statSync(config).mode & 0o077, 0);
 assert.equal(dirname(process.cwd()), home);
-assert(!fs.readdirSync(process.cwd()).length);
+if (!isolated || inference) assert(!fs.readdirSync(process.cwd()).length);
 assert.equal(
   process.env[provider === "claude" ? "CODEX_HOME" : "CLAUDE_CONFIG_DIR"],
   undefined,
 );
 for (const key of Object.keys(process.env))
   assert(!/KEY|TOKEN|MERGEYARD|PROXY|SECRET/.test(key));
-const modefile = join(root, "mode");
+const modefile = isolated ? join(config, "test-mode") : join(root, "mode");
 const mode =
   !inference && fs.existsSync(modefile)
     ? fs.readFileSync(modefile, "utf8")
@@ -37,7 +43,12 @@ const mode =
 const path = join(config, "test-session");
 const signed = () => fs.existsSync(path);
 const email =
-  mode === "changed" ? "new@example.invalid" : "owner@example.invalid";
+  mode === "changed" ||
+  (isolated &&
+    (mode === "other-in-turn" ||
+      (mode === "change-after-turn" && fs.existsSync("private-turn"))))
+    ? "new@example.invalid"
+    : "owner@example.invalid";
 const note = (data) =>
   fs.appendFileSync(
     join(root, "actions"),
@@ -183,6 +194,10 @@ if (args.includes("--version")) {
   });
 } else if (provider === "claude" && args.includes("status")) {
   assert(args.includes("--safe-mode"));
+  if (!isolated && mode === "confirming") {
+    note({ type: "checking" });
+    await new Promise((resolve) => setTimeout(resolve, 1300));
+  }
   const value = {
     configDirectory: mode === "unsafe" ? root : config,
     loggedIn: signed(),

@@ -14,7 +14,7 @@ const TURN: &str =
 impl Profile {
     // All file names are separate parameters to the OS profile. Nothing
     // supplied by the user or a model is interpolated as policy or shell code.
-    fn isolated(&self, home: &Path, work: &Path) -> Result<Command> {
+    pub(super) fn isolated(&self, home: &Path, work: &Path) -> Result<Command> {
         if !cfg!(target_os = "macos") {
             return Err(UNSAFE);
         }
@@ -79,11 +79,14 @@ impl Profile {
         if !self.linked() {
             return Err(ACCOUNT);
         }
-        verify(self.account().await?)?;
         // Only the official program's configuration directory is shared.
         // Concurrent requests cannot read one another's files or our markers.
         let home = Work::new(&self.root)?;
         let work = Work::new(&home.0)?;
+        // Both account checks must see exactly the same HOME, sandbox,
+        // configuration and working directory as the actual request.
+        let current = || self.account_in(&work.0, Some(&home.0));
+        verify(current().await?.ok_or(ACCOUNT)?)?;
         let command = self.isolated(&home.0, &work.0)?;
         let result = match self.provider {
             Provider::Claude => {
@@ -95,7 +98,7 @@ impl Profile {
                     .await?
             }
         };
-        verify(self.account().await?)?;
+        verify(current().await?.ok_or(ACCOUNT)?)?;
         if result.trim().is_empty() || result.len() > 64 * 1024 {
             return Err(TURN);
         }

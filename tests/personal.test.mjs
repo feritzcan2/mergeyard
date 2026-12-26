@@ -255,7 +255,7 @@ if (mac) {
           [false, false, false],
         );
         assert.equal((await api.get(provider)).state, "connected");
-        for (const action of ["disconnect", "forget", "login", "confirm"])
+        for (const action of ["forget", "login", "confirm"])
           await api.action(
             provider,
             action,
@@ -297,10 +297,21 @@ if (mac) {
         await api.call("assistant/stop", { turn }, 200);
         await chatting;
         await until(() => gone(chat.pid));
-        await api.action(provider, "disconnect", {}, 409);
+        const closing = api.action(provider, "disconnect");
+        await until(async () => (await api.get(provider)).state === "busy");
+        assert(!gone(sibling.pid));
+        await api.action(
+          provider,
+          "login",
+          { attempt: crypto.randomUUID() },
+          409,
+        );
+        const waiting = await api.call("trials", trial(api.choice, 14), 200);
         await api.call("runs/" + two.id + "/cancel", {});
         await until(() => gone(sibling.pid));
-        await api.action(provider, "disconnect");
+        await closing;
+        assert.match(await api.wait(waiting.id, "Blocked"), /account changed/);
+        assert.equal((await api.get(provider)).state, "signedOut");
         assert.equal(api.sql("select count(*) from effects"), "0");
         api.original();
       },
@@ -707,6 +718,85 @@ if (mac) {
         }
         assert.equal(api.sql("select count(*) from runs"), "1");
         assert.equal(api.sql("select count(*) from personal_runs"), "1");
+        api.original();
+      },
+    );
+}
+
+if (mac) {
+  for (const provider of ["codex", "claude"])
+    test(
+      "P23B · compare the account in the exact isolated request before and after the reply · " +
+        provider,
+      async (t) => {
+        const api = await setup(t, provider);
+        assert.equal((await api.get(provider)).state, "connected");
+        api.mode("other-in-turn");
+        assert.equal((await api.get(provider)).state, "connected");
+        const a = await api.call("trials", trial(api.choice, 30), 200);
+        assert.match(await api.wait(a.id, "Blocked"), /account changed/);
+        assert.equal(api.turns().length, 0);
+        api.mode("change-after-turn");
+        const b = await api.call("trials", trial(api.choice, 31), 200);
+        const reason = await api.wait(b.id, "Blocked");
+        assert.match(reason, /account changed/);
+        assert.doesNotMatch(reason, /Reviewed by/);
+        assert.equal(api.turns().length, 1);
+        api.original();
+      },
+    );
+  test("P23B · a queued call waits for account confirmation without holding a server worker", async (t) => {
+    const api = await setup(t, "claude");
+    api.mode("confirming");
+    const done = api.action("claude", "confirm", {
+      identity: api.choice.identity,
+    });
+    await until(() => api.events().some((v) => v.type === "checking"));
+    const { id } = await api.call("trials", trial(api.choice, 8), 200);
+    await until(
+      () => api.sql("select state from runs where id=" + id) === "Reviewing",
+    );
+    assert.equal(api.turns().length, 0);
+    await done;
+    assert.match(await api.wait(id), /Reviewed by claude/);
+    assert.equal(api.turns().length, 1);
+  });
+  for (const hosted of [false, true])
+    test(
+      "P23B · a queued job at startup resolves in " +
+        (hosted
+          ? "server mode without a personal worker"
+          : "local mode after cleanup"),
+      async (t) => {
+        const api = await setup(t, "codex");
+        for (const n of [51, 52])
+          await api.call(
+            "trials",
+            trial({ ...api.choice, model: "slow" }, n),
+            200,
+          );
+        await until(() => api.turns().length === 2);
+        const children = api.turns().map((v) => v.pid);
+        const job = await api.call("trials", trial(api.choice, 53), 200);
+        assert.equal(
+          api.sql("select state from runs where id=" + job.id),
+          "Queued",
+        );
+        if (hosted)
+          api.options.env.MERGEYARD_ORIGIN = "https://local-test.invalid";
+        await api.restart();
+        await until(() => children.every(gone));
+        if (hosted) {
+          assert.match(await api.wait(job.id, "Blocked"), /original local Mac/);
+          assert.equal(api.turns().length, 2);
+        } else {
+          assert.match(await api.wait(job.id), /Reviewed by codex/);
+          assert.equal(api.turns().length, 3);
+        }
+        assert.equal(
+          api.sql("select count(*) from runs where state='Queued'"),
+          "0",
+        );
         api.original();
       },
     );

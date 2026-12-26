@@ -160,8 +160,21 @@ impl Binding {
         message: &str,
     ) -> Result<String, &'static str> {
         let key = self.profile_key(&db.0.lock().unwrap())?;
-        let _lease = Lease::read(&key, self.choice.provider)
-            .ok_or("The account is changing. Wait for sign-in or disconnect to finish.")?;
+        // Only a profile change can delay a reader. Bound the wait and check
+        // access again after the change, before opening the CLI.
+        let _lease = timeout(Duration::from_secs(15), async {
+            loop {
+                if let Some(lease) = Lease::read(&key, self.choice.provider) {
+                    break lease;
+                }
+                sleep(Duration::from_millis(100)).await;
+            }
+        })
+        .await
+        .map_err(|_| "The account is changing. Try again after sign-in or disconnect finishes.")?;
+        if self.profile_key(&db.0.lock().unwrap())? != key {
+            return Err(DENIED);
+        }
         let profile = self.open(&key)?;
         if !Choice::valid_model(&self.choice.model) {
             return Err(UNAVAILABLE);

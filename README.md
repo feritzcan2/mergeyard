@@ -12,7 +12,9 @@ The app starts a separate engine. Closing the window keeps the engine running. I
 
 The local Mac preview offers **Claude subscription** through the installed Claude Code program and **ChatGPT subscription** through Codex. In **Connections**, choose **Sign in**, finish the official program's sign-in in your browser and check the account and plan before choosing **Use this account**. Use **Disconnect** to switch accounts. The pilot checks Claude Code 2.1.358 or a later patch in 2.1 and Codex 0.180.x. It uses a private configuration directory for each account and keeps these directories out of database backups.
 
-Choose **Use** in Assistant or **Run trial** to select Server API, Claude Code or ChatGPT via Codex. Personal requests use the account shown in the field below your selection. Leave the model at **default** to use the program’s own default. The selection stays in this tab. Changing accounts requires a new confirmation. A request never switches providers or reuses another device’s account when a program is busy, disconnected or over quota.
+Choose **Use** in Assistant, **Run trial**, a read-only step trial or a manual PR task to select Server API, Claude Code or ChatGPT via Codex. Personal requests use the account shown in the field below your selection. Leave the model at **default** to use the program’s own default. The selection stays in this tab. Changing accounts requires a new confirmation. A request never switches providers or reuses another device’s account when a program is busy, disconnected or over quota.
+
+Multiple requests can use the same confirmed account concurrently. Chats and personal trials run independently of automated reviews. **Disconnect** waits for active requests to finish and blocks new ones. A personal trial cannot publish, advance a workflow or approve its first automatic result. A standalone step trial runs without the outputs of prior steps.
 
 The app gives Assistant the current message and its fixed instructions. An explicit read-only PR trial sends filenames and patches. The installed program runs separately under macOS file and process restrictions with its own profile, no tools or MCP, and outbound HTTPS and DNS. The profile does not restrict HTTPS to individual domains. Treat the program as trusted software. Its own service traffic and retention settings still apply. The test suite uses isolated simulated accounts. Interactive sign-in and service responses with real subscriptions are separate release checks.
 
@@ -93,10 +95,11 @@ MERGEYARD_TEST_WEBVIEW=1 node --test tests/identity-browser.mjs
 
 This compares Chrome with a temporary ad-hoc signed debug copy of the Mac window. The test copy injects the browser driver and reports its result through a navigation handler. Both windows use isolated test data and local GitHub and model responses.
 
-After the same debug build, test the personal account interface with fake programs in an isolated home. The second test only checks whether installed programs recognize empty, temporary profiles as signed out. Neither command signs in to a real account.
+After the same debug build, test the personal account interface with fake programs in an isolated home. The last command checks whether installed programs recognize empty, temporary profiles as signed out. None of these commands signs in to a real account.
 
 ```sh
 MERGEYARD_TEST_WEBVIEW=1 node --test tests/subscriptions-browser.mjs
+MERGEYARD_TEST_WEBVIEW=1 node --test tests/personal-window.mjs
 node --test tests/installed-accounts.mjs
 ```
 

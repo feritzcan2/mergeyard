@@ -216,7 +216,7 @@ export function Subscriptions({
               <p>
                 {forget
                   ? "This removes the local profile. The credential may remain in Keychain and the provider session may stay active."
-                  : "This disconnects the account from MergeYard on this Mac."}
+                  : "New requests stop. Active requests finish before MergeYard disconnects this account on this Mac."}
               </p>
             )
           )}

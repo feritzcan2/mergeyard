@@ -282,7 +282,7 @@ Plan incelemesi Fable b0868fb2-670a-4e9a-915d-0eedd6f07bbf. Gerçek hesapla giri
 
 - [x] P23A · İlk kullanım ve Connections ekranlarında resmî programla giriş, hesap doğrulama, yeniden açma, iptal ve bağlantıyı kaldırma. Tasarım 52ea11e5-86d6-4c2e-9611-8e68aa2a8867, arayüz a8e00f77-4863-4ea6-ba1a-a648a3f6ddc0, ilk inceleme c8a33111-8530-4b12-ad75-e44f347e9e56.
 - [x] P23B1 · Assistant ve salt okunur PR denemesinde kişisel hesap ve model seçimi, tek seferlik araçsız çalıştırma, hesap/kota değişikliği ve iptal sınamaları. Yerel program taklitleriyle doğrulandı.
-- [ ] P23B2 · Kişisel model seçimini yayınsız okuma adımı denemelerine ve elle başlatılan salt okunur görevlere taşı. Paylaşılan Agent ayarları ve otomatik zincirler kişisel hesabı kullanmamalı.
+- [x] P23B2 · Kişisel model seçimi yayınsız okuma adımı denemelerinde, soru ve elle başlatılan salt okunur görevlerde çalışır. Kişisel hesap, ortak tanıma veya otomatik işlere aktarılmaz.
 - [ ] P23C · Dağıtım koşulları ve iki sağlayıcıda gerçek hesapla kullanıcı eşliğinde Mac kabul denemesi. Mevcut Terminal ve TermLoop oturumlarının korunduğu burada doğrulanmalı.
 
 İki kez açılan imzalı, test sürücülü Mac penceresinde önce iki ayrı giriş ölçüldü. Düzeltmeden sonra tek yerel profil ve tek giriş var. Masaüstü bileti yalnız yerel Unix soketinden verilir. Yeniden eşleşme eski çerezi geçersiz kılar. Süresi bitmiş yönetici kaydı tekrar yetkilendirilmez. Cihaz iptal edilince yeni eşleşme ayrı bir profil alır. Konsol bileti ve HTTP alanları başka cihazın kişisel hesabını devralamaz.
@@ -403,3 +403,22 @@ Fable 84d5612f-81f5-49b3-813e-097b38fd4afa, arayüz ad0a8cd1-1574-491d-a6d8-186b
 Mac’te pnpm check ve 23 odaklı test geçti. Chrome üzerinden iki sağlayıcı seçimi, yeni model, yeniden yükleme, PR denemesi, bağlantı kaybı ve 390 piksel yerleşim sınandı. İki programın yalıtılmış test sürümü kendi dosyasına erişebildi. Dışarıda bırakılan dosyayı okuma ve değiştirme, kabuk çalıştırma ve yerel TCP bağlantısı işletim sistemi tarafından engellendi. Araç, onay, hatalı hesap ve kota yanıtlarıyla sunucu API çağrısı oluşmadı.
 
 Kurulu programlarla ayrıca boş profilde, ağ kapalıyken başlangıç denendi. Claude Code 2.1.358’in ortak geçici dizine erişimi reddedildi. CLAUDE_CODE_TMPDIR işin özel dizinine yönlendirilince başlangıç kaydı boş araç ve MCP listelerini doğruladı. Codex 0.180.0 salt okunur, ağsız ve geçici bir thread açtı. Normal kullanımda işletim sistemi programın dış HTTPS ve DNS bağlantılarına izin verir. Alan adı sınırlaması yoktur. Gerçek oturumla macOS Anahtar Zinciri ve sağlayıcı yanıtı henüz kanıtlanmadı.
+### P23B2 · Aynı hesapla eşzamanlı çalışma
+
+Fable incelemeleri 17b3894f-d7b8-4ef3-b369-68f4220a0420 ve cd83f8b6-ff52-425d-9a6c-e0c85a52d7f8. Önceki sürümde bekleyen iki kişisel deneme otomasyonu geciktirebiliyordu. Masaüstü bileti yenilendiğinde engellenmiş görev sahibini kaybediyordu. Her iki hata önce testte tekrarlandı.
+
+Aynı abonelikle iki deneme ve bir sohbet eşzamanlı çalışırken sunucu otomatik incelemeyi bitirdi. İptal edilen tek çağrının süreci kapandı, diğerleri çalışmaya devam etti. Durum okuması çağrıları sıraya sokmaz. Giriş ve hesap değişimi ayrıcalıklı kilit ister. Bağlantıyı kesme, yeni çağrıları durdurup etkin olanların bitmesini bekler. Kullanıcının çalışan işlerini koruma kararı nedeniyle etkin çağrılar kendiliğinden iptal edilmez. Cihazın yetkisini açıkça iptal etmek ise çalışmayı durdurur.
+
+Her çağrının kendi HOME ve çalışma dizini vardır. Doğrulama çağrı öncesi ve sonrası aynı ortamda, aynı macOS kısıtlarıyla çalışır. Programın kendi hesap dizini paylaşılır. Diğer isteklerin dosyaları ve uygulamanın onay işaretleri bu kapsamın dışındadır. Yalnız süresi dolan yerel pencere yeniden açıldığında kendi görevlerinin sahipliği korunur. İptal edilmiş cihazın veya başka bir yönetici oturumunun işleri devredilmez.
+
+28 temel ve 5 yeni test, yerel test programlarıyla geçti. Yeni kontroller istek sırasında farklı kimlik, onayla aynı anda başlayan iş ve yeniden başlatma sonrası kuyruk durumunu kapsar. Yerel Mac’te iş ilerler. Kişisel işçisi olmayan sunucuda neden belirtilerek durur. Geçici imzalı WebView kopyasında iki açılış, her iki test programıyla sohbet ve PR denemesi geçti. Gerçek hizmette paralel oturum yenileme P23C kapsamındadır.
+
+### P25 · Bağlam, esnek akışlar, model seçimi ve plan onayı
+
+26 Aralık kullanıcı kararı P22’deki tek mesaj sınırını, P23B’deki yalnız sunucu modeline bağlı Agent tanımını ve P24’teki her kayıt için ayrı onay yaklaşımını değiştiriyor. Kullanıcı düzenlemeleri konuşarak yapar ve sonucu haritada görür. Proje verisi, eski workflow sürümleri ve geçerli çalışmaları korunur.
+
+- [ ] P25A · Asistanın kullanıcının kapsamına göre workflow, taslak, kayıtlı tanımlar, işler ve sorunlar için gerektiğinde okuma yapması. Konuşma geçmişi, temiz konuşma, sır maskeleme ve bağlamın kullanıcıya gösterilmesi.
+- [ ] P25B · Gerçek paralel işler, birleşim, koşullu dallar, sınırlı döngüler, seçilen çıktılardan tipli alan aktarımı ve yeniden kullanılabilir alt akışlar.
+- [ ] P25C · Agent sağlayıcı ve modeli. Sunucu anahtarı olmadan kişisel Agent tanımlama, doğru hesapla açıkça başlatılan işler ve dış yazım sınırı.
+- [ ] P25D · Kayıt öncesinde tam harita. Birbiriyle ilişkili ayarları tek işlemde tek kararla kaydetme. Dış yazımlar ve yetki genişlemeleri için ayrı onaylar.
+- [ ] P25E · Üç farklı inceleme eşzamanlı çalışır. Tüm sonuçlar bir değerlendirmeye girer. Yüksek risk insan kararı bekler, düşük risk ilerler. İptal, hata, yeniden başlatma ve eski SHA sınırları doğrulanır. Fable incelemeleri ve iki platformun sonuçları kaydedilir.
