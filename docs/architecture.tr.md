@@ -125,19 +125,14 @@ Dış servis kesin koşullu yazımı desteklemiyorsa son kontrol ile gönderim a
 
 ## 6. Agent ve runner modeli
 
-| Profil | Kod erişimi | Komut ve yayın sınırı |
-|---|---|---|
-| Read | GitHub API üzerinden sabit SHA’daki diff ve gerekli dosyalar | VM gerekmez. Agent shell açamaz. Workflow izin verirse motor inceleme yayınlayabilir. |
-| Read + Run Commands | Geçici VM çalışma dizini | Derleme ve test dosya üretebilir. Kaynak değişikliği dışarı çıkarılmaz. |
-| Write | Sabit kaynak üzerinde düzenleme araçları, ilk sürümde VM gerekir | Patch üretebilir. Shell kapalıdır. Motor korunan yolları ve politikayı kontrol eder. |
-| Write + Run Commands | VM’de aynı işe ait düzenleme ve komut araçları | Test sonucu ve patch doğrulanır. Yalnız izinli gerçek işte motor branch veya PR yayınlar. |
+### Agent, adım ve görev · P21
 
-**PR review varsayılanı** API üzerinden Read. Komutlar açıkça istendiğinde runner alınır. Proje izinlerini yönetici belirler. Runs süresi kuyruk, VM açılışı, checkout, restore, build, test ve model sürelerine ayrılır. Yirmi dakikalık incelemede gecikmenin nerede olduğu görülebilir.
+[Aktif hedefin workflow kararları ve kabul koşulları](workflow.tr.md) bu planın parçasıdır. Agent kalıcı AI kimliğidir. Görev adımda yazılır. Komut, onay, kontrol, bekleme, bildirim ve dış eylem ayrı adım türleridir. Workflow sırası ve dalları kullanıcıya aittir. Okuma, taslak düzenleme, komut ve yayın sınırları ayrı uygulanır. Runs süreleri kuyruk, VM açılışı, checkout, restore, build, test ve model sürelerine ayrılır.
 
 ### Yetki sınırları
 
 - Provider adaptörü boş çalışma dizini, hesaba özel HOME, temiz ortam ve sınırlı ağ erişimiyle çalışır. Yerleşik shell, dosya, eklenti ve proje kaynaklı araç yapılandırmaları kapalı olmalıdır. Her sağlayıcı ve desteklenen sürüm için bu sınır kanıtlanır. Sağlanamıyorsa o mod kapatılır veya doğrudan API adaptörü seçilir.
-- Model yalnız run’a bağlı dar araçları çağırır. Her çağrı motor tarafından yeniden yetkilendirilir. Repo talimatları yetki değiştiremez. Host üzerinde proje script’i veya hook çalışmaz. Kaynak aktarımı sabit commit üzerinden yapılır. Gerekli Git işlemleri sistem ve repo yapılandırması sınırlandırılmış gitio adaptöründen geçer.
+- İlk sürümde model araç çağırmaz. Motor yalnız adımın gerektirdiği işlemleri yürütür. Her çağrı motor tarafından yeniden yetkilendirilir. Repo talimatları yetki değiştiremez. Host üzerinde proje script’i veya hook çalışmaz. Kaynak aktarımı sabit commit üzerinden yapılır. Gerekli Git işlemleri sistem ve repo yapılandırması sınırlandırılmış gitio adaptöründen geçer.
 - Provider, GitHub ve Slack kimlikleri build ortamına verilmez. Özel NuGet kaynağı için host relay yalnız izinli kaynak ve paket okuma yollarına kısa süreli erişim sağlar. Yönlendirme, özel paketlerin başka kaynağa düşmesi, log sızıntısı ve erişim iptali test edilir.
 - Dış fork’ta komut ve Write varsayılan olarak engellenir. Kalıcı VM ve Docker daemon erişimi tüm guest’i etkileyebilir. Farklı güven düzeyleri arasında yalnız klasör ayırmak yeterli değildir. Güven değişiminde temiz imajdan yeniden oluşturma veya ayrı güven alanı gerekir. PR cache’i daha yetkili işe aktarılmaz.
 
@@ -257,6 +252,7 @@ Agent raporu hata kodu, kısa açıklama, kanıt referansı, etkilenen kaynak ve
 | P18 | Docker, sabit port, root kurulumu ve aynı branch’e iki yazar | Çakışan işler aynı anda çalışmaz. Bekleyen yazar güncel SHA’yı doğrular. Kilit döngüsü oluşmaz. |
 | P19 | Paralel restore, kirli cache ve motorun çökmesi | İşler birbirinin yazılabilir katmanını göremez. Kurtarma sonrası sahipsiz slot veya çift yayın kalmaz. |
 | P20 | Yürütme yönteminden bağımsız runner yönetimi | Aynı yönetici gerçek Lima ve test uygulamasıyla çalışır. İptal ve hata temizliği, kapasite, karantina ve yeniden başlatma korunur. Workflow’da yöntem seçimi yoktur. |
+| P21 | [Agent, görev, deterministik adımlar ve editör](workflow.tr.md) | Tek Agent ile dört farklı görev, sabit sürüm, daraltılan izinler, güvenli bağlam ve agentsız akış Mac ve webde doğrulanır. |
 
 ## 11. Claude Fable incelemesi ve karar kaydı
 

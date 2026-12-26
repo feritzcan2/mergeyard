@@ -174,3 +174,6 @@ Sahte makineyle kurulum, iptal sonrası temizlik, temizlik hatası ve çökme so
 
 ### Mac ve web ortak kabuk
 Tasarım Fable oturumu 35bc02ed-5163-47ce-a12d-a77d0077d871 ile grafit tema, gruplu sidebar ve araç çubuğu. Projelerde runner ve otomasyon ayrı satırlarda. Coming next grubunda dört seçenek pasif, klavye ile de Lima değişmiyor. Chrome'da 1280, 720 ve 390 piksel proje ekranları kontrol edildi. Native paket doğrulaması sonraki derlemede.
+
+### P21 · Hedef kapsamı
+Mimari Fable 6edd9c60-43ef-408f-b410-a45454e91c65 ile görüşüldü. P20 sınırı uygun bulundu. İkinci üretim yöntemi öncesi sağlayıcı ve emekli makine kimliği, listeleme, açık silme ve konum ayarları gerekir. P21A–D uygulaması ve kabul kanıtları açık. Kararlar docs/workflow.tr.md içinde.

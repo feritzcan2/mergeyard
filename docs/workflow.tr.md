@@ -1,0 +1,65 @@
+# P21 · Workflow tasarımı
+
+26 Aralık 2026 · Aktif hedefin parçası. Mimari Fable görüşmesi 6edd9c60-43ef-408f-b410-a45454e91c65. Bu sayfa kabul koşullarını tanımlar. Uygulama kanıtı progress.md içinde izlenir.
+
+## Kavramlar
+
+| Terim | Kullanıcının kararı | Saklanan bilgi |
+|---|---|---|
+| Agent | Kim yapacak? | Kimlik, ad, sürüm, model, kalıcı uzmanlık talimatı, azami izinler ve yol kapsamı |
+| Prompt | Bu sefer ne yapacak? | AI adımının görev metni. Başarı ölçütü ayrı gösterilir. |
+| Task | Bu görevi tekrar kullanacak mıyım? | Adım içinde yazılır. İsteğe bağlı Save step ile kopyalanabilir. Bağımsız Task kimliği ve zorunlu kayıt akışı yok. |
+| Tools | Hangi kaynağa, hangi işlem için erişebilir? | Motorun sunduğu sınırlı yetenekler. Bağlantı anahtarları sunucuda kalır. |
+| Runner | Komut nerede çalışır? | Proje ayarı. İlk yöntem Lima VM. İşin gereksinimi desteklenmezse açıklama gösterilir. |
+| Trigger | Ne zaman ve hangi kapsamda başlar? | Olay türü, proje filtresi, giriş adımı. PR değişikliği, merge, Slack talebi veya elle başlatma için uygun girdiler. |
+| Step | Hangi işlem, hangi girdiler ve hangi sonuç? | Kimlik, tür, ayarlar, girdi referansları, ölçüt, sonuç bağlantıları ve sınırlı yeniden deneme |
+| Workflow | Adımlar nasıl bağlanıyor? | Değişmez sürüm, tetikleyiciler, adımlar ve bağlantılar |
+| Run | Ne oldu? | Bir tetiklenmenin çalışma kaydı. İlgili adımlar aynı zincirde gösterilir. Aynı adımın her denemesi ayrı izlenir. |
+
+## Editör
+
+- Workspace altında Runs, Problems, Requests, Workflows ve Projects. Yönetim altında Agents, Members, Connections ve Health. Rolün erişemediği sayfalar gizli. Proje seçimi korunur. Runner ve proje izinleri Projects içindedir.
+- Boş akış tetikleyici seçimiyle başlar. İlk adım ve sonraki her bağlantıda aynı ekleme menüsü kullanılır. Kullanıcı yeni bir tür veya Saved steps seçebilir. Hazır bir PR sırası eklenmez.
+- Akış üzerinde ad, tür, AI ise Agent adı, durum ve bağlantılar görünür. Ayrıntılar seçili adımın sağ panelinde açılır. Önce gerekli alanlar gelir. Retry ve girdi ayrıntıları isteğe bağlıdır. Dar ekranda aynı panel tek sütun açılır.
+- AI seçilince kullanıcı Agent seçer veya yerinde oluşturur, görevi ve başarı ölçütünü yazar, girdileri seçer. İzin özeti kapalı yeteneğin nedenini açıklar. Yönetici önizlemesi gerçek çağrıyla aynı hazırlayıcıyı kullanır. Girdi henüz yoksa yer tutucu olduğu belirtilir. Kimlik bilgileri hiçbir önizlemeye girmez.
+- Karar veren adımlarda Yes ve No, tek sonuçlu adımda Next, terminal adımda bitiş gösterilir. Bağlantı boşsa o dal biter. Teknik hata Problems'a gider ve No dalını tetiklemez. Bekleme süre dolana kadar kalıcıdır. No üzerinden tek sınırlı düzeltme dönüşü 1–3 kez çalışabilir. Teknik tekrar bütçesi ayrıdır.
+- Kaydetme ve etkinleştirme ayrıdır. Yeni veya anlamı değişmiş adım ilk gerçek denemeden geçer. Model, uzmanlık, görev, izin, girdi, komut ve hedef değişikliği denemeyi yeniler. Yalnız görsel konum veya görünen ad bunu gerektirmez. Trial dış yazım yapmaz ve grafı ilerletmez. Dış işlem adımlarında alıcı ve içerik önizlenir.
+
+## Türler ve yetki
+
+AI Review karar ve bulgu üretir. AI Draft izinli dosyada SHA'ya bağlı değişiklik taslağı üretir. Sadece bu iki tür Agent ister. Read işlemleri PR farkı ve izinli kaynak okuması olarak gösterilir. Write yalnız taslak oluşturur. Komutlar ve yayın ayrı adımlardır. Modelin serbest terminal erişimi yoktur.
+
+| Agentsız tür | Sınır |
+|---|---|
+| Run command | Yönetici betiği veya yapılandırılmış test. Runner içinde çalışır. Bilinçli 0 ve 10 çıkışları Yes ve No verir. Diğer kodlar teknik hatadır. |
+| Human approval | Kararı yetkili kişi verir. Revizyon ve taslak gösterilir, eski onay geçersizdir. |
+| Condition / Check | Önceki Yes ve No sonuçları doğrudan yönlendirir. Deployment ve New Relic gibi kontrollerde seçilebilir tipli alanlar vardır. Serbest ifade dili yoktur. |
+| Wait | Kalıcı son tarih veya kontrolün tekrar aralığı. Beklerken runner tutmaz. |
+| Notification | İzinli hedefe bildirim. Alıcı, bağlantı, yetki ve tekrar koruması gönderimden önce doğrulanır. |
+| Action | Adı ve girdileri belirli işlemler. Örneğin yorum yayınlama veya onaylı taslak PR açma. Keyfi API çağrısı yoktur. |
+
+Etkin AI kapsamı proje, Agent ve adım izinlerinin kesişimidir. Yol kapsamı yalnız daralır. Eksik izin kayıt sırasında neden belirtilerek reddedilir. Motor yürütme anında güncel proje yasaklarını ve iptalleri yeniden denetler. Model talimatı hiçbir zaman erişim vermez. Trial, manuel soru ve kapalı yayın politikası dış yazımı ayrıca engeller. Elle başlatılan gerçek workflow için yetki ve yayın kararı açıkça gösterilir. Taslak son değişiklikten sonra aynı içerikle başarılı bir komut veya test ve yetkili onayı olmadan yayınlanamaz.
+
+## Model ve veri akışı
+
+1. Motor değişmez çıktı biçimini, karar semantiğini ve güven sınırlarını belirler.
+2. Agent'ın kalıcı uzmanlığı eklenir.
+3. Adım görevi ve ölçütü eklenir.
+4. PR verisi ve seçilmiş çıktılar ayrı etiketli güvenilmeyen veri olarak verilir. Önceki model çıktısı talimat sayılmaz.
+
+Girdiler adım kimlikleriyle seçilir. Kaynak aynı akışta önce çalışmış olmalıdır. Gerekli girdinin her giriş yolunda bulunması doğrulanır. Koşullu veri için yokluk açıkça belirtilir. Döngüde aynı zincirin en son tamamlanmış uygun denemesi kullanılır. Komut günlükleri varsayılan kapalıdır. Seçilen her çıktıda sırlar maskelenir, boyut sınırı ve kesilme işareti uygulanır. Taslak, zincirdeki revizyonlu kayıt üzerinden taşınır. Başka projeden, run'dan veya yeni SHA'dan bağlam alınmaz.
+
+## Sürüm ve uygulama sırası
+
+1. P21A. Mevcut Agent enum'u StepKind olur. Agents tablosu kimlik, ad, sürüm ve gövde tutar. Güncelleme beklenen sürümle yapılır. Saved steps mevcut profiles üzerinden çalışır. Kopyada yönlendirme, yayın, bağlama özel girdi kimlikleri ve kimlik bilgileri bulunmaz.
+2. P21B. Workflow kaydında seçilen Agent'ın sürümü sunucuda doğrulanır ve içerik kopyası sabitlenir. Eski workflow veya run kendiliğinden güncellenmez. Yalnız açık güncelleme yeni workflow sürümü üretir. Silme yeni kullanımı engeller. Acil yetki iptali güncel politikayla uygulanır. Mevcut MergeYard kayıtları okunabilir kalır. Eski ürün verisi içeri alınmaz.
+3. P21C. Tipli girişler, ortak prompt hazırlayıcı, yetki doğrulaması, deneme kapısı ve AI gerektirmeyen türler. Adım adı, proje, model adı veya örnek sıra üzerinden özel yönlendirme yapılmaz.
+4. P21D. Mac ve web ortak editörü, Agents ve Saved steps, görünür sürüm farkı, önizleme ve zincir görünümü. Her dilim aynı mimari Fable oturumunda incelenir. Görsel tasarım aynı tasarım Fable oturumuyla sürdürülür.
+
+## Kabul
+
+- Kullanıcı bir Senior .NET Developer tanımlar. Security Review ve Performance Review aynı uzmanlıkla farklı görevleri ve yalnız okumayı kullanır. Write Unit Tests tests/ içinde, Fix Bugs src/ içinde taslak üretir. Bunlar yalnız test verisidir. İsimleri ve sıraları değişince aynı motor çalışır.
+- Bir Agent güncellemesi açık run ve kaydedilmiş workflow'u değiştirmez. Eşzamanlı düzenleme çakışması görünür. Açık geçiş yeni sürümü kullanır.
+- İzin ve yol matrisi, trial ve yayın kapısı, güncel iptal, viewer gizliliği, SHA değişikliği ve doğrulanmamış taslak testleri geçer.
+- Yanlış dal girdisi, kesilmiş yanıt, model hatası, önceki çıktıdaki kötü niyetli talimat, büyük ve gizli log, bekleme sırasında yeniden başlatma ve tekrarlanan bildirim sınanır.
+- Yalnız deterministik adımlı bir akış sıfır model çağrısıyla çalışır. Aynı düzenleme ve deneme senaryosu Mac kabuğu ile webde doğrulanır.
