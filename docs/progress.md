@@ -7,10 +7,10 @@
 | 2 First trial | Reviewed | End-to-end local PR, Runs, Problems and session |
 | 3 Publishing | Reviewed | Reconciliation, deduplication and crash recovery |
 | 4A Runner | Reviewed | Real command execution and managed guest lifecycle |
-| 4B Parallelism | Review requested | Capacity and exclusive jobs, P16–19 |
-| 5 Team workflows | In progress | Requests, notifications and role checks |
-| 6 Migration | Planned | Dry run, idempotent import and cutover checks |
-| 7 Distribution | Planned | DMG, Linux install and update tests |
+| 4B Parallelism | Reviewed, load tests pending | Capacity and exclusive jobs, P16–19 |
+| 5 Team workflows | Reviewed through 5M, live checks pending | Requests, notifications and role checks |
+| 6 Clean start | Reviewed | Empty state, initial scan, failed page, restart and re-enable |
+| 7 Distribution | Local previews tested | Apple Silicon DMG and Ubuntu ARM64 service. KVM, x86_64 runtime and notarization pending |
 
 ## Reference observations
 
@@ -148,7 +148,7 @@ Fable reviewed 5L. Standalone explanations have a 4,000-token allowance and show
 
 Reusable settings for Read, Write, .NET and custom commands are versioned. Workflow steps copy the configuration and retain a display-only source name and version. Profile saves discard publication and graph edges. Prior workflows remain unchanged. As for an ordinary step, activating automation permits execution without a required manual trial. Profiles and server status are admin-only. Health reports the last successful GitHub poll, host resources, VM capacity, free space on the data volume, runner states, scheduled, blocked and uncertain work, and Slack status.
 
-Fable reviewed 5M. The original route.ts at 9a9cacd used project/kind/run tuples. New links use #/runs/local/<id> to prevent ambiguous numeric links from resolving by accident. Screen aliases and repository-based navigation work. Legacy record links, old filters and individual tool and agent identity mappings remain migration work. Local run links currently cover the recent snapshot. pnpm check, 5 Rust tests, 18 service and route tests and two Chrome tests passed.
+Fable reviewed 5M. The original route.ts at 9a9cacd used project/kind/run tuples. New links use #/runs/local/<id> to prevent ambiguous numeric links from resolving by accident. Screen aliases and repository-based navigation work. Legacy record links remain unresolved by design. Old settings and identities are not copied. Local run links currently cover the recent snapshot. pnpm check, 5 Rust tests, 18 service and route tests and two Chrome tests passed.
 
 ### 6 — Temiz başlangıç (6A kararını değiştirir)
 

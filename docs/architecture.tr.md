@@ -4,7 +4,7 @@
 
 ## 1. Ürün kararı
 
-Kullanıcı Mac’te tek uygulama indirir, kendi reposuyla bir PR incelemesi dener ve aynı projeyi daha sonra Linux’a taşıyabilir. Sunucuda ekip tarayıcıdan çalışır. İki ortamda da aynı React ekranları aynı MergeYard motoruna bağlanır. Projeyi Linux’a taşıdıktan sonra Mac’in açık kalması gerekmez.
+Kullanıcı Mac’te tek uygulama indirir, kendi reposuyla bir PR incelemesi dener ve Linux sunucusunda projeyi bağımsız olarak kurabilir. Sunucuda ekip tarayıcıdan çalışır. İki ortamda da aynı React ekranları aynı MergeYard motoruna bağlanır. Linux sunucusu Mac kapalıyken de çalışır.
 
 **İlk sürüm için önerim** yeni bir MergeYard deposu, tek Rust motoru, tek React uygulaması ve iki dağıtım paketi. Mac uygulaması motorun yaşam döngüsünden bağımsızdır. İlk üretim hedefi KVM erişimi olan bir Linux makinesidir. KVM’siz VPS mevcutsa bu makineye HTTPS erişimi sağlayabilir. Mac ve Linux arasında canlı çift yönlü senkronizasyon kapsam dışıdır.
 
@@ -65,7 +65,6 @@ crates/integrations/   GitHub, Slack, provider ve servis adaptörleri
 crates/runner/         Lima yaşam döngüsü, kapasite, kurulum, araçlar
 crates/platform/       işletim sistemi, süreçler ve gizli bilgiler
 crates/gitio/          güvenli Git işlemleri
-migration/             eski biçimi okuyan tek yönlü dönüştürücü
 tests/scenarios/       eski ve yeni sürüme uygulanan davranış testleri
 packaging/             macOS imzalama ve Linux kurulum paketleri
 ```
@@ -236,7 +235,7 @@ Agent raporu hata kodu, kısa açıklama, kanıt referansı, etkilenen kaynak ve
 | P05 | Merge → deploy → New Relic → bekle → tekrar dene | Eksik bağlantı Problem açar. Not yet zamanlayıcısı yeniden başlatmada kaybolmaz. |
 | P06 | Trial, manuel iş, step helper, iptal | Runs anında görünür. Trial workflow’u ilerletmez. İptal edilen iş kaynak bırakmaz. |
 | P07 | Nucleus örneği, özel NuGet, Testcontainers | Soğuk ve sıcak çalışma, izin iptali, hata ayrımı ve temizleme kanıtlanır. |
-| P08 | Agent, araçlar, hesaplar, üyeler, sunucu sağlığı, eski bağlantılar | Yetki matrisi ve eski derin bağlantılar korunur. Yetki iptali açık akışı keser. |
+| P08 | Agent, araçlar, hesaplar, üyeler, sunucu sağlığı, eski bağlantılar | Yetki matrisi ve ekran bağlantıları korunur. Eski kayıt bağlantıları yeni bir kaydı açmaz. Yetki iptali açık akışı keser. |
 | P09 | Gönderim sonrası DB kaydından önce çökme, arada push | Otomatik çift yayın yoktur. Eski SHA için bekleyen etki durur. |
 | P10 | Sekiz sekme, bağlantı kaybı, eski cursor | Arayüz aynı son duruma ulaşır. Görünür tekrar veya kayıp yoktur. |
 | P11 | Hatalı Host, Origin, eksik oturum, biletsiz WS | Yetkisiz istemci veri alamaz veya komut başlatamaz. |
