@@ -66,6 +66,8 @@ impl Store {
           CREATE TABLE IF NOT EXISTS runners(repo TEXT PRIMARY KEY,vm TEXT NOT NULL UNIQUE,state TEXT NOT NULL);
           CREATE TABLE IF NOT EXISTS retired(repo TEXT,vm TEXT,created INTEGER);
           CREATE TABLE IF NOT EXISTS limits(repo TEXT PRIMARY KEY,maximum INTEGER DEFAULT 3, peak INTEGER DEFAULT 0);
+          CREATE TABLE IF NOT EXISTS runner_samples(id INTEGER PRIMARY KEY,vm TEXT NOT NULL,profile TEXT NOT NULL,peak INTEGER NOT NULL);
+          CREATE INDEX IF NOT EXISTS samples_by_step ON runner_samples(vm,profile,id);
           CREATE TABLE IF NOT EXISTS limit_revisions(repo TEXT PRIMARY KEY,version INTEGER NOT NULL);
           CREATE TABLE IF NOT EXISTS reservations(run INTEGER PRIMARY KEY,memory INTEGER NOT NULL,cpu INTEGER NOT NULL,exclusive INTEGER NOT NULL);
           CREATE TABLE IF NOT EXISTS exclusive_jobs(run INTEGER PRIMARY KEY REFERENCES runs);
@@ -179,7 +181,9 @@ impl Store {
         Self::cancel_in(&self.0.lock().unwrap(), id)
     }
     pub(crate) fn cancel_in(db: &Connection, id: i64) -> Result<bool> {
-        Ok(db.execute("UPDATE runs SET state='Cancelled',updated=unixepoch() WHERE id=? AND state IN ('Queued','Preparing','Reviewing','Awaiting approval','Waiting','Trial ready')",[id])?==1)
+        Ok(db.execute("UPDATE runs SET state='Cancelled',updated=unixepoch(),
+                result=CASE WHEN state IN ('Queued','Preparing','Reviewing') THEN 'Cancelled by an administrator.' ELSE result END
+                WHERE id=? AND state IN ('Queued','Preparing','Reviewing','Awaiting approval','Waiting','Trial ready')",[id])?==1)
     }
     pub fn finish(
         &self,

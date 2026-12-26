@@ -7,7 +7,7 @@
 | 2 First trial | Reviewed | End-to-end local PR, Runs, Problems and session |
 | 3 Publishing | Reviewed | Reconciliation, deduplication and crash recovery |
 | 4A Runner | Reviewed | Real command execution and managed guest lifecycle |
-| 4B Parallelism | Reviewed, load tests pending | Capacity and exclusive jobs, P16–19 |
+| 4B Parallelism | Mac VZ tested | Per-step capacity, cancellation, exclusivity and restart. Full-size Linux KVM and same-target publication races pending |
 | 5 Team workflows | Reviewed through 5M, live checks pending | Requests, notifications and role checks |
 | 6 Clean start | Reviewed | Empty state, initial scan, failed page, restart and re-enable |
 | 7 Distribution | Local previews tested | Apple Silicon DMG, Ubuntu ARM64 service, emulated x86_64 service and offline restore. Reduced ARM64 KVM trial passed. Full-size Linux VM trials and notarization pending |
@@ -264,6 +264,15 @@ Betiğin sonunda motorun VM'i kapatması sınanır. Test hata verirse çıkışt
 - Mac’te 13 Rust ve 48 Node testi geçti. Ubuntu 24.04 ARM64’te 48 Node testi geçti. SQLite WAL içinde tamamlanmış işlem, durdurulmamış servis, özel dosya modları, tekrar yükleme, askıdaki yayınlar, eski cihazın reddi ve kaynağın değişmediği denetlendi.
 - İnceleme sonrası geri yükleme merge penceresini kaldırır, Slack başlangıcını sıfırlar ve çift yayın riski hakkında uyarır. Mac’te ek denemeler eski tarihli Slack bahsetmesi ve merge, bozuk veya eksik tablo içeren kopya, geçici dosya temizliği ve yeniden denemeyi doğruladı.
 - İzole Ubuntu 24.04 x86_64 QEMU yazılım emülasyonunda kullanıcı servisi yeniden başlatma ve sistem açılışı sonrası projeyi korudu. Güncelleme mevcut süreci değiştirmedi. Servis durduktan sonra release motorunun yedekleme, boş dizine geri yükleme, aynı hedefi reddetme ve tanılama komutları geçti. Asıl servis yeniden açıldı. Ayrı debug motorunda yerel GitHub ilk taramasında sıfır iş, sonraki commit’te tek iş, SIGKILL ve yeniden açılışla toplam beş okumada aynı tek iş ve sıfır dış yazım doğrulandı. Bu test fiziksel x86_64 makine veya x86_64 KVM performansını ölçmez.
+
+### P16–P19 · Ölçüme dayalı kapasite ve sıra
+
+26 Aralık. Fable 93b70ca2-ddea-4b82-853c-18515372ceeb. Mevcut kurulumlarda yönetici sınırı korunur. Her VM’de değişen adım ilk ölçümünde tek çalışır. Ölçüm anahtarında adım kimliği, tür, test projesi, dosya, komut, özel erişim ve ağsız deneme modu bulunur. Görünen ad, yapay zekâ metni, izin ve bağlantı değişiklikleri ölçümü sıfırlamaz. Eski genel bellek değeri bütçeye girmez. Son beş başarılı ölçümün en yükseğine yüzde 50 pay eklenir. OOM yaşayan adım sonraki denemede tam bellek alır. Ana makine doluyken daha önce sıraya giren başka bir projeye yer açmak için yeni işler bekler.
+
+- `pnpm check`, 19 Rust ve 48 Mac Node testi geçti. Ubuntu ARM64’te 48 test, inceleme sonrası anahtar ve host sırası düzeltmelerinden önceki derlemeyle geçti.
+- 8 GiB VZ üzerinde `node --test tests/slots.mjs` 143,15 saniyede geçti. Elle yazılmış bellek tahmini yok. İlk ölçümler tek tek 6144 MiB bütçeyle yapıldı. Sonra 2048 ve 2187 MiB aynı anda ayrıldı. Yönetici sınırı 1 olduğunda üçüncü iş bekledi. Sabit port isteyen işler sırayla çalıştı. Sonraki üç işin toplamı 6144 MiB ve 3 vCPU oldu. Ortak dilimin gerçek kotası ve üç çalışan cgroup okundu. Bir iptalden sonra diğer iki Git çalışma alanı, özel temp ve paket dizinleri sağlam kaldı. İki etkin iş sırasında motorun zorla kapatılması sonrasında ikisi Interrupted oldu. Yeni iş çalıştı, sıfır rezervasyon ve sıfır dış yazım kaldı. VM kendiliğinden kapandı.
+- İlk koşuda iptal edilen satırın son metni “Running configured command” kaldığı için test geçmedi. İptal metni düzeltildi ve test durum, rezervasyon ve gerçek cgroup’lar üzerinden doğrulandı.
+- ARM64 KVM’de dar kapsamlı onaylı taslak PR denemesi güncel TRX doğrulamasıyla 259,55 saniyede geçti. Yanıt kaybı sonrasında tek taslak PR ve sıfır kendini tetikleme doğrulandı. Bu deneme bellek değişikliğinden önce yapıldı.
 
 ### Kalan kabul çalışması
 

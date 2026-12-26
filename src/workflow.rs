@@ -349,7 +349,9 @@ pub(crate) fn save_in(
 }
 impl Store {
     pub fn step(&self, id: i64) -> rusqlite::Result<Option<Step>> {
-        let db = self.0.lock().unwrap();
+        Self::step_in(&self.0.lock().unwrap(), id)
+    }
+    pub(crate) fn step_in(db: &rusqlite::Connection, id: i64) -> rusqlite::Result<Option<Step>> {
         db.query_row("SELECT body,step FROM bindings b JOIN runs r ON r.id=b.run JOIN workflows w ON w.repo=r.repo AND w.version=b.workflow WHERE run=?",[id],|r|{
             let flow=decode(r.get(0)?)?;
             flow.find(&r.get::<_,String>(1)?).cloned().ok_or(rusqlite::Error::InvalidQuery)

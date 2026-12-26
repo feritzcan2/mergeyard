@@ -12,6 +12,8 @@ use std::time::Duration;
 mod kvm_test;
 mod lima;
 mod linux;
+#[cfg(test)]
+mod sizing_tests;
 use lima::Lima as Active;
 enum Health {
     Ready,
@@ -70,6 +72,9 @@ struct Task {
     setup: bool,
     docker: bool,
     budget: Budget,
+    step: Option<crate::workflow::Step>,
+    profile: String,
+    isolated_trial: bool,
 }
 
 impl Store {
@@ -126,6 +131,8 @@ impl Store {
                 if !request.rebuild || !tx.query_row("SELECT EXISTS(SELECT 1 FROM runners WHERE repo=? AND vm=? AND state='Failed')",params![trial.repo,stopped_vm],|r|r.get::<_,bool>(0))? {
                     return Ok(None);
                 }
+                tx.execute("DELETE FROM runner_samples WHERE vm=?", [stopped_vm])?;
+                tx.execute("UPDATE limits SET peak=0 WHERE repo=?", [&trial.repo])?;
                 tx.execute(
                     "INSERT INTO retired SELECT repo,vm,unixepoch() FROM runners WHERE repo=?",
                     [&trial.repo],
@@ -194,28 +201,111 @@ impl Store {
         };
         db.prepare(sql)?.query_map([], |r| r.get(0))?.collect()
     }
-    fn reserve(&self, vm: &str, limits: Limits) -> rusqlite::Result<Option<Task>> {
+    fn reserve(
+        &self,
+        vm: &str,
+        limits: Limits,
+        host_slots: usize,
+    ) -> rusqlite::Result<Option<Task>> {
         let mut db = self.0.lock().unwrap();
         let tx = db.transaction()?;
         let active=tx.prepare("SELECT memory,cpu,exclusive FROM reservations JOIN runs ON run=id JOIN runners USING(repo) WHERE vm=?")?
             .query_map([vm],|r|Ok(Budget{memory:r.get(0)?,cpu:r.get(1)?,exclusive:r.get(2)?}))?.collect::<rusqlite::Result<Vec<_>>>()?;
-        let Some((job,setup,docker,max,peak,failed))=tx.query_row("SELECT id,repo,number,setup,id IN (SELECT run FROM docker_jobs),coalesce(maximum,3),coalesce(peak,0),m.state='Failed' FROM runs r JOIN commands c ON c.run=id JOIN runners m USING(repo) LEFT JOIN limits USING(repo) WHERE r.state='Queued' AND vm=? ORDER BY id LIMIT 1",[vm],|row|Ok((Job{id:row.get(0)?,repo:row.get(1)?,number:row.get(2)?},row.get::<_,bool>(3)?,row.get::<_,bool>(4)?,row.get(5)?,row.get(6)?,row.get::<_,bool>(7)?))).optional()? else{return Ok(None)};
-        let exclusive = tx.query_row(
-            "SELECT EXISTS(SELECT 1 FROM exclusive_jobs WHERE run=?)",
-            [job.id],
-            |r| r.get::<_, bool>(0),
-        )?;
-        let budget = limits.job(peak, setup || docker || exclusive);
+        // Only the oldest queued job competes for freed resources. Small
+        // arrivals cannot keep an unknown or exclusive job waiting forever.
+        let Some((job, setup, docker, exclusive, max, failed)) = tx
+            .query_row(
+                "SELECT id,repo,number,setup,id IN (SELECT run FROM docker_jobs),
+                id IN (SELECT run FROM exclusive_jobs),coalesce(maximum,3),m.state='Failed'
+             FROM runs r JOIN commands c ON c.run=id JOIN runners m USING(repo)
+             LEFT JOIN limits USING(repo) WHERE r.state='Queued' AND vm=? ORDER BY id LIMIT 1",
+                [vm],
+                |row| {
+                    Ok((
+                        Job {
+                            id: row.get(0)?,
+                            repo: row.get(1)?,
+                            number: row.get(2)?,
+                        },
+                        row.get::<_, bool>(3)?,
+                        row.get::<_, bool>(4)?,
+                        row.get::<_, bool>(5)?,
+                        row.get(6)?,
+                        row.get::<_, bool>(7)?,
+                    ))
+                },
+            )
+            .optional()?
+        else {
+            return Ok(None);
+        };
         if failed {
             tx.execute("UPDATE runs SET state='Blocked',result='Runner is quarantined. Rebuild it before submitting a new job.' WHERE id=?",[job.id])?;
             tx.commit()?;
             return Ok(None);
         }
+        // Let this VM drain if an older job on a different, stopped VM
+        // cannot start until a host slot is free. Do not interrupt siblings.
+        if tx.query_row(
+            "SELECT (SELECT count(*) FROM runners WHERE state='Busy')>=?1 AND EXISTS(
+                SELECT 1 FROM runs r JOIN commands c ON c.run=r.id JOIN runners m USING(repo)
+                WHERE r.id<?2 AND r.state='Queued' AND m.vm<>?3 AND m.state IN ('New','Stopped','Ready'))",
+            params![host_slots,job.id,vm],|r|r.get::<_,bool>(0)
+        )? {
+            tx.execute("UPDATE runs SET result='Waiting for host capacity' WHERE id=? AND result IS NOT 'Waiting for host capacity'", [job.id])?;
+            tx.commit()?;
+            return Ok(None);
+        }
+        let step = Self::step_in(&tx, job.id)?;
+        // A network-isolated command preview cannot size the live command.
+        let isolated_trial = step
+            .as_ref()
+            .is_some_and(|s| s.agent == crate::workflow::StepKind::Command)
+            && tx.query_row(
+                "SELECT NOT EXISTS(SELECT 1 FROM automatic WHERE run=?1)
+                   OR EXISTS(SELECT 1 FROM first_trials WHERE run=?1 AND accepted IS NULL)",
+                [job.id],
+                |r| r.get::<_, bool>(0),
+            )?;
+        // Keep the learning boundary at the project VM and step. Display
+        // text, permissions, routing and provider settings never run here.
+        let profile = match &step {
+            Some(s) => {
+                let script = (s.agent == crate::workflow::StepKind::Command)
+                    .then_some(s.instructions.as_str());
+                crate::edits::fingerprint(
+                    &serde_json::json!([
+                        s.id,
+                        s.agent,
+                        s.project,
+                        s.path,
+                        script,
+                        s.exclusive,
+                        isolated_trial
+                    ])
+                    .to_string(),
+                )
+            }
+            None => "manual-dotnet".to_owned(),
+        };
+        let peak = tx.query_row(
+            "SELECT coalesce(max(peak),0) FROM runner_samples WHERE vm=? AND profile=?",
+            params![vm, profile],
+            |row| row.get(0),
+        )?;
+        let budget = limits.job(peak, setup || docker || exclusive);
         if !limits.available(&active, budget, max) {
             let reason = if budget.exclusive || active.iter().any(|b| b.exclusive) {
-                "Waiting for exclusive runner access"
+                "Waiting for exclusive runner access".to_string()
+            } else if active.len() >= max as usize {
+                format!("Waiting for a free slot (project limit {max})")
+            } else if peak == 0 {
+                "Waiting to measure this step on an idle runner".to_string()
             } else {
-                "Waiting for CPU, memory or a free slot"
+                format!(
+                    "Waiting for {} MiB and {} CPU on the runner",
+                    budget.memory, budget.cpu
+                )
             };
             tx.execute(
                 "UPDATE runs SET result=? WHERE id=? AND result IS NOT ?",
@@ -236,6 +326,9 @@ impl Store {
             setup,
             docker,
             budget,
+            step,
+            profile,
+            isolated_trial,
             vm: vm.to_owned(),
         }))
     }
@@ -243,9 +336,27 @@ impl Store {
         let mut db = self.0.lock().unwrap();
         let tx = db.transaction()?;
         if !task.budget.exclusive
-            && let Some(peak) = peak
+            && let Some(peak) = peak.filter(|p| *p > 0)
+            && tx.query_row(
+                "SELECT state='Preparing' FROM runs WHERE id=?",
+                [task.job.id],
+                |r| r.get::<_, bool>(0),
+            )?
         {
-            tx.execute("INSERT INTO limits(repo,peak) VALUES(?,?) ON CONFLICT(repo) DO UPDATE SET peak=max(peak,excluded.peak)",params![task.job.repo,peak])?;
+            // Track the last five completions of this definition on this VM.
+            // limits.peak remains an informational value for older clients.
+            tx.execute(
+                "INSERT INTO runner_samples(vm,profile,peak) VALUES(?,?,?)",
+                params![task.vm, task.profile, peak],
+            )?;
+            tx.execute("DELETE FROM runner_samples WHERE id IN
+                       (SELECT id FROM runner_samples WHERE vm=? AND profile=? ORDER BY id DESC LIMIT -1 OFFSET 5)",
+                params![task.vm,task.profile])?;
+            tx.execute(
+                "INSERT INTO limits(repo,peak) VALUES(?,?)
+                        ON CONFLICT(repo) DO UPDATE SET peak=excluded.peak",
+                params![task.job.repo, peak],
+            )?;
         }
         tx.execute("DELETE FROM reservations WHERE run=?", [task.job.id])?;
         tx.execute("INSERT INTO events(run) VALUES(?)", [task.job.id])?;
@@ -435,7 +546,7 @@ async fn execute<M: Machine>(db: &Store, t: &Task) -> Result<(String, bool), Str
     if !db.active(id) {
         return Err("Run no longer active".into());
     }
-    let step = db.step(id).map_err(|_| "Cannot load step")?;
+    let step = &t.step;
     let mut edits = db.inherited_edits(id)?;
     db.check_draft(&t.job.repo, &edits)?;
     let writer = step
@@ -459,17 +570,6 @@ async fn execute<M: Machine>(db: &Store, t: &Task) -> Result<(String, bool), Str
         .filter(|s| s.agent == crate::workflow::StepKind::Command)
         .map(|s| s.instructions.as_str())
         .unwrap_or_default();
-    let isolated_trial = !command.is_empty()
-        && db
-            .0
-            .lock()
-            .unwrap()
-            .query_row(
-                "SELECT NOT EXISTS(SELECT 1 FROM automatic WHERE run=?1) OR EXISTS(SELECT 1 FROM first_trials WHERE run=?1 AND accepted IS NULL)",
-                [id],
-                |r| r.get::<_, bool>(0),
-            )
-            .map_err(|_| "Cannot verify execution mode")?;
     if !command.is_empty() {
         db.progress(id, "Running configured command")?;
     }
@@ -486,7 +586,7 @@ async fn execute<M: Machine>(db: &Store, t: &Task) -> Result<(String, bool), Str
         .as_ref()
         .map(|r| r.address.as_str())
         .unwrap_or_default();
-    let target = if let Some(step) = &step {
+    let target = if let Some(step) = step {
         step.project.clone()
     } else if setting("MERGEYARD_TEST_REPO").as_deref() == Some(&t.job.repo) {
         setting("MERGEYARD_TEST_PROJECT").unwrap_or_default()
@@ -505,7 +605,7 @@ async fn execute<M: Machine>(db: &Store, t: &Task) -> Result<(String, bool), Str
     };
     let (code, out) = t
         .unit()
-        .execute::<M>(&target, writer.is_some(), isolated_trial, input)
+        .execute::<M>(&target, writer.is_some(), t.isolated_trial, input)
         .await
         .map_err(redact)?;
     // A long-running check may have raced a push. Re-read before any
@@ -545,7 +645,7 @@ async fn run_slot<M: Machine>(db: Store, task: Task) -> bool {
     } else {
         match task.unit().cleanup::<M>().await {
             Ok(status) => {
-                if let Ok((out, _)) = &mut result {
+                if let Ok((out, true)) = &mut result {
                     peak = status
                         .lines()
                         .find_map(|s| s.strip_prefix("working-set=")?.parse::<u32>().ok());
@@ -554,7 +654,8 @@ async fn run_slot<M: Machine>(db: Store, task: Task) -> bool {
                     }
                 }
                 if status.lines().any(|s| s.trim() == "oom-kill") {
-                    let _=db.0.lock().unwrap().execute("INSERT INTO limits(repo,peak) VALUES(?,?) ON CONFLICT(repo) DO UPDATE SET peak=max(peak,excluded.peak)",params![task.job.repo,M::LIMITS.memory*2/3]);
+                    // A retry needs the full allocation, but only this step did.
+                    peak = Some(M::LIMITS.memory);
                     result = Err(if task.docker || task.budget.memory == M::LIMITS.memory {
                         "Memory limit reached at maximum capacity. Reduce the workload.".into()
                     } else {
@@ -587,7 +688,8 @@ async fn run_slot<M: Machine>(db: Store, task: Task) -> bool {
     db.complete(&task.job, value, answer).is_ok() && clean && saved
 }
 async fn machine<M: Machine>(db: Store, vm: String) {
-    let Ok(Some(first)) = db.reserve(&vm, M::LIMITS) else {
+    let host_slots = M::capacity();
+    let Ok(Some(first)) = db.reserve(&vm, M::LIMITS, host_slots) else {
         return;
     };
     let mut jobs = tokio::task::JoinSet::new();
@@ -607,10 +709,14 @@ async fn machine<M: Machine>(db: Store, vm: String) {
         }
     }
     while !jobs.is_empty() {
+        if let Some(done) = jobs.try_join_next() {
+            clean &= matches!(done, Ok(true));
+            continue;
+        }
         if clean
             && !crate::draining()
             && matches!(M::health(), Health::Ready)
-            && let Ok(Some(task)) = db.reserve(&vm, M::LIMITS)
+            && let Ok(Some(task)) = db.reserve(&vm, M::LIMITS, host_slots)
         {
             jobs.spawn(run_slot::<M>(db.clone(), task));
             continue;
@@ -730,7 +836,7 @@ mod tests {
                 .is_empty()
         );
         assert_eq!(
-            db.reserve("probe", Active::LIMITS)
+            db.reserve("probe", Active::LIMITS, 1)
                 .unwrap()
                 .unwrap()
                 .job
@@ -751,7 +857,7 @@ mod tests {
     #[test]
     fn reservations_block_setup_and_preserve_the_next_job() {
         let db = Store::init(rusqlite::Connection::open_in_memory().unwrap()).unwrap();
-        db.0.lock().unwrap().execute_batch("INSERT INTO projects VALUES('a/b',0); INSERT INTO runners VALUES('a/b','test','Stopped'); INSERT INTO limits VALUES('a/b',2,800);").unwrap();
+        db.0.lock().unwrap().execute_batch("INSERT INTO projects VALUES('a/b',0); INSERT INTO runners VALUES('a/b','test','Stopped'); INSERT INTO limits VALUES('a/b',2,800); INSERT INTO runner_samples(vm,profile,peak) VALUES('test','manual-dotnet',800);").unwrap();
         for n in 1..=5 {
             let trial = Trial {
                 repo: "a/b".into(),
@@ -770,23 +876,23 @@ mod tests {
             )
             .unwrap();
         }
-        let first = db.reserve("test", Active::LIMITS).unwrap().unwrap();
-        let second = db.reserve("test", Active::LIMITS).unwrap().unwrap();
-        assert!(db.reserve("test", Active::LIMITS).unwrap().is_none());
+        let first = db.reserve("test", Active::LIMITS, 1).unwrap().unwrap();
+        let second = db.reserve("test", Active::LIMITS, 1).unwrap().unwrap();
+        assert!(db.reserve("test", Active::LIMITS, 1).unwrap().is_none());
         db.cancel(first.job.id).unwrap();
-        assert!(db.reserve("test", Active::LIMITS).unwrap().is_none());
+        assert!(db.reserve("test", Active::LIMITS, 1).unwrap().is_none());
         db.release(&first, None).unwrap();
-        let third = db.reserve("test", Active::LIMITS).unwrap().unwrap();
-        assert!(db.reserve("test", Active::LIMITS).unwrap().is_none());
+        let third = db.reserve("test", Active::LIMITS, 1).unwrap().unwrap();
+        assert!(db.reserve("test", Active::LIMITS, 1).unwrap().is_none());
         for task in [second, third] {
             db.release(&task, None).unwrap()
         }
-        let docker = db.reserve("test", Active::LIMITS).unwrap().unwrap();
+        let docker = db.reserve("test", Active::LIMITS, 1).unwrap().unwrap();
         assert!(docker.docker);
-        assert!(db.reserve("test", Active::LIMITS).unwrap().is_none());
+        assert!(db.reserve("test", Active::LIMITS, 1).unwrap().is_none());
         db.release(&docker, None).unwrap();
         assert_eq!(
-            db.reserve("test", Active::LIMITS)
+            db.reserve("test", Active::LIMITS, 1)
                 .unwrap()
                 .unwrap()
                 .job
@@ -855,7 +961,7 @@ mod machine_tests {
             ("stuck", false, "Failed"),
         ] {
             let db = queue(name, setup);
-            let task = db.reserve(name, Fake::LIMITS).unwrap().unwrap();
+            let task = db.reserve(name, Fake::LIMITS, 1).unwrap().unwrap();
             assert_eq!(task.budget.memory, 3072);
             reconcile::<Fake>(&db).await;
             assert_eq!(

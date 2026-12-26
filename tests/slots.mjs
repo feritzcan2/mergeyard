@@ -8,8 +8,8 @@ import { resolve } from "node:path";
 
 // Run separately after tests/runner.mjs. Never use a user's Lima home.
 test(
-  "P16 P18 P19 — real guest isolation, exclusivity and recovery",
-  { timeout: 180000 },
+  "P16–P19 — real guest isolation, measured capacity, exclusivity and recovery",
+  { timeout: 300000 },
   async (t) => {
     const home = resolve("target/lima");
     const lima = (...args) =>
@@ -23,6 +23,22 @@ test(
     t.after(() => {
       if (status() === "Running") lima("stop", "probe");
     });
+    const units = () =>
+      Number(
+        lima(
+          "shell",
+          "--workdir",
+          "/",
+          "probe",
+          "bash",
+          "-ec",
+          "cd /sys/fs/cgroup/mergeyardjobs.slice && read -r quota period <cpu.max && test $quota -eq $((3*period)) && find . -name 'mergeyard-*.service' | wc -l",
+        ),
+      );
+    const running = (r) =>
+      r.state === "Preparing" &&
+      r.memory > 0 &&
+      r.result === "Running configured command";
     const repo = "org/slots";
     const archive = execFileSync("/usr/bin/tar", [
       "-czf",
@@ -76,7 +92,7 @@ test(
     await post("projects", { repo });
     execFileSync("sqlite3", [
       api.options.env.MERGEYARD_HOME + "/mergeyard.db",
-      "INSERT INTO runners VALUES('org/slots','probe','Stopped'); INSERT INTO limits VALUES('org/slots',3,800);",
+      "INSERT INTO runners VALUES('org/slots','probe','Stopped');",
     ]);
     const script = `set -eu
 test ! -e /tmp/other-run
@@ -110,10 +126,13 @@ test -d .git`;
           step(
             "fixed",
             "python3 -c 'import socket,time; s=socket.socket(); s.bind((\"127.0.0.1\",17777)); time.sleep(2)'",
-            "hold",
+            "heavy",
             true,
           ),
-          step("hold", "sleep 60"),
+          step(
+            "heavy",
+            "python3 -c 'import time; data = bytearray(1450 * 1024 * 1024); time.sleep(5)'",
+          ),
         ],
       },
     });
@@ -126,20 +145,57 @@ test -d .git`;
         key: crypto.randomUUID(),
         approve: true,
       });
+    // No fabricated scheduling history. Each definition must earn its
+    // estimate with an independent, successful run in the actual guest.
+    await trial("plain", 11);
+    await trial("heavy", 12);
+    await trial("plain", 13);
+    const cold = await wait((s) =>
+      s.runs.some(
+        (r) => r.number === 12 && r.result?.includes("measure this step"),
+      ),
+    );
+    assert.equal(cold.runs.find((r) => r.number === 11).memory, 6144);
+    assert.equal(cold.runs.find((r) => r.number === 13).state, "Queued");
+    const alone = await wait((s) =>
+      s.runs.some((r) => r.number === 12 && running(r)),
+    );
+    assert.equal(alone.runs.find((r) => r.number === 12).memory, 6144);
+    assert.equal(alone.runs.find((r) => r.number === 13).state, "Queued");
+    const small = await wait((s) =>
+      s.runs.some((r) => r.number === 13 && running(r)),
+    );
+    assert.equal(small.runs.find((r) => r.number === 13).memory, 2048);
+    await trial("heavy", 14);
+    const mixed = await wait((s) => s.runs.filter(running).length === 2);
+    const large = mixed.runs.find((r) => r.number === 14);
+    assert(large.memory > 2048 && large.memory <= 4096);
+    assert.equal(large.cpu, 2);
+    assert.equal(mixed.runs.find((r) => r.number === 13).cpu, 1);
+    console.log("Measured concurrent allocations (MiB): 2048 +", large.memory);
+    await post("limit", { repo, max: 1 });
     await trial("plain", 1);
+    const limited = await wait((s) =>
+      s.runs.some(
+        (r) => r.number === 1 && r.result?.includes("project limit 1"),
+      ),
+    );
+    assert.equal(limited.runs.find((r) => r.number === 1).state, "Queued");
+    assert.equal(limited.runs.find((r) => r.number === 14).state, "Preparing");
+    await wait((s) => s.runs.every((r) => r.number < 11 || r.state === "Done"));
+    await post("limit", { repo, max: 3 });
     await trial("plain", 2);
     await trial("fixed", 3);
     await trial("fixed", 4);
     await wait(
       (s) =>
-        s.runs.filter((r) => r.result === "Running configured command")
-          .length === 2 &&
+        s.runs.filter(running).length === 2 &&
         s.runs.some((r) => r.result === "Waiting for exclusive runner access"),
     );
     const first = await wait(
-      (s) => s.runs.length === 4 && s.runs.every((r) => r.state === "Done"),
+      (s) => s.runs.length === 8 && s.runs.every((r) => r.state === "Done"),
     );
-    const plain = first.runs.filter((r) => r.step === "plain");
+    const plain = first.runs.filter((r) => r.step === "plain" && r.number < 10);
     for (const field of ["uid", "work"]) {
       const values = plain.map(
         (r) => r.result.match(new RegExp(field + "=(\\S+)"))[1],
@@ -147,24 +203,46 @@ test -d .git`;
       assert.equal(new Set(values).size, 2);
     }
     assert(first.runs.every((r) => r.result.includes("Command decision: yes")));
-    await trial("hold", 5);
-    await trial("hold", 6);
-    await wait(
-      (s) =>
-        s.runs.filter((r) => r.result === "Running configured command")
-          .length === 2,
+    // Cancel one of three independent jobs. Its two siblings must finish
+    // with their own Git metadata, temp file, package directory and processes.
+    await trial("plain", 15);
+    const cancelled = await trial("plain", 16);
+    await trial("plain", 17);
+    const triple = await wait((s) => s.runs.filter(running).length === 3);
+    const active = triple.runs.filter((r) => r.memory);
+    assert.equal(active.length, 3);
+    assert.equal(
+      active.reduce((sum, r) => sum + r.memory, 0),
+      6144,
     );
+    assert.equal(
+      active.reduce((sum, r) => sum + r.cpu, 0),
+      3,
+    );
+    await delay(1100);
+    assert.equal(units(), 3);
+    await post("runs/" + cancelled + "/cancel", {});
+    const intact = await wait((s) =>
+      [15, 17].every((n) =>
+        s.runs.some((r) => r.number === n && r.state === "Done"),
+      ),
+    );
+    const stopped = intact.runs.find((r) => r.number === 16);
+    assert.equal(stopped.state, "Cancelled");
+    assert.doesNotMatch(stopped.result, /Running configured command/);
+    assert.equal(
+      new Set(
+        intact.runs
+          .filter((r) => [15, 17].includes(r.number))
+          .map((r) => r.result.match(/uid=(\d+)/)[1]),
+      ).size,
+      2,
+    );
+    await trial("plain", 5);
+    await trial("plain", 6);
+    await wait((s) => s.runs.filter(running).length === 2);
     await delay(1000);
-    const count = lima(
-      "shell",
-      "--workdir",
-      "/",
-      "probe",
-      "bash",
-      "-ec",
-      "find /sys/fs/cgroup/mergeyardjobs.slice -name 'mergeyard-*.service' | wc -l",
-    );
-    assert.equal(count, "2");
+    assert.equal(units(), 2);
     api = await api.restart();
     cookie = await pair();
     const after = await wait(
@@ -176,7 +254,7 @@ test -d .git`;
     const last = await wait(
       (s) => s.runs[0].state === "Done" && s.projects[0].runner === "Stopped",
     );
-    assert.equal(last.runs.length, 7);
+    assert.equal(last.runs.length, 14);
     assert.equal(last.server.slots, 0);
     assert.equal(writes, 0);
   },

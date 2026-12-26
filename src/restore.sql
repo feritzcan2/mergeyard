@@ -13,6 +13,8 @@ UPDATE requests SET state='Uncertain' WHERE state IN ('Sending','Resend');
 
 -- Host resources and active leases are not part of a database snapshot.
 DELETE FROM reservations;
+-- A replacement runner has no measurements. Older backups lack this table.
+DROP TABLE IF EXISTS runner_samples;
 DELETE FROM runners;
 DELETE FROM retired;
 UPDATE limits SET peak=0;
