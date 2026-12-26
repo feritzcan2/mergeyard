@@ -2,7 +2,7 @@
 
 | Stage | Status | Evidence required |
 |---|---|---|
-| 0 Reference | Review requested | Isolated legacy daemon, fake integrations and workflow observations |
+| 0 Reference | Reviewed, fixes verified | Isolated legacy daemon, fake integrations and workflow observations |
 | 1 Platform | In progress | Mac shell and service, Linux KVM preflight, provider boundary |
 | 2 First trial | Planned | End-to-end local PR, Runs, Problems and session |
 | 3 Publishing | Planned | Reconciliation, deduplication and crash recovery |
@@ -14,17 +14,24 @@
 
 ## Reference observations
 
-The legacy tests run only against a disposable checkout. Run `bash tests/baseline.sh PATH_TO_CHECKOUT` with Rust and Node 22. For the reference UI with dependencies installed, run `pnpm --filter @termloop/web exec vitest run test/{workflow,requests,runs-page,developers,project-settings,fixer}.test.tsx` from that checkout.
+The legacy tests run only against a disposable checkout. Run `bash tests/baseline.sh PATH_TO_LEGACY_GIT_REPO` with Rust and Node 22. For the reference UI with dependencies installed, run `pnpm --filter @termloop/web exec vitest run test/{workflow,requests,runs-page,developers,project-settings,fixer}.test.tsx` from that checkout.
 
 | Scenario | Legacy observation | Mergeon decision |
 |---|---|---|
+| P01 | No pinned observation for an in-flight workflow edit | New requirement, disabling a developer prevents future runs. The current version stays pinned. |
 | P02 | A closed, unmerged fix waits for a person | Keep this pause and retry budget |
 | P03 | Manual outside-action trials can publish | Intentional change. Manual trials never publish. A real send is a separate authorized operation. |
 | P04 | Mention, clarification, approval and retry after an interrupted post | Keep one request per thread and one publication per decision |
-| P06 | Manual trial is listed before launch. The first automatic run can count as a trial. | Keep the immediate row. Distinguish automatic runs from manual simulations. |
+| P05 | No pinned merge timer evidence | New test must keep one delayed retry across restart. |
+| P06 | Manual trial is listed before launch. The first automatic run can count as a trial. | Keep the immediate row. The first automatic run advances the workflow and may publish under project permissions. A manual trial never advances or publishes. |
+| P07 | No legacy feed credentials used | Deferred to real restore and Testcontainers in 4A. |
 | P08 | Restricted identity cannot read server connections, administrator sees account | Check both HTTP roles against the same fake account |
 | P09 | Restart after posting does not duplicate the thread response | Keep a durable effect identity and reconcile on restart |
 
 The existing tests provide baseline evidence only. They are not passing results for the new implementation.
 
-Reference 9a9cacd exported to an isolated directory and built from source. 5 Slack E2E cases, 110 focused core cases and 1 connection black-box check passed. The two ignored Slack cases are subprocess entrypoints. The current working copy also passed 108 UI tests across 6 suites.
+2026-12-26. Reference 9a9cacdf09983d7e58d5b47e525a0a26ceea7e84 exported to an isolated directory and built from source. 5 Slack E2E cases, 110 focused core cases and 1 connection black-box check passed. The two ignored Slack cases are subprocess entrypoints. The current working copy separately passed 108 UI tests across 6 suites.
+
+Only P08 uses an independent client. The internal Rust and UI tests do not run against Mergeon. Reference case names for comparison are a_fix_closed_unmerged_is_left_to_a_person (zero merges), a_trial_by_hand_acts_once_for_real_and_follows_no_answer (one legacy send versus zero for Mergeon), a_mention_becomes_an_approved_definition (one request), manual_trial_is_listed_before_launch_and_replaced_in_place (one row), and a_crash_after_posting_does_not_post_twice (one Slack post). GitHub reconciliation, deep links and live revocation need separate acceptance tests.
+
+Fable review 0 addressed. The script exports the fixed commit, turns fixture skips into failures, requires both nonzero counts and probes valid, forbidden and invalid credentials.

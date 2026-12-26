@@ -34,15 +34,17 @@ esac
     try {record=JSON.parse(await readFile(dir+'/runtime/runtime.json','utf8'))} catch(e){if(e.code!=='ENOENT') throw e}
   }
   assert.equal(record?.pid,child.pid)
-  async function query(token){
+  async function query(token,method='integration.statusList',params={refresh:true}){
     const ws=new WebSocket(record.controlUrl)
     try {
       await once(ws,'open')
       const reply=once(ws,'message')
-      ws.send(JSON.stringify({id:'ref',protocolVersion:record.protocolVersion,token,method:'integration.statusList',params:{refresh:true}}))
+      ws.send(JSON.stringify({id:'ref',protocolVersion:record.protocolVersion,token,method,params}))
       return JSON.parse((await reply)[0].data)
     }finally{ws.close()}
   }
+  assert.equal((await query(record.readOnlyToken,'system.version',{})).ok,true)
+  assert.equal((await query('x'.repeat(48))).error?.code,'unauthenticated')
   const denied=await query(record.readOnlyToken)
   assert.equal(denied.error?.code,'capabilityDenied')
   const admin=await query(record.token)
