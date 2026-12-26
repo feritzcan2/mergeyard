@@ -14,7 +14,7 @@
 | P20 Execution providers | Implemented and reviewed | Real VZ and fake provider. Only Lima is selectable |
 | P21 Workflow model | A–D reviewed | Identity, live propagation and draft revocation verified in Chrome and a Mac test window. Inputs, first results, waits and shared changes covered separately |
 | P22 Project assistant | A–D reviewed | Project and library changes tested in Chrome, a Mac test window and the API with local providers. P24 adds workspace scope |
-| P23 Subscription sign-in | Local sign-in and recovery tested with CLI fixtures | Real accounts and provider-specific usage checks are pending. The Linux service and HTTPS team server have no personal sign-in routes |
+| P23 Subscription sign-in | Sign-in, chat, source choice and isolated read-only trials tested with CLI fixtures | Real accounts and provider-specific usage checks are pending. The Linux service and HTTPS team server have no personal sign-in routes |
 | P24 Conversational workflows | Browser and engine verified, live provider pending | Draft revisions, decisions, independent merge triggers and controlled actions. Real model interpretation is tracked with P23. |
 
 ## Reference observations
@@ -281,7 +281,8 @@ Betiğin sonunda motorun VM'i kapatması sınanır. Test hata verirse çıkışt
 Plan incelemesi Fable b0868fb2-670a-4e9a-915d-0eedd6f07bbf. Gerçek hesapla giriş henüz denenmedi. İzole test hesaplarında giriş ve bağlantı kesme sonrasında dış oturum dosyaları değişmemeli. İptal ve zaman aşımında yarım oturum, açık port veya alt süreç kalmamalı. Hesaba özel dizin yedeğe girmez, geri yüklemede yeniden giriş gerekir. Yetki iptalinde etkilenen iş Blocked olur, kuyruk korunur ve proje başına tek Problem gösterilir. Linux servisinde kişisel abonelik kullanımı varsayılan kapalıdır. Gözetimsiz kullanıma yalnız dağıtım ve iş türü için sağlayıcı desteği doğrulandığında izin verilir.
 
 - [x] P23A · İlk kullanım ve Connections ekranlarında resmî programla giriş, hesap doğrulama, yeniden açma, iptal ve bağlantıyı kaldırma. Tasarım 52ea11e5-86d6-4c2e-9611-8e68aa2a8867, arayüz a8e00f77-4863-4ea6-ba1a-a648a3f6ddc0, ilk inceleme c8a33111-8530-4b12-ad75-e44f347e9e56.
-- [ ] P23B · Assistant ve salt okunur PR denemesinde kişisel hesap ve model seçimi, tek seferlik araçsız çalıştırma, hesap/kota değişikliği ve iptal sınamaları.
+- [x] P23B1 · Assistant ve salt okunur PR denemesinde kişisel hesap ve model seçimi, tek seferlik araçsız çalıştırma, hesap/kota değişikliği ve iptal sınamaları. Yerel program taklitleriyle doğrulandı.
+- [ ] P23B2 · Kişisel model seçimini yayınsız okuma adımı denemelerine ve elle başlatılan salt okunur görevlere taşı. Paylaşılan Agent ayarları ve otomatik zincirler kişisel hesabı kullanmamalı.
 - [ ] P23C · Dağıtım koşulları ve iki sağlayıcıda gerçek hesapla kullanıcı eşliğinde Mac kabul denemesi. Mevcut Terminal ve TermLoop oturumlarının korunduğu burada doğrulanmalı.
 
 İki kez açılan imzalı, test sürücülü Mac penceresinde önce iki ayrı giriş ölçüldü. Düzeltmeden sonra tek yerel profil ve tek giriş var. Masaüstü bileti yalnız yerel Unix soketinden verilir. Yeniden eşleşme eski çerezi geçersiz kılar. Süresi bitmiş yönetici kaydı tekrar yetkilendirilmez. Cihaz iptal edilince yeni eşleşme ayrı bir profil alır. Konsol bileti ve HTTP alanları başka cihazın kişisel hesabını devralamaz.
@@ -388,7 +389,17 @@ Son üçlüde işler birlikte çalışırken 17 numaralı işe iptal gönderildi
 - [x] P13 için Mac güncellemesini, iki projeyi ve yalnız motor sürecini duraklatmayı doğrula.
 - [x] P16–P19 için kalıcı Nucleus betiğiyle seri ve paralel iş sürelerini ve bellek kullanımını karşılaştır.
 - [x] Mac WebView üzerinde P21 ve P22 konuşma akışını doğrula ve uygulama imzasının kapsamını açıkla.
-- [ ] P23A · İlk kurulum ve Connections üzerinden iki sağlayıcıda ayrı ayrı giriş, iptal, yeniden deneme, süre aşımı, yeniden açılış ve bağlantı kesme. Başka cihazın veya viewer’ın giriş işlemini göremediğini ve tamamlayamadığını doğrula.
-- [ ] P23B · Her abonelikle anahtar girmeden bir Assistant mesajı ve yayınsız PR denemesi çalıştır. Kota, geçersiz hesap ve bağlantı kaybında ücretli API’ye veya diğer hesaba geçilmediğini doğrula.
+- [x] P23A · Yalıtılmış CLI taklitleriyle ilk kurulum ve Connections üzerinden iki sağlayıcıda ayrı ayrı giriş, iptal, yeniden deneme, süre aşımı, yeniden açılış ve bağlantı kesme. Başka cihazın veya viewer’ın giriş işlemini göremediğini ve tamamlayamadığını doğrula.
+- [x] P23B1 · Her iki programın test sürümüyle anahtar girmeden bir Assistant mesajı ve yayınsız PR denemesi çalıştır. Kota, geçersiz hesap ve bağlantı kaybında ücretli API’ye veya diğer hesaba geçilmediğini doğrula.
 - [ ] P23C · Kişisel Mac ve ekip sunucusu için izinli kullanım biçimlerini, CLI sürümlerini ve gerçek deneme sonuçlarını ayrı kaydet. Araç, hook, sır, VM ve başka oturuma erişim sınırlarını sına.
-- [ ] P01–P23 kanıtlarını, açık kalan bağımlılıkları ve iki paketin son test sonuçlarını birlikte değerlendir.
+- [ ] P01–P24 kanıtlarını, açık kalan bağımlılıkları ve iki paketin son test sonuçlarını birlikte değerlendir.
+
+### P23B1 · Kişisel Assistant ve PR denemesi
+
+Fable 84d5612f-81f5-49b3-813e-097b38fd4afa, arayüz ad0a8cd1-1574-491d-a6d8-186ba783b6b3. Kaynak seçimi yalnız sekmede kalır. İş ve seçilen cihaz, sağlayıcı, hesap özeti, model aynı SQLite işleminde eşlenir. Yönetici iş ayrıntısında sağlayıcı ve modeli görür. Hesap adı, kimlik özeti veya oturum içeriği genel durum yanıtına girmez. Yetki ve hesap yeniden kontrol edilir. Otomatik API geçişi yoktur. Etkin olmayan hesaptaki sorun proje ve sağlayıcı başına tek satırda tutulur. Geri yükleme kişisel iş bağlantılarını siler.
+
+İncelemede belirtilen eşzamanlılık yarışı düzeltildi. Deneme meşgul hesabı en fazla 120 saniye bekler. Tekil sohbet isteği meşgul durumunu hemen bildirir. Yeniden deneme kaygısı düz PR denemesinde tekrar üretilemedi. Otomatik zincir veya görev gerektiren üç ayrı karar ikinci cihazda 409 verdi. Bir meşgul sohbeti durdurmak sıradaki işi ilerletti, çalışma sırasında cihazı iptal etmek çalışan programı durdurdu. Özgün terminal profillerinin benzetimleri değişmedi.
+
+Mac’te pnpm check ve 23 odaklı test geçti. Chrome üzerinden iki sağlayıcı seçimi, yeni model, yeniden yükleme, PR denemesi, bağlantı kaybı ve 390 piksel yerleşim sınandı. İki programın yalıtılmış test sürümü kendi dosyasına erişebildi. Dışarıda bırakılan dosyayı okuma ve değiştirme, kabuk çalıştırma ve yerel TCP bağlantısı işletim sistemi tarafından engellendi. Araç, onay, hatalı hesap ve kota yanıtlarıyla sunucu API çağrısı oluşmadı.
+
+Kurulu programlarla ayrıca boş profilde, ağ kapalıyken başlangıç denendi. Claude Code 2.1.358’in ortak geçici dizine erişimi reddedildi. CLAUDE_CODE_TMPDIR işin özel dizinine yönlendirilince başlangıç kaydı boş araç ve MCP listelerini doğruladı. Codex 0.180.0 salt okunur, ağsız ve geçici bir thread açtı. Normal kullanımda işletim sistemi programın dış HTTPS ve DNS bağlantılarına izin verir. Alan adı sınırlaması yoktur. Gerçek oturumla macOS Anahtar Zinciri ve sağlayıcı yanıtı henüz kanıtlanmadı.

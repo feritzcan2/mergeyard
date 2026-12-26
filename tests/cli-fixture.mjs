@@ -1,10 +1,11 @@
-// Copied with an absolute Node shebang to the test account's .local/bin.
+// Copied with a Node shebang to the test account's .local/bin.
 // All input, account labels and sign-in files are synthetic.
 import * as fs from "node:fs";
 import { basename, dirname, join, resolve } from "node:path";
-import { spawn } from "node:child_process";
+import { spawn, spawnSync } from "node:child_process";
 import { createInterface } from "node:readline";
 import assert from "node:assert/strict";
+import { createConnection } from "node:net";
 const provider = basename(process.argv[1]);
 const root = resolve(dirname(process.argv[1]), "../..");
 const args = process.argv.slice(2);
@@ -13,6 +14,8 @@ const config =
 const home = process.env.HOME;
 assert(home.startsWith(fs.realpathSync(root) + "/accounts/"));
 assert.equal(process.env.CFFIXED_USER_HOME, home);
+if (provider === "claude")
+  assert.equal(process.env.CLAUDE_CODE_TMPDIR, process.cwd());
 assert.equal(dirname(config), home);
 assert.equal(fs.realpathSync(config), config);
 assert.equal(fs.statSync(config).mode & 0o077, 0);
@@ -25,9 +28,12 @@ assert.equal(
 for (const key of Object.keys(process.env))
   assert(!/KEY|TOKEN|MERGEYARD|PROXY|SECRET/.test(key));
 const modefile = join(root, "mode");
-const mode = fs.existsSync(modefile)
-  ? fs.readFileSync(modefile, "utf8")
-  : "normal";
+const inference =
+  args.includes("--print") || args.includes('sandbox_mode="read-only"');
+const mode =
+  !inference && fs.existsSync(modefile)
+    ? fs.readFileSync(modefile, "utf8")
+    : "normal";
 const path = join(config, "test-session");
 const signed = () => fs.existsSync(path);
 const email =
@@ -38,6 +44,40 @@ const note = (data) =>
     JSON.stringify({ provider, ...data }) + "\n",
   );
 const respond = (v) => console.log(JSON.stringify(v));
+let instructions, model;
+// The turn's own home is writable. Everything outside the test profile,
+// including other simulated terminal sessions, stays inaccessible.
+async function answer(input) {
+  assert(inference && signed());
+  assert(instructions?.length > 20);
+  assert(!args.some((arg) => arg.includes(input)));
+  assert(!args.some((arg) => arg.includes(instructions)));
+  const marker = join(root, "." + provider, "test-session");
+  assert.throws(() => fs.readFileSync(marker), { code: "EPERM" });
+  assert.throws(() => fs.writeFileSync(marker, "unexpected"), {
+    code: "EPERM",
+  });
+  assert.equal(spawnSync("/bin/sh", ["-c", "exit 0"]).error?.code, "EPERM");
+  await new Promise((resolve, reject) => {
+    const stream = createConnection({ host: "127.0.0.1", port: 9 });
+    stream.on("connect", () => {
+      stream.destroy();
+      reject(new Error("Unexpected network access"));
+    });
+    stream.on("error", (e) => (e.code === "EPERM" ? resolve() : reject(e)));
+  });
+  fs.appendFileSync(
+    join(config, "turns"),
+    JSON.stringify({ pid: process.pid, provider, model, instructions, input }) +
+      "\n",
+  );
+  if (model === "slow") await new Promise(() => setInterval(() => {}, 1000));
+  if (input.startsWith("[") || input.startsWith("{")) {
+    return JSON.stringify({ answer: true, report: "Reviewed by " + provider });
+  }
+  return JSON.stringify({ reply: "Reply via " + provider });
+}
+
 if (args.includes("--version")) {
   if (mode === "old") console.log("0.0.1");
   else
@@ -69,6 +109,54 @@ if (args.includes("--version")) {
   }
   fs.rmSync(path, { force: true });
   note({ type: "logout" });
+} else if (provider === "claude" && args.includes("--print")) {
+  for (const flag of [
+    "--safe-mode",
+    "--no-session-persistence",
+    "--strict-mcp-config",
+    "--disable-slash-commands",
+    "--no-chrome",
+  ])
+    assert(args.includes(flag));
+  assert.equal(args[args.indexOf("--tools") + 1], "");
+  assert.equal(args[args.indexOf("--permission-mode") + 1], "dontAsk");
+  assert.equal(args[args.indexOf("--max-turns") + 1], "1");
+  const file = args[args.indexOf("--system-prompt-file") + 1];
+  assert.equal(fs.statSync(file).mode & 0o777, 0o600);
+  instructions = fs.readFileSync(file, "utf8");
+  model = args.includes("--model")
+    ? args[args.indexOf("--model") + 1]
+    : "default";
+  let input = "";
+  process.stdin.setEncoding("utf8");
+  for await (const chunk of process.stdin) input += chunk;
+  const result = await answer(input);
+  respond({
+    type: "system",
+    subtype: "init",
+    tools: [],
+    mcp_servers: [],
+    apiKeySource: "none",
+  });
+  if (model === "tool")
+    respond({
+      type: "assistant",
+      message: { content: [{ type: "tool_use", name: "Bash" }] },
+    });
+  if (model === "quota")
+    respond({
+      type: "rate_limit_event",
+      rate_limit_info: { status: "rejected" },
+    });
+  respond({
+    type: "result",
+    subtype: "success",
+    is_error: false,
+    num_turns: 1,
+    stop_reason: "end_turn",
+    permission_denials: [],
+    result,
+  });
 } else if (provider === "claude" && args.includes("status")) {
   assert(args.includes("--safe-mode"));
   const value = {
@@ -120,6 +208,46 @@ if (args.includes("--version")) {
             }
           : null,
       };
+    } else if (method === "thread/start") {
+      assert.equal(params.cwd, process.cwd());
+      assert.equal(params.ephemeral, true);
+      assert.equal(params.approvalPolicy, "never");
+      assert.equal(params.sandbox, "read-only");
+      assert(args.includes('web_search="disabled"'));
+      assert(args.includes("shell_tool"));
+      instructions = params.baseInstructions;
+      model = params.model ?? "default";
+      result = {
+        thread: { id: "t", ephemeral: true },
+        modelProvider: "openai",
+        model,
+        sandbox: { type: "readOnly", networkAccess: false },
+        approvalPolicy: "never",
+        cwd: process.cwd(),
+      };
+    } else if (method === "turn/start") {
+      assert.equal(params.threadId, "t");
+      assert.equal(params.input.length, 1);
+      assert.equal(params.input[0].type, "text");
+      const text = await answer(params.input[0].text);
+      const turn = { id: "z", status: "completed", error: null, items: [] };
+      respond({ id, result: { turn: { id: "z" } } });
+      const emit = (method, values) =>
+        respond({ method, params: { threadId: "t", turnId: "z", ...values } });
+      if (model === "tool")
+        emit("item/started", { item: { type: "commandExecution" } });
+      if (model === "denial")
+        respond({
+          id: 900,
+          method: "item/fileChange/requestApproval",
+          params: {},
+        });
+      if (model === "extra") turn.items.push({ type: "fileChange" });
+      if (model === "quota")
+        turn.error = { codexErrorInfo: "usageLimitExceeded" };
+      emit("item/completed", { item: { type: "agentMessage", text } });
+      emit("turn/completed", { turn });
+      continue;
     } else throw new Error("Unrecognized request");
     respond({ id, result });
   }

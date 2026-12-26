@@ -268,6 +268,9 @@ if (mac) {
     const dest = join(root, "restore");
     await api.call("drain", {});
     await api.waitForExit();
+    api.sql(
+      "insert into projects(repo) values ('org/restore'); insert into runs(repo,number,request,state) values ('org/restore',1,'an-older-trial','Queued'); insert into personal_runs select last_insert_rowid(),device,'{}' from devices limit 1;",
+    );
     execFileSync(api.binary, ["backup", file], api.options);
     const content = readFileSync(file);
     for (const text of [
@@ -282,6 +285,16 @@ if (mac) {
     });
     assert(existsSync(join(dest, "mergeyard.db")));
     assert(!existsSync(join(dest, "accounts")));
+    assert.equal(
+      execFileSync("sqlite3", [
+        join(dest, "mergeyard.db"),
+        "select state from runs where request='an-older-trial'; select count(*) from sqlite_master where name='personal_runs'",
+      ])
+        .toString()
+        .trim(),
+      "Superseded\n0",
+    );
+    assert.equal(api.sql("select count(*) from personal_runs"), "1");
     assert(!empty(api.dir));
     api.original();
   });

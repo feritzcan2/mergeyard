@@ -1,5 +1,6 @@
 //! Interactive, local subscription programs. MergeYard never reads a token.
 //! Only the installed CLI may write or discard its own sign-in.
+mod turn;
 use super::{TOOL_PATH, home};
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
@@ -118,11 +119,14 @@ impl Profile {
         self.root.join("pending").is_file()
     }
     pub fn confirmed(&self, account: &Account) -> bool {
+        self.approved(&account.identity)
+    }
+    pub fn approved(&self, identity: &str) -> bool {
         self.linked()
             && fs::read_to_string(self.root.join("confirmed"))
                 .ok()
                 .as_deref()
-                == Some(&account.identity)
+                == Some(identity)
     }
     pub fn confirm(&self, account: &Account) -> Result<()> {
         self.write("confirmed", &account.identity)
@@ -143,6 +147,11 @@ impl Profile {
         self.dir.clone()
     }
     fn command(&self, work: &Path) -> Command {
+        let mut command = self.launcher(work);
+        command.arg(&self.program);
+        command
+    }
+    fn launcher(&self, work: &Path) -> Command {
         // A closed HTTP request or a killed engine must not leave the browser
         // callback listener, a Node launcher or one of its descendants behind.
         // No part of the user's message or provider output is shell source.
@@ -150,7 +159,6 @@ impl Profile {
         cmd.arg("-c")
             .arg(include_str!("owned-cli.sh"))
             .arg(std::process::id().to_string())
-            .arg(&self.program)
             .process_group(0)
             .kill_on_drop(true)
             .env_clear()
@@ -166,6 +174,7 @@ impl Profile {
         match self.provider {
             Provider::Claude => {
                 cmd.env("CLAUDE_CONFIG_DIR", self.config())
+                    .env("CLAUDE_CODE_TMPDIR", work)
                     .env("CLAUDE_CODE_DISABLE_NONESSENTIAL_TRAFFIC", "1")
                     .env("DISABLE_AUTOUPDATER", "1")
                     .env("CLAUDE_CODE_SAFE_MODE", "1");
@@ -272,24 +281,31 @@ impl Profile {
                 )
             }
             Provider::Codex => {
-                let mut server = self.codex(work).await?;
+                let mut server = self.codex(self.command(work)).await?;
                 let data = server
                     .request("account/read", json!({"refreshToken":false}))
                     .await?;
-                let account = data.get("account").ok_or(FAILED)?;
-                if account.is_null() {
-                    return Ok(None);
-                }
-                if account["type"] != "chatgpt" {
-                    return Err(WRONG);
-                }
-                (
-                    account["email"].clone(),
-                    account["planType"].clone(),
-                    json!([data["userId"], account["workspaceName"]]),
-                )
+                return self.codex_account(&data);
             }
         };
+        self.identity(email, plan, account).map(Some)
+    }
+    fn codex_account(&self, data: &Value) -> Result<Option<Account>> {
+        let account = data.get("account").ok_or(FAILED)?;
+        if account.is_null() {
+            return Ok(None);
+        }
+        if account["type"] != "chatgpt" {
+            return Err(WRONG);
+        }
+        self.identity(
+            account["email"].clone(),
+            account["planType"].clone(),
+            json!([data["userId"], account["workspaceName"]]),
+        )
+        .map(Some)
+    }
+    fn identity(&self, email: Value, plan: Value, account: Value) -> Result<Account> {
         let email = email
             .as_str()
             .filter(|s| {
@@ -311,11 +327,11 @@ impl Profile {
         let value = json!([self.provider, self.program, email, plan, account]).to_string();
         let digest = ring::digest::digest(&ring::digest::SHA256, value.as_bytes());
         let identity = digest.as_ref().iter().map(|b| format!("{b:02x}")).collect();
-        Ok(Some(Account {
+        Ok(Account {
             email: email.to_owned(),
             plan: plan.to_owned(),
             identity,
-        }))
+        })
     }
     pub async fn disconnect(&self) -> Result<()> {
         if !self.root.exists() {
@@ -429,15 +445,27 @@ const CODEX_CONFIG: [&str; 4] = [
     "-c",
     r#"forced_login_method="chatgpt""#,
 ];
-const OFF: [&str; 5] = ["hooks", "plugins", "shell_tool", "apps", "multi_agent"];
+const OFF: &[&str] = &[
+    "hooks",
+    "plugins",
+    "apps",
+    "multi_agent",
+    "shell_tool",
+    "unified_exec",
+    "shell_snapshot",
+    "view_image",
+    "image_generation",
+    "computer_use",
+    "goals",
+    "memories",
+];
 
 impl Profile {
-    async fn codex(&self, work: &Path) -> Result<Server> {
-        let mut cmd = self.command(work);
+    async fn codex(&self, mut cmd: Command) -> Result<Server> {
         cmd.args(["app-server", "--stdio"])
             .args(CODEX_CONFIG)
             .args(["-c", r#"web_search="disabled""#]);
-        for feature in OFF {
+        for &feature in OFF {
             cmd.args(["--disable", feature]);
         }
         let mut child = cmd
@@ -502,10 +530,11 @@ impl Server {
             return Err(FAILED);
         }
         let message: Value = serde_json::from_str(&line).map_err(|_| FAILED)?;
+        turn::check_event(&message)?;
         if message.get("method").is_some() && message.get("id").is_some() {
             self.send(json!({"id":message["id"],"error":{"code":-32601,"message":"Refused"}}))
                 .await?;
-            return Err("The program requested an unsupported operation.");
+            return Err(turn::TOOL);
         }
         Ok(message)
     }

@@ -12,6 +12,10 @@ The app starts a separate engine. Closing the window keeps the engine running. I
 
 The local Mac preview offers **Claude subscription** through the installed Claude Code program and **ChatGPT subscription** through Codex. In **Connections**, choose **Sign in**, finish the official program's sign-in in your browser and check the account and plan before choosing **Use this account**. Use **Disconnect** to switch accounts. The pilot checks Claude Code 2.1.358 or a later patch in 2.1 and Codex 0.180.x. It uses a private configuration directory for each account and keeps these directories out of database backups.
 
+Choose **Use** in Assistant or **Run trial** to select Server API, Claude Code or ChatGPT via Codex. Personal requests use the account shown in the field below your selection. Leave the model at **default** to use the program’s own default. The selection stays in this tab. Changing accounts requires a new confirmation. A request never switches providers or reuses another device’s account when a program is busy, disconnected or over quota.
+
+The app gives Assistant the current message and its fixed instructions. An explicit read-only PR trial sends filenames and patches. The installed program runs separately under macOS file and process restrictions with its own profile, no tools or MCP, and outbound HTTPS and DNS. The profile does not restrict HTTPS to individual domains. Treat the program as trusted software. Its own service traffic and retention settings still apply. The test suite uses isolated simulated accounts. Interactive sign-in and service responses with real subscriptions are separate release checks.
+
 A lost or incompatible program may prevent sign-out. Reinstall a compatible version to disconnect. **Remove local profile** deletes the local directory only. Check the provider for a remaining session. Signing out of MergeYard or revoking the device also asks the official program to disconnect its private profile. If cleanup fails twice, fix the program and restart the engine to retry. The personal account controls are unavailable on a team server.
 
 ## Linux preview

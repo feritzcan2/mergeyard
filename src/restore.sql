@@ -1,6 +1,14 @@
 -- Only the new, unpublished copy is opened for recovery. Keep the trail of
 -- previous results and remote identifiers. Never resume from stale evidence.
 DROP TABLE IF EXISTS desktop;
+-- Older backups have no subscription records. Retire manual requests
+-- before removing account bindings so no retry could use the server API.
+CREATE TABLE IF NOT EXISTS personal_runs(run INTEGER PRIMARY KEY);
+UPDATE runs SET state='Superseded',updated=unixepoch(),
+    result=coalesce(result||char(10),'')||'Personal account not restored. Start a new request on this Mac.'
+    WHERE id IN (SELECT run FROM personal_runs) AND state IN ('Blocked','Interrupted','Preparing','Reviewing','Queued');
+DELETE FROM problems WHERE code IN ('subscription-claude','subscription-codex');
+DROP TABLE personal_runs;
 UPDATE devices SET revoked=unixepoch() WHERE revoked IS NULL;
 UPDATE projects SET publish=0;
 UPDATE policies SET enabled=0, seeded=0, version=version+1;

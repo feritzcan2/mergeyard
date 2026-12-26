@@ -1,5 +1,6 @@
 import { RunChain } from "./RunChain";
 import { Subscriptions } from "./Subscriptions";
+import { useModelChoice } from "./ModelChoice";
 import { WorkflowDraft } from "./WorkflowDraft";
 import {
   ProjectAssistant,
@@ -88,6 +89,8 @@ type BoundStep = {
   number: number;
 };
 type Run = BoundStep & {
+  provider?: "codex" | "claude" | null;
+  personalModel?: string | null;
   assignment: string | null;
   question: string | null;
   helper_step: string | null;
@@ -258,6 +261,14 @@ function App() {
         : snapshot.projects[0]
       : undefined;
   const assistantRepo = workflowProject?.repo ?? assistantTarget;
+  const accountPanel =
+    page === 5 ||
+    (page === 0 && !snapshot?.projects.length && !snapshot?.runs.length);
+  const source = useModelChoice(
+    signed && snapshot?.me.role === "admin" ? snapshot.me.device : undefined,
+    (discuss || show) && !accountPanel,
+  );
+  const simpleTrial = !task && !testStep;
   useEffect(() => {
     if (!signed || snapshot?.me.role !== "admin") {
       setAssistantTarget(WORKSPACE);
@@ -784,7 +795,10 @@ function App() {
               </div>
             )}
             {admin && !projects.length && !runs.length ? (
-              <Subscriptions signedOut={() => setSigned(false)} />
+              <Subscriptions
+                signedOut={() => setSigned(false)}
+                loaded={source.loaded}
+              />
             ) : null}
             {!list.length && (
               <Empty
@@ -1470,7 +1484,10 @@ function App() {
         )}
         {page === 5 && admin && (
           <>
-            <Subscriptions signedOut={() => setSigned(false)} />
+            <Subscriptions
+              signedOut={() => setSigned(false)}
+              loaded={source.loaded}
+            />
             <div className="bar">Server connections</div>
             <article>
               <div>
@@ -1743,6 +1760,7 @@ function App() {
       </section>
       {admin && (workflowProject || discuss || proposal) && (
         <ProjectAssistant
+          source={source}
           key={snapshot.me.device + "-" + assistantRepo}
           repo={assistantRepo}
           targets={projects.map((p) => p.repo)}
@@ -1836,6 +1854,15 @@ function App() {
                 {current.helper_version &&
                   " · Workflow v" + current.helper_version}
               </p>
+              {current.provider && (
+                <small>
+                  Personal ·{" "}
+                  {current.provider === "claude"
+                    ? "Claude Code"
+                    : "ChatGPT via Codex"}{" "}
+                  · {current.personalModel}
+                </small>
+              )}
               {current.assignment === "Manual" && (
                 <small>Based on the PR diff only. No tests were run.</small>
               )}
@@ -2027,6 +2054,7 @@ function App() {
             aria-label={task ? "Agent task" : "Run trial"}
             onSubmit={(e) => {
               e.preventDefault();
+              if (simpleTrial && !source.ready) return;
               send(
                 task ? "assignments" : testStep ? "step-trials" : "trials",
                 task
@@ -2042,6 +2070,7 @@ function App() {
                       repo: repo.trim(),
                       number: Number(number),
                       key,
+                      personal: simpleTrial ? source.personal : undefined,
                       ...testStep,
                     },
                 ({ id }) => {
@@ -2103,6 +2132,7 @@ function App() {
                 read-only review. No comments will be published.
               </p>
             )}
+            {simpleTrial && source.field(busy)}
             {!task && (
               <label>
                 GitHub repository
@@ -2135,7 +2165,10 @@ function App() {
               <button type="button" onClick={() => open(false)}>
                 Cancel
               </button>
-              <button disabled={busy} className="primary">
+              <button
+                disabled={busy || (simpleTrial && !source.ready)}
+                className="primary"
+              >
                 {task
                   ? "Start task"
                   : testStep

@@ -26,18 +26,35 @@ pub async fn snapshot(State(app): State<App>, req: Request) -> Result<Json<Value
         .map_err(|_| StatusCode::INTERNAL_SERVER_ERROR)?;
     Ok(Json(snapshot))
 }
+#[derive(serde::Deserialize)]
+pub struct TrialRequest {
+    #[serde(flatten)]
+    trial: Trial,
+    personal: Option<crate::subscriptions::Choice>,
+}
+
 pub async fn trial(
     State(app): State<App>,
-    Json(data): Json<Trial>,
-) -> Result<Json<Value>, StatusCode> {
-    if !data.valid() {
-        return Err(StatusCode::BAD_REQUEST);
+    axum::Extension(actor): axum::Extension<crate::Access>,
+    Json(data): Json<TrialRequest>,
+) -> Result<Json<Value>, crate::changes::Problem> {
+    if !data.trial.valid() {
+        return Err(crate::changes::Problem::invalid(
+            "Choose a valid repository and pull request.",
+        ));
     }
+    let personal = data
+        .personal
+        .map(|choice| choice.bind(&app, &actor))
+        .transpose()?;
     let id = app
         .db
-        .enqueue(&data)
-        .map_err(|_| StatusCode::INTERNAL_SERVER_ERROR)?
-        .ok_or(StatusCode::CONFLICT)?;
+        .enqueue(&data.trial, personal.as_ref())?
+        .ok_or_else(|| {
+            crate::changes::Problem::conflict(
+                "Request key already in use for another trial or account.",
+            )
+        })?;
     Ok(Json(json!({"id":id})))
 }
 pub async fn cancel(State(app): State<App>, Path(id): Path<i64>) -> StatusCode {

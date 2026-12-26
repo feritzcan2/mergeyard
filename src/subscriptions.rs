@@ -1,11 +1,13 @@
 //! Device-local interactive connections. Not part of snapshots, backups,
 //! shared Agents, invitations, or the team server API.
+mod choice;
 use crate::{
     Access, App,
     changes::{Problem, Result, verify_admin},
     platform::subscription::{Profile, Provider},
 };
 use axum::{Extension, Json, Router, extract::State, http::StatusCode, routing::get};
+pub use choice::{Binding, Choice};
 use serde::Deserialize;
 use serde_json::{Value, json};
 use std::{

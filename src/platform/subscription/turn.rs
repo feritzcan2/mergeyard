@@ -1,0 +1,344 @@
+//! One explicit local request, in a new directory. No tool or approval loop.
+//! The program sees its own sign-in and the supplied text, never the checkout.
+use super::{Account, Command, FAILED, Profile, Provider, Result, Stdio, TOOL_PATH, UNSAFE, Work};
+use serde_json::{Value, json};
+use std::{env, fs, io::Write, os::unix::fs::OpenOptionsExt, path::Path};
+use tokio::io::{AsyncReadExt, AsyncWriteExt};
+
+pub(super) const TOOL: &str = "The program requested a tool. Personal requests have no tools.";
+const LIMIT: &str = "This subscription reached its usage limit. Check your plan or try later.";
+const ACCOUNT: &str = "The signed-in account changed. Confirm your account again in Connections.";
+const TURN: &str =
+    "The selected program did not finish. Check your sign-in, model and usage limit.";
+
+impl Profile {
+    // All file names are separate parameters to the OS profile. Nothing
+    // supplied by the user or a model is interpolated as policy or shell code.
+    fn isolated(&self, work: &Path) -> Result<Command> {
+        if !cfg!(target_os = "macos") {
+            return Err(UNSAFE);
+        }
+        let mut cmd = self.launcher(work);
+        let exe = self.program.canonicalize().map_err(|_| FAILED)?;
+        let mut package = exe.clone();
+        let mut native = exe.clone();
+        if self.provider == Provider::Codex && exe.ends_with("@openai/codex/bin/codex.js") {
+            package = exe
+                .parent()
+                .and_then(Path::parent)
+                .ok_or(UNSAFE)?
+                .to_owned();
+            native = package.join(if cfg!(target_arch = "aarch64") {
+                "node_modules/@openai/codex-darwin-arm64/vendor/aarch64-apple-darwin/bin/codex"
+            } else {
+                "node_modules/@openai/codex-darwin-x64/vendor/x86_64-apple-darwin/bin/codex"
+            });
+        }
+        let node = env::split_paths(TOOL_PATH)
+            .find_map(|dir| dir.join("node").canonicalize().ok())
+            .unwrap_or_else(|| exe.clone());
+        let security = if self.provider == Provider::Claude {
+            Path::new("/usr/bin/security")
+        } else {
+            &exe
+        };
+        cmd.arg("/usr/bin/sandbox-exec");
+        for (key, path) in [
+            ("PROGRAM", &self.program as &Path),
+            ("REAL_PROGRAM", &exe),
+            ("NODE", &node),
+            ("PACKAGE", &package),
+            ("CODEX_NATIVE", &native),
+            ("SECURITY", security),
+            ("HOME", &self.root),
+        ] {
+            cmd.arg("-D")
+                .arg(format!("{key}={}", path.to_str().ok_or(UNSAFE)?));
+        }
+        cmd.args(["-p", include_str!("personal.sb")])
+            .arg(&self.program);
+        Ok(cmd)
+    }
+
+    pub async fn turn(
+        &self,
+        expected: &str,
+        model: &str,
+        system: &str,
+        message: &str,
+    ) -> Result<String> {
+        let verify = |a: Account| {
+            if self.confirmed(&a) && a.identity == expected {
+                Ok(())
+            } else {
+                Err(ACCOUNT)
+            }
+        };
+        if !self.linked() {
+            return Err(ACCOUNT);
+        }
+        verify(self.account().await?)?;
+        let work = Work::new(&self.root)?;
+        let command = self.isolated(&work.0)?;
+        let result = match self.provider {
+            Provider::Claude => self.claude_turn(command, model, system, message).await?,
+            Provider::Codex => {
+                self.codex_turn(command, &work.0, model, system, message, verify)
+                    .await?
+            }
+        };
+        verify(self.account().await?)?;
+        if result.trim().is_empty() || result.len() > 64 * 1024 {
+            return Err(TURN);
+        }
+        Ok(result)
+    }
+
+    async fn claude_turn(
+        &self,
+        mut cmd: Command,
+        model: &str,
+        system: &str,
+        message: &str,
+    ) -> Result<String> {
+        // Keep both texts out of process arguments. The prompt file lives
+        // apart from the empty working directory and is removed on drop.
+        let prompt = Work::new(&self.root)?;
+        let file = prompt.0.join("instructions");
+        fs::OpenOptions::new()
+            .create_new(true)
+            .write(true)
+            .mode(0o600)
+            .open(&file)
+            .and_then(|mut f| f.write_all(system.as_bytes()))
+            .map_err(|_| FAILED)?;
+        cmd.args([
+            "--safe-mode",
+            "--print",
+            "--verbose",
+            "--output-format",
+            "stream-json",
+            "--tools",
+            "",
+            "--disallowedTools",
+            "mcp__*",
+            "--strict-mcp-config",
+            "--permission-mode",
+            "dontAsk",
+            "--permission-prompts",
+            "none",
+            "--max-turns",
+            "1",
+            "--no-session-persistence",
+            "--no-chrome",
+            "--disable-slash-commands",
+            "--system-prompt-snapshot",
+            "off",
+            "--system-prompt-file",
+        ])
+        .arg(file);
+        if model != "default" {
+            cmd.args(["--model", model]);
+        }
+        let mut child = cmd
+            .stdin(Stdio::piped())
+            .stdout(Stdio::piped())
+            .spawn()
+            .map_err(|_| FAILED)?;
+        let mut stdin = child.stdin.take().ok_or(FAILED)?;
+        let stdout = child.stdout.take().ok_or(FAILED)?;
+        let mut output = Vec::new();
+        tokio::try_join!(
+            async {
+                stdin.write_all(message.as_bytes()).await?;
+                stdin.shutdown().await?;
+                drop(stdin);
+                Ok::<_, std::io::Error>(())
+            },
+            async { stdout.take(1024 * 1024 + 1).read_to_end(&mut output).await }
+        )
+        .map_err(|_| TURN)?;
+        if output.len() > 1024 * 1024 {
+            return Err(TURN);
+        }
+        let ok = child.wait().await.is_ok_and(|code| code.success());
+        let text = claude_result(&output)?;
+        if !ok {
+            return Err(TURN);
+        }
+        Ok(text)
+    }
+
+    async fn codex_turn(
+        &self,
+        mut cmd: Command,
+        work: &Path,
+        model: &str,
+        system: &str,
+        message: &str,
+        verify: impl Fn(Account) -> Result<()>,
+    ) -> Result<String> {
+        cmd.args([
+            "-c",
+            r#"sandbox_mode="read-only""#,
+            "-c",
+            r#"approval_policy="never""#,
+            "-c",
+            "project_doc_max_bytes=0",
+        ]);
+        let mut server = self.codex(cmd).await?;
+        let data = server
+            .request("account/read", json!({"refreshToken":false}))
+            .await?;
+        verify(self.codex_account(&data)?.ok_or(ACCOUNT)?)?;
+        let mut params = json!({"cwd":work,"ephemeral":true,"baseInstructions":system,
+            "approvalPolicy":"never","sandbox":"read-only","modelProvider":"openai"});
+        if model != "default" {
+            params["model"] = json!(model);
+        }
+        let session = server.request("thread/start", params).await?;
+        if session["sandbox"]["type"] != "readOnly"
+            || session["sandbox"]["networkAccess"] != false
+            || session["approvalPolicy"] != "never"
+            || session["modelProvider"] != "openai"
+            || session["thread"]["ephemeral"] != true
+            || session["cwd"].as_str().map(Path::new) != Some(work)
+            || session["instructionSources"]
+                .as_array()
+                .is_some_and(|s| !s.is_empty())
+            || (model != "default" && session["model"] != model)
+        {
+            return Err(UNSAFE);
+        }
+        let thread = session["thread"]["id"].as_str().ok_or(TURN)?;
+        let started = server
+            .request(
+                "turn/start",
+                json!({"threadId":thread,"input":[{"type":"text","text":message}]}),
+            )
+            .await?;
+        let turn = started["turn"]["id"].as_str().ok_or(TURN)?;
+        let mut reply = None;
+        for _ in 0..4096 {
+            let frame = server.receive().await?;
+            let data = &frame["params"];
+            if data.get("threadId").is_some_and(|s| s != thread)
+                || data.get("turnId").is_some_and(|s| s != turn)
+            {
+                return Err(TURN);
+            }
+            match frame["method"].as_str() {
+                Some("item/completed")
+                    if data["item"]["type"] == "agentMessage"
+                        && data["item"]["phase"] != "commentary" =>
+                {
+                    reply = Some(data["item"]["text"].as_str().ok_or(TURN)?.to_owned());
+                }
+                Some("turn/completed") => {
+                    if data["turn"]["id"] != turn
+                        || data["turn"]["status"] != "completed"
+                        || !data["turn"]["error"].is_null()
+                    {
+                        return Err(TURN);
+                    }
+                    return reply.ok_or(TURN);
+                }
+                Some("error") => return Err(TURN),
+                _ => {}
+            }
+        }
+        Err(TURN)
+    }
+}
+
+pub(super) fn check_event(frame: &Value) -> Result<()> {
+    let params = &frame["params"];
+    if matches!(
+        frame["method"].as_str(),
+        Some("item/started" | "item/completed")
+    ) && !matches!(
+        params["item"]["type"].as_str(),
+        Some("userMessage" | "reasoning" | "agentMessage")
+    ) {
+        return Err(TOOL);
+    }
+    for turn in [&params["turn"], &frame["result"]["turn"]] {
+        if let Some(items) = turn.get("items") {
+            let items = items.as_array().ok_or(TURN)?;
+            if items.iter().any(|i| {
+                !matches!(
+                    i["type"].as_str(),
+                    Some("userMessage" | "reasoning" | "agentMessage")
+                )
+            }) {
+                return Err(TOOL);
+            }
+        }
+    }
+    if [&params["error"], &params["turn"]["error"], &frame["error"]]
+        .iter()
+        .any(|e| e["codexErrorInfo"] == "usageLimitExceeded" || e["code"] == 429)
+    {
+        return Err(LIMIT);
+    }
+    Ok(())
+}
+
+fn claude_result(bytes: &[u8]) -> Result<String> {
+    let mut init = false;
+    let mut answer = None;
+    for line in bytes.split(|&b| b == b'\n').filter(|s| !s.is_empty()) {
+        let data: Value = serde_json::from_slice(line).map_err(|_| TURN)?;
+        match data["type"].as_str() {
+            Some("system") if data["subtype"] == "init" => {
+                if data["tools"] != json!([])
+                    || data["mcp_servers"] != json!([])
+                    || data["apiKeySource"].as_str().is_some_and(|s| s != "none")
+                {
+                    return Err(TOOL);
+                }
+                init = true;
+            }
+            Some("assistant") => {
+                if data["error"] == "rate_limit" {
+                    return Err(LIMIT);
+                }
+                let parts = data["message"]["content"].as_array().ok_or(TURN)?;
+                if parts.iter().any(|part| {
+                    !matches!(
+                        part["type"].as_str(),
+                        Some("text" | "thinking" | "redacted_thinking")
+                    )
+                }) {
+                    return Err(TOOL);
+                }
+            }
+            Some("rate_limit_event") if data["rate_limit_info"]["status"] == "rejected" => {
+                return Err(LIMIT);
+            }
+            Some("result") => {
+                if data["permission_denials"]
+                    .as_array()
+                    .is_some_and(|a| !a.is_empty())
+                    || data["num_turns"] != 1
+                {
+                    return Err(TOOL);
+                }
+                if !init
+                    || data["is_error"] != false
+                    || data["subtype"] != "success"
+                    || answer.is_some()
+                    || data["stop_reason"]
+                        .as_str()
+                        .is_some_and(|s| s != "end_turn")
+                {
+                    return Err(TURN);
+                }
+                answer = Some(data["result"].as_str().ok_or(TURN)?.to_owned());
+            }
+            Some("system" | "rate_limit_event") => {}
+            _ => return Err(TOOL),
+        }
+    }
+    answer.ok_or(TURN)
+}

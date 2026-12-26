@@ -35,6 +35,7 @@ const INSTRUCTIONS: &str = include_str!("assistant/instructions.txt");
 #[serde(deny_unknown_fields)]
 pub struct Message {
     message: String,
+    personal: Option<crate::subscriptions::Choice>,
     thread: Option<String>,
     focus: Option<Focus>,
     run: Option<i64>,
@@ -180,24 +181,28 @@ fn protected(value: &Value, secrets: &[String]) -> bool {
     }
 }
 
-// This is the entire provider boundary. No access to App, Store or history.
-async fn interpret(message: String) -> Result<Answer> {
+// Both transports receive exactly the fixed vocabulary and a single
+// message. A personal request never falls back to the server API.
+async fn server_reply(message: String) -> Result<String> {
     let client = reqwest::Client::builder()
         .user_agent("MergeYard")
         .redirect(reqwest::redirect::Policy::none())
         .timeout(Duration::from_secs(90))
         .build()
         .map_err(|_| Problem::upstream("Cannot start Assistant."))?;
-    let text = review::ask(&client, INSTRUCTIONS, message, true, None)
+    review::ask(&client, INSTRUCTIONS, message, true, None)
         .await
         .map_err(|_| {
             Problem::upstream(
                 "Assistant is unavailable. Check the model, provider connection and quota.",
             )
-        })?;
+        })
+}
+
+fn interpret(text: &str) -> Result<Answer> {
     let invalid =
         || Problem::invalid("Assistant returned an unsupported suggestion. Nothing was changed.");
-    let answer: Answer = serde_json::from_str(review::json_body(&text)).map_err(|_| invalid())?;
+    let answer: Answer = serde_json::from_str(review::json_body(text)).map_err(|_| invalid())?;
     if answer.reply.trim().is_empty() || answer.reply.len() > 16_000 {
         return Err(invalid());
     }
@@ -398,7 +403,27 @@ pub async fn respond(
         }
         draft
     };
-    let (text, actions) = interpret(input.message.clone()).await?.into_parts()?;
+    let response = if let Some(selected) = input.personal {
+        let binding = selected.bind(&app, &actor)?;
+        let stopped = async {
+            while app
+                .conversations
+                .lock()
+                .unwrap()
+                .get(&key)
+                .is_some_and(|t| t.latest == ticket)
+            {
+                tokio::time::sleep(Duration::from_millis(100)).await;
+            }
+        };
+        tokio::select! {
+            result=binding.ask(&app.db,INSTRUCTIONS,&input.message,false)=>result.map_err(|e|Problem::upstream(format!("{} · {e}",binding.title())))?,
+            _=stopped=>return Err(Problem::conflict("Request stopped.")),
+        }
+    } else {
+        server_reply(input.message.clone()).await?
+    };
+    let (text, actions) = interpret(&response)?.into_parts()?;
     let mut reply = redact(text, &secrets);
     let suggestion = sequence::first(
         &app,
