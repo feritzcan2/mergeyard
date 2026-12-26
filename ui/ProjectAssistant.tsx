@@ -4,7 +4,9 @@ import "./project-assistant.css";
 import type { Applied, Preview } from "./Shared";
 export const WORKSPACE = "@workspace";
 export type AssistantPlan = Preview & { repo: string };
-export type Selection = { step: string; name: string; version: number };
+export type Selection = { repo: string; name: string } & (
+  { step: string; version: number; trigger?: string } | { run: number }
+);
 type Continuation = { repo: string; count: number };
 export type AssistantResult = {
   continuations?: Continuation[];
@@ -238,9 +240,11 @@ export function ProjectAssistant({
           turn: turn.current,
           thread: thread.current,
           prior: plan?.id,
-          focus: focus
-            ? { step: focus.step, version: focus.version }
-            : undefined,
+          focus:
+            focus && "step" in focus
+              ? { step: focus.step, version: focus.version }
+              : undefined,
+          run: focus && "run" in focus ? focus.run : undefined,
         }),
         signal: controller.signal,
       });
@@ -390,17 +394,6 @@ export function ProjectAssistant({
           </svg>
         </button>
       </div>
-      {focus && (
-        <div className="paFocus">
-          <small title={focus.name}>
-            Step · {focus.name} ·{" "}
-            {plan?.change.kind === "workflow" ? "Draft" : "v" + focus.version}
-          </small>
-          <button type="button" onClick={clear}>
-            Whole workflow
-          </button>
-        </div>
-      )}
       <div
         className="paLog"
         ref={log}
@@ -428,9 +421,11 @@ export function ProjectAssistant({
           <p className="paHint">
             {space
               ? "Ask about the workspace, add a project or define a shared agent. Select a project to discuss its workflow."
-              : focus
-                ? "Describe what “" + focus.name + "” should do differently."
-                : "Describe when the workflow should start and what each step should do. You can refine a suggestion before applying it."}
+              : focus && "run" in focus
+                ? "Ask about the recorded result, or request a retry or cancellation."
+                : focus
+                  ? "Describe what “" + focus.name + "” should do differently."
+                  : "Describe when the workflow should start and what each step should do. You can refine a suggestion before applying it."}
           </p>
         )}
         {lines.map((line, n) =>
@@ -526,17 +521,45 @@ export function ProjectAssistant({
           send();
         }}
       >
+        {focus && (
+          <div className="paFocus" role="group" aria-label="Local context">
+            <small title={focus.name}>
+              {"run" in focus ? (
+                <>
+                  Run #{focus.run} · {focus.name}
+                </>
+              ) : (
+                <>
+                  Step · {focus.name} ·{" "}
+                  {plan?.change.kind === "workflow"
+                    ? "Draft"
+                    : "v" + focus.version}
+                  {focus.trigger && <span>{focus.trigger}</span>}
+                </>
+              )}
+            </small>
+            <button
+              type="button"
+              disabled={pending || reviewing}
+              onClick={clear}
+            >
+              {"run" in focus ? "Clear run" : "Whole workflow"}
+            </button>
+          </div>
+        )}
         <textarea
           ref={field}
           aria-label="Message"
           disabled={restoring}
           aria-describedby={sent}
           placeholder={
-            plan?.change.kind === "workflow"
-              ? "Refine the suggested workflow…"
-              : focus
-                ? "Discuss this step…"
-                : "Message"
+            focus && "run" in focus
+              ? "Discuss run #" + focus.run + "…"
+              : plan?.change.kind === "workflow"
+                ? "Refine the suggested workflow…"
+                : focus
+                  ? "Discuss this step…"
+                  : "Message"
           }
           rows={3}
           maxLength={4000}

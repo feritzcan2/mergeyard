@@ -64,7 +64,7 @@ pub(crate) fn redact(mut text: String, secrets: &[String]) -> String {
     output
 }
 
-fn bounded(text: String, secrets: &[String]) -> (String, bool) {
+pub(crate) fn bounded(text: String, secrets: &[String]) -> (String, bool) {
     let mut output = redact(text, secrets);
     let cut = output.len() > 5000;
     if cut {

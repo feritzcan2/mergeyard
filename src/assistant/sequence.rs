@@ -144,7 +144,11 @@ pub(super) async fn first(
     actions.sort_by_key(|a| (!matches!(a, Intent::CreateProject { .. }), order(a)));
     let mut groups = VecDeque::<Group>::new();
     let secrets = connections::secrets();
-    for action in actions {
+    for mut action in actions {
+        // Bind before grouping so a later approval cannot retarget this request.
+        if let Intent::Project { operation } = &mut action {
+            operation.bind_run(scope.selected_run)?;
+        }
         if let Intent::CreateProject { owner, name } = &action
             && !super::workspace::named_in(message, &format!("{owner}/{name}"))
         {

@@ -72,7 +72,7 @@ type Props = {
   };
   runs: MapRun[];
   select: (id: number) => void;
-  onDiscuss: (step?: Step) => void;
+  onDiscuss: (step?: Step, trigger?: string) => void;
   assistantOpen: boolean;
   settings: () => void;
 };
@@ -291,7 +291,7 @@ export function Workflow({
     return rows.filter((row) => row[1]);
   }
 
-  function detail(step: Step, run?: MapRun) {
+  function detail(step: Step, run: MapRun | undefined, trigger: string) {
     const n = graph.steps.indexOf(step);
     const actor = agentOf(step);
     const problem = denied(step);
@@ -339,7 +339,9 @@ export function Workflow({
               Run #{run.id} · {outcome(run)}
             </button>
           )}
-          <button onClick={() => onDiscuss(step)}>Discuss this step</button>
+          <button onClick={() => onDiscuss(step, trigger)}>
+            Discuss this step
+          </button>
         </div>
       </div>
     );

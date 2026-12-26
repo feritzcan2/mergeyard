@@ -260,6 +260,7 @@ function App() {
   useEffect(() => {
     if (!signed || snapshot?.me.role !== "admin") {
       setAssistantTarget(WORKSPACE);
+      setFocus(undefined);
       setDiscuss(false);
       return;
     }
@@ -273,7 +274,7 @@ function App() {
     }
   }, [workflowProject?.repo, signed, snapshot?.me.device]);
   useEffect(() => {
-    setFocus(undefined);
+    setFocus((last) => (last?.repo === assistantRepo ? last : undefined));
     returnTo.current = null;
     setProposal(undefined);
   }, [assistantRepo, snapshot?.me.device]);
@@ -286,9 +287,15 @@ function App() {
     setCompare(false);
     if (draft)
       setFocus((previous) => {
-        const step = draft.flow.steps.find((s) => s.id === previous?.step);
+        if (!previous || "run" in previous) return previous;
+        const step = draft.flow.steps.find((s) => s.id === previous.step);
         return step
-          ? { step: step.id, version: draft.version, name: step.name }
+          ? {
+              ...previous,
+              version: draft.version,
+              name: step.name,
+              trigger: undefined,
+            }
           : undefined;
       });
   }, [draft]);
@@ -1555,8 +1562,14 @@ function App() {
                     flow={draft.flow}
                     version={draft.version}
                     repo={workflowProject.repo}
-                    discuss={(step, name) => {
-                      setFocus({ step, name, version: draft.version });
+                    discuss={(step, name, trigger) => {
+                      setFocus({
+                        repo: assistantRepo,
+                        step,
+                        name,
+                        version: draft.version,
+                        trigger,
+                      });
                       setDiscuss(true);
                     }}
                   />
@@ -1573,7 +1586,7 @@ function App() {
                   select={select}
                   settings={() => go(2)}
                   assistantOpen={discuss && !current}
-                  onDiscuss={(step) => {
+                  onDiscuss={(step, trigger) => {
                     if (
                       draft &&
                       step &&
@@ -1593,9 +1606,11 @@ function App() {
                     setFocus(
                       step
                         ? {
+                            repo: assistantRepo,
                             step: step.id,
                             version: workflowProject.workflow,
                             name: step.name,
+                            trigger,
                           }
                         : undefined,
                     );
@@ -1722,7 +1737,7 @@ function App() {
               setDiscuss(false);
           }}
           hidden={!discuss || Boolean(current)}
-          focus={focus}
+          focus={focus?.repo === assistantRepo ? focus : undefined}
           clear={() => setFocus(undefined)}
           expired={() => setSigned(false)}
           discard={(preview, done) =>
@@ -1754,6 +1769,26 @@ function App() {
         <section className="drawer">
           <header>
             <h2>Run #{current.id}</h2>
+            {admin && (
+              <button
+                onClick={() => {
+                  go(0);
+                  setAssistantTarget(current.repo);
+                  setFocus({
+                    repo: current.repo,
+                    run: current.id,
+                    name:
+                      current.label ||
+                      (current.number > 0
+                        ? "PR #" + current.number
+                        : current.state),
+                  });
+                  setDiscuss(true);
+                }}
+              >
+                Discuss this run
+              </button>
+            )}
             <button
               aria-label="Close"
               onClick={() => {

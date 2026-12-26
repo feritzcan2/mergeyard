@@ -139,3 +139,11 @@ Asistan her seferinde yalnız bir onay ister. Onaydan sonra sıradaki öneri yen
 Yönetici her ekrandan Assistant’ı açabilir. Paneldeki tek seçici etkin kapsamı gösterir. Workspace ile proje listesi, işler, sorunlar, talepler ve üyeler sorgulanabilir. Proje seçildiğinde sorgular o projenin kayıtlarıyla sınırlanır. Ortak tanımlar, yönetici hesapları, bağlantıların ayarlı olup olmadığı ve sunucu sağlığı iki kapsamdan da görülebilir. Yanıtları motor yerelde oluşturur. Sağlayıcıya yalnız yöneticinin mesajı ve sabit işlem tarifi gider.
 
 Yeni bir proje için Workspace’te GitHub deposunun tam adı veya adresi yazılır. Asistan farklı bir sahip ya da depo adı önerirse sunucu işlemi reddeder. Okuma bağlantısıyla erişim doğrulanamazsa yönetici onaydan önce uyarılır. Proje izleme, yayın ve taslak izinleri kapalı başlar. Aynı mesajdaki sonraki işlemler yeni projeye bağlanır. Sıra yeni projede beklerken ağ kesilirse, yönetici aynı cihazda Workspace’i açarak işe devam edebilir. Süre dolduğunda ya da temel ayarlar değiştiğinde eski öneri uygulanamaz.
+
+### İş ve adım seçimi
+
+Çalıştırma ayrıntılarında **Discuss this run**, seçilen iş için yerel bağlam açar. Asistan durum, PR, kısa SHA, adım ve çalışıyor olduğu sürümle birlikte maskelenmiş sonuç özetini gösterebilir. Seçim, mesaj kutusunun üstünde görünür ve kaldırılabilir. Yalnızca bir iş açmak onu sohbete eklemez.
+
+“Bu işi yeniden dene” ve “bu PR için bir adım dene” gibi isteklerde sunucu hedefi seçili işten çözer. Model çıktısında farklı bir PR veya iş kimliği varsa öneri reddedilir. Yeni bir adım denemesi güncel workflow’u kullanır. Yeniden deneme işin sabitlenmiş sürümünü kullanır. Yönetici iptal veya yeniden denemeyi onaylayana kadar işin durumu değişirse onay geçersiz olur.
+
+**Discuss this step** ile haritadaki adım seçilir. Aynı adım birden çok girişte görünüyorsa panel hangi tetikleyiciden açıldığını gösterir. Ortak bir adımı düzenlemek o adıma gelen bütün yolları etkiler. Tetikleyici, adım ve iş bilgisi modelin isteğine kendiliğinden eklenmez.

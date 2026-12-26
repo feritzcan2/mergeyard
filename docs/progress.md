@@ -295,11 +295,13 @@ P24B2 incelemesi Fable 52e3dc07-186e-4fb0-ae9c-1db5eb7eadb6. Adı farklı hedef 
 - [x] P24B2 · Farklı hedef dallarda bağımsız merge tetikleyicileri ve ayrı harita satırları.
 - [x] P24C1 · Bir mesajdaki ortak tanım, workflow ve proje işlemlerine ayrı onaylar.
 - [x] P24C2 · Uygulama ve proje bağlamı, tüm ekranlardan erişim, modelden bağımsız yerel sorgular ve proje oluşturma.
-- [ ] P24C3 · Seçili işle ve adımla konuşma, bağlamı görme ve kaldırma, diğer ekranlardan taslağa dönme.
+- [x] P24C3 · Seçili işle ve adımla konuşma, bağlamı görme ve kaldırma, diğer ekranlardan taslağa dönme.
 
 P24C1 incelemesi Fable 12157592-a33d-4293-b968-dfa35c13b95e. Seçili adımın kimliği sıradaki öneri hazırlanırken tekrar denetleniyor. Sunucu, Agent ve kayıtlı adımı birbirine bağlı workflow düzenlemelerinden önce hazırlıyor. İzleme ve yayın açılışı sona bırakılıyor. Sıra değiştirilmeye karşı korunuyor. Başarısız bir önizleme kalan önerileri adıyla bildiriyor. `pnpm check`, hedefli 27 Node testi ve Chrome’da tek mesajdan Agent, workflow, yenileme, izleme önerisini atma senaryosu geçti. Model yanıtları yerel test sunucusundan geldi.
 
 P24C2 incelemeleri Fable b56c3020-7fb2-41ce-94f7-6005b3dfa7d7 ve tasarım 8c5659cf-e04c-4ce7-8a71-f44b5783602e. Yönetici her ekranda aynı paneli kullanır. Panel açıkken tek proje seçici kalır. Taslak adım adlarıyla ve sıradaki değişiklikle birlikte görünür. Yerel denemelerde yanlış, eksik veya tahmin edilen ad GitHub sorgusundan önce reddedildi. Yönlendirme izlenmedi. Chrome’da proje oluşturma yanıtı düşürüldü. Aynı yönetici bir başka model çağrısı olmadan kalan öneriyi açıp uyguladı. Diğer yöneticiye bağlantı gösterilmedi. Ayar değişince eski öneri geçersiz kaldı. 390 ve 1380 pikselde panel ve harita görsel olarak kontrol edildi.
+
+P24C3 incelemesi Fable c7227936-a276-4c9e-b65d-d7276c120992. Seçilen işin projesi model çağrısından önce denetlenir. Sunucu kimliği öneri sırasına sabitler ve son olay değiştiğinde eski onayı reddeder. İş özeti maskelemeden sonra kısaltılır. Kayıtlı adım adıyla sürüm gösterilir. Soru ve adım denemesinde PR numarası seçili işten alınabilir. İş kimliği ve PR uyuşmazlığı reddedilir. pnpm check, 35 hizmet testi ve Chrome’da 4 odaklı test geçti. Dar ekranda iş özeti, seçimi kaldırma ve yalnız açık onayla iptal sınandı. Model yanıtları yerel test sunucusundan geldi.
 
 - [ ] P24D · Başarılı ve reddedilen değişiklikleri, işleyen akışı ve dar ekranı uçtan uca doğrula.
 

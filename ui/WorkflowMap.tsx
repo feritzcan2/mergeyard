@@ -25,7 +25,11 @@ type Props = {
   version: number;
   runs: MapRun[];
   denied: (step: Step) => string;
-  detail: (step: Step, latest?: MapRun) => ReactNode;
+  detail: (
+    step: Step,
+    latest: MapRun | undefined,
+    trigger: string,
+  ) => ReactNode;
   selectRun: (id: number) => void;
 };
 const descriptions = {
@@ -477,7 +481,11 @@ export function WorkflowMap({
         </div>
         {picked &&
           seen.has(picked.id) &&
-          detail(picked, activity.get(picked.id)?.[0])}
+          detail(
+            picked,
+            activity.get(picked.id)?.[0],
+            branch ? "Merged into " + branch : "Pull request opened",
+          )}
       </details>
     );
   }

@@ -37,6 +37,7 @@ pub struct Message {
     message: String,
     thread: Option<String>,
     focus: Option<Focus>,
+    run: Option<i64>,
     prior: Option<String>,
     turn: Option<String>,
 }
@@ -100,6 +101,7 @@ pub(crate) struct Scope {
     guard: String,
     pub reworded: bool,
     pub edited: Option<String>,
+    selected_run: Option<project::SelectedRun>,
     pub remaining: sequence::Queue,
     thread: String,
 }
@@ -127,6 +129,7 @@ impl Scope {
             guard: fingerprint(&versions),
             reworded: false,
             edited: None,
+            selected_run: None,
             remaining: Default::default(),
             thread: String::new(),
         })
@@ -279,8 +282,10 @@ pub async fn respond(
     Json(input): Json<Message>,
 ) -> Result<Json<Value>> {
     let repo = route.scope()?;
-    if repo == WORKSPACE && input.focus.is_some() {
-        return Err(Problem::invalid("Select a project to discuss a step."));
+    if (repo == WORKSPACE && (input.focus.is_some() || input.run.is_some()))
+        || (input.run.is_some() && input.focus.is_some())
+    {
+        return Err(Problem::invalid("Choose one step or run in a project."));
     }
     if input
         .turn
@@ -303,7 +308,10 @@ pub async fn respond(
         let mut db = app.db.0.lock().unwrap();
         let tx = db.transaction()?;
         changes::verify_admin(&tx, &actor.device)?;
-        let scope = Scope::capture(&tx, &repo)?;
+        let mut scope = Scope::capture(&tx, &repo)?;
+        if let Some(id) = input.run {
+            scope.selected_run = Some(project::select_run(&tx, &repo, id)?);
+        }
         if let Some(selected) = &input.focus {
             let (version, saved) = intent::workflow(&tx, &repo)?;
             if selected.version != version
