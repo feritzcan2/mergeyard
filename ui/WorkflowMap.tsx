@@ -2,6 +2,11 @@ import { useId, useState, type ReactNode } from "react";
 import type { Graph, Step } from "./Workflow";
 import "./workflow-map.css";
 
+export function mergeTriggers(graph: Graph) {
+  const merged = graph.merged;
+  return Array.isArray(merged) ? merged : merged ? [merged] : [];
+}
+
 export type MapRun = {
   id: number;
   parent: number | null;
@@ -281,7 +286,7 @@ export function WorkflowMap({
   const actors = [...new Set(graph.steps.map((s) => s.actor).filter(Boolean))];
 
   function group(entry: string, branch?: string) {
-    const lane = branch ? "merge" : "pr";
+    const lane = branch ? "merge-" + encodeURIComponent(branch) : "pr";
     const picked =
       selection?.entry === lane ? byId.get(selection.id) : undefined;
     const activity = recent(runs, version, branch);
@@ -493,7 +498,7 @@ export function WorkflowMap({
         </details>
       )}
       {graph.entry && group(graph.entry)}
-      {graph.merged && group(graph.merged.entry, graph.merged.branch)}
+      {mergeTriggers(graph).map((m) => group(m.entry, m.branch))}
     </div>
   );
 }

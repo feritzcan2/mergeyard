@@ -203,3 +203,75 @@ test("P24B · the map, review and saved workflow show the exact criteria and sha
   await expectRules(page);
   assert.equal((await snapshot()).runs.length, 0);
 });
+
+test("P24B · PR and two branch lanes keep selection and review destinations independent", async (t) => {
+  const repo = "org/store";
+  const { page, btn, send, suggest, snapshot } = await start(
+    t,
+    "projects/org%2Fstore/workflow",
+    (a) => a.call("projects", { repo }),
+  );
+  const message =
+    "PR açılınca inceleme bekle. Development ve master üzerine merge olunca ortam onayı sor.";
+  const flow = {
+    entry: "verify",
+    merged: [
+      { branch: "development", entry: "shared" },
+      { branch: "master", entry: "shared" },
+    ],
+    steps: [
+      {
+        id: "verify",
+        name: "Ready for review?",
+        agent: "approval",
+        instructions: "Approve review?",
+      },
+      {
+        id: "shared",
+        name: "Release verified?",
+        agent: "approval",
+        instructions: "Was the deployment verified?",
+      },
+    ],
+  };
+  suggest(
+    message,
+    { kind: "workflow", flow },
+    "İki hedef dal aynı kontrolü paylaşacak.",
+  );
+  await send(message);
+  const lane = (branch) =>
+    page.getByRole("region", { name: "Merged to " + branch, exact: true });
+  await lane("master").waitFor();
+  const cards = page.getByRole("button", { name: "Step 2: Release verified?" });
+  const ids = await cards.evaluateAll((items) => items.map((item) => item.id));
+  assert.equal(ids.length, 2);
+  assert.notEqual(ids[0], ids[1]);
+  await cards.nth(1).click();
+  assert.equal(await cards.nth(0).getAttribute("aria-expanded"), "false");
+  assert.equal(await cards.nth(1).getAttribute("aria-expanded"), "true");
+  await page.screenshot({ path: "target/trigger-lanes.png" });
+  await btn("Review change").click();
+  const modal = page.getByRole("dialog", { name: "Review assistant change" });
+  for (const branch of ["development", "master"])
+    await modal
+      .getByText("After merge · " + branch + " → Release verified?", {
+        exact: true,
+      })
+      .waitFor();
+  await modal.getByRole("checkbox").check();
+  await btn("Apply changes").click();
+  await modal.waitFor({ state: "hidden" });
+  await page.reload();
+  await page.setViewportSize({ width: 390, height: 825 });
+  for (const branch of ["development", "master"]) await lane(branch).waitFor();
+  assert(
+    await page.evaluate(
+      () => document.documentElement.scrollWidth <= innerWidth + 1,
+    ),
+  );
+  assert.equal(
+    JSON.parse((await snapshot()).projects[0].graph).merged.length,
+    2,
+  );
+});

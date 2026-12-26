@@ -119,3 +119,11 @@ Bir koşul 1–16 kural içerebilir. Tümünün veya herhangi birinin sağlanmas
 Önceki karar kuralı aynı sürüm, PR, commit ve zincirde, her giriş yolunda karşılaşılan adımın en son Yes veya No yanıtını okuyabilir. Koşuldan sonra yollar ortak bir adıma tekrar bağlanabilir. İlk kabulde etiket, başlık veya diğer bilgiler aynı SHA üzerinde değişebildiğinden koşul tekrar çalışır. Kendi başına bir etiket değişikliği akış başlatmaz.
 
 Bir adımın deneme sayacı aynı zincirde sıfırlanmaz. İç içe dönen iki yol birbirinin hakkını yenilemez. Normal bağlantılar döngüsüzdür ve bir yayın adımı hiçbir dönüş yolunda bulunamaz. 32 adım ve eski tek dönüşün üç tekrarına denk gelen üst sınır 128 adım çalıştırmasıdır. Motor kayıttan önce normal adım sayısına her dönüşte yeniden ulaşılabilecek adımlar için güvenli bir üst tahmin ekler. Ayrı dalların bütçeleri birlikte sayıldığından bu değer tek yürütmeden uzun olabilir.
+
+### Birden çok merge hedefi
+
+Workflow tek bir açık PR girişine ve sekize kadar farklı merge dalına bağlanabilir. Birden çok hedef aynı adımı paylaşabilir. Harita, açık PR ve her hedef dal için ayrı satır ve çalışma sayısı gösterir. Dallar tam adla eşleşir. Merge yolundan bildirim, yorum yayını ve taslak PR açılamaz.
+
+Farklı bir dal eklemek önceki hedefleri korur. Bir hedefi değiştirmek için aynı öneride eski dalı adıyla kaldırıp yenisini eklemek gerekir. Yönetici kaldırılan dalı onay ekranında görür. Başlamış zincirler ilk sürümleri ve merge commit’leriyle devam eder. Başarısız bir okuma ilgili dalın takip zamanını ilerletmez. Yeni veya yeniden eklenmiş dal açılış anından itibaren izlenir. Kapalı olduğu dönemdeki merge’ler çalıştırılmaz.
+
+Tek hedef eski nesne biçiminde, çoklu hedef liste biçiminde saklanır. Önceki sürümler çoklu hedef ve koşul kurallarını okuyamaz. Güncellemeden önce MergeYard servisini boşaltıp çevrimdışı yedek alın. Önceki sürümü açmak için o sürümün yedeğini ayrı bir boş dizine geri yükleyin.

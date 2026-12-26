@@ -601,11 +601,22 @@ pub fn workflow_change(
             ));
         }
         if json!(old.merged) != json!(flow.merged) {
+            for removed in old
+                .merged
+                .iter()
+                .filter(|m| !flow.merged.iter().any(|next| next.branch == m.branch))
+            {
+                impact.warnings.push(format!("Remove merge trigger for {}. Restoring it later starts from that time and skips intervening merges.",removed.branch));
+            }
             let merge = |f: &Flow| {
+                if f.merged.is_empty() {
+                    return "Off".to_owned();
+                }
                 f.merged
-                    .as_ref()
+                    .iter()
                     .map(|m| format!("{} · {}", m.branch, target(&f.steps, Some(&m.entry))))
-                    .unwrap_or_else(|| "Off".into())
+                    .collect::<Vec<_>>()
+                    .join(", ")
             };
             impact
                 .warnings

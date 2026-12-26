@@ -113,21 +113,16 @@ impl Store {
             .query_map([], |r| Ok((r.get(0)?, r.get(1)?)))?
             .collect()
     }
-    fn merge_window(&self, repo: &str) -> Result<Option<(String, String)>> {
-        self.0.lock().unwrap().query_row("SELECT branch,strftime('%Y-%m-%dT%H:%M:%SZ',since,'unixepoch') FROM merge_watch WHERE repo=?",[repo],|r|Ok((r.get(0)?,r.get(1)?))).optional()
+    fn merge_windows(&self, repo: &str) -> Result<Vec<Window>> {
+        let db = self.0.lock().unwrap();
+        db.prepare("SELECT branch,strftime('%Y-%m-%dT%H:%M:%SZ',since,'unixepoch') FROM merge_watch WHERE repo=? ORDER BY branch")?
+           .query_map([repo],|r|Ok((r.get(0)?,r.get(1)?)))?.collect()
     }
-    fn observe(
-        &self,
-        repo: &str,
-        version: i64,
-        window: Option<(String, String)>,
-        prs: Option<(Vec<Value>, Vec<Value>)>,
-    ) -> Result<()> {
+    fn observe(&self, repo: &str, version: i64, poll: Poll) -> Result<()> {
         let mut db = self.0.lock().unwrap();
         let tx = db.transaction()?;
         let Some((seeded,publish))=tx.query_row("SELECT seeded,publish FROM policies JOIN projects USING(repo) WHERE repo=? AND enabled AND version=?",params![repo,version],|r|Ok((r.get::<_,bool>(0)?,r.get::<_,bool>(1)?))).optional()? else{return Ok(())};
-        let error = prs
-            .is_none()
+        let error = (poll.open.is_none() || poll.closed.iter().any(|(_, items)| items.is_none()))
             .then_some("Cannot sync pull requests. Check GitHub access.");
         if tx.execute(
             "UPDATE policies SET error=? WHERE repo=? AND error IS NOT ?",
@@ -136,24 +131,38 @@ impl Store {
         {
             tx.execute("INSERT INTO events(run) VALUES(NULL)", [])?;
         }
-        if let Some((prs, closed)) = prs {
+        let opened = poll.open.is_some();
+        if opened || !poll.closed.is_empty() {
+            let prs = poll.open.unwrap_or_default();
+            let mut closed = Vec::new();
+            for ((branch, since), items) in &poll.closed {
+                // A failed read or concurrent trigger removal affects only this branch.
+                let Some(items) = items else { continue };
+                if tx.execute("UPDATE merge_watch SET since=max(since,unixepoch()-600) WHERE repo=? AND branch=? AND since=unixepoch(?)",params![repo,branch,since])?==0 {
+                    continue;
+                }
+                for item in items {
+                    if item["base"]["ref"] == *branch
+                        && item["merged_at"]
+                            .as_str()
+                            .is_some_and(|t| t >= since.as_str())
+                    {
+                        closed.push((item, Some(branch)));
+                    }
+                }
+            }
             let open_enabled=tx.query_row("SELECT json_extract(body,'$.entry')<>'' FROM workflows WHERE repo=? ORDER BY version DESC LIMIT 1",[repo],|r|r.get::<_,bool>(0)).optional()?.unwrap_or(false);
-            if let Some((branch,since))=&window && tx.execute("UPDATE merge_watch SET since=max(since,unixepoch()-600) WHERE repo=? AND branch=? AND since=unixepoch(?)",params![repo,branch,since])?==0{return Ok(())}
             let (revision,excluded)=tx.query_row("SELECT revision,excluded FROM scopes WHERE repo=? ORDER BY revision DESC LIMIT 1",[repo],|r|Ok((r.get::<_,i64>(0)?,r.get::<_,String>(1)?))).optional()?.unwrap_or((1,String::new()));
             // Only a complete, successful open-PR poll may retire pending results.
             // Post-merge runs use a different trigger and keep their own lifetime.
             let open: Option<Vec<u64>> = prs.iter().map(|pr| pr["number"].as_u64()).collect();
-            if let Some(open) = open {
+            if opened && let Some(open) = open {
                 tx.execute("UPDATE runs SET state='Superseded',updated=unixepoch(),result='Pull request is no longer open.'
                     WHERE repo=? AND state IN ('Trial ready','Awaiting approval','Waiting') AND id IN(SELECT run FROM automatic) AND id NOT IN(SELECT run FROM merged)
                     AND number NOT IN (SELECT value FROM json_each(?))",
                     params![repo,serde_json::json!(open).to_string()])?;
             }
-            for (pr, merged) in prs
-                .into_iter()
-                .map(|p| (p, false))
-                .chain(closed.into_iter().map(|p| (p, true)))
-            {
+            for (pr, branch) in prs.iter().map(|p| (p, None)).chain(closed) {
                 let (Some(n), Some(sha), Some(base)) = (
                     pr["number"].as_u64(),
                     pr["head"]["sha"].as_str(),
@@ -169,15 +178,7 @@ impl Store {
                     continue;
                 }
                 if tx.query_row("SELECT EXISTS(SELECT 1 FROM proposals WHERE repo=? AND (branch=? OR tip=? OR remote=?))",params![repo,pr["head"]["ref"].as_str(),sha,n],|r|r.get::<_,bool>(0))?{continue}
-                let (sha, base) = if merged {
-                    let Some((branch, since)) = &window else {
-                        continue;
-                    };
-                    if pr["base"]["ref"] != *branch
-                        || pr["merged_at"].as_str().is_none_or(|t| t < since.as_str())
-                    {
-                        continue;
-                    }
+                let (sha, base) = if branch.is_some() {
                     let Some(tip) = pr["merge_commit_sha"]
                         .as_str()
                         .filter(|v| v.len() == 40 && v.bytes().all(|b| b.is_ascii_hexdigit()))
@@ -222,15 +223,19 @@ impl Store {
                 )?;
                 tx.execute(
                     "INSERT INTO automatic(run,base,version,publish) VALUES(?,?,?,?)",
-                    params![id, base, version, publish],
+                    params![id, base, version, publish && branch.is_none()],
                 )?;
-                if merged && let Some((branch, _)) = &window {
+                if let Some(branch) = branch {
                     tx.execute("INSERT INTO merged VALUES(?,?)", params![id, branch])?;
                 }
                 crate::workflow::begin(&tx, id, repo)?;
             }
-            tx.execute("INSERT INTO github_sync VALUES(?,unixepoch()) ON CONFLICT(repo) DO UPDATE SET success=excluded.success",[repo])?;
-            tx.execute("UPDATE policies SET seeded=1 WHERE repo=?", [repo])?;
+            if error.is_none() {
+                tx.execute("INSERT INTO github_sync VALUES(?,unixepoch()) ON CONFLICT(repo) DO UPDATE SET success=excluded.success",[repo])?;
+            }
+            if opened {
+                tx.execute("UPDATE policies SET seeded=1 WHERE repo=?", [repo])?;
+            }
         }
         if !seeded && error.is_none() {
             tx.execute("INSERT INTO events(run) VALUES(NULL)", [])?;
@@ -378,18 +383,19 @@ async fn publish(client: &Client, db: &Store, e: Effect) -> Result<()> {
     }
     Ok(())
 }
-async fn poll(
-    client: &Client,
-    repo: &str,
-    window: Option<&(String, String)>,
-) -> Option<(Vec<Value>, Vec<Value>)> {
-    let open = pages(client, repo, None).await?;
-    let closed = if window.is_some() {
-        pages(client, repo, window).await?
-    } else {
-        vec![]
-    };
-    Some((open, closed))
+type Window = (String, String);
+struct Poll {
+    open: Option<Vec<Value>>,
+    closed: Vec<(Window, Option<Vec<Value>>)>,
+}
+async fn poll(client: &Client, repo: &str, windows: Vec<Window>) -> Poll {
+    let open = pages(client, repo, None).await;
+    let mut closed = vec![];
+    for window in windows {
+        let changes = pages(client, repo, Some(&window)).await;
+        closed.push((window, changes));
+    }
+    Poll { open, closed }
 }
 async fn pages(
     client: &Client,
@@ -466,10 +472,10 @@ pub async fn work(db: Store) {
                 {
                     continue;
                 }
-                let Ok(window) = db.merge_window(&repo) else {
+                let Ok(window) = db.merge_windows(&repo) else {
                     continue;
                 };
-                let prs = poll(&client, &repo, window.as_ref()).await;
+                let results = poll(&client, &repo, window).await;
                 let delay = if cfg!(debug_assertions) && setting("MERGEYARD_FIXTURE_URL").is_some()
                 {
                     1
@@ -477,7 +483,7 @@ pub async fn work(db: Store) {
                     120
                 };
                 next.insert(repo.clone(), (version, now + Duration::from_secs(delay)));
-                if db.observe(&repo, version, window, prs).is_err() {
+                if db.observe(&repo, version, results).is_err() {
                     eprintln!("Could not record pull request sync")
                 }
             }

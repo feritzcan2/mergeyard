@@ -1,6 +1,7 @@
 pub(crate) mod condition;
 pub(crate) mod inputs;
 pub(crate) mod library;
+pub(crate) mod merge_triggers;
 pub(crate) mod prompt;
 pub(crate) mod trials;
 use crate::{
@@ -93,8 +94,12 @@ pub struct Merge {
 #[derive(Clone, Deserialize, Serialize)]
 #[serde(deny_unknown_fields)]
 pub struct Flow {
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub(crate) merged: Option<Merge>,
+    #[serde(
+        default,
+        with = "merge_triggers",
+        skip_serializing_if = "Vec::is_empty"
+    )]
+    pub(crate) merged: Vec<Merge>,
     pub(crate) entry: String,
     pub(crate) steps: Vec<Step>,
 }
@@ -170,7 +175,19 @@ impl Flow {
                 "Use 1–32 steps and choose an existing step for each trigger.",
             ));
         }
-        if let Some(m) = &self.merged {
+        let mut branches = HashSet::new();
+        if self.merged.len() > 8 {
+            return Err(Problem::invalid(
+                "Choose up to eight target branches for merge triggers.",
+            ));
+        }
+        for m in &self.merged {
+            if !branches.insert(m.branch.as_str()) {
+                return Err(Problem::invalid(format!(
+                    "There is already a merge trigger for “{}”.",
+                    m.branch
+                )));
+            }
             let merged = self.reachable([m.entry.as_str()], None);
             if m.branch.is_empty()
                 || m.branch.len() > 200
@@ -565,11 +582,18 @@ fn bind(
     Ok(())
 }
 pub fn sync_trigger(tx: &Transaction<'_>, repo: &str) -> rusqlite::Result<()> {
-    let branch=tx.query_row("SELECT json_extract(body,'$.merged.branch') FROM workflows JOIN policies USING(repo) WHERE repo=? AND enabled ORDER BY workflows.version DESC LIMIT 1",[repo],|r|r.get::<_,Option<String>>(0)).optional()?.flatten();
-    if let Some(branch) = branch {
-        tx.execute("INSERT INTO merge_watch VALUES(?,?,unixepoch()) ON CONFLICT(repo) DO UPDATE SET branch=excluded.branch,since=excluded.since WHERE branch<>excluded.branch",params![repo,branch])?;
-    } else {
-        tx.execute("DELETE FROM merge_watch WHERE repo=?", [repo])?;
+    let branches=tx.query_row("SELECT body FROM workflows JOIN policies USING(repo) WHERE repo=? AND enabled ORDER BY workflows.version DESC LIMIT 1",[repo],|r|r.get::<_,String>(0))
+        .optional()?.map(decode).transpose()?.map(|f| f.merged.into_iter().map(|m|m.branch).collect::<Vec<_>>()).unwrap_or_default();
+    // Keep the existing cursors of all unchanged branches across graph edits.
+    tx.execute(
+        "DELETE FROM merge_watch WHERE repo=? AND branch NOT IN (SELECT value FROM json_each(?))",
+        params![repo, serde_json::json!(&branches).to_string()],
+    )?;
+    for branch in branches {
+        tx.execute(
+            "INSERT OR IGNORE INTO merge_watch VALUES(?,?,unixepoch())",
+            params![repo, branch],
+        )?;
     }
     Ok(())
 }
@@ -580,15 +604,16 @@ pub fn begin(tx: &Transaction<'_>, id: i64, repo: &str) -> rusqlite::Result<()> 
         |r| Ok((r.get(0)?, r.get(1)?)),
     )?;
     let flow = decode(body)?;
-    let merged = tx.query_row(
-        "SELECT EXISTS(SELECT 1 FROM merged WHERE run=?)",
-        [id],
-        |r| r.get::<_, bool>(0),
-    )?;
-    let entry = if merged {
+    let branch = tx
+        .query_row("SELECT branch FROM merged WHERE run=?", [id], |r| {
+            r.get::<_, String>(0)
+        })
+        .optional()?;
+    let entry = if let Some(branch) = branch {
         &flow
             .merged
-            .as_ref()
+            .iter()
+            .find(|m| m.branch == branch)
             .ok_or(rusqlite::Error::InvalidQuery)?
             .entry
     } else {
@@ -898,7 +923,7 @@ impl ProfileEdit {
             let flow = Flow {
                 entry: s.id.clone(),
                 steps: vec![s],
-                merged: None,
+                merged: vec![],
             };
             if !flow.valid() {
                 return Err(Problem::invalid(
