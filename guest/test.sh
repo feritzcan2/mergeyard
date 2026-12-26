@@ -96,7 +96,7 @@ failed=sum(int(n.get('failed','0')) for n in counts)
 if passed+failed==0 or int(sys.argv[2])!=0 and failed==0: raise SystemExit('Test execution incomplete. Check the selected project.')
 group=pathlib.Path('/proc/self/cgroup').read_text().strip().split('::')[-1]
 peak=pathlib.Path('/sys/fs/cgroup') / group.lstrip('/') / 'memory.peak'
-if peak.exists(): print('Peak MiB:', int(peak.read_text())//1048576+1)
+if peak.exists(): print('Peak MiB:', (int(peak.read_text())+1048575)//1048576)
 print('Failed test results:' if failed else 'Verified test results:',failed or passed)
 if failed: sys.exit(10)
 PYTEST

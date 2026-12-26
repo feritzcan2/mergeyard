@@ -351,6 +351,23 @@ Sunucuda proje izninden `src/` kaldırılınca yalnız `tests/` kaldı. Kapsam d
 
 Mac sınaması geçici kaynak kopyasından üretilen, yerel ad-hoc imzalı bir debug penceresi kullandı. Başlangıç ve sonuç bildirimi için test sürücüsü eklenen pencere gerçek WKWebView ve değişmemiş web arayüzüyle geçici test motoruna bağlandı. Üretim kabuğuna test kodu eklenmedi. Bu senaryo paket imzasını, dağıtılan gezinme kuralını veya gerçek bir sağlayıcının Türkçe yorumu nasıl yaptığını sınamaz.
 
+### P16–P19 · Nucleus örneğiyle sıra etkisi ve iptal
+
+Fable 900b9a35-fc29-4a90-afa5-51efd167f95b. Apple M4 ve 16 GiB ana bellekte, Lima VZ üzerinde 4 vCPU, 8 GiB Ubuntu ARM64 misafiri ve .NET 10.0.302 kullanıldı. Nucleus cb626e35dd2845284dbccbbfe723da1a6ae47c0a sürümündeki ApiKey test projesi ve kaynak bağımlılıklarıyla ölçüldü. Arşiv 24 proje, 1133 C# dosyası ve dört kök yapılandırması içerdi. Diğer test projeleri ve kaynak dışı varlıklar kapsam dışı. İlk çalışmada yerel özel paket sunucusundan beş paket indirildi.
+
+Her satırda duran VM açıldı, üç iş tamamlandı. Süre VM açılışını ve 500 ms aralıklı motor yoklamasını içerir. İş sınırı sırayla 1, 3, 3 ve 1 seçildi. Bellek sütunu birim dışından örneklenen en yüksek çalışma kümesinin iş başına MiB değerlerini gösteriyor.
+
+| Sıra | Sınır | Süre (s) | Çalışma kümesi (MiB) | Misafir örneği | En çok eşzamanlı birim |
+| --- | ---: | ---: | --- | ---: | ---: |
+| 1 | 1 | 197,95 | 879, 918, 918 | 86 | 1 |
+| 2 | 3 | 94,58 | 833, 864, 846 | 42 | 3 |
+| 3 | 3 | 96,19 | 849, 835, 835 | 42 | 3 |
+| 4 | 1 | 198,34 | 918, 889, 918 | 82 | 1 |
+
+On iki işin tamamında onar test geçti. Her üçlüde özel kaynakta 15 doğrulanmış önbellek isabeti ve sıfır yeni paket indirmesi görüldü. Genel NuGet trafiği bu sayaçlarda yoktur. Her etkin işin misafirdeki memory.max değeri motorun 2048 MiB tahsisiyle eşleşti. Dosya önbelleği dahil cgroup tepe değeri 2048 MiB oldu. Önceki sürümün tam MiB değerlerini bir fazla gösteren yuvarlaması düzeltildi. Misafirde çalışan birimler, motorun gördüğü en yüksek sayıdan bağımsız olarak yaklaşık iki saniyede bir sayıldı. Örnekler arasındaki çok kısa değişimler ölçülmedi.
+
+Son üçlüde işler birlikte çalışırken 17 numaralı işe iptal gönderildi. Son durum Cancelled, karar boş, CPU ve bellek kaydı yoktu. Komşu iki iş de onar test geçti. Tüm rezervasyonlar kalktı ve VM durdu. İptal anındaki kesin derleme alt aşaması ölçülmedi. Bu tek iş yükü için gözlenen süreler farklı projelere genellenemez.
+
 ### Kalan kabul çalışması
 
 - [x] Son workflow haritasını ve önceki sürümde kalan işlerin görünürlüğünü denetle.
@@ -359,7 +376,7 @@ Mac sınaması geçici kaynak kopyasından üretilen, yerel ad-hoc imzalı bir d
 - [x] Aşama 7 için çevrimdışı yedekleme, doğrulama ve boş hedefe geri yükleme. Mevcut veri ve önceki ürün dizinleri korunmalı.
 - [x] P12 ve P18 için fork, sırların ayrılması, özel paket iptali, ön hazırlık ve aynı hedefe yazan iki işi denetle.
 - [x] P13 için Mac güncellemesini, iki projeyi ve yalnız motor sürecini duraklatmayı doğrula.
-- [ ] P16–P19 için kalıcı Nucleus betiğiyle seri ve paralel iş sürelerini ve bellek kullanımını karşılaştır.
+- [x] P16–P19 için kalıcı Nucleus betiğiyle seri ve paralel iş sürelerini ve bellek kullanımını karşılaştır.
 - [x] Mac WebView üzerinde P21 ve P22 konuşma akışını doğrula ve uygulama imzasının kapsamını açıkla.
 - [ ] P23A · İlk kurulum ve Connections üzerinden iki sağlayıcıda ayrı ayrı giriş, iptal, yeniden deneme, süre aşımı, yeniden açılış ve bağlantı kesme. Başka cihazın veya viewer’ın giriş işlemini göremediğini ve tamamlayamadığını doğrula.
 - [ ] P23B · Her abonelikle anahtar girmeden bir Assistant mesajı ve yayınsız PR denemesi çalıştır. Kota, geçersiz hesap ve bağlantı kaybında ücretli API’ye veya diğer hesaba geçilmediğini doğrula.

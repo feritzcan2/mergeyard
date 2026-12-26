@@ -94,7 +94,7 @@ node --test tests/slots.mjs
 MERGEYARD_WORKFLOW=proposal node --test tests/runner.mjs
 ```
 
-The optional Nucleus measurement uses a local checkout, Python 3, and a populated host NuGet package directory. The test archives the selected ApiKey test project's source dependencies at HEAD and compares three serial runs with three concurrent runs. It checks the test count, actual cgroup overlap, package requests, cancellation and clean shutdown. The sample excludes other projects, assets and untracked files. Use the measurement only for this workload.
+The optional Nucleus measurement uses a local checkout, Python 3, and a populated host NuGet package directory. The test archives the selected ApiKey test project's source dependencies at HEAD and runs four batches of three jobs with limits of 1, 3, 3 and 1. It checks the test count, actual cgroup overlap, package requests, cancellation and clean shutdown. The sample excludes other projects, assets and untracked files. Use the measurement only for this workload.
 
 ```sh
 MERGEYARD_SAMPLE_REPO=/path/to/Nucleus MERGEYARD_LOAD=1 node --test tests/runner.mjs
