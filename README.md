@@ -8,6 +8,12 @@ Use an Apple Silicon Mac. Open MergeYard.dmg, copy MergeYard to Applications and
 
 The app starts a separate engine. Closing the window keeps the engine running. In Health, choose **Stop after active jobs** before updating. Once the engine exits, close the app and open the new copy. Each build keeps its engine and Lima tools under ~/Library/Application Support/MergeYard/runtime. An older build can continue using its files while jobs finish.
 
+### Personal accounts on this Mac
+
+The local Mac preview offers **Claude subscription** through the installed Claude Code program and **ChatGPT subscription** through Codex. In **Connections**, choose **Sign in**, finish the official program's sign-in in your browser and check the account and plan before choosing **Use this account**. Use **Disconnect** to switch accounts. The pilot checks Claude Code 2.1.358 or a later patch in 2.1 and Codex 0.180.x. It uses a private configuration directory for each account and keeps these directories out of database backups.
+
+A lost or incompatible program may prevent sign-out. Reinstall a compatible version to disconnect. **Remove local profile** deletes the local directory only. Check the provider for a remaining session. Signing out of MergeYard or revoking the device also asks the official program to disconnect its private profile. If cleanup fails twice, fix the program and restart the engine to retry. The personal account controls are unavailable on a team server.
+
 ## Linux preview
 
 Use a regular systemd user on Linux with glibc 2.35 or later. Ubuntu 24.04 was tested on ARM64 and in an emulated x86_64 guest. On ARM64 with KVM, a 4-vCPU, 8 GiB guest ran .NET, Testcontainers and three concurrent jobs. Ubuntu on ARM64 needed ipxe-qemu in addition to QEMU and its UEFI firmware. x86_64 KVM is still unverified. Use the dashboard and read-only review on systems without a verified runner.
@@ -82,6 +88,13 @@ MERGEYARD_TEST_WEBVIEW=1 node --test tests/identity-browser.mjs
 ```
 
 This compares Chrome with a temporary ad-hoc signed debug copy of the Mac window. The test copy injects the browser driver and reports its result through a navigation handler. Both windows use isolated test data and local GitHub and model responses.
+
+After the same debug build, test the personal account interface with fake programs in an isolated home. The second test only checks whether installed programs recognize empty, temporary profiles as signed out. Neither command signs in to a real account.
+
+```sh
+MERGEYARD_TEST_WEBVIEW=1 node --test tests/subscriptions-browser.mjs
+node --test tests/installed-accounts.mjs
+```
 
 ### Optional runner tests
 

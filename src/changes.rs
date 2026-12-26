@@ -246,7 +246,7 @@ impl Change {
     }
 }
 
-pub(crate) fn verify_admin(tx: &Transaction<'_>, device: &str) -> Result<()> {
+pub(crate) fn verify_admin(tx: &rusqlite::Connection, device: &str) -> Result<()> {
     if !tx.query_row("SELECT EXISTS(SELECT 1 FROM devices WHERE device=? AND role='admin' AND pending=0 AND revoked IS NULL AND expires>unixepoch())",[device],|r|r.get::<_,bool>(0))? {
         return Err(Problem::forbidden());
     }

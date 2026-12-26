@@ -15,27 +15,30 @@ pub struct Access {
     pub role: String,
     pub repo: Option<String>,
     #[serde(skip)]
-    pub expires: Instant,
+    pub(crate) profile: String,
 }
 impl Access {
-    pub fn owner() -> Self {
-        Self {
-            device: uuid::Uuid::new_v4().to_string(),
-            name: "Server administrator".into(),
-            role: "admin".into(),
-            repo: None,
-            expires: Instant::now() + Duration::from_secs(120),
-        }
-    }
     pub fn admin(&self) -> bool {
         self.role == "admin"
     }
 }
-pub fn issue(set: &Tickets, user: Access) -> String {
+// This flag is chosen by the local Unix listener. A console ticket, an
+// invitation or an HTTP field can never opt into the desktop's accounts.
+pub struct Ticket {
+    pub expires: Instant,
+    desktop: bool,
+}
+pub fn issue(set: &Tickets, desktop: bool) -> String {
     let code = uuid::Uuid::new_v4().simple().to_string();
     let mut tickets = set.lock().unwrap();
     tickets.retain(|_, entry| entry.expires > Instant::now());
-    tickets.insert(code.clone(), user);
+    tickets.insert(
+        code.clone(),
+        Ticket {
+            expires: Instant::now() + Duration::from_secs(120),
+            desktop,
+        },
+    );
     code
 }
 use rusqlite::{OptionalExtension, params};
@@ -47,13 +50,55 @@ fn digest(secret: &str) -> Vec<u8> {
 pub fn exchange(
     app: &App,
     code: &str,
-    owner: Option<Access>,
+    owner: Option<Ticket>,
 ) -> rusqlite::Result<Option<(String, i64)>> {
     let token = uuid::Uuid::new_v4().simple().to_string();
     let mut db = app.db.0.lock().unwrap();
     let tx = db.transaction()?;
-    let ttl = if let Some(user) = owner {
-        tx.execute("INSERT INTO devices(device,name,role,digest,pending,expires) VALUES(?,?,'admin',?,0,unixepoch()+43200)",params![user.device,user.name,digest(&token)])?;
+    let ttl = if let Some(ticket) = owner {
+        // Reopening the local shell renews the browser token, never a
+        // revoked identity. A fresh session after expiry keeps just the
+        // confirmed account profile. Expired workflow approvals stay expired.
+        let prior = if ticket.desktop {
+            tx.query_row(
+                "SELECT device,profile,expires>unixepoch() FROM desktop JOIN devices USING(device)
+                WHERE role='admin' AND revoked IS NULL AND pending=0",
+                [],
+                |r| {
+                    Ok((
+                        r.get::<_, String>(0)?,
+                        r.get::<_, String>(1)?,
+                        r.get::<_, bool>(2)?,
+                    ))
+                },
+            )
+            .optional()?
+        } else {
+            None
+        };
+        if let Some((device, _, true)) = &prior {
+            tx.execute(
+                "UPDATE devices SET digest=?,expires=unixepoch()+43200 WHERE device=?",
+                params![digest(&token), device],
+            )?;
+        } else {
+            let device = uuid::Uuid::new_v4().to_string();
+            let name = if ticket.desktop {
+                "This Mac"
+            } else {
+                "Server administrator"
+            };
+            tx.execute("INSERT INTO devices(device,name,role,digest,pending,expires) VALUES(?,?,'admin',?,0,unixepoch()+43200)",params![device,name,digest(&token)])?;
+            if ticket.desktop {
+                let profile = prior
+                    .map(|p| p.1)
+                    .unwrap_or_else(|| uuid::Uuid::new_v4().to_string());
+                tx.execute(
+                    "INSERT OR REPLACE INTO desktop(id,device,profile) VALUES(1,?,?)",
+                    params![device, profile],
+                )?;
+            }
+        }
         43200
     } else {
         if tx.execute("UPDATE devices SET pending=0,digest=?,expires=unixepoch()+2592000 WHERE pending=1 AND role='viewer' AND digest=? AND expires>unixepoch() AND revoked IS NULL",params![digest(&token),digest(code)])?==0{return Ok(None)}
@@ -67,7 +112,7 @@ pub fn current(app: &App, token: &str) -> Option<Access> {
     if token.len() != 32 {
         return None;
     }
-    app.db.0.lock().unwrap().query_row("SELECT device,name,role,repo FROM devices WHERE pending=0 AND digest=? AND revoked IS NULL AND expires>unixepoch()",[digest(token)],|r|Ok(Access{device:r.get(0)?,name:r.get(1)?,role:r.get(2)?,repo:r.get(3)?,expires:Instant::now()})).optional().ok().flatten()
+    app.db.0.lock().unwrap().query_row("SELECT device,name,role,repo,coalesce(desktop.profile,device) FROM devices LEFT JOIN desktop USING(device) WHERE pending=0 AND digest=? AND revoked IS NULL AND expires>unixepoch()",[digest(token)],|r|Ok(Access{device:r.get(0)?,name:r.get(1)?,role:r.get(2)?,repo:r.get(3)?,profile:r.get(4)?})).optional().ok().flatten()
 }
 pub async fn invite(
     State(app): State<App>,

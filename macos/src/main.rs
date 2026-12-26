@@ -57,7 +57,11 @@ fn connect() -> io::Result<(Url, String, bool)> {
             .spawn()?;
     }
     for _ in 0..100 {
-        if let Ok(stream) = UnixStream::connect(&path) {
+        // The separately scoped ticket keeps the native window's accounts
+        // across launches. A previous engine only supports console pairing.
+        let native = path.with_file_name("desktop.sock");
+        if let Ok(stream) = UnixStream::connect(if native.try_exists()? { &native } else { &path })
+        {
             stream.set_read_timeout(Some(Duration::from_secs(2)))?;
             let mut line = String::new();
             stream.take(512).read_to_string(&mut line)?;

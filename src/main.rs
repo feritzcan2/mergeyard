@@ -1,5 +1,5 @@
 mod access;
-use access::{Access, issue};
+use access::{Access, Ticket, issue};
 mod agents;
 mod api;
 mod assignments;
@@ -19,6 +19,7 @@ mod review;
 mod runner;
 mod slack;
 mod store;
+mod subscriptions;
 mod workflow;
 use axum::{
     Json, Router,
@@ -43,7 +44,7 @@ async fn drain() -> StatusCode {
     DRAIN.store(true, std::sync::atomic::Ordering::Release);
     StatusCode::NO_CONTENT
 }
-type Tickets = Arc<Mutex<HashMap<String, Access>>>;
+type Tickets = Arc<Mutex<HashMap<String, Ticket>>>;
 #[derive(Clone)]
 struct App {
     db: store::Store,
@@ -164,7 +165,7 @@ where
     F: Future<Output = ()> + Send + 'static,
 {
     let _lock = platform::prepare()?;
-    let socket = platform::socket()?;
+    let socket = platform::socket("control.sock")?;
     let listener = platform::listen().await?;
     let local = format!("http://{}", listener.local_addr()?);
     let origin = env::var("MERGEYARD_ORIGIN").unwrap_or_else(|_| local.clone());
@@ -183,12 +184,22 @@ where
         conversations: Default::default(),
         db: store::Store::open().map_err(std::io::Error::other)?,
     };
+    if cfg!(target_os = "macos") && local == app.origin {
+        let tickets = app.tickets.clone();
+        let desktop = platform::socket("desktop.sock")?;
+        tokio::spawn(platform::pair(desktop, origin.clone(), move || {
+            issue(&tickets, true)
+        }));
+    }
     let tickets = app.tickets.clone();
     tokio::spawn(platform::pair(socket, origin, move || {
-        issue(&tickets, Access::owner())
+        issue(&tickets, false)
     }));
     tokio::spawn(platform::disk_monitor());
     let mut workers = tokio::task::JoinSet::new();
+    if cfg!(target_os = "macos") && local == app.origin {
+        workers.spawn(subscriptions::maintain(app.db.clone()));
+    }
     workers.spawn(run(app.db.clone()));
     workers.spawn(slack::work(app.db.clone()));
     workers.spawn(publication::work(app.db.clone()));
@@ -197,6 +208,7 @@ where
     }
     platform::listen_for_drain()?;
     let router = Router::new()
+        .merge(subscriptions::routes(local == app.origin))
         .route("/api/v1/drain", post(drain))
         .route(
             "/api/v1/slack/requests/{id}/retry",

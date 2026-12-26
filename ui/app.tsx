@@ -1,4 +1,5 @@
 import { RunChain } from "./RunChain";
+import { Subscriptions } from "./Subscriptions";
 import { WorkflowDraft } from "./WorkflowDraft";
 import {
   ProjectAssistant,
@@ -782,6 +783,9 @@ function App() {
                 )}
               </div>
             )}
+            {admin && !projects.length && !runs.length ? (
+              <Subscriptions signedOut={() => setSigned(false)} />
+            ) : null}
             {!list.length && (
               <Empty
                 icon={<Icon n={0} />}
@@ -1466,6 +1470,7 @@ function App() {
         )}
         {page === 5 && admin && (
           <>
+            <Subscriptions signedOut={() => setSigned(false)} />
             <div className="bar">Server connections</div>
             <article>
               <div>
