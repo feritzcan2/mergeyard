@@ -422,7 +422,9 @@ async fn execute<M: Machine>(db: &Store, t: &Task) -> Result<(String, bool), Str
     if let Some(s) = writer {
         db.check_draft_access(s.actor.as_deref(), &s.path)?;
         db.progress(id, "Preparing a source change")?;
-        let evidence=db.0.lock().unwrap().query_row("SELECT COALESCE((SELECT result FROM runs JOIN bindings ON id=parent WHERE run=?),'')",[id],|r|r.get::<_,String>(0)).map_err(|_|"Cannot read previous step")?;
+        let evidence = db
+            .inputs(id, s)
+            .map_err(|_| "Cannot read selected step results")?;
         edits.push(crate::edits::propose(&t.job, s, &sha, &edits, &evidence).await?);
     }
     db.check_draft(&edits)?;

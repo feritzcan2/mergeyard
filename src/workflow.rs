@@ -1,3 +1,4 @@
+mod inputs;
 pub(crate) mod library;
 use crate::{
     App,
@@ -33,6 +34,8 @@ pub struct Origin {
 #[derive(Clone, Deserialize, Serialize, Debug)]
 #[serde(deny_unknown_fields)]
 pub struct Step {
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub inputs: Vec<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub actor: Option<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -217,6 +220,7 @@ impl Flow {
         }) && (self.entry.is_empty() || self.visit(&self.entry, &mut HashSet::new(), &mut done))
             && self.valid_retry(&mut done)
             && done.len() == self.steps.len()
+            && self.valid_inputs()
     }
     // Ordinary edges stay acyclic. A single optional No detour may lead back
     // to the check. A publishing step cannot participate in a loop.
@@ -645,6 +649,7 @@ pub async fn profile(State(app): State<App>, Json(data): Json<ProfileEdit>) -> S
         {
             return StatusCode::BAD_REQUEST;
         }
+        s.inputs.clear();
         s.origin = None;
         s.identity = None;
         s.name = data.name.clone();

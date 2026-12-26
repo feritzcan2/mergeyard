@@ -3,6 +3,7 @@ import { useState } from "react";
 import "./workflow.css";
 export type Profile = { name: string; version: number; body: string };
 export type Step = {
+  inputs?: string[];
   actor?: string;
   identity?: unknown;
   origin?: { name: string; version: number; linked?: boolean };
@@ -72,6 +73,24 @@ const kinds: Record<Step["agent"], string> = {
   notify: "Notification · Slack DM to PR author",
   proposal: "Action · Open draft PR",
 };
+function reachable(graph: Graph, target: string, skip?: string) {
+  const todo = [graph.entry, graph.merged?.entry],
+    seen = new Set<string>();
+  while (todo.length) {
+    const id = todo.pop();
+    if (!id || skip === id || seen.has(id)) continue;
+    if (id === target) return true;
+    seen.add(id);
+    const from = graph.steps.find((s) => s.id === id);
+    if (from)
+      todo.push(
+        from.yes ?? undefined,
+        from.no ?? undefined,
+        from.retry?.target,
+      );
+  }
+  return false;
+}
 function valid(graph: Graph) {
   const path = new Set<string>(),
     visited = new Set<string>();
@@ -163,7 +182,14 @@ function valid(graph: Graph) {
           if (s.no) branch.add(s.no);
         }
   }
-  return visited.size === graph.steps.length;
+  return (
+    visited.size === graph.steps.length &&
+    graph.steps.every((step) =>
+      (step.inputs ?? []).every(
+        (id) => id !== step.id && !reachable(graph, step.id, id),
+      ),
+    )
+  );
 }
 export function Workflow({
   project: p,
@@ -248,6 +274,7 @@ export function Workflow({
         .filter((s) => s.id !== id)
         .map((s) => ({
           ...s,
+          inputs: s.inputs?.filter((source) => source !== id),
           retry: s.retry?.target === id ? undefined : s.retry,
           yes: s.yes === id ? null : s.yes,
           no: s.no === id ? null : s.no,
@@ -537,6 +564,7 @@ export function Workflow({
                 value={s.agent}
                 onChange={(e) =>
                   modify(s.id, {
+                    inputs: [],
                     agent: e.target.value as Step["agent"],
                     actor: undefined,
                     identity: undefined,
@@ -765,7 +793,7 @@ export function Workflow({
                   />
                 </label>
                 <p>
-                  The model receives this file and the previous result. Later VM
+                  The model receives this file and selected inputs. Later VM
                   steps apply the draft to the same commit. Nothing is pushed.
                 </p>
               </>
@@ -834,6 +862,50 @@ export function Workflow({
                 />
               </label>
             )}
+            {(s.agent === "read" || s.agent === "write") &&
+              graph.steps.length > 1 && (
+                <details className="wfInputs">
+                  <summary>Previous results ({s.inputs?.length ?? 0})</summary>
+                  <small>
+                    Selected outputs go to the model. Only steps on every route
+                    here are available. Standalone trials omit prior results.
+                  </small>
+                  {graph.steps
+                    .filter((source) => source.id !== s.id)
+                    .map((source) => {
+                      const checked = !!s.inputs?.includes(source.id);
+                      const eligible =
+                        reachable(graph, s.id) &&
+                        !reachable(graph, s.id, source.id);
+                      return (
+                        <label className="wfCheck" key={source.id}>
+                          <input
+                            type="checkbox"
+                            checked={checked}
+                            disabled={
+                              !checked &&
+                              (!eligible || (s.inputs?.length ?? 0) >= 8)
+                            }
+                            onChange={(e) =>
+                              modify(s.id, {
+                                inputs: e.target.checked
+                                  ? [...(s.inputs ?? []), source.id]
+                                  : s.inputs?.filter((x) => x !== source.id),
+                              })
+                            }
+                          />
+                          {source.name}
+                          {["command", "dotnet"].includes(source.agent)
+                            ? " · command log"
+                            : ""}
+                          {checked && !eligible
+                            ? " · remove unavailable input"
+                            : ""}
+                        </label>
+                      );
+                    })}
+                </details>
+              )}
             {(s.agent === "command" || s.agent === "dotnet") && (
               <label className="wfCheck">
                 <input

@@ -31,6 +31,16 @@ pub fn setting(key: &str) -> Option<String> {
         }
     })
 }
+pub fn secrets() -> Vec<String> {
+    FIELDS
+        .iter()
+        .map(|(key, _)| *key)
+        .filter(|key| *key != "MERGEYARD_MODEL")
+        .chain(["MERGEYARD_NUGET_TOKEN"])
+        .filter_map(setting)
+        .filter(|v| !v.is_empty())
+        .collect()
+}
 pub fn summary() -> Value {
     json!(FIELDS.iter().map(|(key,label)|{
         let value=setting(key);

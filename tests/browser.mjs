@@ -148,6 +148,14 @@ test("browser — pair, trial, access problem and successful retry", async (t) =
     .selectOption({ label: "Verify invoices" });
   await pick(1);
   await page.getByLabel("Maximum retries").selectOption("2");
+  await pick(3);
+  await page.getByText("Previous results (0)").click();
+  await page
+    .getByRole("checkbox", { name: /Verify invoices.*command log/ })
+    .check();
+  assert(
+    await page.getByRole("checkbox", { name: "Check failures" }).isDisabled(),
+  );
   page.once("dialog", (dialog) => dialog.accept());
   await page.getByText("Save workflow").click();
   await page.getByText(/v2 · Automation off/).waitFor();
@@ -155,6 +163,7 @@ test("browser — pair, trial, access problem and successful retry", async (t) =
   await page.getByRole("button", { name: "Workflow", exact: true }).click();
   assert.equal(await page.getByLabel("Maximum retries").inputValue(), "2");
   await pick(3);
+  await page.getByText("Previous results (1)").waitFor();
   assert.equal(
     await page.getByLabel("Source path").inputValue(),
     "src/Invoice.cs",
