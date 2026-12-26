@@ -150,12 +150,15 @@ Reusable settings for Read, Write, .NET and custom commands are versioned. Workf
 
 Fable reviewed 5M. The original route.ts at 9a9cacd used project/kind/run tuples. New links use #/runs/local/<id> to prevent ambiguous numeric links from resolving by accident. Screen aliases and repository-based navigation work. Legacy record links, old filters and individual tool and agent identity mappings remain migration work. Local run links currently cover the recent snapshot. pnpm check, 5 Rust tests, 18 service and route tests and two Chrome tests passed.
 
-### 6A · Offline inventory
-
-Run the engine maintenance command `inspect-v68 DATA_ROOT` against a trusted offline copy containing state/state.v1.json. It reads schema 68, inventories the state tree, checks its digest twice, counts operation arrays, deduplicates history and honors checksDeleted. It does not open a destination, start a service, follow symlinks or read external account directories. The digest covers state only. Runtime markers are rejected. Offline provenance still has to be established separately. A stopped service can leave a stale runtime record.
-
-Fable reviewed 6A. Added per-project PR heads and published status SHAs, unknown publications, active and unclear operations, pending approvals and ambiguous repository hints. Quiescence covers recognized snapshot records, never proof that a separate daemon is stopped. An open task is only a hint about the PR state. Corrupt history, including a partial final line, stops the inventory for manual inspection. The inspector does not upgrade or repair data. Tests passed with synthetic fixtures and a private copy created by starting the 9a9cacd reference server, creating one project and stopping that test instance. No pilot data or services used.
-
 ### 6 — Temiz başlangıç (6A kararını değiştirir)
 
 Kullanıcı veri aktarımını iptal etti. Eski veriyi okuyan CLI komutu ve prova kaldırıldı. Eski uygulamanın verisine ve servisine dokunulmaz. Her kurulum kendi projelerini ve izinlerini yönetir. P14 boş kurulum ve başlangıç taraması, P15 bağımsız Linux kurulumu olarak güncellendi. pnpm check ve pnpm test geçti (5 Rust, 18 Node). P14 sahte GitHub ile doğrulandı.
+
+Fable reviewed the clean-start change. The dashboard warns about shared Slack apps and duplicate PR publication. P14 now exercises a failed second page, startup after seeding, and a commit arriving while monitoring was disabled.
+
+### 7A–C · Local distribution previews and orderly shutdown
+
+- Mac Apple Silicon. Apple Development signed DMG mounted and verified. Release smoke in a separate home checked the engine before and after sending SIGTERM to the shell. Packaged Lima 2.3.0 with Homebrew excluded from PATH started and stopped a fresh Ubuntu 24.04 ARM VM with no host mounts. Guest image came from the local Lima download cache. No Developer ID notarization or second Mac validation.
+- Linux. Zig cross-build for glibc 2.35 on x86_64 and aarch64. Ubuntu ARM64 guest on VZ verified user systemd install, pairing, blank snapshot, project creation, persistence, installation over a running service without PID change, and clean shutdown. No KVM or x86_64 execution evidence. Linux VM jobs remain unverified.
+- Fable reviewed 7A, 7B and 7C separately. Added guest agent, per-build engine and Lima copy, version notice, shutdown warning, and admin cancellation and pairing during shutdown. Health stops new work and joins workers. Active machines already call stop when the last reservation finishes. Service uses mixed termination with SIGUSR1 and a 75-minute timeout. A completed shutdown needs an explicit restart. No undo after drain starts. Previous Mac runtimes remain on disk.
+- Local tests passed with 5 Rust tests and 18 service and route tests, including drain during a manual assignment. Chrome trial and eight-tab tests also passed. Open work includes full Nucleus load and live provider tests, Linux KVM, Mac notarization and the remaining acceptance checks.

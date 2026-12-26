@@ -5,7 +5,8 @@ import assert from "node:assert/strict";
 import { setTimeout as delay } from "node:timers/promises";
 
 test("P03 P09 P14 — opt-in, restart after posting, cancellation and head race", async (t) => {
-  let head = "old",
+  let failSecondPage = true,
+    head = "old",
     pending = false,
     change = false,
     posts = [],
@@ -57,6 +58,15 @@ test("P03 P09 P14 — opt-in, restart after posting, cancellation and head race"
       }
       posts.push({ ...JSON.parse(raw), id: 5, user: { id: 42 } });
       return; // simulate a lost response after the remote mutation
+    }
+    if (failSecondPage && req.url.includes("/pulls?")) {
+      if (req.url.endsWith("&page=2")) {
+        res.statusCode = 503;
+        return send({});
+      }
+      return send(
+        Array.from({ length: 100 }, (_, i) => ({ ...pr, number: i + 1 })),
+      );
     }
     if (req.url.includes("/pulls?"))
       return send([
@@ -133,7 +143,13 @@ test("P03 P09 P14 — opt-in, restart after posting, cancellation and head race"
     },
   });
   await send("policy", { repo, watch: true, publish: true });
+  const incomplete = await wait((s) => s.projects[0].error);
+  assert(!incomplete.projects[0].seeded);
+  assert.equal(incomplete.runs.length, 1);
+  failSecondPage = false;
   assert.equal((await wait((s) => s.projects[0].seeded)).runs.length, 1);
+  api = await api.restart();
+  cookie = await pair();
   assert.deepEqual(posts, []);
   head = "second";
   await wait(() => posts.length > 0);
@@ -193,5 +209,9 @@ test("P03 P09 P14 — opt-in, restart after posting, cancellation and head race"
   });
   await wait((s) => s.problems.length === 0);
   await send("policy", { repo, watch: false, publish: false });
+  head = "while-disabled";
+  await send("policy", { repo, watch: true, publish: true });
+  const resumed = await wait((s) => s.projects[0].seeded);
+  assert.equal(resumed.runs.length, unresolved.runs.length);
   assert.equal(posts.length, 1);
 });

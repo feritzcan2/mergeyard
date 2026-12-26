@@ -659,7 +659,10 @@ async fn machine(db: Store, vm: String) {
         }
     }
     while !jobs.is_empty() {
-        if clean && let Ok(Some(task)) = db.reserve(&vm) {
+        if clean
+            && !crate::draining()
+            && let Ok(Some(task)) = db.reserve(&vm)
+        {
             jobs.spawn(run_slot(db.clone(), task));
             continue;
         }
@@ -681,6 +684,12 @@ pub async fn work(db: Store) {
     let mut running = std::collections::HashMap::<String, tokio::task::JoinHandle<()>>::new();
     loop {
         running.retain(|_, handle| !handle.is_finished());
+        if crate::draining() {
+            for handle in running.into_values() {
+                let _ = handle.await;
+            }
+            return;
+        }
         for vm in db.machines(false).unwrap_or_default() {
             if running.contains_key(&vm) {
                 continue;

@@ -256,7 +256,11 @@ async fn connect(db: &Store, app: &str, bot: &str) -> Result<(), ()> {
     status(db, "Connected", team).map_err(|_| ())?;
     let (ready, wait) = tokio::sync::oneshot::channel();
     let replies = async {
-        if wait.await.is_ok() {
+        let ready = tokio::select! {
+            r=wait=>r.is_ok(),
+            _=async{while !crate::draining(){tokio::time::sleep(Duration::from_millis(500)).await;}}=>false
+        };
+        if ready {
             replies::work(db, team, user, bot).await
         }
     };
@@ -315,7 +319,7 @@ pub async fn work(db: Store) {
             setting("MERGEYARD_SLACK_BOT_TOKEN"),
         )
     };
-    loop {
+    while !crate::draining() {
         let (Some(app), Some(bot)) = keys() else {
             let _ = status(&db, "Not connected", "");
             tokio::time::sleep(Duration::from_secs(3)).await;
@@ -333,7 +337,7 @@ pub async fn work(db: Store) {
         tokio::select! {
             _=changed=>continue,
             result=connect(&db,&app,&bot)=>{
-                if result.is_err(){
+                if result.is_err() && !crate::draining(){
                     let _=status(&db,"Disconnected","");
                     tokio::time::sleep(Duration::from_secs(10)).await;
                 }

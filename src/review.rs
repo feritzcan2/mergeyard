@@ -252,7 +252,7 @@ pub async fn work(db: Store) {
         .timeout(Duration::from_secs(90))
         .build()
         .unwrap();
-    loop {
+    while !crate::draining() {
         match db.claim() {
             Ok(Some(job)) => {
                 let result = tokio::select! {

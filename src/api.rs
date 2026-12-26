@@ -56,7 +56,7 @@ pub async fn events(State(app): State<App>, req: Request) -> impl IntoResponse {
         .unwrap_or(-1);
     let stream = async_stream::stream! {
        loop{
-         if crate::access::current(&app,&token).is_none(){break}
+         if crate::draining() || crate::access::current(&app,&token).is_none(){break}
          let Ok(cursor)=app.db.cursor() else{break};
          if last!=cursor{
              last=cursor;

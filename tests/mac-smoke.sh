@@ -3,7 +3,7 @@ set -euo pipefail
 export MERGEYARD_HOME=$(mktemp -d /private/tmp/mergeyard-mac.XXXXXX)
 export HOME=$MERGEYARD_HOME
 export MERGEYARD_HOME="$HOME/Library/Application Support/MergeYard"
-app=target/debug/MergeYard.app/Contents/MacOS
+app="${1:-target/debug/MergeYard.app}/Contents/MacOS"
 cleanup(){
  if [[ -n ${shell_pid:-} ]]; then kill "$shell_pid" 2>/dev/null || true; fi
  if [[ -n ${server_pid:-} ]]; then kill "$server_pid" 2>/dev/null || true; fi

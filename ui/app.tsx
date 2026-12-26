@@ -127,6 +127,7 @@ type Snapshot = Intake & {
     version: string;
     ram: number;
     cores: number;
+    draining: boolean;
     capacity: number;
     pending: number;
     active: number;
@@ -991,9 +992,9 @@ function App() {
                         if (
                           mode !== "off" &&
                           !confirm(
-                            "Start your saved workflow on configured pull request and merge events? " +
+                            "Start your saved workflow on configured pull request and merge events? When monitoring starts or resumes, existing PRs wait for a new commit. " +
                               (mode === "publish"
-                                ? "Configured steps may send Slack DMs, post PR comments or open approved draft PRs."
+                                ? "Configured steps may send Slack DMs, post PR comments or open approved draft PRs. Disable publication in other installations first to avoid duplicate comments."
                                 : "Results stay on this server."),
                           )
                         )
@@ -1131,10 +1132,30 @@ function App() {
                 </p>
                 <small>
                   Up to {snapshot.server.capacity} project VMs at once ·{" "}
-                  {snapshot.server.slots} reserved jobs
+                  {snapshot.server.slots} reserved jobs. Lower runner limits if
+                  other workloads share this host.
                 </small>
               </div>
               <button onClick={() => go(2)}>View runners</button>
+              <button
+                disabled={busy || snapshot.server.draining}
+                onClick={() => {
+                  if (
+                    confirm(
+                      "Stop after active jobs finish? PR monitoring and Slack will pause until you restart the server. Queued work will resume then.",
+                    )
+                  )
+                    send("drain", {}, () =>
+                      setError(
+                        "Finishing active jobs. Reopen MergeYard after shutdown.",
+                      ),
+                    );
+                }}
+              >
+                {snapshot.server.draining
+                  ? "Stopping after active jobs"
+                  : "Stop after active jobs"}
+              </button>
             </article>
             <article>
               <div>
@@ -1199,6 +1220,10 @@ function App() {
                   a separate token and explicit permission in the project and
                   workflow. Saved credentials are stored in owner-only files on
                   this server. Each applies to all configured projects.
+                </p>
+                <p>
+                  Use a dedicated Slack app. Sharing one with another
+                  installation can send requests to the wrong server.
                 </p>
               </div>
             </article>

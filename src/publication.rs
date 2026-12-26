@@ -413,11 +413,17 @@ pub async fn work(db: Store) {
         .unwrap();
     let mut next = std::collections::HashMap::new();
     loop {
+        if crate::draining() {
+            return;
+        }
         if crate::proposal::work(&db, &client).await.is_err() {
             eprintln!("Cannot record draft PR status");
         }
         if let Ok(items) = db.pending() {
             for e in items {
+                if crate::draining() {
+                    return;
+                }
                 if publish(&client, &db, e).await.is_err() {
                     eprintln!("Cannot record publication")
                 }
@@ -425,6 +431,9 @@ pub async fn work(db: Store) {
         }
         if let Ok(repos) = db.watched() {
             for (repo, version) in repos {
+                if crate::draining() {
+                    return;
+                }
                 let now = std::time::Instant::now();
                 if next
                     .get(&repo)

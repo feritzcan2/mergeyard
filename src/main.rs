@@ -31,6 +31,14 @@ use std::{
     sync::{Arc, Mutex},
     time::Instant,
 };
+static DRAIN: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
+fn draining() -> bool {
+    DRAIN.load(std::sync::atomic::Ordering::Acquire)
+}
+async fn drain() -> StatusCode {
+    DRAIN.store(true, std::sync::atomic::Ordering::Release);
+    StatusCode::NO_CONTENT
+}
 type Tickets = Arc<Mutex<HashMap<String, Access>>>;
 #[derive(Clone)]
 struct App {
@@ -48,6 +56,14 @@ fn cookie(req: &Request) -> &str {
         .unwrap_or_default()
 }
 async fn gate(State(app): State<App>, mut req: Request, next: Next) -> Response {
+    let path = req.uri().path();
+    if draining()
+        && req.method() != "GET"
+        && !matches!(path, "/api/v1/pair" | "/api/v1/logout")
+        && !(path.starts_with("/api/v1/runs/") && path.ends_with("/cancel"))
+    {
+        return StatusCode::SERVICE_UNAVAILABLE.into_response();
+    }
     let host = app.origin.split_once("://").unwrap().1;
     let headers = req.headers();
     if headers
@@ -148,13 +164,16 @@ async fn main() -> std::io::Result<()> {
         issue(&tickets, Access::owner())
     }));
     tokio::spawn(platform::disk_monitor());
-    tokio::spawn(runner::work(app.db.clone()));
-    tokio::spawn(slack::work(app.db.clone()));
-    tokio::spawn(publication::work(app.db.clone()));
+    let mut workers = tokio::task::JoinSet::new();
+    workers.spawn(runner::work(app.db.clone()));
+    workers.spawn(slack::work(app.db.clone()));
+    workers.spawn(publication::work(app.db.clone()));
     for _ in 0..2 {
-        tokio::spawn(review::work(app.db.clone()));
+        workers.spawn(review::work(app.db.clone()));
     }
+    platform::listen_for_drain()?;
     let router = Router::new()
+        .route("/api/v1/drain", post(drain))
         .route(
             "/api/v1/slack/requests/{id}/retry",
             post(slack::replies::retry),
@@ -212,5 +231,16 @@ async fn main() -> std::io::Result<()> {
         .route("/api/v1/devices/{device}/revoke", post(access::revoke))
         .layer(middleware::from_fn_with_state(app.clone(), gate))
         .with_state(app);
-    axum::serve(listener, router).await
+    axum::serve(listener, router)
+        .with_graceful_shutdown(async move {
+            while !draining() {
+                tokio::time::sleep(std::time::Duration::from_millis(100)).await;
+            }
+            while let Some(done) = workers.join_next().await {
+                if let Err(err) = done {
+                    eprintln!("Worker stopped unexpectedly: {err}");
+                }
+            }
+        })
+        .await
 }

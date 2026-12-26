@@ -56,7 +56,18 @@ export async function server(t, env = {}) {
             },
             body: JSON.stringify(body),
           });
-        return { restart, origin, code, post, binary, options };
+        return {
+          restart,
+          origin,
+          code,
+          post,
+          binary,
+          options,
+          waitForExit: () =>
+            proc.exitCode === null
+              ? once(proc, "exit")
+              : Promise.resolve([proc.exitCode]),
+        };
       } catch (e) {
         if (n === 99) throw e;
       }

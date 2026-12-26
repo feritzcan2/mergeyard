@@ -359,7 +359,7 @@ pub(super) async fn work(db: &Store, team: &str, user: &str, bot: &str) {
     else {
         return;
     };
-    loop {
+    while !crate::draining() {
         if refresh(db, &client, team, bot).await.is_err() {
             eprintln!("Cannot record Slack button update")
         }

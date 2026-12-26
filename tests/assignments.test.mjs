@@ -1,4 +1,5 @@
 import { server } from "./fixture.mjs";
+import { execFileSync } from "node:child_process";
 import { createServer } from "node:http";
 import test from "node:test";
 import assert from "node:assert/strict";
@@ -6,6 +7,7 @@ import { setTimeout as delay } from "node:timers/promises";
 test("P06 — pinned helper, immediate idempotent entry, cancellation and standalone read", async (t) => {
   const repo = "org/help",
     calls = [];
+  let held;
   let pause = true,
     reads = 0;
   const mock = createServer(async (req, res) => {
@@ -14,7 +16,10 @@ test("P06 — pinned helper, immediate idempotent entry, cancellation and standa
       let raw = "";
       for await (const chunk of req) raw += chunk;
       calls.push(JSON.parse(raw));
-      if (pause) return;
+      if (pause) {
+        held = send;
+        return;
+      }
       assert.equal(calls.at(-1).max_tokens, 4000);
       return send({
         stop_reason: calls.length > 2 ? "max_tokens" : "end_turn",
@@ -120,4 +125,29 @@ test("P06 — pinned helper, immediate idempotent entry, cancellation and standa
   const result = await wait((s) => s.runs[0].state === "Done");
   assert.match(result.runs[0].result, /Partial answer.*Answer/s);
   assert.equal(calls.length, 4);
+  pause = true;
+  await post("assignments", { ...a, key: "drain-test" }, 200);
+  await wait(() => calls.length === 5);
+  await post("drain", {});
+  await post("assignments", { ...a, key: "after-drain" }, 503);
+  const newCode = execFileSync(api.binary, ["pair"], api.options)
+    .toString()
+    .trim()
+    .split("\n")
+    .at(-1);
+  assert.equal((await api.post("/api/v1/pair", { code: newCode })).status, 200);
+  await wait((s) => s.server.draining);
+  await delay(400);
+  held({ stop_reason: "end_turn", content: [{ text: "Finished" }] });
+  assert.equal((await api.waitForExit())[0], 0);
+  const { DatabaseSync } = await import("node:sqlite");
+  const db = new DatabaseSync(
+    api.options.env.MERGEYARD_HOME + "/mergeyard.db",
+    { readOnly: true },
+  );
+  assert.equal(
+    db.prepare("SELECT result FROM runs ORDER BY id DESC LIMIT 1").get().result,
+    "Finished",
+  );
+  db.close();
 });

@@ -5,6 +5,16 @@ use std::{
 };
 use tokio::{io::AsyncWriteExt, net::UnixListener};
 
+pub fn listen_for_drain() -> io::Result<()> {
+    use tokio::signal::unix::{SignalKind, signal};
+    let mut stop = signal(SignalKind::user_defined1())?;
+    tokio::spawn(async move {
+        if stop.recv().await.is_some() {
+            crate::drain().await;
+        }
+    });
+    Ok(())
+}
 pub fn home() -> PathBuf {
     env::var_os("MERGEYARD_HOME")
         .map(PathBuf::from)
@@ -47,7 +57,12 @@ pub fn socket() -> io::Result<UnixListener> {
 
 pub async fn pair(socket: UnixListener, url: String, issue: impl Fn() -> String) {
     while let Ok((mut stream, _)) = socket.accept().await {
-        let response = format!("{} {} {}", url, issue(), env!("CARGO_PKG_VERSION"));
+        let response = format!(
+            "{} {} {}",
+            url,
+            issue(),
+            option_env!("MERGEYARD_BUILD").unwrap_or(env!("CARGO_PKG_VERSION"))
+        );
         let _ = stream.write_all(response.as_bytes()).await;
     }
 }
