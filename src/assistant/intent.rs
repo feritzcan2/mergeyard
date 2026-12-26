@@ -83,6 +83,13 @@ pub enum Mode {
 #[serde(rename_all = "camelCase")]
 pub enum View {
     Overview,
+    Runs,
+    Problems,
+    Members,
+    Requests,
+    Health,
+    Connections,
+    Projects,
     Agents,
     SavedSteps,
     Workflow,
@@ -91,6 +98,10 @@ pub enum View {
 #[derive(Serialize, Deserialize, Clone)]
 #[serde(tag = "kind", rename_all = "camelCase", deny_unknown_fields)]
 pub enum Intent {
+    CreateProject {
+        owner: String,
+        name: String,
+    },
     Project {
         operation: super::project::Operation,
     },
@@ -207,7 +218,7 @@ fn describe(tx: &Transaction<'_>, repo: &str, view: View, draft: Option<&Flow>) 
             else{"SELECT name,version,json_extract(body,'$.agent') FROM profiles WHERE body IS NOT NULL ORDER BY name"};
             tx.prepare(sql)?.query_map([],|r|Ok(format!("{} · v{} · {}",r.get::<_,String>(0)?,r.get::<_,i64>(1)?,r.get::<_,String>(2)?)))?.collect::<rusqlite::Result<Vec<_>>>()?
         }
-        View::Workflow=>{
+        View::Workflow if repo!=super::WORKSPACE=>{
             let (version,saved)=workflow(tx,repo)?;
             let Some(flow)=draft.or(saved.as_ref()) else{return Ok("No workflow has been saved for this project. Describe its trigger and first step to get started.".into())};
             let title=if draft.is_some(){"Proposed workflow · not yet saved".to_owned()}else{format!("Workflow v{version}")};
@@ -221,9 +232,10 @@ fn describe(tx: &Transaction<'_>, repo: &str, view: View, draft: Option<&Flow>) 
             }
             lines
         }
-        View::Overview=>return Ok(tx.query_row("SELECT coalesce(a.enabled,0),p.publish,coalesce(l.maximum,3),(SELECT count(*) FROM runs WHERE repo=p.repo AND state='Blocked'),coalesce(r.state,'Not set up')
+        View::Overview if repo!=super::WORKSPACE=>return Ok(tx.query_row("SELECT coalesce(a.enabled,0),p.publish,coalesce(l.maximum,3),(SELECT count(*) FROM runs WHERE repo=p.repo AND state='Blocked'),coalesce(r.state,'Not set up')
             FROM projects p LEFT JOIN policies a USING(repo) LEFT JOIN limits l USING(repo) LEFT JOIN runners r USING(repo) WHERE p.repo=?",[repo],
-            |r|{let on=|flag:bool|if flag{"on"}else{"off"};Ok(format!("{repo}\nMonitoring {} · Publishing {}\nRunner {} · Limit {}\nBlocked runs {}",on(r.get(0)?),on(r.get(1)?),r.get::<_,String>(4)?,r.get::<_,i64>(2)?,r.get::<_,i64>(3)?))})?)
+            |r|{let on=|flag:bool|if flag{"on"}else{"off"};Ok(format!("{repo}\nMonitoring {} · Publishing {}\nRunner {} · Limit {}\nBlocked runs {}",on(r.get(0)?),on(r.get(1)?),r.get::<_,String>(4)?,r.get::<_,i64>(2)?,r.get::<_,i64>(3)?))})?),
+        other=>return super::workspace::summary(tx,repo,other),
     };
     Ok(if rows.is_empty() {
         "No definitions yet.".to_owned()
@@ -351,6 +363,16 @@ impl Intent {
             *reply = describe(tx, repo, view, prior.as_ref().map(|(f, _)| f))?;
             return Ok(None);
         }
+        if repo == super::WORKSPACE
+            && !matches!(
+                action,
+                Self::CreateProject { .. } | Self::Agent { .. } | Self::SavedStep { .. }
+            )
+        {
+            return Err(Problem::invalid(
+                "Choose a project to change its workflow, settings or jobs.",
+            ));
+        }
         let base = || -> Result<(i64, Flow, bool)> {
             let (version, current) = workflow(tx, repo)?;
             let (flow, replacement) = match prior {
@@ -366,6 +388,15 @@ impl Intent {
         };
         let change = match action {
             Self::Revise { .. } => unreachable!(),
+            Self::CreateProject { owner, name } => {
+                if repo != super::WORKSPACE {
+                    return Err(Problem::invalid("Choose Workspace to add a project."));
+                }
+                Change::CreateProject {
+                    name: format!("{owner}/{name}"),
+                    visible: false,
+                }
+            }
             Self::Project { mut operation } => {
                 if let super::project::Operation::StepTrial { step, .. } = &mut operation {
                     *step = selected(step)?;

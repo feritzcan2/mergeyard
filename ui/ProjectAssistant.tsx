@@ -2,9 +2,12 @@ import { useEffect, useId, useRef, useState } from "react";
 import "./project-assistant.css";
 
 import type { Applied, Preview } from "./Shared";
+export const WORKSPACE = "@workspace";
 export type AssistantPlan = Preview & { repo: string };
 export type Selection = { step: string; name: string; version: number };
+type Continuation = { repo: string; count: number };
 export type AssistantResult = {
+  continuations?: Continuation[];
   reply: string;
   thread: string;
   preview?: AssistantPlan;
@@ -12,6 +15,7 @@ export type AssistantResult = {
 type Line = { from: "you" | "assistant" | "note"; text: string };
 
 function describe({ change, impact }: AssistantPlan): string {
+  if (change.kind === "createProject") return "Create project · " + change.name;
   if (change.kind === "workflow") {
     const labels = impact.projects[0]?.steps ?? [];
     if (!change.version)
@@ -83,6 +87,10 @@ export function ProjectAssistant({
   discard,
   expired,
   changed,
+  targets,
+  choose,
+  created,
+  onWorkflow,
   showDraft,
 }: {
   repo: string;
@@ -99,10 +107,15 @@ export function ProjectAssistant({
   discard: (plan: Preview, done: () => void) => void;
   expired: () => void;
   changed: (plan?: AssistantPlan) => void;
+  targets: string[];
+  choose: (target: string) => void;
+  created: (name: string, notice?: string) => void;
+  onWorkflow: boolean;
   showDraft: () => void;
   applied: () => void;
 }) {
   const [lines, setLines] = useState<Line[]>([]);
+  const [continuations, setContinuations] = useState<Continuation[]>([]);
   const [text, setText] = useState("");
   const [pending, setPending] = useState(false);
   const [error, setError] = useState("");
@@ -113,10 +126,12 @@ export function ProjectAssistant({
   }, [plan, changed]);
   const thread = useRef<string | undefined>(undefined);
   const request = useRef<AbortController | undefined>(undefined);
-  const endpoint =
-    "/api/v1/projects/" +
-    repo.split("/").map(encodeURIComponent).join("/") +
-    "/assistant";
+  const space = repo === WORKSPACE;
+  const endpoint = space
+    ? "/api/v1/assistant"
+    : "/api/v1/projects/" +
+      repo.split("/").map(encodeURIComponent).join("/") +
+      "/assistant";
   const [restoring, restore] = useState(true);
   const turn = useRef<string | undefined>(undefined);
   const mounted = useRef(true);
@@ -124,8 +139,8 @@ export function ProjectAssistant({
   const sent = useId();
   const field = useRef<HTMLTextAreaElement>(null);
   useEffect(() => {
-    if (!hidden) field.current?.focus();
-  }, [hidden, focus]);
+    if (!hidden && !restoring) field.current?.focus();
+  }, [hidden, focus, restoring]);
   useEffect(() => {
     mounted.current = true;
     void recover();
@@ -167,6 +182,7 @@ export function ProjectAssistant({
       if (!response.ok) throw Error();
       const saved: Partial<AssistantResult> = await response.json();
       if (!mounted.current || request.current !== controller) return;
+      if (space) setContinuations(saved.continuations ?? []);
       const previous = saved.preview;
       thread.current = saved.thread;
       if (stopped && (!previous || previous.id === plan?.id))
@@ -296,6 +312,14 @@ export function ProjectAssistant({
         if (!mounted.current) return;
         applied();
         setReviewing(false);
+        if (
+          space &&
+          current.change.kind === "createProject" &&
+          status?.createdProject === current.change.name
+        ) {
+          created(current.change.name, status.notice);
+          return;
+        }
         const next = status?.next;
         const valid = next?.repo === repo && typeof next.id === "string";
         setPlan((now) =>
@@ -327,12 +351,25 @@ export function ProjectAssistant({
     <section
       hidden={hidden}
       className="assistant"
-      aria-label={"Assistant for " + repo}
+      aria-label={space ? "Workspace assistant" : "Assistant for " + repo}
     >
       <div className="paHead">
         <div>
           <h2>Assistant</h2>
-          <small title={repo}>{repo}</small>
+          <select
+            aria-label="Assistant scope"
+            value={repo}
+            title={space ? "Workspace" : repo}
+            disabled={reviewing}
+            onChange={(event) => choose(event.target.value)}
+          >
+            <option value={WORKSPACE}>Workspace</option>
+            {targets.map((name) => (
+              <option key={name} value={name}>
+                {name}
+              </option>
+            ))}
+          </select>
         </div>
         <button
           aria-label="Close assistant"
@@ -371,11 +408,29 @@ export function ProjectAssistant({
         aria-label="Conversation"
         tabIndex={0}
       >
+        {space &&
+          continuations.map((item) => (
+            <div key={item.repo} className="paResume">
+              <small>
+                {item.count} {item.count === 1 ? "change" : "changes"} waiting
+                for review
+              </small>
+              <button
+                type="button"
+                disabled={pending || reviewing}
+                onClick={() => choose(item.repo)}
+              >
+                Continue in {item.repo}
+              </button>
+            </div>
+          ))}
         {!lines.length && (
           <p className="paHint">
-            {focus
-              ? "Describe what “" + focus.name + "” should do differently."
-              : "Describe when the workflow should start and what each step should do. You can refine a suggestion before applying it."}
+            {space
+              ? "Ask about the workspace, add a project or define a shared agent. Select a project to discuss its workflow."
+              : focus
+                ? "Describe what “" + focus.name + "” should do differently."
+                : "Describe when the workflow should start and what each step should do. You can refine a suggestion before applying it."}
           </p>
         )}
         {lines.map((line, n) =>
@@ -404,20 +459,22 @@ export function ProjectAssistant({
                   (plan.change.flow.steps.length === 1 ? " step" : " steps")
                 : describe(plan)}
             </small>
-            {!!plan.later?.length && (
-              <small>To review next · {plan.later.join(" → ")}</small>
-            )}
             {plan.change.kind === "workflow" && (
-              <button
-                className="paShowDraft"
-                disabled={reviewing}
-                onClick={showDraft}
-              >
-                View draft
-              </button>
+              <span className="paNames">
+                {plan.change.flow.steps
+                  .slice(0, 4)
+                  .map((s) => s.name)
+                  .join(" · ")}
+                {plan.change.flow.steps.length > 4 &&
+                  " · +" + (plan.change.flow.steps.length - 4)}
+              </span>
             )}
-            {!!plan.later?.length && (
-              <small>Discarding leaves earlier approvals in effect.</small>
+            {(plan.total ?? 0) > 1 && (
+              <small>
+                Change {(plan.total ?? 1) - (plan.later?.length ?? 0)} of{" "}
+                {plan.total}
+                {!!plan.later?.length && " · Next · " + plan.later.join(" → ")}
+              </small>
             )}
             <button
               className="primary"
@@ -426,8 +483,22 @@ export function ProjectAssistant({
             >
               Review change
             </button>
+            {plan.change.kind === "workflow" && (
+              <button
+                className={onWorkflow ? "paShowDraft" : undefined}
+                disabled={reviewing}
+                onClick={showDraft}
+              >
+                {onWorkflow ? "View draft" : "Show on Workflow"}
+              </button>
+            )}
             <button
               disabled={reviewing}
+              title={
+                plan.total && plan.total > 1
+                  ? "Earlier changes will remain applied."
+                  : undefined
+              }
               onClick={() =>
                 discard(plan, () => {
                   if (!mounted.current) return;
@@ -458,6 +529,7 @@ export function ProjectAssistant({
         <textarea
           ref={field}
           aria-label="Message"
+          disabled={restoring}
           aria-describedby={sent}
           placeholder={
             plan?.change.kind === "workflow"
@@ -483,10 +555,7 @@ export function ProjectAssistant({
           }}
         />
         <div className="paSend">
-          <p id={sent}>
-            Your provider sees only this message. MergeYard uses the selected
-            step and pending suggestion locally. Omit secrets.
-          </p>
+          <p id={sent}>Your provider sees only your message. Omit secrets.</p>
           {pending ? (
             <button type="button" onClick={stop}>
               Stop

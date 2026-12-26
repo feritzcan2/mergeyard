@@ -1,7 +1,13 @@
 /* A workflow draft from the conversation, shown with the saved workflow's map. */
 .wfDraft {
+  display: flex;
+  flex-direction: column;
+  min-height: calc(100dvh - var(--toolbar) - 48px);
   container-type: inline-size;
   min-width: 0;
+}
+.wfDraft .wfMap {
+  flex: 1;
 }
 .wfDraft .wfdNote {
   display: flex;

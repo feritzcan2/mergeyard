@@ -20,6 +20,7 @@ pub(super) struct Group {
 impl Group {
     fn title(&self) -> String {
         match &self.edits[0] {
+            Intent::CreateProject { owner, name } => format!("Create project · {owner}/{name}"),
             Intent::Agent { name, .. } => format!("Agent · {name}"),
             Intent::SavedStep { name, .. } => format!("Saved step · {name}"),
             Intent::Project { operation } => match operation {
@@ -50,10 +51,14 @@ pub(crate) struct Queue {
     groups: VecDeque<Group>,
     selected: Option<String>,
     pub started: bool,
+    pub total: usize,
 }
 impl Queue {
     pub fn titles(&self) -> Vec<String> {
         self.groups.iter().map(Group::title).collect()
+    }
+    pub fn len(&self) -> usize {
+        self.groups.len()
     }
     pub fn is_empty(&self) -> bool {
         self.groups.is_empty()
@@ -72,6 +77,7 @@ pub(super) struct Draft {
 // comes after detaching. A start or publication change is never implicit.
 fn order(action: &Intent) -> u8 {
     match action {
+        Intent::CreateProject { .. } => 0,
         Intent::Project {
             operation: Operation::Automation {
                 watch: Some(false), ..
@@ -113,10 +119,39 @@ pub(super) async fn first(
             "Ask for information separately from changes.",
         ));
     }
-    actions.sort_by_key(order);
+    let creating = actions
+        .iter()
+        .filter(|a| matches!(a, Intent::CreateProject { .. }))
+        .count();
+    if creating > 1 || (creating == 1 && scope.repo != super::WORKSPACE) {
+        return Err(Problem::invalid(
+            "Select Workspace and add one project at a time.",
+        ));
+    }
+    if creating == 0
+        && scope.repo == super::WORKSPACE
+        && actions.iter().any(|a| {
+            !matches!(
+                a,
+                Intent::Inspect { .. } | Intent::Agent { .. } | Intent::SavedStep { .. }
+            )
+        })
+    {
+        return Err(Problem::invalid(
+            "Choose the project before requesting this change.",
+        ));
+    }
+    actions.sort_by_key(|a| (!matches!(a, Intent::CreateProject { .. }), order(a)));
     let mut groups = VecDeque::<Group>::new();
     let secrets = connections::secrets();
     for action in actions {
+        if let Intent::CreateProject { owner, name } = &action
+            && !super::workspace::named_in(message, &format!("{owner}/{name}"))
+        {
+            return Err(Problem::invalid(
+                "Include the exact GitHub owner/repository in your message. Assistant cannot pick or rename it.",
+            ));
+        }
         let data = json!(action);
         if protected(&data, &secrets) {
             return Err(Problem::invalid(
@@ -149,6 +184,7 @@ pub(super) async fn first(
             ));
         }
         scope.remaining = Queue {
+            total: groups.len() + 1,
             groups,
             selected: draft.focus.clone(),
             started: true,
@@ -253,7 +289,12 @@ async fn propose(
 
 // The previous transaction is already committed. Prepare a detached preview
 // using current versions, without asking the model for another interpretation.
-pub(crate) async fn following(app: &App, actor: &Access, mut previous: Scope) -> Result<Value> {
+pub(crate) async fn following(
+    app: &App,
+    actor: &Access,
+    mut previous: Scope,
+    created: Option<&str>,
+) -> Result<Value> {
     let key = (actor.device.clone(), previous.repo.clone());
     let outdated = || {
         Problem::conflict(
@@ -269,11 +310,18 @@ pub(crate) async fn following(app: &App, actor: &Access, mut previous: Scope) ->
         let mut db = app.db.0.lock().unwrap();
         let tx = db.transaction()?;
         changes::verify_admin(&tx, &actor.device)?;
-        (thread.latest.clone(), Scope::capture(&tx, &previous.repo)?)
+        (
+            thread.latest.clone(),
+            Scope::capture(&tx, created.unwrap_or(&previous.repo))?,
+        )
     };
     let group = previous.remaining.groups.pop_front().ok_or_else(outdated)?;
     scope.remaining = previous.remaining;
-    scope.thread = previous.thread;
+    scope.thread = if created.is_some() {
+        uuid::Uuid::new_v4().to_string()
+    } else {
+        previous.thread.clone()
+    };
     let focus = scope.remaining.selected.clone();
     let change = propose(
         app,
@@ -288,9 +336,9 @@ pub(crate) async fn following(app: &App, actor: &Access, mut previous: Scope) ->
     )
     .await?
     .ok_or_else(outdated)?;
-    let threads = app.conversations.lock().unwrap();
+    let mut threads = app.conversations.lock().unwrap();
     if threads.get(&key).is_none_or(|t| {
-        t.thread != scope.thread || t.latest != ticket || t.expires <= Instant::now()
+        t.thread != previous.thread || t.latest != ticket || t.expires <= Instant::now()
     }) || app
         .previews
         .lock()
@@ -299,5 +347,26 @@ pub(crate) async fn following(app: &App, actor: &Access, mut previous: Scope) ->
     {
         return Err(outdated());
     }
-    Ok(changes::prepare(app, actor, Some(scope), change)?.0)
+    let device = actor.device.clone();
+    let destination = (device, scope.repo.clone());
+    if created.is_some() && threads.contains_key(&destination) {
+        return Err(outdated());
+    }
+    let thread = scope.thread.clone();
+    let result = changes::prepare(app, actor, Some(scope), change)?.0;
+    if created.is_some() {
+        threads.insert(
+            destination,
+            super::Conversation {
+                thread,
+                expires: Instant::now() + super::SESSION_DURATION,
+                latest: String::new(),
+                client_turn: None,
+            },
+        );
+    } else if let Some(active) = threads.get_mut(&key) {
+        // The freshly prepared suggestion and its conversation expire together.
+        active.expires = Instant::now() + super::SESSION_DURATION;
+    }
+    Ok(result)
 }

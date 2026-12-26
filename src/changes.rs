@@ -102,6 +102,12 @@ impl Impact {
 #[serde(tag = "kind", rename_all = "camelCase", deny_unknown_fields)]
 pub enum Change {
     #[serde(skip_deserializing)]
+    CreateProject {
+        name: String,
+        #[serde(skip)]
+        visible: bool,
+    },
+    #[serde(skip_deserializing)]
     Project {
         operation: assistant::project::Operation,
         #[serde(skip)]
@@ -120,6 +126,10 @@ pub enum Change {
 impl Change {
     pub(crate) async fn validate(&mut self, app: &App) -> Result<()> {
         match self {
+            Self::CreateProject { name, visible } => {
+                *visible = assistant::workspace::visible(name).await;
+                Ok(())
+            }
             Self::Project { .. } => Ok(()),
             Self::Agent(edit) => edit.validate(app).await,
             Self::SavedStep(edit) => edit.normalize(),
@@ -144,6 +154,31 @@ impl Change {
         impact: &mut Impact,
     ) -> Result<()> {
         let agent = match self {
+            Self::CreateProject { name, visible } => {
+                if scope.is_none_or(|s| s.repo != assistant::WORKSPACE) {
+                    return Err(Problem::forbidden());
+                }
+                let project = crate::projects::Project {
+                    repo: name.clone(),
+                    revision: 0,
+                    excluded: Vec::new(),
+                };
+                if !project.valid() {
+                    return Err(Problem::invalid("Use a GitHub owner and repository name."));
+                }
+                if !crate::store::Store::save_project_in(tx, &project)? {
+                    return Err(Problem::conflict(
+                        "That project already exists. Select it from the project list.",
+                    ));
+                }
+                if !*visible {
+                    impact.warnings.push("GitHub access could not be verified. Check the name and read connection before enabling monitoring.".into());
+                }
+                impact.warnings.push(format!(
+                    "Create {name} with monitoring, publication and draft access off."
+                ));
+                return Ok(());
+            }
             Self::Project { operation, audit } => {
                 let scope = scope.ok_or_else(Problem::forbidden)?;
                 *audit = operation.stage(tx, &scope.repo, impact)?;
@@ -206,6 +241,9 @@ impl Pending {
                 .as_ref()
                 .is_some_and(|old| scope.same_settings(old))
     }
+    pub(crate) fn count(&self) -> usize {
+        1 + self.scope.as_ref().map_or(0, |s| s.remaining.len())
+    }
     pub(crate) fn sequenced(&self) -> bool {
         self.scope.as_ref().is_some_and(|s| s.remaining.started)
     }
@@ -213,7 +251,7 @@ impl Pending {
         self.expires = now + assistant::SESSION_DURATION;
     }
     pub(crate) fn response(&self) -> Value {
-        json!({"id":self.id,"repo": self.scope.as_ref().map(|s| &s.repo),"change":self.change,"impact":self.impact, "later":self.scope.as_ref().map(|s|s.remaining.titles()).unwrap_or_default()})
+        json!({"id":self.id,"repo": self.scope.as_ref().map(|s| &s.repo),"change":self.change,"impact":self.impact, "total":self.scope.as_ref().map_or(0,|s|s.remaining.total),"later":self.scope.as_ref().map(|s|s.remaining.titles()).unwrap_or_default()})
     }
     pub(crate) fn workflow_draft(
         &self,
@@ -383,16 +421,26 @@ pub async fn apply(
         true,
         Some(&pending.impact),
     )?;
+    let created = match &pending.change {
+        Change::CreateProject { name, .. } => Some(name.as_str()),
+        _ => None,
+    };
     if let Some(scope) = pending.scope.filter(|s| !s.remaining.is_empty()) {
         // This response reports only the already approved change as applied.
         let later = scope.remaining.titles().join(", ");
-        let result = match assistant::following(&app, &actor, scope).await {
+        let mut result = match assistant::following(&app, &actor, scope, created).await {
             Ok(next) => json!({"next":next}),
             Err(reason) => {
                 json!({"notice": format!("Change saved. Not applied · {later}. {}",reason.1)})
             }
         };
+        if let Some(name) = created {
+            result["createdProject"] = json!(name);
+        }
         return Ok(Json(result).into_response());
+    }
+    if let Some(name) = created {
+        return Ok(Json(json!({"createdProject":name})).into_response());
     }
     Ok(StatusCode::NO_CONTENT.into_response())
 }

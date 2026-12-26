@@ -85,7 +85,7 @@ Kullanıcı kararıyla Assistant seçili projeyi ve ortak kütüphaneleri yönet
 |---|---|
 | Bağlı proje | Workflow, tetikleyici, adımlar, görevler, yönlendirme, denemeler, proje ayarları, proje runner ayarları ve işler oluşturulabilir veya yönetilebilir. Kod değişikliği mevcut taslak, doğrulama ve onay yolunu izler. |
 | Ortak Agents ve Saved steps | Görüntüleme, oluşturma, sürüm kontrollü düzenleme ve kaldırma. Önizleme ortak kapsamı belirtir. Tüm bağlı projeler tek kayıtla güncellenir. Çalışan işler korunur. |
-| Diğer projeler ve sunucu | Başka proje bağlamı, yeni proje oluşturma, başka projenin ayarlarını veya işlerini değiştirme, cihazlar, ekip yetkileri, sunucu bağlantıları ve gizli değerler kapsam dışında. |
+| Diğer projeler ve sunucu | Seçilen projeden başka bir projenin işlerine ve ayarlarına erişim yoktur. Yeni proje ekleme P24 kapsamındaki Workspace seçeneğinden yapılır. Kullanıcı yetkileri, bağlantılar ve gizli değerler doğrudan yönetici kontrolündedir. |
 
 - Panelde bağlı proje daima görünür. Proje değişirse konuşma ve bekleyen öneriler yeni projeye taşınmaz. Proje kimliğini oturumun yetkili isteğinden motor alır. Modelin yanıtı hedef proje veya serbest API adresi belirleyemez.
 - P22A. Motor yalnız izin verilen tipli değişiklikleri kabul eder. Yetki, kapsam, nesne kimliği ve sürüm hem öneri hem uygulama anında denetlenir. Sunucudaki işlem doğrulamaları normal arayüzle paylaşılır. Serbest SQL, terminal veya HTTP vekili yoktur.
@@ -130,6 +130,12 @@ Tek hedef eski nesne biçiminde, çoklu hedef liste biçiminde saklanır. Öncek
 
 ### Tek mesajdan ayrı onaylar
 
-Bir mesaj, birbirine bağlı ortak tanımlar, workflow değişiklikleri ve proje işlemleri isteyebilir. Sunucu önce açıkça istenen durdurmayı, ardından Agent ve kayıtlı adım tanımlarını, gereken taslak izinlerini, tek bir bütün olarak workflow'u, kaldırma ve proje işlemlerini, en son izleme veya yayın açılışını hazırlar. Aynı tür içindeki değişikliklerin sırası korunur. Her işlem için ayrı bir önizleme ve tek kullanımlık onay gerekir. Seçili adımın kimliği konuşma boyunca yerelde doğrulanır.
+Bir mesaj, birbirine bağlı ortak tanımlar, workflow değişiklikleri ve proje işlemleri isteyebilir. Yeni bir proje istendiyse önce bu proje onaya sunulur. Sunucu ardından açıkça istenen durdurmayı, ardından Agent ve kayıtlı adım tanımlarını, gereken taslak izinlerini, tek bir bütün olarak workflow'u, kaldırma ve proje işlemlerini, en son izleme veya yayın açılışını hazırlar. Aynı tür içindeki değişikliklerin sırası korunur. Her işlem için ayrı bir önizleme ve tek kullanımlık onay gerekir. Seçili adımın kimliği konuşma boyunca yerelde doğrulanır.
 
 Asistan her seferinde yalnız bir onay ister. Onaydan sonra sıradaki öneri yeni kayıtlı durum üzerinden hazırlanır. Bunun için ikinci bir model çağrısı yapılmaz. Sıradaki işlemler başlıklarıyla görünür. Kullanıcı bekleyen workflow taslağını değiştirebilir. Kalan önerileri atarsa daha önce onaylanan değişiklikler korunur. Sonraki işlem geçersizse uygulanmayan işlemler adlarıyla belirtilir. Yönetici onayı gerektiren bir eylem konuşma metniyle onaylanamaz.
+
+### Workspace ve seçili proje
+
+Yönetici her ekrandan Assistant’ı açabilir. Paneldeki tek seçici etkin kapsamı gösterir. Workspace ile proje listesi, işler, sorunlar, talepler ve üyeler sorgulanabilir. Proje seçildiğinde sorgular o projenin kayıtlarıyla sınırlanır. Ortak tanımlar, yönetici hesapları, bağlantıların ayarlı olup olmadığı ve sunucu sağlığı iki kapsamdan da görülebilir. Yanıtları motor yerelde oluşturur. Sağlayıcıya yalnız yöneticinin mesajı ve sabit işlem tarifi gider.
+
+Yeni bir proje için Workspace’te GitHub deposunun tam adı veya adresi yazılır. Asistan farklı bir sahip ya da depo adı önerirse sunucu işlemi reddeder. Okuma bağlantısıyla erişim doğrulanamazsa yönetici onaydan önce uyarılır. Proje izleme, yayın ve taslak izinleri kapalı başlar. Aynı mesajdaki sonraki işlemler yeni projeye bağlanır. Sıra yeni projede beklerken ağ kesilirse, yönetici aynı cihazda Workspace’i açarak işe devam edebilir. Süre dolduğunda ya da temel ayarlar değiştiğinde eski öneri uygulanamaz.

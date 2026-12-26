@@ -354,9 +354,6 @@ export function Workflow({
           </small>
         </div>
         <button onClick={settings}>Project settings</button>
-        {graph.steps.length > 0 && (
-          <button onClick={() => onDiscuss()}>Discuss workflow</button>
-        )}
       </div>
       {!graph.steps.length ? (
         <div className="wfBlank">

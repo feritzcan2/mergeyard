@@ -16,10 +16,15 @@ export type Preview = {
   id: string;
   repo: string | null;
   impact: Impact;
-  change: Shared | AssistantChange;
+  change: Shared | AssistantChange | { kind: "createProject"; name: string };
   later?: string[];
+  total?: number;
 };
-export type Applied = { next?: Preview; notice?: string };
+export type Applied = {
+  createdProject?: string;
+  next?: Preview;
+  notice?: string;
+};
 type Send = (
   path: string,
   data: unknown,
@@ -125,19 +130,21 @@ function ReviewDialog({
   }, []);
   const { change, impact } = preview;
   const title =
-    change.kind === "workflow"
-      ? change.version
-        ? "Update workflow"
-        : "Create workflow"
-      : change.kind === "project"
-        ? "Review project change"
-        : (undo
-            ? "Restore previous version of "
-            : change.agent || change.step
-              ? change.version
-                ? "Update "
-                : "Create "
-              : "Remove ") + change.name;
+    change.kind === "createProject"
+      ? "Create project"
+      : change.kind === "workflow"
+        ? change.version
+          ? "Update workflow"
+          : "Create workflow"
+        : change.kind === "project"
+          ? "Review project change"
+          : (undo
+              ? "Restore previous version of "
+              : change.agent || change.step
+                ? change.version
+                  ? "Update "
+                  : "Create "
+                : "Remove ") + change.name;
   return (
     <dialog
       className="changeDialog"
@@ -152,7 +159,7 @@ function ReviewDialog({
     >
       <LibraryImpact
         title={title}
-        repo={preview.repo}
+        repo={preview.repo === "@workspace" ? "Workspace" : preview.repo}
         kind={change.kind}
         workflow={
           change.kind === "workflow"
@@ -171,7 +178,15 @@ function ReviewDialog({
             {preview.later.join(" → ")}
           </p>
         )}
-        {change.kind === "workflow" || change.kind === "project" ? (
+        {change.kind === "createProject" ? (
+          <>
+            <b>{change.name}</b>
+            <p>
+              This adds the repository to MergeYard. It starts no jobs and makes
+              no changes on GitHub.
+            </p>
+          </>
+        ) : change.kind === "workflow" || change.kind === "project" ? (
           <AssistantSummary change={change} impact={impact} />
         ) : (
           <Definition change={change} agents={agents} />

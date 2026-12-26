@@ -1,16 +1,18 @@
 //! Only the message typed by an administrator can reach the model. The fixed
-//! vocabulary is translated locally against one project, never a global snapshot.
+//! vocabulary is translated locally within the selected project or workspace.
 //! Do not add a project name, conversation history or a tool callback to ask().
 mod intent;
 mod sequence;
+pub(crate) mod workspace;
 pub(crate) use sequence::following;
+pub(crate) use workspace::WORKSPACE;
 pub(crate) mod project;
 use crate::{
     Access, App,
     changes::{self, Change, Impact, Problem, Project, Result},
     connections,
     edits::fingerprint,
-    projects, review,
+    review,
     workflow::{self, Flow, StepKind, inputs::redact},
 };
 use axum::{
@@ -104,7 +106,10 @@ pub(crate) struct Scope {
 impl Scope {
     fn capture(db: &Connection, repo: &str) -> Result<Self> {
         // Pin settings, never activity or queue length. This data stays here.
-        let versions=db.query_row("SELECT json_array(
+        let versions = if repo == WORKSPACE {
+            workspace::versions(db)?
+        } else {
+            db.query_row("SELECT json_array(
             coalesce((SELECT max(version) FROM workflows WHERE repo=p.repo),0),
             coalesce((SELECT version FROM policies WHERE repo=p.repo),0),
             coalesce((SELECT max(revision) FROM scopes WHERE repo=p.repo),1),
@@ -115,7 +120,8 @@ impl Scope {
             (SELECT json_group_array(json_array(name,version)) FROM (SELECT name,version FROM profiles ORDER BY name)),
             (SELECT coalesce(max(rowid),0) FROM connection_log))
             FROM projects p WHERE p.repo=?",[repo],|r|r.get::<_,String>(0)).optional()?
-            .ok_or_else(||Problem::invalid("Select an existing project."))?;
+            .ok_or_else(||Problem::invalid("Select an existing project."))?
+        };
         Ok(Self {
             repo: repo.into(),
             guard: fingerprint(&versions),
@@ -199,9 +205,9 @@ async fn interpret(message: String) -> Result<Answer> {
 pub async fn pending(
     State(app): State<App>,
     Extension(actor): Extension<Access>,
-    Path((owner, name)): Path<(String, String)>,
+    Path(route): Path<workspace::Route>,
 ) -> Result<Json<Value>> {
-    current(&app, actor.device, format!("{owner}/{name}"), None)
+    current(&app, actor.device, route.scope()?, None)
 }
 #[derive(Deserialize)]
 #[serde(deny_unknown_fields)]
@@ -212,33 +218,44 @@ pub struct Stop {
 pub async fn stop(
     State(app): State<App>,
     Extension(actor): Extension<Access>,
-    Path((owner, name)): Path<(String, String)>,
+    Path(route): Path<workspace::Route>,
     Json(input): Json<Stop>,
 ) -> Result<Json<Value>> {
-    current(
-        &app,
-        actor.device,
-        format!("{owner}/{name}"),
-        Some(input.turn),
-    )
+    current(&app, actor.device, route.scope()?, Some(input.turn))
 }
 fn current(app: &App, device: String, repo: String, stop: Option<String>) -> Result<Json<Value>> {
-    if !projects::valid_repo(&repo) {
-        return Err(Problem::invalid("Choose a project."));
-    }
     let mut threads = app.conversations.lock().unwrap();
-    let scope = {
-        let mut db = app.db.0.lock().unwrap();
-        let tx = db.transaction()?;
-        changes::verify_admin(&tx, &device)?;
-        Scope::capture(&tx, &repo)?
-    };
+    let mut db = app.db.0.lock().unwrap();
+    let tx = db.transaction()?;
+    changes::verify_admin(&tx, &device)?;
+    let scope = Scope::capture(&tx, &repo)?;
     let now = Instant::now();
+    let drafts = app.previews.lock().unwrap();
+    let mut response = json!({});
+    if repo == WORKSPACE {
+        let mut continuations = vec![];
+        for ((owner, project), item) in drafts.iter() {
+            if let Some(project) = project
+                && owner == &device
+                && project != WORKSPACE
+                && item.sequenced()
+                && threads
+                    .get(&(device.clone(), project.clone()))
+                    .is_some_and(|t| t.expires > now)
+                && item.current(&Scope::capture(&tx, project)?, now)
+            {
+                continuations.push(json!({"repo":project,"count":item.count()}));
+            }
+        }
+        if !continuations.is_empty() {
+            response["continuations"] = json!(continuations);
+        }
+    }
     let Some(thread) = threads
         .get_mut(&(device.clone(), repo.clone()))
         .filter(|t| t.expires > now)
     else {
-        return Ok(Json(json!({})));
+        return Ok(Json(response));
     };
     // Mark only this exact turn as obsolete. A late provider reply cannot
     // replace the draft, even if the client's aborted fetch reached the server.
@@ -246,26 +263,29 @@ fn current(app: &App, device: String, repo: String, stop: Option<String>) -> Res
         thread.latest.clear();
         thread.client_turn = None;
     }
-    let drafts = app.previews.lock().unwrap();
     let preview = drafts
         .get(&(device, Some(repo)))
         .filter(|p| p.current(&scope, now))
         .map(changes::Pending::response);
-    Ok(Json(json!({"thread":thread.thread,"preview":preview})))
+    response["thread"] = json!(thread.thread);
+    response["preview"] = json!(preview);
+    Ok(Json(response))
 }
 
 pub async fn respond(
     State(app): State<App>,
     Extension(actor): Extension<Access>,
-    Path((owner, name)): Path<(String, String)>,
+    Path(route): Path<workspace::Route>,
     Json(input): Json<Message>,
 ) -> Result<Json<Value>> {
-    let repo = format!("{owner}/{name}");
-    if !projects::valid_repo(&repo)
-        || input
-            .turn
-            .as_ref()
-            .is_some_and(|id| uuid::Uuid::parse_str(id).is_err())
+    let repo = route.scope()?;
+    if repo == WORKSPACE && input.focus.is_some() {
+        return Err(Problem::invalid("Select a project to discuss a step."));
+    }
+    if input
+        .turn
+        .as_ref()
+        .is_some_and(|id| uuid::Uuid::parse_str(id).is_err())
         || input.message.trim().is_empty()
         || input.message.chars().count() > 4000
     {
@@ -606,6 +626,7 @@ pub fn workflow_change(
 
 pub fn record(tx: &Transaction<'_>, device: &str, repo: &str, change: &Change) -> Result<()> {
     let (kind, target, version) = match change {
+        Change::CreateProject { name, .. } => ("createProject", name.as_str(), 1),
         Change::Agent(e) => (
             "agent",
             e.name.as_str(),
@@ -634,9 +655,17 @@ pub fn record(tx: &Transaction<'_>, device: &str, repo: &str, change: &Change) -
             return Ok(());
         }
     };
-    tx.execute(
-        "INSERT INTO assistant_changes(device,repo,kind,target,version) VALUES(?,?,?,?,?)",
-        params![device, repo, kind, target, version],
-    )?;
+    if repo == WORKSPACE && !matches!(change, Change::CreateProject { .. }) {
+        tx.execute(
+            "INSERT INTO workspace_changes(device,kind,target,version) VALUES(?,?,?,?)",
+            params![device, kind, target, version],
+        )?;
+    } else {
+        let project = if repo == WORKSPACE { target } else { repo };
+        tx.execute(
+            "INSERT INTO assistant_changes(device,repo,kind,target,version) VALUES(?,?,?,?,?)",
+            params![device, project, kind, target, version],
+        )?;
+    }
     Ok(())
 }
