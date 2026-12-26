@@ -1,4 +1,5 @@
 use crate::store::{Job, Store};
+use crate::workflow::outputs::Decision;
 use reqwest::{Client, RequestBuilder};
 use serde_json::{Value, json};
 use std::time::Duration;
@@ -114,7 +115,7 @@ pub(crate) async fn ask(
         .to_owned();
     Ok(text)
 }
-async fn review(client: &Client, db: &Store, job: &Job) -> Result<(String, bool), Issue> {
+async fn review(client: &Client, db: &Store, job: &Job) -> Result<Decision, Issue> {
     let personal =
         crate::subscriptions::Binding::read(&db.0.lock().unwrap(), job.id).map_err(|_| STORAGE)?;
     let assignment = db.assignment(job.id).map_err(|_| STORAGE)?;
@@ -126,12 +127,12 @@ async fn review(client: &Client, db: &Store, job: &Job) -> Result<(String, bool)
             return binding
                 .ask(db, &system, context)
                 .await
-                .map(|s| (s, true))
+                .map(|s| (s, true).into())
                 .map_err(|e| (binding.issue(), e));
         }
         return ask(client, &system, context.clone(), true, None)
             .await
-            .map(|s| (s, true));
+            .map(|s| (s, true).into());
     }
     let url = format!(
         "{}/repos/{}/pulls/{}",
@@ -184,14 +185,19 @@ async fn review(client: &Client, db: &Store, job: &Job) -> Result<(String, bool)
             ));
         }
         if let Some(predicate) = condition {
-            return predicate.evaluate(db, job.id, &pr, gh).await;
+            return predicate
+                .evaluate(db, job.id, &pr, gh)
+                .await
+                .map(Into::into);
         }
-        return Ok(("Wait completed.".into(), true));
+        return Ok(("Wait completed.".into(), true).into());
     }
     if let Some(s) = &step
         && s.agent == crate::workflow::StepKind::Notify
     {
-        return crate::slack::notify::deliver(client, db, job, &pr, &s.instructions).await;
+        return crate::slack::notify::deliver(client, db, job, &pr, &s.instructions)
+            .await
+            .map(Into::into);
     }
     if let Some(s) = check_step {
         let config = s.check.as_ref().ok_or(STORAGE)?;
@@ -203,7 +209,7 @@ async fn review(client: &Client, db: &Store, job: &Job) -> Result<(String, bool)
             return Err(stale);
         }
         if let Some(answer) = result {
-            return Ok(answer);
+            return Ok(answer.into());
         }
         if db
             .defer_check(job.id, config.interval, "Not yet.")
@@ -211,7 +217,7 @@ async fn review(client: &Client, db: &Store, job: &Job) -> Result<(String, bool)
         {
             return Err(("waiting", "Not yet"));
         }
-        return Ok(("Check timed out without a positive result.".into(), false));
+        return Ok(("Check timed out without a positive result.".into(), false).into());
     }
     let files = read(gh("/files?per_page=100"), GITHUB).await?;
     let files = files.as_array().ok_or(GITHUB)?;
@@ -273,32 +279,18 @@ async fn review(client: &Client, db: &Store, job: &Job) -> Result<(String, bool)
         .await?
     };
     check().await?;
-    let (text, answer) = if step.is_some() {
-        #[derive(serde::Deserialize)]
-        struct Decision {
-            answer: bool,
-            report: String,
-        }
-        let invalid = (
-            "decision",
-            "The agent returned no valid Yes or No decision. Check its instructions and retry.",
-        );
-        let d: Decision = serde_json::from_str(json_body(&text)).map_err(|_| invalid)?;
-        if d.report.trim().is_empty() {
-            return Err(invalid);
-        }
-        (d.report, d.answer)
+    let mut decision = if let Some(step) = &step {
+        Decision::parse(&text, step, &crate::connections::secrets())?
     } else {
-        (text, true)
+        (text, true).into()
     };
-    Ok((
-        if omitted > 0 {
-            format!("{omitted} files had no patch and were not reviewed.\n\n{text}")
-        } else {
-            text
-        },
-        answer,
-    ))
+    if omitted > 0 {
+        decision.report = format!(
+            "{omitted} files had no patch and were not reviewed.\n\n{}",
+            decision.report
+        );
+    }
+    Ok(decision)
 }
 pub async fn work(db: Store, personal: bool) {
     let client = Client::builder()
@@ -315,7 +307,7 @@ pub async fn work(db: Store, personal: bool) {
                     _=async{while db.active(job.id){tokio::time::sleep(Duration::from_millis(100)).await}}=>continue,
                 };
                 let outcome = match result {
-                    Ok((text, answer)) => db.complete(&job, Ok(text), answer),
+                    Ok(decision) => db.complete(&job, Ok(decision)),
                     Err(("waiting", _)) => continue,
                     Err(("transient", detail)) => {
                         let interval = db.step(job.id).ok().flatten().and_then(|s| match s.agent {

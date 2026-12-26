@@ -506,7 +506,10 @@ pub fn workflow_change(
     };
     for s in &flow.steps {
         let before = previous.iter().find(|p| p.id == s.id);
-        if before.is_some_and(|p| json!(p) == json!(s)) {
+        let inputs_changed = before.zip(old.as_ref()).is_some_and(|(p, prior)| {
+            p.inputs != s.inputs || prior.input_schemas(p) != flow.input_schemas(s)
+        });
+        if !inputs_changed && before.is_some_and(|p| json!(p) == json!(s)) {
             continue;
         }
         project.steps.push(s.name.clone());
@@ -514,7 +517,7 @@ pub fn workflow_change(
             s.agent,
             StepKind::Approval | StepKind::Proposal | StepKind::Wait
         ) {
-            let digest = workflow::trials::digest(tx, repo, s)?;
+            let digest = workflow::trials::digest(tx, repo, s, flow)?;
             if !tx.query_row("SELECT EXISTS(SELECT 1 FROM first_trials WHERE repo=? AND digest=? AND accepted IS NOT NULL)",params![repo,digest],|r|r.get::<_,bool>(0))? {
                 project.trials.push(s.name.clone());
             }
@@ -530,7 +533,7 @@ pub fn workflow_change(
         if s.publish && !before.is_some_and(|p| p.publish) {
             warn("Enables publishing a GitHub review when project publication is on.")
         }
-        if !s.inputs.is_empty() && before.is_none_or(|p| p.inputs != s.inputs) {
+        if !s.inputs.is_empty() && (before.is_none() || inputs_changed) {
             warn("Sends selected prior results to the model provider.")
         }
         if s.retry.is_some() && json!(before.and_then(|p| p.retry.as_ref())) != json!(s.retry) {

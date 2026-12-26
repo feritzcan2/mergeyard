@@ -731,16 +731,12 @@ async fn run_slot<M: Machine>(db: Store, task: Task) -> bool {
             }
         }
     };
-    let (result, answer) = match result {
-        Ok((out, answer)) => (Ok(out), answer),
-        Err(msg) => (Err(msg), false),
-    };
     let saved = clean && db.release(&task, peak).is_ok();
     let value = match result {
-        Ok(out) => Ok(out),
+        Ok(decision) => Ok(decision.into()),
         Err(ref msg) => Err(("runner", msg.as_str())),
     };
-    db.complete(&task.job, value, answer).is_ok() && clean && saved
+    db.complete(&task.job, value).is_ok() && clean && saved
 }
 async fn machine<M: Machine>(db: Store, vm: String) {
     let host_slots = M::capacity();

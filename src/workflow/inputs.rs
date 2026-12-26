@@ -1,7 +1,10 @@
-use super::{Flow, Step, StepKind};
+use super::{
+    Flow, Step, StepKind,
+    outputs::{self, Data, Schema},
+};
 use crate::store::Store;
 use serde_json::{Value, json};
-use std::collections::HashSet;
+use std::collections::{HashMap, HashSet};
 
 impl Flow {
     // Removing a required source must cut every route to the consumer,
@@ -97,46 +100,94 @@ const EARLIER: &str = "WITH RECURSIVE chain(id,depth) AS (
           SELECT parent,1 FROM bindings WHERE run=?1 AND parent < run
           UNION ALL SELECT b.parent,c.depth+1 FROM chain c JOIN bindings b ON b.run=c.id
           WHERE b.parent < b.run)
-          SELECT b.answer,coalesce(r.result,'') FROM chain c JOIN runs r ON r.id=c.id JOIN bindings b ON b.run=c.id
+          SELECT b.answer,coalesce(r.result,''),o.data,
+            (SELECT json_extract(s.value,'$.outputs') FROM json_each(w.body,'$.steps') s
+             WHERE json_extract(s.value,'$.id')=b.step)
+          FROM chain c JOIN runs r ON r.id=c.id JOIN bindings b ON b.run=c.id
+          LEFT JOIN step_outputs o ON o.run=c.id
+          LEFT JOIN workflows w ON w.repo=r.repo AND w.version=b.workflow
           JOIN runs current ON current.id=?1 JOIN bindings root ON root.run=current.id
           WHERE b.step=?2 AND b.workflow=root.workflow AND r.repo=current.repo AND r.number=current.number
             AND r.sha=current.sha AND r.state='Done' AND b.answer IS NOT NULL ORDER BY c.depth LIMIT 1";
 
+#[derive(serde::Serialize)]
+pub(super) struct Earlier<'a> {
+    step: &'a str,
+    pub answer: bool,
+    text: String,
+    truncated: bool,
+    #[serde(skip_serializing_if = "Data::is_empty")]
+    pub data: Data,
+}
+
 impl Store {
-    pub(crate) fn earlier_answer(&self, id: i64, source: &str) -> rusqlite::Result<Option<bool>> {
-        use rusqlite::OptionalExtension;
-        self.0
-            .lock()
-            .unwrap()
-            .query_row(EARLIER, rusqlite::params![id, source], |row| row.get(0))
-            .optional()
+    // All uses of a given source read the same nearest completed attempt.
+    // Validate after LIMIT 1: a missing field must never fall back to an older run.
+    pub(super) fn earlier_results<'a>(
+        &self,
+        id: i64,
+        sources: impl Iterator<Item = &'a str>,
+    ) -> rusqlite::Result<HashMap<&'a str, Earlier<'a>>> {
+        let mut results = HashMap::new();
+        let mut sources = sources.peekable();
+        if sources.peek().is_none() {
+            return Ok(results);
+        }
+        let secrets = crate::connections::secrets();
+        let db = self.0.lock().unwrap();
+        let mut query = db.prepare(EARLIER)?;
+        for source in sources {
+            if results.contains_key(source) {
+                continue;
+            }
+            let earlier = query.query_row(rusqlite::params![id, source], |row| {
+                let (text, truncated) = bounded(row.get(1)?, &secrets);
+                let mut data: Data = serde_json::from_str(
+                    row.get::<_, Option<String>>(2)?.as_deref().unwrap_or("{}"),
+                )
+                .map_err(|_| rusqlite::Error::QueryReturnedNoRows)?;
+                let schema: Schema = serde_json::from_str(
+                    row.get::<_, Option<String>>(3)?.as_deref().unwrap_or("{}"),
+                )
+                .map_err(|_| rusqlite::Error::InvalidQuery)?;
+                if !outputs::validate(&schema, &mut data, &secrets) {
+                    return Err(rusqlite::Error::QueryReturnedNoRows);
+                }
+                Ok(Earlier {
+                    step: source,
+                    answer: row.get(0)?,
+                    text,
+                    truncated,
+                    data,
+                })
+            })?;
+            results.insert(source, earlier);
+        }
+        Ok(results)
     }
 
     pub fn inputs(&self, id: i64, step: &Step) -> rusqlite::Result<Vec<Value>> {
         if step.inputs.is_empty() {
             return Ok(vec![]);
         }
-        let secrets = crate::connections::secrets();
-        let db = self.0.lock().unwrap();
-        let mut query = db.prepare(EARLIER)?;
-        let trial = db.query_row(
+        let trial = self.0.lock().unwrap().query_row(
             "SELECT NOT EXISTS(SELECT 1 FROM automatic WHERE run=?)",
             [id],
             |r| r.get::<_, bool>(0),
         )?;
-        step.inputs
+        if trial {
+            return Ok(step
+                .inputs
+                .iter()
+                .map(|source| json!({"step":source,"unavailable":"standalone trial"}))
+                .collect());
+        }
+        let results = self.earlier_results(id, step.inputs.iter().map(String::as_str))?;
+        Ok(step
+            .inputs
             .iter()
-            .map(|source| {
-                if trial {
-                    return Ok(json!({"step":source,"unavailable":"standalone trial"}));
-                }
-                let (answer, result) = query.query_row(rusqlite::params![id, source], |row| {
-                    Ok((row.get::<_, bool>(0)?, row.get::<_, String>(1)?))
-                })?;
-                let (text, truncated) = bounded(result, &secrets);
-                Ok(json!({"step":source,"answer":answer,"text":text,"truncated":truncated}))
-            })
-            .collect()
+            .map(|source| json!(results[source.as_str()]))
+            .collect())
     }
 }
 #[cfg(test)]
@@ -181,5 +232,36 @@ mod tests {
             super::input_error(db.inputs(2, &step).unwrap_err()).0,
             "input"
         );
+    }
+
+    #[test]
+    fn missing_data_in_latest_attempt_does_not_resurrect_a_previous_value() {
+        let db =
+            crate::store::Store::init(rusqlite::Connection::open_in_memory().unwrap()).unwrap();
+        db.0.lock().unwrap().execute_batch(r#"
+            INSERT INTO projects(repo) VALUES('org/a');
+            INSERT INTO workflows(repo,version,body) VALUES('org/a',1,
+                '{"entry":"a","steps":[{"id":"a","agent":"read","name":"Measure","outputs":{"x":"number"}},{"id":"b","agent":"read","name":"Use","inputs":["a"]}]}');
+            INSERT INTO runs(id,repo,number,request,state,sha) VALUES
+                (1,'org/a',3,'earlier','Done','abc'), (2,'org/a',3,'latest','Done','abc'),
+                (3,'org/a',3,'next','Preparing','abc');
+            INSERT INTO bindings VALUES(1,1,NULL,'a',1),(2,1,1,'a',0),(3,1,2,'b',NULL);
+            INSERT INTO automatic VALUES(3,'base',1,0);
+            INSERT INTO step_outputs VALUES(1,'{"x":4}');
+        "#).unwrap();
+        let step = db.step(3).unwrap().unwrap();
+        assert_eq!(
+            super::input_error(db.inputs(3, &step).unwrap_err()).0,
+            "input"
+        );
+        db.0.lock()
+            .unwrap()
+            .execute(r#"INSERT INTO step_outputs VALUES(2,'{"x":7}')"#, [])
+            .unwrap();
+        let result = db.inputs(3, &step).unwrap();
+        assert_eq!(result[0]["data"]["x"], 7);
+        assert_eq!(result[0]["answer"], false);
+        assert_eq!(db.snapshot(None).unwrap()["runs"][1]["data"]["x"], 7);
+        assert!(db.snapshot(Some("org/a")).unwrap()["runs"][1]["data"].is_null());
     }
 }

@@ -2,6 +2,7 @@ pub(crate) mod condition;
 pub(crate) mod inputs;
 pub(crate) mod library;
 pub(crate) mod merge_triggers;
+pub(crate) mod outputs;
 pub(crate) mod prompt;
 pub(crate) mod trials;
 use crate::{
@@ -45,6 +46,12 @@ pub struct Step {
     pub condition: Option<condition::Condition>,
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub inputs: Vec<String>,
+    #[serde(
+        default,
+        deserialize_with = "outputs::fields",
+        skip_serializing_if = "outputs::Schema::is_empty"
+    )]
+    pub(crate) outputs: outputs::Schema,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub actor: Option<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -228,6 +235,12 @@ impl Flow {
             )));
         }
         for s in &self.steps {
+            if !s.valid_outputs() {
+                return Err(Problem::invalid(format!(
+                    "Only AI Read steps can declare outputs. In “{}” use up to 16 names with 1–64 letters, digits, hyphens or underscores.",
+                    s.name
+                )));
+            }
             let valid = !s.id.is_empty()
                 && s.id.len() <= 64
                 && s.id
@@ -404,18 +417,21 @@ pub fn valid_target(s: &str) -> bool {
         && s.bytes()
             .all(|c| c.is_ascii_alphanumeric() || b"/._-".contains(&c))
 }
-pub async fn save(State(app): State<App>, Json(edit): Json<Edit>) -> StatusCode {
-    if !edit.flow.valid() || edit.version < 0 || edit.version == i64::MAX {
+pub async fn save(State(app): State<App>, Json(mut edit): Json<Edit>) -> StatusCode {
+    // A linked step's output types come from its saved definition. Validate
+    // references only after save_in resolves that definition in its transaction.
+    if edit.flow.steps.len() > 32 || edit.version < 0 || edit.version == i64::MAX {
         return StatusCode::BAD_REQUEST;
     }
-    match app.db.save_flow(edit) {
+    match app.db.save_flow(&mut edit) {
         Ok(1) => StatusCode::NO_CONTENT,
+        Ok(_) if !edit.flow.valid() => StatusCode::BAD_REQUEST,
         Ok(_) => StatusCode::CONFLICT,
         Err(_) => StatusCode::INTERNAL_SERVER_ERROR,
     }
 }
 impl Store {
-    fn save_flow(&self, mut e: Edit) -> rusqlite::Result<usize> {
+    fn save_flow(&self, e: &mut Edit) -> rusqlite::Result<usize> {
         let mut db = self.0.lock().unwrap();
         let tx = db.transaction()?;
         let n = save_in(&tx, &e.repo, e.version, &mut e.flow)?;
@@ -507,6 +523,7 @@ fn bind(
     version: i64,
     parent: Option<i64>,
     step: &Step,
+    flow: &Flow,
 ) -> rusqlite::Result<()> {
     tx.execute(
         "INSERT INTO bindings(run,workflow,parent,step) VALUES(?,?,?,?)",
@@ -541,7 +558,7 @@ fn bind(
     if !step.publish {
         tx.execute("UPDATE automatic SET publish=0 WHERE run=?", [id])?;
     }
-    trials::register(tx, id, step)?;
+    trials::register(tx, id, step, flow)?;
     if step.agent == StepKind::Proposal {
         crate::proposal::bind(tx, id)?;
     }
@@ -625,6 +642,7 @@ pub fn begin(tx: &Transaction<'_>, id: i64, repo: &str) -> rusqlite::Result<()> 
         version,
         None,
         flow.find(entry).ok_or(rusqlite::Error::InvalidQuery)?,
+        &flow,
     )
 }
 pub fn advance(tx: &Transaction<'_>, job: &Job, yes: bool) -> rusqlite::Result<()> {
@@ -690,7 +708,7 @@ pub fn advance(tx: &Transaction<'_>, job: &Job, yes: bool) -> rusqlite::Result<(
         "INSERT INTO run_scope SELECT ?,revision,author FROM run_scope WHERE run=?",
         params![child, job.id],
     )?;
-    bind(tx, child, version, Some(job.id), next)
+    bind(tx, child, version, Some(job.id), next, &flow)
 }
 
 #[derive(Deserialize)]
@@ -878,7 +896,7 @@ impl Store {
             return crate::subscriptions::Binding::matching(tx, old, personal);
         }
         let id = tx.last_insert_rowid();
-        bind(tx, id, data.version, None, step)?;
+        bind(tx, id, data.version, None, step, &flow)?;
         if let Some(b) = personal {
             b.save(tx, id)?;
         }
