@@ -3,7 +3,8 @@ pub(crate) mod library;
 pub(crate) mod prompt;
 pub(crate) mod trials;
 use crate::{
-    App,
+    Access, App,
+    changes::{self, Change, Impact, Problem},
     store::{Job, Store},
 };
 use axum::{Json, extract::State, http::StatusCode};
@@ -729,76 +730,113 @@ impl Store {
 }
 
 // Linked steps follow library changes. Previous workflow versions are immutable.
-#[derive(Deserialize)]
+#[derive(Deserialize, Serialize)]
 #[serde(deny_unknown_fields)]
 pub struct ProfileEdit {
     name: String,
     version: i64,
+    #[serde(deserialize_with = "Option::deserialize")]
     step: Option<Step>,
 }
-pub async fn profile(State(app): State<App>, Json(data): Json<ProfileEdit>) -> StatusCode {
-    if data.name.is_empty()
-        || data.name.trim() != data.name
-        || data.name.len() > 100
-        || data.name.chars().any(char::is_control)
-        || !(0..i64::MAX).contains(&data.version)
-    {
-        return StatusCode::BAD_REQUEST;
-    }
-    let body = if let Some(mut s) = data.step {
-        if !matches!(
-            s.agent,
-            StepKind::Read | StepKind::Write | StepKind::Dotnet | StepKind::Command
-        ) || s.check.is_some()
+pub async fn profile(
+    State(app): State<App>,
+    axum::Extension(actor): axum::Extension<Access>,
+    Json(edit): Json<ProfileEdit>,
+) -> changes::Result<StatusCode> {
+    changes::direct(app, actor, Change::SavedStep(Box::new(edit))).await
+}
+impl ProfileEdit {
+    pub(crate) fn normalize(&mut self) -> changes::Result<()> {
+        if self.name.is_empty()
+            || self.name.trim() != self.name
+            || self.name.len() > 100
+            || self.name.chars().any(char::is_control)
+            || !(0..i64::MAX).contains(&self.version)
         {
-            return StatusCode::BAD_REQUEST;
+            return Err(Problem::invalid(
+                "Check the saved step name, type, agent and instructions.",
+            ));
         }
-        if !s.has_required_actor() {
-            return StatusCode::BAD_REQUEST;
-        }
-        s.inputs.clear();
-        s.origin = None;
-        s.identity = None;
-        s.name = data.name.clone();
-        s.id = "profile".into();
-        s.yes = None;
-        s.no = None;
-        s.retry = None;
-        s.publish = false;
-        let flow = Flow {
-            entry: s.id.clone(),
-            steps: vec![s],
-            merged: None,
-        };
-        if !flow.valid() {
-            return StatusCode::BAD_REQUEST;
-        }
-        Some(serde_json::to_string(&flow.steps[0]).unwrap())
-    } else if data.version > 0 {
-        None
-    } else {
-        return StatusCode::BAD_REQUEST;
-    };
-    let save = || -> rusqlite::Result<usize> {
-        let mut conn = app.db.0.lock().unwrap();
-        let tx = conn.transaction()?;
-        let n = if data.version == 0 {
-            tx.execute("INSERT INTO profiles(name,version,body) VALUES(?,1,?) ON CONFLICT(name) DO UPDATE SET body=excluded.body,version=version+1 WHERE body IS NULL",params![data.name,body])?
+        self.step = if let Some(mut s) = self.step.take() {
+            if !matches!(
+                s.agent,
+                StepKind::Read | StepKind::Write | StepKind::Dotnet | StepKind::Command
+            ) || s.check.is_some()
+            {
+                return Err(Problem::invalid(
+                    "Check the saved step name, type, agent and instructions.",
+                ));
+            }
+            if !s.has_required_actor() {
+                return Err(Problem::invalid(
+                    "Check the saved step name, type, agent and instructions.",
+                ));
+            }
+            s.inputs.clear();
+            s.origin = None;
+            s.identity = None;
+            s.name = self.name.clone();
+            s.id = "profile".into();
+            s.yes = None;
+            s.no = None;
+            s.retry = None;
+            s.publish = false;
+            let flow = Flow {
+                entry: s.id.clone(),
+                steps: vec![s],
+                merged: None,
+            };
+            if !flow.valid() {
+                return Err(Problem::invalid(
+                    "Check the saved step name, type, agent and instructions.",
+                ));
+            }
+            flow.steps.into_iter().next()
+        } else if self.version > 0 {
+            None
         } else {
-            tx.execute("UPDATE profiles SET version=version+1,body=? WHERE name=? AND version=? AND body IS NOT NULL",params![body,data.name,data.version])?
+            return Err(Problem::invalid(
+                "Check the saved step name, type, agent and instructions.",
+            ));
         };
-        if n > 0 && !library::propagate(&tx)? {
-            return Ok(0);
+
+        Ok(())
+    }
+    pub(crate) fn write(&self, tx: &Transaction<'_>, impact: &mut Impact) -> changes::Result<()> {
+        let body = self
+            .step
+            .as_ref()
+            .map(|s| serde_json::to_string(s).unwrap());
+        if let Some(step) = &self.step {
+            if let Some(id) = &step.actor {
+                let Some(version) = tx
+                    .query_row("SELECT version FROM agents WHERE id=?", [id], |r| {
+                        r.get::<_, i64>(0)
+                    })
+                    .optional()?
+                else {
+                    return Err(Problem::conflict("The selected agent no longer exists."));
+                };
+                impact.dependencies.push(format!("{id}/{version}"));
+            }
+            if step.agent == StepKind::Command && self.version > 0 {
+                impact.warnings.push("The script runs PR code with network and package access after its first result is approved.".into());
+            }
+        } else {
+            impact
+                .warnings
+                .push(format!("Remove shared step {}.", self.name));
         }
-        if n > 0 {
-            tx.execute("INSERT INTO events(run) VALUES(NULL)", [])?;
+        let n = if self.version == 0 {
+            tx.execute("INSERT INTO profiles(name,version,body) VALUES(?,1,?) ON CONFLICT(name) DO UPDATE SET body=excluded.body,version=version+1 WHERE body IS NULL",params![self.name,body])?
+        } else {
+            tx.execute("UPDATE profiles SET version=version+1,body=? WHERE name=? AND version=? AND body IS NOT NULL",params![body,self.name,self.version])?
+        };
+        if n == 0 {
+            return Err(Problem::conflict(
+                "A saved step with this name exists or its version changed.",
+            ));
         }
-        tx.commit()?;
-        Ok(n)
-    };
-    match save() {
-        Ok(1) => StatusCode::NO_CONTENT,
-        Ok(_) => StatusCode::CONFLICT,
-        Err(_) => StatusCode::INTERNAL_SERVER_ERROR,
+        Ok(())
     }
 }

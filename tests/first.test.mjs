@@ -11,6 +11,7 @@ test("P06 P21 — promote the exact held No once, after crash, with no second mo
     accept,
     snapshot,
     restart,
+    updateAgent,
     post,
     repo,
     step,
@@ -66,7 +67,7 @@ test("P06 P21 — promote the exact held No once, after crash, with no second mo
   assert.equal(calls.length, 2);
   assert.equal(posts.length, 2);
   assert.equal(
-    await post("agents", {
+    await updateAgent({
       id: actor,
       version: 1,
       name: "Team",

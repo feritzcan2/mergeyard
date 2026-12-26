@@ -1,11 +1,12 @@
 import { RunChain } from "./RunChain";
+import { useLibrary, SavedSteps } from "./Shared";
 import { TrialReview } from "./TrialReview";
 import { DraftPolicy } from "./DraftPolicy";
 import { Agents, type AgentRow } from "./Agents";
 import { Brand, Sidebar, Toolbar, Empty } from "./Shell";
 import { Requests, type Intake } from "./Requests";
 import { pages as names, route } from "./routes";
-import { Workflow, type Profile, type Step } from "./Workflow";
+import { Workflow, type Profile } from "./Workflow";
 import { watch } from "./live";
 import { useEffect, useState, useRef } from "react";
 import { createRoot } from "react-dom/client";
@@ -236,6 +237,13 @@ function App() {
   const [key, setKey] = useState(() => crypto.randomUUID());
   const [filter, setFilter] = useState("");
   const [code, setCode] = useState("");
+  const { shared, modal } = useLibrary(
+    send,
+    busy,
+    error,
+    signed,
+    snapshot?.agents ?? [],
+  );
   async function refresh() {
     const res = await fetch("/api/v1/snapshot");
     if (res.status === 401) {
@@ -261,6 +269,13 @@ function App() {
       if (res.status === 401) {
         setSigned(false);
         throw Error("Use a new pairing code to connect.");
+      }
+      if (
+        !res.ok &&
+        res.headers.get("content-type")?.includes("application/json")
+      ) {
+        const problem = await res.json();
+        if (typeof problem.error === "string") throw Error(problem.error);
       }
       if (!res.ok)
         throw Error(
@@ -516,6 +531,7 @@ function App() {
   );
   return (
     <div className="layout">
+      {admin && modal}
       <Sidebar
         pages={names}
         visible={admin ? names.length : 3}
@@ -1134,7 +1150,7 @@ function App() {
               model={
                 snapshot.connections?.find((c) => c.model)?.model ?? undefined
               }
-              send={send}
+              send={shared}
             />
             <div className="bar">
               Saved steps<button onClick={() => go(4)}>Open workflow</button>
@@ -1143,52 +1159,12 @@ function App() {
               Saved steps update every linked workflow. Routing and publication
               stay local to each project.
             </article>
-            {snapshot.profiles?.map((profile) => {
-              const step: Step = JSON.parse(profile.body);
-              return (
-                <article key={profile.name}>
-                  <div>
-                    <h3>
-                      {profile.name} · v{profile.version}
-                    </h3>
-                    <small>
-                      {step.agent} ·{" "}
-                      {step.agent === "read"
-                        ? "PR diff only"
-                        : step.agent === "write"
-                          ? "Offline draft"
-                          : step.agent === "dotnet"
-                            ? "VM with package access"
-                            : "Offline VM command"}
-                    </small>
-                    <pre>
-                      {step.path || step.project}
-                      {"\n"}
-                      {step.instructions}
-                    </pre>
-                  </div>
-                  <button
-                    disabled={busy}
-                    onClick={() => {
-                      if (
-                        confirm("Remove " + profile.name + " from the library?")
-                      )
-                        send(
-                          "profiles",
-                          {
-                            name: profile.name,
-                            version: profile.version,
-                            step: null,
-                          },
-                          () => {},
-                        );
-                    }}
-                  >
-                    Remove saved step
-                  </button>
-                </article>
-              );
-            })}
+            <SavedSteps
+              profiles={snapshot.profiles ?? []}
+              agents={snapshot.agents ?? []}
+              busy={busy}
+              send={shared}
+            />
           </>
         )}
         {page === 8 && admin && snapshot.server && (
@@ -1387,7 +1363,7 @@ function App() {
             )}
             {projects.map((p) => (
               <Workflow
-                key={p.repo + ":" + p.workflow}
+                key={p.repo}
                 project={p}
                 agents={snapshot.agents ?? []}
                 send={send}
@@ -1404,14 +1380,7 @@ function App() {
                   const old = snapshot.profiles?.find(
                     (x) => x.name.toLowerCase() === name.toLowerCase(),
                   );
-                  if (
-                    old &&
-                    !confirm(
-                      "Replace " + old.name + " in every linked workflow now?",
-                    )
-                  )
-                    return;
-                  send(
+                  shared(
                     "profiles",
                     { name, version: old?.version ?? 0, step },
                     () => {},
@@ -1438,11 +1407,11 @@ function App() {
                     name: s.name,
                   })
                 }
-                save={(flow) =>
+                save={(flow, done) =>
                   send(
                     "workflows",
                     { repo: p.repo, version: p.workflow, flow },
-                    () => {},
+                    done,
                   )
                 }
               />

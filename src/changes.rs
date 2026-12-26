@@ -1,0 +1,288 @@
+//! Reviewed edits share the exact same transaction as direct admin edits.
+//! The server holds only the latest unconfirmed edit per device and scope.
+use crate::{
+    Access, App, agents,
+    workflow::{ProfileEdit, library},
+};
+use axum::{
+    Extension, Json,
+    extract::State,
+    http::StatusCode,
+    response::{IntoResponse, Response},
+};
+use rusqlite::{OptionalExtension, Transaction, params};
+use serde::{Deserialize, Serialize};
+use serde_json::{Value, json};
+use std::{
+    collections::HashMap,
+    sync::{Arc, Mutex},
+    time::{Duration, Instant},
+};
+
+pub(crate) struct Problem(StatusCode, String);
+pub(crate) type Result<T> = std::result::Result<T, Problem>;
+impl Problem {
+    pub fn invalid(reason: impl Into<String>) -> Self {
+        Self(StatusCode::BAD_REQUEST, reason.into())
+    }
+    pub fn conflict(reason: impl Into<String>) -> Self {
+        Self(StatusCode::CONFLICT, reason.into())
+    }
+    pub fn upstream(reason: impl Into<String>) -> Self {
+        Self(StatusCode::BAD_GATEWAY, reason.into())
+    }
+    pub fn forbidden() -> Self {
+        Self(
+            StatusCode::FORBIDDEN,
+            "Administrator access is required.".into(),
+        )
+    }
+}
+impl From<rusqlite::Error> for Problem {
+    fn from(_: rusqlite::Error) -> Self {
+        Self(
+            StatusCode::INTERNAL_SERVER_ERROR,
+            "Unable to verify or save this change.".into(),
+        )
+    }
+}
+impl IntoResponse for Problem {
+    fn into_response(self) -> Response {
+        (self.0, Json(json!({"error":self.1}))).into_response()
+    }
+}
+
+#[derive(Serialize, Default)]
+pub struct Impact {
+    pub projects: Vec<Project>,
+    pub profiles: Vec<String>,
+    pub active: i64,
+    pub warnings: Vec<String>,
+    // Pin dependencies that are not edited directly, such as a saved step's
+    // selected agent. Never give these internal guards to the model.
+    #[serde(skip)]
+    pub dependencies: Vec<String>,
+}
+#[derive(Serialize, PartialEq)]
+pub struct Project {
+    pub repo: String,
+    pub version: i64,
+    pub steps: Vec<String>,
+    pub trials: Vec<String>,
+}
+impl Impact {
+    // Informational activity counts change continuously. Only the settings
+    // and their actual dependants are part of the approval.
+    fn matches(&self, other: &Self) -> bool {
+        self.projects == other.projects
+            && self.profiles == other.profiles
+            && self.warnings == other.warnings
+            && self.dependencies == other.dependencies
+    }
+    pub fn project(&mut self, tx: &Transaction<'_>, project: Project) -> Result<()> {
+        self.active+=tx.query_row("SELECT count(*) FROM runs WHERE repo=? AND state IN ('Preparing','Reviewing','Waiting','Queued','Trial ready','Awaiting approval','Sending')",
+            [&project.repo],|r|r.get::<_,i64>(0))?;
+        self.projects.push(project);
+        Ok(())
+    }
+}
+
+#[derive(Deserialize, Serialize)]
+#[serde(tag = "kind", rename_all = "camelCase", deny_unknown_fields)]
+pub enum Change {
+    Agent(agents::Edit),
+    SavedStep(Box<ProfileEdit>),
+}
+
+impl Change {
+    async fn validate(&mut self, app: &App) -> Result<()> {
+        match self {
+            Self::Agent(edit) => edit.validate(app).await,
+            Self::SavedStep(edit) => edit.normalize(),
+        }
+    }
+
+    fn stage(&self, tx: &Transaction<'_>, impact: &mut Impact) -> Result<()> {
+        let agent = match self {
+            Self::Agent(edit) => {
+                edit.write(tx, impact)?;
+                edit.id.as_deref()
+            }
+            Self::SavedStep(edit) => {
+                edit.write(tx, impact)?;
+                None
+            }
+        };
+        library::propagate(tx, impact, agent)
+    }
+}
+
+fn verify_admin(tx: &Transaction<'_>, device: &str) -> Result<()> {
+    if !tx.query_row("SELECT EXISTS(SELECT 1 FROM devices WHERE device=? AND role='admin' AND pending=0 AND revoked IS NULL AND expires>unixepoch())",[device],|r|r.get::<_,bool>(0))? {
+        return Err(Problem::forbidden());
+    }
+    Ok(())
+}
+
+pub struct Pending {
+    id: String,
+    expires: Instant,
+    change: Change,
+    impact: Impact,
+}
+pub type Previews = Arc<Mutex<HashMap<(String, Option<String>), Pending>>>;
+
+fn transact(
+    app: &App,
+    actor: &Access,
+    change: &Change,
+    commit: bool,
+    expected: Option<&Impact>,
+) -> Result<Impact> {
+    let mut conn = app.db.0.lock().unwrap();
+    let tx = conn.transaction()?;
+    verify_admin(&tx, &actor.device)?;
+    let mut impact = Impact::default();
+    change.stage(&tx, &mut impact)?;
+    if commit
+        && expected.is_none()
+        && (!impact.projects.is_empty()
+            || !impact.profiles.is_empty()
+            || !impact.warnings.is_empty())
+    {
+        return Err(Problem::conflict(
+            "Review the shared change before applying it.",
+        ));
+    }
+    if expected.is_some_and(|shown| !shown.matches(&impact)) {
+        return Err(Problem::conflict(
+            "The affected projects or settings changed. Preview the change again.",
+        ));
+    }
+    if commit {
+        tx.execute("INSERT INTO events(run) VALUES(NULL)", [])?;
+        tx.commit()?;
+    }
+    Ok(impact)
+}
+
+pub async fn direct(app: App, actor: Access, mut change: Change) -> Result<StatusCode> {
+    change.validate(&app).await?;
+    transact(&app, &actor, &change, true, None)?;
+    Ok(StatusCode::NO_CONTENT)
+}
+
+pub async fn plan(
+    app: &App,
+    actor: &Access,
+    repo: Option<String>,
+    mut change: Change,
+) -> Result<Json<Value>> {
+    change.validate(app).await?;
+    let impact = transact(app, actor, &change, false, None)?;
+    let id = uuid::Uuid::new_v4().to_string();
+    let response = Json(json!({"id":id,"repo":repo,"change":change,"impact":impact}));
+    let mut pending = app.previews.lock().unwrap();
+    let now = Instant::now();
+    pending.retain(|_, p| p.expires > now);
+    pending.insert(
+        (actor.device.clone(), repo),
+        Pending {
+            id,
+            expires: now + Duration::from_secs(600),
+            change,
+            impact,
+        },
+    );
+    Ok(response)
+}
+
+pub async fn preview(
+    State(app): State<App>,
+    Extension(actor): Extension<Access>,
+    Json(edit): Json<Change>,
+) -> Result<Json<Value>> {
+    plan(&app, &actor, None, edit).await
+}
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct Apply {
+    id: String,
+    repo: Option<String>,
+    #[serde(default)]
+    acknowledge: bool,
+}
+pub async fn apply(
+    State(app): State<App>,
+    Extension(actor): Extension<Access>,
+    Json(request): Json<Apply>,
+) -> Result<StatusCode> {
+    let key = (actor.device.clone(), request.repo);
+    let pending = {
+        let mut previews = app.previews.lock().unwrap();
+        let Some(p) = previews
+            .get(&key)
+            .filter(|p| p.id == request.id && p.expires > Instant::now())
+        else {
+            return Err(Problem::conflict(
+                "This preview expired or was already applied. Preview the change again.",
+            ));
+        };
+        if !request.acknowledge && !p.impact.warnings.is_empty() {
+            return Err(Problem::invalid(
+                "Acknowledge the highlighted changes first.",
+            ));
+        }
+        previews.remove(&key).unwrap()
+    };
+    transact(&app, &actor, &pending.change, true, Some(&pending.impact))?;
+    Ok(StatusCode::NO_CONTENT)
+}
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields, rename_all = "camelCase")]
+pub struct Previous {
+    kind: String,
+    key: String,
+    version: i64,
+}
+pub async fn previous(
+    State(app): State<App>,
+    Extension(actor): Extension<Access>,
+    Json(input): Json<Previous>,
+) -> Result<Json<Value>> {
+    let Some((name, body)) = app
+        .db
+        .0
+        .lock()
+        .unwrap()
+        .query_row(
+            "SELECT name,body FROM library_previous WHERE kind=? AND key=? AND version=?",
+            params![input.kind, input.key, input.version],
+            |r| Ok((r.get::<_, String>(0)?, r.get::<_, String>(1)?)),
+        )
+        .optional()?
+    else {
+        return Err(Problem::conflict(
+            "The previous version is no longer available.",
+        ));
+    };
+    let body: Value = serde_json::from_str(&body)
+        .map_err(|_| Problem::conflict("Cannot read the previous version."))?;
+    let data = match input.kind.as_str() {
+        "agent" => {
+            json!({"kind":"agent","id":input.key,"name":name,"agent":body,"version":input.version})
+        }
+        "savedStep" => json!({"kind":"savedStep","name":name,"step":body,"version":input.version}),
+        _ => return Err(Problem::invalid("Unknown library type.")),
+    };
+    plan(
+        &app,
+        &actor,
+        None,
+        serde_json::from_value(data)
+            .map_err(|_| Problem::conflict("The previous version is incompatible."))?,
+    )
+    .await
+}

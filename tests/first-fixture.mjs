@@ -1,4 +1,4 @@
-import { addAgent, server } from "./fixture.mjs";
+import { addAgent, server, approveDefinition } from "./fixture.mjs";
 import { createServer } from "node:http";
 import assert from "node:assert/strict";
 import { setTimeout as delay } from "node:timers/promises";
@@ -124,6 +124,7 @@ export async function firstTrial(t, beforeResponse) {
     calls,
     wait,
     snapshot,
+    updateAgent: (input) => approveDefinition(api, cookie, "agent", input),
     post,
     cookie,
     origin: api.origin,

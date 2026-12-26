@@ -6,6 +6,7 @@ export type AgentRow = {
   name: string;
   version: number;
   body: string;
+  canUndo?: number;
 };
 type Config = { model: string; expertise: string; draftPaths: string[] };
 export type AgentProps = {
@@ -44,13 +45,6 @@ export function AgentEditor({
             .filter(Boolean)
             .map((x) => (x.endsWith("/") ? x : x + "/")),
         };
-        if (
-          current &&
-          !confirm(
-            "Apply these settings to every linked project now? Running jobs keep their original settings.",
-          )
-        )
-          return;
         const name = read("name");
         send(
           "agents",
@@ -152,25 +146,29 @@ export function Agents(props: AgentProps) {
             <button disabled={!!edit} onClick={() => set(a)}>
               Edit
             </button>
+            {!!a.canUndo && (
+              <button
+                disabled={props.busy || !!edit}
+                onClick={() =>
+                  props.send(
+                    "library/previous",
+                    { kind: "agent", key: a.id, version: a.version },
+                    () => {},
+                  )
+                }
+              >
+                Restore previous agent
+              </button>
+            )}
             <button
               disabled={props.busy || !!edit}
-              onClick={() => {
-                if (
-                  confirm(
-                    "Remove " + a.name + "? Linked agents cannot be removed.",
-                  )
+              onClick={() =>
+                props.send(
+                  "agents",
+                  { id: a.id, name: a.name, version: a.version, remove: true },
+                  () => {},
                 )
-                  props.send(
-                    "agents",
-                    {
-                      id: a.id,
-                      name: a.name,
-                      version: a.version,
-                      remove: true,
-                    },
-                    () => {},
-                  );
-              }}
+              }
             >
               Remove
             </button>

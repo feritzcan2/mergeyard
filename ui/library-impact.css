@@ -1,0 +1,135 @@
+/* Impact review panel. Two-class selectors so it reads the same inline, in a
+   dialog or in the run drawer. Colours come from the app.css tokens. */
+.impact {
+  display: block;
+  min-width: 0;
+  max-width: 560px;
+  overflow-wrap: anywhere;
+}
+.impact h2 {
+  margin: 0 0 4px;
+}
+.impact .impactLead {
+  margin: 0 0 12px;
+  color: var(--muted);
+}
+.impact .impactChange {
+  margin: 0 0 12px;
+  padding: 10px 12px;
+  border: 1px solid var(--line);
+  border-radius: var(--radius, 6px);
+  background: var(--bg);
+}
+.impact .impactPart {
+  margin: 0;
+  padding: 10px 0;
+  border: 0;
+  border-top: 1px solid var(--line);
+}
+.impact .impactPart h3 {
+  margin: 0 0 6px;
+  font-size: 11px;
+  font-weight: 600;
+  color: var(--muted);
+}
+.impact .impactPart p {
+  margin: 0;
+  color: var(--text);
+}
+.impact .impactPart ul {
+  margin: 0;
+  padding: 0;
+  list-style: none;
+}
+.impact .impactPart li {
+  padding: 1px 0;
+}
+.impact .impactPart small {
+  display: inline;
+  margin: 0;
+  color: var(--muted);
+}
+.impact .impactWarn h3 {
+  color: var(--warn, #d9a25e);
+}
+.impact .impactWarn li {
+  padding: 2px 0 2px 12px;
+  border-left: 2px solid var(--warn, #d9a25e);
+}
+.impact .impactWarn li + li {
+  margin-top: 4px;
+}
+.impact .impactProjects > li + li {
+  margin-top: 10px;
+}
+.impact .impactRepo {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: baseline;
+  justify-content: space-between;
+  gap: 0 12px;
+}
+.impact .impactRepo b {
+  min-width: 0;
+  font-weight: 550;
+}
+.impact .impactProjects ul {
+  margin-top: 2px;
+  padding-left: 12px;
+  border-left: 1px solid var(--line);
+  color: var(--muted);
+}
+.impact .impactProjects ul li {
+  color: var(--text);
+}
+.impact .impactAgree {
+  display: flex;
+  align-items: center;
+  gap: 2px;
+  margin: 0;
+  padding: 10px 0 0;
+  border-top: 1px solid var(--line);
+  font-size: 13px;
+  font-weight: 400;
+  color: var(--text);
+}
+.impact .impactActions {
+  display: flex;
+  flex-wrap: wrap;
+  justify-content: flex-end;
+  gap: 8px;
+  margin-top: 14px;
+}
+.impact .impactActions button {
+  width: auto;
+  margin: 0;
+}
+
+.changeDialog {
+  background: var(--surface);
+  color: var(--text);
+  border: 1px solid var(--line);
+  padding: 20px;
+  max-height: min(85dvh, 760px);
+  width: min(600px, calc(100vw - 32px));
+  border-radius: 10px;
+  overflow: auto;
+}
+.changeDialog::backdrop {
+  background: rgb(0 0 0 / 48%);
+}
+.impact .impactChange pre {
+  white-space: pre-wrap;
+  overflow-wrap: anywhere;
+  max-height: 160px;
+  overflow: auto;
+}
+.impact .impactChange small {
+  display: block;
+}
+.changeDialog .impactConfirm {
+  position: sticky;
+  bottom: -20px;
+  background: var(--surface);
+  padding: 10px 0;
+}

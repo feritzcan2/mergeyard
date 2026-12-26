@@ -86,37 +86,71 @@ impl Step {
     }
 }
 
-// One transaction for the library and every affected project. Returning false
-// causes the caller to roll back, including any earlier project in the loop.
-pub(crate) fn propagate(tx: &Transaction<'_>) -> rusqlite::Result<bool> {
-    let mut profiles=tx.prepare("SELECT body FROM profiles WHERE body IS NOT NULL AND json_extract(body,'$.actor') IS NOT NULL")?;
-    for body in profiles.query_map([], |r| r.get::<_, String>(0))? {
-        let mut step: Step =
-            serde_json::from_str(&body?).map_err(|_| rusqlite::Error::InvalidQuery)?;
+// A failed resolution rolls back all earlier workflow versions and the edit.
+pub(crate) fn propagate(
+    tx: &Transaction<'_>,
+    impact: &mut crate::changes::Impact,
+    agent: Option<&str>,
+) -> crate::changes::Result<()> {
+    use crate::changes::{Problem, Project};
+    let mut profiles=tx.prepare("SELECT name,body FROM profiles WHERE body IS NOT NULL AND json_extract(body,'$.actor') IS NOT NULL ORDER BY name")?;
+    for row in profiles.query_map([], |r| Ok((r.get::<_, String>(0)?, r.get::<_, String>(1)?)))? {
+        let (name, body) = row?;
+        let mut step: Step = serde_json::from_str(&body).map_err(|_| {
+            Problem::conflict(format!("Saved step {name} has an unreadable definition."))
+        })?;
         if !step.resolve(tx, false)? {
-            return Ok(false);
+            return Err(Problem::conflict(format!(
+                "Saved step {name} requires its linked agent and access to its draft path."
+            )));
+        }
+        if step.actor.as_deref() == agent {
+            impact.profiles.push(name);
         }
     }
-    let latest=tx.prepare("SELECT repo,version,body FROM workflows w WHERE version=(SELECT max(version) FROM workflows WHERE repo=w.repo)")?
+    let latest=tx.prepare("SELECT repo,version,body FROM workflows w WHERE version=(SELECT max(version) FROM workflows WHERE repo=w.repo) ORDER BY repo")?
         .query_map([],|r|Ok((r.get::<_,String>(0)?,r.get::<_,i64>(1)?,r.get::<_,String>(2)?)))?.collect::<rusqlite::Result<Vec<_>>>()?;
     for (repo, version, body) in latest {
-        let mut flow = decode(body)?;
-        let before = serde_json::to_string(&flow).unwrap();
+        let mut flow = decode(body).map_err(|_| {
+            Problem::conflict(format!("The saved workflow in {repo} could not be read."))
+        })?;
+        let mut changed = Project {
+            repo: repo.clone(),
+            version: version + 1,
+            steps: Vec::new(),
+            trials: Vec::new(),
+        };
         for step in &mut flow.steps {
+            let old = step.clone();
             if !step.resolve(tx, false)? {
-                return Ok(false);
+                return Err(Problem::conflict(format!(
+                    "{repo} · {} requires its saved step, agent and draft permissions. Unlink it or adjust the scope first.",
+                    step.name
+                )));
+            }
+            if serde_json::to_string(&old).unwrap() != serde_json::to_string(&step).unwrap() {
+                changed.steps.push(step.name.clone());
+                let key = super::trials::digest(tx, &repo, step)?;
+                if key != super::trials::digest(tx,&repo,&old)? && !tx.query_row(
+                    "SELECT EXISTS(SELECT 1 FROM first_trials WHERE repo=? AND digest=? AND accepted IS NOT NULL)",
+                    params![repo,key],|r|r.get::<_,bool>(0))? {
+                    changed.trials.push(step.name.clone());
+                }
+                impact.dependencies.push(key);
             }
         }
-        let next = serde_json::to_string(&flow).unwrap();
-        if next != before {
+        if !changed.steps.is_empty() {
             if !flow.valid() {
-                return Ok(false);
+                return Err(Problem::conflict(format!(
+                    "The edit would make the workflow in {repo} invalid."
+                )));
             }
             tx.execute(
                 "INSERT INTO workflows(repo,version,body) VALUES(?,?,?)",
-                params![repo, version + 1, next],
+                params![repo, version + 1, serde_json::to_string(&flow).unwrap()],
             )?;
+            impact.project(tx, changed)?;
         }
     }
-    Ok(true)
+    Ok(())
 }

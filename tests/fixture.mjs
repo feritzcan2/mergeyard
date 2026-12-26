@@ -89,6 +89,18 @@ export async function serverWithModels(t) {
     MERGEYARD_ANTHROPIC_KEY: "fixture-private-value",
   });
 }
+export async function approveDefinition(api, cookie, kind, input) {
+  const preview = await api.post(
+    "/api/v1/library/preview",
+    { kind, ...input },
+    cookie,
+  );
+  assert.equal(preview.status, 200);
+  const { id } = await preview.json();
+  return (
+    await api.post("/api/v1/changes/apply", { id, acknowledge: true }, cookie)
+  ).status;
+}
 export async function addAgent(api, cookie, draftPaths = []) {
   const res = await api.post(
     "/api/v1/agents",

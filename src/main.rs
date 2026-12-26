@@ -4,6 +4,7 @@ mod agents;
 mod api;
 mod assignments;
 mod capacity;
+mod changes;
 mod checks;
 mod connections;
 mod edits;
@@ -46,6 +47,7 @@ struct App {
     db: store::Store,
     origin: String,
     tickets: Tickets,
+    previews: changes::Previews,
 }
 fn cookie(req: &Request) -> &str {
     req.headers()
@@ -158,6 +160,7 @@ async fn main() -> std::io::Result<()> {
     let app = App {
         origin: origin.clone(),
         tickets: Default::default(),
+        previews: Default::default(),
         db: store::Store::open().map_err(std::io::Error::other)?,
     };
     let tickets = app.tickets.clone();
@@ -199,6 +202,9 @@ async fn main() -> std::io::Result<()> {
         .route("/api/v1/policy", post(api::policy))
         .route("/api/v1/limit", post(api::limit))
         .route("/api/v1/commands", post(api::command))
+        .route("/api/v1/library/preview", post(changes::preview))
+        .route("/api/v1/library/previous", post(changes::previous))
+        .route("/api/v1/changes/apply", post(changes::apply))
         .route("/api/v1/agents", post(agents::save))
         .route("/api/v1/profiles", post(workflow::profile))
         .route("/api/v1/assignments", post(assignments::create))

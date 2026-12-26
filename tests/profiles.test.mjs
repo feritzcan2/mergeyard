@@ -1,4 +1,4 @@
-import { serverWithModels, addAgent } from "./fixture.mjs";
+import { serverWithModels, addAgent, approveDefinition } from "./fixture.mjs";
 import { test } from "node:test";
 import assert from "node:assert/strict";
 test("P08 — agent library drops routing and publication, version checks protect edits", async (t) => {
@@ -42,7 +42,15 @@ test("P08 — agent library drops routing and publication, version checks protec
   await put(1, { ...step, agent: "proposal" }, 400);
   await put(1, { ...step, instructions: "Second" });
   await put(1, null, 409);
-  await put(2, null);
+  await put(2, null, 409);
+  assert.equal(
+    await approveDefinition(api, cookie, "savedStep", {
+      name: "Reviewer",
+      version: 2,
+      step: null,
+    }),
+    204,
+  );
   assert.equal((await snapshot()).profiles.length, 0);
   await put(0, { ...step, actor: undefined }, 400);
   await put(0, step);

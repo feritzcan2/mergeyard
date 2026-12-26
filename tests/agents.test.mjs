@@ -1,4 +1,4 @@
-import { server, serverWithModels } from "./fixture.mjs";
+import { server, serverWithModels, approveDefinition } from "./fixture.mjs";
 import { test } from "node:test";
 import assert from "node:assert/strict";
 test("P21A — identities have scoped draft permissions and stable IDs across edits", async (t) => {
@@ -38,7 +38,16 @@ test("P21A — identities have scoped draft permissions and stable IDs across ed
   await put(change, 409);
   await put({ id, name, version: 2 }, 400);
   assert.equal((await list())[0].id, id);
-  await put({ id, name, version: 2, remove: true });
+  await put({ id, name, version: 2, remove: true }, 409);
+  assert.equal(
+    await approveDefinition(api, cookie, "agent", {
+      id,
+      name,
+      version: 2,
+      remove: true,
+    }),
+    204,
+  );
   await put(create);
   assert.notEqual((await list())[0].id, id);
   await put(change, 409);
@@ -192,17 +201,23 @@ test("P21B — shared edits atomically refresh two current graphs and preserve t
   await post("agents", { id, name, version: 1, remove: true }, 409);
   await post("profiles", { name: "Shared", version: 1, step: null }, 409);
   assert((await snapshot()).projects.every((p) => p.workflow === 1));
-  await post("agents", {
-    id,
-    name: "Renamed",
-    version: 1,
-    agent: { ...agent, expertise: "New role", model: "second" },
-  });
-  await post("profiles", {
-    name: "Shared",
-    version: 1,
-    step: { ...step, instructions: "Second task" },
-  });
+  assert.equal(
+    await approveDefinition(api, cookie, "agent", {
+      id,
+      name: "Renamed",
+      version: 1,
+      agent: { ...agent, expertise: "New role", model: "second" },
+    }),
+    204,
+  );
+  assert.equal(
+    await approveDefinition(api, cookie, "savedStep", {
+      name: "Shared",
+      version: 1,
+      step: { ...step, instructions: "Second task" },
+    }),
+    204,
+  );
   for (const p of (await snapshot()).projects) {
     const [a, b] = JSON.parse(p.graph).steps;
     assert.equal(p.workflow, 3);
@@ -264,11 +279,14 @@ test("P21B — local targets stay local when shared settings change", async (t) 
       },
     });
   }
-  await send("profiles", {
-    name: "Build",
-    version: 1,
-    step: { ...step, project: "new.csproj", exclusive: true },
-  });
+  assert.equal(
+    await approveDefinition(api, cookie, "savedStep", {
+      name: "Build",
+      version: 1,
+      step: { ...step, project: "new.csproj", exclusive: true },
+    }),
+    204,
+  );
   const s = await (
     await fetch(api.origin + "/api/v1/snapshot", { headers: { cookie } })
   ).json();

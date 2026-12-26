@@ -1,5 +1,10 @@
-use crate::App;
+use crate::{
+    Access, App,
+    changes::{self, Change, Impact, Problem},
+};
+use axum::Extension;
 use axum::{Json, extract::State, http::StatusCode};
+use rusqlite::OptionalExtension;
 use rusqlite::params;
 use serde::{Deserialize, Serialize};
 use std::collections::HashSet;
@@ -41,10 +46,10 @@ impl Agent {
     }
 }
 
-#[derive(Deserialize)]
+#[derive(Deserialize, Serialize)]
 #[serde(deny_unknown_fields)]
 pub struct Edit {
-    id: Option<String>,
+    pub id: Option<String>,
     version: i64,
     name: String,
     // Require an explicit delete so a missing field cannot remove an agent.
@@ -53,61 +58,116 @@ pub struct Edit {
     remove: bool,
 }
 
-pub async fn save(State(app): State<App>, Json(edit): Json<Edit>) -> StatusCode {
-    if edit.name.is_empty()
-        || edit.name.len() > 100
-        || edit.name.trim() != edit.name
-        || edit.name.chars().any(char::is_control)
-        || !(0..i64::MAX).contains(&edit.version)
-        || edit.id.is_none() != (edit.version == 0)
-        || edit.remove != edit.agent.is_none()
-        || (edit.remove && edit.version == 0)
-        || edit.agent.as_ref().is_some_and(|a| !a.valid())
-    {
-        return StatusCode::BAD_REQUEST;
-    }
-    // Verify model changes and initial selection with no project data.
-    if let Some(agent) = &edit.agent {
-        let changed = if let Some(id) = &edit.id {
-            let old = app.db.0.lock().unwrap().query_row(
-                "SELECT json_extract(body,'$.model') FROM agents WHERE id=? AND version=?",
-                params![id, edit.version],
-                |r| r.get::<_, String>(0),
-            );
-            let Ok(old) = old else {
-                return StatusCode::CONFLICT;
+pub async fn save(
+    State(app): State<App>,
+    Extension(actor): Extension<Access>,
+    Json(edit): Json<Edit>,
+) -> changes::Result<StatusCode> {
+    changes::direct(app, actor, Change::Agent(edit)).await
+}
+impl Edit {
+    pub async fn validate(&self, app: &App) -> changes::Result<()> {
+        if self.name.is_empty()
+            || self.name.len() > 100
+            || self.name.trim() != self.name
+            || self.name.chars().any(char::is_control)
+            || !(0..i64::MAX).contains(&self.version)
+            || self.id.is_none() != (self.version == 0)
+            || self.remove != self.agent.is_none()
+            || (self.remove && self.version == 0)
+            || self.agent.as_ref().is_some_and(|a| !a.valid())
+        {
+            return Err(Problem::invalid(
+                "Check the agent name, model, expertise and draft directories.",
+            ));
+        }
+        // Verify model changes and initial selection with no project data.
+        if let Some(agent) = &self.agent {
+            let changed = if let Some(id) = &self.id {
+                let old = app.db.0.lock().unwrap().query_row(
+                    "SELECT json_extract(body,'$.model') FROM agents WHERE id=? AND version=?",
+                    params![id, self.version],
+                    |r| r.get::<_, String>(0),
+                );
+                let Ok(old) = old else {
+                    return Err(Problem::conflict(
+                        "This agent changed or was removed. Reload it to continue.",
+                    ));
+                };
+                agent.model != old
+            } else {
+                true
             };
-            agent.model != old
-        } else {
-            true
-        };
-        if changed && !available(&agent.model).await {
-            return StatusCode::BAD_GATEWAY;
+            if changed && !available(&agent.model).await {
+                return Err(Problem::upstream(
+                    "Cannot verify the model. Check its ID and your Anthropic connection.",
+                ));
+            }
         }
+
+        Ok(())
     }
-    let body = edit.agent.map(|a| serde_json::to_string(&a).unwrap());
-    let write = || -> rusqlite::Result<usize> {
-        let mut conn = app.db.0.lock().unwrap();
-        let tx = conn.transaction()?;
-        let n=match (edit.id,body) {
-            (None,Some(body))=>tx.execute("INSERT INTO agents VALUES(?,?,1,?) ON CONFLICT(name) DO NOTHING", params![uuid::Uuid::new_v4().to_string(),edit.name,body])?,
-            (Some(id),Some(body))=>tx.execute("UPDATE OR IGNORE agents SET name=?,body=?,version=version+1 WHERE id=? AND version=?",params![edit.name,body,id,edit.version])?,
-            (Some(id),None)=>tx.execute("DELETE FROM agents WHERE id=? AND version=? AND name=?",params![id,edit.version,edit.name])?,
-            _=>return Err(rusqlite::Error::InvalidQuery)
-        };
-        if n > 0 && !crate::workflow::library::propagate(&tx)? {
-            return Ok(0);
+    pub fn write(
+        &self,
+        tx: &rusqlite::Transaction<'_>,
+        impact: &mut Impact,
+    ) -> changes::Result<()> {
+        let body = self
+            .agent
+            .as_ref()
+            .map(|a| serde_json::to_string(a).unwrap());
+        if let Some(id) = &self.id {
+            let Some(old) = tx
+                .query_row(
+                    "SELECT body FROM agents WHERE id=? AND version=?",
+                    params![id, self.version],
+                    |r| r.get::<_, String>(0),
+                )
+                .optional()?
+            else {
+                return Err(Problem::conflict(
+                    "This agent changed or was removed. Reload it to continue.",
+                ));
+            };
+            let old: Agent =
+                serde_json::from_str(&old).map_err(|_| rusqlite::Error::InvalidQuery)?;
+            if let Some(next) = &self.agent {
+                if old.model != next.model {
+                    impact.warnings.push(format!(
+                        "Model changes from {} to {}.",
+                        old.model, next.model
+                    ));
+                }
+                let added = next
+                    .draft_paths
+                    .iter()
+                    .filter(|p| !old.draft_paths.iter().any(|d| p.starts_with(d)))
+                    .cloned()
+                    .collect::<Vec<_>>();
+                if !added.is_empty() {
+                    impact.warnings.push(format!(
+                        "Agent draft access expands to {}. Project restrictions still apply.",
+                        added.join(", ")
+                    ));
+                }
+            } else {
+                impact
+                    .warnings
+                    .push(format!("Remove the shared agent {}.", self.name));
+            }
         }
-        if n > 0 {
-            tx.execute("INSERT INTO events(run) VALUES(NULL)", [])?;
-        }
-        tx.commit()?;
-        Ok(n)
+        let n=match (&self.id,body) {
+        (None,Some(body))=>tx.execute("INSERT INTO agents VALUES(?,?,1,?) ON CONFLICT(name) DO NOTHING", params![uuid::Uuid::new_v4().to_string(),self.name,body])?,
+        (Some(id),Some(body))=>tx.execute("UPDATE OR IGNORE agents SET name=?,body=?,version=version+1 WHERE id=? AND version=?",params![self.name,body,id,self.version])?,
+        (Some(id),None)=>tx.execute("DELETE FROM agents WHERE id=? AND version=? AND name=?",params![id,self.version,self.name])?,
+        _=>return Err(Problem::invalid("Choose a valid agent change."))
     };
-    match write() {
-        Ok(1) => StatusCode::NO_CONTENT,
-        Ok(_) => StatusCode::CONFLICT,
-        Err(_) => StatusCode::INTERNAL_SERVER_ERROR,
+        if n == 0 {
+            return Err(Problem::conflict(
+                "That agent name is already in use or the agent has changed.",
+            ));
+        }
+        Ok(())
     }
 }
 

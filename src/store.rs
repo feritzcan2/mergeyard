@@ -46,6 +46,18 @@ impl Store {
             INSERT INTO draft_policy VALUES(new.repo,0,'[]'); END;
           CREATE TABLE IF NOT EXISTS agents(id TEXT PRIMARY KEY,name TEXT UNIQUE COLLATE NOCASE NOT NULL,version INTEGER NOT NULL,body TEXT NOT NULL);
           CREATE TABLE IF NOT EXISTS profiles(name TEXT PRIMARY KEY COLLATE NOCASE,version INTEGER NOT NULL,body TEXT);
+          CREATE TABLE IF NOT EXISTS library_previous(kind TEXT NOT NULL,key TEXT NOT NULL,name TEXT NOT NULL,version INTEGER NOT NULL,body TEXT NOT NULL,PRIMARY KEY(kind,key));
+          CREATE TRIGGER IF NOT EXISTS remember_agent AFTER UPDATE ON agents BEGIN
+            DELETE FROM library_previous WHERE kind='agent' AND key=OLD.id;
+            INSERT INTO library_previous VALUES('agent',OLD.id,OLD.name,NEW.version,OLD.body);
+          END;
+          CREATE TRIGGER IF NOT EXISTS forget_agent AFTER DELETE ON agents BEGIN
+            DELETE FROM library_previous WHERE kind='agent' AND key=OLD.id;
+          END;
+          CREATE TRIGGER IF NOT EXISTS remember_step AFTER UPDATE ON profiles BEGIN
+            DELETE FROM library_previous WHERE kind='savedStep' AND key=OLD.name;
+            INSERT INTO library_previous SELECT 'savedStep',OLD.name,OLD.name,NEW.version,OLD.body WHERE OLD.body IS NOT NULL AND NEW.body IS NOT NULL;
+          END;
           CREATE TABLE IF NOT EXISTS assignments(run INTEGER PRIMARY KEY,kind TEXT NOT NULL,question TEXT NOT NULL,version INTEGER,step TEXT,context TEXT);
           CREATE TABLE IF NOT EXISTS problems(repo TEXT,code TEXT,detail TEXT,run INTEGER REFERENCES runs,hits INTEGER NOT NULL DEFAULT 1,PRIMARY KEY(repo,code));
           CREATE TABLE IF NOT EXISTS runners(repo TEXT PRIMARY KEY,vm TEXT NOT NULL UNIQUE,state TEXT NOT NULL);
@@ -244,8 +256,8 @@ impl Store {
         };
         Ok(
             json!({"cursor":db.query_row("SELECT coalesce(max(seq),0) FROM events",[],|r|r.get::<_,i64>(0))?,
-         "agents":query("SELECT id,name,version,body FROM agents ORDER BY name")?,
-         "profiles":query("SELECT name,version,body FROM profiles WHERE body IS NOT NULL ORDER BY name")?,
+         "agents":query("SELECT id,name,version,body,EXISTS(SELECT 1 FROM library_previous WHERE kind='agent' AND key=agents.id AND version=agents.version) AS canUndo FROM agents ORDER BY name")?,
+         "profiles":query("SELECT name,version,body,EXISTS(SELECT 1 FROM library_previous WHERE kind='savedStep' AND key=profiles.name AND version=profiles.version) AS canUndo FROM profiles WHERE body IS NOT NULL ORDER BY name")?,
          "contacts":query("SELECT repo,login,team,member FROM contacts ORDER BY repo,login")?,
          "slack":query("SELECT state,team FROM slack_status")?,
          "links":query("SELECT l.*,EXISTS(SELECT 1 FROM responders s WHERE s.team=l.team AND s.channel=l.channel) AS respond FROM slack_links l ORDER BY repo,channel")?,

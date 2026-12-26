@@ -159,8 +159,20 @@ select {
   -webkit-appearance: none;
   padding-right: 26px;
   background:
-    url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' width='10' height='6' fill='none' stroke='%238f9198' stroke-width='1.5' stroke-linecap='round' stroke-linejoin='round'%3E%3Cpath d='M1 1l4 4 4-4'/%3E%3C/svg%3E")
-      no-repeat right 9px center,
+    linear-gradient(
+        45deg,
+        transparent 47%,
+        var(--muted) 50% 64%,
+        transparent 67%
+      )
+      right 13px center / 5px 6px no-repeat,
+    linear-gradient(
+        -45deg,
+        transparent 47%,
+        var(--muted) 50% 64%,
+        transparent 67%
+      )
+      right 9px center / 5px 6px no-repeat,
     var(--surface);
 }
 input[type="checkbox"],

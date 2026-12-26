@@ -414,3 +414,102 @@ test("P21 — review three held results together and navigate only their own cha
   assert.match(page.url(), new RegExp("local/" + approved.parent + "$"));
   assert.deepEqual(errors, []);
 });
+
+test("P21D · review a shared edit, respect local edits in another tab and restore", async (t) => {
+  const { origin, cookie, repo, step, gate, post, snapshot } =
+    await firstTrial(t);
+  const saved = { ...step, publish: false, no: null };
+  assert.equal(
+    await post("profiles", { name: "Checklist", version: 0, step: saved }),
+    204,
+  );
+  assert.equal(await post("projects", { repo: "org/analytics" }), 204);
+  assert.equal(
+    await post("workflows", {
+      repo: "org/analytics",
+      version: 0,
+      flow: {
+        entry: step.id,
+        steps: [
+          { ...saved, origin: { linked: true, name: "Checklist", version: 1 } },
+        ],
+      },
+    }),
+    204,
+  );
+  const browser = await chromium.launch({ channel: "chrome" });
+  t.after(() => browser.close());
+  const context = await browser.newContext();
+  const [name, value] = cookie.split("=");
+  await context.addCookies([
+    { url: origin, name, value, httpOnly: true, sameSite: "Strict" },
+  ]);
+  const page = await context.newPage(),
+    other = await context.newPage();
+  const errors = [];
+  for (const p of [page, other]) {
+    p.on("pageerror", (err) => errors.push(err.message));
+    p.setDefaultTimeout(7500);
+  }
+  await page.goto(origin + "/#/agents");
+  await other.goto(origin + "/#/workflow");
+  const field = other.getByLabel("Step 1 name").first();
+  await field.fill("Local work in progress");
+  const btn = (name) => page.getByRole("button", { name, exact: true });
+  const modal = page.getByRole("dialog", { name: "Review library change" });
+  await btn("Edit").click();
+  await page.getByLabel("Expertise").fill("Identify duplicate invoices.");
+  await page.getByLabel("Draft directories").fill("src/");
+  await btn("Save agent").click();
+  await modal.getByText("org/analytics", { exact: true }).waitFor();
+  await modal.getByText(repo, { exact: true }).waitFor();
+  assert.equal(await modal.getByText("New workflow v2").count(), 2);
+  assert(await btn("Apply changes").isDisabled());
+  await page.screenshot({ path: "target/impact.png" });
+  await page.keyboard.press("Escape");
+  await modal.waitFor({ state: "hidden" });
+  assert.equal((await snapshot()).agents[0].version, 1);
+  await btn("Save agent").click();
+  await modal.waitFor();
+  await page.setViewportSize({ width: 390, height: 700 });
+  assert(await modal.evaluate((e) => e.scrollWidth <= e.clientWidth));
+  assert(
+    await modal.getByLabel("I understand the change").evaluate((e) => {
+      const r = e.getBoundingClientRect();
+      return (
+        document.elementFromPoint(r.x + r.width / 2, r.y + r.height / 2) === e
+      );
+    }),
+  );
+  await page.screenshot({ path: "target/impact-390.png" });
+  await modal.getByLabel("I understand the change").check();
+  await btn("Apply changes").click();
+  await modal.waitFor({ state: "hidden" });
+  await other.getByText(/was saved while you edited/).waitFor();
+  assert.equal(await field.inputValue(), "Local work in progress");
+  await other
+    .getByRole("button", { name: "Discard edits and load v2" })
+    .click();
+  assert.notEqual(await field.inputValue(), "Local work in progress");
+  await page.setViewportSize({ width: 1280, height: 800 });
+  await btn("Restore previous agent").click();
+  await modal.getByText("Review carefully").waitFor();
+  await btn("Apply changes").click();
+  await page
+    .getByRole("heading", { name: "Test agent · v3", exact: true })
+    .waitFor();
+  await btn("Edit saved step").click();
+  await page.getByLabel("Shared task").fill("Look for repeated payments.");
+  await btn("Review changes").click();
+  await modal.getByText("org/analytics", { exact: true }).waitFor();
+  assert.equal(await modal.getByText(repo, { exact: true }).count(), 0);
+  await btn("Apply changes").click();
+  await page.getByText("Checklist · v2").waitFor();
+  const end = await snapshot();
+  assert.equal(end.projects.find((p) => p.repo === repo).workflow, 3);
+  assert.equal(
+    end.projects.find((p) => p.repo === "org/analytics").workflow,
+    4,
+  );
+  assert.deepEqual(errors, []);
+});

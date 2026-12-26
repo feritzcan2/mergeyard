@@ -1,8 +1,13 @@
 import { draftPaths, type ProjectAccess } from "./DraftPolicy";
 import { AgentEditor, config, type AgentProps } from "./Agents";
-import { useState } from "react";
+import { useEffect, useRef, useState } from "react";
 import "./workflow.css";
-export type Profile = { name: string; version: number; body: string };
+export type Profile = {
+  canUndo?: number;
+  name: string;
+  version: number;
+  body: string;
+};
 export type Step = {
   inputs?: string[];
   actor?: string;
@@ -58,7 +63,7 @@ type Props = AgentProps & {
     version: number | null;
   }[];
   busy: boolean;
-  save: (graph: Graph) => void;
+  save: (graph: Graph, done: () => void) => void;
   select: (id: number) => void;
   settings: () => void;
   trial: (s: Step) => void;
@@ -221,9 +226,23 @@ export function Workflow({
     p.graph ? JSON.parse(p.graph) : { entry: "", steps: [] },
   );
   const [dirty, change] = useState(false);
+  const [version, setVersion] = useState(p.workflow);
+  const edits = useRef(0);
+  const conflict = dirty && version !== p.workflow;
+  function reload() {
+    edit(p.graph ? JSON.parse(p.graph) : { entry: "", steps: [] });
+    setVersion(p.workflow);
+    pick(null);
+    change(false);
+  }
+  useEffect(() => {
+    if (!dirty && version !== p.workflow) reload();
+  }, [p.workflow, dirty, version]);
+
   const [creating, create] = useState<string | null>(null);
   const [picked, pick] = useState<string | null>(null);
   function update(next: Graph) {
+    edits.current++;
     change(true);
     edit(next);
   }
@@ -371,7 +390,7 @@ export function Workflow({
         </button>
         <button
           className="primary"
-          disabled={!dirty || busy || !complete}
+          disabled={!dirty || busy || !complete || conflict}
           onClick={() => {
             if (
               graph.steps.some(
@@ -389,12 +408,22 @@ export function Workflow({
               )
             )
               return;
-            save(graph);
+            const serial = edits.current;
+            save(graph, () => {
+              if (serial === edits.current) change(false);
+            });
           }}
         >
           Save workflow
         </button>
       </div>
+      {conflict && (
+        <p className="wfBlank" role="alert">
+          Workflow v{p.workflow} was saved while you edited v{version}. Your
+          local edits are still here.{" "}
+          <button onClick={reload}>Discard edits and load v{p.workflow}</button>
+        </p>
+      )}
       {dirty && waiting.length > 0 && (
         <p className="wfBlank">
           Pending runs keep their original workflow. Select a run to review or
