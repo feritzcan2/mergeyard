@@ -69,12 +69,23 @@ pub struct Edit {
     pub source: String,
 }
 impl Store {
-    pub fn check_draft_access(&self, actor: Option<&str>, path: &str) -> Result<(), &'static str> {
+    pub fn check_draft_access(
+        &self,
+        repo: &str,
+        actor: Option<&str>,
+        path: &str,
+    ) -> Result<(), &'static str> {
         if !source_path(path) {
             return Err("Protected draft path.");
         }
+        let db = self.0.lock().unwrap();
+        if !crate::projects::allows_draft(&db, repo, path).unwrap_or(false) {
+            return Err(
+                "This project no longer allows drafts for the selected file. Check Draft access in Projects.",
+            );
+        }
         if let Some(id) = actor {
-            let permitted=self.0.lock().unwrap().query_row(
+            let permitted=db.query_row(
               "SELECT EXISTS(SELECT 1 FROM agents a,json_each(a.body,'$.draftPaths') d WHERE a.id=?1 AND instr(?2,d.value)=1)",
               params![id,path],|row|row.get::<_,bool>(0)).unwrap_or(false);
             if !permitted {
@@ -83,9 +94,9 @@ impl Store {
         }
         Ok(())
     }
-    pub fn check_draft(&self, edits: &[Edit]) -> Result<(), &'static str> {
+    pub fn check_draft(&self, repo: &str, edits: &[Edit]) -> Result<(), &'static str> {
         for e in edits {
-            self.check_draft_access(e.actor.as_deref(), &e.path)?
+            self.check_draft_access(repo, e.actor.as_deref(), &e.path)?
         }
         Ok(())
     }

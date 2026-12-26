@@ -13,9 +13,18 @@ pub struct Agent {
     // Empty grants read-only access. Directories include the trailing separator.
     pub draft_paths: Vec<String>,
 }
+pub(crate) fn valid_paths(dirs: &[String]) -> bool {
+    let mut paths = HashSet::new();
+    dirs.len() <= 32
+        && dirs.iter().all(|path| {
+            path.ends_with('/')
+                && paths.insert(path)
+                && crate::edits::source_path(&format!("{path}file.rs"))
+        })
+}
+
 impl Agent {
     fn valid(&self) -> bool {
-        let mut paths = HashSet::new();
         self.model
             .as_bytes()
             .first()
@@ -28,12 +37,7 @@ impl Agent {
             && !self.expertise.trim().is_empty()
             && self.expertise.len() <= 8000
             && !self.expertise.contains('\0')
-            && self.draft_paths.len() <= 32
-            && self.draft_paths.iter().all(|path| {
-                path.ends_with('/')
-                    && paths.insert(path)
-                    && crate::edits::source_path(&format!("{path}file.rs"))
-            })
+            && valid_paths(&self.draft_paths)
     }
 }
 
@@ -133,20 +137,46 @@ mod tests {
     fn current_permissions_override_an_older_draft() {
         let db =
             crate::store::Store::init(rusqlite::Connection::open_in_memory().unwrap()).unwrap();
+        db.0.lock()
+            .unwrap()
+            .execute("INSERT INTO projects(repo) VALUES('org/a')", [])
+            .unwrap();
         let body = r#"{"draftPaths":["src/"]}"#;
         db.0.lock()
             .unwrap()
             .execute("INSERT INTO agents VALUES('id','Editor',1,?)", [body])
             .unwrap();
-        assert!(db.check_draft_access(Some("id"), "src/file.rs").is_ok());
-        assert!(db.check_draft_access(Some("id"), "src2/file.rs").is_err());
+        assert!(
+            db.check_draft_access("org/a", Some("id"), "src/file.rs")
+                .is_ok()
+        );
+        assert!(
+            db.check_draft_access("org/a", Some("id"), "src2/file.rs")
+                .is_err()
+        );
+        db.0.lock()
+            .unwrap()
+            .execute("INSERT INTO draft_policy VALUES('org/a',1,'[]')", [])
+            .unwrap();
+        assert!(
+            db.check_draft_access("org/a", Some("id"), "src/file.rs")
+                .is_err()
+        );
+        assert!(db.check_draft_access("org/a", None, "src/file.rs").is_err());
+        db.0.lock()
+            .unwrap()
+            .execute("UPDATE draft_policy SET paths=NULL", [])
+            .unwrap();
         db.0.lock()
             .unwrap()
             .execute("UPDATE agents SET body='{}'", [])
             .unwrap();
-        assert!(db.check_draft_access(Some("id"), "src/file.rs").is_err());
         assert!(
-            db.check_draft_access(Some("missing"), "src/file.rs")
+            db.check_draft_access("org/a", Some("id"), "src/file.rs")
+                .is_err()
+        );
+        assert!(
+            db.check_draft_access("org/a", Some("missing"), "src/file.rs")
                 .is_err()
         );
     }

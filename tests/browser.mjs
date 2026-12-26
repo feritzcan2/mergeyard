@@ -84,6 +84,11 @@ test("browser — pair, trial, access problem and successful retry", async (t) =
     await page.screenshot({ path: "target/projects-" + width + ".png" });
   }
   await page.setViewportSize(desktop);
+  await page.getByText("Draft access · Supported files").click();
+  await page.getByLabel("Project draft permission").selectOption("limit");
+  await page.getByLabel("Allowed directories").fill("src");
+  await page.getByRole("button", { name: "Save draft access" }).click();
+  await page.getByText("Draft access · src/").waitFor();
   await page.getByRole("button", { name: "Agents", exact: true }).click();
   await page.getByRole("button", { name: "New agent" }).click();
   await page.getByLabel("Agent name").fill("Senior .NET Developer");
@@ -132,7 +137,13 @@ test("browser — pair, trial, access problem and successful retry", async (t) =
   await page
     .getByLabel("Agent for step 3")
     .selectOption({ label: "Senior .NET Developer · v1" });
+  await page.getByLabel("Source path").fill("tests/Invoice.cs");
+  await page.getByText(/Project draft access excludes/).waitFor();
+  assert(
+    await page.getByRole("button", { name: "Save workflow" }).isDisabled(),
+  );
   await page.getByLabel("Source path").fill("src/Invoice.cs");
+  await page.getByText("Draft access · src/Invoice.cs").waitFor();
   await page
     .getByLabel("Change instructions")
     .fill("Correct the rounding error");

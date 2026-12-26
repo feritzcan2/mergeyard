@@ -73,3 +73,64 @@ pub async fn save(State(app): State<App>, Json(p): Json<Project>) -> StatusCode 
         Err(_) => StatusCode::INTERNAL_SERVER_ERROR,
     }
 }
+
+// No row preserves existing project behavior. An explicit empty allow-list
+// revokes all drafts, including previously approved but unpublished edits.
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct DraftPolicy {
+    repo: String,
+    version: i64,
+    all: bool,
+    paths: Vec<String>,
+}
+pub(crate) fn allows_draft(
+    db: &rusqlite::Connection,
+    repo: &str,
+    path: &str,
+) -> rusqlite::Result<bool> {
+    db.query_row(
+        "SELECT EXISTS(SELECT 1 FROM projects p LEFT JOIN draft_policy d USING(repo)
+        WHERE p.repo=?1 AND (d.paths IS NULL OR EXISTS(
+           SELECT 1 FROM json_each(d.paths) WHERE instr(?2,value)=1)))",
+        params![repo, path],
+        |r| r.get(0),
+    )
+}
+
+impl DraftPolicy {
+    pub(crate) fn save(&self, tx: &rusqlite::Transaction<'_>) -> rusqlite::Result<bool> {
+        let paths = (!self.all).then(|| serde_json::to_string(&self.paths).unwrap());
+        Ok(tx.execute(
+            "INSERT INTO draft_policy(repo,version,paths)
+            SELECT repo,?2+1,?3 FROM projects WHERE repo=?1
+              AND coalesce((SELECT version FROM draft_policy WHERE repo=?1),0)=?2
+            ON CONFLICT(repo) DO UPDATE SET paths=excluded.paths,version=excluded.version",
+            params![self.repo, self.version, paths],
+        )? == 1)
+    }
+}
+pub async fn drafts(State(app): State<App>, Json(policy): Json<DraftPolicy>) -> StatusCode {
+    if !valid_repo(&policy.repo)
+        || !(0..i64::MAX).contains(&policy.version)
+        || (policy.all && !policy.paths.is_empty())
+        || !crate::agents::valid_paths(&policy.paths)
+    {
+        return StatusCode::BAD_REQUEST;
+    }
+    let write = || -> rusqlite::Result<bool> {
+        let mut db = app.db.0.lock().unwrap();
+        let tx = db.transaction()?;
+        if !policy.save(&tx)? {
+            return Ok(false);
+        }
+        tx.execute("INSERT INTO events(run) VALUES(NULL)", [])?;
+        tx.commit()?;
+        Ok(true)
+    };
+    match write() {
+        Ok(true) => StatusCode::NO_CONTENT,
+        Ok(false) => StatusCode::CONFLICT,
+        Err(_) => StatusCode::INTERNAL_SERVER_ERROR,
+    }
+}

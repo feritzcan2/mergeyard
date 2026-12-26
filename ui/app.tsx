@@ -1,3 +1,4 @@
+import { DraftPolicy } from "./DraftPolicy";
 import { Agents, type AgentRow } from "./Agents";
 import { Brand, Sidebar, Toolbar, Empty } from "./Shell";
 import { Requests, type Intake } from "./Requests";
@@ -157,6 +158,8 @@ type Snapshot = Intake & {
     revision: number;
     workflow: number;
     graph: string | null;
+    draftPaths: string | null;
+    draftVersion: number;
     excluded?: string;
     publish: number;
     error: string | null;
@@ -941,6 +944,12 @@ function App() {
                         </select>
                       </div>
                     </div>
+                    <DraftPolicy
+                      project={p}
+                      key={p.draftVersion}
+                      busy={busy}
+                      send={send}
+                    />
                     <details>
                       <summary>Developer scope · v{p.revision}</summary>
                       <form

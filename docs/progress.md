@@ -193,3 +193,7 @@ Kalanlarda ortak değişiklik denemesi ve etki özeti, ayrıntılı kayıt hatas
 ### P21C · Seçili sonuçlar
 Fable 90238a25-fa0c-450a-9a14-09e6cb8bff57. Her yolda çalışmış en fazla sekiz kaynağın aynı repo, PR, SHA ve workflow zincirindeki en yakın sonucunu alıyoruz. Varsayılan seçim boş. Log maskelemesi kayıtlı değerler ve bilinen kalıplar içindir, kesin bir sır filtresi sağlamaz. Sonuç metni 5000 baytı aşınca başlangıç ve sondaki hata özeti korunur. Yeniden denenen taslakta girdi yoksa uyarı görünür. Bağımsız denemelerin sonucunda seçili girdilerin eksik olduğu belirtilir.
 İlk kontrolde 12 Rust, 21 servis ve 2 Chrome testi geçti. İnceleme sonrası uzun logun sonu, UTF-8 sınırı, maskeleme, bağımsız trial uyarısı ve ikinci turda en yakın sonucun kullanılması ayrıca doğrulandı.
+
+### P21C · Proje taslak kapsamı
+Proje ayarı desteklenen dosyalar, seçili dizinler veya salt okunur olarak kaydedilir. Mevcut projelerde ek kısıt yoktur. Agent ve proje kapsamı birlikte uygulanır. Acil iptal eski zincirleri de taslak oluşturma, VM'de uygulama ve yayın aşamalarında durdurur. İzin kaydı otomasyon politikasına dokunmaz. Kaydedilmiş adımdaki yerel dosya ve test hedefi düzenlemesi bağı koparmaz.
+pnpm check, Rust güncel izin testi, dört Agent/kütüphane testi, iki servis testi ve Chrome projesinde izin değişikliği ile yasaklı hedef uyarısı geçti. Fable incelemesi d574ec01-d173-4979-b533-3e31ae6c2efb istendi.

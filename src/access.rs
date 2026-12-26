@@ -132,6 +132,8 @@ pub fn filter(app: &App, user: Access, snapshot: &mut Value) -> rusqlite::Result
                 items.retain(|row| row["assignment"].is_null());
                 if field == "projects" {
                     for row in items {
+                        row.as_object_mut().unwrap().remove("draftPaths");
+                        row.as_object_mut().unwrap().remove("draftVersion");
                         row.as_object_mut().unwrap().remove("excluded");
                         row.as_object_mut().unwrap().remove("graph");
                     }

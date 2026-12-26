@@ -258,3 +258,79 @@ test("P21B — local targets stay local when shared settings change", async (t) 
     assert.equal(local.origin.version, 2);
   }
 });
+
+test("P21C — draft scope is the intersection of project, identity and selected file", async (t) => {
+  const api = await server(t);
+  const cookie = (await api.post("/api/v1/pair", { code: api.code })).headers
+    .get("set-cookie")
+    .split(";")[0];
+  const snapshot = async () =>
+    await (
+      await fetch(api.origin + "/api/v1/snapshot", { headers: { cookie } })
+    ).json();
+  const post = async (path, data, status = 204) =>
+    assert.equal(
+      (await api.post("/api/v1/" + path, data, cookie)).status,
+      status,
+      JSON.stringify(data),
+    );
+  const repo = "org/locked";
+  await post("projects", { repo });
+  const agent = {
+    model: "fixture",
+    expertise: "Writer",
+    draftPaths: ["src/", "tests/"],
+  };
+  await post("agents", { version: 0, name: "Writer", agent });
+  const [{ id }] = (await snapshot()).agents;
+  const policy = (version, paths, status, all = false) =>
+    post("projects/drafts", { repo, version, paths, all }, status);
+  const save = (version, path, status = 409) =>
+    post(
+      "workflows",
+      {
+        repo,
+        version,
+        flow: {
+          entry: "w",
+          steps: [
+            {
+              id: "w",
+              name: "Draft",
+              agent: "write",
+              actor: id,
+              identity: {
+                name: "forged",
+                version: 42,
+                config: { ...agent, draftPaths: ["docs/"], model: "other" },
+              },
+              instructions: "write",
+              path,
+            },
+          ],
+        },
+      },
+      status,
+    );
+  await policy(0, ["src/../"], 400);
+  await policy(0, ["src/", "src/"], 400);
+  await policy(0, ["src/"], 400, true);
+  await policy(0, ["src/code/", "docs/"]);
+  await policy(0, ["tests/"], 409);
+  await save(0, "src/other.cs");
+  await save(0, "tests/foo.cs");
+  await save(0, "docs/foo.cs");
+  await save(0, "src/code2/foo.cs");
+  await save(0, "src/code/foo.cs", 204);
+  const [p] = (await snapshot()).projects;
+  assert.equal(p.draftVersion, 1);
+  assert.deepEqual(JSON.parse(p.draftPaths), ["src/code/", "docs/"]);
+  assert.deepEqual(JSON.parse(p.graph).steps[0].identity.config, agent);
+  await policy(1, []);
+  await save(1, "src/code/foo.cs");
+  await api.restart();
+  assert.equal((await snapshot()).projects[0].draftPaths, "[]");
+  await policy(2, [], 204, true);
+  await save(1, "docs/foo.cs");
+  await save(1, "tests/foo.cs", 204);
+});

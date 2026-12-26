@@ -190,6 +190,7 @@ async fn main() -> std::io::Result<()> {
         .route("/api/v1/step-trials", post(workflow::trial))
         .route("/api/v1/workflows", post(workflow::save))
         .route("/api/v1/projects", post(projects::save))
+        .route("/api/v1/projects/drafts", post(projects::drafts))
         .route("/api/v1/policy", post(api::policy))
         .route("/api/v1/limit", post(api::limit))
         .route("/api/v1/commands", post(api::command))

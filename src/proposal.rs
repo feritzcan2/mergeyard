@@ -97,7 +97,7 @@ impl Proposal<'_> {
         }
         let edits: Vec<crate::edits::Edit> =
             serde_json::from_str(&self.draft).map_err(|_| "Invalid draft.")?;
-        self.db.check_draft(&edits)?;
+        self.db.check_draft(&self.repo, &edits)?;
         if self.token.is_empty()
             || setting("MERGEYARD_GITHUB_WRITE_TOKEN").as_deref() != Some(&self.token)
         {

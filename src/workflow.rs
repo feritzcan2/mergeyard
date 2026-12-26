@@ -283,7 +283,10 @@ impl Store {
         let mut db = self.0.lock().unwrap();
         let tx = db.transaction()?;
         for s in &mut e.flow.steps {
-            if !s.resolve(&tx, true)? {
+            if !s.resolve(&tx, true)?
+                || (s.agent == StepKind::Write
+                    && !crate::projects::allows_draft(&tx, &e.repo, &s.path)?)
+            {
                 return Ok(0);
             }
         }

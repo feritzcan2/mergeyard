@@ -1,3 +1,4 @@
+import { draftPaths, type ProjectAccess } from "./DraftPolicy";
 import { AgentEditor, config, type AgentProps } from "./Agents";
 import { useState } from "react";
 import "./workflow.css";
@@ -40,7 +41,7 @@ type Graph = {
   steps: Step[];
 };
 type Props = AgentProps & {
-  project: {
+  project: ProjectAccess & {
     repo: string;
     enabled: number;
     workflow: number;
@@ -220,14 +221,7 @@ export function Workflow({
     if (
       graph.steps.find((s) => s.id === id)?.origin?.linked &&
       Object.keys(patch).some((k) =>
-        [
-          "actor",
-          "agent",
-          "path",
-          "instructions",
-          "project",
-          "exclusive",
-        ].includes(k),
+        ["actor", "agent", "instructions", "exclusive"].includes(k),
       )
     ) {
       if (
@@ -281,7 +275,22 @@ export function Workflow({
         })),
     });
   }
-  const complete = valid(graph);
+  const allowed = draftPaths(p);
+  function denied(step: Step) {
+    if (step.agent !== "write" || !step.path) return "";
+    const path = step.path;
+    if (allowed && !allowed.some((dir) => path.startsWith(dir)))
+      return "Project draft access excludes this file. Check Project settings.";
+    const actor = agents.find((a) => a.id === step.actor);
+    if (
+      step.actor &&
+      (!actor || !config(actor).draftPaths.some((dir) => path.startsWith(dir)))
+    )
+      return "The selected agent cannot draft changes in this directory.";
+    return "";
+  }
+  const deniedStep = graph.steps.find(denied);
+  const complete = valid(graph) && !deniedStep;
   const index = Math.max(
     0,
     graph.steps.findIndex((x) => x.id === picked),
@@ -376,7 +385,12 @@ export function Workflow({
       ) : (
         <div className="wfBody">
           <div className="wfCanvas">
-            {!complete && (
+            {deniedStep && (
+              <p role="alert">
+                {deniedStep.name} · {denied(deniedStep)}
+              </p>
+            )}
+            {!complete && !deniedStep && (
               <p role="alert">
                 Name and connect every step from the start. Use only one retry
                 path. It must return to the check without publishing.
@@ -792,6 +806,7 @@ export function Workflow({
                     }
                   />
                 </label>
+                {s.path && !denied(s) && <small>Draft access · {s.path}</small>}
                 <p>
                   The model receives this file and selected inputs. Later VM
                   steps apply the draft to the same commit. Nothing is pushed.

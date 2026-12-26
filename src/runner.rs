@@ -416,18 +416,19 @@ async fn execute<M: Machine>(db: &Store, t: &Task) -> Result<(String, bool), Str
     }
     let step = db.step(id).map_err(|_| "Cannot load step")?;
     let mut edits = db.inherited_edits(id)?;
+    db.check_draft(&t.job.repo, &edits)?;
     let writer = step
         .as_ref()
         .filter(|s| s.agent == crate::workflow::StepKind::Write);
     if let Some(s) = writer {
-        db.check_draft_access(s.actor.as_deref(), &s.path)?;
+        db.check_draft_access(&t.job.repo, s.actor.as_deref(), &s.path)?;
         db.progress(id, "Preparing a source change")?;
         let evidence = db
             .inputs(id, s)
             .map_err(|e| crate::workflow::inputs::input_error(e).1)?;
         edits.push(crate::edits::propose(&t.job, s, &sha, &edits, &evidence).await?);
     }
-    db.check_draft(&edits)?;
+    db.check_draft(&t.job.repo, &edits)?;
     let changes = serde_json::to_string(&edits).map_err(|_| "Invalid change set")?;
     if changes.len() > 64000 {
         return Err("The change set exceeds 64 KB.".into());
@@ -496,7 +497,7 @@ async fn execute<M: Machine>(db: &Store, t: &Task) -> Result<(String, bool), Str
     }
     match code {
         0 if writer.is_some() => {
-            db.check_draft(&edits)?;
+            db.check_draft(&t.job.repo, &edits)?;
             db.save_edits(id, &edits)?;
             Ok((
                 "Draft applied in the VM. No changes were published.".into(),
