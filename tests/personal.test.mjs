@@ -835,3 +835,80 @@ if (mac) {
       },
     );
 }
+
+if (mac)
+  test("P25 · revising setup cannot switch a pending personal job to a different account or model", async (t) => {
+    const api = await setup(t, "codex");
+    const repo = "org/billing";
+    await api.call("projects", { repo });
+    const path = "projects/" + repo + "/assistant";
+    const request =
+      "Suggest: " +
+      JSON.stringify({
+        reply: "Review",
+        actions: [
+          {
+            kind: "workflow",
+            flow: {
+              entry: "hold",
+              steps: [
+                { id: "hold", agent: "wait", delayMinutes: 3, name: "Pause" },
+              ],
+            },
+          },
+          { kind: "project", operation: { type: "runnerLimit", max: 2 } },
+          {
+            kind: "project",
+            operation: {
+              type: "assignment",
+              number: 3,
+              question: "Which files changed?",
+            },
+          },
+        ],
+      });
+    const { thread, preview } = await api.call(
+      path,
+      { message: request, personal: api.choice },
+      200,
+    );
+    assert.equal(preview.groups[0].items.length, 2);
+    assert.equal(preview.groups.length, 2);
+    const message =
+      "Suggest: " +
+      JSON.stringify({
+        reply: "Review",
+        action: { kind: "step", name: "hold", fields: { delayMinutes: 5 } },
+      });
+    const revise = { thread, prior: preview.id, message };
+    await api.call(path, revise, 409);
+    await api.call(
+      path,
+      { ...revise, personal: { ...api.choice, model: "other" } },
+      409,
+    );
+    assert.equal(api.turns().length, 1);
+    const { preview: revised } = await api.call(
+      path,
+      { ...revise, personal: api.choice },
+      200,
+    );
+    assert.equal(
+      revised.groups[0].items[0].change.flow.steps[0].delayMinutes,
+      5,
+    );
+    assert.deepEqual(revised.groups[1], preview.groups[1]);
+    assert.doesNotMatch(
+      JSON.stringify(revised),
+      new RegExp(api.choice.identity),
+    );
+    await api.apply(preview, 409);
+    const { next } = await api.apply(revised, 200);
+    assert.match(next.impact.warnings.join(" "), /ChatGPT via Codex/);
+    assert.equal(api.sql("select count(*) from assistant_changes"), "2");
+    await api.action("codex", "disconnect");
+    await api.apply(next, 409);
+    assert.equal(api.sql("select count(*) from runs"), "0");
+    assert.equal(api.sql("select count(*) from personal_runs"), "0");
+    api.original();
+  });

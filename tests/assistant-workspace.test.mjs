@@ -85,59 +85,135 @@ test("P24D · reject a disconnected workflow before offering the first approval 
   assert.doesNotMatch(reply, /already created|enabled publication/);
   assert.match(reply, /4 changes.*review/i);
   assert.equal(preview.change.kind, "createProject");
-  assert.deepEqual(preview.later, [
-    "Agent · Auditor",
-    "Workflow",
-    "Start monitoring",
-  ]);
+  assert.equal(preview.total, 1);
+  assert.deepEqual(preview.later, []);
+  assert.deepEqual(
+    preview.groups[0].items.map((item) => item.title),
+    [
+      "Create project · acme/orders",
+      "Agent · Auditor",
+      "Workflow",
+      "Start monitoring",
+    ],
+  );
   empty();
 });
 
-test("P24C · a clean workspace adds a project, binds the following changes to its new scope and leaves monitoring off until approval", async (t) => {
+test("P25 · inspect, revise and save a complete workspace plan with one approval", async (t) => {
   const api = await assistantServer(t, (_, res) => res.end("[]"));
   const message =
     "Create acme/orders and set up an agent, its workflow and monitoring";
   api.responses.set(message, {
-    reply: "Review each change.",
+    reply: "Review.",
     actions: [watch, workflow, agent, create],
   });
-  const { preview } = await ask(api, message);
+  const { preview, thread } = await ask(api, message);
   assert.equal(preview.repo, workspace);
+  assert.equal(preview.target, repo);
   assert.equal(preview.change.kind, "createProject");
   assert.equal(preview.change.name, repo);
-  assert.deepEqual(preview.later, [
-    "Agent · Auditor",
-    "Workflow",
-    "Start monitoring",
-  ]);
+  const items = preview.groups[0].items;
+  assert.equal(items[2].change.flow.steps[0].actor, items[1].change.id);
+  assert.deepEqual(items[3].change, watch);
   assert.equal((await api.snapshot()).projects.length, 0);
-  assert.equal((await pending(api)).id, preview.id);
+  assert.deepEqual(await pending(api), preview);
+  assert.ok(!(await pending(api, "assistant", api.admin2)));
   await api.apply({ ...preview, repo }, 409);
   await api.apply(preview, 400, undefined, false);
-  const { createdProject, next } = await api.apply(preview, 200);
-  assert.equal(createdProject, repo);
-  assert.equal(next.repo, repo);
-  assert.equal(next.change.kind, "agent");
+  const prior = preview.id;
+  api.suggest("Show the draft", { kind: "inspect", view: "workflow" });
+  const info = await api.call(
+    "assistant",
+    { message: "Show the draft", thread, prior },
+    200,
+  );
+  assert.match(info.reply, /acme\/orders.*Proposed workflow/);
+  assert.deepEqual(info.preview, preview);
+  api.suggest("Fix the review", {
+    kind: "step",
+    name: "@selected",
+    fields: { instructions: "Verify invoice rounding." },
+  });
+  const revise = { message: "Fix the review", thread, prior };
+  await api.call(
+    "assistant",
+    { ...revise, focus: { step: "check", version: 1 } },
+    409,
+  );
+  await api.call(
+    "assistant",
+    { ...revise, focus: { step: "other", version: 0 } },
+    409,
+  );
+  const { preview: revised } = await api.call(
+    "assistant",
+    { ...revise, focus: { step: "check", version: 0 } },
+    200,
+  );
+  assert.equal(revised.target, repo);
+  assert.equal(revised.groups.length, 1);
+  const changes = revised.groups[0].items.map((item) => item.change);
+  assert.deepEqual(changes[1], items[1].change);
+  assert.equal(
+    changes[2].flow.steps[0].instructions,
+    "Verify invoice rounding.",
+  );
+  assert.equal(changes[2].flow.steps[0].actor, changes[1].id);
+  assert.equal((await api.snapshot()).projects.length, 0);
+  await api.apply(preview, 409);
+  await api.apply(revised, 400, undefined, false);
+  assert.deepEqual(await api.apply(revised, 200), { createdProject: repo });
   assert.ok(!(await pending(api)));
-  const path = "projects/" + repo + "/assistant";
-  assert.equal((await pending(api, path)).id, next.id);
-  assert.ok(!(await pending(api, path, api.admin2)));
+  const state = await api.snapshot();
+  assert.equal(state.agents[0].id, changes[1].id);
+  assert.deepEqual(JSON.parse(state.projects[0].graph), changes[2].flow);
   assert.equal(api.sql("select paths from draft_policy"), "[]");
   assert.equal(api.sql("select publish from projects"), "0");
   assert.equal(api.sql("select count(*) from runs"), "0");
-  await api.apply({ ...next, repo: workspace }, 409);
-  const { next: second } = await api.apply(next, 200);
-  assert.equal(second.change.kind, "workflow");
-  const { next: third } = await api.apply(second, 200);
-  assert.equal(third.change.operation.watch, true);
-  assert.equal(api.sql("select count(*) from policies where enabled"), "0");
-  await api.apply(third);
   assert.equal(api.sql("select count(*) from policies where enabled"), "1");
   assert.equal(
-    api.sql("select count(*) from assistant_changes where repo='acme/orders'"),
-    "4",
+    api.sql(
+      "select group_concat(kind) from assistant_changes where repo='acme/orders'",
+    ),
+    "createProject,agent,workflow,automation",
   );
-  assert.equal(api.requests.length, 1);
+  assert.equal(api.sql("select count(*) from workspace_changes"), "0");
+  await api.apply(revised, 409);
+});
+
+test("P25 · failure of the final audit write rolls back the project, workflow, policies and events", async (t) => {
+  const api = await assistantServer(t, (_, res) => res.end("[]"));
+  const message = "Create and monitor acme/orders";
+  api.responses.set(message, {
+    reply: "Review.",
+    actions: [create, agent, workflow, watch],
+  });
+  const before = await api.snapshot();
+  const { preview } = await ask(api, message);
+  api.sql(
+    "CREATE TRIGGER reject_audit BEFORE INSERT ON assistant_changes WHEN NEW.kind='automation' BEGIN SELECT RAISE(ABORT,'last item'); END;",
+  );
+  await api.apply(preview, 500);
+  await api.apply(preview, 409);
+  for (const table of [
+    "projects",
+    "agents",
+    "workflows",
+    "policies",
+    "scopes",
+    "draft_policy",
+    "runs",
+    "assistant_changes",
+    "workspace_changes",
+  ]) {
+    assert.equal(api.sql("SELECT count(*) FROM " + table), "0", table);
+  }
+  assert.equal((await api.snapshot()).cursor, before.cursor);
+  api.sql("DROP TRIGGER reject_audit");
+  const { preview: retried } = await ask(api, message);
+  assert.notEqual(retried.id, preview.id);
+  await api.apply(retried, 200);
+  assert.equal(api.sql("SELECT count(*) FROM assistant_changes"), "4");
 });
 
 test("P24C · workspace, project, device and creation boundaries are enforced by the server", async (t) => {
@@ -318,14 +394,34 @@ test("P24C · only the originating administrator recovers a pending sequence and
     return (await res.json()).continuations ?? [];
   };
   const msg =
-    "add acme/orders then create Auditor, start reviews and monitor it";
+    "add acme/orders then create Auditor, allow drafts, start reviews and publish";
   api.responses.set(msg, {
-    reply: "Review each change.",
-    actions: [create, agent, workflow, watch],
+    reply: "Review.",
+    actions: [
+      create,
+      agent,
+      { kind: "project", operation: { type: "draftAccess", add: ["src/"] } },
+      workflow,
+      {
+        kind: "project",
+        operation: { type: "automation", watch: true, publish: true },
+      },
+    ],
   });
   const { preview } = await ask(api, msg);
   assert.equal(preview.total, 4);
-  const { next } = await api.apply(preview, 200);
+  const { next, createdProject } = await api.apply(preview, 200);
+  assert.equal(createdProject, repo);
+  assert.equal(next.repo, repo);
+  assert.equal(next.change.operation.type, "draftAccess");
+  assert.ok(next.groups[0].reason);
+  assert.deepEqual(next.groups, preview.groups.slice(1));
+  assert.equal(
+    (await pending(api, "projects/" + repo + "/assistant")).id,
+    next.id,
+  );
+  await api.apply({ ...next, repo: workspace }, 409);
+  await api.apply(next, 400, undefined, false);
   assert.deepEqual(await links(), [{ repo, count: 3 }]);
   assert.deepEqual(await links(api.admin2), []);
   assert.equal(next.total, 4);
@@ -389,12 +485,10 @@ test("P24D · rehearsed runner setup and trial never reach workers or the live e
     ],
   });
   const { preview } = await ask(api, message);
-  assert.deepEqual(preview.later, [
-    "Agent · Auditor",
-    "Workflow",
-    "Runner setup",
-    "Step trial · PR #19",
-  ]);
+  assert.deepEqual(preview.later, ["Runner setup", "Step trial · PR #19"]);
+  assert.equal(preview.total, 3);
+  assert.match(preview.groups[1].reason, /runner/i);
+  assert.match(preview.groups[2].reason, /step/i);
   await api.call("changes/discard", { repo: workspace, id: preview.id });
   assert.equal(
     await Promise.race([
@@ -417,4 +511,104 @@ test("P24D · rehearsed runner setup and trial never reach workers or the live e
     "assistant_changes",
   ])
     assert.equal(api.sql("SELECT count(*) FROM " + name), "0", name);
+});
+
+test("P25 · Agent draft access, project draft access and a write workflow stay independently reviewable", async (t) => {
+  const api = await assistantServer(t, (_, res) => res.end("[]"));
+  const message = "Create acme/orders and grant draft access to src/";
+  const editor = {
+    ...agent,
+    fields: { ...agent.fields, draftPaths: ["src/"] },
+  };
+  const grant = {
+    kind: "project",
+    operation: { type: "draftAccess", add: ["src/"] },
+  };
+  const write = {
+    kind: "workflow",
+    flow: {
+      entry: "check",
+      steps: [
+        { ...workflow.flow.steps[0], agent: "write", path: "src/lib.rs" },
+      ],
+    },
+  };
+  api.responses.set(message, {
+    reply: "Review.",
+    actions: [write, grant, create, editor],
+  });
+  const { preview } = await ask(api, message);
+  assert.deepEqual(
+    preview.groups.map((g) => g.items.map((i) => i.change.kind)),
+    [["createProject"], ["agent"], ["project"], ["workflow"]],
+  );
+  assert.match(preview.groups[1].reason, /draft/);
+  assert.match(preview.groups[2].reason, /draft/);
+  assert.match(preview.groups[3].reason, /draft/);
+  const draft = preview.groups[3].items[0].change;
+  const { next: agentPlan, createdProject } = await api.apply(preview, 200);
+  assert.equal(createdProject, repo);
+  assert.equal(api.sql("select count(*) from agents"), "0");
+  assert.equal(api.sql("select paths from draft_policy"), "[]");
+  assert.equal(agentPlan.change.id, draft.flow.steps[0].actor);
+  await api.apply(agentPlan, 400, undefined, false);
+  const { next: permission } = await api.apply(agentPlan, 200);
+  assert.equal(api.sql("select paths from draft_policy"), "[]");
+  await api.apply(permission, 400, undefined, false);
+  const { next: flow } = await api.apply(permission, 200);
+  assert.deepEqual(flow.change, draft);
+  assert.equal(api.sql("select paths from draft_policy"), '["src/"]');
+  assert.equal(api.sql("select count(*) from workflows"), "0");
+  await api.apply(flow, 400, undefined, false);
+  await api.call(
+    "projects/drafts",
+    { repo, version: 1, paths: [], all: false },
+    204,
+    api.admin2,
+  );
+  await api.apply(flow, 409);
+  assert.equal(api.sql("select count(*) from workflows"), "0");
+  assert.equal(api.sql("select count(*) from assistant_changes"), "3");
+  assert.equal(api.sql("select count(*) from runs"), "0");
+});
+
+test("P25 · a lost repository read or a discarded approval during a fresh access check cannot save the project", async (t) => {
+  let visible = true,
+    pause;
+  const api = await assistantServer(t, async (req, res) => {
+    assert.equal(req.method, "GET");
+    assert.equal(req.url, "/repos/" + repo);
+    if (pause) await pause();
+    res.end(JSON.stringify(visible ? { full_name: repo } : {}));
+  });
+  const message = "Create acme/orders and its workflow";
+  api.responses.set(message, {
+    reply: "Review.",
+    actions: [create, agent, workflow],
+  });
+  const { preview } = await ask(api, message);
+  visible = false;
+  const stale = await api.apply(preview, 409);
+  assert.match(stale.error, /settings changed/);
+  assert.equal(api.sql("select count(*) from projects"), "0");
+  const { preview: next } = await ask(api, message);
+  assert.match(
+    next.impact.warnings.join(" "),
+    /GitHub access could not be verified/,
+  );
+  let release, seen;
+  const started = new Promise((resolve) => (seen = resolve));
+  pause = () =>
+    new Promise((resolve) => {
+      release = resolve;
+      seen();
+    });
+  const approval = api.apply(next, 409);
+  await started;
+  await api.call("changes/discard", { repo: workspace, id: next.id });
+  release();
+  await approval;
+  assert.equal(api.sql("select count(*) from projects"), "0");
+  assert.equal(api.sql("select count(*) from agents"), "0");
+  assert.equal(api.sql("select count(*) from assistant_changes"), "0");
 });

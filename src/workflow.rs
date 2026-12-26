@@ -963,7 +963,7 @@ impl Store {
 }
 
 // Linked steps follow library changes. Previous workflow versions are immutable.
-#[derive(Deserialize, Serialize)]
+#[derive(Clone, Deserialize, Serialize)]
 #[serde(deny_unknown_fields)]
 pub struct ProfileEdit {
     pub(crate) name: String,

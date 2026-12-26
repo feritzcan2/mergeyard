@@ -73,7 +73,7 @@ impl Agent {
     }
 }
 
-#[derive(Deserialize, Serialize)]
+#[derive(Clone, Deserialize, Serialize)]
 #[serde(deny_unknown_fields)]
 pub struct Edit {
     pub id: Option<String>,
@@ -158,7 +158,7 @@ impl Edit {
         // Never send a personal model ID or an account to the API validator.
         Ok(agent.provider.is_server().then(|| agent.model.clone()))
     }
-    pub fn write(
+    pub(crate) fn write(
         &self,
         tx: &rusqlite::Transaction<'_>,
         impact: &mut Impact,
@@ -167,6 +167,31 @@ impl Edit {
             .agent
             .as_ref()
             .map(|a| serde_json::to_string(a).unwrap());
+        if self.version == 0 {
+            // Assistant plans reserve one server-generated id for all references
+            // to this new Agent. Direct edits still allocate it here.
+            let id = self
+                .id
+                .clone()
+                .unwrap_or_else(|| uuid::Uuid::new_v4().to_string());
+            if tx.execute(
+                "INSERT INTO agents VALUES(?,?,1,?) ON CONFLICT(name) DO NOTHING",
+                params![id, self.name, body],
+            )? == 0
+            {
+                return Err(Problem::conflict(
+                    "That agent name is already in use or the agent has changed.",
+                ));
+            }
+            if self
+                .agent
+                .as_ref()
+                .is_some_and(|a| !a.draft_paths.is_empty())
+            {
+                impact.separate("Grants the new Agent permission to draft code.");
+            }
+            return Ok(());
+        }
         if let Some(id) = &self.id {
             let Some(old) = tx
                 .query_row(
@@ -203,19 +228,20 @@ impl Edit {
                     .cloned()
                     .collect::<Vec<_>>();
                 if !added.is_empty() {
+                    impact.separate("Expands Agent draft permissions.");
                     impact.warnings.push(format!(
                         "Agent draft access expands to {}. Project restrictions still apply.",
                         added.join(", ")
                     ));
                 }
             } else {
+                impact.separate("Removes a shared Agent.");
                 impact
                     .warnings
                     .push(format!("Remove the shared agent {}.", self.name));
             }
         }
         let n=match (&self.id,body) {
-        (None,Some(body))=>tx.execute("INSERT INTO agents VALUES(?,?,1,?) ON CONFLICT(name) DO NOTHING", params![uuid::Uuid::new_v4().to_string(),self.name,body])?,
         (Some(id),Some(body))=>tx.execute("UPDATE OR IGNORE agents SET name=?,body=?,version=version+1 WHERE id=? AND version=?",params![self.name,body,id,self.version])?,
         (Some(id),None)=>tx.execute("DELETE FROM agents WHERE id=? AND version=? AND name=?",params![id,self.version,self.name])?,
         _=>return Err(Problem::invalid("Choose a valid agent change."))

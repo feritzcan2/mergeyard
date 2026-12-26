@@ -307,7 +307,7 @@ impl Turn<'_> {
         secrets: &[String],
     ) -> Result<Answer> {
         let (version, saved, mut data) = self.checked(scope, input, |tx, history| {
-            let (version, saved) = intent::workflow(tx, &scope.repo)?;
+            let (version, saved) = intent::saved_workflow(tx, &scope.repo)?;
             let mut data = json!({
                 "scope": scope.repo,
                 "history": history,

@@ -1,5 +1,6 @@
 //! Reviewed edits share the exact same transaction as direct admin edits.
-//! The server holds only the latest unconfirmed edit per device and scope.
+//! The server holds only the latest unconfirmed plan per device and scope.
+mod plan;
 use crate::{
     Access, App, agents,
     assistant::{self, Scope},
@@ -11,6 +12,7 @@ use axum::{
     http::StatusCode,
     response::{IntoResponse, Response},
 };
+pub(crate) use plan::{Checks, Item, Plan};
 use rusqlite::{OptionalExtension, Transaction, params};
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
@@ -60,7 +62,7 @@ impl IntoResponse for Problem {
     }
 }
 
-#[derive(Serialize, Default)]
+#[derive(Clone, Serialize, Default)]
 pub struct Impact {
     pub projects: Vec<Project>,
     pub profiles: Vec<String>,
@@ -72,8 +74,10 @@ pub struct Impact {
     // selected agent. Never give these internal guards to the model.
     #[serde(skip)]
     pub dependencies: Vec<String>,
+    #[serde(skip)]
+    reason: Option<&'static str>,
 }
-#[derive(Serialize, PartialEq)]
+#[derive(Clone, Serialize, PartialEq)]
 pub struct Project {
     pub repo: String,
     pub version: i64,
@@ -81,6 +85,10 @@ pub struct Project {
     pub trials: Vec<String>,
 }
 impl Impact {
+    pub(crate) fn separate(&mut self, reason: &'static str) {
+        self.reason.get_or_insert(reason);
+    }
+
     // Informational activity counts change continuously. Only the settings
     // and their actual dependants are part of the approval.
     fn matches(&self, other: &Self) -> bool {
@@ -89,6 +97,7 @@ impl Impact {
             && self.warnings == other.warnings
             && self.lists == other.lists
             && self.dependencies == other.dependencies
+            && self.reason == other.reason
     }
     pub fn project(&mut self, tx: &Transaction<'_>, project: Project) -> Result<()> {
         self.active+=tx.query_row("SELECT count(*) FROM runs WHERE repo=? AND state IN ('Preparing','Reviewing','Waiting','Queued','Trial ready','Awaiting approval','Sending')",
@@ -98,14 +107,12 @@ impl Impact {
     }
 }
 
-#[derive(Deserialize, Serialize)]
+#[derive(Clone, Deserialize, Serialize)]
 #[serde(tag = "kind", rename_all = "camelCase", deny_unknown_fields)]
 pub enum Change {
     #[serde(skip_deserializing)]
     CreateProject {
         name: String,
-        #[serde(skip)]
-        visible: bool,
     },
     #[serde(skip_deserializing)]
     Project {
@@ -127,10 +134,6 @@ impl Change {
     pub(crate) async fn validate(&mut self, app: &App) -> Result<()> {
         self.check_fields()?;
         match self {
-            Self::CreateProject { name, visible } => {
-                *visible = assistant::workspace::visible(name).await;
-                Ok(())
-            }
             Self::Agent(edit) => {
                 let model = edit.changed_model(&app.db.0.lock().unwrap())?;
                 if let Some(model) = model {
@@ -161,22 +164,6 @@ impl Change {
         }
     }
 
-    /// Only in the Assistant's rollback transaction. Defer network checks
-    /// until the transaction has ended and the database lock is released.
-    pub(crate) fn rehearse(
-        &mut self,
-        tx: &Transaction<'_>,
-        scope: &Scope,
-    ) -> Result<Option<String>> {
-        self.check_fields()?;
-        let model = match self {
-            Self::Agent(edit) => edit.changed_model(tx)?,
-            _ => None,
-        };
-        self.stage(tx, Some(scope), &mut Impact::default())?;
-        Ok(model)
-    }
-
     fn stage(
         &mut self,
         tx: &Transaction<'_>,
@@ -184,7 +171,7 @@ impl Change {
         impact: &mut Impact,
     ) -> Result<()> {
         let agent = match self {
-            Self::CreateProject { name, visible } => {
+            Self::CreateProject { name } => {
                 if scope.is_none_or(|s| s.repo != assistant::WORKSPACE) {
                     return Err(Problem::forbidden());
                 }
@@ -201,11 +188,8 @@ impl Change {
                         "That project already exists. Select it from the project list.",
                     ));
                 }
-                if !*visible {
-                    impact.warnings.push("GitHub access could not be verified. Check the name and read connection before enabling monitoring.".into());
-                }
                 impact.warnings.push(format!(
-                    "Create {name} with monitoring, publication and draft access off."
+                    "New project {name} starts with monitoring, publication and draft access off unless this plan enables them."
                 ));
                 return Ok(());
             }
@@ -220,6 +204,20 @@ impl Change {
             }
             Self::SavedStep(edit) => {
                 edit.write(tx, impact)?;
+                if let Some(step) = &edit.step {
+                    use crate::workflow::StepKind;
+                    match step.agent {
+                        StepKind::Command | StepKind::Dotnet => {
+                            impact.separate("Defines a shared step that runs repository code.")
+                        }
+                        StepKind::Write => {
+                            impact.separate("Defines a shared step that can draft code.")
+                        }
+                        _ => (),
+                    }
+                } else {
+                    impact.separate("Removes a shared step.");
+                }
                 None
             }
             Self::Workflow {
@@ -239,7 +237,10 @@ impl Change {
             }
         };
         library::propagate(tx, impact, agent)?;
-        if scope.is_some() {
+        if let Some(scope) = scope {
+            if impact.projects.iter().any(|p| p.repo != scope.repo) {
+                impact.separate("Changes linked workflows in other projects.");
+            }
             impact.warnings.insert(0,format!("This shared definition is available to every project. {} linked workflows will change.",impact.projects.len()));
         }
         Ok(())
@@ -256,9 +257,8 @@ pub(crate) fn verify_admin(tx: &rusqlite::Connection, device: &str) -> Result<()
 pub struct Pending {
     id: String,
     expires: Instant,
-    change: Change,
     scope: Option<Scope>,
-    impact: Impact,
+    plan: Plan,
 }
 impl Pending {
     pub(crate) fn belongs(&self, id: &str, scope: &Scope, now: Instant) -> bool {
@@ -272,16 +272,44 @@ impl Pending {
                 .is_some_and(|old| scope.same_settings(old))
     }
     pub(crate) fn count(&self) -> usize {
-        1 + self.scope.as_ref().map_or(0, |s| s.remaining.len())
+        self.plan.groups.len()
     }
     pub(crate) fn sequenced(&self) -> bool {
-        self.scope.as_ref().is_some_and(|s| s.remaining.started)
+        self.plan.approved > 0 || self.plan.items().nth(1).is_some()
     }
     pub(crate) fn renew(&mut self, now: Instant) {
         self.expires = now + assistant::SESSION_DURATION;
     }
     pub(crate) fn response(&self) -> Value {
-        json!({"id":self.id,"repo": self.scope.as_ref().map(|s| &s.repo),"change":self.change,"impact":self.impact, "total":self.scope.as_ref().map_or(0,|s|s.remaining.total),"later":self.scope.as_ref().map(|s|s.remaining.titles()).unwrap_or_default()})
+        let first = &self.plan.groups[0];
+        let mut result = json!({
+            "id":self.id,
+            "repo":self.scope.as_ref().map(|s| &s.repo),
+            "change":first.items[0].change,
+            "impact":first.impact(),
+            "total":0,
+            "later":[]
+        });
+        if let Some(scope) = &self.scope {
+            result["target"] = json!(self.plan.created().unwrap_or(&scope.repo));
+            result["total"] = json!(self.plan.approved + self.count());
+            result["later"] = json!(
+                self.plan
+                    .groups
+                    .iter()
+                    .skip(1)
+                    .map(plan::Group::title)
+                    .collect::<Vec<_>>()
+            );
+            result["groups"] = json!(self.plan.groups);
+        }
+        result
+    }
+    pub(crate) fn workflow_version(&self) -> Option<i64> {
+        match self.plan.workflow()? {
+            Change::Workflow { version, .. } => Some(*version),
+            _ => None,
+        }
     }
     pub(crate) fn workflow_draft(
         &self,
@@ -289,15 +317,15 @@ impl Pending {
     ) -> Option<(crate::workflow::Flow, bool)> {
         let Change::Workflow {
             flow, replacement, ..
-        } = &self.change
+        } = self.plan.workflow()?
         else {
             return None;
         };
-        let mut flow = flow.clone();
         let old = self.scope.as_ref()?;
-        scope.edited = old.edited.clone();
-        scope.remaining.clone_from(&old.remaining);
-        scope.reworded = old.reworded;
+        scope.edited.clone_from(&old.edited);
+        scope.personal.clone_from(&old.personal);
+        scope.draft = Some(self.plan.clone());
+        let mut flow = flow.clone();
         for step in &mut flow.steps {
             step.identity = None;
         }
@@ -306,87 +334,121 @@ impl Pending {
 }
 pub type Previews = Arc<Mutex<HashMap<(String, Option<String>), Pending>>>;
 
-fn transact(
+// Every item, including its audit record, must still have exactly the reviewed
+// effect. A late failure undoes all writes, generated events and propagation.
+fn commit(
     app: &App,
     actor: &Access,
-    change: &mut Change,
-    scope: Option<&Scope>,
-    commit: bool,
-    expected: Option<&Impact>,
-) -> Result<Impact> {
+    mut scope: Option<&mut Scope>,
+    items: &mut [Item],
+    reviewed: Option<plan::Verification>,
+) -> Result<()> {
     let mut conn = app.db.0.lock().unwrap();
     let tx = conn.transaction()?;
     verify_admin(&tx, &actor.device)?;
-    let mut impact = Impact::default();
-    if let Some(scope) = scope {
+    if let Some(scope) = scope.as_ref() {
         scope.check(&tx)?;
     }
-    change.stage(&tx, scope, &mut impact)?;
-    if scope.is_some_and(|s| s.reworded) {
-        impact.warnings.push("The assistant drafted or reworded text. Read the full instructions, question or script before applying.".into());
-    }
-    if commit
-        && expected.is_none()
-        && (!impact.projects.is_empty()
+    let count = items.len();
+    for (index, item) in items.iter_mut().enumerate() {
+        let mut impact = item
+            .stage(&tx, scope.as_deref())
+            .map_err(|e| e.edit(index + 1, count))?;
+        if let Some(verification) = &reviewed {
+            if matches!(item.change, Change::CreateProject { .. }) {
+                verification.report(&mut impact);
+            }
+            if !item.impact.matches(&impact) {
+                return Err(Problem::conflict(
+                    "The affected projects or settings changed. Preview the change again.",
+                )
+                .edit(index + 1, count));
+            }
+        } else if !impact.projects.is_empty()
             || !impact.profiles.is_empty()
-            || !impact.warnings.is_empty())
-    {
-        return Err(Problem::conflict(
-            "Review the shared change before applying it.",
-        ));
-    }
-    if expected.is_some_and(|shown| !shown.matches(&impact)) {
-        return Err(Problem::conflict(
-            "The affected projects or settings changed. Preview the change again.",
-        ));
-    }
-    if commit {
-        if let Some(scope) = scope {
-            assistant::record(&tx, &actor.device, &scope.repo, change)?;
+            || !impact.warnings.is_empty()
+        {
+            return Err(Problem::conflict(
+                "Review the shared change before applying it.",
+            ));
         }
-        tx.execute("INSERT INTO events(run) VALUES(NULL)", [])?;
-        tx.commit()?;
+        if let Some(scope) = scope.as_deref_mut() {
+            assistant::record(&tx, &actor.device, &scope.repo, &item.change)?;
+            if let Change::CreateProject { name, .. } = &item.change {
+                scope.repo.clone_from(name);
+            }
+        }
     }
-    Ok(impact)
+    if let Some(scope) = scope {
+        // Pin the next approval to the state created by this transaction.
+        scope.refresh(&tx)?;
+    }
+    tx.execute("INSERT INTO events(run) VALUES(NULL)", [])?;
+    tx.commit()?;
+    Ok(())
 }
 
 pub async fn direct(app: App, actor: Access, mut change: Change) -> Result<StatusCode> {
     change.validate(&app).await?;
-    transact(&app, &actor, &mut change, None, true, None)?;
+    commit(
+        &app,
+        &actor,
+        None,
+        &mut [Item::new(String::new(), change, false)],
+        None,
+    )?;
     Ok(StatusCode::NO_CONTENT)
 }
 
 pub async fn plan(app: &App, actor: &Access, mut change: Change) -> Result<Json<Value>> {
     change.validate(app).await?;
-    prepare(app, actor, None, change)
+    let mut item = Item::new(String::new(), change, false);
+    {
+        let mut db = app.db.0.lock().unwrap();
+        let tx = db.transaction()?;
+        verify_admin(&tx, &actor.device)?;
+        item.impact = item.stage(&tx, None)?;
+        tx.rollback()?;
+    }
+    let mut plan = Plan::default();
+    plan.push(item);
+    prepare(app, actor, None, plan, None)
 }
 
 pub(crate) fn prepare(
     app: &App,
     actor: &Access,
     scope: Option<Scope>,
-    mut change: Change,
+    plan: Plan,
+    prior: Option<&str>,
 ) -> Result<Json<Value>> {
-    let impact = transact(app, actor, &mut change, scope.as_ref(), false, None)?;
-    let repo = scope.as_ref().map(|s| s.repo.clone());
-    let id = uuid::Uuid::new_v4().to_string();
+    let db = app.db.0.lock().unwrap();
+    verify_admin(&db, &actor.device)?;
+    if let Some(scope) = &scope {
+        scope.check(&db)?;
+    }
+    let key = (actor.device.clone(), scope.as_ref().map(|s| s.repo.clone()));
     let mut pending = app.previews.lock().unwrap();
     let now = Instant::now();
     pending.retain(|_, p| p.expires > now);
+    if prior.is_some_and(|id| pending.get(&key).is_none_or(|p| p.id != id)) {
+        return Err(Problem::conflict(
+            "That suggestion was discarded or replaced.",
+        ));
+    }
     let item = Pending {
-        id,
+        id: uuid::Uuid::new_v4().to_string(),
         expires: now
             + if scope.is_some() {
                 assistant::SESSION_DURATION
             } else {
                 Duration::from_secs(600)
             },
-        change,
         scope,
-        impact,
+        plan,
     };
     let response = Json(item.response());
-    pending.insert((actor.device.clone(), repo), item);
+    pending.insert(key, item);
     Ok(response)
 }
 
@@ -426,53 +488,71 @@ pub async fn apply(
     Json(request): Json<Apply>,
 ) -> Result<Response> {
     let key = (actor.device.clone(), request.repo);
-    let mut pending = {
+    let expired = || {
+        Problem::conflict("This preview expired or was already applied. Preview the change again.")
+    };
+    let current = |p: &&Pending| p.id == request.id && p.expires > Instant::now();
+    let checks = {
+        let db = app.db.0.lock().unwrap();
+        verify_admin(&db, &actor.device)?;
         let mut previews = app.previews.lock().unwrap();
-        let Some(p) = previews
-            .get(&key)
-            .filter(|p| p.id == request.id && p.expires > Instant::now())
-        else {
-            return Err(Problem::conflict(
-                "This preview expired or was already applied. Preview the change again.",
-            ));
-        };
-        if !request.acknowledge && !p.impact.warnings.is_empty() {
+        let p = previews.get(&key).filter(current).ok_or_else(expired)?;
+        if let Some(scope) = &p.scope
+            && let Err(problem) = scope.check(&db)
+        {
+            previews.remove(&key);
+            return Err(problem);
+        }
+        let group = &p.plan.groups[0];
+        if !request.acknowledge && group.needs_acknowledgement() {
             return Err(Problem::invalid(
                 "Acknowledge the highlighted changes first.",
             ));
         }
+        Checks::from_items(group.items.iter())
+    };
+    let verified = checks.verify().await;
+    // A discard, a newer turn or a concurrent approval during provider checks
+    // invalidates this exact request. Never consume a different preview.
+    let mut pending = {
+        let mut previews = app.previews.lock().unwrap();
+        previews.get(&key).filter(current).ok_or_else(expired)?;
         previews.remove(&key).unwrap()
     };
-    transact(
+    let verified = verified?;
+    let created = pending.plan.created().map(str::to_owned);
+    let mut group = pending.plan.groups.pop_front().unwrap();
+    commit(
         &app,
         &actor,
-        &mut pending.change,
-        pending.scope.as_ref(),
-        true,
-        Some(&pending.impact),
+        pending.scope.as_mut(),
+        &mut group.items,
+        Some(verified),
     )?;
-    let created = match &pending.change {
-        Change::CreateProject { name, .. } => Some(name.as_str()),
-        _ => None,
-    };
-    if let Some(scope) = pending.scope.filter(|s| !s.remaining.is_empty()) {
-        // This response reports only the already approved change as applied.
-        let later = scope.remaining.titles().join(", ");
-        let mut result = match assistant::following(&app, &actor, scope, created).await {
-            Ok(next) => json!({"next":next}),
+    pending.plan.approved += 1;
+    let mut result = json!({});
+    if let Some(name) = &created {
+        result["createdProject"] = json!(name);
+    }
+    if let Some(scope) = pending.scope.filter(|_| !pending.plan.groups.is_empty()) {
+        let later = pending
+            .plan
+            .groups
+            .iter()
+            .map(plan::Group::title)
+            .collect::<Vec<_>>()
+            .join(", ");
+        match assistant::following(&app, &actor, scope, pending.plan, created.is_some()) {
+            Ok(next) => result["next"] = next,
             Err(reason) => {
-                json!({"notice": format!("Change saved. Not applied · {later}. {}",reason.1)})
+                result["notice"] =
+                    json!(format!("Change saved. Not applied · {later}. {}", reason.1))
             }
-        };
-        if let Some(name) = created {
-            result["createdProject"] = json!(name);
         }
-        return Ok(Json(result).into_response());
+    } else if created.is_none() {
+        return Ok(StatusCode::NO_CONTENT.into_response());
     }
-    if let Some(name) = created {
-        return Ok(Json(json!({"createdProject":name})).into_response());
-    }
-    Ok(StatusCode::NO_CONTENT.into_response())
+    Ok(Json(result).into_response())
 }
 
 #[derive(Deserialize)]
