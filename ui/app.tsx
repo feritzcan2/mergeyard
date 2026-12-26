@@ -318,6 +318,7 @@ function App() {
     const next: Snapshot = await res.json();
     setSnapshot((old) => (old && old.cursor > next.cursor ? old : next));
     setSigned(true);
+    return next;
   }
   async function send(
     path: string,
@@ -393,7 +394,9 @@ function App() {
   }, []);
   useEffect(() => {
     if (!signed) return;
-    return watch(refresh, online);
+    return watch(async () => {
+      await refresh();
+    }, online);
   }, [signed]);
   useEffect(() => {
     if (!invite) return;
@@ -416,10 +419,24 @@ function App() {
   }, [snapshot]);
   useEffect(() => {
     if (!signed || !snapshot) return;
-    const apply = () => {
-      const snapshot = latest.current;
+    let closed = false;
+    const apply = async () => {
+      const hash = location.hash;
+      const r = route(hash);
+      let snapshot = latest.current;
       if (!snapshot) return;
-      const r = route(location.hash);
+      // A link in another tab can arrive before the first event for a run.
+      // Refresh once. Never leave a missing ID selected for a future run.
+      if (r.run && !snapshot.runs.some((x) => x.id === r.run)) {
+        const fresh = await refresh().catch(() => undefined);
+        if (closed || hash !== location.hash) return;
+        if (!fresh) {
+          select(undefined);
+          setError("Could not verify the run link. Reconnect and try again.");
+          return;
+        }
+        snapshot = fresh;
+      }
       const allowed = snapshot.me.role === "admin" || r.page < 3;
       const project =
         r.repo && snapshot.projects.find((p) => p.repo === r.repo)?.repo;
@@ -452,9 +469,12 @@ function App() {
         setTask({});
       }
     };
-    apply();
+    void apply();
     window.addEventListener("hashchange", apply);
-    return () => window.removeEventListener("hashchange", apply);
+    return () => {
+      closed = true;
+      window.removeEventListener("hashchange", apply);
+    };
   }, [signed, snapshot?.me.device]);
   const note = error && <p role="alert">{error}</p>;
   if (!signed || !snapshot)
