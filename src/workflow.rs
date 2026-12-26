@@ -1,4 +1,4 @@
-mod inputs;
+pub(crate) mod inputs;
 pub(crate) mod library;
 use crate::{
     App,

@@ -864,47 +864,60 @@ export function Workflow({
             )}
             {(s.agent === "read" || s.agent === "write") &&
               graph.steps.length > 1 && (
-                <details className="wfInputs">
-                  <summary>Previous results ({s.inputs?.length ?? 0})</summary>
-                  <small>
-                    Selected outputs go to the model. Only steps on every route
-                    here are available. Standalone trials omit prior results.
-                  </small>
-                  {graph.steps
-                    .filter((source) => source.id !== s.id)
-                    .map((source) => {
-                      const checked = !!s.inputs?.includes(source.id);
-                      const eligible =
-                        reachable(graph, s.id) &&
-                        !reachable(graph, s.id, source.id);
-                      return (
-                        <label className="wfCheck" key={source.id}>
-                          <input
-                            type="checkbox"
-                            checked={checked}
-                            disabled={
-                              !checked &&
-                              (!eligible || (s.inputs?.length ?? 0) >= 8)
-                            }
-                            onChange={(e) =>
-                              modify(s.id, {
-                                inputs: e.target.checked
-                                  ? [...(s.inputs ?? []), source.id]
-                                  : s.inputs?.filter((x) => x !== source.id),
-                              })
-                            }
-                          />
-                          {source.name}
-                          {["command", "dotnet"].includes(source.agent)
-                            ? " · command log"
-                            : ""}
-                          {checked && !eligible
-                            ? " · remove unavailable input"
-                            : ""}
-                        </label>
-                      );
-                    })}
-                </details>
+                <>
+                  {s.agent === "write" &&
+                    !s.inputs?.length &&
+                    graph.steps.some((t) => t.retry?.target === s.id) && (
+                      <small role="alert">
+                        This draft cannot see why the check failed. Select its
+                        result below to include it.
+                      </small>
+                    )}
+                  <details className="wfInputs">
+                    <summary>
+                      Previous results ({s.inputs?.length ?? 0})
+                    </summary>
+                    <small>
+                      Selected outputs go to the model. Only steps on every
+                      route here are available. Standalone trials omit prior
+                      results.
+                    </small>
+                    {graph.steps
+                      .filter((source) => source.id !== s.id)
+                      .map((source) => {
+                        const checked = !!s.inputs?.includes(source.id);
+                        const eligible =
+                          reachable(graph, s.id) &&
+                          !reachable(graph, s.id, source.id);
+                        return (
+                          <label className="wfCheck" key={source.id}>
+                            <input
+                              type="checkbox"
+                              checked={checked}
+                              disabled={
+                                !checked &&
+                                (!eligible || (s.inputs?.length ?? 0) >= 8)
+                              }
+                              onChange={(e) =>
+                                modify(s.id, {
+                                  inputs: e.target.checked
+                                    ? [...(s.inputs ?? []), source.id]
+                                    : s.inputs?.filter((x) => x !== source.id),
+                                })
+                              }
+                            />
+                            {source.name}
+                            {["command", "dotnet"].includes(source.agent)
+                              ? " · command log"
+                              : ""}
+                            {checked && !eligible
+                              ? " · remove unavailable input"
+                              : ""}
+                          </label>
+                        );
+                      })}
+                  </details>
+                </>
               )}
             {(s.agent === "command" || s.agent === "dotnet") && (
               <label className="wfCheck">

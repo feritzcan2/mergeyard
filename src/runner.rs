@@ -424,7 +424,7 @@ async fn execute<M: Machine>(db: &Store, t: &Task) -> Result<(String, bool), Str
         db.progress(id, "Preparing a source change")?;
         let evidence = db
             .inputs(id, s)
-            .map_err(|_| "Cannot read selected step results")?;
+            .map_err(|e| crate::workflow::inputs::input_error(e).1)?;
         edits.push(crate::edits::propose(&t.job, s, &sha, &edits, &evidence).await?);
     }
     db.check_draft(&edits)?;

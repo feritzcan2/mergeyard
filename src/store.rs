@@ -176,6 +176,13 @@ impl Store {
         };
         if tx.execute("UPDATE runs SET state=?,result=?,updated=unixepoch() WHERE id=? AND state IN ('Preparing','Reviewing')",params![state,result,job.id])?==0{return Ok(())}
         if outcome.is_ok() {
+            // A standalone trial has no execution chain to read its inputs from.
+            tx.execute("UPDATE runs SET result=?2||char(10)||result WHERE id=?1
+                AND NOT EXISTS(SELECT 1 FROM automatic WHERE run=?1)
+                AND EXISTS(SELECT 1 FROM bindings b JOIN workflows w ON w.repo=runs.repo AND b.workflow=w.version
+                    JOIN json_each(w.body,'$.steps') s ON json_extract(s.value,'$.id')=b.step
+                    WHERE b.run=?1 AND json_array_length(s.value,'$.inputs')>0)",
+                params![job.id, "Standalone trial ran without the selected previous results."])?;
             crate::workflow::advance(&tx, job, answer)?;
             tx.execute("INSERT INTO effects(run,marker,state) SELECT run,?,'Pending' FROM automatic WHERE run=? AND publish",params![format!("<!-- mergeyard:{} -->",uuid::Uuid::new_v4()),job.id])?;
         }

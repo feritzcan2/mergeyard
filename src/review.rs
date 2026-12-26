@@ -203,7 +203,7 @@ async fn review(client: &Client, db: &Store, job: &Job) -> Result<(String, bool)
         .collect::<Vec<_>>();
     let payload = match &step {
         Some(s) if !s.inputs.is_empty() => {
-            json!({"diff":diff,"untrustedStepOutputs":db.inputs(job.id,s).map_err(|_|STORAGE)?})
+            json!({"diff":diff,"untrustedStepOutputs":db.inputs(job.id,s).map_err(crate::workflow::inputs::input_error)?})
                 .to_string()
         }
         _ => json!(diff).to_string(),
