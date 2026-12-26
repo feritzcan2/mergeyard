@@ -378,3 +378,46 @@ test("P24C · the selected job supplies the PR locally, and a retry names the ex
     /Original check|Network interruption|org\/a|#91/,
   );
 });
+
+test("P25 · deleting a workflow step needs its own single-use approval", async (t) => {
+  const api = await fixture(t);
+  const step = {
+    id: "one",
+    name: "One",
+    agent: "approval",
+    instructions: "Approve?",
+    yes: "two",
+  };
+  const last = { id: "two", name: "Two", agent: "wait", delayMinutes: 1 };
+  await api.call("workflows", {
+    repo: a,
+    version: 0,
+    flow: { entry: "one", steps: [step, last] },
+  });
+  const message = "Create the Agent, delete the wait, reduce the runner limit";
+  api.responses.set(message, {
+    reply: "Review.",
+    actions: [
+      {
+        kind: "agent",
+        mode: "create",
+        name: "Planner",
+        fields: { expertise: "Review requirements" },
+      },
+      { kind: "removeStep", name: "two", keep: "yes" },
+      { kind: "project", operation: { type: "runnerLimit", max: 2 } },
+    ],
+  });
+  const { preview } = await api.ask(a, message);
+  assert.equal(preview.total, 3);
+  assert.match(preview.groups[1].reason, /Removes/);
+  const { next: removal } = await api.apply(preview, 200);
+  await api.apply(preview, 409);
+  await api.apply(removal, 400, undefined, false);
+  assert.equal(api.sql("select max(version) from workflows"), "1");
+  const { next: limit } = await api.apply(removal, 200);
+  assert.equal(api.sql("select max(version) from workflows"), "2");
+  await api.apply(removal, 409);
+  await api.call("changes/discard", { repo: a, id: limit.id });
+  assert.equal(api.sql("select count(*) from limits"), "0");
+});

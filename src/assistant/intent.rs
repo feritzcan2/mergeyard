@@ -219,7 +219,7 @@ fn describe(tx: &Transaction<'_>, repo: &str, view: View, draft: Option<&Flow>) 
             else{"SELECT name,version,json_extract(body,'$.agent') FROM profiles WHERE body IS NOT NULL ORDER BY name"};
             tx.prepare(sql)?.query_map([],|r|Ok(format!("{} · v{} · {}",r.get::<_,String>(0)?,r.get::<_,i64>(1)?,r.get::<_,String>(2)?)))?.collect::<rusqlite::Result<Vec<_>>>()?
         }
-        View::Workflow if repo!=super::WORKSPACE=>{
+        View::Workflow if repo!=super::WORKSPACE || draft.is_some()=>{
             let (version,saved)=workflow(tx,repo)?;
             let Some(flow)=draft.or(saved.as_ref()) else{return Ok("No workflow has been saved for this project. Describe its trigger and first step to get started.".into())};
             let title=if draft.is_some(){"Proposed workflow · not yet saved".to_owned()}else{format!("Workflow v{version}")};
@@ -364,7 +364,16 @@ impl Intent {
             *reply = if matches!(view, View::Run) {
                 super::project::describe_run(tx, repo, scope.selected_run)?
             } else {
-                describe(tx, repo, view, prior.as_ref().map(|(f, _)| f))?
+                let target = if matches!(view, View::Workflow) {
+                    scope
+                        .draft
+                        .as_ref()
+                        .and_then(crate::changes::Plan::created)
+                        .unwrap_or(repo)
+                } else {
+                    repo
+                };
+                describe(tx, target, view, prior.as_ref().map(|(f, _)| f))?
             };
             return Ok(None);
         }
@@ -399,7 +408,6 @@ impl Intent {
                 }
                 Change::CreateProject {
                     name: format!("{owner}/{name}"),
-                    visible: false,
                 }
             }
             Self::Project { mut operation } => {

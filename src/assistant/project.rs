@@ -240,6 +240,7 @@ impl Operation {
                     ));
                 }
                 if !active.is_empty() {
+                    impact.separate("Supersedes active automation runs.");
                     impact.warnings.push(format!(
                         "Changing automation supersedes the following runs: {active:?}."
                     ));
@@ -248,7 +249,11 @@ impl Operation {
                     impact.warnings.push("Monitoring will process new commits and merges. The initial scan skips existing PR heads.".into())
                 }
                 if publish && !live {
+                    impact.separate("Enables external publication.");
                     impact.warnings.push("Enables GitHub and Slack delivery. A second installation could duplicate these actions.".into())
+                }
+                if !watch {
+                    impact.separate("Stops project monitoring.");
                 }
                 Some(revision + 1)
             }
@@ -282,6 +287,7 @@ impl Operation {
                     })
                     .collect();
                 if !enabled.is_empty() {
+                    impact.separate("Allows more developers to trigger automation.");
                     impact.warnings.push(format!(
                         "New PR activity from {} can trigger automation again.",
                         enabled.join(", ")
@@ -342,6 +348,7 @@ impl Operation {
                     wider |= !crate::projects::allows_draft(tx, repo, path)?;
                 }
                 if wider {
+                    impact.separate("Expands project draft access.");
                     impact.warnings.push(
                         "Expands project draft access. Existing Agent restrictions still apply."
                             .into(),
@@ -377,6 +384,7 @@ impl Operation {
                     return Err(invalid());
                 }
                 if *max > previous {
+                    impact.separate("Raises the concurrent job limit.");
                     impact.warnings.push(format!("Raises the concurrent job limit from {previous} to {max}. This can use more CPU and memory."))
                 }
                 Store::limit_in(tx, repo, *max)?;
@@ -387,6 +395,7 @@ impl Operation {
                 )?)
             }
             Self::SetupRunner {} => {
+                impact.separate("Queues runner setup.");
                 if tx.query_row("SELECT EXISTS(SELECT 1 FROM runs JOIN commands ON run=id WHERE repo=? AND setup=1 AND state IN ('Queued','Preparing','Reviewing'))",[repo],|r|r.get::<_,bool>(0))?{return Err(missing());}
                 let current = tx
                     .query_row("SELECT vm FROM runners WHERE repo=?", [repo], |r| {
@@ -410,9 +419,11 @@ impl Operation {
                 return Ok((format!("run:{id}"), None));
             }
             Self::StepTrial { number, step } => {
+                impact.separate("Runs a workflow step on a pull request.");
                 let (version, flow) = intent::workflow(tx, repo)?;
                 let flow = flow.ok_or_else(missing)?;
                 let s = &flow.steps[intent::index(&flow, step)?];
+                impact.dependencies.push(format!("{version}/{}", s.id));
                 let trial = Trial {
                     repo: repo.into(),
                     number: *number,
@@ -446,6 +457,7 @@ impl Operation {
                 return Ok((format!("run:{id}"), Some(version)));
             }
             Self::Assignment { number, question } => {
+                impact.separate("Sends a separate task to a model provider.");
                 let task = Assignment {
                     repo: repo.into(),
                     number: *number,
@@ -487,11 +499,13 @@ impl Operation {
                     .ok_or_else(missing)?;
                 impact.dependencies.push(format!("{id}/{seq}"));
                 let changed = if matches!(self, Self::CancelRun { .. }) {
+                    impact.separate("Cancels a run.");
                     impact.warnings.push(format!(
                         "Cancel run #{id} ({state}). Its remaining steps will not run."
                     ));
                     Store::cancel_in(tx, *id)?
                 } else {
+                    impact.separate("Retries a run.");
                     let original = workflow.map_or_else(
                         || "its original settings".to_owned(),
                         |v| format!("the original workflow v{v}"),

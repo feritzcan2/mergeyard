@@ -95,16 +95,25 @@ pub struct Conversation {
     latest: String,
     client_turn: Option<String>,
 }
+impl Conversation {
+    fn new(thread: String, expires: Instant) -> Self {
+        Self {
+            thread,
+            expires,
+            latest: String::new(),
+            client_turn: None,
+        }
+    }
+}
 pub type Conversations = Arc<Mutex<HashMap<(String, String), Conversation>>>;
 
 pub(crate) struct Scope {
     pub repo: String,
     guard: String,
-    pub reworded: bool,
     pub edited: Option<String>,
     pub(crate) personal: Option<crate::subscriptions::Binding>,
     selected_run: Option<project::SelectedRun>,
-    pub remaining: sequence::Queue,
+    pub(crate) draft: Option<changes::Plan>,
     thread: String,
 }
 impl Scope {
@@ -116,6 +125,7 @@ impl Scope {
             db.query_row("SELECT json_array(
             coalesce((SELECT max(version) FROM workflows WHERE repo=p.repo),0),
             coalesce((SELECT version FROM policies WHERE repo=p.repo),0),
+            p.publish,coalesce((SELECT enabled FROM policies WHERE repo=p.repo),0),
             coalesce((SELECT max(revision) FROM scopes WHERE repo=p.repo),1),
             coalesce((SELECT version FROM draft_policy WHERE repo=p.repo),0),
             coalesce((SELECT maximum FROM limits WHERE repo=p.repo),3),
@@ -129,16 +139,21 @@ impl Scope {
         Ok(Self {
             repo: repo.into(),
             guard: fingerprint(&versions),
-            reworded: false,
             edited: None,
             selected_run: None,
             personal: None,
-            remaining: Default::default(),
+            draft: None,
             thread: String::new(),
         })
     }
     pub fn same_settings(&self, previous: &Scope) -> bool {
-        self.repo == previous.repo && self.guard == previous.guard
+        self.repo == previous.repo
+            && self.guard == previous.guard
+            && (self.thread.is_empty() || self.thread == previous.thread)
+    }
+    pub(crate) fn refresh(&mut self, db: &Connection) -> Result<()> {
+        self.guard = Self::capture(db, &self.repo)?.guard;
+        Ok(())
     }
     pub fn check(&self, db: &Connection) -> Result<()> {
         if Self::capture(db, &self.repo)?.guard != self.guard {
@@ -289,7 +304,8 @@ pub async fn respond(
     Json(input): Json<Message>,
 ) -> Result<Json<Value>> {
     let repo = route.scope()?;
-    if (repo == WORKSPACE && (input.focus.is_some() || input.run.is_some()))
+    if (repo == WORKSPACE
+        && ((input.focus.is_some() && input.prior.is_none()) || input.run.is_some()))
         || (input.run.is_some() && input.focus.is_some())
     {
         return Err(Problem::invalid("Choose one step or run in a project."));
@@ -319,11 +335,12 @@ pub async fn respond(
         if let Some(id) = input.run {
             scope.selected_run = Some(project::select_run(&tx, &repo, id)?);
         }
-        if let Some(selected) = &input.focus {
+        if let Some(selected) = &input.focus
+            && input.prior.is_none()
+        {
             let (version, saved) = intent::workflow(&tx, &repo)?;
             if selected.version != version
-                || (input.prior.is_none()
-                    && !saved.is_some_and(|f| f.steps.iter().any(|s| s.id == selected.step)))
+                || !saved.is_some_and(|f| f.steps.iter().any(|s| s.id == selected.step))
             {
                 return Err(Problem::conflict(
                     "This workflow changed. Select the step again.",
@@ -363,18 +380,23 @@ pub async fn respond(
         } else {
             threads.insert(
                 key.clone(),
-                Conversation {
-                    thread: uuid::Uuid::new_v4().to_string(),
-                    expires: now + SESSION_DURATION,
-                    latest: String::new(),
-                    client_turn: None,
-                },
+                Conversation::new(uuid::Uuid::new_v4().to_string(), now + SESSION_DURATION),
             );
         }
         let thread = threads.get_mut(&key).unwrap();
+        scope.thread.clone_from(&thread.thread);
         let previous = if let Some(id) = input.prior.as_deref() {
             let item = pending.get_mut(&k).filter(|p| p.belongs(id,&scope,now))
                 .ok_or_else(|| Problem::conflict("That suggestion expired or the settings changed. Request a new suggestion."))?;
+            if input
+                .focus
+                .as_ref()
+                .is_some_and(|f| item.workflow_version() != Some(f.version))
+            {
+                return Err(Problem::conflict(
+                    "This workflow changed. Select the step again.",
+                ));
+            }
             item.renew(now);
             Some(item)
         } else {
@@ -382,7 +404,6 @@ pub async fn respond(
         };
         thread.expires = now + SESSION_DURATION;
         thread.latest = ticket.clone();
-        scope.thread.clone_from(&thread.thread);
         thread.client_turn = input.turn;
         // A conversational acknowledgement can never authorize a change.
         if asks_to_apply(&input.message) {
@@ -405,10 +426,16 @@ pub async fn respond(
         }
         draft
     };
-    scope.personal = input
+    let personal = input
         .personal
         .map(|selected| selected.bind(&app, &actor))
         .transpose()?;
+    if scope.draft.is_some() && scope.personal != personal {
+        return Err(Problem::conflict(
+            "Continue this draft with the original account and model or discard it first.",
+        ));
+    }
+    scope.personal = personal;
     let response = if let Some(binding) = &scope.personal {
         let stopped = async {
             while app
@@ -451,7 +478,8 @@ pub async fn respond(
         .ok_or_else(|| Problem::conflict("Another conversation replaced this request."))?;
     let mut response = json!({"thread":thread.thread,"reply":redact(reply,&secrets)});
     if let Some(change) = suggestion {
-        response["preview"] = changes::prepare(&app, &actor, Some(scope), change)?.0;
+        response["preview"] =
+            changes::prepare(&app, &actor, Some(scope), change, input.prior.as_deref())?.0;
     } else if let Some(id) = input.prior
         && let Some(p) = app
             .previews
@@ -508,6 +536,20 @@ pub fn workflow_change(
         let before = previous.iter().find(|p| p.id == s.id);
         if before.is_some_and(|p| json!(p) == json!(s)) {
             continue;
+        }
+        // Classify the resolved graph. A saved step has the same authority
+        // as a directly supplied step after its shared fields are loaded.
+        match s.agent {
+            StepKind::Command | StepKind::Dotnet => {
+                impact.separate("Changes a step that executes repository code.")
+            }
+            StepKind::Notify => impact.separate("Changes a step that can send Slack messages."),
+            StepKind::Proposal => {
+                impact.separate("Changes a step that can open a draft pull request.")
+            }
+            StepKind::Write => impact.separate("Changes a step that drafts code."),
+            _ if s.publish => impact.separate("Changes a step that can publish a GitHub review."),
+            _ => (),
         }
         project.steps.push(s.name.clone());
         if !matches!(
@@ -588,6 +630,9 @@ pub fn workflow_change(
         removed += 1;
     }
     if let Some(old) = &old {
+        if removed > 0 {
+            impact.separate("Removes existing workflow steps.");
+        }
         if json!(old) == json!(flow) {
             return Err(Problem::invalid(
                 "This workflow already has those settings.",
@@ -604,6 +649,9 @@ pub fn workflow_change(
                 .push("Remove the listed step and reconnect its incoming paths.".into());
         }
         if flow.entry != old.entry {
+            if flow.entry.is_empty() {
+                impact.separate("Removes the pull request trigger.");
+            }
             impact.warnings.push(format!(
                 "Pull request trigger: {} → {}",
                 target(previous, Some(&old.entry)),
@@ -616,6 +664,7 @@ pub fn workflow_change(
                 .iter()
                 .filter(|m| !flow.merged.iter().any(|next| next.branch == m.branch))
             {
+                impact.separate("Removes an existing merge trigger.");
                 impact.warnings.push(format!("Remove merge trigger for {}. Restoring it later starts from that time and skips intervening merges.",removed.branch));
             }
             let merge = |f: &Flow| {
@@ -649,6 +698,7 @@ pub fn workflow_change(
                         && flow.bypasses(&gate.id, &s.id)
                 })
             {
+                impact.separate("Allows a route to skip an existing gate.");
                 impact.warnings.push(format!(
                     "A route can skip the previous gate: {}.",
                     gate.name

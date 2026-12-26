@@ -399,3 +399,44 @@ test("P22D · recover by device and scope, and stop only the matching turn befor
   assert.match(b.error, /already/);
   assert.equal((await read()).preview, null);
 });
+
+test("P25 · an in-flight workflow revision cannot restore a discarded setup plan", async (t) => {
+  const api = await assistantServer(t);
+  await api.call("projects", { repo });
+  api.responses.set("Suggest a plan", {
+    reply: "Review.",
+    actions: [
+      create,
+      { kind: "project", operation: { type: "runnerLimit", max: 2 } },
+    ],
+  });
+  const { thread, preview } = await api.ask(repo, "Suggest a plan");
+  assert.equal(preview.groups[0].items.length, 2);
+  let release, seen;
+  const started = new Promise((resolve) => (seen = resolve));
+  api.responses.set(
+    "Insert a pause",
+    () =>
+      new Promise((resolve) => {
+        release = () => resolve({ reply: "Review.", action: insert });
+        seen();
+      }),
+  );
+  const inflight = api.call(
+    path,
+    { message: "Insert a pause", thread, prior: preview.id },
+    409,
+  );
+  await started;
+  await api.call("changes/discard", { repo, id: preview.id });
+  release();
+  await inflight;
+  const current = await fetch(api.origin + "/api/v1/" + path, {
+    headers: { cookie: api.cookie },
+  });
+  assert.equal(current.status, 200);
+  assert.ok(!(await current.json()).preview);
+  await api.apply(preview, 409);
+  assert.equal(api.sql("select count(*) from workflows"), "0");
+  assert.equal(api.sql("select count(*) from limits"), "0");
+});
