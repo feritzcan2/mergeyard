@@ -3,7 +3,7 @@ import { createServer } from "node:http";
 import { execFileSync } from "node:child_process";
 import { server } from "./fixture.mjs";
 
-export async function assistantServer(t) {
+export async function assistantServer(t, github) {
   const requests = [],
     other = [];
   const responses = new Map();
@@ -11,6 +11,7 @@ export async function assistantServer(t) {
     if (req.url === "/v1/models/fixture")
       return res.end(JSON.stringify({ type: "model", id: "fixture" }));
     if (req.url !== "/v1/messages") {
+      if (github && req.url.startsWith("/repos/")) return github(req, res);
       other.push(req.method + " " + req.url);
       return res.writeHead(404).end();
     }

@@ -290,7 +290,9 @@ P24A incelemeleri Fable 3f1f0a0c-ce0c-41ff-8318-29700e7bd351 ve tasarım b848eb2
 P24B incelemesi Fable 06cc4ddc-b016-4bda-9285-0bca08624faa. İlk koşul kabulünde güncel PR yeniden okunuyor. Sayaçlar zincir boyunca her kaynak için bağımsızdır. İki dönüşün aynı girişe ulaştığı ve motorun arada yeniden başladığı test bunu doğruladı. 128 adımlık güvenli üst sınır kayıtta denetleniyor. Yazar ve etiket harf büyüklüğünü göz ardı eder. Yerel GitHub ve model taklitleri ile koşul, yeniden adlandırma, eksik sayfa, değişen etiket, birleşen yollar ve onay öncesi bütçe reddi sınandı.
 
 - [x] P24B · Kullanıcı tanımlı koşullar, birden çok bağımsız tekrar ve dal birleştirme. Başarısız teknik denetim No sayılmaz.
-- [ ] P24B2 · Farklı hedef dallarda bağımsız merge tetikleyicileri ve ayrı harita satırları.
+P24B2 incelemesi Fable 52e3dc07-186e-4fb0-ae9c-1db5eb7eadb6. Adı farklı hedef eklenirken diğer dallar korunur, kaldırılan hedefin adı ve tekrar eklendiğinde aradaki olayların işlenmeyeceği gösterilir. Sayfalama en eski güncelleme kayıtlı zamandan eski olduğunda durur. Eski MergeYard takip zamanının korunması, dal kesintisi, yeniden başlatma ve kaldırılan dalın başlamış zinciri sınandı. Eski Teams verisine erişilmedi. Bu dilimin geçici kopyasında pnpm check, 20 Rust testi, 60 Node testi ve gerçek Chrome’da 10 tarayıcı testi geçti. Testlerde dış hizmetler yerel sunucularla temsil edildi.
+
+- [x] P24B2 · Farklı hedef dallarda bağımsız merge tetikleyicileri ve ayrı harita satırları.
 - [ ] P24C · Sohbet bağlamı, tüm ekranlardan erişim, uygulama ve proje işlemleri. Yetki ve onaylar korunur.
 - [ ] P24D · Başarılı ve reddedilen değişiklikleri, işleyen akışı ve dar ekranı uçtan uca doğrula.
 

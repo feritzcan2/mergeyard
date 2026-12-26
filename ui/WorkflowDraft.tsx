@@ -1,6 +1,6 @@
 import type { ReactNode } from "react";
 import { rulesText, kinds, type Graph, type Step } from "./Workflow";
-import { WorkflowMap } from "./WorkflowMap";
+import { WorkflowMap, mergeTriggers } from "./WorkflowMap";
 import "./workflow-draft.css";
 
 type Props = {
@@ -25,7 +25,9 @@ export function WorkflowDraft({ flow, version, repo, discuss }: Props) {
     const rows: [string, string][] = [];
     const starts = [
       flow.entry === step.id && "pull request opened or updated",
-      flow.merged?.entry === step.id && "merge to " + flow.merged.branch,
+      ...mergeTriggers(flow)
+        .filter((m) => m.entry === step.id)
+        .map((m) => "merge to " + m.branch),
     ].filter(Boolean);
     if (starts.length) rows.push(["Starts on", starts.join(", ")]);
     const from = flow.steps

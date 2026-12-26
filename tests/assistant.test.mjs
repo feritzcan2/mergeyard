@@ -349,7 +349,8 @@ test("P22A · shared definitions propagate only to linked steps, keep local fiel
 });
 
 test("P22A · insert and remove one step locally, show displaced routes, gates, triggers and complete replacement", async (t) => {
-  const { call, ask, suggest, apply, snapshot } = await assistantServer(t);
+  const api = await assistantServer(t);
+  const { call, ask, suggest, apply, snapshot } = api;
   await call("projects", { repo: a });
   const flow = {
     entry: "decide",
@@ -399,11 +400,16 @@ test("P22A · insert and remove one step locally, show displaced routes, gates, 
     { kind: "step", name: "Decide", fields: { origin: null } },
     400,
   );
-  const merge = await propose({
-    kind: "trigger",
-    entry: "Decide",
-    branch: "release",
+  const { responses } = api;
+  responses.set("change merge target", {
+    reply: "Replace dev with release.",
+    actions: [
+      { kind: "trigger", entry: "", branch: "dev" },
+      { kind: "trigger", entry: "Decide", branch: "release" },
+    ],
   });
+  const { preview: merge } = await ask(a, "change merge target");
+  assert.match(merge.impact.warnings.join(" "), /Remove merge trigger for dev/);
   assert.match(merge.impact.warnings.join(" "), /Merge trigger: dev .*release/);
   await apply(merge);
   const pr = await propose({ kind: "trigger", entry: "Conclusion" });

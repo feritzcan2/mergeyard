@@ -105,7 +105,7 @@ impl Store {
           CREATE TABLE IF NOT EXISTS events(seq INTEGER PRIMARY KEY AUTOINCREMENT,run INTEGER,created INTEGER NOT NULL DEFAULT(unixepoch()));
           CREATE TRIGGER IF NOT EXISTS added AFTER INSERT ON runs BEGIN INSERT INTO events(run) VALUES(new.id); END;
           CREATE TRIGGER IF NOT EXISTS changed AFTER UPDATE ON runs BEGIN INSERT INTO events(run) VALUES(new.id); END;
-          CREATE TABLE IF NOT EXISTS merge_watch(repo TEXT PRIMARY KEY,branch TEXT NOT NULL,since INTEGER NOT NULL);
+          CREATE TABLE IF NOT EXISTS merge_watch(repo TEXT NOT NULL,branch TEXT NOT NULL,since INTEGER NOT NULL,PRIMARY KEY(repo,branch));
           CREATE TABLE IF NOT EXISTS merge_seen(repo TEXT,number INTEGER,sha TEXT,PRIMARY KEY(repo,number,sha));
           CREATE TABLE IF NOT EXISTS merged(run INTEGER PRIMARY KEY,branch TEXT NOT NULL);
           CREATE TABLE IF NOT EXISTS checks(run INTEGER PRIMARY KEY,due INTEGER NOT NULL,deadline INTEGER NOT NULL,trial_base TEXT);
@@ -120,6 +120,20 @@ impl Store {
           UPDATE limits SET peak=0 WHERE NOT EXISTS (SELECT 1 FROM runner_metrics WHERE name='working-set');
           INSERT OR IGNORE INTO runner_metrics VALUES('working-set');
           COMMIT;")?;
+        // Older MergeYard installations tracked just one branch per repository.
+        // Preserve the exact cursor, without rereading history on first startup.
+        if db.query_row(
+            "SELECT pk=0 FROM pragma_table_info('merge_watch') WHERE name='branch'",
+            [],
+            |r| r.get::<_, bool>(0),
+        )? {
+            db.execute_batch("BEGIN IMMEDIATE;
+                ALTER TABLE merge_watch RENAME TO single_merge_watch;
+                CREATE TABLE merge_watch(repo TEXT NOT NULL,branch TEXT NOT NULL,since INTEGER NOT NULL,PRIMARY KEY(repo,branch));
+                INSERT INTO merge_watch SELECT repo,branch,since FROM single_merge_watch;
+                DROP TABLE single_merge_watch;
+                COMMIT;")?;
+        }
         crate::slack::notify::uncertain(&db, None)?;
         Ok(Self(Arc::new(Mutex::new(db))))
     }

@@ -56,8 +56,9 @@ export type Step = {
   no: string | null;
   retry?: { target: string; limit: number };
 };
+type MergeTrigger = { entry: string; branch: string };
 export type Graph = {
-  merged?: { entry: string; branch: string };
+  merged?: MergeTrigger | MergeTrigger[];
   entry: string;
   steps: Step[];
 };

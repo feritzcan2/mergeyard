@@ -1,3 +1,4 @@
+import { mergeTriggers } from "./WorkflowMap";
 import type { Impact } from "./LibraryImpact";
 import { rulesText, kinds, type Graph } from "./Workflow";
 
@@ -84,17 +85,23 @@ export function AssistantSummary({
 }) {
   if (change.kind === "project")
     return <ProjectAction op={change.operation} lists={impact.lists} />;
-  const { steps, entry, merged } = change.flow;
+  const { steps, entry } = change.flow;
+  const merges = mergeTriggers(change.flow);
   const name = (id?: string | null) =>
     steps.find((s) => s.id === id)?.name ?? "End";
   return (
     <>
       <b>Proposed workflow v{change.version + 1}</b>
       <p>Pull request · {entry ? name(entry) : "Off"}</p>
-      <p>
-        After merge ·{" "}
-        {merged ? merged.branch + " → " + name(merged.entry) : "Off"}
-      </p>
+      {merges.length === 0 ? (
+        <p>After merge · Off</p>
+      ) : (
+        merges.map((m) => (
+          <p key={m.branch}>
+            After merge · {m.branch} → {name(m.entry)}
+          </p>
+        ))
+      )}
       {steps.map((s, i) => (
         <div className="proposalStep" key={s.id}>
           <strong>

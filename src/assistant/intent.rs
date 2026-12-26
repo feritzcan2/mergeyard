@@ -12,7 +12,12 @@ use serde_json::{Map, Value, json};
 #[serde(deny_unknown_fields)]
 pub struct Plan {
     entry: String,
-    merged: Option<Merge>,
+    #[serde(
+        default,
+        with = "crate::workflow::merge_triggers",
+        skip_serializing_if = "Vec::is_empty"
+    )]
+    merged: Vec<Merge>,
     steps: Vec<Map<String, Value>>,
 }
 
@@ -207,6 +212,9 @@ fn describe(tx: &Transaction<'_>, repo: &str, view: View, draft: Option<&Flow>) 
             let Some(flow)=draft.or(saved.as_ref()) else{return Ok("No workflow has been saved for this project. Describe its trigger and first step to get started.".into())};
             let title=if draft.is_some(){"Proposed workflow · not yet saved".to_owned()}else{format!("Workflow v{version}")};
             let mut lines=vec![format!("{repo} · {title}")];
+            let label=|id:&str|flow.steps.iter().find(|s|s.id==id).map_or("Off",|s|s.name.as_str());
+            lines.push(format!("Pull request → {}",label(&flow.entry)));
+            for m in &flow.merged{lines.push(format!("Merge to {} → {}",m.branch,label(&m.entry)));}
             for s in &flow.steps {
                 let route=|id:&Option<String>|id.as_ref().and_then(|id|flow.steps.iter().find(|step|step.id==*id)).map(|step|step.name.as_str()).unwrap_or("End");
                 lines.push(format!("{} · {:?}\n  Yes → {} · No → {}",s.name,s.agent,route(&s.yes),route(&s.no)));
@@ -476,10 +484,8 @@ impl Intent {
                 if flow.entry == drop.id {
                     flow.entry = next.clone().ok_or_else(invalid)?
                 }
-                if let Some(m) = &mut flow.merged
-                    && m.entry == drop.id
-                {
-                    m.entry = next.ok_or_else(invalid)?
+                for m in flow.merged.iter_mut().filter(|m| m.entry == drop.id) {
+                    m.entry = next.clone().ok_or_else(invalid)?
                 }
                 Change::Workflow {
                     version,
@@ -496,8 +502,15 @@ impl Intent {
                 };
                 scope.edited = (!id.is_empty()).then(|| id.clone());
                 if let Some(branch) = branch {
-                    flow.merged =
-                        (!id.is_empty()).then_some(crate::workflow::Merge { branch, entry: id });
+                    if id.is_empty() {
+                        let index=flow.merged.iter().position(|m|m.branch==branch)
+                            .ok_or_else(||Problem::invalid(format!("Merge trigger “{branch}” was not found. Name the branch to remove.")))?;
+                        flow.merged.remove(index);
+                    } else if let Some(m) = flow.merged.iter_mut().find(|m| m.branch == branch) {
+                        m.entry = id;
+                    } else {
+                        flow.merged.push(Merge { branch, entry: id });
+                    }
                 } else {
                     flow.entry = id;
                 }

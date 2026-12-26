@@ -271,7 +271,10 @@ test("P22C · invalid turns and questions keep the last good draft until explici
   assert.match(typo.error, /mistyped.*Check payment.*Pause/);
   suggest("tell me", { kind: "inspect", view: "workflow" });
   const info = await reply("tell me");
-  assert.match(info.reply, /Proposed workflow.*\n.*Check payment.*\n.*Pause/);
+  assert.match(
+    info.reply,
+    /Proposed workflow.*\nPull request → Check payment\nCheck payment · Approval\n +Yes → Pause · No → End\nPause · Wait/,
+  );
   assert.equal(info.preview.id, b.preview.id);
   const plain = await reply("question");
   assert.equal(plain.preview.id, b.preview.id);
