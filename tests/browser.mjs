@@ -151,6 +151,17 @@ test("browser — pair, trial, access problem and successful retry", async (t) =
   assert.equal(await page.getByLabel("Target branch").inputValue(), "dev");
   assert.equal(await page.getByLabel("Account ID").inputValue(), "72");
   await page.screenshot({ path: "target/workflow.png" });
+  await page.getByText("Ask about this step").first().click();
+  await page.getByLabel("Question").fill("Explain failure routing");
+  await page.getByText("Start task").click();
+  await page.getByText("Review passed.").waitFor();
+  await page.getByLabel("Close", { exact: true }).click();
+  await page.getByText("Give an agent work").click();
+  await page.getByLabel("Question").fill("Explain timeout handling");
+  await page.getByLabel("Pull request number").fill("808");
+  await page.getByText("Start task").click();
+  await page.getByText("Review passed.").waitFor();
+  await page.getByLabel("Close", { exact: true }).click();
   await page.getByRole("button", { name: "Requests", exact: true }).click();
   await page.getByText("Link channel").click();
   for (const [label, value] of [
@@ -183,6 +194,14 @@ test("browser — pair, trial, access problem and successful retry", async (t) =
   await viewer.getByRole("button", { name: "Connect", exact: true }).click();
   await viewer.getByText("Handle interrupted payments").first().click();
   await viewer.getByText("Review passed.").waitFor();
+  assert.equal(
+    await viewer
+      .getByText(
+        /Step helper|Manual PR task|Give an agent work|Explain timeout/,
+      )
+      .count(),
+    0,
+  );
   assert.equal(
     await viewer
       .getByRole("button", {

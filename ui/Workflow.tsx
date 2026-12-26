@@ -51,6 +51,7 @@ type Props = {
   select: (id: number) => void;
   settings: () => void;
   trial: (s: Step) => void;
+  helper: (s: Step) => void;
 };
 function valid(graph: Graph) {
   const path = new Set<string>(),
@@ -153,6 +154,7 @@ export function Workflow({
   select,
   settings,
   trial,
+  helper,
 }: Props) {
   const [graph, edit] = useState<Graph>(() =>
     p.graph ? JSON.parse(p.graph) : { entry: "", steps: [] },
@@ -698,6 +700,11 @@ export function Workflow({
                     s.agent !== "approval" && (
                       <button onClick={() => trial(s)}>Try this step</button>
                     )}
+                  {!dirty && (
+                    <button onClick={() => helper(s)}>
+                      Ask about this step
+                    </button>
+                  )}
                   <button onClick={() => remove(s.id)}>Remove step</button>
                 </div>
               );

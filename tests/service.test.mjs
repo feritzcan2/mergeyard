@@ -88,6 +88,13 @@ test("P08 — project scope, viewer denial and revocation of a live stream", asy
   ]);
   for (const path of [
     "commands",
+    "assignments",
+    "slack/contacts",
+    "slack/links",
+    "workflows",
+    "step-trials",
+    "connections",
+    "runs/1/answer",
     "projects",
     "trials",
     "policy",

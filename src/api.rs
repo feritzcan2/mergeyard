@@ -11,9 +11,10 @@ use axum::{
 use serde_json::{Value, json};
 use std::time::Duration;
 pub async fn snapshot(State(app): State<App>, req: Request) -> Result<Json<Value>, StatusCode> {
+    let user = crate::access::current(&app, cookie(&req)).ok_or(StatusCode::UNAUTHORIZED)?;
     let mut snapshot = app
         .db
-        .snapshot()
+        .snapshot(user.repo.as_deref())
         .map_err(|_| StatusCode::INTERNAL_SERVER_ERROR)?;
     for p in snapshot["projects"].as_array_mut().unwrap() {
         p["docker"] = json!(
@@ -21,12 +22,8 @@ pub async fn snapshot(State(app): State<App>, req: Request) -> Result<Json<Value
                 == p["repo"].as_str()
         );
     }
-    crate::access::filter(
-        &app,
-        crate::access::current(&app, cookie(&req)).ok_or(StatusCode::UNAUTHORIZED)?,
-        &mut snapshot,
-    )
-    .map_err(|_| StatusCode::INTERNAL_SERVER_ERROR)?;
+    crate::access::filter(&app, user, &mut snapshot)
+        .map_err(|_| StatusCode::INTERNAL_SERVER_ERROR)?;
     Ok(Json(snapshot))
 }
 pub async fn trial(

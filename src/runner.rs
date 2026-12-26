@@ -706,7 +706,7 @@ mod tests {
         let db = Store::init(rusqlite::Connection::open_in_memory().unwrap()).unwrap();
         db.0.lock().unwrap().execute_batch("INSERT INTO projects VALUES('a/b',0);INSERT INTO runners VALUES('a/b','probe','New'); INSERT INTO runs(repo,number,request,state) VALUES('a/b',0,'setup-one','Queued'); INSERT INTO commands VALUES(1,1);").unwrap();
         db.no_capacity("probe").unwrap();
-        let snapshot = db.snapshot().unwrap();
+        let snapshot = db.snapshot(None).unwrap();
         assert_eq!(snapshot["projects"][0]["runner"], "New");
         assert_eq!(snapshot["runs"][0]["state"], "Blocked");
         assert_eq!(snapshot["problems"][0]["code"], "runner-memory");

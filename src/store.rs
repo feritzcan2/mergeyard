@@ -38,6 +38,7 @@ impl Store {
         db.execute_batch("PRAGMA journal_mode=WAL; PRAGMA synchronous=FULL; PRAGMA foreign_keys=ON;
           CREATE TABLE IF NOT EXISTS projects(repo TEXT PRIMARY KEY, publish INTEGER NOT NULL DEFAULT 0);
           CREATE TABLE IF NOT EXISTS runs(id INTEGER PRIMARY KEY, repo TEXT NOT NULL REFERENCES projects, number INTEGER NOT NULL, request TEXT UNIQUE NOT NULL, sha TEXT, title TEXT, state TEXT NOT NULL, result TEXT, created INTEGER NOT NULL DEFAULT(unixepoch()), updated INTEGER NOT NULL DEFAULT(unixepoch()));
+          CREATE TABLE IF NOT EXISTS assignments(run INTEGER PRIMARY KEY,kind TEXT NOT NULL,question TEXT NOT NULL,version INTEGER,step TEXT,context TEXT);
           CREATE TABLE IF NOT EXISTS problems(repo TEXT,code TEXT,detail TEXT,run INTEGER REFERENCES runs,hits INTEGER NOT NULL DEFAULT 1,PRIMARY KEY(repo,code));
           CREATE TABLE IF NOT EXISTS runners(repo TEXT PRIMARY KEY,vm TEXT NOT NULL UNIQUE,state TEXT NOT NULL);
           CREATE TABLE IF NOT EXISTS retired(repo TEXT,vm TEXT,created INTEGER);
@@ -106,7 +107,7 @@ impl Store {
         )?;
         let id = tx
             .query_row(
-                "SELECT id FROM runs WHERE repo=? AND number=? AND request=? AND id NOT IN(SELECT run FROM bindings UNION SELECT run FROM commands UNION SELECT run FROM automatic)",
+                "SELECT id FROM runs WHERE repo=? AND number=? AND request=? AND id NOT IN(SELECT run FROM bindings UNION SELECT run FROM commands UNION SELECT run FROM automatic UNION SELECT run FROM assignments)",
                 params![trial.repo, trial.number, trial.key],
                 |r| r.get(0),
             )
@@ -167,11 +168,16 @@ impl Store {
             crate::workflow::advance(&tx, job, answer)?;
             tx.execute("INSERT INTO effects(run,marker,state) SELECT run,?,'Pending' FROM automatic WHERE run=? AND publish",params![format!("<!-- mergeyard:{} -->",uuid::Uuid::new_v4()),job.id])?;
         }
+        let standalone = tx.query_row(
+            "SELECT EXISTS(SELECT 1 FROM assignments WHERE run=?)",
+            [job.id],
+            |r| r.get::<_, bool>(0),
+        )?;
         if let Err((code, detail)) = outcome {
             if code=="stale" && tx.execute("UPDATE runs SET state='Superseded' WHERE id=? AND id IN (SELECT run FROM automatic)",[job.id])?>0{return tx.commit()}
-            tx.execute("INSERT INTO problems(repo,code,detail,run) VALUES(?,?,?,?) ON CONFLICT(repo,code) DO UPDATE SET hits=hits+1,run=excluded.run,detail=excluded.detail",params![job.repo,format!("{code}-{}",job.number),detail,job.id])?;
-        } else {
-            tx.execute("DELETE FROM problems WHERE repo=? AND code NOT LIKE 'publication-%' AND code NOT LIKE 'proposal-%' AND code NOT LIKE 'notice-%' AND code NOT LIKE 'unlinked-%' AND run IN (SELECT id FROM runs WHERE number=? AND id<=? AND (id IN (SELECT run FROM commands))=(? IN (SELECT run FROM commands)))",params![job.repo,job.number,job.id,job.id])?;
+            tx.execute("INSERT INTO problems(repo,code,detail,run) VALUES(?,?,?,?) ON CONFLICT(repo,code) DO UPDATE SET hits=hits+1,run=excluded.run,detail=excluded.detail",params![job.repo,if standalone{format!("assignment-{}",job.id)}else{format!("{code}-{}",job.number)},detail,job.id])?;
+        } else if !standalone {
+            tx.execute("DELETE FROM problems WHERE repo=? AND code NOT LIKE 'assignment-%' AND code NOT LIKE 'publication-%' AND code NOT LIKE 'proposal-%' AND code NOT LIKE 'notice-%' AND code NOT LIKE 'unlinked-%' AND run IN (SELECT id FROM runs WHERE number=? AND id<=? AND (id IN (SELECT run FROM commands))=(? IN (SELECT run FROM commands)))",params![job.repo,job.number,job.id,job.id])?;
         }
         tx.commit()
     }
@@ -181,7 +187,7 @@ impl Store {
             .unwrap()
             .query_row("SELECT coalesce(max(seq),0) FROM events", [], |r| r.get(0))
     }
-    pub fn snapshot(&self) -> Result<Value> {
+    pub fn snapshot(&self, viewer_repo: Option<&str>) -> Result<Value> {
         let db = self.0.lock().unwrap();
         let query = |sql: &str| -> Result<Vec<Value>> {
             let mut stmt = db.prepare(sql)?;
@@ -190,7 +196,13 @@ impl Store {
                 .into_iter()
                 .map(str::to_owned)
                 .collect::<Vec<_>>();
-            stmt.query_map([], |row| {
+            let args: [&dyn rusqlite::ToSql; 1] = [&viewer_repo];
+            let bound = if stmt.parameter_count() == 1 {
+                &args[..]
+            } else {
+                &args[..0]
+            };
+            stmt.query_map(bound, |row| {
                 let mut value = json!({});
                 for (n, name) in names.iter().enumerate() {
                     value[name] = match row.get_ref(n)? {
@@ -211,8 +223,8 @@ impl Store {
          "requests":query("SELECT r.id,r.repo,r.channel,r.team,r.thread,r.author,r.state,r.revision,(SELECT body FROM replies WHERE request=r.id AND revision=r.revision) AS reply,(SELECT actor FROM replies WHERE request=r.id AND revision=r.revision) AS actor,(SELECT body FROM request_messages WHERE request=r.id ORDER BY id LIMIT 1) AS title,(SELECT body FROM request_messages WHERE request=r.id ORDER BY id DESC LIMIT 1) AS latest FROM requests r ORDER BY id DESC LIMIT 100")?,
          "retired":query("SELECT repo,vm,created FROM retired ORDER BY created DESC")?,
          "projects":query("SELECT repo,publish,enabled,seeded,error,coalesce((SELECT max(version) FROM workflows WHERE repo=projects.repo),0) AS workflow,(SELECT body FROM workflows WHERE repo=projects.repo ORDER BY version DESC LIMIT 1) AS graph,coalesce((SELECT max(revision) FROM scopes WHERE repo=projects.repo),1) AS revision,coalesce((SELECT excluded FROM scopes WHERE repo=projects.repo ORDER BY revision DESC LIMIT 1),'') AS excluded,runners.state AS runner, coalesce(maximum,3) AS slots,peak FROM projects LEFT JOIN limits USING(repo) LEFT JOIN policies USING(repo) LEFT JOIN runners USING(repo) ORDER BY repo")?,
-         "runs":query("SELECT id,repo,number,title,sha,state,result,created,updated,(SELECT branch FROM merged WHERE run=id) AS merged,(SELECT label FROM step_info WHERE run_id=id) AS label,(SELECT agent FROM step_info WHERE run_id=id) AS agent,(SELECT revision FROM run_scope WHERE run=id) AS scope,(SELECT workflow FROM bindings WHERE run=id) AS version,(SELECT parent FROM bindings WHERE run=id) AS parent,(SELECT step FROM bindings WHERE run=id) AS step,(SELECT answer FROM bindings WHERE run=id) AS answer,(SELECT memory FROM reservations WHERE run=id) AS memory,(SELECT cpu FROM reservations WHERE run=id) AS cpu,(SELECT setup FROM commands WHERE run=id) AS setup,(SELECT state FROM effects WHERE run=id) AS delivery,EXISTS(SELECT 1 FROM automatic WHERE run=id) AS automatic FROM runs ORDER BY id DESC LIMIT 200")?,
-         "problems":query("SELECT p.*,r.number,i.label,i.step,i.workflow AS version,i.agent,(SELECT setup FROM commands WHERE run=r.id) AS setup,EXISTS(SELECT 1 FROM automatic WHERE run=r.id) AS automatic,(SELECT state FROM effects WHERE run=r.id) AS delivery FROM problems p LEFT JOIN runs r ON r.id=p.run LEFT JOIN step_info i ON i.run_id=p.run ORDER BY p.run DESC")?}),
+         "runs":query("SELECT id,repo,number,title,sha,state,result,created,updated,(SELECT kind FROM assignments WHERE run=id) AS assignment,(SELECT question FROM assignments WHERE run=id) AS question,(SELECT version FROM assignments WHERE run=id) AS helper_version,(SELECT step FROM assignments WHERE run=id) AS helper_step,(SELECT branch FROM merged WHERE run=id) AS merged,(SELECT label FROM step_info WHERE run_id=id) AS label,(SELECT agent FROM step_info WHERE run_id=id) AS agent,(SELECT revision FROM run_scope WHERE run=id) AS scope,(SELECT workflow FROM bindings WHERE run=id) AS version,(SELECT parent FROM bindings WHERE run=id) AS parent,(SELECT step FROM bindings WHERE run=id) AS step,(SELECT answer FROM bindings WHERE run=id) AS answer,(SELECT memory FROM reservations WHERE run=id) AS memory,(SELECT cpu FROM reservations WHERE run=id) AS cpu,(SELECT setup FROM commands WHERE run=id) AS setup,(SELECT state FROM effects WHERE run=id) AS delivery,EXISTS(SELECT 1 FROM automatic WHERE run=id) AS automatic FROM runs WHERE ?1 IS NULL OR (repo=?1 AND id NOT IN(SELECT run FROM assignments)) ORDER BY id DESC LIMIT 200")?,
+         "problems":query("SELECT p.*,(SELECT kind FROM assignments WHERE run=r.id) AS assignment,r.number,i.label,i.step,i.workflow AS version,i.agent,(SELECT setup FROM commands WHERE run=r.id) AS setup,EXISTS(SELECT 1 FROM automatic WHERE run=r.id) AS automatic,(SELECT state FROM effects WHERE run=r.id) AS delivery FROM problems p LEFT JOIN runs r ON r.id=p.run LEFT JOIN step_info i ON i.run_id=p.run ORDER BY p.run DESC")?}),
         )
     }
 }

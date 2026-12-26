@@ -1,0 +1,123 @@
+import { server } from "./fixture.mjs";
+import { createServer } from "node:http";
+import test from "node:test";
+import assert from "node:assert/strict";
+import { setTimeout as delay } from "node:timers/promises";
+test("P06 — pinned helper, immediate idempotent entry, cancellation and standalone read", async (t) => {
+  const repo = "org/help",
+    calls = [];
+  let pause = true,
+    reads = 0;
+  const mock = createServer(async (req, res) => {
+    const send = (data) => res.end(JSON.stringify(data));
+    if (req.url === "/v1/messages") {
+      let raw = "";
+      for await (const chunk of req) raw += chunk;
+      calls.push(JSON.parse(raw));
+      if (pause) return;
+      assert.equal(calls.at(-1).max_tokens, 4000);
+      return send({
+        stop_reason: calls.length > 2 ? "max_tokens" : "end_turn",
+        content: [{ text: "Answer" }],
+      });
+    }
+    assert.equal(req.method, "GET");
+    reads++;
+    if (req.url.includes("files"))
+      return send([{ filename: "a", patch: "+diff" }]);
+    send({
+      head: { sha: "current" },
+      base: { sha: "main" },
+      changed_files: 1,
+      title: "Report",
+    });
+  });
+  await new Promise((r) => mock.listen(0, "127.0.0.1", r));
+  t.after(() => mock.close());
+  let api = await server(t, {
+    MERGEYARD_FIXTURE_URL: "http://127.0.0.1:" + mock.address().port,
+    MERGEYARD_ANTHROPIC_KEY: "key",
+    MERGEYARD_MODEL: "test",
+  });
+  let cookie = (await api.post("/api/v1/pair", { code: api.code })).headers
+    .get("set-cookie")
+    .split(";")[0];
+  const post = async (path, data, status = 204) => {
+    const r = await api.post("/api/v1/" + path, data, cookie);
+    assert.equal(r.status, status, path);
+    if (status === 200) return (await r.json()).id;
+  };
+  const wait = async (match) => {
+    for (let i = 0; i < 80; i++) {
+      const s = await (
+        await fetch(api.origin + "/api/v1/snapshot", { headers: { cookie } })
+      ).json();
+      if (match(s)) return s;
+      await delay(60);
+    }
+    assert.fail("missing task");
+  };
+  await post("projects", { repo });
+  const save = (version, instructions) =>
+    post("workflows", {
+      repo,
+      version,
+      flow: {
+        entry: "q",
+        steps: [{ id: "q", agent: "command", name: "QA", instructions }],
+      },
+    });
+  await save(0, "test old");
+  await save(1, "test new");
+  const a = {
+    repo,
+    version: 1,
+    step: "q",
+    question: "Explain",
+    number: 0,
+    key: "helper-key",
+  };
+  const id = await post("assignments", a, 200);
+  assert.equal(await post("assignments", a, 200), id);
+  await post("assignments", { ...a, question: "changed" }, 409);
+  await post("assignments", { ...a, version: 2 }, 409);
+  await wait((s) => s.runs[0]?.id === id && calls.length === 1);
+  assert.equal(
+    JSON.parse(calls[0].messages[0].content).instructions,
+    "test old",
+  );
+  assert.equal(reads, 0);
+  await post("runs/" + id + "/cancel", {});
+  pause = false;
+  const manual = {
+    repo,
+    question: "Review requirements",
+    number: 3,
+    key: "manual-key",
+  };
+  await post("assignments", manual, 200);
+  await post("trials", manual, 409);
+  const s = await wait((s) => s.runs[0]?.state === "Done");
+  assert.equal(s.runs.length, 2);
+  assert.equal(s.runs[1].state, "Cancelled");
+  assert.equal(s.runs[0].automatic, 0);
+  assert.equal(s.runs[0].delivery, null);
+  assert.equal(s.runs[0].result, "Answer");
+  assert.ok(calls[1].system.includes(manual.question));
+  assert.ok(calls[1].messages[0].content.includes("+diff"));
+  assert.equal(s.projects[0].workflow, 2);
+
+  pause = true;
+  const retry = await post("assignments", { ...a, key: "restart-task" }, 200);
+  await wait(() => calls.length === 3);
+  api = await api.restart();
+  cookie = (await api.post("/api/v1/pair", { code: api.code })).headers
+    .get("set-cookie")
+    .split(";")[0];
+  await wait((s) => s.runs[0].state === "Interrupted");
+  pause = false;
+  await post("runs/" + retry + "/decision", { decision: "retry-assignment" });
+  const result = await wait((s) => s.runs[0].state === "Done");
+  assert.match(result.runs[0].result, /Partial answer.*Answer/s);
+  assert.equal(calls.length, 4);
+});

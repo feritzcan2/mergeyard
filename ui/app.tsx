@@ -72,6 +72,10 @@ type BoundStep = {
   number: number;
 };
 type Run = BoundStep & {
+  assignment: string | null;
+  question: string | null;
+  helper_step: string | null;
+  helper_version: number | null;
   merged?: string | null;
   answer: number | null;
   parent: number | null;
@@ -91,6 +95,7 @@ type Run = BoundStep & {
   sha: string | null;
 };
 type Problem = BoundStep & {
+  assignment: string | null;
   setup: number | null;
   automatic: number;
   delivery: string | null;
@@ -199,6 +204,11 @@ function App() {
     custom: boolean;
     write: boolean;
     name: string;
+  }>();
+  const [task, setTask] = useState<{
+    step?: string;
+    version?: number;
+    name?: string;
   }>();
   const [show, open] = useState(false);
   const [repo, setRepo] = useState("");
@@ -371,6 +381,7 @@ function App() {
   }
   function start(project = "", pr = "", step?: typeof testStep) {
     setTestStep(step);
+    setTask(undefined);
     setRepo(project);
     setNumber(pr);
     setKey(crypto.randomUUID());
@@ -427,6 +438,16 @@ function App() {
       <section className="body">
         <header>
           <h2>{names[page]}</h2>
+          {admin && projects.length > 0 && (
+            <button
+              onClick={() => {
+                start(filter || projects[0].repo);
+                setTask({});
+              }}
+            >
+              Give an agent work
+            </button>
+          )}
           {launch}
         </header>
         {!show && note}
@@ -458,6 +479,16 @@ function App() {
                   Start a read-only trial. Results stay here and won’t be posted
                   to GitHub.
                 </p>
+                {admin && projects.length > 0 && (
+                  <button
+                    onClick={() => {
+                      start(filter || projects[0].repo);
+                      setTask({});
+                    }}
+                  >
+                    Give an agent work
+                  </button>
+                )}
                 {launch}
               </div>
             )}
@@ -472,18 +503,21 @@ function App() {
                   <h3>{r.title || r.repo + " #" + r.number}</h3>
                   <small>
                     {r.repo} {r.number > 0 ? "#" + r.number : ""} ·{" "}
-                    {r.label ||
+                    {r.assignment ||
+                      r.label ||
                       (r.setup === null
                         ? "PR review"
                         : r.setup
                           ? "Setup"
                           : "Unit tests")}{" "}
                     ·{" "}
-                    {r.setup !== null
-                      ? "Runner"
-                      : r.automatic
-                        ? r.delivery || "Auto"
-                        : "Trial"}
+                    {r.assignment
+                      ? "Read"
+                      : r.setup !== null
+                        ? "Runner"
+                        : r.automatic
+                          ? r.delivery || "Auto"
+                          : "Trial"}
                   </small>
                 </div>
                 <span className={r.state}>
@@ -516,7 +550,23 @@ function App() {
                 {admin && p.code.startsWith("recipient-") && (
                   <button onClick={() => go(2)}>Open Projects</button>
                 )}
-                {!admin ? null : p.code.startsWith("unlinked-") ? (
+                {!admin ? null : p.assignment ? (
+                  <button
+                    disabled={busy}
+                    onClick={() =>
+                      send(
+                        "runs/" + p.run + "/decision",
+                        { decision: "retry-assignment" },
+                        () => {
+                          go(0);
+                          select(p.run);
+                        },
+                      )
+                    }
+                  >
+                    Retry task
+                  </button>
+                ) : p.code.startsWith("unlinked-") ? (
                   <button onClick={() => go(2)}>Open Projects</button>
                 ) : p.code.startsWith("notice-") ? (
                   <div className="buttons">
@@ -923,6 +973,16 @@ function App() {
             <div className="empty">
               <h1>No projects yet</h1>
               <p>A repository is added when you start a trial.</p>
+              {admin && projects.length > 0 && (
+                <button
+                  onClick={() => {
+                    start(filter || projects[0].repo);
+                    setTask({});
+                  }}
+                >
+                  Give an agent work
+                </button>
+              )}
               {launch}
             </div>
           ))}
@@ -1033,6 +1093,10 @@ function App() {
                 busy={busy}
                 select={select}
                 settings={() => go(2)}
+                helper={(s) => {
+                  start(p.repo);
+                  setTask({ step: s.id, version: p.workflow, name: s.name });
+                }}
                 trial={(s) =>
                   start(p.repo, "", {
                     step: s.id,
@@ -1159,8 +1223,15 @@ function App() {
               <h3>{current.label || current.title || "PR review"}</h3>
               {current.merged && <p>Merged into {current.merged}</p>}
               <p>
-                {current.repo} #{current.number} · {current.sha?.slice(0, 8)}
+                {current.repo} {current.number > 0 ? "#" + current.number : ""}{" "}
+                {current.sha?.slice(0, 8)}
+                {current.helper_version &&
+                  " · Workflow v" + current.helper_version}
               </p>
+              {current.assignment === "Manual" && (
+                <small>Based on the PR diff only. No tests were run.</small>
+              )}
+              {current.question && <p>{current.question}</p>}
               {current.parent && (
                 <button onClick={() => select(current.parent!)}>
                   From step run #{current.parent}
@@ -1282,6 +1353,21 @@ function App() {
                 >
                   Cancel
                 </button>
+              ) : current.assignment ? (
+                ["Blocked", "Interrupted"].includes(current.state) && (
+                  <button
+                    disabled={busy}
+                    onClick={() =>
+                      send(
+                        "runs/" + current.id + "/decision",
+                        { decision: "retry-assignment" },
+                        () => {},
+                      )
+                    }
+                  >
+                    Retry task
+                  </button>
+                )
               ) : current.step ? (
                 current.agent !== "approval" && (
                   <button onClick={() => retryStep(current)}>
@@ -1307,12 +1393,26 @@ function App() {
         <div className="center modal">
           <form
             role="dialog"
-            aria-label="Run trial"
+            aria-label={task ? "Agent task" : "Run trial"}
             onSubmit={(e) => {
               e.preventDefault();
               send(
-                testStep ? "step-trials" : "trials",
-                { repo: repo.trim(), number: Number(number), key, ...testStep },
+                task ? "assignments" : testStep ? "step-trials" : "trials",
+                task
+                  ? {
+                      repo,
+                      number: task.step ? 0 : Number(number),
+                      key,
+                      step: task.step,
+                      version: task.version,
+                      question: new FormData(e.currentTarget).get("question"),
+                    }
+                  : {
+                      repo: repo.trim(),
+                      number: Number(number),
+                      key,
+                      ...testStep,
+                    },
                 ({ id }) => {
                   open(false);
                   setFilter("");
@@ -1322,8 +1422,40 @@ function App() {
               );
             }}
           >
-            <h1>{testStep ? "Try " + testStep.name : "Run trial"}</h1>
-            {testStep ? (
+            <h1>
+              {task
+                ? task.step
+                  ? "Ask about " + task.name
+                  : "Give an agent work"
+                : testStep
+                  ? "Try " + testStep.name
+                  : "Run trial"}
+            </h1>
+            {task ? (
+              <>
+                <p>
+                  {task.step
+                    ? "The model receives the saved step settings, including any commands. Remove secrets before sharing. Only you can apply changes."
+                    : "The model reads the PR diff. It cannot run commands or publish changes."}
+                </p>
+                <label>
+                  Question
+                  <textarea name="question" required maxLength={4000} />
+                </label>
+                <label>
+                  Project
+                  <select
+                    value={repo}
+                    disabled={!!task.step}
+                    onChange={(e) => setRepo(e.target.value)}
+                  >
+                    {projects.map((p) => (
+                      <option key={p.repo}>{p.repo}</option>
+                    ))}
+                  </select>
+                </label>
+              </>
+            ) : testStep ? (
               <p>
                 {testStep.write
                   ? "Send the selected source file to the model and apply its draft in a private VM workspace."
@@ -1340,36 +1472,44 @@ function App() {
                 read-only review. No comments will be published.
               </p>
             )}
-            <label>
-              GitHub repository
-              <input
-                readOnly={!!testStep}
-                autoFocus
-                required
-                pattern="[a-zA-Z0-9._\-]+/[a-zA-Z0-9._\-]+"
-                placeholder="owner/repository"
-                value={repo}
-                onChange={(e) => setRepo(e.target.value)}
-              />
-            </label>
-            <label>
-              Pull request number
-              <input
-                required
-                type="number"
-                min="1"
-                placeholder="808"
-                value={number}
-                onChange={(e) => setNumber(e.target.value)}
-              />
-            </label>
+            {!task && (
+              <label>
+                GitHub repository
+                <input
+                  readOnly={!!testStep}
+                  autoFocus
+                  required
+                  pattern="[a-zA-Z0-9._\-]+/[a-zA-Z0-9._\-]+"
+                  placeholder="owner/repository"
+                  value={repo}
+                  onChange={(e) => setRepo(e.target.value)}
+                />
+              </label>
+            )}
+            {!task?.step && (
+              <label>
+                Pull request number
+                <input
+                  required
+                  type="number"
+                  min="1"
+                  placeholder="808"
+                  value={number}
+                  onChange={(e) => setNumber(e.target.value)}
+                />
+              </label>
+            )}
             {note}
             <div className="buttons">
               <button type="button" onClick={() => open(false)}>
                 Cancel
               </button>
               <button disabled={busy} className="primary">
-                {testStep ? "Start trial" : "Start review"}
+                {task
+                  ? "Start task"
+                  : testStep
+                    ? "Start trial"
+                    : "Start review"}
               </button>
             </div>
           </form>
