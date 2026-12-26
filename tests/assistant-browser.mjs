@@ -319,7 +319,7 @@ test("P24C · a user can review dependent changes one by one, reload the draft a
   await send(message);
   const review = btn("Review change");
   await panel
-    .getByText("To review next · Workflow → Start monitoring")
+    .getByText("Change 1 of 3 · Next · Workflow → Start monitoring")
     .waitFor();
   const modal = page.getByRole("dialog", { name: "Review assistant change" });
   const confirm = async () => {
@@ -332,7 +332,7 @@ test("P24C · a user can review dependent changes one by one, reload the draft a
   await confirm();
   await panel.getByText("Unsaved workflow · 1 step").waitFor();
   await page.reload();
-  await panel.getByText("To review next · Start monitoring").waitFor();
+  await panel.getByText("Change 2 of 3 · Next · Start monitoring").waitFor();
   await page.screenshot({ path: "target/assistant-sequence.png" });
   assert.equal((await snapshot()).projects[0].workflow, 0);
   await review.click();
@@ -342,5 +342,194 @@ test("P24C · a user can review dependent changes one by one, reload the draft a
   await review.waitFor({ state: "hidden" });
   assert.equal((await snapshot()).projects[0].workflow, 1);
   assert.equal((await snapshot()).runs.length, 0);
+  assert.equal(requests.length, 1);
+});
+
+test("P24C · from an empty workspace create a project then refine and review it from another screen", async (t) => {
+  const { btn, panel, page, send, responses, requests, snapshot, suggest } =
+    await start(t, "runs", async () => {});
+  const repo = "org/checkout";
+  const request =
+    "Create org/checkout with a two-minute wait after PRs arrive.";
+  responses.set(request, {
+    reply: "Review the repository, then the workflow.",
+    actions: [
+      { kind: "createProject", owner: "org", name: "checkout" },
+      {
+        kind: "workflow",
+        flow: {
+          entry: "timer",
+          steps: [
+            { id: "timer", agent: "wait", delayMinutes: 2, name: "Settle" },
+          ],
+        },
+      },
+    ],
+  });
+  await btn("Assistant").click();
+  const scope = page.getByLabel("Assistant scope");
+  await panel.waitFor();
+  assert.equal(await scope.inputValue(), "@workspace");
+  await send(request);
+  await btn("Review change").click();
+  const dialog = page.getByRole("dialog", { name: "Review assistant change" });
+  await dialog.getByText(repo, { exact: true }).waitFor();
+  assert.equal((await snapshot()).projects.length, 0);
+  assert(await btn("Apply changes").isDisabled());
+  await dialog.getByRole("checkbox").check();
+  await btn("Apply changes").click();
+  await dialog.waitFor({ state: "hidden" });
+  await page
+    .getByRole("region", { name: "Workflow draft for " + repo })
+    .waitFor();
+  assert.equal(await scope.inputValue(), repo);
+  assert.equal((await snapshot()).projects[0].workflow, 0);
+  await page
+    .locator("aside")
+    .getByRole("button", { name: "Health", exact: true })
+    .click();
+  await btn("Show on Workflow").waitFor();
+  await page.locator("aside .draftDot").waitFor();
+  suggest("Make that five minutes", {
+    kind: "revise",
+    fields: { delayMinutes: 5 },
+  });
+  await send("Make that five minutes");
+  await page.screenshot({ path: "target/assistant-health.png" });
+  await btn("Show on Workflow").click();
+  const map = page.getByRole("region", { name: "Workflow draft for " + repo });
+  await map.waitFor();
+  await map.getByRole("button", { name: /^Step 1: Settle/ }).click();
+  await map.getByText("5 minutes", { exact: true }).first().waitFor();
+  await btn("Review change").click();
+  if (await dialog.getByRole("checkbox").count())
+    await dialog.getByRole("checkbox").check();
+  await btn("Apply changes").click();
+  await dialog.waitFor({ state: "hidden" });
+  const data = await snapshot();
+  assert.equal(JSON.parse(data.projects[0].graph).steps[0].delayMinutes, 5);
+  assert.equal(data.runs.length, 0);
+  assert.equal(requests.length, 2);
+  assert.equal(requests[1].messages.length, 1);
+  assert.equal(requests[1].messages[0].content, "Make that five minutes");
+  await page.locator("aside .draftDot").waitFor({ state: "detached" });
+});
+
+test("P24C · every screen opens the same scoped assistant, changing scope restores the correct pending draft even at 390px", async (t) => {
+  const first = "org/ship",
+    second = "org/inventory";
+  const { btn, panel, page, send, suggest, requests } = await start(
+    t,
+    "projects",
+    async (a) => {
+      for (const repo of [first, second]) await a.call("projects", { repo });
+    },
+  );
+  const sidebar = (name) =>
+    page.locator("aside").getByRole("button", { name, exact: true });
+  await btn("Assistant").click();
+  const scope = page.getByLabel("Assistant scope");
+  await scope.selectOption(first);
+  suggest("Start with a wait", {
+    kind: "workflow",
+    flow: {
+      entry: "timer",
+      steps: [{ id: "timer", name: "Pause", agent: "wait", delayMinutes: 3 }],
+    },
+  });
+  await send("Start with a wait");
+  for (const name of [
+    "Members",
+    "Runs",
+    "Problems",
+    "Requests",
+    "Connections",
+    "Agents",
+    "Health",
+    "Projects",
+  ]) {
+    await sidebar(name).click();
+    await btn("Show on Workflow").waitFor();
+    assert.equal(await scope.inputValue(), first);
+  }
+  await scope.selectOption(second);
+  await page.getByRole("region", { name: "Assistant for " + second }).waitFor();
+  assert.equal(await btn("Review change").count(), 0);
+  await page.setViewportSize({ width: 390, height: 780 });
+  await scope.selectOption(first);
+  await panel.getByText("Unsaved workflow · 1 step").waitFor();
+  await page.screenshot({ path: "target/assistant-scope-390.png" });
+  await btn("Show on Workflow").click();
+  await panel.waitFor({ state: "hidden" });
+  await page
+    .getByRole("region", { name: "Workflow draft for " + first })
+    .waitFor();
+  assert(
+    await page.evaluate(
+      () => document.documentElement.scrollWidth <= innerWidth + 1,
+    ),
+  );
+  assert.equal(requests.length, 1);
+});
+
+test("P24C · a lost project creation response still offers the next change without another model call", async (t) => {
+  const { btn, panel, page, send, responses, requests, snapshot } = await start(
+    t,
+    "runs",
+    async () => {},
+  );
+  const repo = "org/checkout";
+  const message = "Create org/checkout then add a two-minute wait";
+  responses.set(message, {
+    reply: "Please review each change.",
+    actions: [
+      { kind: "createProject", owner: "org", name: "checkout" },
+      {
+        kind: "workflow",
+        flow: {
+          entry: "settle",
+          steps: [
+            { id: "settle", agent: "wait", delayMinutes: 2, name: "Settle" },
+          ],
+        },
+      },
+    ],
+  });
+  await btn("Assistant").click();
+  await send(message);
+  await btn("Review change").click();
+  const dialog = page.getByRole("dialog", { name: "Review assistant change" });
+  await dialog.getByRole("checkbox").check();
+  await page.route(
+    "**/api/v1/changes/apply",
+    async (route) => {
+      const applied = await route.fetch();
+      assert.equal(applied.status(), 200);
+      await route.abort("failed");
+    },
+    { times: 1 },
+  );
+  await btn("Apply changes").click();
+  await panel.getByText(/Could not confirm the change/).waitFor();
+  await btn("Continue in " + repo).click();
+  await panel.getByText(/Unsaved workflow · 1 step.*Settle/).waitFor();
+  await btn("Show on Workflow").click();
+  await page
+    .getByRole("region", { name: "Workflow draft for " + repo })
+    .waitFor();
+  assert.equal((await snapshot()).projects[0].workflow, 0);
+  await btn("Review change").click();
+  if (await dialog.getByRole("checkbox").count())
+    await dialog.getByRole("checkbox").check();
+  await btn("Apply changes").click();
+  await dialog.waitFor({ state: "hidden" });
+  await page.getByLabel("Assistant scope").selectOption("@workspace");
+  await panel.getByLabel("Message", { exact: true }).waitFor();
+  await panel.getByText("Working…").waitFor({ state: "hidden" });
+  assert.equal(await btn("Continue in " + repo).count(), 0);
+  const state = await snapshot();
+  assert.equal(state.projects.length, 1);
+  assert.equal(state.projects[0].workflow, 1);
+  assert.equal(state.runs.length, 0);
   assert.equal(requests.length, 1);
 });

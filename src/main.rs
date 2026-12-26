@@ -219,6 +219,11 @@ where
         .route("/api/v1/workflows/preview", post(workflow::prompt::preview))
         .route("/api/v1/projects", post(projects::save))
         .route(
+            "/api/v1/assistant",
+            get(assistant::pending).post(assistant::respond),
+        )
+        .route("/api/v1/assistant/stop", post(assistant::stop))
+        .route(
             "/api/v1/projects/{owner}/{project}/assistant",
             get(assistant::pending).post(assistant::respond),
         )

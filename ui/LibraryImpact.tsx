@@ -68,7 +68,7 @@ export function LibraryImpact({
       <h2 id={heading}>{title}</h2>
       <p className="impactLead">
         {repo && <span className="impactScope">{repo}</span>}
-        {kind === "project"
+        {kind === "project" || kind === "createProject"
           ? null
           : workflow
             ? (workflow.version === 1 ? "Creates" : "Saves") +

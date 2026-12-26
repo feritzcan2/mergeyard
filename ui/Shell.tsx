@@ -23,6 +23,7 @@ export function Sidebar({
   go,
   icon,
   counts = {},
+  draft = false,
   groups = [
     { label: "Workspace", items: [0, 1, 6, 4, 2] },
     { label: "Administration", items: [7, 3, 5, 8] },
@@ -36,6 +37,7 @@ export function Sidebar({
   go: (index: number) => void;
   icon: (index: number) => ReactNode;
   counts?: Record<number, number>;
+  draft?: boolean;
   groups?: { label: string; items: number[] }[];
   connected: boolean;
   signOut: () => void;
@@ -84,6 +86,13 @@ export function Sidebar({
                 >
                   {icon(index)}
                   {label}
+                  {index === 4 && draft && (
+                    <i
+                      aria-hidden="true"
+                      className="draftDot"
+                      title="Unsaved workflow"
+                    />
+                  )}
                   {counts[index] ? <em>{counts[index]}</em> : null}
                 </button>
               );

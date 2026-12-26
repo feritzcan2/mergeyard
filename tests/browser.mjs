@@ -292,7 +292,7 @@ test("P21D · review a shared edit, respect local edits in another tab and resto
   }
   await page.goto(origin + "/#/agents");
   await other.goto(origin + "/#/workflow");
-  await other.getByRole("button", { name: "Discuss workflow" }).click();
+  await other.getByRole("button", { name: "Assistant", exact: true }).click();
   const field = other.getByLabel("Message", { exact: true });
   await field.fill("Local work in progress");
   const btn = (name) => page.getByRole("button", { name, exact: true });
@@ -624,7 +624,7 @@ test("P22D · design, refine, approve and inspect a workflow through the scoped 
   assert(await field.evaluate((e) => document.activeElement === e));
   await page.setViewportSize({ width: 1280, height: 800 });
   await field.fill("unsent private thought");
-  await page.getByLabel("Workflow project").selectOption(other);
+  await page.getByLabel("Assistant scope").selectOption(other);
   const second = page.getByRole("region", { name: "Assistant for " + other });
   await second.waitFor();
   assert.equal(
@@ -680,10 +680,10 @@ test("P22D · keep suggestions across navigation, cancel late responses and reco
   await page.goto(origin + "/#/projects/org%2Fledger/workflow");
   await send("Add a timer");
   await review.waitFor();
-  await page.getByLabel("Workflow project").selectOption(other);
+  await page.getByLabel("Assistant scope").selectOption(other);
   await page.getByRole("region", { name: "Assistant for " + other }).waitFor();
   assert.equal(await review.count(), 0);
-  await page.getByLabel("Workflow project").selectOption(repo);
+  await page.getByLabel("Assistant scope").selectOption(repo);
   await review.waitFor();
   await page.reload();
   await review.waitFor();

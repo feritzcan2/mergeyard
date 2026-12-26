@@ -2,6 +2,7 @@ import { RunChain } from "./RunChain";
 import { WorkflowDraft } from "./WorkflowDraft";
 import {
   ProjectAssistant,
+  WORKSPACE,
   type AssistantPlan,
   type Selection,
 } from "./ProjectAssistant";
@@ -244,6 +245,7 @@ function App() {
   const [filter, setFilter] = useState("");
   const [code, setCode] = useState("");
   const [discuss, setDiscuss] = useState(false);
+  const [assistantTarget, setAssistantTarget] = useState(WORKSPACE);
   const [focus, setFocus] = useState<Selection>();
   const [proposal, setProposal] = useState<AssistantPlan>();
   const [compare, setCompare] = useState(false);
@@ -254,18 +256,27 @@ function App() {
         ? snapshot.projects.find((p) => p.repo === filter)
         : snapshot.projects[0]
       : undefined;
+  const assistantRepo = workflowProject?.repo ?? assistantTarget;
+  useEffect(() => {
+    if (!signed || snapshot?.me.role !== "admin") {
+      setAssistantTarget(WORKSPACE);
+      setDiscuss(false);
+      return;
+    }
+    if (workflowProject) {
+      setAssistantTarget(workflowProject.repo);
+      if (
+        !workflowProject.workflow &&
+        window.matchMedia("(min-width: 901px)").matches
+      )
+        setDiscuss(true);
+    }
+  }, [workflowProject?.repo, signed, snapshot?.me.device]);
   useEffect(() => {
     setFocus(undefined);
-    setDiscuss(
-      Boolean(
-        workflowProject &&
-        !workflowProject.workflow &&
-        window.matchMedia("(min-width: 901px)").matches,
-      ),
-    );
     returnTo.current = null;
     setProposal(undefined);
-  }, [workflowProject?.repo]);
+  }, [assistantRepo, snapshot?.me.device]);
   const draft =
     proposal?.repo === workflowProject?.repo &&
     proposal?.change.kind === "workflow"
@@ -287,7 +298,7 @@ function App() {
     error,
     signed,
     snapshot?.agents ?? [],
-    workflowProject?.repo,
+    assistantRepo,
   );
   async function refresh() {
     const res = await fetch("/api/v1/snapshot");
@@ -504,6 +515,30 @@ function App() {
     select(undefined);
     setError("");
   };
+  function chooseScope(target: string) {
+    setError("");
+    setAssistantTarget(target);
+    select(undefined);
+    if (page === 4) {
+      if (target === WORKSPACE && projects.length) go(2);
+      else if (target !== WORKSPACE) showFlow(target);
+    }
+    setDiscuss(true);
+  }
+  function toggleAssistant(button: HTMLButtonElement) {
+    if (discuss && !current) {
+      setDiscuss(false);
+      return;
+    }
+    returnTo.current = button;
+    if (current) {
+      go(0);
+      setAssistantTarget(current.repo);
+    } else if (!workflowProject && filter && (page === 0 || page === 1)) {
+      setAssistantTarget(filter);
+    }
+    setDiscuss(true);
+  }
   function command(
     repo: string,
     number: number,
@@ -625,30 +660,34 @@ function App() {
           0: admin ? runs.filter((r) => r.state === "Trial ready").length : 0,
           1: problems.length,
         }}
+        draft={proposal?.change.kind === "workflow"}
         connected={connected}
         signOut={() => send("logout", {}, () => setSigned(false))}
       />
       <section className="body">
         <Toolbar title={names[page]}>
-          {page === 4 && admin && projects.length > 0 && (
-            <select
-              className="projectChoice"
-              aria-label="Workflow project"
-              value={workflowProject?.repo ?? ""}
-              onChange={(e) => showFlow(e.target.value)}
-            >
-              {!workflowProject && (
-                <option value="" disabled>
-                  Choose a project
-                </option>
-              )}
-              {projects.map((p) => (
-                <option key={p.repo} value={p.repo}>
-                  {p.repo}
-                </option>
-              ))}
-            </select>
-          )}
+          {page === 4 &&
+            admin &&
+            projects.length > 0 &&
+            (!discuss || current) && (
+              <select
+                className="projectChoice"
+                aria-label="Workflow project"
+                value={workflowProject?.repo ?? ""}
+                onChange={(e) => showFlow(e.target.value)}
+              >
+                {!workflowProject && (
+                  <option value="" disabled>
+                    Choose a project
+                  </option>
+                )}
+                {projects.map((p) => (
+                  <option key={p.repo} value={p.repo}>
+                    {p.repo}
+                  </option>
+                ))}
+              </select>
+            )}
           {page !== 4 && admin && projects.length > 0 && (
             <button
               onClick={() => {
@@ -660,6 +699,30 @@ function App() {
             </button>
           )}
           {page !== 4 && launch}
+          {admin && (
+            <button
+              className="openAssistant"
+              aria-label="Assistant"
+              title="Assistant"
+              aria-expanded={discuss && !current}
+              onClick={(event) => toggleAssistant(event.currentTarget)}
+            >
+              <svg
+                width="15"
+                height="15"
+                viewBox="0 0 16 16"
+                aria-hidden="true"
+                fill="none"
+                stroke="currentColor"
+                strokeWidth="1.25"
+                strokeLinejoin="round"
+              >
+                <path d="M3 2.5h10a1.5 1.5 0 0 1 1.5 1.5v6a1.5 1.5 0 0 1-1.5 1.5H7l-4 3v-3A1.5 1.5 0 0 1 1.5 10V4A1.5 1.5 0 0 1 3 2.5Z" />
+                <path d="M4.6 6h6.8M4.6 8.3h4.2" />
+              </svg>
+              <span>Assistant</span>
+            </button>
+          )}
         </Toolbar>
         {!show && note}
         {page === 0 && (
@@ -1637,12 +1700,23 @@ function App() {
           </>
         )}
       </section>
-      {workflowProject && (
+      {admin && (workflowProject || discuss || proposal) && (
         <ProjectAssistant
-          key={workflowProject.repo}
-          repo={workflowProject.repo}
+          key={snapshot.me.device + "-" + assistantRepo}
+          repo={assistantRepo}
+          targets={projects.map((p) => p.repo)}
+          choose={chooseScope}
+          created={(name, notice) => {
+            setAssistantTarget(name);
+            showFlow(name);
+            setDiscuss(true);
+            setError(notice ?? "");
+          }}
           changed={setProposal}
+          onWorkflow={!!workflowProject}
           showDraft={() => {
+            if (!workflowProject && assistantRepo !== WORKSPACE)
+              showFlow(assistantRepo);
             setCompare(false);
             if (window.matchMedia("(max-width: 900px)").matches)
               setDiscuss(false);
@@ -1654,7 +1728,7 @@ function App() {
           discard={(preview, done) =>
             send(
               "changes/discard",
-              { repo: workflowProject.repo, id: preview.id },
+              { repo: assistantRepo, id: preview.id },
               done,
             )
           }
