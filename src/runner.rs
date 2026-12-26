@@ -418,7 +418,7 @@ async fn execute<M: Machine>(db: &Store, t: &Task) -> Result<(String, bool), Str
     let mut edits = db.inherited_edits(id)?;
     let writer = step
         .as_ref()
-        .filter(|s| s.agent == crate::workflow::Agent::Write);
+        .filter(|s| s.agent == crate::workflow::StepKind::Write);
     if let Some(s) = writer {
         db.progress(id, "Preparing a source change")?;
         let evidence=db.0.lock().unwrap().query_row("SELECT COALESCE((SELECT result FROM runs JOIN bindings ON id=parent WHERE run=?),'')",[id],|r|r.get::<_,String>(0)).map_err(|_|"Cannot read previous step")?;
@@ -430,7 +430,7 @@ async fn execute<M: Machine>(db: &Store, t: &Task) -> Result<(String, bool), Str
     }
     let command = step
         .as_ref()
-        .filter(|s| s.agent == crate::workflow::Agent::Command)
+        .filter(|s| s.agent == crate::workflow::StepKind::Command)
         .map(|s| s.instructions.as_str())
         .unwrap_or_default();
     let isolated_trial = !command.is_empty()

@@ -85,13 +85,16 @@ test("browser — pair, trial, access problem and successful retry", async (t) =
   }
   await page.setViewportSize(desktop);
   await page.getByRole("button", { name: "Workflow", exact: true }).click();
+  const pick = (n) =>
+    page.getByRole("button", { name: new RegExp("^Step " + n + ":") }).click();
   assert.equal(await page.getByText("Remove step").count(), 0);
   await page.getByText("Add step").click();
   await page.getByLabel("Step 1 name").fill("Verify invoices");
-  await page.getByLabel("Agent for step 1").selectOption("dotnet");
+  await page.getByLabel("Step type for step 1").selectOption("dotnet");
   await page.getByText("Add step").click();
   await page.getByLabel("Step 2 name").fill("Check failures");
   assert(await page.getByText("Save workflow").isDisabled());
+  await pick(1);
   await page
     .getByLabel("no after step 1")
     .selectOption({ label: "Check failures" });
@@ -101,7 +104,7 @@ test("browser — pair, trial, access problem and successful retry", async (t) =
   await page.reload();
   await page.getByRole("button", { name: "Workflow", exact: true }).click();
   assert.equal(
-    await page.getByLabel("Agent for step 1").inputValue(),
+    await page.getByLabel("Step type for step 1").inputValue(),
     "dotnet",
   );
   assert.equal(
@@ -113,19 +116,22 @@ test("browser — pair, trial, access problem and successful retry", async (t) =
   );
   await page.getByText("Add step").click();
   await page.getByLabel("Step 3 name").fill("Repair invoice");
-  await page.getByLabel("Agent for step 3").selectOption("write");
+  await page.getByLabel("Step type for step 3").selectOption("write");
   await page.getByLabel("Source path").fill("src/Invoice.cs");
   await page
     .getByLabel("Change instructions")
     .fill("Correct the rounding error");
+  await pick(1);
   await page
     .getByLabel("On No, retry via")
     .first()
     .selectOption({ label: "Repair invoice" });
   assert(await page.getByText("Save workflow").isDisabled());
+  await pick(3);
   await page
     .getByLabel("yes after step 3")
     .selectOption({ label: "Verify invoices" });
+  await pick(1);
   await page.getByLabel("Maximum retries").selectOption("2");
   page.once("dialog", (dialog) => dialog.accept());
   await page.getByText("Save workflow").click();
@@ -133,13 +139,15 @@ test("browser — pair, trial, access problem and successful retry", async (t) =
   await page.reload();
   await page.getByRole("button", { name: "Workflow", exact: true }).click();
   assert.equal(await page.getByLabel("Maximum retries").inputValue(), "2");
+  await pick(3);
   assert.equal(
     await page.getByLabel("Source path").inputValue(),
     "src/Invoice.cs",
   );
   await page.getByText("Add step").click();
   await page.getByLabel("Step 4 name").fill("Propose verified changes");
-  await page.getByLabel("Agent for step 4").selectOption("proposal");
+  await page.getByLabel("Step type for step 4").selectOption("proposal");
+  await pick(1);
   await page
     .getByLabel("yes after step 1")
     .selectOption({ label: "Propose verified changes" });
@@ -148,14 +156,15 @@ test("browser — pair, trial, access problem and successful retry", async (t) =
   await page.getByText(/v3 · Automation off/).waitFor();
   await page.reload();
   await page.getByRole("button", { name: "Workflow", exact: true }).click();
+  await pick(4);
   assert.equal(
-    await page.getByLabel("Agent for step 4").inputValue(),
+    await page.getByLabel("Step type for step 4").inputValue(),
     "proposal",
   );
   assert.equal(await page.getByLabel("yes after step 4").count(), 0);
   await page.getByText("Add step").click();
   await page.getByLabel("Step 5 name").fill("Live in staging");
-  await page.getByLabel("Agent for step 5").selectOption("deployment");
+  await page.getByLabel("Step type for step 5").selectOption("deployment");
   await page.getByLabel("Deployment environment").fill("staging");
   await page
     .getByLabel("After merge, start at")
@@ -163,11 +172,12 @@ test("browser — pair, trial, access problem and successful retry", async (t) =
   await page.getByLabel("Target branch").fill("dev");
   await page.getByText("Add step").click();
   await page.getByLabel("Step 6 name").fill("Check traffic");
-  await page.getByLabel("Agent for step 6").selectOption("newrelic");
+  await page.getByLabel("Step type for step 6").selectOption("newrelic");
   await page.getByLabel("Account ID").fill("72");
   await page
     .getByLabel("NRQL")
     .fill("SELECT count(*) AS result FROM Transaction");
+  await pick(5);
   await page
     .getByLabel("yes after step 5")
     .selectOption({ label: "Check traffic" });
@@ -177,29 +187,29 @@ test("browser — pair, trial, access problem and successful retry", async (t) =
   await page.reload();
   await page.getByRole("button", { name: "Workflow", exact: true }).click();
   assert.equal(await page.getByLabel("Target branch").inputValue(), "dev");
+  await pick(6);
   assert.equal(await page.getByLabel("Account ID").inputValue(), "72");
   page.once("dialog", (dialog) => dialog.accept("Invoice checks"));
-  await page.getByText("Save as agent").first().click();
-  await page.getByLabel("Add from agent library").waitFor();
+  await pick(1);
+  await page.getByText("Save step").first().click();
+  await page.getByLabel("Add saved step").waitFor();
   await page.goto(origin + "/#/team/agents");
   await page.getByText("Invoice checks · v1").waitFor();
   await page.goto(origin + "/#/health");
   await page.getByText("Host capacity").waitFor();
   await page.goto(origin + "/#/projects/org%2Frepo/workflow");
-  await page
-    .getByLabel("Add from agent library")
-    .selectOption("Invoice checks");
+  await page.getByLabel("Add saved step").selectOption("Invoice checks");
   assert.equal(
     await page.getByLabel("Step 7 name").inputValue(),
     "Invoice checks",
   );
   assert.equal(
-    await page.getByLabel("Agent for step 7").inputValue(),
+    await page.getByLabel("Step type for step 7").inputValue(),
     "dotnet",
   );
   assert.equal(await page.getByLabel("yes after step 7").inputValue(), "");
   await page.reload();
-  await page.getByLabel("Step 5 name").waitFor();
+  await page.getByLabel("Step 1 name").waitFor();
   await page.screenshot({ path: "target/workflow.png" });
   await page.getByText("Ask about this step").first().click();
   await page.getByLabel("Question").fill("Explain failure routing");

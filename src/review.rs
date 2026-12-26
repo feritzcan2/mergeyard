@@ -139,7 +139,7 @@ async fn review(client: &Client, db: &Store, job: &Job) -> Result<(String, bool)
     let check_step = step.as_ref().filter(|s| {
         matches!(
             s.agent,
-            crate::workflow::Agent::Deployment | crate::workflow::Agent::Newrelic
+            crate::workflow::StepKind::Deployment | crate::workflow::StepKind::Newrelic
         )
     });
     let pr = request_json(gh(""), GITHUB, check_step.is_some()).await?;
@@ -157,7 +157,7 @@ async fn review(client: &Client, db: &Store, job: &Job) -> Result<(String, bool)
         return Err(("stale", "Review target changed."));
     }
     if let Some(s) = &step
-        && s.agent == crate::workflow::Agent::Notify
+        && s.agent == crate::workflow::StepKind::Notify
     {
         return crate::slack::notify::deliver(client, db, job, &pr, &s.instructions).await;
     }

@@ -1,7 +1,7 @@
 use crate::{
     review::{GITHUB, Issue, STORAGE, endpoint, request_json, setting},
     store::{Job, Store},
-    workflow::{Agent, Step},
+    workflow::{Step, StepKind},
 };
 use reqwest::Client;
 use rusqlite::{OptionalExtension, params};
@@ -24,10 +24,10 @@ impl Config {
             && self.interval <= self.timeout
             && self.timeout <= 10080
             && match s.agent {
-                Agent::Deployment => {
+                StepKind::Deployment => {
                     !s.instructions.trim().is_empty() && s.instructions.len() <= 255
                 }
-                Agent::Newrelic => {
+                StepKind::Newrelic => {
                     self.account > 0
                         && self.account <= i32::MAX as u32
                         && matches!(self.region.as_str(), "US" | "EU" | "JP")
@@ -76,7 +76,7 @@ pub async fn evaluate(
     if sha.len() != 40 || !sha.bytes().all(|b| b.is_ascii_hexdigit()) {
         return Err(GITHUB);
     }
-    if step.agent == Agent::Deployment {
+    if step.agent == StepKind::Deployment {
         let root = format!(
             "{}/repos/{}/deployments",
             endpoint("https://api.github.com"),

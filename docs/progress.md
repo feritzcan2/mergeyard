@@ -177,3 +177,7 @@ Tasarım Fable oturumu 35bc02ed-5163-47ce-a12d-a77d0077d871 ile grafit tema, gru
 
 ### P21 · Hedef kapsamı
 Mimari Fable 6edd9c60-43ef-408f-b410-a45454e91c65 ile görüşüldü. P20 sınırı uygun bulundu. İkinci üretim yöntemi öncesi sağlayıcı ve emekli makine kimliği, listeleme, açık silme ve konum ayarları gerekir. P21A–D uygulaması ve kabul kanıtları açık. Kararlar docs/workflow.tr.md içinde.
+
+### P21A ve editör
+Agent kimliği ile StepKind ayrıldı. Kimlik oluşturma, eşzamanlı düzenleme, silip aynı adla tekrar açma, geçersiz yol ve viewer reddi testleri geçti. Fable ef6a5734-c11e-4a45-b07a-e9fcbe0081a0 ortak güncelleme öncesi tek deneme ve kapsam özeti önerdi. Dağıtım politika ayarını değiştirmemeli.
+Tasarım Fable oturumu yeni adım listesi ve sağ ayar panelini uyguladı. Güncellenmiş Chrome senaryosu tetikleyici, adım seçimi, Yes/No, retry, kaydetme ve tekrar açmayı geçti. Paket 7025dda kabuk sürümünde kaldı.

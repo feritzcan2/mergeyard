@@ -1,5 +1,6 @@
 mod access;
 use access::{Access, issue};
+mod agents;
 mod api;
 mod assignments;
 mod capacity;
@@ -192,6 +193,7 @@ async fn main() -> std::io::Result<()> {
         .route("/api/v1/policy", post(api::policy))
         .route("/api/v1/limit", post(api::limit))
         .route("/api/v1/commands", post(api::command))
+        .route("/api/v1/agents", post(agents::save))
         .route("/api/v1/profiles", post(workflow::profile))
         .route("/api/v1/assignments", post(assignments::create))
         .route("/api/v1/trials", post(api::trial))

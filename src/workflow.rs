@@ -9,7 +9,7 @@ use std::collections::HashSet;
 
 #[derive(Clone, Deserialize, Serialize, Debug, PartialEq)]
 #[serde(rename_all = "lowercase")]
-pub enum Agent {
+pub enum StepKind {
     Read,
     Notify,
     Deployment,
@@ -36,7 +36,7 @@ pub struct Step {
     pub check: Option<crate::checks::Config>,
     pub id: String,
     pub name: String,
-    pub agent: Agent,
+    pub agent: StepKind,
     #[serde(default)]
     pub instructions: String,
     #[serde(default)]
@@ -134,7 +134,7 @@ impl Flow {
             }
             if self.steps.iter().any(|s| {
                 done.contains(s.id.as_str())
-                    && (matches!(s.agent, Agent::Proposal | Agent::Notify) || s.publish)
+                    && (matches!(s.agent, StepKind::Proposal | StepKind::Notify) || s.publish)
             }) {
                 return false;
             }
@@ -154,7 +154,7 @@ impl Flow {
                 })
                 && s.instructions.len() <= 4000
                 && match s.agent {
-                    Agent::Notify => {
+                    StepKind::Notify => {
                         !s.publish
                             && s.project.is_empty()
                             && !s.instructions.trim().is_empty()
@@ -163,25 +163,25 @@ impl Flow {
                             && s.no.is_none()
                             && s.retry.is_none()
                     }
-                    Agent::Deployment | Agent::Newrelic => {
+                    StepKind::Deployment | StepKind::Newrelic => {
                         !s.publish
                             && s.project.is_empty()
                             && s.check.as_ref().is_some_and(|c| c.valid(s))
                     }
-                    Agent::Write => {
+                    StepKind::Write => {
                         !s.publish
                             && s.project.is_empty()
                             && !s.instructions.trim().is_empty()
                             && crate::edits::source_path(&s.path)
                     }
-                    Agent::Read => s.project.is_empty(),
-                    Agent::Command => {
+                    StepKind::Read => s.project.is_empty(),
+                    StepKind::Command => {
                         !s.publish
                             && s.project.is_empty()
                             && !s.instructions.trim().is_empty()
                             && !s.instructions.contains('\0')
                     }
-                    Agent::Proposal => {
+                    StepKind::Proposal => {
                         !s.publish
                             && s.project.is_empty()
                             && s.instructions.is_empty()
@@ -192,13 +192,16 @@ impl Flow {
                             && self.steps.iter().all(|other| {
                                 other.no.as_ref() != Some(&s.id)
                                     && (other.yes.as_ref() != Some(&s.id)
-                                        || matches!(other.agent, Agent::Dotnet | Agent::Command))
+                                        || matches!(
+                                            other.agent,
+                                            StepKind::Dotnet | StepKind::Command
+                                        ))
                             })
                     }
-                    Agent::Approval => {
+                    StepKind::Approval => {
                         !s.publish && s.project.is_empty() && !s.instructions.trim().is_empty()
                     }
-                    Agent::Dotnet => {
+                    StepKind::Dotnet => {
                         !s.publish
                             && s.instructions.is_empty()
                             && (s.project.is_empty() || valid_target(&s.project))
@@ -315,7 +318,7 @@ fn bind(
         params![id, parent],
     )?;
     if let Some(c) = &step.check
-        && matches!(step.agent, Agent::Deployment | Agent::Newrelic)
+        && matches!(step.agent, StepKind::Deployment | StepKind::Newrelic)
     {
         tx.execute(
             "INSERT INTO checks(run,due,deadline) VALUES(?,unixepoch(),unixepoch()+?*60)",
@@ -325,16 +328,19 @@ fn bind(
     if !step.publish {
         tx.execute("UPDATE automatic SET publish=0 WHERE run=?", [id])?;
     }
-    if step.agent == Agent::Proposal {
+    if step.agent == StepKind::Proposal {
         crate::proposal::bind(tx, id)?;
     }
-    if step.agent == Agent::Approval {
+    if step.agent == StepKind::Approval {
         tx.execute(
             "UPDATE runs SET state='Awaiting approval',result=? WHERE id=?",
             params![step.instructions, id],
         )?;
     }
-    if matches!(step.agent, Agent::Dotnet | Agent::Command | Agent::Write) {
+    if matches!(
+        step.agent,
+        StepKind::Dotnet | StepKind::Command | StepKind::Write
+    ) {
         tx.execute("INSERT INTO commands(run,setup) VALUES(?,0)", [id])?;
         if step.exclusive {
             tx.execute("INSERT INTO exclusive_jobs VALUES(?)", [id])?;
@@ -577,8 +583,11 @@ impl Store {
         let Some(step) = flow.find(&data.step) else {
             return Ok(None);
         };
-        if matches!(step.agent, Agent::Approval | Agent::Proposal)
-            || matches!(step.agent, Agent::Dotnet | Agent::Command | Agent::Write) && !data.approve
+        if matches!(step.agent, StepKind::Approval | StepKind::Proposal)
+            || matches!(
+                step.agent,
+                StepKind::Dotnet | StepKind::Command | StepKind::Write
+            ) && !data.approve
         {
             return Ok(None);
         }
@@ -617,7 +626,7 @@ pub async fn profile(State(app): State<App>, Json(data): Json<ProfileEdit>) -> S
     let body = if let Some(mut s) = data.step {
         if !matches!(
             s.agent,
-            Agent::Read | Agent::Write | Agent::Dotnet | Agent::Command
+            StepKind::Read | StepKind::Write | StepKind::Dotnet | StepKind::Command
         ) || s.check.is_some()
         {
             return StatusCode::BAD_REQUEST;
