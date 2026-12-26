@@ -333,6 +333,16 @@ Mac’te VZ ile aynı fork, Docker ve özel paket erişimi denemesi 98 saniyede 
 
 Erken reddedilen Docker işi henüz hazırlanmamış nesne listesini aramaz. Ağ ve Docker dökümü doğrulanmadan iş başlamaz. Temizlikte komut zincirindeki hata karşılaştırmanın başarılı sayılmasını engeller. Ağ kuralı proje VM’inde kalması gereken erişim engelidir. Docker altyapısı çalışmıyorsa proje başına tek Problem oluşur. Docker işleri sıradaki yerlerini koruyarak Waiting durumunda kalır. Diğer işler ve yönetici onaylı kurulum çalışabilir. Başarılı kurulum bekleyenleri tekrar sıraya alır. İptal edilen işler geri gelmez. Bu son davranış bellek içi veritabanı ve test sağlayıcısıyla sınandı.
 
+### P13 · İki VM ile Mac paketini değiştirme
+
+Fable 91d4a0a3-0988-42ee-98d8-1428f94c955a ve bb7718b7-d9de-4083-8d8c-5014503a7b19. Apple Silicon Mac, 16 GiB bellek ve tek VM kapasitesinde `node --test tests/mac-update.mjs` iki ayrı kipte çalıştı. Her birinde yeni bir geçici kullanıcı dizini ve yerel GitHub ile model sunucuları kullanıldı. Kurulumdaki bir dosya veya servis değiştirilmedi.
+
+- Model işi sürerken yalnız test motorunun işlemi SIGSTOP ile duraklatıldı. Paket değişti, işlem SIGCONT ile sürdü. Yeni pencere aynı adrese ve eski motorun derlemesine bağlandı. Tek istek ve tek sonuç kaydedildi. Bu, fiziksel uyku deneyi değildir.
+- `MERGEYARD_TEST_VMS=1` ile host dizini bağlanmadan iki gerçek VZ misafiri kuruldu. Bu kez motor duraklatılmadı. 2048 MiB bütçeli bir komut sürerken paket değiştirildi. İki proje için aynı anda rezervasyon gözlenmedi. Dört arşivin sırası east, east, west, east oldu. Aynı projedeki daha genç iş diğer projenin önüne geçmedi.
+- Boşaltma yönetici isteğiyle başladı. Etkin model ve komut işleri bitti. Yeni denemeler 503 aldı. Yeni motorun çevrimdışı tanılama ve yedekleme komutlarıyla incelenen veride iki iş Queued olarak kaldı. Açık rezervasyon yoktu. Her iki VM de durmuştu. Yeni pencere açılınca bu iki iş sırasıyla tamamlandı. Toplam yedi kayıt Done oldu. GitHub yazımı yoktu.
+- İnceleme sonrasında test, diğer Lima ve QEMU süreçleri varken başlamayacak ve her bileşenin temizliğini ayrı deneyecek şekilde değiştirildi. Paket kopyalanamazsa eski paketin araçları kullanılabilir. Temizlik doğrulanmazsa test dizini korunur. İki koşu 8 ve 184 saniyede tekrar geçti.
+- Yerel test imzalı iki 0.1.0 derlemesi aynı şemayı kullandı. Motor, veri dizinindeki derlemeye özel runtime kopyasından çalıştı. Bu deneme yerinde ikili değişimini, otomatik güncellemeyi, sürüm veya şema geçişini, /Applications dizinini, karantinayı, App Translocation ya da noter onayını kapsamaz.
+
 ### Kalan kabul çalışması
 
 - [x] Son workflow haritasını ve önceki sürümde kalan işlerin görünürlüğünü denetle.
@@ -340,8 +350,9 @@ Erken reddedilen Docker işi henüz hazırlanmamış nesne listesini aramaz. Ağ
 - [x] Linux x86_64 paketiyle kurulum, yeni olay, yeniden başlatma ve güncelleme deneyi. Emülasyonu fiziksel makineden ayrı belirt.
 - [x] Aşama 7 için çevrimdışı yedekleme, doğrulama ve boş hedefe geri yükleme. Mevcut veri ve önceki ürün dizinleri korunmalı.
 - [x] P12 ve P18 için fork, sırların ayrılması, özel paket iptali, ön hazırlık ve aynı hedefe yazan iki işi denetle.
-- [ ] P13 ve P16–P19 için Mac güncellemesini, iki projeyi, kesintiyi ve kalıcı Nucleus betiğiyle süre karşılaştırmasını doğrula.
-- [ ] Mac paketinde P21 ve P22 konuşma akışını ve güncelleme sırasında devam eden işi doğrula.
+- [x] P13 için Mac güncellemesini, iki projeyi ve yalnız motor sürecini duraklatmayı doğrula.
+- [ ] P16–P19 için kalıcı Nucleus betiğiyle seri ve paralel iş sürelerini ve bellek kullanımını karşılaştır.
+- [ ] Mac WebView üzerinde P21 ve P22 konuşma akışını doğrula ve uygulama imzasının kapsamını açıkla.
 - [ ] P23A · İlk kurulum ve Connections üzerinden iki sağlayıcıda ayrı ayrı giriş, iptal, yeniden deneme, süre aşımı, yeniden açılış ve bağlantı kesme. Başka cihazın veya viewer’ın giriş işlemini göremediğini ve tamamlayamadığını doğrula.
 - [ ] P23B · Her abonelikle anahtar girmeden bir Assistant mesajı ve yayınsız PR denemesi çalıştır. Kota, geçersiz hesap ve bağlantı kaybında ücretli API’ye veya diğer hesaba geçilmediğini doğrula.
 - [ ] P23C · Kişisel Mac ve ekip sunucusu için izinli kullanım biçimlerini, CLI sürümlerini ve gerçek deneme sonuçlarını ayrı kaydet. Araç, hook, sır, VM ve başka oturuma erişim sınırlarını sına.

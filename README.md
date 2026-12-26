@@ -90,6 +90,19 @@ The optional Nucleus measurement uses a local checkout, Python 3, and a populate
 MERGEYARD_SAMPLE_REPO=/path/to/Nucleus MERGEYARD_LOAD=1 node --test tests/runner.mjs
 ```
 
+### Mac upgrade exercise
+
+Build two distinct debug copies with `pnpm ui && bash packaging/macos.sh debug`. Keep the first bundle in a separate location before building the second one. The test copies both into a new temporary home. It requests a drain and opens the second build after the old engine exits.
+
+```sh
+export MERGEYARD_OLD_APP=/path/to/old/MergeYard.app
+export MERGEYARD_NEXT_APP=/path/to/new/MergeYard.app
+node --test tests/mac-update.mjs
+MERGEYARD_TEST_VMS=1 node --test tests/mac-update.mjs
+```
+
+The second command requires an idle Apple Silicon Mac with capacity for one 8 GiB guest and at least 20 GiB of free disk space. It downloads guest software and prepares two separate VMs. It checks executable names for other active Lima or QEMU instances before starting. If cleanup cannot be verified, the failure names the temporary directory to inspect.
+
 ### Packaging
 
 On Mac use `MERGEYARD_SIGN_IDENTITY="Apple Development" bash packaging/dmg.sh` with Xcode tools and Lima installed. On Linux run `bash packaging/linux.sh` after the native release build. Artifacts are under target/release. See docs/progress.md for verification scope.
