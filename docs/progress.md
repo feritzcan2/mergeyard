@@ -107,3 +107,11 @@ Fable reviewed 5G. Recovery now includes a human-authorized retry, lookup of clo
 - pnpm check, pnpm test (5 Rust, 11 service tests), browser and tabs passed. Chrome saved and reopened the final approval step.
 - MERGEYARD_WORKFLOW=proposal node --test tests/runner.mjs passed in a real Lima VM with local model, feed and GitHub fixtures. Two incremental fixes, a passing test, explicit approval, simulated response loss, one draft PR and no self-trigger.
 - tests/proposal.test.mjs seeds the persisted phases Pending, Ref and Pull, kills the engine during recovery and resumes the same operation. It also checks read-only lookup after an uncertain delivery and rejection of altered draft data. The graph rejects initial, read-only and No-edge publication.
+
+### 5H · Slack request intake
+
+Administrators can configure app and bot tokens in Connections and bind a Slack workspace and channel to a project in Requests. Explicit requester and approver lists, the thread and the instructions at intake bound the request. Authorized users can start a request with an app mention. Replies from its author and listed approvers are retained. The transport acknowledges events after the SQLite transaction. Slack content stays out of viewer snapshots. Attachments are ignored, including when a file_share message contains text. Only its text is handled.
+
+Fable identified offline message loss. The engine now checks history and active threads after reconnect and periodically, starting at channel configuration or the last completed checkpoint. History is best effort. Missing scopes, incomplete pages or rate limits keep the checkpoint and surface a Problem. A mention inside an unrelated old thread can be missed if Slack never delivered it. Linked channels and users are checked against the configured bot. Membership is never changed automatically. Offline configuration can be saved before credentials exist. Slack account access was not exercised against a real workspace.
+
+pnpm check, pnpm test (5 Rust, 12 service tests), browser and tabs passed. The local HTTP and WebSocket fixture checked wrong workspace, deleted user, missing membership, dropped guests, restart, duplicate messages, missed mention and missed thread reply. Chrome checked channel configuration, offline Problem, pause and viewer access. Agent answers and interactive approval are separate work.

@@ -11,6 +11,7 @@ mod proposal;
 mod publication;
 mod review;
 mod runner;
+mod slack;
 mod store;
 mod workflow;
 use axum::{
@@ -145,11 +146,13 @@ async fn main() -> std::io::Result<()> {
         issue(&tickets, Access::owner())
     }));
     tokio::spawn(runner::work(app.db.clone()));
+    tokio::spawn(slack::work(app.db.clone()));
     tokio::spawn(publication::work(app.db.clone()));
     for _ in 0..2 {
         tokio::spawn(review::work(app.db.clone()));
     }
     let router = Router::new()
+        .route("/api/v1/slack/links", post(slack::link))
         .route("/api/v1/connections", post(connections::change))
         .route("/api/v1/snapshot", get(api::snapshot))
         .route("/api/v1/events", get(api::events))

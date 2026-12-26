@@ -126,6 +126,26 @@ test("browser — pair, trial, access problem and successful retry", async (t) =
   );
   assert.equal(await page.getByLabel("yes after step 4").count(), 0);
   await page.screenshot({ path: "target/workflow.png" });
+  await page.getByRole("button", { name: "Requests", exact: true }).click();
+  await page.getByText("Link channel").click();
+  for (const [label, value] of [
+    ["Workspace ID", "T100"],
+    ["Channel ID", "C200"],
+    ["Requester IDs", "U1,U2"],
+    ["Approver IDs", "U3"],
+    ["Agent instructions", "Clarify acceptance criteria"],
+  ])
+    await page.getByLabel(label).fill(value);
+  await page.getByText("Save channel").click();
+  await page.getByText("org/repo · C200").waitFor();
+  await page.getByRole("button", { name: /Problems/ }).click();
+  await page.getByText(/Slack requests are offline/).waitFor();
+  await page.getByText("Open Requests").click();
+  await page.getByText("Configure", { exact: true }).click();
+  await page.getByLabel("Enable intake").uncheck();
+  await page.getByText("Save channel").click();
+  await page.getByText(/T100 · Paused/).waitFor();
+  await page.screenshot({ path: "target/requests.png" });
   await page.getByRole("button", { name: "Members" }).click();
   await page.getByLabel("Viewer name").fill("QA viewer");
   await page.getByText("Create code").click();
@@ -141,7 +161,7 @@ test("browser — pair, trial, access problem and successful retry", async (t) =
   assert.equal(
     await viewer
       .getByRole("button", {
-        name: /Members|Run trial|Cancel|Run again|Run review trial/,
+        name: /Requests|Members|Run trial|Cancel|Run again|Run review trial/,
       })
       .count(),
     0,

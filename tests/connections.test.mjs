@@ -66,7 +66,26 @@ test("P08 — stored keys survive restart but never enter snapshots, trial uses 
     assert.doesNotMatch(JSON.stringify(s), /private-(read|write|model)/);
     return s;
   };
-  assert((await snapshot()).connections.every((c) => c.configured));
+  const fields = (await snapshot()).connections;
+  assert.deepEqual(
+    fields
+      .filter((c) => c.configured)
+      .map((c) => c.key)
+      .sort(),
+    [
+      "MERGEYARD_ANTHROPIC_KEY",
+      "MERGEYARD_GITHUB_TOKEN",
+      "MERGEYARD_GITHUB_WRITE_TOKEN",
+      "MERGEYARD_MODEL",
+    ],
+  );
+  assert.deepEqual(
+    fields
+      .filter((c) => !c.configured)
+      .map((c) => c.key)
+      .sort(),
+    ["MERGEYARD_SLACK_APP_TOKEN", "MERGEYARD_SLACK_BOT_TOKEN"],
+  );
   assert.equal(
     (
       await api.post(

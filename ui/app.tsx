@@ -1,3 +1,4 @@
+import { Requests, type Intake } from "./Requests";
 import { Workflow } from "./Workflow";
 import { watch } from "./live";
 import { useEffect, useState } from "react";
@@ -106,7 +107,7 @@ type Device = {
   role: "admin" | "viewer";
   repo: string | null;
 };
-type Snapshot = {
+type Snapshot = Intake & {
   me: Device;
   connections?: {
     key: string;
@@ -143,6 +144,7 @@ const names = [
   "Members",
   "Workflow",
   "Connections",
+  "Requests",
 ] as const;
 const paths = [
   "M4 5h16M4 12h16M4 19h16",
@@ -155,6 +157,7 @@ const paths = [
   "M16 21v-2a4 4 0 0 0-4-4H6a4 4 0 0 0-4 4v2M13 7a4 4 0 1 1-8 0 4 4 0 1 1 8 0M22 21v-2a4 4 0 0 0-3-4M16 3a4 4 0 0 1 0 8",
   "M3 3h7v6H3zM14 15h7v6h-7zM6 9v9h8M10 6h8v9",
   "M9 15l6-6M6 12l-2 2a4 4 0 0 0 6 6l3-3M18 12l2-2a4 4 0 0 0-6-6l-3 3",
+  "M4 3h16v13H9l-5 5zM8 8h8M8 12h5",
 ];
 function Icon({ n }: { n: number }) {
   return (
@@ -231,13 +234,15 @@ function App() {
       }
       if (!res.ok)
         throw Error(
-          res.status === 409
-            ? path === "policy"
-              ? "Save a workflow before enabling automation."
-              : path.endsWith("/decision")
-                ? "Check that the runner is ready and the original automation policy is still active."
-                : "This request has changed. Check its current status."
-            : "Could not save this request. Check the details and try again.",
+          path === "slack/links"
+            ? "Check the connected workspace, bot channel membership, and Slack user IDs."
+            : res.status === 409
+              ? path === "policy"
+                ? "Save a workflow before enabling automation."
+                : path.endsWith("/decision")
+                  ? "Check that the runner is ready and the original automation policy is still active."
+                  : "This request has changed. Check its current status."
+              : "Could not save this request. Check the details and try again.",
         );
       done(res.status === 204 ? null : await res.json());
       await refresh();
@@ -499,7 +504,9 @@ function App() {
                     {p.hits === 1 ? "" : "s"}
                   </small>
                 </div>
-                {!admin ? null : p.code === "runner-quarantine" ? (
+                {!admin ? null : p.code.startsWith("slack-") ? (
+                  <button onClick={() => go(6)}>Open Requests</button>
+                ) : p.code === "runner-quarantine" ? (
                   <button onClick={() => go(2)}>Open Projects</button>
                 ) : p.step && !p.automatic ? (
                   <button onClick={() => retryStep(p)}>Retry step trial</button>
@@ -773,6 +780,14 @@ function App() {
               {launch}
             </div>
           ))}
+        {page === 6 && admin && (
+          <Requests
+            {...snapshot}
+            busy={busy}
+            connections={() => go(5)}
+            save={(data, done) => send("slack/links", data, done)}
+          />
+        )}
         {page === 5 && admin && (
           <>
             <div className="bar">Server connections</div>

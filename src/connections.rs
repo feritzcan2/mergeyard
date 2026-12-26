@@ -4,7 +4,9 @@ use serde::Deserialize;
 use serde_json::{Value, json};
 use std::env;
 
-const FIELDS: [(&str, &str); 4] = [
+const FIELDS: [(&str, &str); 6] = [
+    ("MERGEYARD_SLACK_APP_TOKEN", "Slack · Socket Mode app token"),
+    ("MERGEYARD_SLACK_BOT_TOKEN", "Slack · Bot token"),
     ("MERGEYARD_GITHUB_TOKEN", "GitHub · Read-only token"),
     ("MERGEYARD_GITHUB_WRITE_TOKEN", "GitHub · Publication token"),
     ("MERGEYARD_ANTHROPIC_KEY", "Anthropic · API key"),

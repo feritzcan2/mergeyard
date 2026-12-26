@@ -450,3 +450,8 @@ summary {
 .steps label.no {
   color: #ffab8b;
 }
+.slackForm { max-height: 90vh; overflow-y: auto; }
+.slackForm select,.slackForm textarea { display:block; width:100%; margin:6px 0 16px; }
+.slackForm textarea { min-height:80px; background:#101014; color:inherit; font:inherit; padding:10px; border:1px solid #373740; border-radius:6px; }
+.slackForm input[type="checkbox"] { width:auto; display:inline; margin-right:6px; }
+.slackForm .buttons { margin-top:16px; }
