@@ -66,7 +66,7 @@ pub async fn save(
     changes::direct(app, actor, Change::Agent(edit)).await
 }
 impl Edit {
-    pub async fn validate(&self, app: &App) -> changes::Result<()> {
+    pub(crate) fn check_fields(&self) -> changes::Result<()> {
         if self.name.is_empty()
             || self.name.len() > 100
             || self.name.trim() != self.name
@@ -81,31 +81,32 @@ impl Edit {
                 "Check the agent name, model, expertise and draft directories.",
             ));
         }
-        // Verify model changes and initial selection with no project data.
-        if let Some(agent) = &self.agent {
-            let changed = if let Some(id) = &self.id {
-                let old = app.db.0.lock().unwrap().query_row(
+        Ok(())
+    }
+
+    pub(crate) fn changed_model(
+        &self,
+        db: &rusqlite::Connection,
+    ) -> changes::Result<Option<String>> {
+        let Some(agent) = &self.agent else {
+            return Ok(None);
+        };
+        if let Some(id) = &self.id {
+            let old = db
+                .query_row(
                     "SELECT json_extract(body,'$.model') FROM agents WHERE id=? AND version=?",
                     params![id, self.version],
                     |r| r.get::<_, String>(0),
-                );
-                let Ok(old) = old else {
-                    return Err(Problem::conflict(
-                        "This agent changed or was removed. Reload it to continue.",
-                    ));
-                };
-                agent.model != old
-            } else {
-                true
-            };
-            if changed && !available(&agent.model).await {
-                return Err(Problem::upstream(
-                    "Cannot verify the model. Check its ID and your Anthropic connection.",
-                ));
+                )
+                .optional()?
+                .ok_or_else(|| {
+                    Problem::conflict("This agent changed or was removed. Reload it to continue.")
+                })?;
+            if agent.model == old {
+                return Ok(None);
             }
         }
-
-        Ok(())
+        Ok(Some(agent.model.clone()))
     }
     pub fn write(
         &self,
@@ -169,6 +170,16 @@ impl Edit {
         }
         Ok(())
     }
+}
+
+// This request carries only the selected model ID and provider authentication.
+pub(crate) async fn check_model(model: &str) -> changes::Result<()> {
+    if !available(model).await {
+        return Err(Problem::upstream(
+            "Cannot verify the model. Check its ID and your Anthropic connection.",
+        ));
+    }
+    Ok(())
 }
 
 async fn available(model: &str) -> bool {

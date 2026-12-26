@@ -7,9 +7,12 @@ export async function assistantServer(t, github, fallback) {
   const requests = [],
     other = [];
   const responses = new Map();
+  const models = new Set(["fixture"]);
   const provider = createServer(async (req, res) => {
-    if (req.url === "/v1/models/fixture")
-      return res.end(JSON.stringify({ type: "model", id: "fixture" }));
+    if (req.url.startsWith("/v1/models/")) {
+      const id = req.url.slice("/v1/models/".length);
+      if (models.has(id)) return res.end(JSON.stringify({ type: "model", id }));
+    }
     if (req.url !== "/v1/messages") {
       if (github && req.url.startsWith("/repos/")) return github(req, res);
       other.push(req.method + " " + req.url);
@@ -90,6 +93,7 @@ export async function assistantServer(t, github, fallback) {
     ...api,
     requests,
     responses,
+    models,
     other,
     call,
     login,

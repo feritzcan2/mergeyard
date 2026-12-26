@@ -125,13 +125,27 @@ pub enum Change {
 
 impl Change {
     pub(crate) async fn validate(&mut self, app: &App) -> Result<()> {
+        self.check_fields()?;
         match self {
             Self::CreateProject { name, visible } => {
                 *visible = assistant::workspace::visible(name).await;
                 Ok(())
             }
-            Self::Project { .. } => Ok(()),
-            Self::Agent(edit) => edit.validate(app).await,
+            Self::Agent(edit) => {
+                let model = edit.changed_model(&app.db.0.lock().unwrap())?;
+                if let Some(model) = model {
+                    agents::check_model(&model).await?;
+                }
+                Ok(())
+            }
+            _ => Ok(()),
+        }
+    }
+
+    fn check_fields(&mut self) -> Result<()> {
+        match self {
+            Self::CreateProject { .. } | Self::Project { .. } => Ok(()),
+            Self::Agent(edit) => edit.check_fields(),
             Self::SavedStep(edit) => edit.normalize(),
             Self::Workflow { version, flow, .. } => {
                 flow.validate()?;
@@ -145,6 +159,22 @@ impl Change {
                 Ok(())
             }
         }
+    }
+
+    /// Only in the Assistant's rollback transaction. Defer network checks
+    /// until the transaction has ended and the database lock is released.
+    pub(crate) fn rehearse(
+        &mut self,
+        tx: &Transaction<'_>,
+        scope: &Scope,
+    ) -> Result<Option<String>> {
+        self.check_fields()?;
+        let model = match self {
+            Self::Agent(edit) => edit.changed_model(tx)?,
+            _ => None,
+        };
+        self.stage(tx, Some(scope), &mut Impact::default())?;
+        Ok(model)
     }
 
     fn stage(

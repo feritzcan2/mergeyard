@@ -312,6 +312,12 @@ P24D incelemesi Fable 92094ea0-23a6-47f5-9389-16eb3e829700. `node --test --test-
 Modelin Türkçe talebi yorumlaması, yama içindeki talimata gerçek modelin tepkisi veya gerçek bir dış yayın bu testte sınanmadı. GitHub ve model yanıtlarını yerel test sunucusu verdi. Onay bekleyen taslaklar yalnız bellekte tutulur ve motor yeniden başlatıldığında düşer.
 - [ ] P24D canlı dil denemesi · Aynı Türkçe talebi gerçek sağlayıcının çıktısıyla değerlendir ve kaç turda kurulduğunu kaydet.
 
+### P24D · İlk onaydan önce tüm önerileri doğrulama
+
+İki Türkçe talebi ağ erişimi kapalı yerel bir modele verdiğimizde model başarı bildirdiği halde geçersiz workflow’lar üretti. Eski sırada proje ve ortak Agent için verilmiş onaylar geçerli kalıyor, ancak kullanıcının istediği akış kurulamıyordu. Asistan artık önerinin durumunu sunucudan bildiriyor. İlk onay sunulmadan önce tüm sıra aynı çözümleme ve kayıt koduyla, sonunda geri alınan tek işlemde sınanıyor.
+
+Fable 7b587651-5241-4e3a-988f-c3ea28e29ef6 bulguları doğrultusunda yeni model kimlikleri veritabanı kilidi bırakıldıktan sonra ve ilk onaydan önce denetleniyor. Seçili adımın varlığı da denetleniyor. Bir model sonradan erişilemez olursa önceki onaylar korunur ve kalan değişiklikler uygulanmaz. 37 sunucu testi, iki Chrome testi ve pnpm check geçti. Bağlantısız graf ve geçersiz model hiçbir kayıt bırakmadı. Runner kurulumu ve adım denemesi içeren öneri iş başlatmadı, SSE akışına olay vermedi ve atıldığında veri bırakmadı.
+
 ### P07, P12 ve P16–P19 · Üretim kapasitesiyle ARM64 denemesi
 
 İnceleme Fable c9ec33bb-174c-43c6-8e20-0bcf730d327f. Ayrı bir Ubuntu 24.04 ARM64 test makinesi üzerinde KVM kullanan QEMU misafirinde 4 vCPU, 8 GiB ve Lima 2.3.0 kullanıldı. Test makinesinin kendisi Apple Silicon üzerinde iç içe sanallaştırmaya izin veren bir VZ misafiriydi. Misafire ana makine dizini bağlanmadı. Debug motorunda üretim kapasite denetimleri ve Lima sürücüsü çalıştı. Yerel test sunucuları GitHub, model ve özel NuGet kaynağının yerini aldı.

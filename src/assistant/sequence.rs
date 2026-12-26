@@ -112,6 +112,7 @@ pub(super) async fn first(
     reply: &mut String,
 ) -> Result<Option<Change>> {
     if actions.is_empty() {
+        reply.push_str("\n\nNo changes were made.");
         return Ok(None);
     }
     if actions.len() > 1 && actions.iter().any(|a| matches!(a, Intent::Inspect { .. })) {
@@ -180,6 +181,24 @@ pub(super) async fn first(
             });
         }
     }
+    if groups.len() > 1 {
+        let models = rehearse(app, actor, scope, &groups, draft.focus.clone())?;
+        // The first group is about to be verified by propose. Check the
+        // remaining distinct model IDs before offering any approval.
+        for (index, model) in models {
+            if index != 0 {
+                crate::agents::check_model(&model)
+                    .await
+                    .map_err(|e| e.edit(index + 1, groups.len()))?;
+            }
+        }
+    }
+    // The provider never observes the application. It cannot truthfully
+    // report that a proposal was saved, enabled, sent or already applied.
+    *reply = match groups.len() {
+        1 => "Review the proposed change before applying it.".to_owned(),
+        n => format!("{n} changes to review. Each requires your approval."),
+    };
     let first = groups.pop_front().unwrap();
     if !groups.is_empty() {
         if scope.remaining.started {
@@ -197,9 +216,70 @@ pub(super) async fn first(
     propose(app, actor, scope, first, draft, reply).await
 }
 
+// Catch invalid dependencies before offering even the first approval. This
+// simulates each group against the previous group's writes. No job, event,
+// proposal or generated identity escapes the rollback transaction.
+fn rehearse(
+    app: &App,
+    actor: &Access,
+    scope: &Scope,
+    groups: &VecDeque<Group>,
+    focus: Option<String>,
+) -> Result<Vec<(usize, String)>> {
+    let mut models = vec![];
+    let mut db = app.db.0.lock().unwrap();
+    let tx = db.transaction()?;
+    changes::verify_admin(&tx, &actor.device)?;
+    scope.check(&tx)?;
+    let mut repo = scope.repo.clone();
+    for (index, group) in groups.iter().enumerate() {
+        let mut current = Scope::capture(&tx, &repo)?;
+        current.remaining.started = true;
+        let draft = Draft {
+            focus: focus.clone(),
+            ..Default::default()
+        };
+        let mut change = resolve(&tx, &mut current, group.clone(), draft, &mut String::new())
+            .map_err(|e| e.edit(index + 1, groups.len()))?
+            .ok_or_else(|| Problem::invalid("Expected a change."))?;
+        if let Some(model) = change
+            .rehearse(&tx, &current)
+            .map_err(|e| e.edit(index + 1, groups.len()))?
+            && !models.iter().any(|(_, id)| id == &model)
+        {
+            models.push((index, model));
+        }
+        if let Change::CreateProject { name, .. } = change {
+            repo = name;
+        }
+    }
+    tx.rollback()?;
+    Ok(models)
+}
+
 async fn propose(
     app: &App,
     actor: &Access,
+    scope: &mut Scope,
+    group: Group,
+    draft: Draft,
+    reply: &mut String,
+) -> Result<Option<Change>> {
+    let mut suggestion = {
+        let mut db = app.db.0.lock().unwrap();
+        let tx = db.transaction()?;
+        changes::verify_admin(&tx, &actor.device)?;
+        scope.check(&tx)?;
+        resolve(&tx, scope, group, draft, reply)?
+    };
+    if let Some(ref mut edit) = suggestion {
+        edit.validate(app).await?;
+    }
+    Ok(suggestion)
+}
+
+fn resolve(
+    tx: &rusqlite::Transaction<'_>,
     scope: &mut Scope,
     group: Group,
     draft: Draft,
@@ -212,83 +292,75 @@ async fn propose(
     } = draft;
     let actions = group.edits;
     scope.reworded |= group.reworded;
-    let mut suggestion = {
-        let mut db = app.db.0.lock().unwrap();
-        let tx = db.transaction()?;
-        changes::verify_admin(&tx, &actor.device)?;
-        scope.check(&tx)?;
-        if let Some(selected) = &focus
-            && prior.is_none()
-            && scope.remaining.started
-            && !intent::workflow(&tx, &scope.repo)?
-                .1
-                .is_some_and(|f| f.steps.iter().any(|s| &s.id == selected))
-        {
-            return Err(Problem::conflict(
-                "The selected step no longer exists. Select a step in the current workflow.",
-            ));
-        }
-        let mut next = None;
-        let count = actions.len();
-        let mut tails = HashMap::new();
-        for (index, mut action) in actions.into_iter().enumerate() {
-            if has_prior && prior.is_none() && !matches!(action, intent::Intent::Inspect { .. }) {
-                return Err(Problem::invalid(
-                    "Only workflow suggestions can be revised. Apply or discard the current suggestion before requesting a different change.",
-                ));
-            }
-            if prior.is_some()
-                && !action.workflow_edit()
-                && !matches!(action, intent::Intent::Inspect { .. })
-            {
-                return Err(Problem::invalid(
-                    "Apply or discard your pending workflow before changing other settings.",
-                ));
-            }
-            // Repeated insertions on the same outlet keep their spoken order.
-            // A second branch still starts at the selected step, not at the tail.
-            if let intent::Intent::AddStep {
-                after,
-                branch,
-                step,
-            } = &mut action
-            {
-                if let Some(id) = step.get("id").and_then(Value::as_str)
-                    && let Some(previous) = tails.insert((after.clone(), *branch), id.to_owned())
-                {
-                    *after = previous;
-                    *branch = intent::Branch::Yes;
-                }
-            } else {
-                tails.clear();
-            }
-            let edit = action
-                .resolve(&tx, scope, focus.clone(), prior.take(), reply)
-                .map_err(|problem| problem.edit(index + 1, count))?;
-            // Compose on the detached draft. Intermediate edges can point to
-            // steps created later. Only the complete graph may be approved.
-            if index + 1 == count {
-                next = edit;
-            } else if let Some(Change::Workflow {
-                flow, replacement, ..
-            }) = edit
-            {
-                prior = Some((flow, replacement));
-            } else {
-                return Err(Problem::invalid("Expected a workflow edit."));
-            }
-        }
-        next
-    };
-    if let Some(ref mut edit) = suggestion {
-        if protected(&json!(edit), &connections::secrets()) {
-            return Err(Problem::invalid(
-                "The proposed change contains sensitive or hidden text. Remove it before continuing.",
-            ));
-        }
-        edit.validate(app).await?;
+    if let Some(selected) = &focus
+        && prior.is_none()
+        && scope.remaining.started
+        && !intent::workflow(tx, &scope.repo)?
+            .1
+            .is_some_and(|f| f.steps.iter().any(|s| &s.id == selected))
+    {
+        return Err(Problem::conflict(
+            "The selected step no longer exists. Select a step in the current workflow.",
+        ));
     }
-    Ok(suggestion)
+    let mut next = None;
+    let count = actions.len();
+    let mut tails = HashMap::new();
+    for (index, mut action) in actions.into_iter().enumerate() {
+        if has_prior && prior.is_none() && !matches!(action, intent::Intent::Inspect { .. }) {
+            return Err(Problem::invalid(
+                "Only workflow suggestions can be revised. Apply or discard the current suggestion before requesting a different change.",
+            ));
+        }
+        if prior.is_some()
+            && !action.workflow_edit()
+            && !matches!(action, intent::Intent::Inspect { .. })
+        {
+            return Err(Problem::invalid(
+                "Apply or discard your pending workflow before changing other settings.",
+            ));
+        }
+        // Repeated insertions on the same outlet keep their spoken order.
+        // A second branch still starts at the selected step, not at the tail.
+        if let intent::Intent::AddStep {
+            after,
+            branch,
+            step,
+        } = &mut action
+        {
+            if let Some(id) = step.get("id").and_then(Value::as_str)
+                && let Some(previous) = tails.insert((after.clone(), *branch), id.to_owned())
+            {
+                *after = previous;
+                *branch = intent::Branch::Yes;
+            }
+        } else {
+            tails.clear();
+        }
+        let edit = action
+            .resolve(tx, scope, focus.clone(), prior.take(), reply)
+            .map_err(|problem| problem.edit(index + 1, count))?;
+        // Compose on the detached draft. Intermediate edges can point to
+        // steps created later. Only the complete graph may be approved.
+        if index + 1 == count {
+            next = edit;
+        } else if let Some(Change::Workflow {
+            flow, replacement, ..
+        }) = edit
+        {
+            prior = Some((flow, replacement));
+        } else {
+            return Err(Problem::invalid("Expected a workflow edit."));
+        }
+    }
+    if let Some(edit) = &next
+        && protected(&json!(edit), &connections::secrets())
+    {
+        return Err(Problem::invalid(
+            "The proposed change contains sensitive or hidden text. Remove it before continuing.",
+        ));
+    }
+    Ok(next)
 }
 
 // The previous transaction is already committed. Prepare a detached preview

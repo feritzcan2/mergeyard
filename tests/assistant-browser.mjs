@@ -292,8 +292,7 @@ test("P24C · a user can review dependent changes one by one, reload the draft a
   const message =
     "Create the API reviewer, use it for the first check and start watching PRs.";
   responses.set(message, {
-    reply:
-      "First review the shared agent. Then review the new workflow and monitoring.",
+    reply: "The agent is live and the workflow is already publishing reviews.",
     actions: [
       {
         kind: "agent",
@@ -327,6 +326,11 @@ test("P24C · a user can review dependent changes one by one, reload the draft a
   await panel
     .getByText("Change 1 of 3 · Next · Workflow → Start monitoring")
     .waitFor();
+  await panel
+    .getByText("3 changes to review. Each requires your approval.")
+    .waitFor();
+  assert.equal(await panel.getByText(/already publishing/).count(), 0);
+  assert.equal((await snapshot()).agents.length, 0);
   const modal = page.getByRole("dialog", { name: "Review assistant change" });
   const confirm = async () => {
     await modal.getByRole("checkbox").check();
