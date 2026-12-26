@@ -17,7 +17,9 @@ export type Preview = {
   repo: string | null;
   impact: Impact;
   change: Shared | AssistantChange;
+  later?: string[];
 };
+export type Applied = { next?: Preview; notice?: string };
 type Send = (
   path: string,
   data: unknown,
@@ -35,7 +37,7 @@ export function useLibrary(
 ) {
   const [item, open] = useState<{
     preview: Preview;
-    done: () => void;
+    done: (status?: Applied | null) => void;
     undo: boolean;
     cancel?: () => void;
     conflict?: (reason: string) => void;
@@ -46,7 +48,7 @@ export function useLibrary(
   }, [signed, scoped, project]);
   function reviewAssistant(
     preview: Preview,
-    done: () => void,
+    done: (status?: Applied | null) => void,
     cancel: () => void,
     conflict: (reason: string) => void,
   ) {
@@ -81,9 +83,9 @@ export function useLibrary(
         send(
           "changes/apply",
           { id: item.preview.id, repo: item.preview.repo, acknowledge: true },
-          () => {
+          (status) => {
             open(undefined);
-            item.done();
+            item.done(status);
           },
           item.conflict
             ? (reason) => {
@@ -163,6 +165,12 @@ function ReviewDialog({
         onApply={apply}
       >
         {error && <p role="alert">{error}</p>}
+        {!!preview.later?.length && (
+          <p>
+            Only this change will be applied. Review separately afterward ·{" "}
+            {preview.later.join(" → ")}
+          </p>
+        )}
         {change.kind === "workflow" || change.kind === "project" ? (
           <AssistantSummary change={change} impact={impact} />
         ) : (

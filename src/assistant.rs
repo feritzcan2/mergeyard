@@ -2,6 +2,8 @@
 //! vocabulary is translated locally against one project, never a global snapshot.
 //! Do not add a project name, conversation history or a tool callback to ask().
 mod intent;
+mod sequence;
+pub(crate) use sequence::following;
 pub(crate) mod project;
 use crate::{
     Access, App,
@@ -96,6 +98,8 @@ pub(crate) struct Scope {
     guard: String,
     pub reworded: bool,
     pub edited: Option<String>,
+    pub remaining: sequence::Queue,
+    thread: String,
 }
 impl Scope {
     fn capture(db: &Connection, repo: &str) -> Result<Self> {
@@ -117,6 +121,8 @@ impl Scope {
             guard: fingerprint(&versions),
             reworded: false,
             edited: None,
+            remaining: Default::default(),
+            thread: String::new(),
         })
     }
     pub fn same_settings(&self, previous: &Scope) -> bool {
@@ -293,7 +299,7 @@ pub async fn respond(
     };
     let key = (actor.device.clone(), repo.clone());
     let ticket = uuid::Uuid::new_v4().to_string();
-    let mut prior = {
+    let prior = {
         if input.prior.is_some() && input.thread.is_none() {
             return Err(Problem::conflict(
                 "Continue a suggestion in its original conversation.",
@@ -302,6 +308,17 @@ pub async fn respond(
         let mut threads = app.conversations.lock().unwrap();
         let now = Instant::now();
         threads.retain(|_, t| t.expires > now);
+        let k = (actor.device.clone(), Some(repo.clone()));
+        let mut pending = app.previews.lock().unwrap();
+        if input.prior.is_none()
+            && pending
+                .get(&k)
+                .is_some_and(|p| p.current(&scope, now) && p.sequenced())
+        {
+            return Err(Problem::conflict(
+                "Review or discard the current sequence before requesting a new change.",
+            ));
+        }
         if let Some(thread) = input.thread {
             if threads.get(&key).is_none_or(|t| t.thread != thread) {
                 return Err(Problem::conflict(
@@ -320,8 +337,6 @@ pub async fn respond(
             );
         }
         let thread = threads.get_mut(&key).unwrap();
-        let k = (actor.device.clone(), Some(repo.clone()));
-        let mut pending = app.previews.lock().unwrap();
         let previous = if let Some(id) = input.prior.as_deref() {
             let item = pending.get_mut(&k).filter(|p| p.belongs(id,&scope,now))
                 .ok_or_else(|| Problem::conflict("That suggestion expired or the settings changed. Request a new suggestion."))?;
@@ -332,6 +347,7 @@ pub async fn respond(
         };
         thread.expires = now + SESSION_DURATION;
         thread.latest = ticket.clone();
+        scope.thread.clone_from(&thread.thread);
         thread.client_turn = input.turn;
         // A conversational acknowledgement can never authorize a change.
         if asks_to_apply(&input.message) {
@@ -355,85 +371,21 @@ pub async fn respond(
         draft
     };
     let (text, actions) = interpret(input.message.clone()).await?.into_parts()?;
-    scope.reworded |= generated(&json!(actions), &input.message);
     let mut reply = redact(text, &secrets);
-    let mut suggestion = {
-        let mut db = app.db.0.lock().unwrap();
-        let tx = db.transaction()?;
-        changes::verify_admin(&tx, &actor.device)?;
-        scope.check(&tx)?;
-        let focus = input.focus.map(|f| f.step);
-        let mut next = None;
-        let count = actions.len();
-        let mut tails = HashMap::new();
-        for (index, mut action) in actions.into_iter().enumerate() {
-            if count > 1
-                && (!action.workflow_edit()
-                    || (index > 0 && matches!(action, intent::Intent::Workflow { .. })))
-            {
-                return Err(Problem::invalid(
-                    "Only workflow edits can share a workflow preview. Make other changes separately.",
-                ));
-            }
-            if input.prior.is_some()
-                && prior.is_none()
-                && !matches!(action, intent::Intent::Inspect { .. })
-            {
-                return Err(Problem::invalid(
-                    "Only workflow suggestions can be revised. Apply or discard the current suggestion before requesting a different change.",
-                ));
-            }
-            if prior.is_some()
-                && !action.workflow_edit()
-                && !matches!(action, intent::Intent::Inspect { .. })
-            {
-                return Err(Problem::invalid(
-                    "Apply or discard your pending workflow before changing other settings.",
-                ));
-            }
-            // Repeated insertions on the same outlet keep their spoken order.
-            // A second branch still starts at the selected step, not at the tail.
-            if let intent::Intent::AddStep {
-                after,
-                branch,
-                step,
-            } = &mut action
-            {
-                if let Some(id) = step.get("id").and_then(Value::as_str)
-                    && let Some(previous) = tails.insert((after.clone(), *branch), id.to_owned())
-                {
-                    *after = previous;
-                    *branch = intent::Branch::Yes;
-                }
-            } else {
-                tails.clear();
-            }
-            let edit = action
-                .resolve(&tx, &mut scope, focus.clone(), prior.take(), &mut reply)
-                .map_err(|problem| problem.edit(index + 1, count))?;
-            // Compose on the detached draft. Intermediate edges can point to
-            // steps created later. Only the complete graph may be approved.
-            if index + 1 == count {
-                next = edit;
-            } else if let Some(Change::Workflow {
-                flow, replacement, ..
-            }) = edit
-            {
-                prior = Some((flow, replacement));
-            } else {
-                return Err(Problem::invalid("Expected a workflow edit."));
-            }
-        }
-        next
-    };
-    if let Some(ref mut edit) = suggestion {
-        if protected(&json!(edit), &secrets) {
-            return Err(Problem::invalid(
-                "The proposed change contains sensitive or hidden text. Remove it before continuing.",
-            ));
-        }
-        edit.validate(&app).await?;
-    }
+    let suggestion = sequence::first(
+        &app,
+        &actor,
+        &mut scope,
+        actions,
+        &input.message,
+        sequence::Draft {
+            focus: input.focus.map(|f| f.step),
+            prior,
+            has_prior: input.prior.is_some(),
+        },
+        &mut reply,
+    )
+    .await?;
     let mut threads = app.conversations.lock().unwrap();
     let thread = threads
         .get_mut(&key)

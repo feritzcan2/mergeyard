@@ -206,11 +206,14 @@ impl Pending {
                 .as_ref()
                 .is_some_and(|old| scope.same_settings(old))
     }
+    pub(crate) fn sequenced(&self) -> bool {
+        self.scope.as_ref().is_some_and(|s| s.remaining.started)
+    }
     pub(crate) fn renew(&mut self, now: Instant) {
         self.expires = now + assistant::SESSION_DURATION;
     }
     pub(crate) fn response(&self) -> Value {
-        json!({"id":self.id,"repo": self.scope.as_ref().map(|s| &s.repo),"change":self.change,"impact":self.impact})
+        json!({"id":self.id,"repo": self.scope.as_ref().map(|s| &s.repo),"change":self.change,"impact":self.impact, "later":self.scope.as_ref().map(|s|s.remaining.titles()).unwrap_or_default()})
     }
     pub(crate) fn workflow_draft(
         &self,
@@ -225,6 +228,7 @@ impl Pending {
         let mut flow = flow.clone();
         let old = self.scope.as_ref()?;
         scope.edited = old.edited.clone();
+        scope.remaining.clone_from(&old.remaining);
         scope.reworded = old.reworded;
         for step in &mut flow.steps {
             step.identity = None;
@@ -352,7 +356,7 @@ pub async fn apply(
     State(app): State<App>,
     Extension(actor): Extension<Access>,
     Json(request): Json<Apply>,
-) -> Result<StatusCode> {
+) -> Result<Response> {
     let key = (actor.device.clone(), request.repo);
     let mut pending = {
         let mut previews = app.previews.lock().unwrap();
@@ -379,7 +383,18 @@ pub async fn apply(
         true,
         Some(&pending.impact),
     )?;
-    Ok(StatusCode::NO_CONTENT)
+    if let Some(scope) = pending.scope.filter(|s| !s.remaining.is_empty()) {
+        // This response reports only the already approved change as applied.
+        let later = scope.remaining.titles().join(", ");
+        let result = match assistant::following(&app, &actor, scope).await {
+            Ok(next) => json!({"next":next}),
+            Err(reason) => {
+                json!({"notice": format!("Change saved. Not applied · {later}. {}",reason.1)})
+            }
+        };
+        return Ok(Json(result).into_response());
+    }
+    Ok(StatusCode::NO_CONTENT.into_response())
 }
 
 #[derive(Deserialize)]

@@ -8,7 +8,7 @@ use rusqlite::{OptionalExtension, Transaction};
 use serde::{Deserialize, Serialize};
 use serde_json::{Map, Value, json};
 
-#[derive(Serialize, Deserialize)]
+#[derive(Serialize, Deserialize, Clone)]
 #[serde(deny_unknown_fields)]
 pub struct Plan {
     entry: String,
@@ -71,7 +71,7 @@ fn new_step(tx: &Transaction<'_>, mut fields: Map<String, Value>) -> Result<Step
     Ok(step)
 }
 
-#[derive(Serialize, Deserialize, PartialEq)]
+#[derive(Serialize, Deserialize, PartialEq, Clone)]
 #[serde(rename_all = "camelCase")]
 pub enum Mode {
     Create,
@@ -79,7 +79,7 @@ pub enum Mode {
     Remove,
 }
 
-#[derive(Serialize, Deserialize)]
+#[derive(Serialize, Deserialize, Clone)]
 #[serde(rename_all = "camelCase")]
 pub enum View {
     Overview,
@@ -88,7 +88,7 @@ pub enum View {
     Workflow,
 }
 
-#[derive(Serialize, Deserialize)]
+#[derive(Serialize, Deserialize, Clone)]
 #[serde(tag = "kind", rename_all = "camelCase", deny_unknown_fields)]
 pub enum Intent {
     Project {
