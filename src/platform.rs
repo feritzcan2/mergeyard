@@ -99,7 +99,7 @@ pub async fn listen() -> io::Result<tokio::net::TcpListener> {
 }
 
 const TOOL_PATH: &str = "/opt/homebrew/bin:/usr/local/bin:/usr/bin:/bin:/usr/sbin:/sbin";
-fn lima_program() -> Option<PathBuf> {
+pub fn lima_program() -> Option<PathBuf> {
     use std::os::unix::fs::PermissionsExt;
     let packaged = env::current_exe()
         .ok()?
@@ -113,22 +113,6 @@ fn lima_program() -> Option<PathBuf> {
             p.metadata()
                 .is_ok_and(|m| m.is_file() && m.permissions().mode() & 0o111 != 0)
         })
-}
-pub fn runner_issue() -> Option<&'static str> {
-    if !virtualized() {
-        return Some(
-            "Command jobs need read and write access to /dev/kvm. Check the service account and restart its user session after group changes.",
-        );
-    }
-    if lima_program().is_none() {
-        return Some(
-            "Command jobs need executable limactl in ~/.local/bin or a system bin directory.",
-        );
-    }
-    if free_mib().is_some_and(|v| v < 8192) {
-        return Some("Free at least 8 GiB on the runner host before starting a VM.");
-    }
-    None
 }
 pub fn lima() -> tokio::process::Command {
     let program = lima_program().unwrap_or_else(|| PathBuf::from("limactl"));
@@ -268,10 +252,6 @@ pub fn resources() -> (u32, u32) {
             .unwrap_or(1);
         ((memory.unwrap_or_default() >> 30) as u32, cores as u32)
     })
-}
-pub fn capacity() -> usize {
-    let (ram, cpu) = resources();
-    crate::capacity::host_slots(ram, cpu)
 }
 
 pub fn private_value(key: &str) -> Option<String> {

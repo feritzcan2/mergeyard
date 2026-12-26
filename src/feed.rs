@@ -1,6 +1,6 @@
 // Expose only the package content endpoints of an administrator-selected V3
 // source. Credentials and redirect URLs are confined to this host process.
-use crate::{platform, review::setting};
+use crate::review::setting;
 use axum::{
     Json, Router,
     extract::{Path, State},
@@ -37,7 +37,7 @@ fn remember(key: String, tag: HeaderValue, body: Bytes) {
     }
     entries.push_back(Entry { key, tag, body });
 }
-use tokio::{process::Child, task::JoinHandle};
+use tokio::task::JoinHandle;
 #[derive(Clone)]
 struct Source {
     repo: String,
@@ -50,7 +50,7 @@ struct Source {
 pub struct Relay {
     pub address: String,
     server: JoinHandle<()>,
-    _tunnel: Child,
+    pub port: u16,
 }
 impl Drop for Relay {
     fn drop(&mut self) {
@@ -194,7 +194,7 @@ async fn index(State(s): State<Source>) -> Json<Value> {
         json!({"version":"3.0.0","resources":[{"@id":format!("{}/flat/",s.address),"@type":"PackageBaseAddress/3.0.0"}]}),
     )
 }
-pub async fn open(vm: &str, repo: &str) -> Result<Option<Relay>, String> {
+pub async fn open(repo: &str) -> Result<Option<Relay>, String> {
     if setting("MERGEYARD_NUGET_REPO").as_deref() != Some(repo) {
         return Ok(None);
     }
@@ -238,13 +238,12 @@ pub async fn open(vm: &str, repo: &str) -> Result<Option<Relay>, String> {
         .route(&format!("{path}/index.json"), get(index))
         .route(&format!("{path}/flat/{{*path}}"), get(package))
         .with_state(source);
-    let tunnel = platform::forward(vm, port).await?;
     let server = tokio::spawn(async move {
         let _ = axum::serve(listener, app).await;
     });
     Ok(Some(Relay {
         server,
-        _tunnel: tunnel,
+        port,
         address: format!("{address}/index.json"),
     }))
 }

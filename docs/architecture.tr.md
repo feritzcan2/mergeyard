@@ -141,6 +141,15 @@ Dış servis kesin koşullu yazımı desteklemiyorsa son kontrol ile gönderim a
 - Provider, GitHub ve Slack kimlikleri build ortamına verilmez. Özel NuGet kaynağı için host relay yalnız izinli kaynak ve paket okuma yollarına kısa süreli erişim sağlar. Yönlendirme, özel paketlerin başka kaynağa düşmesi, log sızıntısı ve erişim iptali test edilir.
 - Dış fork’ta komut ve Write varsayılan olarak engellenir. Kalıcı VM ve Docker daemon erişimi tüm guest’i etkileyebilir. Farklı güven düzeyleri arasında yalnız klasör ayırmak yeterli değildir. Güven değişiminde temiz imajdan yeniden oluşturma veya ayrı güven alanı gerekir. PR cache’i daha yetkili işe aktarılmaz.
 
+### Genişletilebilir runner mimarisi · P20
+
+Kullanıcı kararıyla P01–P19 kapsamına P20 eklendi. Workflow, çalıştırılacak işi ve gereksinimlerini belirler. Proje hangi yürütme ortamının kullanılacağını belirler. Bu sürümde yalnız Lima vardır. Yeni bir yöntem eklenirken aynı workflow tanımı, kuyruk ve onay kuralları korunur.
+
+- Runner yöneticisi sıra, kapasite ayırma, SHA doğrulama, iptal, deneme sonucu ve kalıcı kayıtları yönetir.
+- Yürütme katmanı ortamın uygunluğunu denetler, işi başlatır, temizler ve yarım kalan çalışmayı uzlaştırır. Makine sağlayıcısı yaşam döngüsü, kapasite, komut aktarımı ve tünelden sorumludur. Linux içindeki systemd izolasyonu, ölçüm ve temizlik, aynı koşulları sağlayan uzak makinelerde de kullanılabilir. Docker ve Kubernetes için systemd zorunluluğu yoktur. Proje ekranında yalnız Lima VM seçilebilir. Docker, Kubernetes, Remote Runner ve Local Process seçenekleri Coming next başlığında pasiftir. İş tanımına sağlayıcı token’ı girmez. Yürütme katmanı veritabanına veya yayın yetkisine sahip olmaz.
+- Remote Runner bir konum seçeneğidir. Yerel ya da uzak bir konum farklı yöntemlere ev sahipliği yapabilir. Testcontainers için Docker erişimi ayrı bir iş gereksinimidir. Docker, Kubernetes ve isteğe bağlı güvenilir yerel süreç yöntemleri ileride değerlendirilecek. Bir gereksinim karşılanamazsa iş açık bir nedenle bekler veya engellenir. Otomatik olarak host üzerinde komut çalıştırılmaz.
+- İkinci yöntem eklenmeden önce yöntem ve konum kimliği her etkin iş için kalıcı olmalı. Çalışan işin iptali ve kurtarılması aynı ortama gitmeli. Ortam değişiminde çalışan işler korunmalı.
+
 ### VM yaşam döngüsü ve kaynaklar
 
 İki platformda tek [Lima sürücüsü](https://lima-vm.io/docs/config/vmtype/) hedeflenir. Mac’te uyumlu cihazlarda VZ, Linux’ta QEMU/KVM doğrulanır. İlk hedef Apple Silicon ve Linux x86_64’tür. ARM üzerinde yalnız x86 imaj gerektiren testler ayrıca raporlanır. Uygun runner yoksa host shell veya eski iş container’ına sessiz geçiş yapılmaz. Docker Engine yalnız ihtiyaç duyan projelerde guest içinde Testcontainers ve Compose için kurulur.
@@ -247,6 +256,7 @@ Agent raporu hata kodu, kısa açıklama, kanıt referansı, etkilenen kaynak ve
 | P17 | 8 GiB VM, farklı iş boyutları ve yönetici sınırı | Bütçe ve üst sınır aşılmaz. Büyük iş aç kalmaz. Kuyruk nedeni görünür. |
 | P18 | Docker, sabit port, root kurulumu ve aynı branch’e iki yazar | Çakışan işler aynı anda çalışmaz. Bekleyen yazar güncel SHA’yı doğrular. Kilit döngüsü oluşmaz. |
 | P19 | Paralel restore, kirli cache ve motorun çökmesi | İşler birbirinin yazılabilir katmanını göremez. Kurtarma sonrası sahipsiz slot veya çift yayın kalmaz. |
+| P20 | Yürütme yönteminden bağımsız runner yönetimi | Aynı yönetici gerçek Lima ve test uygulamasıyla çalışır. İptal ve hata temizliği, kapasite, karantina ve yeniden başlatma korunur. Workflow’da yöntem seçimi yoktur. |
 
 ## 11. Claude Fable incelemesi ve karar kaydı
 

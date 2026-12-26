@@ -1,6 +1,5 @@
 use crate::{
-    capacity::{Budget, available},
-    platform,
+    capacity::{Budget, Limits},
     review::{GITHUB, endpoint, read, setting},
     store::{Job, Store, Trial},
 };
@@ -8,6 +7,48 @@ use reqwest::Client;
 use rusqlite::{OptionalExtension, params};
 use serde::Deserialize;
 use std::time::Duration;
+
+mod lima;
+mod linux;
+use lima::Lima as Active;
+enum Health {
+    Ready,
+    Wait(&'static str),
+    Broken(&'static str),
+}
+trait Machine: Send + Sync + 'static {
+    type Tunnel: Send;
+    const LIMITS: Limits;
+    fn capacity() -> usize;
+    fn health() -> Health;
+    fn start(name: &str) -> impl Future<Output = Result<(), String>> + Send;
+    fn stop(name: &str) -> impl Future<Output = bool> + Send;
+    fn run(
+        name: &str,
+        args: &[&str],
+        input: Vec<u8>,
+    ) -> impl Future<Output = Result<(i32, String), String>> + Send;
+    fn expose(name: &str, port: u16) -> impl Future<Output = Result<Self::Tunnel, String>> + Send;
+}
+pub fn issue() -> Option<&'static str> {
+    match Active::health() {
+        Health::Ready => None,
+        Health::Wait(s) | Health::Broken(s) => Some(s),
+    }
+}
+pub fn capacity() -> usize {
+    Active::capacity()
+}
+impl Task {
+    fn unit(&self) -> linux::Unit<'_> {
+        linux::Unit {
+            name: &self.vm,
+            id: self.job.id,
+            docker: self.docker,
+            budget: self.budget,
+        }
+    }
+}
 
 #[derive(Deserialize)]
 pub struct Request {
@@ -45,7 +86,7 @@ impl Store {
             None
         };
         if let Some(vm) = old.as_deref()
-            && !stop(vm).await
+            && !Active::stop(vm).await
         {
             return Ok(None);
         }
@@ -132,7 +173,7 @@ impl Store {
         };
         db.prepare(sql)?.query_map([], |r| r.get(0))?.collect()
     }
-    fn reserve(&self, vm: &str) -> rusqlite::Result<Option<Task>> {
+    fn reserve(&self, vm: &str, limits: Limits) -> rusqlite::Result<Option<Task>> {
         let mut db = self.0.lock().unwrap();
         let tx = db.transaction()?;
         let active=tx.prepare("SELECT memory,cpu,exclusive FROM reservations JOIN runs ON run=id JOIN runners USING(repo) WHERE vm=?")?
@@ -143,13 +184,13 @@ impl Store {
             [job.id],
             |r| r.get::<_, bool>(0),
         )?;
-        let budget = Budget::job(peak, setup || docker || exclusive);
+        let budget = limits.job(peak, setup || docker || exclusive);
         if failed {
             tx.execute("UPDATE runs SET state='Blocked',result='Runner is quarantined. Rebuild it before submitting a new job.' WHERE id=?",[job.id])?;
             tx.commit()?;
             return Ok(None);
         }
-        if !available(&active, budget, max) {
+        if !limits.available(&active, budget, max) {
             let reason = if budget.exclusive || active.iter().any(|b| b.exclusive) {
                 "Waiting for exclusive runner access"
             } else {
@@ -352,87 +393,15 @@ async fn archive(db: &Store, job: &Job) -> Result<(String, Vec<u8>), String> {
     }
     Ok((sha.to_owned(), bytes))
 }
-async fn start(name: &str) -> Result<(), String> {
-    if !platform::virtualized() {
-        return Err("Hardware virtualization is unavailable. Check KVM access.".into());
-    }
-    let exists = platform::lima_home().join(name).join("lima.yaml").is_file();
-    if exists {
-        platform::guest(&["start", "--tty=false", name], vec![]).await?;
-    } else {
-        let driver = if cfg!(target_os = "macos") {
-            "vz"
-        } else {
-            "qemu"
-        };
-        platform::guest(
-            &[
-                "start",
-                "--tty=false",
-                "--plain",
-                "--name",
-                name,
-                "--vm-type",
-                driver,
-                "--cpus=4",
-                "--memory=8",
-                "--disk=64",
-                "template:ubuntu-24.04",
-            ],
-            vec![],
-        )
-        .await?;
-    }
-    // Give each job its weighted share and lend idle CPU within the VM budget.
-    platform::guest(
-        &[
-            "shell",
-            "--workdir",
-            "/",
-            name,
-            "sudo",
-            "bash",
-            "-ec",
-            r#"set -eu
-printf '[Slice]\nCPUQuota=300%%\n' > /run/systemd/system/mergeyardjobs.slice
-systemctl daemon-reload
-systemctl start mergeyardjobs.slice
-"#,
-        ],
-        vec![],
-    )
-    .await?;
-    Ok(())
-}
-async fn execute(db: &Store, t: &Task) -> Result<(String, bool), String> {
+async fn execute<M: Machine>(db: &Store, t: &Task) -> Result<(String, bool), String> {
     let id = t.job.id;
     let name = t.vm.as_str();
 
     if t.setup {
         db.progress(id, "Installing Git, Docker, Compose and .NET 10.0.302")?;
-        return platform::guest(
-            &["shell", "--workdir", "/", name, "sudo", "bash", "-s"],
-            include_bytes!("../guest/setup.sh").to_vec(),
-        )
-        .await
-        .map(|out| (out, true));
+        return linux::setup::<M>(name).await.map(|out| (out, true));
     }
-    let disk = platform::guest(
-        &["shell", "--workdir", "/", name, "df", "-Pk", "/var/tmp"],
-        vec![],
-    )
-    .await?;
-    let free = disk
-        .lines()
-        .nth(1)
-        .and_then(|row| row.split_whitespace().nth(3))
-        .and_then(|v| v.parse::<u64>().ok())
-        .ok_or("Cannot measure runner workspace disk space.")?;
-    if free < 2 * 1024 * 1024 {
-        return Err(
-            "Runner workspace has less than 2 GiB free. Check disk use before retrying.".into(),
-        );
-    }
+    linux::disk::<M>(name).await?;
     db.progress(id, "Fetching the pull request commit")?;
     let (sha, mut input) = archive(db, &t.job).await?;
     db.0.lock()
@@ -479,9 +448,13 @@ async fn execute(db: &Store, t: &Task) -> Result<(String, bool), String> {
         db.progress(id, "Running configured command")?;
     }
     let relay = if writer.is_none() && command.is_empty() {
-        crate::feed::open(name, &t.job.repo).await?
+        crate::feed::open(&t.job.repo).await?
     } else {
         None
+    };
+    let _tunnel = match &relay {
+        Some(r) => Some(M::expose(name, r.port).await?),
+        None => None,
     };
     let feed = relay
         .as_ref()
@@ -504,72 +477,11 @@ async fn execute(db: &Store, t: &Task) -> Result<(String, bool), String> {
         Some(secret) if !secret.is_empty() => text.replace(secret, "[private-feed]"),
         _ => text,
     };
-    let unit = format!("mergeyard-{id}");
-    if t.docker {
-        platform::guest(
-            &[
-                "shell",
-                "--workdir",
-                "/",
-                name,
-                "sudo",
-                "/usr/local/sbin/mergeyard-network",
-            ],
-            vec![],
-        )
-        .await?;
-        platform::guest(&["shell","--workdir","/",name,"sudo","bash","-ec",r#"set -eu
-{ docker ps -aq; docker volume ls -q; docker network ls -q --filter type=custom; } | sort > "/run/$1.before""#,"snapshot",&unit],vec![]).await?;
-    }
-    let (code,out)=platform::guest_status(
-        &[
-            "shell",
-            "--workdir",
-            "/",
-            name,
-            "sudo",
-            "python3", "-I", "-c",include_str!("../guest/measure.py"),
-            "--expand-environment=no",
-            "--quiet",
-            "--pipe",
-            "--wait",
-            // Keep failed units until cleanup reads the systemd result.
-            "--unit",
-            &unit,
-            "-p",
-            "DynamicUser=yes",
-            "-p",
-            "PrivateTmp=yes",
-            "-p",if writer.is_some() || isolated_trial{"PrivateNetwork=yes"}else{"PrivateNetwork=no"},
-            "-p",
-            "ProtectHome=yes",
-            "-p","ProtectProc=invisible",
-            "-p",
-            "NoNewPrivileges=yes",
-            "-p",
-            &format!("MemoryMax={}M",if t.docker {3072} else {t.budget.memory}),
-            "-p","IPAddressDeny=10.0.0.0/8 172.16.0.0/12 192.168.0.0/16 169.254.0.0/16 fc00::/7 fe80::/10",
-            "-p",if t.docker{"SupplementaryGroups=docker"}else{"PrivateDevices=yes"},
-            "-p","ProtectKernelTunables=yes",
-            "-p",
-            &format!("CPUQuota={}%",if t.docker {150} else {300}),
-            "--slice=mergeyardjobs.slice",
-            "-p",&format!("CPUWeight={}",t.budget.cpu*100),
-            "-p",
-            "RuntimeMaxSec=1800",
-            "-p","TimeoutStopSec=5",
-            "-p",
-            "WorkingDirectory=/var/tmp",
-            "/bin/bash",
-            "-ec",
-            include_str!("../guest/test.sh"),
-            "test",
-            &target,
-            if writer.is_some() {"edit"}else{"run"},
-        ],
-        input,
-    )
-    .await.map_err(redact)?;
+    let (code, out) = t
+        .unit()
+        .execute::<M>(&target, writer.is_some(), isolated_trial, input)
+        .await
+        .map_err(redact)?;
     // A long-running check may have raced a push. Re-read before any
     // decision or draft can enter the next step.
     if step.is_some() && matches!(code, 0 | 10) {
@@ -594,70 +506,17 @@ async fn execute(db: &Store, t: &Task) -> Result<(String, bool), String> {
         )),
     }
 }
-async fn stop(vm: &str) -> bool {
-    matches!(
-        tokio::time::timeout(
-            Duration::from_secs(90),
-            platform::guest(&["stop", vm], vec![])
-        )
-        .await,
-        Ok(Ok(_))
-    )
-}
-async fn cleanup(t: &Task) -> Result<String, String> {
-    let script = r#"set -eu
-unit="$1"
-systemctl show "$unit" --property Result --value 2>/dev/null || true
-systemctl stop "$unit" 2>/dev/null || true
-case "$(systemctl show "$unit" --property ActiveState --value)" in inactive|failed) ;; *) exit 1 ;; esac
-systemctl reset-failed "$unit" 2>/dev/null || true
-if [[ -f "/run/$unit.peak" ]]; then
-    printf "working-set=%s\n" "$(cat "/run/$unit.peak")"
-    unlink "/run/$unit.peak"
-fi
-if [ "$2" = docker ]; then
-  for i in {1..75}; do
-    set -o pipefail
-    remaining=$({ docker ps -aq; docker volume ls -q; docker network ls -q --filter type=custom; } | sort | comm -13 "/run/${unit%.service}.before" -)
-    if [ -z "$remaining" ]; then exit 0; fi
-    sleep 1
-  done
-  echo "Remaining Docker resources: ${remaining:0:1024}" >&2
-  exit 1
-fi"#;
-    tokio::time::timeout(
-        Duration::from_secs(95),
-        platform::guest(
-            &[
-                "shell",
-                "--workdir",
-                "/",
-                &t.vm,
-                "sudo",
-                "bash",
-                "-ec",
-                script,
-                "cleanup",
-                &format!("mergeyard-{}.service", t.job.id),
-                if t.docker { "docker" } else { "normal" },
-            ],
-            vec![],
-        ),
-    )
-    .await
-    .unwrap_or_else(|_| Err("Cleanup timed out".into()))
-}
-async fn run_slot(db: Store, task: Task) -> bool {
+async fn run_slot<M: Machine>(db: Store, task: Task) -> bool {
     let id = task.job.id;
     let mut result = tokio::select! {
-      value=tokio::time::timeout(Duration::from_secs(2400),execute(&db,&task))=>value.unwrap_or_else(|_|Err("Runner timed out".into())),
+      value=tokio::time::timeout(Duration::from_secs(2400),execute::<M>(&db,&task))=>value.unwrap_or_else(|_|Err("Runner timed out".into())),
       _=async{while db.active(id){tokio::time::sleep(Duration::from_millis(200)).await}}=>Err("Cancelled".into())
     };
     let mut peak = None;
     let clean = if task.setup {
         result.is_ok()
     } else {
-        match cleanup(&task).await {
+        match task.unit().cleanup::<M>().await {
             Ok(status) => {
                 if let Ok((out, _)) = &mut result {
                     peak = status
@@ -668,8 +527,8 @@ async fn run_slot(db: Store, task: Task) -> bool {
                     }
                 }
                 if status.lines().any(|s| s.trim() == "oom-kill") {
-                    let _=db.0.lock().unwrap().execute("INSERT INTO limits(repo,peak) VALUES(?,4096) ON CONFLICT(repo) DO UPDATE SET peak=max(peak,4096)",[&task.job.repo]);
-                    result = Err(if task.docker || task.budget.memory == 6144 {
+                    let _=db.0.lock().unwrap().execute("INSERT INTO limits(repo,peak) VALUES(?,?) ON CONFLICT(repo) DO UPDATE SET peak=max(peak,excluded.peak)",params![task.job.repo,M::LIMITS.memory*2/3]);
+                    result = Err(if task.docker || task.budget.memory == M::LIMITS.memory {
                         "Memory limit reached at maximum capacity. Reduce the workload.".into()
                     } else {
                         "Memory limit reached. Retry to use the full job budget.".into()
@@ -700,21 +559,21 @@ async fn run_slot(db: Store, task: Task) -> bool {
     };
     db.complete(&task.job, value, answer).is_ok() && clean && saved
 }
-async fn machine(db: Store, vm: String) {
-    let Ok(Some(first)) = db.reserve(&vm) else {
+async fn machine<M: Machine>(db: Store, vm: String) {
+    let Ok(Some(first)) = db.reserve(&vm, M::LIMITS) else {
         return;
     };
     let mut jobs = tokio::task::JoinSet::new();
     let mut clean = true;
-    match tokio::time::timeout(Duration::from_secs(900), start(&vm)).await {
+    match tokio::time::timeout(Duration::from_secs(900), linux::start::<M>(&vm)).await {
         Ok(Ok(())) => {
-            jobs.spawn(run_slot(db.clone(), first));
+            jobs.spawn(run_slot::<M>(db.clone(), first));
         }
         other => {
             let message = if other.is_err() {
                 "VM start timed out"
             } else {
-                "VM startup failed. Check Lima, disk and virtualization."
+                "Runner startup failed. Check server health, disk and virtualization."
             };
             let _ = db.finish(&first.job, Err(("runner", message)));
             clean = false
@@ -723,10 +582,10 @@ async fn machine(db: Store, vm: String) {
     while !jobs.is_empty() {
         if clean
             && !crate::draining()
-            && platform::runner_issue().is_none()
-            && let Ok(Some(task)) = db.reserve(&vm)
+            && matches!(M::health(), Health::Ready)
+            && let Ok(Some(task)) = db.reserve(&vm, M::LIMITS)
         {
-            jobs.spawn(run_slot(db.clone(), task));
+            jobs.spawn(run_slot::<M>(db.clone(), task));
             continue;
         }
         tokio::select! {
@@ -734,16 +593,22 @@ async fn machine(db: Store, vm: String) {
            _=tokio::time::sleep(Duration::from_millis(300))=>{}
         }
     }
-    let stopped = stop(&vm).await;
+    let stopped = M::stop(&vm).await;
     let _ = db.stopped(&vm, stopped && clean);
 }
-pub async fn work(db: Store) {
+async fn reconcile<M: Machine>(db: &Store) {
     for vm in db.machines(true).unwrap_or_default() {
         let privileged=db.0.lock().unwrap().query_row("SELECT EXISTS(SELECT 1 FROM reservations JOIN runs ON run=id JOIN runners USING(repo) WHERE vm=? AND exclusive AND (run IN (SELECT run FROM docker_jobs) OR run IN (SELECT run FROM commands WHERE setup)))",[&vm],|r|r.get::<_,bool>(0)).unwrap_or(true);
-        let stopped = stop(&vm).await;
+        let stopped = M::stop(&vm).await;
         let _ = db.stopped(&vm, stopped && !privileged);
     }
-    let capacity = platform::capacity();
+}
+pub async fn work(db: Store) {
+    schedule::<Active>(db).await
+}
+async fn schedule<M: Machine>(db: Store) {
+    reconcile::<M>(&db).await;
+    let capacity = M::capacity();
     let mut running = std::collections::HashMap::<String, tokio::task::JoinHandle<()>>::new();
     loop {
         running.retain(|_, handle| !handle.is_finished());
@@ -753,7 +618,12 @@ pub async fn work(db: Store) {
             }
             return;
         }
-        let issue = platform::runner_issue();
+        let health = M::health();
+        let issue = if let Health::Wait(reason) = health {
+            Some(reason)
+        } else {
+            None
+        };
         if db.wait_for_host(issue).is_err() || issue.is_some() {
             tokio::time::sleep(Duration::from_secs(2)).await;
             continue;
@@ -762,18 +632,15 @@ pub async fn work(db: Store) {
             if running.contains_key(&vm) {
                 continue;
             }
-            if capacity == 0 {
-                let _ = db.no_capacity(
-                    &vm,
-                    "Insufficient host memory. This VM needs 8 GiB plus host reserve.",
-                );
+            if let Health::Broken(reason) = health {
+                let _ = db.no_capacity(&vm, reason);
                 continue;
             }
             if running.len() >= capacity {
-                let _=db.0.lock().unwrap().execute("UPDATE runs SET result='Waiting for 8 GiB host capacity' WHERE state='Queued' AND repo=(SELECT repo FROM runners WHERE vm=?) AND id IN(SELECT run FROM commands) AND result IS NOT 'Waiting for 8 GiB host capacity'",[vm]);
+                let _=db.0.lock().unwrap().execute("UPDATE runs SET result='Waiting for host capacity' WHERE state='Queued' AND repo=(SELECT repo FROM runners WHERE vm=?) AND id IN(SELECT run FROM commands) AND result IS NOT 'Waiting for host capacity'",[vm]);
                 continue;
             }
-            running.insert(vm.clone(), tokio::spawn(machine(db.clone(), vm)));
+            running.insert(vm.clone(), tokio::spawn(machine::<M>(db.clone(), vm)));
         }
         tokio::time::sleep(Duration::from_millis(300)).await
     }
@@ -835,7 +702,14 @@ mod tests {
                 .unwrap()
                 .is_empty()
         );
-        assert_eq!(db.reserve("probe").unwrap().unwrap().job.number, 1);
+        assert_eq!(
+            db.reserve("probe", Active::LIMITS)
+                .unwrap()
+                .unwrap()
+                .job
+                .number,
+            1
+        );
     }
     #[test]
     fn no_capacity_does_not_quarantine_or_mark_unprepared_vm_ready() {
@@ -869,21 +743,117 @@ mod tests {
             )
             .unwrap();
         }
-        let first = db.reserve("test").unwrap().unwrap();
-        let second = db.reserve("test").unwrap().unwrap();
-        assert!(db.reserve("test").unwrap().is_none());
+        let first = db.reserve("test", Active::LIMITS).unwrap().unwrap();
+        let second = db.reserve("test", Active::LIMITS).unwrap().unwrap();
+        assert!(db.reserve("test", Active::LIMITS).unwrap().is_none());
         db.cancel(first.job.id).unwrap();
-        assert!(db.reserve("test").unwrap().is_none());
+        assert!(db.reserve("test", Active::LIMITS).unwrap().is_none());
         db.release(&first, None).unwrap();
-        let third = db.reserve("test").unwrap().unwrap();
-        assert!(db.reserve("test").unwrap().is_none());
+        let third = db.reserve("test", Active::LIMITS).unwrap().unwrap();
+        assert!(db.reserve("test", Active::LIMITS).unwrap().is_none());
         for task in [second, third] {
             db.release(&task, None).unwrap()
         }
-        let docker = db.reserve("test").unwrap().unwrap();
+        let docker = db.reserve("test", Active::LIMITS).unwrap().unwrap();
         assert!(docker.docker);
-        assert!(db.reserve("test").unwrap().is_none());
+        assert!(db.reserve("test", Active::LIMITS).unwrap().is_none());
         db.release(&docker, None).unwrap();
-        assert_eq!(db.reserve("test").unwrap().unwrap().job.number, 5)
+        assert_eq!(
+            db.reserve("test", Active::LIMITS)
+                .unwrap()
+                .unwrap()
+                .job
+                .number,
+            5
+        )
+    }
+}
+
+#[cfg(test)]
+mod machine_tests {
+    use super::*;
+    struct Fake;
+    impl Machine for Fake {
+        type Tunnel = ();
+        const LIMITS: Limits = Limits {
+            memory: 3072,
+            cpu: 1,
+        };
+        fn capacity() -> usize {
+            1
+        }
+        fn health() -> Health {
+            Health::Ready
+        }
+        async fn start(_: &str) -> Result<(), String> {
+            Ok(())
+        }
+        async fn stop(name: &str) -> bool {
+            name != "stuck"
+        }
+        async fn expose(_: &str, _: u16) -> Result<(), String> {
+            Err("No tunnel".into())
+        }
+        async fn run(name: &str, args: &[&str], _: Vec<u8>) -> Result<(i32, String), String> {
+            if args.contains(&"cleanup") {
+                assert!(args.contains(&"mergeyard-1.service"));
+                return Ok((if name == "dirty" { 1 } else { 0 }, String::new()));
+            }
+            if args.contains(&"df") {
+                return std::future::pending().await;
+            }
+            assert!(args.contains(&"bash"));
+            Ok((0, String::new()))
+        }
+    }
+    fn queue(name: &str, setup: bool) -> Store {
+        let db = Store::init(rusqlite::Connection::open_in_memory().unwrap()).unwrap();
+        let c = db.0.lock().unwrap();
+        c.execute_batch("INSERT INTO projects VALUES('a/b',0); INSERT INTO runs(repo,number,request,state) VALUES('a/b',1,'one','Queued');").unwrap();
+        c.execute("INSERT INTO runners VALUES('a/b',?,'Stopped')", [name])
+            .unwrap();
+        c.execute("INSERT INTO commands VALUES(1,?)", [setup])
+            .unwrap();
+        drop(c);
+        db
+    }
+    #[tokio::test]
+    async fn manager_runs_setup_and_reconciles_crashes() {
+        let db = queue("clean", true);
+        machine::<Fake>(db.clone(), "clean".into()).await;
+        assert_eq!(db.snapshot(None).unwrap()["runs"][0]["state"], "Done");
+        for (name, setup, expected) in [
+            ("clean", false, "Stopped"),
+            ("clean", true, "Failed"),
+            ("stuck", false, "Failed"),
+        ] {
+            let db = queue(name, setup);
+            let task = db.reserve(name, Fake::LIMITS).unwrap().unwrap();
+            assert_eq!(task.budget.memory, 3072);
+            reconcile::<Fake>(&db).await;
+            assert_eq!(
+                db.snapshot(None).unwrap()["projects"][0]["runner"],
+                expected
+            );
+        }
+    }
+    #[tokio::test]
+    async fn cancellation_waits_for_cleanup_and_quarantines_only_on_failure() {
+        for (name, expected) in [("clean", "Stopped"), ("dirty", "Failed")] {
+            let db = queue(name, false);
+            let job = tokio::spawn(machine::<Fake>(db.clone(), name.into()));
+            tokio::time::timeout(Duration::from_secs(2), async {
+                while db.machines(true).unwrap().is_empty() {
+                    tokio::task::yield_now().await
+                }
+                assert!(db.cancel(1).unwrap());
+                job.await.unwrap();
+            })
+            .await
+            .unwrap();
+            let snap = db.snapshot(None).unwrap();
+            assert_eq!(snap["runs"][0]["state"], "Cancelled");
+            assert_eq!(snap["projects"][0]["runner"], expected);
+        }
     }
 }
