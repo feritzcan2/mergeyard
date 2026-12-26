@@ -1,7 +1,7 @@
 //! Named, flat JSON values. Only the declared data accompanies a report;
 //! the report itself remains the sole candidate for publication.
 use super::{Flow, Step, StepKind, inputs::redact};
-use crate::review::Issue;
+use crate::{changes, review::Issue};
 use serde::{Deserialize, Deserializer, Serialize, de};
 use serde_json::Value;
 use std::collections::BTreeMap;
@@ -55,6 +55,57 @@ where
         }
     }
     d.deserialize_map(Unique(std::marker::PhantomData))
+}
+
+// Keep the write-time restriction in sync with masking of archived results.
+fn credential_name(name: &str) -> bool {
+    matches!(
+        name.to_ascii_lowercase().replace(['_', '-'], "").as_str(),
+        "authorization"
+            | "password"
+            | "pwd"
+            | "token"
+            | "apikey"
+            | "secret"
+            | "accountkey"
+            | "privatekey"
+            | "sharedaccesssignature"
+    )
+}
+
+// Check only declarations being written. Links have already been resolved from
+// their own definitions. Older versions must still decode, run and redact.
+pub(super) fn check_names(
+    steps: &[Step],
+    previous: impl FnOnce() -> rusqlite::Result<Option<Vec<Step>>>,
+) -> changes::Result<()> {
+    let mut reserved = Vec::new();
+    for step in steps {
+        if step.has_origin() || step.subflow.is_some() {
+            continue;
+        }
+        for (name, kind) in &step.outputs {
+            if credential_name(name) {
+                reserved.push((step, name, kind));
+            }
+        }
+    }
+    if reserved.is_empty() {
+        return Ok(());
+    }
+    let previous = previous()?.unwrap_or_default();
+    for (step, name, kind) in reserved {
+        if !previous
+            .iter()
+            .any(|old| old.id == step.id && old.outputs.get(name) == Some(kind))
+        {
+            return Err(changes::Problem::invalid(format!(
+                "Output “{name}” in “{}” uses a reserved credential name. Text under this name is always redacted. Rename the field to describe a non-sensitive result.",
+                step.name
+            )));
+        }
+    }
+    Ok(())
 }
 
 impl Step {
@@ -142,21 +193,7 @@ pub(super) fn validate(schema: &Schema, data: &mut Data, secrets: &[String]) -> 
             return false;
         }
         if let Value::String(text) = value {
-            // A structured key and its value no longer appear on the same line.
-            // Apply the same secret indicators as for the plain-text report.
-            let label = name.to_ascii_lowercase().replace(['_', '-'], "");
-            if matches!(
-                label.as_str(),
-                "authorization"
-                    | "password"
-                    | "pwd"
-                    | "token"
-                    | "apikey"
-                    | "secret"
-                    | "accountkey"
-                    | "privatekey"
-                    | "sharedaccesssignature"
-            ) {
+            if credential_name(name) {
                 *text = "[redacted]".into();
             } else {
                 *text = redact(std::mem::take(text), secrets);
@@ -230,6 +267,34 @@ mod tests {
         s.agent = StepKind::Read;
         s.outputs.insert("extra".into(), OutputType::Boolean);
         assert!(!s.valid_outputs());
+    }
+
+    #[test]
+    fn new_names_follow_the_exact_masking_rule_and_old_fields_keep_their_types() {
+        for name in [
+            "authorization",
+            "Pass_Word",
+            "pwd",
+            "To-KeN",
+            "API_Key",
+            "secret",
+            "account-Key",
+            "PrivateKey",
+            "shared_access_signature",
+        ] {
+            let old = step(json!({name: "string"}));
+            let steps = std::slice::from_ref(&old);
+            assert!(check_names(steps, || Ok(None)).is_err(), "{name}");
+            assert!(check_names(steps, || Ok(Some(vec![old.clone()]))).is_ok());
+            let mut data = Data::from([(name.to_owned(), json!("hidden"))]);
+            assert!(validate(&old.outputs, &mut data, &[]));
+            assert_eq!(data[name], "[redacted]");
+            let changed = step(json!({name: "number"}));
+            assert!(check_names(&[changed], || Ok(Some(vec![old]))).is_err());
+        }
+        let safe =
+            step(json!({"tokenCount":"number","has_secret":"boolean","passwordPolicy":"string"}));
+        assert!(check_names(&[safe], || panic!("ordinary names need no database lookup")).is_ok());
     }
 
     #[test]

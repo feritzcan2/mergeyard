@@ -95,6 +95,14 @@ impl Edit {
     pub(crate) fn write(&mut self, tx: &Transaction<'_>, impact: &mut Impact) -> Result<()> {
         let body = if let Some(flow) = &mut self.flow {
             resolve(tx, &self.name, flow, true)?;
+            super::outputs::check_names(&flow.steps, || {
+                tx.query_row(
+                    "SELECT body FROM subflows WHERE name=? AND version=? AND body IS NOT NULL",
+                    (&self.name, self.version),
+                    |r| Ok(decode(r.get(0)?)?.steps),
+                )
+                .optional()
+            })?;
             let body = serde_json::to_string(flow).unwrap();
             impact.dependencies.push(crate::edits::fingerprint(&body));
             // The same reviewed edit is resolved again during application.

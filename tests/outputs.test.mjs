@@ -3,6 +3,7 @@ import assert from "node:assert/strict";
 import { firstTrial } from "./first-fixture.mjs";
 import { assistantServer } from "./assistant-fixture.mjs";
 import { addAgent } from "./fixture.mjs";
+import { until } from "./subscription-fixture.mjs";
 
 const outputs = {
   band: "string",
@@ -263,4 +264,167 @@ test("P25 · standalone trials stay isolated and publication includes only the a
   assert.equal(api.posts.length, 1);
   assert.match(api.posts[0].body, /Evidence 1/);
   assert.doesNotMatch(api.posts[0].body, /private-|internal/);
+});
+
+test("P25B · reject credential names on new workflows, saved steps and subflows before approval", async (t) => {
+  const api = await assistantServer(t),
+    repo = "org/outputs";
+  await api.call("projects", { repo });
+  const actor = await addAgent(api, api.cookie);
+  const local = (outputs) => graph([read(actor, "summary", { outputs })]);
+  const error = await api.call(
+    "workflows",
+    {
+      repo,
+      version: 0,
+      flow: local({ API_Key: "string" }),
+    },
+    400,
+  );
+  assert.match(error.error, /API_Key.*summary.*always redacted.*Rename/);
+  api.suggest("Save a step", {
+    kind: "savedStep",
+    name: "Metrics",
+    mode: "create",
+    fields: { agent: "read", actor, outputs: { token: "number" } },
+  });
+  assert.match(
+    (await api.ask(repo, "Save a step", 400)).error,
+    /token.*Metrics.*reserved credential/,
+  );
+  api.suggest("Save a subflow", {
+    kind: "subflow",
+    name: "Measure",
+    mode: "create",
+    flow: local({ PassWord: "boolean" }),
+  });
+  assert.match(
+    (await api.ask(repo, "Save a subflow", 400)).error,
+    /PassWord.*reserved credential/,
+  );
+  assert.equal(
+    api.sql(
+      "SELECT count(*) FROM profiles UNION ALL SELECT count(*) FROM subflows UNION ALL SELECT count(*) FROM workflows",
+    ),
+    "0\n0\n0",
+  );
+  await api.call("workflows", {
+    repo,
+    version: 0,
+    flow: local({ tokenCount: "number", has_secret: "boolean" }),
+  });
+});
+
+test("P25B · archived output names still redact on a pinned trial and linked definitions can be reused", async (t) => {
+  const repo = "org/legacy";
+  const pr = {
+    number: 7,
+    title: "Test",
+    state: "open",
+    draft: false,
+    changed_files: 1,
+    head: { sha: "abc", repo: { full_name: repo } },
+    base: { sha: "def", ref: "main" },
+  };
+  const api = await assistantServer(
+    t,
+    (req, res) =>
+      res.end(
+        JSON.stringify(
+          req.url.includes("/files?")
+            ? [{ filename: "file", patch: "+line" }]
+            : pr,
+        ),
+      ),
+    () => ({ answer: true, report: "Done", data: { token: "fixture-hidden" } }),
+  );
+  await api.call("projects", { repo });
+  const actor = await addAgent(api, api.cookie);
+  const start = {
+    id: "start",
+    name: "Start",
+    agent: "approval",
+    instructions: "Continue?",
+    yes: "summary",
+  };
+  const summary = read(actor, "summary", {
+    outputs: { tag: "string" },
+    yes: "route",
+  });
+  const route = check([rule("tag", "open")]);
+  await api.call("workflows", {
+    repo,
+    version: 0,
+    flow: graph([start, summary, route], "start"),
+  });
+
+  // Simulate records persisted before credential names were reserved.
+  api.sql(`
+    UPDATE workflows SET body=replace(body, '"tag"', '"token"');
+    INSERT INTO profiles SELECT 'Legacy',1,json_object(
+      'id','profile','name','Legacy','agent','read','actor',id,
+      'outputs',json('{"token":"string"}')) FROM agents;
+    INSERT INTO subflows SELECT 'Legacy checks',1,body FROM workflows;
+  `);
+  const original = api.sql("SELECT body FROM workflows WHERE version=1");
+  const { id } = await api.call(
+    "workflow-trials",
+    { repo, version: 1, number: 7, key: crypto.randomUUID(), accounts: [] },
+    200,
+  );
+  const flow = JSON.parse(original);
+  flow.steps[0].instructions = "Updated gate";
+  await api.call("workflows", { repo, version: 1, flow });
+  flow.steps[1].outputs.secret = "string";
+  assert.match(
+    (await api.call("workflows", { repo, version: 2, flow }, 400)).error,
+    /secret.*reserved credential/,
+  );
+  const linked = read(actor, "imported", {
+    origin: { name: "Legacy", version: 1, linked: true },
+  });
+  await api.call("workflows", {
+    repo,
+    version: 2,
+    flow: graph([linked], "imported"),
+  });
+  assert.deepEqual(
+    JSON.parse((await api.snapshot()).projects[0].graph).steps[0].outputs,
+    { token: "string" },
+  );
+  api.suggest("Change saved instructions", {
+    kind: "savedStep",
+    mode: "update",
+    name: "Legacy",
+    fields: { instructions: "Review the changes." },
+  });
+  await api.apply((await api.ask(repo, "Change saved instructions")).preview);
+  const update = {
+    kind: "subflow",
+    mode: "update",
+    name: "Legacy checks",
+    flow: graph([read(actor, "summary", { outputs: { token: "string" } })]),
+  };
+  api.suggest("Simplify legacy checks", update);
+  await api.apply((await api.ask(repo, "Simplify legacy checks")).preview);
+  update.flow.steps[0].outputs.token = "boolean";
+  api.suggest("Change the type", update);
+  assert.match(
+    (await api.ask(repo, "Change the type", 400)).error,
+    /token.*reserved credential/,
+  );
+
+  await api.call("runs/" + id + "/answer", { sha: "abc", yes: true });
+  await until(async () => (await api.snapshot()).runs[0]?.state === "Blocked");
+  const { runs } = await api.snapshot();
+  assert.equal(runs[0].step, "route");
+  assert.equal(runs[0].answer, null);
+  assert.match(runs[0].result, /redacted/);
+  assert.deepEqual(runs[1].data, { token: "[redacted]" });
+  assert.equal(api.sql("SELECT body FROM workflows WHERE version=1"), original);
+  assert.equal(api.sql("SELECT count(*) FROM bindings WHERE workflow=1"), "3");
+  assert.doesNotMatch(
+    api.sql("SELECT data FROM step_outputs"),
+    /fixture-hidden/,
+  );
 });
