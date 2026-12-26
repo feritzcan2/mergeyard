@@ -21,7 +21,7 @@ pub(crate) struct Link {
     pub inputs: Vec<String>,
 }
 
-#[derive(Serialize, Deserialize)]
+#[derive(Clone, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub(crate) struct Edit {
     pub name: String,

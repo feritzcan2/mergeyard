@@ -2,7 +2,7 @@
 use crate::{
     agents,
     changes::{Change, Problem, Result},
-    workflow::{Flow, Merge, Step, StepKind},
+    workflow::{Flow, Merge, Step, StepKind, subflows},
 };
 use rusqlite::{OptionalExtension, Transaction};
 use serde::{Deserialize, Serialize};
@@ -21,10 +21,108 @@ pub struct Plan {
     steps: Vec<Map<String, Value>>,
 }
 
+impl Plan {
+    fn expand(self, tx: &Transaction<'_>, allow_calls: bool) -> Result<Flow> {
+        let mut steps = Vec::new();
+        for fields in self.steps {
+            if !allow_calls && fields.contains_key("subflow") {
+                return Err(Problem::invalid(
+                    "A subflow can use saved steps, but cannot call another subflow.",
+                ));
+            }
+            let block = expand_step(tx, fields)?;
+            ensure_new_ids(&steps, &block)?;
+            steps.extend(block);
+        }
+        Ok(Flow {
+            entry: self.entry,
+            merged: self.merged,
+            steps,
+        })
+    }
+}
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct Call {
+    id: String,
+    subflow: String,
+    yes: Option<String>,
+    no: Option<String>,
+    #[serde(default)]
+    inputs: Vec<String>,
+}
+
+fn expand_step(tx: &Transaction<'_>, fields: Map<String, Value>) -> Result<Vec<Step>> {
+    if !fields.contains_key("subflow") {
+        return Ok(vec![new_step(tx, fields)?]);
+    }
+    let call: Call = serde_json::from_value(Value::Object(fields)).map_err(|_| {
+        Problem::invalid(
+            "Use an ID, a shared subflow name and optional yes, no and inputs for a call.",
+        )
+    })?;
+    subflows::expand(tx, &call.subflow, &call.id, call.yes, call.no, call.inputs)
+}
+fn ensure_new_ids(current: &[Step], block: &[Step]) -> Result<()> {
+    if current.len() + block.len() > 32 {
+        return Err(Problem::invalid(
+            "The workflow exceeds 32 steps after expanding its subflows.",
+        ));
+    }
+    if let Some(duplicate) = block
+        .iter()
+        .find(|step| current.iter().any(|s| s.id == step.id))
+    {
+        return Err(Problem::invalid(format!(
+            "Step ID already in use: {}.",
+            duplicate.id
+        )));
+    }
+    Ok(())
+}
+fn linked_error(call: &subflows::Link) -> Problem {
+    Problem::invalid(format!(
+        "This step belongs to subflow “{}”. Edit the shared definition, change the call's exits, or detach the call first.",
+        call.name
+    ))
+}
+
+// Replace the whole expansion rather than overwriting a single member.
+fn change_call(tx: &Transaction<'_>, flow: &mut Flow, link: subflows::Link) -> Result<usize> {
+    let pos = flow
+        .steps
+        .iter()
+        .position(|s| {
+            s.subflow
+                .as_ref()
+                .is_some_and(|l| l.instance == link.instance)
+        })
+        .ok_or_else(invalid)?;
+    let block = subflows::expand(
+        tx,
+        &link.name,
+        &link.instance,
+        link.yes,
+        link.no,
+        link.inputs,
+    )?;
+    flow.steps.retain(|s| {
+        s.subflow
+            .as_ref()
+            .is_none_or(|l| l.instance != link.instance)
+    });
+    let after = pos + block.len();
+    flow.steps.splice(pos..pos, block);
+    Ok(after)
+}
+
 // A reference to a saved step is resolved locally, including its type. The
 // assistant never has to guess a version, agent id or shared instructions.
 fn new_step(tx: &Transaction<'_>, mut fields: Map<String, Value>) -> Result<Step> {
-    if fields.contains_key("origin") || fields.contains_key("identity") {
+    if fields.contains_key("origin")
+        || fields.contains_key("identity")
+        || fields.contains_key("subflow")
+    {
         return Err(invalid());
     }
     let mut step = if let Some(saved) = fields.remove("saved") {
@@ -143,6 +241,11 @@ pub enum Intent {
         name: String,
         rename: Option<String>,
         fields: Option<Map<String, Value>>,
+    },
+    Subflow {
+        mode: Mode,
+        name: String,
+        flow: Option<Plan>,
     },
     SavedStep {
         mode: Mode,
@@ -388,7 +491,10 @@ impl Intent {
         if repo == super::WORKSPACE
             && !matches!(
                 action,
-                Self::CreateProject { .. } | Self::Agent { .. } | Self::SavedStep { .. }
+                Self::CreateProject { .. }
+                    | Self::Agent { .. }
+                    | Self::SavedStep { .. }
+                    | Self::Subflow { .. }
             )
         {
             return Err(Problem::invalid(
@@ -436,15 +542,7 @@ impl Intent {
             Self::Inspect { .. } => unreachable!(),
             Self::Workflow { flow } => {
                 let (version, _) = workflow(tx, repo)?;
-                let flow = Flow {
-                    entry: flow.entry,
-                    merged: flow.merged,
-                    steps: flow
-                        .steps
-                        .into_iter()
-                        .map(|s| new_step(tx, s))
-                        .collect::<Result<_>>()?,
-                };
+                let flow = flow.expand(tx, true)?;
                 if let [s] = flow.steps.as_slice() {
                     scope.edited = Some(s.id.clone());
                 }
@@ -456,15 +554,10 @@ impl Intent {
             }
             Self::NewStep { step } => {
                 let (version, mut flow, replacement) = base()?;
-                let step = new_step(tx, step)?;
-                if flow.steps.iter().any(|s| s.id == step.id) {
-                    return Err(Problem::invalid(format!(
-                        "Step ID already in use: {}.",
-                        step.id
-                    )));
-                }
-                scope.edited = Some(step.id.clone());
-                flow.steps.push(step);
+                let block = expand_step(tx, step)?;
+                ensure_new_ids(&flow.steps, &block)?;
+                scope.edited = Some(block[0].id.clone());
+                flow.steps.extend(block);
                 Change::Workflow {
                     version,
                     flow,
@@ -478,27 +571,55 @@ impl Intent {
             } => {
                 let (version, mut flow, replacement) = base()?;
                 let i = resolve(&flow, &after)?;
-                let mut step = new_step(tx, step)?;
-                if flow.steps.iter().any(|s| s.id == step.id)
-                    || step.no.is_some()
-                    || step.yes.is_some()
-                    || step.retry.is_some()
+                let mut fields = step;
+                if ["yes", "no", "retry"]
+                    .iter()
+                    .any(|key| fields.get(*key).is_some_and(|v| !v.is_null()))
                 {
-                    return Err(invalid());
+                    return Err(Problem::invalid(
+                        "An inserted step inherits the existing route. Connect its other paths in a separate edit.",
+                    ));
                 }
-                scope.edited = Some(step.id.clone());
-                if let Some(c) = &mut step.condition {
+                if let Some(Value::Array(inputs)) = fields.get_mut("inputs") {
+                    for source in inputs {
+                        *source = json!(
+                            flow.steps[resolve(&flow, source.as_str().ok_or_else(invalid)?)?].id
+                        );
+                    }
+                }
+                let id = fields
+                    .get("id")
+                    .and_then(Value::as_str)
+                    .ok_or_else(invalid)?
+                    .to_owned();
+                let mut pos = i + 1;
+                // The caller's exit is distinct from a linked entry step's own path.
+                let displaced = if let Some(mut call) = flow.steps[i].subflow.clone() {
+                    if flow.steps[i].id != call.instance {
+                        return Err(linked_error(&call));
+                    }
+                    let target = match branch {
+                        Branch::Yes => &mut call.yes,
+                        Branch::No => &mut call.no,
+                    };
+                    let old = target.replace(id.clone());
+                    pos = change_call(tx, &mut flow, call)?;
+                    old
+                } else {
+                    branch.link(&mut flow.steps[i]).replace(id.clone())
+                };
+                fields.insert("yes".into(), json!(displaced));
+                let mut block = expand_step(tx, fields)?;
+                ensure_new_ids(&flow.steps, &block)?;
+                if block[0].subflow.is_none()
+                    && let Some(c) = &mut block[0].condition
+                {
                     for source in c.sources_mut() {
                         *source = flow.steps[resolve(&flow, source)?].id.clone();
                     }
                 }
-                for input in &mut step.inputs {
-                    *input = flow.steps[resolve(&flow, input)?].id.clone();
-                }
-                // Preserve the displaced route. The model never needs to know
-                // the id or the body of the previous destination.
-                step.yes = branch.link(&mut flow.steps[i]).replace(step.id.clone());
-                flow.steps.insert(i + 1, step);
+                scope.edited = Some(id);
+                flow.steps.splice(pos..pos, block);
                 Change::Workflow {
                     version,
                     flow,
@@ -508,7 +629,8 @@ impl Intent {
             Self::Detach { name } => {
                 let (version, mut flow, replacement) = base()?;
                 let i = resolve(&flow, &name)?;
-                if !flow.steps[i].detach() {
+                let id = flow.steps[i].id.clone();
+                if !subflows::detach(&mut flow, &id) && !flow.steps[i].detach() {
                     return Err(Problem::invalid("This step is already local."));
                 }
                 scope.edited = Some(flow.steps[i].id.clone());
@@ -522,7 +644,22 @@ impl Intent {
                 let (version, mut flow, replacement) = base()?;
                 let i = resolve(&flow, &name)?;
                 let mut drop = flow.steps.remove(i);
-                let next = keep.link(&mut drop).take();
+                let next = if let Some(call) = &drop.subflow {
+                    if drop.id != call.instance {
+                        return Err(linked_error(call));
+                    }
+                    flow.steps.retain(|s| {
+                        s.subflow
+                            .as_ref()
+                            .is_none_or(|l| l.instance != call.instance)
+                    });
+                    match keep {
+                        Branch::Yes => call.yes.clone(),
+                        Branch::No => call.no.clone(),
+                    }
+                } else {
+                    keep.link(&mut drop).take()
+                };
                 if let Some(id) = &next {
                     scope.edited = Some(id.clone());
                 }
@@ -530,6 +667,18 @@ impl Intent {
                     for edge in [&mut s.yes, &mut s.no] {
                         if edge.as_ref() == Some(&drop.id) {
                             *edge = next.clone();
+                        }
+                    }
+                    if let Some(link) = &mut s.subflow {
+                        for edge in [&mut link.yes, &mut link.no] {
+                            if edge.as_ref() == Some(&drop.id) {
+                                *edge = next.clone();
+                            }
+                        }
+                    }
+                    for edge in s.branches.iter_mut().chain(&mut s.join) {
+                        if *edge == drop.id {
+                            *edge=next.clone().ok_or_else(|| Problem::invalid("Reconnect parallel branches and their join before removing this step."))?;
                         }
                     }
                 }
@@ -576,7 +725,7 @@ impl Intent {
                 let (version, mut flow, replacement) = base()?;
                 let i = resolve(&flow, &name)?;
                 if fields.is_empty()
-                    || ["id", "identity", "origin"]
+                    || ["id", "identity", "origin", "subflow"]
                         .iter()
                         .any(|key| fields.contains_key(*key))
                 {
@@ -609,6 +758,26 @@ impl Intent {
                     fields.get_mut("retry").and_then(|v| v.get_mut("target"))
                 {
                     *target = flow.steps[resolve(&flow, target)?].id.clone();
+                }
+                if let Some(link) = flow.steps[i].subflow.clone() {
+                    if link.instance != flow.steps[i].id
+                        || fields
+                            .keys()
+                            .any(|k| !matches!(k.as_str(), "yes" | "no" | "inputs"))
+                    {
+                        return Err(linked_error(&link));
+                    }
+                    let data_id = link.instance.clone();
+                    let mut data = json!(link);
+                    data.as_object_mut().unwrap().extend(fields);
+                    let link = serde_json::from_value(data).map_err(|_| invalid())?;
+                    change_call(tx, &mut flow, link)?;
+                    scope.edited = Some(data_id);
+                    return Ok(Some(Change::Workflow {
+                        version,
+                        flow,
+                        replacement,
+                    }));
                 }
                 let step = &mut flow.steps[i];
                 if step.has_origin()
@@ -691,6 +860,33 @@ impl Intent {
                 }
                 let edit = json!({"id":old.as_ref().map(|r|&r.0),"name":rename.unwrap_or(name),"version":old.as_ref().map_or(0,|r|r.1),"remove":mode==Mode::Remove,"agent":body});
                 Change::Agent(serde_json::from_value::<agents::Edit>(edit).map_err(|_| invalid())?)
+            }
+            Self::Subflow { mode, name, flow } => {
+                let current = tx
+                    .query_row(
+                        "SELECT version FROM subflows WHERE name=? AND body IS NOT NULL",
+                        [&name],
+                        |r| r.get::<_, i64>(0),
+                    )
+                    .optional()?;
+                if (mode == Mode::Create) != current.is_none() {
+                    return Err(Problem::conflict(if current.is_some() {
+                        format!("Subflow “{name}” already exists. Ask to update its definition.")
+                    } else {
+                        format!("Subflow “{name}” does not exist.")
+                    }));
+                }
+                if (mode == Mode::Remove) != flow.is_none() {
+                    return Err(Problem::invalid(
+                        "Include a definition when creating or updating a subflow. Omit it on removal.",
+                    ));
+                }
+                let flow = flow.map(|f| f.expand(tx, false)).transpose()?;
+                Change::Subflow(Box::new(subflows::Edit {
+                    name,
+                    version: current.unwrap_or(0),
+                    flow,
+                }))
             }
             Self::SavedStep { mode, name, fields } => {
                 let old = tx

@@ -122,6 +122,8 @@ pub enum Change {
     },
     Agent(agents::Edit),
     SavedStep(Box<ProfileEdit>),
+    #[serde(skip_deserializing)]
+    Subflow(Box<crate::workflow::subflows::Edit>),
     Workflow {
         version: i64,
         flow: crate::workflow::Flow,
@@ -150,6 +152,7 @@ impl Change {
             Self::CreateProject { .. } | Self::Project { .. } => Ok(()),
             Self::Agent(edit) => edit.check_fields(),
             Self::SavedStep(edit) => edit.normalize(),
+            Self::Subflow(edit) => edit.normalize(),
             Self::Workflow { version, flow, .. } => {
                 flow.validate()?;
                 if !(0..i64::MAX).contains(version)
@@ -201,6 +204,31 @@ impl Change {
             Self::Agent(edit) => {
                 edit.write(tx, impact)?;
                 edit.id.as_deref()
+            }
+            Self::Subflow(edit) => {
+                if scope.is_none() {
+                    return Err(Problem::forbidden());
+                }
+                edit.write(tx, impact)?;
+                use crate::workflow::StepKind;
+                if let Some(flow) = &edit.flow {
+                    if flow.steps.iter().any(|s| {
+                        s.publish
+                            || matches!(
+                                s.agent,
+                                StepKind::Command
+                                    | StepKind::Dotnet
+                                    | StepKind::Notify
+                                    | StepKind::Write
+                                    | StepKind::Proposal
+                            )
+                    }) {
+                        impact.separate("Defines a shared subflow with code execution, drafting or external effects.");
+                    }
+                } else {
+                    impact.separate("Removes a shared subflow.");
+                }
+                None
             }
             Self::SavedStep(edit) => {
                 edit.write(tx, impact)?;

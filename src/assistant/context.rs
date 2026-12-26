@@ -186,6 +186,13 @@ enum Read {
     Agent {
         name: String,
     },
+    Subflows {
+        #[serde(default)]
+        offset: u16,
+    },
+    Subflow {
+        name: String,
+    },
     SavedSteps {
         #[serde(default)]
         offset: u16,
@@ -447,6 +454,8 @@ fn step_data(tx: &Transaction<'_>, step: &workflow::Step, detailed: bool) -> Res
                     | "join"
                     | "actor"
                     | "saved"
+                    | "subflow"
+                    | "outputs"
             )
     });
     Ok(value)
@@ -588,6 +597,13 @@ impl Source<'_, '_> {
                     else { return Ok(Value::Null); };
                 let agent: crate::agents::Agent = serde_json::from_str(&body).map_err(|_| invalid())?;
                 Ok(json!({"name":name,"version":version,"fields":agent}))
+            }
+            Read::Subflows { offset } => list(
+                "SELECT json_object('name',name,'version',version,'stepCount',json_array_length(body,'$.steps')) FROM subflows WHERE body IS NOT NULL ORDER BY name LIMIT 21 OFFSET ?2", *offset),
+            Read::Subflow { name } => {
+                let Some((version,body))=definition("SELECT version,body FROM subflows WHERE name=? AND body IS NOT NULL",name)? else {return Ok(Value::Null);};
+                let flow=workflow::decode(body)?;
+                Ok(json!({"name":name,"version":version,"flow":flow_data(tx,&flow,true)?}))
             }
             Read::SavedSteps { offset } => list(
                 "SELECT json_object('name',name,'version',version,'agent',json_extract(body,'$.agent'))

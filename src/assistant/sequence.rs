@@ -20,6 +20,7 @@ impl Proposal {
             Intent::CreateProject { owner, name } => format!("Create project · {owner}/{name}"),
             Intent::Agent { name, .. } => format!("Agent · {name}"),
             Intent::SavedStep { name, .. } => format!("Saved step · {name}"),
+            Intent::Subflow { name, .. } => format!("Subflow · {name}"),
             Intent::Project { operation } => match operation {
                 Operation::Automation {
                     publish: Some(true),
@@ -74,6 +75,10 @@ fn order(action: &Intent) -> u8 {
         } => 6,
         Intent::Agent { .. } => 1,
         Intent::SavedStep { .. } => 2,
+        Intent::Subflow {
+            mode: Mode::Remove, ..
+        } => 5,
+        Intent::Subflow { .. } => 3,
         Intent::Project {
             operation: Operation::DraftAccess { all, add, .. },
         } if *all || !add.is_empty() => 3,
@@ -147,9 +152,12 @@ pub(super) async fn first(
     if creating == 0
         && !draft.has_prior
         && scope.repo == super::WORKSPACE
-        && actions
-            .iter()
-            .any(|a| !matches!(a, Intent::Agent { .. } | Intent::SavedStep { .. }))
+        && actions.iter().any(|a| {
+            !matches!(
+                a,
+                Intent::Agent { .. } | Intent::SavedStep { .. } | Intent::Subflow { .. }
+            )
+        })
     {
         return Err(Problem::invalid(
             "Choose the project before requesting this change.",

@@ -160,6 +160,7 @@ impl Scope {
             coalesce((SELECT version FROM limit_revisions WHERE repo=p.repo),0),
             (SELECT json_group_array(json_array(id,version)) FROM (SELECT id,version FROM agents ORDER BY id)),
             (SELECT json_group_array(json_array(name,version)) FROM (SELECT name,version FROM profiles ORDER BY name)),
+            (SELECT json_group_array(json_array(name,version)) FROM (SELECT name,version FROM subflows ORDER BY name)),
             (SELECT coalesce(max(rowid),0) FROM connection_log))
             FROM projects p WHERE p.repo=?",[repo],|r|r.get::<_,String>(0)).optional()?
             .ok_or_else(||Problem::invalid("Select an existing project."))?
@@ -787,6 +788,15 @@ pub fn record(tx: &Transaction<'_>, device: &str, repo: &str, change: &Change) -
             })
             .optional()?
             .unwrap_or(e.version),
+        ),
+        Change::Subflow(e) => (
+            "subflow",
+            e.name.as_str(),
+            tx.query_row(
+                "SELECT version FROM subflows WHERE name=?",
+                [&e.name],
+                |r| r.get(0),
+            )?,
         ),
         Change::SavedStep(e) => (
             "savedStep",
