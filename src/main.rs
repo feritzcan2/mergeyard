@@ -232,6 +232,24 @@ async fn main() -> std::io::Result<()> {
             }),
         )
         .route(
+            "/favicon.svg",
+            get(|| async {
+                (
+                    [("content-type", "image/svg+xml")],
+                    include_str!("../docs/brand/favicon.svg"),
+                )
+            }),
+        )
+        .route(
+            "/mergeyard-logo.svg",
+            get(|| async {
+                (
+                    [("content-type", "image/svg+xml")],
+                    include_str!("../docs/brand/mergeyard-logo-dark.svg"),
+                )
+            }),
+        )
+        .route(
             "/app.css",
             get(|| async {
                 (

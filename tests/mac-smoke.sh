@@ -4,6 +4,8 @@ export MERGEYARD_HOME=$(mktemp -d /private/tmp/mergeyard-mac.XXXXXX)
 export HOME=$MERGEYARD_HOME
 export MERGEYARD_HOME="$HOME/Library/Application Support/MergeYard"
 app="${1:-target/debug/MergeYard.app}/Contents/MacOS"
+icon=$(/usr/libexec/PlistBuddy -c 'Print :CFBundleIconFile' "$app/../Info.plist")
+test -s "$app/../Resources/$icon"
 cleanup(){
  if [[ -n ${shell_pid:-} ]]; then kill "$shell_pid" 2>/dev/null || true; fi
  if [[ -n ${server_pid:-} ]]; then kill "$server_pid" 2>/dev/null || true; fi
@@ -18,6 +20,8 @@ done
 server_pid=$(pgrep -P "$shell_pid" -x mergeyard-engine)
 url=$("$app/mergeyard-engine" pair | head -1 | cut -d' ' -f2)
 curl -fsS "$url/health"
+curl -fsS "$url/favicon.svg" | cmp - docs/brand/favicon.svg
+curl -fsS "$url/mergeyard-logo.svg" | cmp - docs/brand/mergeyard-logo-dark.svg
 sleep 2
 kill "$shell_pid"
 wait "$shell_pid" || true

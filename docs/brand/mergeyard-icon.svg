@@ -1,0 +1,66 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="1024" height="1024" viewBox="0 0 1024 1024" role="img" aria-labelledby="title">
+  <title id="title">MergeYard</title>
+  <defs><clipPath id="shape"><rect x="100" y="100" width="824" height="824" rx="186"/></clipPath></defs>
+  <g clip-path="url(#shape)">
+    <rect x="100" y="100" width="824" height="824" fill="#181C3A"/>
+    <g fill="#C8D0F5">
+    <path d="M214,226 Q218,246 238,250 Q218,254 214,274 Q210,254 190,250 Q210,246 214,226 Z"/>
+    <circle cx="300" cy="196" r="6" opacity="0.8"/>
+    <circle cx="246" cy="340" r="4" opacity="0.55"/>
+    <circle cx="392" cy="252" r="4" opacity="0.55"/>
+    <circle cx="590" cy="176" r="5" opacity="0.8"/>
+    <circle cx="872" cy="204" r="4" opacity="0.55"/>
+    <circle cx="850" cy="474" r="5" opacity="0.8"/>
+    <circle cx="886" cy="360" r="3" opacity="0.55"/>
+    </g>
+    <circle cx="742" cy="300" r="164" fill="#F5EDCF" opacity="0.06"/>
+    <circle cx="742" cy="300" r="130" fill="#F5EDCF" opacity="0.08"/>
+    <circle cx="742" cy="300" r="104" fill="#F5EDCF"/>
+    <circle cx="772" cy="268" r="18" fill="#E6DCB8"/>
+    <circle cx="716" cy="334" r="11" fill="#E6DCB8"/>
+    <circle cx="790" cy="346" r="8" fill="#E6DCB8"/>
+    <g fill="#303A74">
+    <rect x="186" y="628" width="16" height="90" rx="3"/>
+    <rect x="168" y="650" width="52" height="16" rx="3"/>
+    <path d="M236,720 L236,664 A26,26 0 0 1 288,664 L288,720 Z"/>
+    <path d="M786,700 L786,634 A24,24 0 0 1 834,634 L834,700 Z" transform="rotate(8 810 680)"/>
+    <rect x="866" y="612" width="14" height="90" rx="3"/>
+    <rect x="850" y="632" width="46" height="14" rx="3"/>
+    </g>
+    <path d="M100,742 C200,690 300,676 420,700 C560,728 700,690 800,672 C860,662 900,676 924,690 L924,924 L100,924 Z" fill="#232A55"/>
+    <path d="M310,742 L310,437 A187,187 0 0 1 684,437 L684,742 Z" fill="#A8A08C"/>
+    <path d="M340,742 L340,437 A187,187 0 0 1 714,437 L714,742 Z" fill="#E9E4D6"/>
+    <path d="M646,294 L628,330 L646,356 L634,388" fill="none" stroke="#B9B19C" stroke-width="7" stroke-linecap="round" stroke-linejoin="round"/>
+    <g transform="translate(0 6)" fill="none" stroke="#FBF9F2" stroke-width="24" stroke-linecap="round">
+    <path d="M451,380 L451,540"/>
+    <path d="M451,392 C451,460 505,460 603,460"/>
+    <g stroke-width="22">
+    <circle cx="451" cy="380" r="24"/>
+    <circle cx="451" cy="540" r="24"/>
+    <circle cx="603" cy="460" r="24"/>
+    </g>
+    </g>
+    <g fill="none" stroke="#6A3FD0" stroke-width="24" stroke-linecap="round">
+    <path d="M451,380 L451,540"/>
+    <path d="M451,392 C451,460 505,460 603,460"/>
+    <g fill="#E9E4D6" stroke-width="22">
+    <circle cx="451" cy="380" r="24"/>
+    <circle cx="451" cy="540" r="24"/>
+    <circle cx="603" cy="460" r="24"/>
+    </g>
+    </g>
+    <g fill="#C4BDA9">
+    <rect x="427" y="614" width="200" height="16" rx="8"/>
+    <rect x="459" y="648" width="128" height="16" rx="8"/>
+    <rect x="427" y="682" width="108" height="16" rx="8"/>
+    </g>
+    <rect x="270" y="742" width="454" height="66" rx="8" fill="#9A927E"/>
+    <rect x="300" y="742" width="454" height="66" rx="8" fill="#D5CFBD"/>
+    <g fill="#2E8C64">
+    <path d="M236,806 L248,760 L260,806 Z M254,806 L270,740 L284,806 Z M278,806 L292,766 L304,806 Z"/>
+    <path d="M738,806 L750,762 L762,806 Z M756,806 L772,738 L786,806 Z M780,806 L794,768 L806,806 Z"/>
+    </g>
+    <path d="M100,812 C230,784 380,790 512,792 C660,794 800,780 924,800 L924,924 L100,924 Z" fill="#1D5A44"/>
+    <path d="M100,876 C300,850 560,890 924,858 L924,924 L100,924 Z" fill="#17493A"/>
+  </g>
+</svg>

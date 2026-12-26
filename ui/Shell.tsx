@@ -3,7 +3,10 @@ import { useLayoutEffect, useRef, type ReactNode } from "react";
 export function Brand() {
   return (
     <strong>
-      <b aria-hidden="true">M</b>MergeYard
+      <picture>
+        <source media="(max-width: 620px)" srcSet="/favicon.svg" />
+        <img src="/mergeyard-logo.svg" alt="MergeYard" />
+      </picture>
     </strong>
   );
 }

@@ -15,6 +15,7 @@ dir="$stage/MergeYard.app/Contents"
 mkdir -p "$dir/MacOS" "$dir/Resources"
 install -m 755 "$CARGO_TARGET_DIR/$profile/mergeyard-macos" "$dir/MacOS/MergeYard"
 install -m 755 "$CARGO_TARGET_DIR/$profile/mergeyard" "$dir/MacOS/mergeyard-engine"
+cmp docs/brand/mergeyard-icon-1024.png macos/icons/icon.png || { echo "Run swift packaging/icon.swift to sync the Mac icon." >&2; exit 1; }
 icons=$(mktemp -d "$CARGO_TARGET_DIR/icon.XXXXXX")/MergeYard.iconset
 mkdir "$icons"
 for size in 16 32 128 256 512; do

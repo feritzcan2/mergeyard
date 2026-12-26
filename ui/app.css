@@ -274,17 +274,16 @@ aside strong {
   height: var(--toolbar);
   padding: 0 8px;
 }
-aside b,
-.center > form b {
-  flex: none;
-  width: 20px;
-  border-radius: 5px;
-  background: var(--text);
-  color: var(--sidebar);
-  font-size: 12px;
-  font-weight: 700;
-  line-height: 20px;
-  text-align: center;
+aside strong img,
+.center > form > strong img {
+  display: block;
+  width: auto;
+  height: 30px;
+}
+@media (max-width: 620px) {
+  aside strong img {
+    height: 24px;
+  }
 }
 .caption {
   margin: 14px 8px 5px;
