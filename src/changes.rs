@@ -352,6 +352,7 @@ impl Pending {
         let old = self.scope.as_ref()?;
         scope.edited.clone_from(&old.edited);
         scope.personal.clone_from(&old.personal);
+        scope.read_diagnostics = old.read_diagnostics;
         scope.draft = Some(self.plan.clone());
         let mut flow = flow.clone();
         for step in &mut flow.steps {

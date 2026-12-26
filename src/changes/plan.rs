@@ -43,7 +43,7 @@ impl Item {
     pub fn stage(&mut self, tx: &Transaction<'_>, scope: Option<&Scope>) -> Result<Impact> {
         let mut impact = Impact::default();
         self.change.stage(tx, scope, &mut impact)?;
-        if scope.is_some() {
+        if let Some(scope) = scope {
             if let Some(reason) = impact.reason
                 && impact.warnings.is_empty()
             {
@@ -51,6 +51,9 @@ impl Item {
             }
             if self.reworded {
                 impact.warnings.push("The assistant drafted or reworded text. Read the full instructions, question or script before applying.".into());
+            }
+            if scope.read_diagnostics {
+                impact.warnings.push("Assistant read untrusted run or problem details. Check that each proposed change matches your request before approving.".into());
             }
         }
         Ok(impact)

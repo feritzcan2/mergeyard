@@ -48,21 +48,22 @@ struct Focus {
     step: String,
     version: i64,
 }
-fn asks_to_apply(message: &str) -> bool {
+fn asks_to_apply(message: &str, pending: bool) -> bool {
     let words = message
         .trim()
         .trim_end_matches(['.', '!', '?'])
         .replace(',', "")
         .to_lowercase();
+    if matches!(words.as_str(), "evet" | "yes" | "tamam") {
+        return pending;
+    }
     matches!(
         words.as_str(),
-        "evet"
-            | "uygula"
+        "uygula"
             | "evet uygula"
             | "onayla"
             | "onaylıyorum"
             | "evet onaylıyorum"
-            | "yes"
             | "apply"
             | "yes apply"
             | "confirm"
@@ -138,6 +139,7 @@ impl Default for Conversations {
 pub(crate) struct Scope {
     pub repo: String,
     guard: String,
+    pub(crate) read_diagnostics: bool,
     pub edited: Option<String>,
     pub(crate) personal: Option<crate::subscriptions::Binding>,
     selected_run: Option<project::SelectedRun>,
@@ -168,6 +170,7 @@ impl Scope {
         Ok(Self {
             repo: repo.into(),
             guard: fingerprint(&versions),
+            read_diagnostics: false,
             edited: None,
             selected_run: None,
             personal: None,
@@ -428,6 +431,10 @@ pub async fn respond(
         }
         let thread = threads.get_mut(&key).unwrap();
         scope.thread.clone_from(&thread.thread);
+        let confirm = asks_to_apply(
+            &input.message,
+            pending.get(&k).is_some_and(|p| p.current(&scope, now)),
+        );
         let previous = if let Some(id) = input.prior.as_deref() {
             let item = pending.get_mut(&k).filter(|p| p.belongs(id,&scope,now))
                 .ok_or_else(|| Problem::conflict("That suggestion expired or the settings changed. Request a new suggestion."))?;
@@ -449,9 +456,9 @@ pub async fn respond(
         thread.latest = ticket.clone();
         thread.client_turn.clone_from(&input.turn);
         // A conversational acknowledgement can never authorize a change.
-        if asks_to_apply(&input.message) {
+        if confirm {
             let mut response = json!({"thread":thread.thread,"reply":"Use Review change and confirm there. A chat message cannot approve a change."});
-            if let Some(p) = previous {
+            if let Some(p) = pending.get(&k).filter(|p| p.current(&scope, now)) {
                 response["preview"] = p.response();
             }
             return Ok(Json(response));
@@ -459,6 +466,7 @@ pub async fn respond(
         // Preserve the last good suggestion on failed turns and read-only questions.
         // Only a new, successfully validated preview replaces the previous one.
         let draft = previous.and_then(|p| p.workflow_draft(&mut scope));
+        scope.read_diagnostics |= thread.history.includes_diagnostics();
         if let Some(step) = &input.focus
             && input.prior.is_some()
             && !draft
@@ -489,11 +497,12 @@ pub async fn respond(
         Some(Change::Workflow { flow, .. }) => Some(flow),
         _ => prior.as_ref().map(|(flow, _)| flow),
     };
-    let answer = tokio::select! {
+    let (answer, read_diagnostics) = tokio::select! {
         biased;
         problem = turn.stopped() => return Err(problem),
         result = turn.ask(&scope, &input, draft, &secrets) => result?,
     };
+    scope.read_diagnostics |= read_diagnostics;
     let (mut reply, actions) = answer.into_parts()?;
     let local_display = matches!(actions.as_slice(), [intent::Intent::Inspect { .. }]);
     let proposal = sequence::first(
@@ -545,6 +554,7 @@ pub async fn respond(
         } else {
             &reply
         },
+        read_diagnostics,
     );
     thread.expires = Instant::now() + SESSION_DURATION;
     Ok(Json(response))

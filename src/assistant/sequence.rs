@@ -259,6 +259,7 @@ fn rehearse(
     }
     let mut current = Scope::capture(&tx, &scope.repo)?;
     current.personal.clone_from(&scope.personal);
+    current.read_diagnostics = scope.read_diagnostics;
     current.edited.clone_from(&scope.edited);
     let count = inputs.len();
     for (index, input) in inputs.into_iter().enumerate() {
