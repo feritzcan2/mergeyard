@@ -56,5 +56,59 @@ test("browser — pair, trial, access problem and successful retry", async (t) =
   await page.getByText("Start review").click();
   await page.getByText("Review passed.").waitFor();
   await page.screenshot({ path: "target/review.png" });
+  await page.getByRole("button", { name: "Workflow", exact: true }).click();
+  assert.equal(await page.getByText("Remove step").count(), 0);
+  await page.getByText("Add step").click();
+  await page.getByLabel("Step 1 name").fill("Verify invoices");
+  await page.getByLabel("Agent for step 1").selectOption("dotnet");
+  await page.getByText("Add step").click();
+  await page.getByLabel("Step 2 name").fill("Check failures");
+  assert(await page.getByText("Save workflow").isDisabled());
+  await page
+    .getByLabel("no after step 1")
+    .selectOption({ label: "Check failures" });
+  page.once("dialog", (dialog) => dialog.accept());
+  await page.getByText("Save workflow").click();
+  await page.getByText(/v1 · Automation off/).waitFor();
+  await page.reload();
+  await page.getByRole("button", { name: "Workflow", exact: true }).click();
+  assert.equal(
+    await page.getByLabel("Agent for step 1").inputValue(),
+    "dotnet",
+  );
+  assert.equal(
+    await page
+      .getByLabel("no after step 1")
+      .locator("option:checked")
+      .textContent(),
+    "Check failures",
+  );
+  await page.screenshot({ path: "target/workflow.png" });
+  await page.getByRole("button", { name: "Members" }).click();
+  await page.getByLabel("Viewer name").fill("QA viewer");
+  await page.getByText("Create code").click();
+  const ticket = await page.getByLabel("Viewer code").innerText();
+  const viewer = await browser.newPage();
+  viewer.setDefaultTimeout(5000);
+  viewer.on("pageerror", (err) => errors.push(err.message));
+  await viewer.goto(origin);
+  await viewer.getByLabel("Pairing code").fill(ticket);
+  await viewer.getByRole("button", { name: "Connect", exact: true }).click();
+  await viewer.getByText("Handle interrupted payments").first().click();
+  await viewer.getByText("Review passed.").waitFor();
+  assert.equal(
+    await viewer
+      .getByRole("button", {
+        name: /Members|Run trial|Cancel|Run again|Run review trial/,
+      })
+      .count(),
+    0,
+  );
+  await page.getByRole("button", { name: "Refresh" }).click();
+  await page.getByText("QA viewer").waitFor();
+  page.once("dialog", (dialog) => dialog.accept());
+  await page.getByText("Revoke access").click();
+  await viewer.getByLabel("Pairing code").waitFor();
+  assert.equal(await viewer.getByText("Review passed.").count(), 0);
   assert.deepEqual(errors, []);
 });

@@ -17,6 +17,8 @@ pub struct Request {
     pub approve: bool,
     #[serde(default)]
     pub docker: bool,
+    #[serde(default)]
+    pub rebuild: bool,
 }
 #[derive(Debug)]
 struct Task {
@@ -28,7 +30,28 @@ struct Task {
 }
 
 impl Store {
-    pub fn command(&self, request: Request) -> rusqlite::Result<Option<i64>> {
+    pub async fn prepare_command(&self, request: Request) -> rusqlite::Result<Option<i64>> {
+        let old = if request.rebuild && request.setup {
+            self.0
+                .lock()
+                .unwrap()
+                .query_row(
+                    "SELECT vm FROM runners WHERE repo=? AND state='Failed'",
+                    [&request.trial.repo],
+                    |r| r.get::<_, String>(0),
+                )
+                .optional()?
+        } else {
+            None
+        };
+        if let Some(vm) = old.as_deref()
+            && !stop(vm).await
+        {
+            return Ok(None);
+        }
+        self.command(request, old.as_deref())
+    }
+    fn command(&self, request: Request, stopped_vm: Option<&str>) -> rusqlite::Result<Option<i64>> {
         let trial = request.trial;
         let mut db = self.0.lock().unwrap();
         let tx = db.transaction()?;
@@ -41,6 +64,26 @@ impl Store {
         }
         if let Some(id)=tx.query_row("SELECT id FROM runs JOIN commands ON run=id WHERE request=? AND repo=? AND number=? AND setup=? AND (id IN (SELECT run FROM docker_jobs))=?",params![trial.key,trial.repo,trial.number,request.setup,request.docker],|r|r.get(0)).optional()?{return Ok(Some(id))}
         if request.setup {
+            if tx.query_row(
+                "SELECT EXISTS(SELECT 1 FROM runners WHERE repo=? AND state='Failed')",
+                [&trial.repo],
+                |r| r.get::<_, bool>(0),
+            )? {
+                if !request.rebuild || !tx.query_row("SELECT EXISTS(SELECT 1 FROM runners WHERE repo=? AND vm=? AND state='Failed')",params![trial.repo,stopped_vm],|r|r.get::<_,bool>(0))? {
+                    return Ok(None);
+                }
+                tx.execute(
+                    "INSERT INTO retired SELECT repo,vm,unixepoch() FROM runners WHERE repo=?",
+                    [&trial.repo],
+                )?;
+                tx.execute(
+                    "UPDATE runners SET vm=?,state='New' WHERE repo=?",
+                    params![
+                        format!("m{}", &uuid::Uuid::new_v4().simple().to_string()[..10]),
+                        trial.repo
+                    ],
+                )?;
+            }
             tx.execute(
                 "INSERT OR IGNORE INTO runners(repo,vm,state) VALUES(?,?,'New')",
                 params![
@@ -95,9 +138,14 @@ impl Store {
         let active=tx.prepare("SELECT memory,cpu,exclusive FROM reservations JOIN runs ON run=id JOIN runners USING(repo) WHERE vm=?")?
             .query_map([vm],|r|Ok(Budget{memory:r.get(0)?,cpu:r.get(1)?,exclusive:r.get(2)?}))?.collect::<rusqlite::Result<Vec<_>>>()?;
         let Some((job,setup,docker,max,peak,failed))=tx.query_row("SELECT id,repo,number,setup,id IN (SELECT run FROM docker_jobs),coalesce(maximum,3),coalesce(peak,0),m.state='Failed' FROM runs r JOIN commands c ON c.run=id JOIN runners m USING(repo) LEFT JOIN limits USING(repo) WHERE r.state='Queued' AND vm=? ORDER BY id LIMIT 1",[vm],|row|Ok((Job{id:row.get(0)?,repo:row.get(1)?,number:row.get(2)?},row.get::<_,bool>(3)?,row.get::<_,bool>(4)?,row.get(5)?,row.get(6)?,row.get::<_,bool>(7)?))).optional()? else{return Ok(None)};
-        let budget = Budget::job(peak, setup || docker);
-        if failed && !setup {
-            tx.execute("UPDATE runs SET state='Blocked',result='Runner requires setup before it can accept jobs.' WHERE id=?",[job.id])?;
+        let exclusive = tx.query_row(
+            "SELECT EXISTS(SELECT 1 FROM exclusive_jobs WHERE run=?)",
+            [job.id],
+            |r| r.get::<_, bool>(0),
+        )?;
+        let budget = Budget::job(peak, setup || docker || exclusive);
+        if failed {
+            tx.execute("UPDATE runs SET state='Blocked',result='Runner is quarantined. Rebuild it before submitting a new job.' WHERE id=?",[job.id])?;
             tx.commit()?;
             return Ok(None);
         }
@@ -145,6 +193,17 @@ impl Store {
         tx.execute("INSERT INTO events(run) VALUES(?)", [task.job.id])?;
         tx.commit()
     }
+    fn no_capacity(&self, vm: &str) -> rusqlite::Result<()> {
+        let mut db = self.0.lock().unwrap();
+        let tx = db.transaction()?;
+        let reason = "Insufficient host memory. This VM needs 8 GiB plus host reserve.";
+        let id=tx.query_row("UPDATE runs SET state='Blocked',result=?1 WHERE id=(SELECT id FROM runs JOIN commands ON run=id JOIN runners USING(repo) WHERE vm=?2 AND runs.state='Queued' ORDER BY id LIMIT 1) RETURNING id",params![reason,vm],|r|r.get::<_,i64>(0)).optional()?;
+        if let Some(id) = id {
+            tx.execute("INSERT INTO problems(repo,code,detail,run) SELECT repo,'runner-memory',?1,id FROM runs WHERE id=?2 ON CONFLICT(repo,code) DO UPDATE SET hits=hits+1,run=excluded.run",params![reason,id])?;
+            tx.execute("INSERT INTO events(run) VALUES(?)", [id])?;
+        }
+        tx.commit()
+    }
     fn stopped(&self, vm: &str, ok: bool) -> rusqlite::Result<()> {
         let mut db = self.0.lock().unwrap();
         let tx = db.transaction()?;
@@ -152,6 +211,13 @@ impl Store {
             "UPDATE runners SET state=? WHERE vm=?",
             params![if ok { "Stopped" } else { "Failed" }, vm],
         )?;
+        if !ok {
+            // A setup queued before the crash must never release quarantine.
+            tx.execute("UPDATE runs SET state='Blocked',result='Runner is quarantined. Rebuild it before submitting a new job.',updated=unixepoch() WHERE state='Queued' AND repo=(SELECT repo FROM runners WHERE vm=?) AND id IN(SELECT run FROM commands)", [vm])?;
+            tx.execute("INSERT INTO problems(repo,code,detail) SELECT repo,'runner-quarantine','Runner shutdown or cleanup could not be verified. Rebuild the runner in Projects.' FROM runners WHERE vm=? ON CONFLICT(repo,code) DO UPDATE SET hits=hits+1",[vm])?;
+        } else {
+            tx.execute("DELETE FROM problems WHERE code='runner-quarantine' AND repo=(SELECT repo FROM runners WHERE vm=?)",[vm])?;
+        }
         tx.execute("DELETE FROM reservations WHERE run IN(SELECT id FROM runs JOIN runners USING(repo) WHERE vm=?)",[vm])?;
         tx.execute("INSERT INTO events(run) VALUES(NULL)", [])?;
         tx.commit()
@@ -168,7 +234,7 @@ impl Store {
         Ok(())
     }
 }
-async fn archive(job: &Job) -> Result<(String, Vec<u8>), String> {
+async fn archive(db: &Store, job: &Job) -> Result<(String, Vec<u8>), String> {
     let github = endpoint("https://api.github.com");
     let client = Client::builder()
         .user_agent("MergeYard")
@@ -200,6 +266,25 @@ async fn archive(job: &Job) -> Result<(String, Vec<u8>), String> {
         .as_str()
         .filter(|s| s.len() == 40 && s.bytes().all(|b| b.is_ascii_hexdigit()))
         .ok_or("Invalid commit")?;
+    let pin =
+        db.0.lock()
+            .unwrap()
+            .query_row(
+                "SELECT sha,base FROM runs JOIN automatic ON run=id WHERE id=?",
+                [job.id],
+                |r| Ok((r.get::<_, String>(0)?, r.get::<_, String>(1)?)),
+            )
+            .optional()
+            .map_err(|_| "Cannot verify workflow revision")?;
+    if let Some((head, base)) = pin
+        && (head != sha
+            || pr["base"]["sha"] != base
+            || pr["state"] != "open"
+            || pr["draft"] != false)
+    {
+        db.0.lock().unwrap().execute("UPDATE runs SET state='Superseded',result='The pull request changed before tests started.' WHERE id=? AND state='Preparing'",[job.id]).map_err(|_|"Cannot update test run")?;
+        return Err("Outdated workflow revision".into());
+    }
     let mut response = get(format!("{github}/repos/{}/tarball/{sha}", job.repo))
         .send()
         .await
@@ -267,7 +352,7 @@ async fn start(name: &str) -> Result<(), String> {
     }
     Ok(())
 }
-async fn execute(db: &Store, t: &Task) -> Result<String, String> {
+async fn execute(db: &Store, t: &Task) -> Result<(String, bool), String> {
     let id = t.job.id;
     let name = t.vm.as_str();
 
@@ -277,39 +362,85 @@ async fn execute(db: &Store, t: &Task) -> Result<String, String> {
             &["shell", "--workdir", "/", name, "sudo", "bash", "-s"],
             include_bytes!("../guest/setup.sh").to_vec(),
         )
-        .await;
+        .await
+        .map(|out| (out, true));
     }
     db.progress(id, "Fetching the pull request commit")?;
-    let (sha, input) = archive(&t.job).await?;
+    let (sha, mut input) = archive(db, &t.job).await?;
     db.0.lock()
         .unwrap()
         .execute(
-            "UPDATE runs SET sha=?,result='Restoring, building and testing' WHERE id=?",
+            "UPDATE runs SET sha=?1,result='Restoring, building and testing' WHERE id=?2 AND state='Preparing' AND (sha IS NULL OR sha=?1)",
             params![sha, id],
         )
         .map_err(|_| "Cannot save revision")?;
-    let relay = crate::feed::open(name, &t.job.repo).await?;
+    if !db.active(id) {
+        return Err("Run no longer active".into());
+    }
+    let step = db.step(id).map_err(|_| "Cannot load step")?;
+    let command = step
+        .as_ref()
+        .filter(|s| s.agent == crate::workflow::Agent::Command)
+        .map(|s| s.instructions.as_str())
+        .unwrap_or_default();
+    let isolated_trial = !command.is_empty()
+        && db
+            .0
+            .lock()
+            .unwrap()
+            .query_row(
+                "SELECT NOT EXISTS(SELECT 1 FROM automatic WHERE run=?)",
+                [id],
+                |r| r.get::<_, bool>(0),
+            )
+            .map_err(|_| "Cannot verify execution mode")?;
+    if !command.is_empty() {
+        db.progress(id, "Running configured command")?;
+    }
+    let relay = if command.is_empty() {
+        crate::feed::open(name, &t.job.repo).await?
+    } else {
+        None
+    };
     let feed = relay
         .as_ref()
         .map(|r| r.address.as_str())
         .unwrap_or_default();
-    let target = if setting("MERGEYARD_TEST_REPO").as_deref() == Some(&t.job.repo) {
+    let target = if let Some(step) = &step {
+        step.project.clone()
+    } else if setting("MERGEYARD_TEST_REPO").as_deref() == Some(&t.job.repo) {
         setting("MERGEYARD_TEST_PROJECT").unwrap_or_default()
     } else {
         String::new()
     };
-    if !target.is_empty()
-        && (!target.ends_with(".csproj")
-            || target.starts_with(['/', '-'])
-            || target.contains("..")
-            || !target
-                .bytes()
-                .all(|c| c.is_ascii_alphanumeric() || b"/._-".contains(&c)))
-    {
+    if !target.is_empty() && !crate::workflow::valid_target(&target) {
         return Err("Expected a relative test project path".into());
     }
+    // Never place the private relay capability in the systemd description or argv.
+    let header = format!("{feed}\n{}\n", serde_json::json!(command));
+    input.splice(..0, header.bytes());
+    let redact = |text: String| match feed.split('/').nth(3) {
+        Some(secret) if !secret.is_empty() => text.replace(secret, "[private-feed]"),
+        _ => text,
+    };
     let unit = format!("mergeyard-{id}");
-    platform::guest(
+    if t.docker {
+        platform::guest(
+            &[
+                "shell",
+                "--workdir",
+                "/",
+                name,
+                "sudo",
+                "/usr/local/sbin/mergeyard-network",
+            ],
+            vec![],
+        )
+        .await?;
+        platform::guest(&["shell","--workdir","/",name,"sudo","bash","-ec",r#"set -eu
+{ docker ps -aq; docker volume ls -q; docker network ls -q --filter type=custom; } | sort > "/run/$1.before""#,"snapshot",&unit],vec![]).await?;
+    }
+    let (code,out)=platform::guest_status(
         &[
             "shell",
             "--workdir",
@@ -321,49 +452,48 @@ async fn execute(db: &Store, t: &Task) -> Result<String, String> {
             "--quiet",
             "--pipe",
             "--wait",
-            "--collect",
+            // Keep failed units until cleanup reads the systemd result.
             "--unit",
             &unit,
             "-p",
             "DynamicUser=yes",
             "-p",
             "PrivateTmp=yes",
+            "-p",if isolated_trial{"PrivateNetwork=yes"}else{"PrivateNetwork=no"},
             "-p",
             "ProtectHome=yes",
+            "-p","ProtectProc=invisible",
             "-p",
             "NoNewPrivileges=yes",
             "-p",
-            &format!("MemoryMax={}M",t.budget.memory),
+            &format!("MemoryMax={}M",if t.docker {3072} else {t.budget.memory}),
             "-p","IPAddressDeny=10.0.0.0/8 172.16.0.0/12 192.168.0.0/16 169.254.0.0/16 fc00::/7 fe80::/10",
             "-p",if t.docker{"SupplementaryGroups=docker"}else{"PrivateDevices=yes"},
             "-p","ProtectKernelTunables=yes",
             "-p",
-            &format!("CPUQuota={}%",t.budget.cpu*100),
+            &format!("CPUQuota={}%",if t.docker {150} else {t.budget.cpu*100}),
             "-p",
             "RuntimeMaxSec=1800",
+            "-p","TimeoutStopSec=5",
             "-p",
             "WorkingDirectory=/var/tmp",
             "/bin/bash",
             "-ec",
             include_str!("../guest/test.sh"),
             "test",
-            feed,
             &target,
         ],
         input,
     )
-    .await
-    .and_then(|out| {
-        if out
-            .lines()
-            .last()
-            .is_some_and(|s| s.starts_with("Verified test results: "))
-        {
-            Ok(out)
-        } else {
-            Err(format!("Test completion was not confirmed.\n{out}"))
-        }
-    })
+    .await.map_err(redact)?;
+    match code {
+        0 => Ok((redact(out), true)),
+        10 => Ok((redact(out), false)),
+        other => Err(format!(
+            "Execution stopped with status {other}.\n{}",
+            redact(out)
+        )),
+    }
 }
 async fn stop(vm: &str) -> bool {
     matches!(
@@ -375,44 +505,44 @@ async fn stop(vm: &str) -> bool {
         Ok(Ok(_))
     )
 }
-async fn cleanup(t: &Task) -> bool {
+async fn cleanup(t: &Task) -> Result<String, String> {
     let script = r#"set -eu
 unit="$1"
+systemctl show "$unit" --property Result --value 2>/dev/null || true
 systemctl stop "$unit" 2>/dev/null || true
 case "$(systemctl show "$unit" --property ActiveState --value)" in inactive|failed) ;; *) exit 1 ;; esac
+systemctl reset-failed "$unit" 2>/dev/null || true
 if [ "$2" = docker ]; then
   for i in {1..75}; do
-    containers=$(docker ps -aq)
-    volumes=$(docker volume ls -q)
-    networks=$(docker network ls -q --filter type=custom)
-    if [ -z "$containers$volumes$networks" ]; then exit 0; fi
+    set -o pipefail
+    remaining=$({ docker ps -aq; docker volume ls -q; docker network ls -q --filter type=custom; } | sort | comm -13 "/run/${unit%.service}.before" -)
+    if [ -z "$remaining" ]; then exit 0; fi
     sleep 1
   done
+  echo "Remaining Docker resources: ${remaining:0:1024}" >&2
   exit 1
 fi"#;
-    matches!(
-        tokio::time::timeout(
-            Duration::from_secs(95),
-            platform::guest(
-                &[
-                    "shell",
-                    "--workdir",
-                    "/",
-                    &t.vm,
-                    "sudo",
-                    "bash",
-                    "-ec",
-                    script,
-                    "cleanup",
-                    &format!("mergeyard-{}.service", t.job.id),
-                    if t.docker { "docker" } else { "normal" }
-                ],
-                vec![]
-            )
-        )
-        .await,
-        Ok(Ok(_))
+    tokio::time::timeout(
+        Duration::from_secs(95),
+        platform::guest(
+            &[
+                "shell",
+                "--workdir",
+                "/",
+                &t.vm,
+                "sudo",
+                "bash",
+                "-ec",
+                script,
+                "cleanup",
+                &format!("mergeyard-{}.service", t.job.id),
+                if t.docker { "docker" } else { "normal" },
+            ],
+            vec![],
+        ),
     )
+    .await
+    .unwrap_or_else(|_| Err("Cleanup timed out".into()))
 }
 async fn run_slot(db: Store, task: Task) -> bool {
     let id = task.job.id;
@@ -423,17 +553,40 @@ async fn run_slot(db: Store, task: Task) -> bool {
     let clean = if task.setup {
         result.is_ok()
     } else {
-        cleanup(&task).await
+        match cleanup(&task).await {
+            Ok(status) => {
+                if status.trim() == "oom-kill" {
+                    let _=db.0.lock().unwrap().execute("INSERT INTO limits(repo,peak) VALUES(?,4096) ON CONFLICT(repo) DO UPDATE SET peak=max(peak,4096)",[&task.job.repo]);
+                    result = Err(if task.docker || task.budget.memory == 6144 {
+                        "Memory limit reached at maximum capacity. Reduce the workload.".into()
+                    } else {
+                        "Memory limit reached. Retry to use the full job budget.".into()
+                    });
+                }
+                true
+            }
+            Err(error) => {
+                let detail = error
+                    .lines()
+                    .find(|line| line.starts_with("Remaining Docker resources:"))
+                    .unwrap_or_default();
+                result = Err(format!(
+                    "Runner cleanup could not be verified. Rebuild the runner. {detail}"
+                ));
+                false
+            }
+        }
     };
-    if !clean && result.is_ok() {
-        result = Err("Runner cleanup could not be verified. Check the VM before setup.".into())
-    }
+    let (result, answer) = match result {
+        Ok((out, answer)) => (Ok(out), answer),
+        Err(msg) => (Err(msg), false),
+    };
     let saved = clean && db.release(&task, &result).is_ok();
     let value = match result {
         Ok(out) => Ok(out),
         Err(ref msg) => Err(("runner", msg.as_str())),
     };
-    db.finish(&task.job, value).is_ok() && clean && saved
+    db.complete(&task.job, value, answer).is_ok() && clean && saved
 }
 async fn machine(db: Store, vm: String) {
     let Ok(Some(first)) = db.reserve(&vm) else {
@@ -470,8 +623,9 @@ async fn machine(db: Store, vm: String) {
 }
 pub async fn work(db: Store) {
     for vm in db.machines(true).unwrap_or_default() {
-        let _ = stop(&vm).await;
-        let _ = db.stopped(&vm, false);
+        let privileged=db.0.lock().unwrap().query_row("SELECT EXISTS(SELECT 1 FROM reservations JOIN runs ON run=id JOIN runners USING(repo) WHERE vm=? AND exclusive AND (run IN (SELECT run FROM docker_jobs) OR run IN (SELECT run FROM commands WHERE setup)))",[&vm],|r|r.get::<_,bool>(0)).unwrap_or(true);
+        let stopped = stop(&vm).await;
+        let _ = db.stopped(&vm, stopped && !privileged);
     }
     let capacity = platform::capacity();
     let mut running = std::collections::HashMap::<String, tokio::task::JoinHandle<()>>::new();
@@ -479,6 +633,10 @@ pub async fn work(db: Store) {
         running.retain(|_, handle| !handle.is_finished());
         for vm in db.machines(false).unwrap_or_default() {
             if running.contains_key(&vm) {
+                continue;
+            }
+            if capacity == 0 {
+                let _ = db.no_capacity(&vm);
                 continue;
             }
             if running.len() >= capacity {
@@ -494,6 +652,16 @@ pub async fn work(db: Store) {
 mod tests {
     use super::*;
     #[test]
+    fn no_capacity_does_not_quarantine_or_mark_unprepared_vm_ready() {
+        let db = Store::init(rusqlite::Connection::open_in_memory().unwrap()).unwrap();
+        db.0.lock().unwrap().execute_batch("INSERT INTO projects VALUES('a/b',0);INSERT INTO runners VALUES('a/b','probe','New'); INSERT INTO runs(repo,number,request,state) VALUES('a/b',0,'setup-one','Queued'); INSERT INTO commands VALUES(1,1);").unwrap();
+        db.no_capacity("probe").unwrap();
+        let snapshot = db.snapshot().unwrap();
+        assert_eq!(snapshot["projects"][0]["runner"], "New");
+        assert_eq!(snapshot["runs"][0]["state"], "Blocked");
+        assert_eq!(snapshot["problems"][0]["code"], "runner-memory");
+    }
+    #[test]
     fn reservations_block_setup_and_preserve_the_next_job() {
         let db = Store::init(rusqlite::Connection::open_in_memory().unwrap()).unwrap();
         db.0.lock().unwrap().execute_batch("INSERT INTO projects VALUES('a/b',0); INSERT INTO runners VALUES('a/b','test','Stopped'); INSERT INTO limits VALUES('a/b',2,800);").unwrap();
@@ -503,12 +671,16 @@ mod tests {
                 number: n,
                 key: format!("test-key-{n}"),
             };
-            db.command(Request {
-                trial,
-                setup: false,
-                docker: n == 4,
-                approve: true,
-            })
+            db.command(
+                Request {
+                    trial,
+                    setup: false,
+                    docker: n == 4,
+                    rebuild: false,
+                    approve: true,
+                },
+                None,
+            )
             .unwrap();
         }
         let first = db.reserve("test").unwrap().unwrap();

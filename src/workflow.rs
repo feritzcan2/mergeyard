@@ -1,0 +1,375 @@
+use crate::{
+    App,
+    store::{Job, Store},
+};
+use axum::{Json, extract::State, http::StatusCode};
+use rusqlite::{OptionalExtension, Transaction, params};
+use serde::{Deserialize, Serialize};
+use std::collections::HashSet;
+
+#[derive(Clone, Deserialize, Serialize, Debug, PartialEq)]
+#[serde(rename_all = "lowercase")]
+pub enum Agent {
+    Read,
+    Dotnet,
+    Command,
+    Approval,
+}
+
+#[derive(Clone, Deserialize, Serialize, Debug)]
+#[serde(deny_unknown_fields)]
+pub struct Step {
+    pub id: String,
+    pub name: String,
+    pub agent: Agent,
+    #[serde(default)]
+    pub instructions: String,
+    #[serde(default)]
+    pub project: String,
+    #[serde(default)]
+    pub publish: bool,
+    #[serde(default)]
+    pub exclusive: bool,
+    pub yes: Option<String>,
+    pub no: Option<String>,
+}
+#[derive(Deserialize, Serialize)]
+#[serde(deny_unknown_fields)]
+pub struct Flow {
+    entry: String,
+    steps: Vec<Step>,
+}
+#[derive(Deserialize)]
+pub struct Edit {
+    repo: String,
+    version: i64,
+    flow: Flow,
+}
+
+impl Flow {
+    fn find(&self, id: &str) -> Option<&Step> {
+        self.steps.iter().find(|s| s.id == id)
+    }
+    fn visit<'a>(
+        &'a self,
+        id: &'a str,
+        active: &mut HashSet<&'a str>,
+        done: &mut HashSet<&'a str>,
+    ) -> bool {
+        if done.contains(id) {
+            return true;
+        }
+        let Some(step) = self.find(id) else {
+            return false;
+        };
+        if !active.insert(id) {
+            return false;
+        }
+        for target in [&step.yes, &step.no].into_iter().flatten() {
+            if !self.visit(target, active, done) {
+                return false;
+            }
+        }
+        active.remove(id);
+        done.insert(id);
+        true
+    }
+    fn valid(&self) -> bool {
+        if self.steps.is_empty() || self.steps.len() > 32 {
+            return false;
+        }
+        let mut done = HashSet::new();
+        self.steps.iter().all(|s| {
+            !s.id.is_empty()
+                && s.id.len() <= 64
+                && s.id
+                    .bytes()
+                    .all(|b| b.is_ascii_alphanumeric() || b"_-".contains(&b))
+                && !s.name.trim().is_empty()
+                && s.name.len() <= 100
+                && s.instructions.len() <= 4000
+                && match s.agent {
+                    Agent::Read => s.project.is_empty(),
+                    Agent::Command => {
+                        !s.publish
+                            && s.project.is_empty()
+                            && !s.instructions.trim().is_empty()
+                            && !s.instructions.contains('\0')
+                    }
+                    Agent::Approval => {
+                        !s.publish && s.project.is_empty() && !s.instructions.trim().is_empty()
+                    }
+                    Agent::Dotnet => {
+                        !s.publish
+                            && s.instructions.is_empty()
+                            && (s.project.is_empty() || valid_target(&s.project))
+                    }
+                }
+        }) && self.visit(&self.entry, &mut HashSet::new(), &mut done)
+            && done.len() == self.steps.len()
+    }
+}
+pub fn valid_target(s: &str) -> bool {
+    s.len() <= 512
+        && s.ends_with(".csproj")
+        && !s.starts_with(['/', '-'])
+        && !s.contains("..")
+        && s.bytes()
+            .all(|c| c.is_ascii_alphanumeric() || b"/._-".contains(&c))
+}
+pub async fn save(State(app): State<App>, Json(edit): Json<Edit>) -> StatusCode {
+    if !edit.flow.valid() || edit.version < 0 || edit.version == i64::MAX {
+        return StatusCode::BAD_REQUEST;
+    }
+    match app.db.save_flow(edit) {
+        Ok(1) => StatusCode::NO_CONTENT,
+        Ok(_) => StatusCode::CONFLICT,
+        Err(_) => StatusCode::INTERNAL_SERVER_ERROR,
+    }
+}
+impl Store {
+    fn save_flow(&self, e: Edit) -> rusqlite::Result<usize> {
+        let mut db = self.0.lock().unwrap();
+        let tx = db.transaction()?;
+        let n = tx.execute(
+            "INSERT INTO workflows(repo,version,body)
+          SELECT repo,?2+1,?3 FROM projects WHERE repo=?1
+          AND coalesce((SELECT max(version) FROM workflows WHERE repo=?1),0)=?2",
+            params![e.repo, e.version, serde_json::to_string(&e.flow).unwrap()],
+        )?;
+        if n > 0 {
+            tx.execute("INSERT INTO events(run) VALUES(NULL)", [])?;
+        }
+        tx.commit()?;
+        Ok(n)
+    }
+    pub fn step(&self, id: i64) -> rusqlite::Result<Option<Step>> {
+        let db = self.0.lock().unwrap();
+        db.query_row("SELECT body,step FROM bindings b JOIN runs r ON r.id=b.run JOIN workflows w ON w.repo=r.repo AND w.version=b.workflow WHERE run=?",[id],|r|{
+            let flow=decode(r.get(0)?)?;
+            flow.find(&r.get::<_,String>(1)?).cloned().ok_or(rusqlite::Error::InvalidQuery)
+        }).optional()
+    }
+}
+fn decode(body: String) -> rusqlite::Result<Flow> {
+    serde_json::from_str(&body).map_err(|_| rusqlite::Error::InvalidQuery)
+}
+
+// The parent, policy and graph are pinned before dispatch. Only the selected
+// agent adapter decides which queue the run enters.
+fn bind(
+    tx: &Transaction<'_>,
+    id: i64,
+    version: i64,
+    parent: Option<i64>,
+    step: &Step,
+) -> rusqlite::Result<()> {
+    tx.execute(
+        "INSERT INTO bindings(run,workflow,parent,step) VALUES(?,?,?,?)",
+        params![id, version, parent, step.id],
+    )?;
+    if !step.publish {
+        tx.execute("UPDATE automatic SET publish=0 WHERE run=?", [id])?;
+    }
+    if step.agent == Agent::Approval {
+        tx.execute(
+            "UPDATE runs SET state='Awaiting approval',result=? WHERE id=?",
+            params![step.instructions, id],
+        )?;
+    }
+    if matches!(step.agent, Agent::Dotnet | Agent::Command) {
+        tx.execute("INSERT INTO commands(run,setup) VALUES(?,0)", [id])?;
+        if step.exclusive {
+            tx.execute("INSERT INTO exclusive_jobs VALUES(?)", [id])?;
+        }
+        let reason = "This step needs a ready runner. Prepare the runner in Projects.";
+        if tx.execute("UPDATE runs SET state='Blocked',result=? WHERE id=? AND NOT EXISTS(SELECT 1 FROM runners WHERE repo=runs.repo AND state IN ('Ready','Busy','Stopped'))",params![reason,id])?>0{
+            tx.execute("INSERT INTO problems(repo,code,detail,run) SELECT repo,'runner-'||number,?,id FROM runs WHERE id=? ON CONFLICT(repo,code) DO UPDATE SET hits=hits+1,detail=excluded.detail,run=excluded.run",params![reason,id])?;
+        }
+    }
+    Ok(())
+}
+pub fn begin(tx: &Transaction<'_>, id: i64, repo: &str) -> rusqlite::Result<()> {
+    let (version, body) = tx.query_row(
+        "SELECT version,body FROM workflows WHERE repo=? ORDER BY version DESC LIMIT 1",
+        [repo],
+        |r| Ok((r.get(0)?, r.get(1)?)),
+    )?;
+    let flow = decode(body)?;
+    bind(
+        tx,
+        id,
+        version,
+        None,
+        flow.find(&flow.entry)
+            .ok_or(rusqlite::Error::InvalidQuery)?,
+    )
+}
+pub fn advance(tx: &Transaction<'_>, job: &Job, yes: bool) -> rusqlite::Result<()> {
+    let Some((version, body, step)) = tx
+        .query_row(
+            "SELECT b.workflow,w.body,b.step FROM bindings b JOIN runs r ON r.id=b.run
+         JOIN workflows w ON w.repo=r.repo AND w.version=b.workflow
+         JOIN automatic a ON a.run=b.run JOIN policies p ON p.repo=r.repo
+         WHERE b.run=? AND p.enabled AND p.version=a.version AND b.answer IS NULL",
+            [job.id],
+            |r| Ok((r.get::<_, i64>(0)?, r.get(1)?, r.get::<_, String>(2)?)),
+        )
+        .optional()?
+    else {
+        tx.execute("UPDATE bindings SET answer=? WHERE run=? AND answer IS NULL AND run NOT IN (SELECT run FROM automatic)",params![yes,job.id])?;
+        return Ok(());
+    };
+    let flow = decode(body)?;
+    let source = flow.find(&step).ok_or(rusqlite::Error::InvalidQuery)?;
+    tx.execute(
+        "UPDATE bindings SET answer=? WHERE run=?",
+        params![yes, job.id],
+    )?;
+    let Some(target) = (if yes { &source.yes } else { &source.no }) else {
+        return Ok(());
+    };
+    let next = flow.find(target).ok_or(rusqlite::Error::InvalidQuery)?;
+    tx.execute("INSERT INTO runs(repo,number,request,sha,title,state) SELECT repo,number,?,sha,?,'Queued' FROM runs WHERE id=?",
+        params![uuid::Uuid::new_v4().to_string(),next.name,job.id])?;
+    let child = tx.last_insert_rowid();
+    tx.execute("INSERT INTO automatic SELECT ?,base,version,projects.publish FROM automatic JOIN runs ON run=id JOIN projects USING(repo) WHERE run=?",params![child,job.id])?;
+    tx.execute(
+        "INSERT INTO run_scope SELECT ?,revision,author FROM run_scope WHERE run=?",
+        params![child, job.id],
+    )?;
+    bind(tx, child, version, Some(job.id), next)
+}
+
+#[derive(Deserialize)]
+pub struct Answer {
+    sha: String,
+    yes: bool,
+}
+pub async fn answer(
+    State(app): State<App>,
+    axum::extract::Path(id): axum::extract::Path<i64>,
+    axum::Extension(actor): axum::Extension<crate::Access>,
+    Json(input): Json<Answer>,
+) -> StatusCode {
+    match record_answer(&app.db, id, &actor.device, input).await {
+        Ok(status) => status,
+        Err(_) => StatusCode::INTERNAL_SERVER_ERROR,
+    }
+}
+async fn record_answer(
+    db: &Store,
+    id: i64,
+    device: &str,
+    input: Answer,
+) -> rusqlite::Result<StatusCode> {
+    use crate::review::{GITHUB, endpoint, read, setting};
+    let Some((job,base))=db.0.lock().unwrap().query_row(
+        "SELECT repo,number,base FROM runs JOIN automatic ON run=id WHERE id=? AND sha=? AND state='Awaiting approval'",
+        params![id,input.sha],|r|Ok((Job{id,repo:r.get(0)?,number:r.get(1)?},r.get::<_,String>(2)?))
+    ).optional()? else{return Ok(StatusCode::CONFLICT)};
+    let client = match reqwest::Client::builder()
+        .user_agent("MergeYard")
+        .redirect(reqwest::redirect::Policy::none())
+        .timeout(std::time::Duration::from_secs(30))
+        .build()
+    {
+        Ok(c) => c,
+        Err(_) => return Ok(StatusCode::BAD_GATEWAY),
+    };
+    let mut req = client.get(format!(
+        "{}/repos/{}/pulls/{}",
+        endpoint("https://api.github.com"),
+        job.repo,
+        job.number
+    ));
+    if let Some(token) = setting("MERGEYARD_GITHUB_TOKEN") {
+        req = req.bearer_auth(token)
+    }
+    let Ok(pr) = read(req, GITHUB).await else {
+        return Ok(StatusCode::BAD_GATEWAY);
+    };
+    let mut conn = db.0.lock().unwrap();
+    let tx = conn.transaction()?;
+    if pr["state"] != "open"
+        || pr["draft"] != false
+        || pr["head"]["sha"] != input.sha
+        || pr["base"]["sha"] != base
+        || !pr["head"]["repo"]["full_name"]
+            .as_str()
+            .is_some_and(|s| s.eq_ignore_ascii_case(&job.repo))
+    {
+        tx.execute("UPDATE runs SET state='Superseded',result='The pull request changed before approval.' WHERE id=? AND state='Awaiting approval'",[id])?;
+        tx.commit()?;
+        return Ok(StatusCode::CONFLICT);
+    }
+    if tx.execute("UPDATE runs SET state='Done',updated=unixepoch() WHERE id=? AND state='Awaiting approval' AND EXISTS(SELECT 1 FROM devices WHERE device=? AND role='admin' AND revoked IS NULL AND expires>unixepoch())",params![id,device])?!=1{return Ok(StatusCode::CONFLICT)}
+    tx.execute(
+        "INSERT INTO approvals(run,device,sha,answer) VALUES(?,?,?,?)",
+        params![id, device, input.sha, input.yes],
+    )?;
+    advance(&tx, &job, input.yes)?;
+    tx.commit()?;
+    Ok(StatusCode::NO_CONTENT)
+}
+
+#[derive(Deserialize)]
+pub struct StepTrial {
+    #[serde(flatten)]
+    trial: crate::store::Trial,
+    version: i64,
+    step: String,
+    #[serde(default)]
+    approve: bool,
+}
+pub async fn trial(
+    State(app): State<App>,
+    Json(data): Json<StepTrial>,
+) -> Result<Json<serde_json::Value>, StatusCode> {
+    if !data.trial.valid() {
+        return Err(StatusCode::BAD_REQUEST);
+    }
+    let id = app
+        .db
+        .trial_step(data)
+        .map_err(|_| StatusCode::INTERNAL_SERVER_ERROR)?
+        .ok_or(StatusCode::CONFLICT)?;
+    Ok(Json(serde_json::json!({"id":id})))
+}
+impl Store {
+    fn trial_step(&self, data: StepTrial) -> rusqlite::Result<Option<i64>> {
+        let mut db = self.0.lock().unwrap();
+        let tx = db.transaction()?;
+        let t = data.trial;
+        let Some(body) = tx
+            .query_row(
+                "SELECT body FROM workflows WHERE repo=? AND version=?",
+                params![t.repo, data.version],
+                |r| r.get(0),
+            )
+            .optional()?
+        else {
+            return Ok(None);
+        };
+        let flow = decode(body)?;
+        let Some(step) = flow.find(&data.step) else {
+            return Ok(None);
+        };
+        if step.agent == Agent::Approval
+            || matches!(step.agent, Agent::Dotnet | Agent::Command) && !data.approve
+        {
+            return Ok(None);
+        }
+        if tx.execute(
+            "INSERT OR IGNORE INTO runs(repo,number,request,state,title) VALUES(?,?,?,'Queued',?)",
+            params![t.repo, t.number, t.key, step.name],
+        )? == 0
+        {
+            return tx.query_row("SELECT id FROM runs JOIN bindings ON run=id WHERE request=? AND repo=? AND number=? AND workflow=? AND step=? AND id NOT IN(SELECT run FROM automatic)",params![t.key,t.repo,t.number,data.version,step.id],|r|r.get(0)).optional();
+        }
+        let id = tx.last_insert_rowid();
+        bind(&tx, id, data.version, None, step)?;
+        tx.commit()?;
+        Ok(Some(id))
+    }
+}

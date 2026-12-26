@@ -122,6 +122,10 @@ pub fn virtualized() -> bool {
             .is_ok()
 }
 pub async fn guest(args: &[&str], input: Vec<u8>) -> Result<String, String> {
+    let (status, out) = guest_status(args, input).await?;
+    if status == 0 { Ok(out) } else { Err(out) }
+}
+pub async fn guest_status(args: &[&str], input: Vec<u8>) -> Result<(i32, String), String> {
     use std::process::Stdio;
     use tokio::io::AsyncReadExt;
     async fn tail(mut pipe: impl AsyncReadExt + Unpin) -> io::Result<String> {
@@ -155,11 +159,19 @@ pub async fn guest(args: &[&str], input: Vec<u8>) -> Result<String, String> {
         });
     let stdout = stdout.unwrap_or_default();
     let stderr = stderr.unwrap_or_default();
-    if status.is_ok_and(|s| s.success()) && write.is_ok() {
-        Ok(stdout)
-    } else {
-        Err(format!("{stdout}\n{stderr}"))
-    }
+    let code = status
+        .ok()
+        .and_then(|s| s.code())
+        .filter(|_| write.is_ok())
+        .ok_or_else(|| format!("Runner transport interrupted. {stderr}"))?;
+    Ok((
+        code,
+        if code == 0 {
+            stdout
+        } else {
+            format!("{stdout}\n{stderr}")
+        },
+    ))
 }
 pub async fn forward(vm: &str, port: u16) -> Result<tokio::process::Child, String> {
     let mut child = tokio::process::Command::new("/usr/bin/ssh")
@@ -218,4 +230,37 @@ pub fn capacity() -> usize {
         .map(|n| n.get())
         .unwrap_or(1);
     crate::capacity::host_slots((memory.unwrap_or_default() >> 30) as u32, cores as u32)
+}
+
+pub fn private_value(key: &str) -> Option<String> {
+    let path = home().join(format!("{key}.secret"));
+    let meta = path.symlink_metadata().ok()?;
+    if !meta.is_file() || meta.permissions().mode() & 0o077 != 0 {
+        return None;
+    }
+    fs::read_to_string(path).ok().filter(|v| !v.is_empty())
+}
+pub fn save_private(key: &str, value: Option<&str>) -> io::Result<()> {
+    use std::{io::Write, os::unix::fs::OpenOptionsExt};
+    let path = home().join(format!("{key}.secret"));
+    let Some(value) = value else {
+        return match fs::remove_file(path) {
+            Err(e) if e.kind() == io::ErrorKind::NotFound => Ok(()),
+            other => other,
+        };
+    };
+    let temp = home().join(format!(".{}.tmp", uuid::Uuid::new_v4()));
+    let mut file = fs::OpenOptions::new()
+        .create_new(true)
+        .write(true)
+        .mode(0o600)
+        .open(&temp)?;
+    let result = file
+        .write_all(value.as_bytes())
+        .and_then(|_| file.sync_all())
+        .and_then(|_| fs::rename(&temp, path));
+    if result.is_err() {
+        let _ = fs::remove_file(temp);
+    }
+    result
 }

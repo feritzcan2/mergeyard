@@ -1,0 +1,74 @@
+use crate::{App, platform};
+use axum::{Json, extract::State, http::StatusCode};
+use serde::Deserialize;
+use serde_json::{Value, json};
+use std::env;
+
+const FIELDS: [(&str, &str); 4] = [
+    ("MERGEYARD_GITHUB_TOKEN", "GitHub · Read-only token"),
+    ("MERGEYARD_GITHUB_WRITE_TOKEN", "GitHub · Publication token"),
+    ("MERGEYARD_ANTHROPIC_KEY", "Anthropic · API key"),
+    ("MERGEYARD_MODEL", "Anthropic · Model ID"),
+];
+fn managed(key: &str) -> bool {
+    FIELDS.iter().any(|(name, _)| *name == key)
+}
+fn environment(key: &str) -> Option<String> {
+    env::var(key).ok().filter(|s| !s.is_empty())
+}
+pub fn setting(key: &str) -> Option<String> {
+    environment(key).or_else(|| {
+        if managed(key) {
+            platform::private_value(key)
+        } else {
+            None
+        }
+    })
+}
+pub fn summary() -> Value {
+    json!(FIELDS.iter().map(|(key,label)|{
+        let value=setting(key);
+        json!({"key":key,"label":label,"configured":value.is_some(),"managed":environment(key).is_some(),
+               "model":if *key=="MERGEYARD_MODEL"{value}else{None}})
+    }).collect::<Vec<_>>())
+}
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct Change {
+    key: String,
+    value: Option<String>,
+}
+pub async fn change(
+    State(app): State<App>,
+    axum::Extension(actor): axum::Extension<crate::Access>,
+    Json(input): Json<Change>,
+) -> StatusCode {
+    if !managed(&input.key) {
+        return StatusCode::BAD_REQUEST;
+    }
+    if environment(&input.key).is_some() {
+        return StatusCode::CONFLICT;
+    }
+    if input
+        .value
+        .as_deref()
+        .is_some_and(|s| s.is_empty() || s.len() > 4096 || !s.bytes().all(|c| c.is_ascii_graphic()))
+    {
+        return StatusCode::BAD_REQUEST;
+    }
+    let db = app.db.0.lock().unwrap();
+    if platform::save_private(&input.key, input.value.as_deref()).is_err()
+        || db
+            .execute(
+                "INSERT INTO connection_log(device,key,removed) VALUES(?,?,?)",
+                rusqlite::params![actor.device, input.key, input.value.is_none()],
+            )
+            .is_err()
+        || db
+            .execute("INSERT INTO events(run) VALUES(NULL)", [])
+            .is_err()
+    {
+        return StatusCode::INTERNAL_SERVER_ERROR;
+    }
+    StatusCode::NO_CONTENT
+}

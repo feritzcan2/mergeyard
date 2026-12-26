@@ -6,6 +6,29 @@ if ! command -v docker >/dev/null || ! docker compose version >/dev/null; then
   apt-get install -y --no-install-recommends git curl ca-certificates docker.io docker-compose-v2 libicu74 libssl3t64 libkrb5-3
 fi
 systemctl enable --now docker
+# The daemon belongs to this project VM. Drop routes to the host LAN.
+install -d /etc/docker /etc/systemd/system
+cat > /etc/systemd/system/mergeyardcontainers.slice <<'UNIT'
+[Slice]
+MemoryMax=3G
+CPUQuota=150%
+UNIT
+systemctl daemon-reload
+systemctl start mergeyardcontainers.slice
+if [[ ! -e /etc/docker/daemon.json ]]; then
+  echo '{"cgroup-parent":"mergeyardcontainers.slice"}' >/etc/docker/daemon.json
+  systemctl restart docker
+fi
+grep -q mergeyardcontainers.slice /etc/docker/daemon.json
+cat >/usr/local/sbin/mergeyard-network <<'NET'
+#!/bin/bash
+set -eu
+for dest in 10.0.0.0/8 172.16.0.0/12 192.168.0.0/16 169.254.0.0/16; do
+  iptables -C DOCKER-USER -o "$(ip route show default | awk 'NR==1 {print $5}')" -d "$dest" -j REJECT 2>/dev/null || iptables -I DOCKER-USER -o "$(ip route show default | awk 'NR==1 {print $5}')" -d "$dest" -j REJECT
+done
+NET
+chmod 755 /usr/local/sbin/mergeyard-network
+/usr/local/sbin/mergeyard-network
 docker version --format '{{.Server.Version}}'
 if [[ ! -x /opt/mergeyard/dotnet/dotnet ]]; then
   case "$(uname -m)" in

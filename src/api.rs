@@ -9,8 +9,8 @@ use axum::{
     },
 };
 use serde_json::{Value, json};
-use std::time::{Duration, Instant};
-pub async fn snapshot(State(app): State<App>) -> Result<Json<Value>, StatusCode> {
+use std::time::Duration;
+pub async fn snapshot(State(app): State<App>, req: Request) -> Result<Json<Value>, StatusCode> {
     let mut snapshot = app
         .db
         .snapshot()
@@ -21,6 +21,12 @@ pub async fn snapshot(State(app): State<App>) -> Result<Json<Value>, StatusCode>
                 == p["repo"].as_str()
         );
     }
+    crate::access::filter(
+        &app,
+        crate::access::current(&app, cookie(&req)).ok_or(StatusCode::UNAUTHORIZED)?,
+        &mut snapshot,
+    )
+    .map_err(|_| StatusCode::INTERNAL_SERVER_ERROR)?;
     Ok(Json(snapshot))
 }
 pub async fn trial(
@@ -53,7 +59,7 @@ pub async fn events(State(app): State<App>, req: Request) -> impl IntoResponse {
         .unwrap_or(-1);
     let stream = async_stream::stream! {
        loop{
-         if app.sessions.lock().unwrap().get(&token).is_none_or(|e|*e<=Instant::now()){break}
+         if crate::access::current(&app,&token).is_none(){break}
          let Ok(cursor)=app.db.cursor() else{break};
          if last!=cursor{
              last=cursor;
@@ -73,7 +79,7 @@ pub async fn policy(
     }
     match app.db.policy(&p) {
         Ok(true) => StatusCode::NO_CONTENT,
-        Ok(false) => StatusCode::NOT_FOUND,
+        Ok(false) => StatusCode::CONFLICT,
         _ => StatusCode::INTERNAL_SERVER_ERROR,
     }
 }
@@ -112,7 +118,8 @@ pub async fn command(
     }
     let id = app
         .db
-        .command(data)
+        .prepare_command(data)
+        .await
         .map_err(|_| StatusCode::INTERNAL_SERVER_ERROR)?
         .ok_or(StatusCode::CONFLICT)?;
     Ok(Json(json!({"id":id})))

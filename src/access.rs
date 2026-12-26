@@ -1,0 +1,137 @@
+use crate::Tickets;
+use crate::{App, cookie};
+use axum::{
+    Json,
+    extract::{Request, State},
+    http::StatusCode,
+};
+use serde::Serialize;
+use serde_json::{Value, json};
+use std::time::{Duration, Instant};
+#[derive(Clone, Serialize)]
+pub struct Access {
+    pub device: String,
+    pub name: String,
+    pub role: String,
+    pub repo: Option<String>,
+    #[serde(skip)]
+    pub expires: Instant,
+}
+impl Access {
+    pub fn owner() -> Self {
+        Self {
+            device: uuid::Uuid::new_v4().to_string(),
+            name: "Server administrator".into(),
+            role: "admin".into(),
+            repo: None,
+            expires: Instant::now() + Duration::from_secs(120),
+        }
+    }
+    pub fn admin(&self) -> bool {
+        self.role == "admin"
+    }
+}
+pub fn issue(set: &Tickets, user: Access) -> String {
+    let code = uuid::Uuid::new_v4().simple().to_string();
+    let mut tickets = set.lock().unwrap();
+    tickets.retain(|_, entry| entry.expires > Instant::now());
+    tickets.insert(code.clone(), user);
+    code
+}
+use rusqlite::{OptionalExtension, params};
+fn digest(secret: &str) -> Vec<u8> {
+    ring::digest::digest(&ring::digest::SHA256, secret.as_bytes())
+        .as_ref()
+        .to_vec()
+}
+pub fn exchange(
+    app: &App,
+    code: &str,
+    owner: Option<Access>,
+) -> rusqlite::Result<Option<(String, i64)>> {
+    let token = uuid::Uuid::new_v4().simple().to_string();
+    let mut db = app.db.0.lock().unwrap();
+    let tx = db.transaction()?;
+    let ttl = if let Some(user) = owner {
+        tx.execute("INSERT INTO devices(device,name,role,digest,pending,expires) VALUES(?,?,'admin',?,0,unixepoch()+43200)",params![user.device,user.name,digest(&token)])?;
+        43200
+    } else {
+        if tx.execute("UPDATE devices SET pending=0,digest=?,expires=unixepoch()+2592000 WHERE pending=1 AND role='viewer' AND digest=? AND expires>unixepoch() AND revoked IS NULL",params![digest(&token),digest(code)])?==0{return Ok(None)}
+        2592000
+    };
+    tx.execute("INSERT INTO events(run) VALUES(NULL)", [])?;
+    tx.commit()?;
+    Ok(Some((token, ttl)))
+}
+pub fn current(app: &App, token: &str) -> Option<Access> {
+    if token.len() != 32 {
+        return None;
+    }
+    app.db.0.lock().unwrap().query_row("SELECT device,name,role,repo FROM devices WHERE pending=0 AND digest=? AND revoked IS NULL AND expires>unixepoch()",[digest(token)],|r|Ok(Access{device:r.get(0)?,name:r.get(1)?,role:r.get(2)?,repo:r.get(3)?,expires:Instant::now()})).optional().ok().flatten()
+}
+pub async fn invite(
+    State(app): State<App>,
+    Json(data): Json<Value>,
+) -> Result<Json<Value>, StatusCode> {
+    let name = data["name"]
+        .as_str()
+        .map(str::trim)
+        .filter(|s| !s.is_empty() && s.len() <= 64)
+        .ok_or(StatusCode::BAD_REQUEST)?;
+    let repo = data["repo"].as_str().ok_or(StatusCode::BAD_REQUEST)?;
+    let code = uuid::Uuid::new_v4().simple().to_string();
+    let count=app.db.0.lock().unwrap().execute("INSERT INTO devices(device,name,repo,role,digest,pending,expires) SELECT ?,?,repo,'viewer',?,1,unixepoch()+86400 FROM projects WHERE repo=?",params![uuid::Uuid::new_v4().to_string(),name,digest(&code),repo]).map_err(|_|StatusCode::INTERNAL_SERVER_ERROR)?;
+    if count == 0 {
+        return Err(StatusCode::NOT_FOUND);
+    }
+    Ok(Json(json!({"code":code})))
+}
+fn disconnect(app: &App, id: Option<&str>, token: &str) -> StatusCode {
+    let db = app.db.0.lock().unwrap();
+    match db.execute("UPDATE devices SET revoked=unixepoch() WHERE revoked IS NULL AND ((?1 IS NULL AND digest=?2) OR (device=?1 AND digest<>?2))",params![id,digest(token)]){
+        Ok(0)=>StatusCode::NOT_FOUND,
+        Ok(_)=>{let _=db.execute("INSERT INTO events(run) VALUES(NULL)",[]);StatusCode::NO_CONTENT},
+        Err(_)=>StatusCode::INTERNAL_SERVER_ERROR
+    }
+}
+pub fn logout(app: &App, token: &str) -> StatusCode {
+    disconnect(app, None, token)
+}
+pub async fn revoke(State(app): State<App>, req: Request) -> StatusCode {
+    let Some(id) = req.uri().path().split('/').nth_back(1) else {
+        return StatusCode::BAD_REQUEST;
+    };
+    disconnect(&app, Some(id), cookie(&req))
+}
+pub async fn me(State(app): State<App>, req: Request) -> Result<Json<Access>, StatusCode> {
+    current(&app, cookie(&req))
+        .map(Json)
+        .ok_or(StatusCode::UNAUTHORIZED)
+}
+pub fn filter(app: &App, user: Access, snapshot: &mut Value) -> rusqlite::Result<()> {
+    if user.admin() {
+        snapshot["connections"] = crate::connections::summary();
+        let db = app.db.0.lock().unwrap();
+        snapshot["devices"]=json!(db.prepare("SELECT device,name,role,repo,pending FROM devices WHERE revoked IS NULL AND expires>unixepoch() ORDER BY name")?.query_map([],|r|Ok(json!({"device":r.get::<_,String>(0)?,"name":r.get::<_,String>(1)?,"role":r.get::<_,String>(2)?,"repo":r.get::<_,Option<String>>(3)?,"pending":r.get::<_,bool>(4)?})))?.collect::<rusqlite::Result<Vec<Value>>>()?);
+    } else {
+        let mut allowed = json!({"cursor":snapshot["cursor"]});
+        for field in ["projects", "runs", "problems"] {
+            let mut rows = snapshot[field].take();
+            if let Some(items) = rows.as_array_mut() {
+                items.retain(|row| {
+                    user.repo.is_some() && row["repo"].as_str() == user.repo.as_deref()
+                });
+                if field == "projects" {
+                    for row in items {
+                        row.as_object_mut().unwrap().remove("excluded");
+                        row.as_object_mut().unwrap().remove("graph");
+                    }
+                }
+            }
+            allowed[field] = rows;
+        }
+        *snapshot = allowed;
+    }
+    snapshot["me"] = json!(user);
+    Ok(())
+}

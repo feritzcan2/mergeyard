@@ -15,6 +15,7 @@ pub struct Policy {
 }
 #[derive(Debug)]
 struct Effect {
+    sender: Option<u64>,
     run: i64,
     repo: String,
     number: u32,
@@ -29,6 +30,15 @@ impl Store {
     pub fn policy(&self, p: &Policy) -> Result<bool> {
         let mut db = self.0.lock().unwrap();
         let tx = db.transaction()?;
+        if p.watch
+            && !tx.query_row(
+                "SELECT EXISTS(SELECT 1 FROM workflows WHERE repo=?)",
+                [&p.repo],
+                |r| r.get::<_, bool>(0),
+            )?
+        {
+            return Ok(false);
+        }
         if tx.execute(
             "UPDATE projects SET publish=? WHERE repo=?",
             params![p.publish, p.repo],
@@ -37,7 +47,7 @@ impl Store {
             return Ok(false);
         }
         tx.execute("INSERT INTO policies(repo,enabled) VALUES(?,?) ON CONFLICT(repo) DO UPDATE SET enabled=excluded.enabled,seeded=CASE WHEN enabled=excluded.enabled THEN seeded ELSE 0 END,version=version+1,error=NULL",params![p.repo,p.watch])?;
-        tx.execute("UPDATE runs SET state='Superseded' WHERE repo=? AND id IN (SELECT run FROM automatic) AND state IN ('Queued','Preparing','Reviewing')",[&p.repo])?;
+        tx.execute("UPDATE runs SET state='Superseded' WHERE repo=? AND id IN (SELECT run FROM automatic) AND state IN ('Queued','Preparing','Reviewing','Awaiting approval')",[&p.repo])?;
         tx.execute("INSERT INTO events(run) VALUES(NULL)", [])?;
         tx.commit()?;
         Ok(true)
@@ -48,7 +58,7 @@ impl Store {
         let count=match decision{
            "delivered"=>tx.execute("UPDATE effects SET state='Confirmed' WHERE run=? AND state='Uncertain'",[id])?,
            "retry"=>tx.execute("UPDATE effects SET state=CASE state WHEN 'Uncertain' THEN 'Recheck' ELSE 'Pending' END WHERE run=? AND state IN ('Uncertain','Failed')",[id])?,
-           "resume"=>tx.execute("UPDATE runs SET state='Queued',result=NULL WHERE id=? AND state='Blocked' AND EXISTS (SELECT 1 FROM automatic a JOIN policies p ON p.repo=runs.repo WHERE a.run=runs.id AND p.enabled AND p.version=a.version)",[id])?,
+           "resume"=>tx.execute("UPDATE runs SET state='Queued',result=NULL WHERE id=? AND state IN ('Blocked','Interrupted') AND (id NOT IN (SELECT run FROM commands) OR EXISTS(SELECT 1 FROM runners WHERE repo=runs.repo AND state IN ('Stopped','Ready','Busy'))) AND EXISTS (SELECT 1 FROM automatic a JOIN policies p ON p.repo=runs.repo WHERE a.run=runs.id AND p.enabled AND p.version=a.version)",[id])?,
            _=>0,
         };
         if count == 0 {
@@ -65,7 +75,7 @@ impl Store {
     }
     fn watched(&self) -> Result<Vec<(String, i64)>> {
         let db = self.0.lock().unwrap();
-        db.prepare("SELECT repo,version FROM policies WHERE enabled")?
+        db.prepare("SELECT repo,version FROM policies WHERE enabled AND EXISTS(SELECT 1 FROM workflows WHERE repo=policies.repo)")?
             .query_map([], |r| Ok((r.get(0)?, r.get(1)?)))?
             .collect()
     }
@@ -84,6 +94,7 @@ impl Store {
             tx.execute("INSERT INTO events(run) VALUES(NULL)", [])?;
         }
         if let Some(prs) = prs {
+            let (revision,excluded)=tx.query_row("SELECT revision,excluded FROM scopes WHERE repo=? ORDER BY revision DESC LIMIT 1",[repo],|r|Ok((r.get::<_,i64>(0)?,r.get::<_,String>(1)?))).optional()?.unwrap_or((1,String::new()));
             for pr in prs {
                 let (Some(n), Some(sha), Some(base)) = (
                     pr["number"].as_u64(),
@@ -107,12 +118,27 @@ impl Store {
                 {
                     continue;
                 }
+                tx.execute("UPDATE runs SET state='Superseded',result='Newer commit received.' WHERE repo=? AND number=? AND sha<>? AND state='Awaiting approval'",params![repo,n,sha])?;
+                let author = pr["user"]["login"].as_str().unwrap_or_default();
+                if !excluded.is_empty()
+                    && (author.is_empty()
+                        || excluded
+                            .split(',')
+                            .any(|name| name.eq_ignore_ascii_case(author)))
+                {
+                    continue;
+                }
                 tx.execute("INSERT INTO runs(repo,number,request,state,sha,title) VALUES(?,?,?,'Queued',?,?)",params![repo,n,uuid::Uuid::new_v4().to_string(),sha,pr["title"].as_str()])?;
                 let id = tx.last_insert_rowid();
+                tx.execute(
+                    "INSERT INTO run_scope(run,revision,author) VALUES(?,?,?)",
+                    params![id, revision, author],
+                )?;
                 tx.execute(
                     "INSERT INTO automatic(run,base,version,publish) VALUES(?,?,?,?)",
                     params![id, base, version, publish],
                 )?;
+                crate::workflow::begin(&tx, id, repo)?;
             }
             tx.execute("UPDATE policies SET seeded=1 WHERE repo=?", [repo])?;
         }
@@ -123,10 +149,18 @@ impl Store {
     }
     fn pending(&self) -> Result<Vec<Effect>> {
         let db = self.0.lock().unwrap();
-        db.prepare("SELECT run,repo,number,sha,base,result,marker,e.state FROM effects e JOIN runs r ON r.id=run JOIN automatic USING(run) WHERE e.state IN ('Pending','Sending','Recheck') ORDER BY run")?.query_map([],|r|Ok(Effect{run:r.get(0)?,repo:r.get(1)?,number:r.get(2)?,sha:r.get(3)?,base:r.get(4)?,text:r.get(5)?,marker:r.get(6)?,state:r.get(7)?}))?.collect()
+        db.prepare("SELECT run,repo,number,sha,base,result,marker,e.state,(SELECT actor FROM senders WHERE run=e.run) FROM effects e JOIN runs r ON r.id=run JOIN automatic USING(run) WHERE e.state IN ('Pending','Sending','Recheck') ORDER BY run")?.query_map([],|r|Ok(Effect{sender:r.get(8)?,run:r.get(0)?,repo:r.get(1)?,number:r.get(2)?,sha:r.get(3)?,base:r.get(4)?,text:r.get(5)?,marker:r.get(6)?,state:r.get(7)?}))?.collect()
     }
-    fn sending(&self, id: i64) -> Result<bool> {
-        Ok(self.0.lock().unwrap().execute("UPDATE effects SET state='Sending' WHERE run=? AND state='Pending' AND EXISTS (SELECT 1 FROM automatic a JOIN runs r ON r.id=a.run JOIN projects p USING(repo) JOIN policies w USING(repo) WHERE a.run=? AND a.publish AND p.publish AND w.enabled AND a.version=w.version)",params![id,id])?==1)
+    fn sending(&self, id: i64, actor: u64) -> Result<bool> {
+        let mut db = self.0.lock().unwrap();
+        let tx = db.transaction()?;
+        if tx.execute("UPDATE effects SET state='Sending' WHERE run=? AND state='Pending' AND EXISTS (SELECT 1 FROM automatic a JOIN runs r ON r.id=a.run JOIN projects p USING(repo) JOIN policies w USING(repo) WHERE a.run=? AND a.publish AND p.publish AND w.enabled AND a.version=w.version)",params![id,id])?==0{return Ok(false)}
+        tx.execute(
+            "INSERT OR REPLACE INTO senders(run,actor) VALUES(?,?)",
+            params![id, actor],
+        )?;
+        tx.commit()?;
+        Ok(true)
     }
     fn settle(&self, id: i64, state: &str, remote: Option<u64>) -> Result<()> {
         let mut db = self.0.lock().unwrap();
@@ -161,19 +195,12 @@ fn safe_body(text: &str) -> String {
 }
 async fn publish(client: &Client, db: &Store, e: Effect) -> Result<()> {
     let uncertain = e.state != "Pending";
-    let Some(token) = setting("MERGEYARD_GITHUB_TOKEN") else {
+    let Some(token) = setting("MERGEYARD_GITHUB_WRITE_TOKEN") else {
         return db.settle(e.run, if uncertain { "Uncertain" } else { "Failed" }, None);
     };
     let url = format!("{}/repos/{}", endpoint("https://api.github.com"), e.repo);
     let comments = format!("{url}/pulls/{}/reviews", e.number);
     if uncertain {
-        let actor = read(
-            client
-                .get(format!("{}/user", endpoint("https://api.github.com")))
-                .bearer_auth(&token),
-            GITHUB,
-        )
-        .await;
         let history = read(
             client
                 .get(format!("{comments}?per_page=100"))
@@ -181,19 +208,18 @@ async fn publish(client: &Client, db: &Store, e: Effect) -> Result<()> {
             GITHUB,
         )
         .await;
-        if let (Ok(actor), Ok(history)) = (actor, history)
-            && let Some(uid) = actor["id"].as_u64()
+        if let Ok(history) = history
             && let Some(items) = history.as_array()
         {
             let ids = items
                 .iter()
                 .filter(|c| {
-                    c["user"]["id"] == uid
+                    e.sender.is_none_or(|uid| c["user"]["id"] == uid)
                         && c["body"].as_str().is_some_and(|b| b.ends_with(&e.marker))
                 })
                 .filter_map(|c| c["id"].as_u64())
                 .collect::<Vec<_>>();
-            if ids.is_empty() && items.len() < 100 && e.state == "Recheck" {
+            if ids.is_empty() && items.len() < 100 && e.state == "Recheck" && e.sender.is_some() {
                 return db.settle(e.run, "Pending", None);
             }
             if ids.len() == 1 {
@@ -202,6 +228,16 @@ async fn publish(client: &Client, db: &Store, e: Effect) -> Result<()> {
         }
         return db.settle(e.run, "Uncertain", None);
     }
+    let actor = read(
+        client
+            .get(format!("{}/user", endpoint("https://api.github.com")))
+            .bearer_auth(&token),
+        GITHUB,
+    )
+    .await;
+    let Some(sender) = actor.ok().and_then(|v| v["id"].as_u64()) else {
+        return db.settle(e.run, "Failed", None);
+    };
     let mut latest = None;
     for delay in [0, 1, 3] {
         tokio::time::sleep(Duration::from_secs(delay)).await;
@@ -224,7 +260,7 @@ async fn publish(client: &Client, db: &Store, e: Effect) -> Result<()> {
         || pr["draft"] == true
         || pr["head"]["sha"] != e.sha
         || pr["base"]["sha"] != e.base
-        || !db.sending(e.run)?
+        || !db.sending(e.run, sender)?
     {
         return db.settle(e.run, "Skipped", None);
     }

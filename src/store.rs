@@ -17,15 +17,7 @@ impl Trial {
         self.number > 0
             && self.key.len() <= 128
             && self.key.len() >= 8
-            && self.repo.len() <= 150
-            && self.repo.split('/').count() == 2
-            && self.repo.split('/').all(|s| {
-                !s.is_empty()
-                    && s != "."
-                    && s != ".."
-                    && s.bytes()
-                        .all(|b| b.is_ascii_alphanumeric() || b"._-".contains(&b))
-            })
+            && crate::projects::valid_repo(&self.repo)
     }
 }
 #[derive(Clone, Debug)]
@@ -48,20 +40,31 @@ impl Store {
           CREATE TABLE IF NOT EXISTS runs(id INTEGER PRIMARY KEY, repo TEXT NOT NULL REFERENCES projects, number INTEGER NOT NULL, request TEXT UNIQUE NOT NULL, sha TEXT, title TEXT, state TEXT NOT NULL, result TEXT, created INTEGER NOT NULL DEFAULT(unixepoch()), updated INTEGER NOT NULL DEFAULT(unixepoch()));
           CREATE TABLE IF NOT EXISTS problems(repo TEXT,code TEXT,detail TEXT,run INTEGER REFERENCES runs,hits INTEGER NOT NULL DEFAULT 1,PRIMARY KEY(repo,code));
           CREATE TABLE IF NOT EXISTS runners(repo TEXT PRIMARY KEY,vm TEXT NOT NULL UNIQUE,state TEXT NOT NULL);
+          CREATE TABLE IF NOT EXISTS retired(repo TEXT,vm TEXT,created INTEGER);
           CREATE TABLE IF NOT EXISTS limits(repo TEXT PRIMARY KEY,maximum INTEGER DEFAULT 3, peak INTEGER DEFAULT 0);
           CREATE TABLE IF NOT EXISTS reservations(run INTEGER PRIMARY KEY,memory INTEGER NOT NULL,cpu INTEGER NOT NULL,exclusive INTEGER NOT NULL);
+          CREATE TABLE IF NOT EXISTS exclusive_jobs(run INTEGER PRIMARY KEY REFERENCES runs);
           CREATE TABLE IF NOT EXISTS docker_jobs(run INTEGER PRIMARY KEY);
           CREATE TABLE IF NOT EXISTS commands(run INTEGER PRIMARY KEY,setup INTEGER NOT NULL);
+          CREATE TABLE IF NOT EXISTS devices(device TEXT PRIMARY KEY, name TEXT NOT NULL, repo TEXT REFERENCES projects, role TEXT NOT NULL, digest BLOB UNIQUE NOT NULL, pending INTEGER NOT NULL, expires INTEGER NOT NULL, revoked INTEGER);
+          CREATE TABLE IF NOT EXISTS scopes(repo TEXT REFERENCES projects, revision INTEGER, excluded TEXT NOT NULL, PRIMARY KEY(repo,revision));
+          CREATE TABLE IF NOT EXISTS approvals(run INTEGER PRIMARY KEY REFERENCES runs,device TEXT NOT NULL,sha TEXT NOT NULL,answer INTEGER NOT NULL,created INTEGER DEFAULT(unixepoch()));
+          CREATE TABLE IF NOT EXISTS workflows(repo TEXT REFERENCES projects,version INTEGER,body TEXT NOT NULL,PRIMARY KEY(repo,version));
+          CREATE TABLE IF NOT EXISTS bindings(run INTEGER PRIMARY KEY REFERENCES runs,workflow INTEGER NOT NULL,parent INTEGER UNIQUE REFERENCES runs,step TEXT NOT NULL,answer INTEGER);
+          CREATE TABLE IF NOT EXISTS run_scope(run INTEGER PRIMARY KEY REFERENCES runs, revision INTEGER, author TEXT);
           CREATE TABLE IF NOT EXISTS policies(repo TEXT PRIMARY KEY,enabled INTEGER NOT NULL,version INTEGER NOT NULL DEFAULT 1,seeded INTEGER NOT NULL DEFAULT 0,error TEXT);
           CREATE TABLE IF NOT EXISTS seen(repo TEXT,number INTEGER,sha TEXT, PRIMARY KEY(repo,number,sha));
           CREATE TABLE IF NOT EXISTS automatic(run INTEGER PRIMARY KEY,base TEXT NOT NULL,version INTEGER NOT NULL,publish INTEGER NOT NULL);
+          CREATE TABLE IF NOT EXISTS connection_log(device TEXT,key TEXT,removed INTEGER,created INTEGER DEFAULT(unixepoch()));
+          CREATE TABLE IF NOT EXISTS senders(run INTEGER PRIMARY KEY REFERENCES runs,actor INTEGER NOT NULL);
           CREATE TABLE IF NOT EXISTS effects(run INTEGER PRIMARY KEY,marker TEXT UNIQUE NOT NULL,state TEXT NOT NULL,remote INTEGER);
+          CREATE VIEW IF NOT EXISTS step_info AS SELECT b.run AS run_id,b.workflow,b.step,json_extract(j.value,'$.agent') AS agent,json_extract(j.value,'$.name') AS label FROM bindings b JOIN runs r ON r.id=b.run JOIN workflows w ON w.repo=r.repo AND w.version=b.workflow JOIN json_each(w.body,'$.steps') j ON json_extract(j.value,'$.id')=b.step;
           CREATE TABLE IF NOT EXISTS events(seq INTEGER PRIMARY KEY AUTOINCREMENT,run INTEGER,created INTEGER NOT NULL DEFAULT(unixepoch()));
           CREATE TRIGGER IF NOT EXISTS added AFTER INSERT ON runs BEGIN INSERT INTO events(run) VALUES(new.id); END;
           CREATE TRIGGER IF NOT EXISTS changed AFTER UPDATE ON runs BEGIN INSERT INTO events(run) VALUES(new.id); END;
           PRAGMA user_version=1;
           CREATE TABLE IF NOT EXISTS decisions(id INTEGER PRIMARY KEY,run INTEGER,decision TEXT,created INTEGER DEFAULT(unixepoch()));
-          UPDATE runs SET state='Queued' WHERE state IN ('Preparing','Reviewing') AND id IN (SELECT run FROM automatic);
+          UPDATE runs SET state='Queued' WHERE state IN ('Preparing','Reviewing') AND id IN (SELECT run FROM automatic) AND id NOT IN (SELECT run FROM commands);
            UPDATE runs SET state='Interrupted',result='Service restarted. Check the runner and retry.' WHERE state IN ('Preparing','Reviewing');")?;
         Ok(Self(Arc::new(Mutex::new(db))))
     }
@@ -69,16 +72,23 @@ impl Store {
         let mut db = self.0.lock().unwrap();
         let tx = db.transaction()?;
         tx.execute(
-            "INSERT OR IGNORE INTO projects(repo) VALUES(?)",
+            "INSERT OR IGNORE INTO projects(repo) SELECT ?1 WHERE NOT EXISTS(SELECT 1 FROM projects WHERE repo=?1 COLLATE NOCASE)",
             [&trial.repo],
         )?;
+        if !tx.query_row(
+            "SELECT EXISTS(SELECT 1 FROM projects WHERE repo=?)",
+            [&trial.repo],
+            |r| r.get::<_, bool>(0),
+        )? {
+            return Ok(None);
+        }
         tx.execute(
             "INSERT OR IGNORE INTO runs(repo,number,request,state) VALUES(?,?,?,'Queued')",
             params![trial.repo, trial.number, trial.key],
         )?;
         let id = tx
             .query_row(
-                "SELECT id FROM runs WHERE repo=? AND number=? AND request=?",
+                "SELECT id FROM runs WHERE repo=? AND number=? AND request=? AND id NOT IN(SELECT run FROM bindings UNION SELECT run FROM commands UNION SELECT run FROM automatic)",
                 params![trial.repo, trial.number, trial.key],
                 |r| r.get(0),
             )
@@ -106,12 +116,20 @@ impl Store {
             .unwrap_or(false)
     }
     pub fn cancel(&self, id: i64) -> Result<bool> {
-        Ok(self.0.lock().unwrap().execute("UPDATE runs SET state='Cancelled',updated=unixepoch() WHERE id=? AND state IN ('Queued','Preparing','Reviewing')",[id])?==1)
+        Ok(self.0.lock().unwrap().execute("UPDATE runs SET state='Cancelled',updated=unixepoch() WHERE id=? AND state IN ('Queued','Preparing','Reviewing','Awaiting approval')",[id])?==1)
     }
     pub fn finish(
         &self,
         job: &Job,
         outcome: std::result::Result<String, (&str, &str)>,
+    ) -> Result<()> {
+        self.complete(job, outcome, true)
+    }
+    pub fn complete(
+        &self,
+        job: &Job,
+        outcome: std::result::Result<String, (&str, &str)>,
+        answer: bool,
     ) -> Result<()> {
         let mut db = self.0.lock().unwrap();
         let tx = db.transaction()?;
@@ -121,6 +139,7 @@ impl Store {
         };
         if tx.execute("UPDATE runs SET state=?,result=?,updated=unixepoch() WHERE id=? AND state IN ('Preparing','Reviewing')",params![state,result,job.id])?==0{return Ok(())}
         if outcome.is_ok() {
+            crate::workflow::advance(&tx, job, answer)?;
             tx.execute("INSERT INTO effects(run,marker,state) SELECT run,?,'Pending' FROM automatic WHERE run=? AND publish",params![format!("<!-- mergeyard:{} -->",uuid::Uuid::new_v4()),job.id])?;
         }
         if let Err((code, detail)) = outcome {
@@ -161,9 +180,10 @@ impl Store {
         };
         Ok(
             json!({"cursor":db.query_row("SELECT coalesce(max(seq),0) FROM events",[],|r|r.get::<_,i64>(0))?,
-         "projects":query("SELECT repo,publish,enabled,seeded,error,runners.state AS runner, coalesce(maximum,3) AS slots,peak FROM projects LEFT JOIN limits USING(repo) LEFT JOIN policies USING(repo) LEFT JOIN runners USING(repo) ORDER BY repo")?,
-         "runs":query("SELECT id,repo,number,title,sha,state,result,created,updated,(SELECT memory FROM reservations WHERE run=id) AS memory,(SELECT cpu FROM reservations WHERE run=id) AS cpu,(SELECT setup FROM commands WHERE run=id) AS setup,(SELECT state FROM effects WHERE run=id) AS delivery,EXISTS(SELECT 1 FROM automatic WHERE run=id) AS automatic FROM runs ORDER BY id DESC LIMIT 200")?,
-         "problems":query("SELECT p.*,r.number,(SELECT setup FROM commands WHERE run=r.id) AS setup,EXISTS(SELECT 1 FROM automatic WHERE run=r.id) AS automatic,(SELECT state FROM effects WHERE run=r.id) AS delivery FROM problems p JOIN runs r ON r.id=p.run ORDER BY run DESC")?}),
+         "retired":query("SELECT repo,vm,created FROM retired ORDER BY created DESC")?,
+         "projects":query("SELECT repo,publish,enabled,seeded,error,coalesce((SELECT max(version) FROM workflows WHERE repo=projects.repo),0) AS workflow,(SELECT body FROM workflows WHERE repo=projects.repo ORDER BY version DESC LIMIT 1) AS graph,coalesce((SELECT max(revision) FROM scopes WHERE repo=projects.repo),1) AS revision,coalesce((SELECT excluded FROM scopes WHERE repo=projects.repo ORDER BY revision DESC LIMIT 1),'') AS excluded,runners.state AS runner, coalesce(maximum,3) AS slots,peak FROM projects LEFT JOIN limits USING(repo) LEFT JOIN policies USING(repo) LEFT JOIN runners USING(repo) ORDER BY repo")?,
+         "runs":query("SELECT id,repo,number,title,sha,state,result,created,updated,(SELECT label FROM step_info WHERE run_id=id) AS label,(SELECT agent FROM step_info WHERE run_id=id) AS agent,(SELECT revision FROM run_scope WHERE run=id) AS scope,(SELECT workflow FROM bindings WHERE run=id) AS version,(SELECT parent FROM bindings WHERE run=id) AS parent,(SELECT step FROM bindings WHERE run=id) AS step,(SELECT answer FROM bindings WHERE run=id) AS answer,(SELECT memory FROM reservations WHERE run=id) AS memory,(SELECT cpu FROM reservations WHERE run=id) AS cpu,(SELECT setup FROM commands WHERE run=id) AS setup,(SELECT state FROM effects WHERE run=id) AS delivery,EXISTS(SELECT 1 FROM automatic WHERE run=id) AS automatic FROM runs ORDER BY id DESC LIMIT 200")?,
+         "problems":query("SELECT p.*,r.number,i.label,i.step,i.workflow AS version,i.agent,(SELECT setup FROM commands WHERE run=r.id) AS setup,EXISTS(SELECT 1 FROM automatic WHERE run=r.id) AS automatic,(SELECT state FROM effects WHERE run=r.id) AS delivery FROM problems p LEFT JOIN runs r ON r.id=p.run LEFT JOIN step_info i ON i.run_id=p.run ORDER BY p.run DESC")?}),
         )
     }
 }

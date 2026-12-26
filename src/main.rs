@@ -1,11 +1,16 @@
+mod access;
+use access::{Access, issue};
 mod api;
 mod capacity;
+mod connections;
 mod feed;
 mod platform;
+mod projects;
 mod publication;
 mod review;
 mod runner;
 mod store;
+mod workflow;
 use axum::{
     Json, Router,
     extract::{Request, State},
@@ -19,25 +24,14 @@ use std::{
     collections::HashMap,
     env,
     sync::{Arc, Mutex},
-    time::{Duration, Instant},
+    time::Instant,
 };
-type Tickets = Arc<Mutex<HashMap<String, Instant>>>;
+type Tickets = Arc<Mutex<HashMap<String, Access>>>;
 #[derive(Clone)]
 struct App {
     db: store::Store,
     origin: String,
     tickets: Tickets,
-    sessions: Tickets,
-}
-fn issue(set: &Tickets, seconds: u64) -> String {
-    let ticket = uuid::Uuid::new_v4().simple().to_string();
-    let mut guard = set.lock().unwrap();
-    guard.retain(|_, expiry| *expiry > Instant::now());
-    guard.insert(
-        ticket.clone(),
-        Instant::now() + Duration::from_secs(seconds),
-    );
-    ticket
 }
 fn cookie(req: &Request) -> &str {
     req.headers()
@@ -48,7 +42,7 @@ fn cookie(req: &Request) -> &str {
         .find_map(|s| s.trim().strip_prefix("mergeyard="))
         .unwrap_or_default()
 }
-async fn gate(State(app): State<App>, req: Request, next: Next) -> Response {
+async fn gate(State(app): State<App>, mut req: Request, next: Next) -> Response {
     let host = app.origin.split_once("://").unwrap().1;
     let headers = req.headers();
     if headers
@@ -62,16 +56,20 @@ async fn gate(State(app): State<App>, req: Request, next: Next) -> Response {
     {
         return StatusCode::FORBIDDEN.into_response();
     }
-    if req.uri().path().starts_with("/api/")
-        && req.uri().path() != "/api/v1/pair"
-        && app
-            .sessions
-            .lock()
-            .unwrap()
-            .get(cookie(&req))
-            .is_none_or(|e| *e <= Instant::now())
-    {
-        return StatusCode::UNAUTHORIZED.into_response();
+    if req.uri().path().starts_with("/api/") && req.uri().path() != "/api/v1/pair" {
+        let Some(user) = access::current(&app, cookie(&req)) else {
+            return StatusCode::UNAUTHORIZED.into_response();
+        };
+        if !user.admin()
+            && !matches!(
+                (req.method().as_str(), req.uri().path()),
+                ("GET", "/api/v1/snapshot" | "/api/v1/events" | "/api/v1/me")
+                    | ("POST", "/api/v1/logout")
+            )
+        {
+            return StatusCode::FORBIDDEN.into_response();
+        }
+        req.extensions_mut().insert(user);
     }
     let mut res = next.run(req).await;
     let h = res.headers_mut();
@@ -87,16 +85,17 @@ async fn login(State(app): State<App>, Json(data): Json<Value>) -> Response {
     let Some(code) = data["code"].as_str() else {
         return StatusCode::BAD_REQUEST.into_response();
     };
-    if app
+    let owner = app
         .tickets
         .lock()
         .unwrap()
         .remove(code)
-        .is_none_or(|e| e <= Instant::now())
-    {
-        return StatusCode::UNAUTHORIZED.into_response();
-    }
-    let token = issue(&app.sessions, 12 * 3600);
+        .filter(|u| u.expires > Instant::now());
+    let (token, ttl) = match access::exchange(&app, code, owner) {
+        Ok(Some(pair)) => pair,
+        Ok(None) => return StatusCode::UNAUTHORIZED.into_response(),
+        Err(_) => return StatusCode::INTERNAL_SERVER_ERROR.into_response(),
+    };
     let secure = if app.origin.starts_with("https://") {
         "; Secure"
     } else {
@@ -105,15 +104,14 @@ async fn login(State(app): State<App>, Json(data): Json<Value>) -> Response {
     (
         [(
             "set-cookie",
-            format!("mergeyard={token}; HttpOnly; SameSite=Strict; Path=/{secure}"),
+            format!("mergeyard={token}; HttpOnly; SameSite=Strict; Path=/; Max-Age={ttl}{secure}"),
         )],
         Json(json!({"ok":true})),
     )
         .into_response()
 }
 async fn logout(State(app): State<App>, req: Request) -> StatusCode {
-    app.sessions.lock().unwrap().remove(cookie(&req));
-    StatusCode::NO_CONTENT
+    access::logout(&app, cookie(&req))
 }
 #[tokio::main]
 async fn main() -> std::io::Result<()> {
@@ -138,20 +136,26 @@ async fn main() -> std::io::Result<()> {
     let app = App {
         origin: origin.clone(),
         tickets: Default::default(),
-        sessions: Default::default(),
         db: store::Store::open().map_err(std::io::Error::other)?,
     };
     let tickets = app.tickets.clone();
-    tokio::spawn(platform::pair(socket, origin, move || issue(&tickets, 120)));
+    tokio::spawn(platform::pair(socket, origin, move || {
+        issue(&tickets, Access::owner())
+    }));
     tokio::spawn(runner::work(app.db.clone()));
     tokio::spawn(publication::work(app.db.clone()));
     for _ in 0..2 {
         tokio::spawn(review::work(app.db.clone()));
     }
     let router = Router::new()
+        .route("/api/v1/connections", post(connections::change))
         .route("/api/v1/snapshot", get(api::snapshot))
         .route("/api/v1/events", get(api::events))
+        .route("/api/v1/runs/{id}/answer", post(workflow::answer))
         .route("/api/v1/runs/{id}/decision", post(api::decision))
+        .route("/api/v1/step-trials", post(workflow::trial))
+        .route("/api/v1/workflows", post(workflow::save))
+        .route("/api/v1/projects", post(projects::save))
         .route("/api/v1/policy", post(api::policy))
         .route("/api/v1/limit", post(api::limit))
         .route("/api/v1/commands", post(api::command))
@@ -187,10 +191,9 @@ async fn main() -> std::io::Result<()> {
         )
         .route("/api/v1/pair", post(login))
         .route("/api/v1/logout", post(logout))
-        .route(
-            "/api/v1/me",
-            get(|| async { Json(json!({"role":"admin"})) }),
-        )
+        .route("/api/v1/me", get(access::me))
+        .route("/api/v1/devices/invite", post(access::invite))
+        .route("/api/v1/devices/{device}/revoke", post(access::revoke))
         .layer(middleware::from_fn_with_state(app.clone(), gate))
         .with_state(app);
     axum::serve(listener, router).await

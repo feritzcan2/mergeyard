@@ -30,6 +30,13 @@ test("P07 — real VM, mock GitHub tarball, restore, build and test", async (t) 
   const pkg = execFileSync("zip", ["-q", "-", "Fixture.Lib.nuspec"], {
     cwd: dir,
   });
+  const custom = process.env.MERGEYARD_WORKFLOW === "custom";
+  const broken = process.env.MERGEYARD_WORKFLOW === "broken";
+  if (broken)
+    writeFileSync(
+      join(dir, "repo", "Broken.cs"),
+      "public class Broken { missing syntax }",
+    );
   const docker = process.env.MERGEYARD_TEST_DOCKER === "1";
   if (docker) {
     const proj = join(dir, "repo", "Sample.csproj");
@@ -46,7 +53,10 @@ test("P07 — real VM, mock GitHub tarball, restore, build and test", async (t) 
       'using DotNet.Testcontainers.Builders; public class DockerTest { [Xunit.Fact] public async System.Threading.Tasks.Task StartsAlpine(){ await using var container=new ContainerBuilder().WithImage("alpine:3.21").WithCommand("sleep","60").Build(); await container.StartAsync(); var check=await container.ExecAsync(new[]{"echo","ok"}); Xunit.Assert.Equal("ok",check.Stdout.Trim()); }}',
     );
   }
-  let packages = 0;
+  let packages = 0,
+    opened = false,
+    writes = 0,
+    models = 0;
   const sample = process.env.MERGEYARD_SAMPLE_REPO;
   const sha = sample
     ? execFileSync("git", ["-C", sample, "rev-parse", "HEAD"]).toString().trim()
@@ -107,11 +117,36 @@ test("P07 — real VM, mock GitHub tarball, restore, build and test", async (t) 
       return res.end(pkg);
     }
     if (req.url.includes("tarball")) return res.end(tar);
-    return res.end(
-      JSON.stringify({
-        head: { sha, repo: { full_name: "org/repo" } },
-      }),
-    );
+    const send = (v) => res.end(JSON.stringify(v));
+    if (req.url === "/v1/messages") {
+      models++;
+      return send({
+        stop_reason: "end_turn",
+        content: [
+          {
+            text: JSON.stringify({
+              answer: true,
+              report: "No review findings.",
+            }),
+          },
+        ],
+      });
+    }
+    if (req.method !== "GET") writes++;
+    const pr = {
+      number: 1,
+      title: "Review workflow",
+      state: "open",
+      draft: false,
+      user: { login: "alice" },
+      changed_files: 1,
+      base: { sha: "b".repeat(40) },
+      head: { sha, repo: { full_name: "org/repo" } },
+    };
+    if (req.url.includes("/pulls?")) return send(opened ? [pr] : []);
+    if (req.url.includes("/files"))
+      return send([{ filename: "Test.cs", patch: "+// test" }]);
+    return send(pr);
   });
   await new Promise((resolve) => mock.listen(0, "127.0.0.1", resolve));
   t.after(() => mock.close());
@@ -130,6 +165,8 @@ test("P07 — real VM, mock GitHub tarball, restore, build and test", async (t) 
       "http://127.0.0.1:" + mock.address().port + "/feed/",
     MERGEYARD_TRUSTED_DOCKER_REPO: docker ? "org/repo" : "",
     MERGEYARD_GITHUB_TOKEN: "test",
+    MERGEYARD_ANTHROPIC_KEY: "fixture",
+    MERGEYARD_MODEL: "fixture",
     MERGEYARD_TEST_LIMA_HOME: resolve("target/lima"),
   });
   const cookie = (await api.post("/api/v1/pair", { code: api.code })).headers
@@ -197,8 +234,167 @@ test("P07 — real VM, mock GitHub tarball, restore, build and test", async (t) 
     assert.fail("timeout");
   };
   await run(true);
-  await run(false);
-  if (!sample) assert(packages > 0);
+  if (process.env.MERGEYARD_WORKFLOW) {
+    const repo = "org/repo";
+    const snap = async () =>
+      await (
+        await fetch(api.origin + "/api/v1/snapshot", { headers: { cookie } })
+      ).json();
+    assert.equal(
+      (
+        await api.post(
+          "/api/v1/workflows",
+          {
+            repo,
+            version: 0,
+            flow: custom
+              ? {
+                  entry: "check",
+                  steps: [
+                    {
+                      id: "check",
+                      agent: "command",
+                      name: "Verify checkout",
+                      exclusive: true,
+                      instructions:
+                        'test -f Test.cs && test ! -w /var/run/docker.sock && test -z "$MERGEYARD_GITHUB_TOKEN" && test -z "$MERGEYARD_NUGET_TOKEN" || exit 2\necho checked',
+                      yes: "inspect",
+                    },
+                    {
+                      id: "inspect",
+                      name: "Inspect",
+                      agent: "command",
+                      instructions:
+                        "(trap '' TERM; sleep 0.3; echo 'Command decision: yes') &\nsleep 0.1\nexit 10",
+                      no: "question",
+                    },
+                    {
+                      id: "question",
+                      agent: "approval",
+                      name: "Operator",
+                      instructions: "Continue?",
+                    },
+                  ],
+                }
+              : broken
+                ? {
+                    entry: "compile",
+                    steps: [
+                      {
+                        id: "compile",
+                        name: "Compile",
+                        agent: "dotnet",
+                        no: "question",
+                      },
+                      {
+                        id: "question",
+                        name: "Investigate",
+                        agent: "approval",
+                        instructions: "Investigate the compile failure?",
+                      },
+                    ],
+                  }
+                : {
+                    entry: "review",
+                    steps: [
+                      {
+                        id: "review",
+                        name: "PR review",
+                        agent: "read",
+                        yes: "tests",
+                      },
+                      {
+                        id: "tests",
+                        name: "Run tests",
+                        agent: "dotnet",
+                        project: api.options.env.MERGEYARD_TEST_PROJECT,
+                      },
+                    ],
+                  },
+          },
+          cookie,
+        )
+      ).status,
+      204,
+    );
+    assert.equal(
+      (
+        await api.post(
+          "/api/v1/policy",
+          { repo, watch: true, publish: false },
+          cookie,
+        )
+      ).status,
+      204,
+    );
+    for (let i = 0; i < 80 && !(await snap()).projects[0].seeded; i++)
+      await delay(100);
+    assert.equal((await snap()).projects[0].seeded, 1);
+    opened = true;
+    for (let i = 0; i < 600; i++) {
+      await delay(500);
+      const { runs } = await snap();
+      const blocked = runs.find((r) => r.state === "Blocked");
+      if (blocked) assert.fail(blocked.result.slice(-1000));
+      if (custom) {
+        if (runs[0].state !== "Awaiting approval") continue;
+        assert.deepEqual(
+          runs.slice(0, 3).map((r) => [r.step, r.answer]),
+          [
+            ["question", null],
+            ["inspect", 0],
+            ["check", 1],
+          ],
+        );
+        assert.match(runs[2].result, /checked/);
+        assert.match(runs[1].result, /Command decision: yes/);
+        assert.equal(packages, 0);
+        assert.equal(models, 0);
+        assert.equal(writes, 0);
+        console.log(
+          "Custom command Yes, custom command No, operator decision.",
+        );
+        break;
+      }
+      if (broken && runs[0].state === "Awaiting approval") {
+        assert.equal(runs.length, 3);
+        assert.equal(runs[0].parent, runs[1].id);
+        assert.equal(runs[1].answer, 0);
+        assert.match(runs[1].result, /Failed build: compiler diagnostics/);
+        assert.equal(models, 0);
+        assert.equal(writes, 0);
+        console.log(
+          "Build failed as expected. No branch reached administrator gate.",
+        );
+        break;
+      }
+      if (runs[0].parent && runs[0].state === "Done") {
+        assert.equal(runs.length, 3);
+        assert.equal(runs[0].parent, runs[1].id);
+        assert.equal(runs[0].sha, sha);
+        assert.equal(runs[0].version, 1);
+        assert.equal(runs[0].answer, 1);
+        assert.equal(models, 1);
+        assert.equal(writes, 0);
+        assert.match(runs[0].result, /Passed: +[1-9]/);
+        console.log(
+          "Review and unit tests",
+          sha,
+          runs[0].result.match(/Passed: +[0-9]+/)[0],
+        );
+        break;
+      }
+    }
+    assert.equal(
+      (await snap()).runs.filter(
+        (r) =>
+          r.parent &&
+          r.state === (broken || custom ? "Awaiting approval" : "Done"),
+      ).length,
+      1,
+    );
+  } else await run(false);
+  if (!sample && !custom) assert(packages > 0);
   if (process.env.MERGEYARD_PARALLEL) {
     await Promise.all([run(false, 2), run(false, 3), run(false, 4)]);
     assert.equal(overlap, 3);

@@ -44,3 +44,75 @@ test("P11 — session requires one-time code and same origin", async (t) => {
   assert.equal((await post("/api/v1/logout", {}, cookie)).status, 204);
   assert.equal(await me(cookie), 401);
 });
+test("P08 — project scope, viewer denial and revocation of a live stream", async (t) => {
+  const { origin, code, post, restart } = await server(t, {
+    MERGEYARD_FIXTURE_URL: "http://127.0.0.1:1",
+  });
+  const pair = async (code) =>
+    (await post("/api/v1/pair", { code })).headers
+      .get("set-cookie")
+      .split(";")[0];
+  const admin = await pair(code);
+  for (const repo of ["org/a", "org/b"])
+    await post(
+      "/api/v1/trials",
+      { repo, key: crypto.randomUUID(), number: 1 },
+      admin,
+    );
+  const invite = await (
+    await post(
+      "/api/v1/devices/invite",
+      { repo: "org/a", name: "test viewer" },
+      admin,
+    )
+  ).json();
+  await restart();
+  const cookie = await pair(invite.code);
+  assert.equal((await post("/api/v1/pair", { code: invite.code })).status, 401);
+  await restart();
+  const read = (path) =>
+    fetch(origin + "/api/v1/" + path, { headers: { cookie } });
+  const snapshot = await (await read("snapshot")).json();
+  assert.deepEqual(
+    snapshot.projects.map((p) => p.repo),
+    ["org/a"],
+  );
+  assert.equal(snapshot.runs.length, 1);
+  assert.equal(snapshot.devices, undefined);
+  assert.deepEqual(Object.keys(snapshot).sort(), [
+    "cursor",
+    "me",
+    "problems",
+    "projects",
+    "runs",
+  ]);
+  for (const path of [
+    "commands",
+    "projects",
+    "trials",
+    "policy",
+    "runs/1/cancel",
+    "devices/invite",
+    "devices/test/revoke",
+    "limit",
+    "runs/1/decision",
+  ]) {
+    assert.equal((await post("/api/v1/" + path, {}, cookie)).status, 403, path);
+  }
+  const stream = await read("events");
+  const reader = stream.body.getReader();
+  await reader.read();
+  assert.equal(
+    (await post("/api/v1/devices/" + snapshot.me.device + "/revoke", {}, admin))
+      .status,
+    204,
+  );
+  assert.equal((await read("snapshot")).status, 401);
+  const timeout = AbortSignal.timeout(3000);
+  for (;;) {
+    timeout.throwIfAborted();
+    if ((await reader.read()).done) break;
+  }
+  await restart();
+  assert.equal((await read("snapshot")).status, 401);
+});

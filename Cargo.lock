@@ -574,6 +574,7 @@ dependencies = [
  "async-stream",
  "axum",
  "reqwest",
+ "ring",
  "rusqlite",
  "serde",
  "serde_json",

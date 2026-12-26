@@ -1,0 +1,178 @@
+import { server } from "./fixture.mjs";
+import { createServer } from "node:http";
+import { test } from "node:test";
+import assert from "node:assert/strict";
+import { setTimeout as delay } from "node:timers/promises";
+
+test("P01/P02 — user-defined routes, pinned run and explicit answers", async (t) => {
+  let head = "",
+    release;
+  const repo = "org/graph";
+  const mock = createServer(async (req, res) => {
+    const send = (data) => res.end(JSON.stringify(data));
+    if (req.url === "/v1/messages") {
+      let raw = "";
+      for await (const buf of req) raw += buf;
+      const criteria = JSON.parse(raw).system;
+      if (head === "one" && criteria.includes("first question"))
+        await new Promise((r) => (release = r));
+      const text =
+        head === "broken"
+          ? "unknown"
+          : JSON.stringify({ answer: head !== "one", report: "Checked." });
+      return send({
+        stop_reason: "end_turn",
+        content: [
+          {
+            text:
+              head === "two"
+                ? "\x60\x60\x60json\n" + text + "\n\x60\x60\x60"
+                : text,
+          },
+        ],
+      });
+    }
+    const pr = {
+      number: 5,
+      title: "Example",
+      user: { login: "dev" },
+      state: "open",
+      draft: false,
+      head: { sha: head, repo: { full_name: repo } },
+      base: { sha: "base" },
+      changed_files: 1,
+    };
+    if (req.url.includes("pulls?")) return send(head ? [pr] : []);
+    if (req.url.includes("files"))
+      return send([{ filename: "a", patch: "+1" }]);
+    send(pr);
+  });
+  await new Promise((r) => mock.listen(0, "127.0.0.1", r));
+  t.after(() => {
+    release?.();
+    mock.closeAllConnections();
+    mock.close();
+  });
+  const api = await server(t, {
+    MERGEYARD_FIXTURE_URL: "http://127.0.0.1:" + mock.address().port,
+    MERGEYARD_ANTHROPIC_KEY: "fixture",
+    MERGEYARD_MODEL: "fixture",
+  });
+  const cookie = (await api.post("/api/v1/pair", { code: api.code })).headers
+    .get("set-cookie")
+    .split(";")[0];
+  const send = async (path, data, status = 204) =>
+    assert.equal(
+      (await api.post("/api/v1/" + path, { repo, ...data }, cookie)).status,
+      status,
+    );
+  const wait = async (match) => {
+    for (let i = 0; i < 120; i++) {
+      const s = await (
+        await fetch(api.origin + "/api/v1/snapshot", { headers: { cookie } })
+      ).json();
+      if (match(s)) return s;
+      await delay(80);
+    }
+    assert.fail("workflow timeout");
+  };
+  await send("projects", {});
+  await send("policy", { watch: true, publish: false }, 409);
+  const a = {
+    id: "a",
+    name: "Safety",
+    agent: "read",
+    instructions: "first question",
+    yes: "b",
+    no: "c",
+  };
+  const b = { id: "b", name: "Inspect docs", agent: "read" };
+  const c = { id: "c", name: "Inspect logging", agent: "read" };
+  const edit = (version, steps, entry = "a", status = 204) =>
+    send("workflows", { version, flow: { entry, steps } }, status);
+  await edit(0, [a, b], "a", 400);
+  await edit(0, [a, b, { ...c, no: "a" }], "a", 400);
+  await edit(0, [a, b, c, b], "a", 400);
+  await edit(0, [a, b, c]);
+  await edit(0, [a, b, c], "a", 409);
+  await send("policy", { watch: true, publish: false });
+  await wait((s) => s.projects[0].seeded);
+  head = "one";
+  await wait(() => release);
+  await edit(1, [{ ...a, yes: "c", no: "b" }, b, c]);
+  release();
+  let s = await wait((s) => s.runs.length === 2 && s.runs[0].state === "Done");
+  assert.deepEqual(
+    s.runs.map((r) => [r.step, r.version, r.answer]),
+    [
+      ["c", 1, 0],
+      ["a", 1, 0],
+    ],
+  );
+  head = "two";
+  s = await wait((s) => s.runs.length === 4 && s.runs[0].state === "Done");
+  assert.deepEqual(
+    s.runs.slice(0, 2).map((r) => [r.step, r.version, r.answer]),
+    [
+      ["c", 2, 1],
+      ["a", 2, 1],
+    ],
+  );
+  head = "broken";
+  s = await wait((s) => s.runs[0].state === "Blocked");
+  assert.equal(s.runs[0].answer, null);
+  assert.equal(s.runs.length, 5);
+  await edit(
+    2,
+    [{ id: "start", name: "Tests first", agent: "dotnet", no: "b" }, b],
+    "start",
+  );
+  head = "three";
+  s = await wait((s) => s.runs[0].step === "start");
+  assert.equal(s.runs[0].state, "Blocked");
+  assert.equal(s.runs[0].setup, 0);
+  assert.equal(s.runs.length, 6);
+  const approval = {
+    id: "confirm",
+    name: "Ready?",
+    agent: "approval",
+    instructions: "Continue?",
+    yes: "b",
+  };
+  await edit(3, [approval, b], "confirm");
+  head = "four";
+  s = await wait((s) => s.runs[0].state === "Awaiting approval");
+  const url = "runs/" + s.runs[0].id + "/answer";
+  await send(url, { sha: "wrong", yes: true }, 409);
+  await send(url, { sha: head, yes: true });
+  await send(url, { sha: head, yes: true }, 409);
+  s = await wait((s) => s.runs[0].step === "b" && s.runs[0].state === "Done");
+  assert.equal(s.runs.length, 8);
+  head = "five";
+  s = await wait((s) => s.runs[0].state === "Awaiting approval");
+  head = "six";
+  await send(
+    "runs/" + s.runs[0].id + "/answer",
+    { sha: "five", yes: true },
+    409,
+  );
+  await wait((s) =>
+    s.runs.some((r) => r.sha === "five" && r.state === "Superseded"),
+  );
+  await send("policy", { watch: false, publish: false });
+  const trial = { number: 5, version: 1, step: "a", key: "step-trial-unique" };
+  await send("step-trials", trial, 200);
+  await send("step-trials", trial, 200);
+  await send("step-trials", { ...trial, step: "b" }, 409);
+  await send(
+    "step-trials",
+    { ...trial, step: "start", version: 3, key: "vm-unapproved" },
+    409,
+  );
+  s = await wait((s) => s.runs[0].state === "Done" && !s.runs[0].automatic);
+  assert.equal(s.runs[0].step, "a");
+  assert.equal(s.runs[0].answer, 1);
+  assert.equal(s.runs[0].delivery, null);
+  assert.equal(s.runs.filter((r) => !r.automatic).length, 1);
+  assert(!s.runs.some((r) => r.parent === s.runs[0].id));
+});

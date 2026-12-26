@@ -1,3 +1,5 @@
+import { Workflow } from "./Workflow";
+import { watch } from "./live";
 import { useEffect, useState } from "react";
 import { createRoot } from "react-dom/client";
 import "./app.css";
@@ -6,7 +8,18 @@ declare global {
     mergeyardReady?: Promise<void>;
   }
 }
-type Run = {
+type BoundStep = {
+  agent: string | null;
+  label: string | null;
+  step: string | null;
+  version: number | null;
+  repo: string;
+  number: number;
+};
+type Run = BoundStep & {
+  answer: number | null;
+  parent: number | null;
+  scope: number | null;
   cpu: number | null;
   memory: number | null;
   setup: number | null;
@@ -21,7 +34,7 @@ type Run = {
   result: string | null;
   sha: string | null;
 };
-type Problem = {
+type Problem = BoundStep & {
   setup: number | null;
   automatic: number;
   delivery: string | null;
@@ -32,12 +45,33 @@ type Problem = {
   hits: number;
   run: number;
 };
+type Device = {
+  device: string;
+  pending?: boolean;
+  name: string;
+  role: "admin" | "viewer";
+  repo: string | null;
+};
 type Snapshot = {
+  me: Device;
+  connections?: {
+    key: string;
+    label: string;
+    configured: boolean;
+    managed: boolean;
+    model: string | null;
+  }[];
+  devices?: Device[];
+  retired?: { repo: string; vm: string; created: number }[];
   cursor: number;
   runs: Run[];
   projects: {
     repo: string;
     enabled: number;
+    revision: number;
+    workflow: number;
+    graph: string | null;
+    excluded?: string;
     publish: number;
     error: string | null;
     seeded: number;
@@ -48,7 +82,14 @@ type Snapshot = {
   }[];
   problems: Problem[];
 };
-const names = ["Runs", "Problems", "Projects"] as const;
+const names = [
+  "Runs",
+  "Problems",
+  "Projects",
+  "Members",
+  "Workflow",
+  "Connections",
+] as const;
 const paths = [
   "M4 5h16M4 12h16M4 19h16",
   "M12 3 2 20h20L12 3ZM12 10v4m0 3v.2",
@@ -57,6 +98,9 @@ const paths = [
   "m9 6 6 6-6 6",
   "M5 6l14 12M5 18 19 6",
   "M4 6v5h5M4 11a8 8 0 1 1 1 6",
+  "M16 21v-2a4 4 0 0 0-4-4H6a4 4 0 0 0-4 4v2M13 7a4 4 0 1 1-8 0 4 4 0 1 1 8 0M22 21v-2a4 4 0 0 0-3-4M16 3a4 4 0 0 1 0 8",
+  "M3 3h7v6H3zM14 15h7v6h-7zM6 9v9h8M10 6h8v9",
+  "M9 15l6-6M6 12l-2 2a4 4 0 0 0 6 6l3-3M18 12l2-2a4 4 0 0 0-6-6l-3 3",
 ];
 function Icon({ n }: { n: number }) {
   return (
@@ -83,11 +127,19 @@ function Brand() {
   );
 }
 function App() {
+  const [invite, setInvite] = useState("");
   const [snapshot, setSnapshot] = useState<Snapshot>();
   const [error, setError] = useState("");
   const [signed, setSigned] = useState<boolean>();
   const [page, setPage] = useState(0);
   const [selected, select] = useState<number>();
+  const [testStep, setTestStep] = useState<{
+    step: string;
+    version: number;
+    approve: boolean;
+    custom: boolean;
+    name: string;
+  }>();
   const [show, open] = useState(false);
   const [repo, setRepo] = useState("");
   const [number, setNumber] = useState("");
@@ -125,7 +177,11 @@ function App() {
       if (!res.ok)
         throw Error(
           res.status === 409
-            ? "This request has changed. Check its current status."
+            ? path === "policy"
+              ? "Save a workflow before enabling automation."
+              : path.endsWith("/decision")
+                ? "Check that the runner is ready and the original automation policy is still active."
+                : "This request has changed. Check its current status."
             : "Could not save this request. Check the details and try again.",
         );
       done(res.status === 204 ? null : await res.json());
@@ -143,14 +199,22 @@ function App() {
   }, []);
   useEffect(() => {
     if (!signed) return;
-    const stream = new EventSource("/api/v1/events");
-    stream.onopen = () => online(true);
-    stream.onmessage = () => refresh().catch(() => online(false));
-    stream.onerror = () => {
-      online(false);
-      refresh().catch(() => {});
-    };
-    return () => stream.close();
+    return watch(refresh, online);
+  }, [signed]);
+  useEffect(() => {
+    if (!invite) return;
+    const timeout = setTimeout(() => setInvite(""), 120000);
+    return () => clearTimeout(timeout);
+  }, [invite]);
+  useEffect(() => {
+    if (!signed) {
+      setInvite("");
+      setPage(0);
+      select(undefined);
+      open(false);
+      setFilter("");
+      setSnapshot(undefined);
+    }
   }, [signed]);
   const note = error && <p role="alert">{error}</p>;
   if (!signed || !snapshot)
@@ -193,8 +257,10 @@ function App() {
       </section>
     );
   const { runs, projects, problems } = snapshot;
+  const admin = snapshot.me.role === "admin";
   const current = runs.find((r) => r.id === selected);
   const go = (n: number) => {
+    setInvite("");
     setPage(n);
     select(undefined);
     setError("");
@@ -205,19 +271,31 @@ function App() {
     setup: boolean,
     docker = false,
   ) {
+    const rebuild =
+      setup && projects.some((p) => p.repo === repo && p.runner === "Failed");
     if (
       !confirm(
-        setup
-          ? "Create a dedicated Ubuntu VM with 4 CPUs, 8 GiB RAM and 64 GiB disk? This installs Git, Docker, Compose and .NET 10.0.302 as root inside the VM."
-          : docker
-            ? "Give this trusted test exclusive Docker access? Docker grants control of the entire project VM, including persistent tools and network access. Only continue for trusted commits."
-            : "Run this trusted PR’s .NET build and tests with network access in the project VM? Only use code you trust.",
+        rebuild
+          ? "Create a fresh VM and leave the quarantined disk untouched for inspection?"
+          : setup
+            ? "Create a dedicated Ubuntu VM with 4 CPUs, 8 GiB RAM and 64 GiB disk? This installs Git, Docker, Compose and .NET 10.0.302 as root inside the VM."
+            : docker
+              ? "Give this trusted test exclusive Docker access? Docker grants control of the entire project VM, including persistent tools. Malicious code could reach the host’s local network and loopback services. Only continue for trusted commits."
+              : "Run this trusted PR’s .NET build and tests with network access in the project VM? Only use code you trust.",
       )
     )
       return;
     send(
       "commands",
-      { repo, number, key: crypto.randomUUID(), setup, docker, approve: true },
+      {
+        repo,
+        number,
+        key: crypto.randomUUID(),
+        setup,
+        docker,
+        rebuild,
+        approve: true,
+      },
       ({ id }) => {
         go(0);
         setFilter("");
@@ -225,15 +303,26 @@ function App() {
       },
     );
   }
-  function start(project = "", pr = "") {
+  function start(project = "", pr = "", step?: typeof testStep) {
+    setTestStep(step);
     setRepo(project);
     setNumber(pr);
     setKey(crypto.randomUUID());
     open(true);
     setError("");
   }
+  function retryStep(row: BoundStep) {
+    if (!row.step || !row.version) return;
+    start(row.repo, String(row.number), {
+      step: row.step,
+      version: row.version,
+      name: row.label || row.step,
+      approve: row.agent === "command" || row.agent === "dotnet",
+      custom: row.agent === "command",
+    });
+  }
   const list = runs.filter((r) => !filter || r.repo === filter);
-  const launch = (
+  const launch = admin && (
     <button className="primary" onClick={() => start(filter)}>
       <Icon n={3} />
       Run trial
@@ -244,13 +333,13 @@ function App() {
       <aside>
         <Brand />
         <span className="caption">Workspace</span>
-        {names.map((label, i) => (
+        {names.slice(0, admin ? names.length : 3).map((label, i) => (
           <button
             key={i}
             className={page === i ? "active" : ""}
             onClick={() => go(i)}
           >
-            <Icon n={i} />
+            <Icon n={i >= 3 ? i + 4 : i} />
             {label}
             {i === 1 && problems.length > 0 && <em>{problems.length}</em>}
           </button>
@@ -313,11 +402,12 @@ function App() {
                   <h3>{r.title || r.repo + " #" + r.number}</h3>
                   <small>
                     {r.repo} {r.number > 0 ? "#" + r.number : ""} ·{" "}
-                    {r.setup === null
-                      ? "PR review"
-                      : r.setup
-                        ? "Setup"
-                        : "Unit tests"}{" "}
+                    {r.label ||
+                      (r.setup === null
+                        ? "PR review"
+                        : r.setup
+                          ? "Setup"
+                          : "Unit tests")}{" "}
                     ·{" "}
                     {r.setup !== null
                       ? "Runner"
@@ -326,7 +416,9 @@ function App() {
                         : "Trial"}
                   </small>
                 </div>
-                <span className={r.state}>{r.state}</span>
+                <span className={r.state}>
+                  {r.answer === null ? r.state : r.answer ? "Yes" : "No"}
+                </span>
                 <time>{new Date(r.created * 1000).toLocaleString()}</time>
                 <Icon n={4} />
               </button>
@@ -343,11 +435,16 @@ function App() {
                   </h3>
                   <p>{p.detail}</p>
                   <small>
-                    PR #{p.number} · {p.hits} occurrence
+                    {p.number ? "PR #" + p.number + " · " : ""}
+                    {p.hits} occurrence
                     {p.hits === 1 ? "" : "s"}
                   </small>
                 </div>
-                {p.setup !== null ? (
+                {!admin ? null : p.code === "runner-quarantine" ? (
+                  <button onClick={() => go(2)}>Open Projects</button>
+                ) : p.step && !p.automatic ? (
+                  <button onClick={() => retryStep(p)}>Retry step trial</button>
+                ) : p.setup !== null && !p.automatic ? (
                   <button onClick={() => command(p.repo, p.number, !!p.setup)}>
                     Retry {p.setup ? "setup" : "tests"}
                   </button>
@@ -399,12 +496,84 @@ function App() {
               </p>
             </div>
           ))}
+        {page === 2 && admin && (
+          <>
+            <form
+              className="projectForm"
+              onSubmit={(e) => {
+                e.preventDefault();
+                const form = e.currentTarget;
+                const repo = String(new FormData(form).get("repo")).trim();
+                send("projects", { repo }, () => form.reset());
+              }}
+            >
+              <input
+                name="repo"
+                required
+                aria-label="Add GitHub repository"
+                placeholder="owner/repository"
+                maxLength={150}
+              />
+              <button disabled={busy} className="primary">
+                Add project
+              </button>
+            </form>
+            {snapshot.retired?.map((v) => (
+              <article key={v.vm}>
+                <div>
+                  <h3>{v.repo} · Retired VM</h3>
+                  <small>
+                    {v.vm} · Stopped{" "}
+                    {new Date(v.created * 1000).toLocaleString()}. Disk retained
+                    for inspection.
+                  </small>
+                </div>
+              </article>
+            ))}
+          </>
+        )}
         {page === 2 &&
           (projects.length ? (
             projects.map((p) => (
               <article key={p.repo}>
                 <div>
                   <h3>{p.repo}</h3>
+                  {admin && (
+                    <details>
+                      <summary>Developer scope · v{p.revision}</summary>
+                      <form
+                        key={p.revision}
+                        className="scopeForm"
+                        onSubmit={(e) => {
+                          e.preventDefault();
+                          const excluded = String(
+                            new FormData(e.currentTarget).get("excluded"),
+                          )
+                            .split(/[,\s]+/)
+                            .filter(Boolean);
+                          send(
+                            "projects",
+                            { repo: p.repo, revision: p.revision, excluded },
+                            () => {},
+                          );
+                        }}
+                      >
+                        <label>
+                          Skip automatic runs for these GitHub usernames
+                          <input
+                            name="excluded"
+                            defaultValue={p.excluded}
+                            placeholder="alex, sam"
+                          />
+                        </label>
+                        <small>
+                          Applies to future commits. Current runs keep their
+                          original scope.
+                        </small>
+                        <button disabled={busy}>Save scope</button>
+                      </form>
+                    </details>
+                  )}
                   <small>
                     {p.error ||
                       (p.enabled
@@ -414,59 +583,73 @@ function App() {
                         : "Manual trials only")}
                   </small>
                 </div>
-                {p.runner && (
-                  <select
-                    aria-label={"Parallel jobs for " + p.repo}
-                    value={p.slots}
-                    onChange={(e) =>
-                      send(
-                        "limit",
-                        { repo: p.repo, max: Number(e.target.value) },
-                        () => {},
-                      )
-                    }
-                  >
-                    <option value="3">Auto · up to 3</option>
-                    <option value="2">Up to 2</option>
-                    <option value="1">One at a time</option>
-                  </select>
+                {admin && (
+                  <>
+                    {p.runner && (
+                      <select
+                        aria-label={"Parallel jobs for " + p.repo}
+                        value={p.slots}
+                        onChange={(e) =>
+                          send(
+                            "limit",
+                            { repo: p.repo, max: Number(e.target.value) },
+                            () => {},
+                          )
+                        }
+                      >
+                        <option value="3">Auto · up to 3</option>
+                        <option value="2">Up to 2</option>
+                        <option value="1">One at a time</option>
+                      </select>
+                    )}
+                    <button
+                      disabled={busy || p.runner === "Busy"}
+                      onClick={() => command(p.repo, 0, true)}
+                    >
+                      {p.runner === "Failed"
+                        ? "Rebuild runner"
+                        : p.runner
+                          ? "Runner · " + p.runner
+                          : "Create runner"}
+                    </button>
+                    {!p.workflow && (
+                      <button onClick={() => go(4)}>Configure workflow</button>
+                    )}
+                    <select
+                      disabled={!p.workflow && !p.enabled}
+                      aria-label={"Automation for " + p.repo}
+                      value={
+                        p.publish ? "publish" : p.enabled ? "watch" : "off"
+                      }
+                      onChange={(event) => {
+                        const mode = event.target.value;
+                        if (
+                          mode !== "off" &&
+                          !confirm(
+                            "Start your saved workflow on future same-repository PR commits? " +
+                              (mode === "publish"
+                                ? "Steps with publication enabled may post PR comments."
+                                : "Results stay on this server."),
+                          )
+                        )
+                          return;
+                        send(
+                          "policy",
+                          {
+                            repo: p.repo,
+                            watch: mode !== "off",
+                            publish: mode === "publish",
+                          },
+                          () => {},
+                        );
+                      }}
+                    >
+                      <option value="off">Manual</option>
+                      <option value="watch">Run workflow</option>
+                      <option value="publish">Workflow + publication</option>
+                    </select>
+                  </>
                 )}
-                <button
-                  disabled={busy || p.runner === "Busy"}
-                  onClick={() => command(p.repo, 0, true)}
-                >
-                  {p.runner ? "Runner · " + p.runner : "Create runner"}
-                </button>
-                <select
-                  aria-label={"Automation for " + p.repo}
-                  value={p.publish ? "publish" : p.enabled ? "watch" : "off"}
-                  onChange={(event) => {
-                    const mode = event.target.value;
-                    if (
-                      mode !== "off" &&
-                      !confirm(
-                        "Send future PR diffs to your configured model? " +
-                          (mode === "publish"
-                            ? "Reviews will be posted publicly on the PR."
-                            : "Results stay on this server."),
-                      )
-                    )
-                      return;
-                    send(
-                      "policy",
-                      {
-                        repo: p.repo,
-                        watch: mode !== "off",
-                        publish: mode === "publish",
-                      },
-                      () => {},
-                    );
-                  }}
-                >
-                  <option value="off">Manual</option>
-                  <option value="watch">Auto review</option>
-                  <option value="publish">Auto review + publish</option>
-                </select>
                 <button
                   onClick={() => {
                     go(0);
@@ -485,6 +668,206 @@ function App() {
               {launch}
             </div>
           ))}
+        {page === 5 && admin && (
+          <>
+            <div className="bar">Server connections</div>
+            <article>
+              <div>
+                <h3>Access for this server</h3>
+                <p>
+                  Use a read-only GitHub token for reviews. Publication requires
+                  a separate token and explicit permission in the project and
+                  workflow. Saved credentials are stored in owner-only files on
+                  this server. Each applies to all configured projects.
+                </p>
+              </div>
+            </article>
+            {snapshot.connections?.map((c) => (
+              <article key={c.key}>
+                <div>
+                  <h3>{c.label}</h3>
+                  <small>
+                    {c.managed
+                      ? "Managed by server environment"
+                      : c.configured
+                        ? "Saved"
+                        : "Not configured"}{" "}
+                    {c.model || ""}
+                  </small>
+                </div>
+                {!c.managed && (
+                  <form
+                    className="projectForm"
+                    onSubmit={(e) => {
+                      e.preventDefault();
+                      const f = e.currentTarget;
+                      send(
+                        "connections",
+                        {
+                          key: c.key,
+                          value: String(new FormData(f).get("value")).trim(),
+                        },
+                        () => f.reset(),
+                      );
+                    }}
+                  >
+                    <input
+                      required
+                      aria-label={c.label}
+                      type={c.key === "MERGEYARD_MODEL" ? "text" : "password"}
+                      autoComplete="off"
+                      name="value"
+                      placeholder={
+                        c.configured ? "Replace value" : "Enter value"
+                      }
+                    />
+                    <button disabled={busy}>Save</button>
+                    {c.configured && (
+                      <button
+                        type="button"
+                        disabled={busy}
+                        onClick={() => {
+                          if (confirm("Disconnect " + c.label + "?"))
+                            send(
+                              "connections",
+                              { key: c.key, value: null },
+                              () => {},
+                            );
+                        }}
+                      >
+                        Disconnect
+                      </button>
+                    )}
+                  </form>
+                )}
+              </article>
+            ))}
+          </>
+        )}
+        {page === 4 && admin && (
+          <div className="workflows">
+            {!projects.length && (
+              <div className="empty">
+                <h1>Create a project first</h1>
+                <button onClick={() => go(2)}>Open Projects</button>
+              </div>
+            )}
+            {projects.map((p) => (
+              <Workflow
+                key={p.repo + ":" + p.workflow}
+                project={p}
+                runs={runs.filter((r) => r.repo === p.repo)}
+                busy={busy}
+                select={select}
+                settings={() => go(2)}
+                trial={(s) =>
+                  start(p.repo, "", {
+                    step: s.id,
+                    version: p.workflow,
+                    custom: s.agent === "command",
+                    approve: s.agent === "dotnet" || s.agent === "command",
+                    name: s.name,
+                  })
+                }
+                save={(flow) =>
+                  send(
+                    "workflows",
+                    { repo: p.repo, version: p.workflow, flow },
+                    () => {},
+                  )
+                }
+              />
+            ))}
+          </div>
+        )}
+        {page === 3 && admin && (
+          <>
+            <article>
+              <div>
+                <h3>Invite a viewer</h3>
+                <p>View runs and problems for one project for 30 days.</p>
+              </div>
+              {projects.length ? (
+                <form
+                  onSubmit={(e) => {
+                    e.preventDefault();
+                    const data = new FormData(e.currentTarget);
+                    send(
+                      "devices/invite",
+                      { name: data.get("name"), repo: data.get("repo") },
+                      ({ code }) => setInvite(code),
+                    );
+                  }}
+                >
+                  <input
+                    required
+                    name="name"
+                    aria-label="Viewer name"
+                    maxLength={64}
+                    placeholder="Viewer name"
+                  />
+                  <select name="repo" aria-label="Viewer project">
+                    {projects.map((p) => (
+                      <option key={p.repo}>{p.repo}</option>
+                    ))}
+                  </select>
+                  <button className="primary" disabled={busy}>
+                    Create code
+                  </button>
+                </form>
+              ) : (
+                <p>Add a project first.</p>
+              )}
+            </article>
+            {invite && (
+              <article>
+                <div>
+                  <h3>One-time pairing code</h3>
+                  <p>
+                    Share privately. Valid for 24 hours. Hidden here after two
+                    minutes.
+                  </p>
+                  <code aria-label="Viewer code">{invite}</code>
+                </div>
+                <button onClick={() => setInvite("")}>Hide</button>
+              </article>
+            )}
+            <div className="bar">
+              Devices and invitations{" "}
+              <button
+                onClick={() =>
+                  refresh().catch(() => setError("Could not load devices."))
+                }
+              >
+                Refresh
+              </button>
+            </div>
+            {snapshot.devices?.map((d) => (
+              <article key={d.device}>
+                <div>
+                  <h3>{d.name}</h3>
+                  <small>
+                    {d.repo || "All projects"} · {d.role}
+                    {d.pending ? " · Awaiting connection" : ""}
+                  </small>
+                </div>
+                {d.device === snapshot.me.device ? (
+                  <small>This device</small>
+                ) : (
+                  <button
+                    disabled={busy}
+                    onClick={() => {
+                      if (confirm("Disconnect " + d.name + "?"))
+                        send("devices/" + d.device + "/revoke", {}, () => {});
+                    }}
+                  >
+                    {d.pending ? "Revoke invitation" : "Revoke access"}
+                  </button>
+                )}
+              </article>
+            ))}
+          </>
+        )}
       </section>
       {current && (
         <section className="drawer">
@@ -496,12 +879,24 @@ function App() {
           </header>
           <article>
             <div>
-              <h3>{current.title || "PR review"}</h3>
+              <h3>{current.label || current.title || "PR review"}</h3>
               <p>
                 {current.repo} #{current.number} · {current.sha?.slice(0, 8)}
               </p>
+              {current.parent && (
+                <button onClick={() => select(current.parent!)}>
+                  From step run #{current.parent}
+                </button>
+              )}
+              {current.scope && (
+                <p>
+                  Workflow v{current.version} · Developer scope v{current.scope}
+                </p>
+              )}
               <span className={current.state}>{current.state}</span>
-              {current.number > 0 &&
+              {admin &&
+                !current.step &&
+                current.number > 0 &&
                 projects.some(
                   (p) =>
                     p.repo === current.repo &&
@@ -519,7 +914,9 @@ function App() {
                   {current.cpu} vCPU · {current.memory} MiB reserved
                 </p>
               )}
-              {current.number > 0 &&
+              {admin &&
+                !current.step &&
+                current.number > 0 &&
                 projects.some(
                   (p) => p.repo === current.repo && p.docker && p.runner,
                 ) && (
@@ -532,8 +929,46 @@ function App() {
                     Run with Docker
                   </button>
                 )}
-              <pre>{current.result || "Waiting for the review…"}</pre>
-              {["Preparing", "Reviewing", "Queued"].includes(current.state) ? (
+              <pre>{current.result || "Waiting for the step…"}</pre>
+              {admin && current.state === "Awaiting approval" && (
+                <div className="buttons">
+                  {[true, false].map((yes) => (
+                    <button
+                      key={String(yes)}
+                      disabled={busy}
+                      onClick={() =>
+                        send(
+                          "runs/" + current.id + "/answer",
+                          { sha: current.sha, yes },
+                          () => {},
+                        )
+                      }
+                    >
+                      {yes ? "Yes" : "No"}
+                    </button>
+                  ))}
+                </div>
+              )}
+              {!admin ? null : current.automatic &&
+                ["Interrupted", "Blocked"].includes(current.state) ? (
+                <button
+                  disabled={busy}
+                  onClick={() =>
+                    send(
+                      "runs/" + current.id + "/decision",
+                      { decision: "resume" },
+                      () => {},
+                    )
+                  }
+                >
+                  Resume workflow
+                </button>
+              ) : [
+                  "Preparing",
+                  "Reviewing",
+                  "Queued",
+                  "Awaiting approval",
+                ].includes(current.state) ? (
                 <button
                   onClick={() =>
                     send("runs/" + current.id + "/cancel", {}, () => {})
@@ -541,6 +976,12 @@ function App() {
                 >
                   Cancel
                 </button>
+              ) : current.step ? (
+                current.agent !== "approval" && (
+                  <button onClick={() => retryStep(current)}>
+                    Try this step
+                  </button>
+                )
               ) : (
                 <button
                   onClick={() =>
@@ -556,7 +997,7 @@ function App() {
           </article>
         </section>
       )}
-      {show && (
+      {admin && show && (
         <div className="center modal">
           <form
             role="dialog"
@@ -564,8 +1005,8 @@ function App() {
             onSubmit={(e) => {
               e.preventDefault();
               send(
-                "trials",
-                { repo: repo.trim(), number: Number(number), key },
+                testStep ? "step-trials" : "trials",
+                { repo: repo.trim(), number: Number(number), key, ...testStep },
                 ({ id }) => {
                   open(false);
                   setFilter("");
@@ -575,14 +1016,26 @@ function App() {
               );
             }}
           >
-            <h1>Run trial</h1>
-            <p>
-              Send the pull request diff to your configured model for a
-              read-only review. No comments will be published.
-            </p>
+            <h1>{testStep ? "Try " + testStep.name : "Run trial"}</h1>
+            {testStep ? (
+              <p>
+                {testStep.custom
+                  ? "Run the configured command in a private VM workspace without network access."
+                  : testStep.approve
+                    ? "Run trusted PR code in the project VM with network and configured private package access."
+                    : "Send the diff to your model with this step’s instructions."}{" "}
+                This trial stops here and publishes nothing.
+              </p>
+            ) : (
+              <p>
+                Send the pull request diff to your configured model for a
+                read-only review. No comments will be published.
+              </p>
+            )}
             <label>
               GitHub repository
               <input
+                readOnly={!!testStep}
                 autoFocus
                 required
                 pattern="[a-zA-Z0-9._\-]+/[a-zA-Z0-9._\-]+"
@@ -608,7 +1061,7 @@ function App() {
                 Cancel
               </button>
               <button disabled={busy} className="primary">
-                Start review
+                {testStep ? "Start trial" : "Start review"}
               </button>
             </div>
           </form>

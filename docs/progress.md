@@ -53,3 +53,32 @@ Stage 4A. The signed, packaged Lima binary booted the local VZ probe. On Ubuntu 
 Review 4A and stage 4B. Jobs now have transactional reservations and isolated systemd units. The first run measures memory. A project can use up to three normal slots, subject to the budget and user cap. Setup and explicitly trusted Docker jobs run alone. On restart an interrupted VM is quarantined. No bulk deletion of Docker resources. VM cleanup waits for the Testcontainers reaper, then checks for residual containers, volumes and networks.
 
 Verified on a 4 vCPU, 8 GiB VZ probe with MERGEYARD_PARALLEL=1 node --test tests/runner.mjs. Three runs reached the restore stage concurrently, cancellation of one left two successful runs, and the VM stopped. MERGEYARD_TEST_DOCKER=1 node --test tests/runner.mjs passed with a real Alpine container and 2 xUnit tests. Full P16–19 isolation and resource stress coverage is pending.
+
+### 4B follow-up and 5A · device access and developer scope
+
+Fable reviewed 4B and 5A read-only. The runner now checks the systemd result for OOM, splits the Docker budget between the command and containers, compares Docker resources before and after the job, and quarantines unverified shutdowns. A rebuild requires another successful stop. The retired VM is listed in Projects and its disk is retained. Insufficient host RAM blocks the job without changing runner state. Queued setup cannot bypass quarantine.
+
+Docker is restricted to explicitly trusted projects and commits. A Docker job effectively has root inside the guest. The slice and network rules limit accidental interference. Malicious Docker code may still reach host loopback services and the LAN or modify persistent tools. No automatic disk deletion.
+
+P08 uses SQLite for hashed one-time viewer codes (24 hours), devices, and revocation. Viewer sessions last 30 days and admin sessions last 12 hours. Viewer responses allow only cursor, projects, runs, problems and me. P01 adds project registration, versioned developer exclusions and a pinned revision on automatic reviews. Disabling publication remains a separate safety control.
+
+Evidence on macOS: pnpm check, pnpm test, node --test tests/browser.mjs (admin and viewer browser contexts), and MERGEYARD_TEST_DOCKER=1 node --test tests/runner.mjs (2 passing .NET tests on VZ). tests/recovery.test.mjs starts and kills a real engine against a temporary database with synthetic reservations and a simulated Lima executable. This does not establish real VM crash recovery. P16–19 stress, fixed ports, disk pressure and Linux checks remain open. No live pilot changes.
+
+### 5B–5C · user-defined workflows
+
+There is no built-in PR review → test edge. An administrator selects a starting step, assigns the step name, action and parameters, and chooses a destination or End for each answer. Automatic execution requires a saved workflow and separate project opt-in. The initial trigger is a new same-repository PR head. Profile actions currently include diff assessment, guest commands, .NET tests and administrator decisions. Each publication step also needs project-level permission. No automated Docker access. A trusted branch can execute code in the VM with network access and .NET can use the configured private feed. Review this trust boundary before enabling automation. Trial runs do not advance or create publication effects. Custom command trials use PrivateNetwork, and receive no private feed.
+
+Fable reviewed 5B and 5C read-only. The runner now uses the main process exit status for decisions. Custom scripts use 0 for Yes, 10 for No, and other exits for technical errors. The service timeout for remaining processes is five seconds. Compiler diagnostics and failed tests yield No. Restore or transport failures block the step. Automatic jobs interrupted during execution can be resumed against their original policy. A new PR head invalidates older pending approvals. An admin response checks the pinned revision and records the device ID. A workflow can contain up to 32 reachable steps and must be acyclic.
+
+Evidence on macOS, using a local GitHub and model fixture:
+- pnpm check, pnpm test. tests/workflow.test.mjs covers both answers, invalid graphs, edits during a run, stale approvals, duplicate submissions, missing runner and single-step trials.
+- node --test tests/browser.mjs tests/tabs.mjs. Chrome saved and reopened a tests-first graph. Eight tabs used one event stream and recovered after the leader closed and the engine restarted.
+- MERGEYARD_WORKFLOW=1 MERGEYARD_SAMPLE_REPO="$PWD/../Nucleus" node --test tests/runner.mjs. Nucleus cb626e35dd, ApiKey project, 10 passing tests. NuGet private packages served from the local fixture. No live PR writes.
+- MERGEYARD_WORKFLOW=broken node --test tests/runner.mjs. Real compiler failure followed the configured No edge to a human decision.
+- MERGEYARD_WORKFLOW=custom node --test tests/runner.mjs. Real VM, two operator commands, Yes then No. A background process printed a false Yes, the test asserted its presence and verified the No branch still won.
+
+Open work includes live provider and Linux testing, Write and bounded fix/recheck, Slack, post-merge triggers, transfer and packaging. These samples do not establish full parity.
+
+### 5D · connections
+
+Server administrators can save a GitHub read token, a separate publication token, the Anthropic key and model ID from Connections. Environment overrides remain read-only. Secrets are stored unencrypted in 0600 files under the 0700 application home. They must be protected in backups. Connection changes log the device, field name, operation and timestamp only. Fable identified a duplicate-publication risk when changing GitHub accounts. The effect now stores the sender identity in the transaction entering Sending. The lost-response test rotates the account before restart and verifies that the first publication is recognized. tests/connections.test.mjs checks restart, file permissions, no credential values in snapshots and read-only GitHub usage. No production tokens used.
