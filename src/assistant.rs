@@ -782,6 +782,9 @@ pub fn workflow_change(
         }
     }
     impact
+        .warnings
+        .extend(flow.new_approval_warnings(old.as_ref()));
+    impact
         .dependencies
         .push(fingerprint(&json!(flow).to_string()));
     impact.project(tx, project)

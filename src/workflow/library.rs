@@ -254,6 +254,9 @@ pub(crate) fn propagate(
                     "The edit conflicts with the workflow or draft permissions in {repo}."
                 )));
             }
+            for warning in flow.new_approval_warnings(Some(&previous)) {
+                impact.warnings.push(format!("{repo} · {warning}"));
+            }
             impact.project(tx, changed)?;
         }
     }

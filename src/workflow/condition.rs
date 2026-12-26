@@ -1,6 +1,6 @@
 //! Predicates over a pinned pull request or a guaranteed earlier decision.
 //! No expression evaluation, model, command execution or side effects.
-use super::{Flow, Step, outputs::OutputType};
+use super::{Flow, Step, StepKind, outputs::OutputType};
 use crate::{
     review::{GITHUB, Issue, STORAGE, read},
     store::Store,
@@ -158,6 +158,51 @@ impl Rule {
     }
 }
 
+impl Flow {
+    // PR text can influence model output. Name the human decision and the
+    // path which cannot reach it, including indirect routes in subflows.
+    fn optional_approvals(&self) -> Vec<String> {
+        let mut warnings = Vec::new();
+        for step in &self.steps {
+            if !step
+                .condition
+                .as_ref()
+                .is_some_and(|c| c.rules.iter().any(|r| r.field == Field::Output))
+            {
+                continue;
+            }
+            let yes = self.reachable(step.yes.as_deref(), Some(&step.id));
+            let no = self.reachable(
+                step.no
+                    .as_deref()
+                    .into_iter()
+                    .chain(step.retry.as_ref().map(|r| r.target.as_str())),
+                Some(&step.id),
+            );
+            for gate in self.steps.iter().filter(|s| s.agent == StepKind::Approval) {
+                let id = gate.id.as_str();
+                let path = match (yes.contains(id), no.contains(id)) {
+                    (true, false) => "No",
+                    (false, true) => "Yes",
+                    _ => continue,
+                };
+                warnings.push(format!(
+                    "{} · Model output can take the {path} path and skip human approval at “{}”.",
+                    step.name, gate.name
+                ));
+            }
+        }
+        warnings
+    }
+
+    pub(crate) fn new_approval_warnings(&self, before: Option<&Self>) -> Vec<String> {
+        let old = before.map(Self::optional_approvals).unwrap_or_default();
+        let mut warnings = self.optional_approvals();
+        warnings.retain(|w| !old.contains(w));
+        warnings
+    }
+}
+
 impl Condition {
     pub(crate) fn sources_mut(&mut self) -> impl Iterator<Item = &mut String> {
         self.rules.iter_mut().filter_map(|r| r.step.as_mut())
@@ -304,6 +349,30 @@ impl Condition {
 mod tests {
     use super::*;
     use serde_json::json;
+
+    #[test]
+    fn warn_only_about_new_model_dependent_routes_around_a_human_check() {
+        let mut flow: Flow = serde_json::from_value(json!({"entry":"a","steps":[
+            {"id":"a","agent":"read","name":"A","outputs":{"score":"number"},"yes":"b"},
+            {"id":"b","agent":"condition","name":"Risk","condition":{"mode":"all","rules":[
+                {"field":"output","step":"a","key":"score","op":"gte","value":7}
+            ]},"yes":"c","no":"d"},
+            {"id":"c","agent":"wait","name":"Wait","delayMinutes":1,"yes":"d"},
+            {"id":"d","agent":"approval","name":"Owner","instructions":"Continue?"}
+        ]}))
+        .unwrap();
+        assert!(flow.valid());
+        assert!(flow.new_approval_warnings(None).is_empty());
+        let guarded = flow.clone();
+        flow.steps[1].no = None;
+        let warnings = flow.new_approval_warnings(Some(&guarded));
+        assert_eq!(warnings.len(), 1);
+        assert!(warnings[0].contains("No path") && warnings[0].contains("Owner"));
+        assert!(flow.new_approval_warnings(Some(&flow)).is_empty());
+        let condition = &mut flow.steps[1];
+        condition.no = condition.yes.take();
+        assert!(flow.new_approval_warnings(Some(&guarded))[0].contains("Yes path"));
+    }
 
     #[test]
     fn output_rules_must_match_a_declared_type_on_every_path() {

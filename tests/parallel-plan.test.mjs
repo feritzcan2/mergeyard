@@ -119,6 +119,10 @@ test("P25 · one Assistant message resolves a shared parallel risk check and its
       ["workflow", 0],
     ],
   );
+  assert.match(
+    preview.impact.warnings.join(" "),
+    /High risk\? .*Model output can take the No path and skip human approval at “Owner”/,
+  );
   const [actor, shared, project] = items;
   assert.ok(actor.id);
   assert.equal(actor.name, agent.name);
