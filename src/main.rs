@@ -7,6 +7,7 @@ mod checks;
 mod connections;
 mod edits;
 mod feed;
+mod legacy;
 mod platform;
 mod projects;
 mod proposal;
@@ -122,8 +123,20 @@ async fn logout(State(app): State<App>, req: Request) -> StatusCode {
 async fn main() -> std::io::Result<()> {
     match env::args().nth(1).as_deref() {
         Some("pair") => return platform::print_code(),
+        Some("inspect-v68") if env::args_os().len() == 3 => {
+            let path = std::path::PathBuf::from(env::args_os().nth(2).unwrap());
+            println!(
+                "{}",
+                serde_json::to_string_pretty(&legacy::inspect(&path)?)?
+            );
+            return Ok(());
+        }
         Some("serve") => {}
-        _ => return Err(std::io::Error::other("Usage: mergeyard serve | pair")),
+        _ => {
+            return Err(std::io::Error::other(
+                "Usage: mergeyard serve | pair | inspect-v68 DATA_ROOT",
+            ));
+        }
     }
     let _lock = platform::prepare()?;
     let socket = platform::socket()?;
