@@ -38,9 +38,10 @@ test("P07 — real VM, mock GitHub tarball, restore, build and test", async (t) 
     transient = false;
   const custom = stale || process.env.MERGEYARD_WORKFLOW === "custom";
   const broken = process.env.MERGEYARD_WORKFLOW === "broken";
+  mkdirSync(join(dir, "repo", "src"));
   if (broken || write)
     writeFileSync(
-      join(dir, "repo", "Broken.cs"),
+      join(dir, "repo", "src/Broken.cs"),
       "public class Broken { missing\nsyntax }",
     );
   const docker = process.env.MERGEYARD_TEST_DOCKER === "1";
@@ -142,10 +143,10 @@ test("P07 — real VM, mock GitHub tarball, restore, build and test", async (t) 
       return res.end(tar);
     }
     const send = (v) => res.end(JSON.stringify(v));
-    if (write && req.url.endsWith("/contents/Broken.cs?ref=" + sha))
+    if (write && req.url.endsWith("/contents/src/Broken.cs?ref=" + sha))
       return send({
         type: "file",
-        path: "Broken.cs",
+        path: "src/Broken.cs",
         encoding: "base64",
         content: Buffer.from(
           "public class Broken { missing\r\nsyntax }",
@@ -239,6 +240,10 @@ test("P07 — real VM, mock GitHub tarball, restore, build and test", async (t) 
       }
       if (path === "/git/commits/" + sha) return send({ tree: { sha: root } });
       if (path === "/git/trees/" + root)
+        return send({
+          tree: [{ type: "tree", path: "src", sha: "8".repeat(40) }],
+        });
+      if (path === "/git/trees/" + "8".repeat(40))
         return send({
           tree: [
             { type: "blob", path: "Broken.cs", mode: "100644", sha: blob },
@@ -405,6 +410,17 @@ test("P07 — real VM, mock GitHub tarball, restore, build and test", async (t) 
   await run(true);
   if (process.env.MERGEYARD_WORKFLOW) {
     const repo = "org/repo";
+    if (write)
+      assert.equal(
+        (
+          await api.post(
+            "/api/v1/projects/drafts",
+            { repo, version: 0, all: false, paths: ["src/"] },
+            cookie,
+          )
+        ).status,
+        204,
+      );
     const snap = async () =>
       await (
         await fetch(api.origin + "/api/v1/snapshot", { headers: { cookie } })
@@ -472,7 +488,7 @@ test("P07 — real VM, mock GitHub tarball, restore, build and test", async (t) 
                               id: "inspect",
                               name: "Analyze changes",
                               agent: "command",
-                              instructions: "test -f Broken.cs",
+                              instructions: "test -f src/Broken.cs",
                               yes: "tests",
                             },
                           ]
@@ -483,7 +499,7 @@ test("P07 — real VM, mock GitHub tarball, restore, build and test", async (t) 
                         agent: write ? "write" : "read",
                         ...(write
                           ? {
-                              path: "Broken.cs",
+                              path: "src/Broken.cs",
                               instructions: "Repair invalid syntax",
                             }
                           : {}),
@@ -665,7 +681,7 @@ test("P07 — real VM, mock GitHub tarball, restore, build and test", async (t) 
             );
             assert.deepEqual(await draft.json(), [
               {
-                path: "Broken.cs",
+                path: "src/Broken.cs",
                 before: "missing\r\nsyntax",
                 after: "public int Value => 1;",
               },

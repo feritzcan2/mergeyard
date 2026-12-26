@@ -9,7 +9,7 @@ export function DraftPolicy({
   busy,
   send,
 }: Pick<AgentProps, "busy" | "send"> & {
-  project: ProjectAccess & { repo: string };
+  project: ProjectAccess & { repo: string; graph: string | null };
 }) {
   const paths = draftPaths(p);
   const [mode, choose] = useState(
@@ -20,7 +20,9 @@ export function DraftPolicy({
       <summary>
         Draft access ·{" "}
         {paths === null
-          ? "Supported files"
+          ? p.draftVersion
+            ? "Supported files"
+            : "Supported files (legacy setting)"
           : paths.length
             ? paths.join(", ")
             : "Read only"}
@@ -35,6 +37,29 @@ export function DraftPolicy({
             .filter(Boolean)
             .map((d) => (d.endsWith("/") ? d : d + "/"));
           if (mode === "limit" && !dirs.length) return;
+          const affected =
+            mode === "all" || !p.graph
+              ? []
+              : JSON.parse(p.graph)
+                  .steps.filter(
+                    (s: { agent: string; path: string }) =>
+                      s.agent === "write" &&
+                      !dirs.some((d) => s.path.startsWith(d)),
+                  )
+                  .map((s: { name: string }) => s.name);
+          if (
+            affected.length &&
+            !confirm(
+              "Draft access will block " +
+                affected.length +
+                " steps in " +
+                p.repo +
+                " including pending work.\n" +
+                affected.join("\n") +
+                "\nSave this restriction?",
+            )
+          )
+            return;
           send(
             "projects/drafts",
             {

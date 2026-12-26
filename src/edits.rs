@@ -68,6 +68,30 @@ pub struct Edit {
     pub after: String,
     pub source: String,
 }
+pub(crate) fn check_access(
+    db: &rusqlite::Connection,
+    repo: &str,
+    actor: Option<&str>,
+    path: &str,
+) -> Result<(), &'static str> {
+    if !source_path(path) {
+        return Err("Protected draft path.");
+    }
+    if !crate::projects::allows_draft(db, repo, path).unwrap_or(false) {
+        return Err(
+            "This project no longer allows drafts for the selected file. Check Draft access in Projects.",
+        );
+    }
+    if let Some(id) = actor {
+        let permitted=db.query_row(
+              "SELECT EXISTS(SELECT 1 FROM agents a,json_each(a.body,'$.draftPaths') d WHERE a.id=?1 AND instr(?2,d.value)=1)",
+              params![id,path],|row|row.get::<_,bool>(0)).unwrap_or(false);
+        if !permitted {
+            return Err("This agent no longer has draft access to the selected file.");
+        }
+    }
+    Ok(())
+}
 impl Store {
     pub fn check_draft_access(
         &self,
@@ -75,24 +99,7 @@ impl Store {
         actor: Option<&str>,
         path: &str,
     ) -> Result<(), &'static str> {
-        if !source_path(path) {
-            return Err("Protected draft path.");
-        }
-        let db = self.0.lock().unwrap();
-        if !crate::projects::allows_draft(&db, repo, path).unwrap_or(false) {
-            return Err(
-                "This project no longer allows drafts for the selected file. Check Draft access in Projects.",
-            );
-        }
-        if let Some(id) = actor {
-            let permitted=db.query_row(
-              "SELECT EXISTS(SELECT 1 FROM agents a,json_each(a.body,'$.draftPaths') d WHERE a.id=?1 AND instr(?2,d.value)=1)",
-              params![id,path],|row|row.get::<_,bool>(0)).unwrap_or(false);
-            if !permitted {
-                return Err("This agent no longer has draft access to the selected file.");
-            }
-        }
-        Ok(())
+        check_access(&self.0.lock().unwrap(), repo, actor, path)
     }
     pub fn check_draft(&self, repo: &str, edits: &[Edit]) -> Result<(), &'static str> {
         for e in edits {

@@ -42,6 +42,8 @@ impl Store {
           CREATE INDEX IF NOT EXISTS run_state ON runs(state);
           CREATE TABLE IF NOT EXISTS github_sync(repo TEXT PRIMARY KEY,success INTEGER);
           CREATE TABLE IF NOT EXISTS draft_policy(repo TEXT PRIMARY KEY REFERENCES projects,version INTEGER NOT NULL,paths TEXT);
+          CREATE TRIGGER IF NOT EXISTS new_project_drafts AFTER INSERT ON projects BEGIN
+            INSERT INTO draft_policy VALUES(new.repo,0,'[]'); END;
           CREATE TABLE IF NOT EXISTS agents(id TEXT PRIMARY KEY,name TEXT UNIQUE COLLATE NOCASE NOT NULL,version INTEGER NOT NULL,body TEXT NOT NULL);
           CREATE TABLE IF NOT EXISTS profiles(name TEXT PRIMARY KEY COLLATE NOCASE,version INTEGER NOT NULL,body TEXT);
           CREATE TABLE IF NOT EXISTS assignments(run INTEGER PRIMARY KEY,kind TEXT NOT NULL,question TEXT NOT NULL,version INTEGER,step TEXT,context TEXT);

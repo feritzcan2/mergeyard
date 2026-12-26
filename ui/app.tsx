@@ -587,7 +587,16 @@ function App() {
                 {admin && p.code.startsWith("recipient-") && (
                   <button onClick={() => go(2)}>Open Projects</button>
                 )}
-                {!admin ? null : p.assignment ? (
+                {!admin ? null : p.code === "draft-access" ? (
+                  <button
+                    onClick={() => {
+                      setFilter(p.repo);
+                      go(4);
+                    }}
+                  >
+                    Open workflow
+                  </button>
+                ) : p.assignment ? (
                   <button
                     disabled={busy}
                     onClick={() =>

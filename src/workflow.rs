@@ -301,6 +301,7 @@ impl Store {
         )?;
         if n > 0 {
             sync_trigger(&tx, &e.repo)?;
+            refresh_draft_problem(&tx, &e.repo)?;
             tx.execute("INSERT INTO events(run) VALUES(NULL)", [])?;
         }
         tx.commit()?;
@@ -316,6 +317,35 @@ impl Store {
 }
 fn decode(body: String) -> rusqlite::Result<Flow> {
     serde_json::from_str(&body).map_err(|_| rusqlite::Error::InvalidQuery)
+}
+
+pub(crate) fn refresh_draft_problem(tx: &Transaction<'_>, repo: &str) -> rusqlite::Result<()> {
+    let body = tx
+        .query_row(
+            "SELECT body FROM workflows WHERE repo=? ORDER BY version DESC LIMIT 1",
+            [repo],
+            |r| r.get::<_, String>(0),
+        )
+        .optional()?;
+    let mut count = 0;
+    if let Some(body) = body {
+        for step in decode(body)?.steps {
+            if step.agent == StepKind::Write
+                && !crate::projects::allows_draft(tx, repo, &step.path)?
+            {
+                count += 1;
+            }
+        }
+    }
+    if count == 0 {
+        tx.execute(
+            "DELETE FROM problems WHERE repo=? AND code='draft-access'",
+            [repo],
+        )?;
+    } else {
+        tx.execute("INSERT INTO problems(repo,code,detail) VALUES(?,'draft-access',?) ON CONFLICT(repo,code) DO UPDATE SET detail=excluded.detail",params![repo,format!("Draft access blocks {count} workflow step(s). Change the source path or update Draft access in Projects.")])?;
+    }
+    Ok(())
 }
 
 // The parent, policy and graph are pinned before dispatch. Only the selected
@@ -366,6 +396,21 @@ fn bind(
         tx.execute("INSERT INTO commands(run,setup) VALUES(?,0)", [id])?;
         if step.exclusive {
             tx.execute("INSERT INTO exclusive_jobs VALUES(?)", [id])?;
+        }
+        if step.agent == StepKind::Write {
+            let repo = tx.query_row("SELECT repo FROM runs WHERE id=?", [id], |r| {
+                r.get::<_, String>(0)
+            })?;
+            if let Err(reason) =
+                crate::edits::check_access(tx, &repo, step.actor.as_deref(), &step.path)
+            {
+                tx.execute(
+                    "UPDATE runs SET state='Blocked',result=? WHERE id=?",
+                    params![reason, id],
+                )?;
+                tx.execute("INSERT INTO problems(repo,code,detail) VALUES(?,'draft-access',?) ON CONFLICT(repo,code) DO UPDATE SET hits=hits+1",params![repo,reason])?;
+                return Ok(());
+            }
         }
         let reason = "This step needs a ready runner. Prepare the runner in Projects.";
         if tx.execute("UPDATE runs SET state='Blocked',result=? WHERE id=? AND NOT EXISTS(SELECT 1 FROM runners WHERE repo=runs.repo AND state IN ('Ready','Busy','Stopped'))",params![reason,id])?>0{

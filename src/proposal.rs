@@ -45,6 +45,15 @@ pub fn enqueue(tx: &Transaction<'_>, job: &Job, sha: &str, pr: &Value) -> Db<boo
     let draft: String = tx.query_row("SELECT body FROM drafts WHERE run=?", [job.id], |r| {
         r.get(0)
     })?;
+    let edits: Vec<Edit> =
+        serde_json::from_str(&draft).map_err(|_| rusqlite::Error::InvalidQuery)?;
+    if edits.is_empty()
+        || edits.iter().any(|e| {
+            crate::edits::check_access(tx, &job.repo, e.actor.as_deref(), &e.path).is_err()
+        })
+    {
+        return Ok(false);
+    }
     let branch = format!("mergeyard/{}-{}", job.number, uuid::Uuid::new_v4().simple());
     if tx.execute("INSERT OR IGNORE INTO proposals(run,repo,number,sha,branch,target,stage,digest)
         SELECT ?1,?2,?3,?4,?5,?6,'Pending',?7 FROM projects p JOIN policies w USING(repo) JOIN automatic a ON a.run=?1

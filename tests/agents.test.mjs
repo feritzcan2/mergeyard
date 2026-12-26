@@ -119,6 +119,13 @@ test("P21B — shared edits atomically refresh two current graphs and preserve t
   await post("profiles", { name: "Shared", version: 0, step });
   for (const repo of ["org/a", "org/b"]) {
     await post("projects", { repo });
+    if (repo === "org/b")
+      await post("projects/drafts", {
+        repo,
+        version: 0,
+        all: false,
+        paths: ["src/"],
+      });
     const next =
       repo === "org/a"
         ? { ...step, id: "next", instructions: "Performance" }
@@ -312,6 +319,8 @@ test("P21C — draft scope is the intersection of project, identity and selected
       },
       status,
     );
+  await save(0, "src/code/foo.cs");
+  assert.equal((await snapshot()).projects[0].draftPaths, "[]");
   await policy(0, ["src/../"], 400);
   await policy(0, ["src/", "src/"], 400);
   await policy(0, ["src/"], 400, true);
@@ -327,10 +336,33 @@ test("P21C — draft scope is the intersection of project, identity and selected
   assert.deepEqual(JSON.parse(p.draftPaths), ["src/code/", "docs/"]);
   assert.deepEqual(JSON.parse(p.graph).steps[0].identity.config, agent);
   await policy(1, []);
+  for (const number of [10, 11, 12])
+    await post(
+      "step-trials",
+      {
+        repo,
+        step: "w",
+        version: 1,
+        number,
+        key: "draft-trial-" + number,
+        approve: true,
+      },
+      200,
+    );
+  const blocked = await snapshot();
+  assert.equal(blocked.problems.length, 1);
+  assert.equal(blocked.problems[0].code, "draft-access");
+  assert.equal(
+    blocked.runs.filter(
+      (r) => r.state === "Blocked" && /no longer allows drafts/.test(r.result),
+    ).length,
+    3,
+  );
   await save(1, "src/code/foo.cs");
   await api.restart();
   assert.equal((await snapshot()).projects[0].draftPaths, "[]");
   await policy(2, [], 204, true);
+  assert.equal((await snapshot()).problems.length, 0);
   await save(1, "docs/foo.cs");
   await save(1, "tests/foo.cs", 204);
 });

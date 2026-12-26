@@ -84,7 +84,7 @@ test("browser — pair, trial, access problem and successful retry", async (t) =
     await page.screenshot({ path: "target/projects-" + width + ".png" });
   }
   await page.setViewportSize(desktop);
-  await page.getByText("Draft access · Supported files").click();
+  await page.getByText("Draft access · Read only").click();
   await page.getByLabel("Project draft permission").selectOption("limit");
   await page.getByLabel("Allowed directories").fill("src");
   await page.getByRole("button", { name: "Save draft access" }).click();

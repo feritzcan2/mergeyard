@@ -124,6 +124,7 @@ pub async fn drafts(State(app): State<App>, Json(policy): Json<DraftPolicy>) -> 
         if !policy.save(&tx)? {
             return Ok(false);
         }
+        crate::workflow::refresh_draft_problem(&tx, &policy.repo)?;
         tx.execute("INSERT INTO events(run) VALUES(NULL)", [])?;
         tx.commit()?;
         Ok(true)

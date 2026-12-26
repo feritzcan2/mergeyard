@@ -141,6 +141,12 @@ mod tests {
             .unwrap()
             .execute("INSERT INTO projects(repo) VALUES('org/a')", [])
             .unwrap();
+        assert!(db.check_draft_access("org/a", None, "src/file.rs").is_err());
+        // Existing databases created before draft_policy had no row.
+        db.0.lock()
+            .unwrap()
+            .execute("DELETE FROM draft_policy WHERE repo='org/a'", [])
+            .unwrap();
         let body = r#"{"draftPaths":["src/"]}"#;
         db.0.lock()
             .unwrap()
