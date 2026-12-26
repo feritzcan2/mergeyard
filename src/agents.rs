@@ -11,7 +11,7 @@ use serde::{Deserialize, Serialize};
 use std::collections::HashSet;
 
 /// A shared requirement. Account selection belongs to an individual request.
-#[derive(Clone, Copy, Debug, Default, PartialEq, Deserialize, Serialize)]
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, PartialOrd, Ord, Deserialize, Serialize)]
 #[serde(rename_all = "lowercase")]
 pub enum Provider {
     #[default]
@@ -20,6 +20,15 @@ pub enum Provider {
     Codex,
 }
 impl Provider {
+    pub(crate) fn program(self) -> Option<crate::platform::subscription::Provider> {
+        use crate::platform::subscription::Provider;
+        match self {
+            Self::Server => None,
+            Self::Claude => Some(Provider::Claude),
+            Self::Codex => Some(Provider::Codex),
+        }
+    }
+
     pub fn is_server(&self) -> bool {
         *self == Self::Server
     }

@@ -1,9 +1,7 @@
 import assert from "node:assert/strict";
-import { readdirSync, readFileSync } from "node:fs";
-import { join } from "node:path";
 import { test } from "node:test";
 import { addAgent } from "./fixture.mjs";
-import { personal, until } from "./subscription-fixture.mjs";
+import { connect, personal, turns, until } from "./subscription-fixture.mjs";
 
 const mac = process.platform === "darwin";
 const repo = "org/billing";
@@ -61,29 +59,10 @@ function github(req, res) {
   );
 }
 
-async function connect(api, provider) {
-  await api.action(provider, "login", { attempt: crypto.randomUUID() });
-  const { identity } = await api.get(provider);
-  await api.action(provider, "confirm", { identity });
-  return { provider, identity, model: "default" };
-}
-
 async function result(api, id) {
   const row = () =>
     api.sql("SELECT state||'|'||coalesce(result,'') FROM runs WHERE id=" + id);
   return until(() => /^(Blocked|Done)\|/.test(row()) && row());
-}
-
-function turns(api) {
-  const folder = join(api.dir, "accounts");
-  return readdirSync(folder, { recursive: true })
-    .filter((name) => name.endsWith("/turns"))
-    .flatMap((name) =>
-      readFileSync(join(folder, name), "utf8")
-        .trim()
-        .split("\n")
-        .map((line) => JSON.parse(line)),
-    );
 }
 
 test("P25 · shared agents accept no private account fields and personal models never use server validation", async (t) => {

@@ -1,6 +1,7 @@
 pub(crate) mod condition;
 pub(crate) mod inputs;
 pub(crate) mod library;
+pub(crate) mod manual;
 pub(crate) mod merge_triggers;
 pub(crate) mod prompt;
 pub(crate) mod trials;
@@ -642,8 +643,10 @@ pub fn advance(tx: &Transaction<'_>, job: &Job, yes: bool) -> rusqlite::Result<(
         .query_row(
             "SELECT b.workflow,w.body,b.step FROM bindings b JOIN runs r ON r.id=b.run
          JOIN workflows w ON w.repo=r.repo AND w.version=b.workflow
-         JOIN automatic a ON a.run=b.run JOIN policies p ON p.repo=r.repo
-         WHERE b.run=? AND p.enabled AND p.version=a.version AND b.answer IS NULL",
+         WHERE b.run=? AND b.answer IS NULL
+           AND (EXISTS(SELECT 1 FROM automatic a JOIN policies p ON p.repo=r.repo
+                       WHERE a.run=b.run AND p.enabled AND p.version=a.version)
+                OR EXISTS(SELECT 1 FROM manual_chains WHERE run=b.run))",
             [job.id],
             |r| Ok((r.get::<_, i64>(0)?, r.get(1)?, r.get::<_, String>(2)?)),
         )
@@ -695,6 +698,7 @@ pub fn advance(tx: &Transaction<'_>, job: &Job, yes: bool) -> rusqlite::Result<(
     tx.execute("INSERT INTO runs(repo,number,request,sha,title,state) SELECT repo,number,?,sha,?,'Queued' FROM runs WHERE id=?",
         params![uuid::Uuid::new_v4().to_string(),next.name,job.id])?;
     let child = tx.last_insert_rowid();
+    manual::inherit(tx, job.id, child, next)?;
     tx.execute("INSERT INTO automatic SELECT ?,base,version,projects.publish FROM automatic JOIN runs ON run=id JOIN projects USING(repo) WHERE run=?",params![child,job.id])?;
     tx.execute(
         "INSERT INTO run_scope SELECT ?,revision,author FROM run_scope WHERE run=?",
@@ -721,6 +725,26 @@ pub async fn answer(
         Err(_) => StatusCode::INTERNAL_SERVER_ERROR,
     }
 }
+async fn pull_request(repo: &str, number: u32) -> Result<serde_json::Value, crate::review::Issue> {
+    use crate::review::{GITHUB, endpoint, read, setting};
+    let client = reqwest::Client::builder()
+        .user_agent("MergeYard")
+        .redirect(reqwest::redirect::Policy::none())
+        .timeout(std::time::Duration::from_secs(30))
+        .build()
+        .map_err(|_| GITHUB)?;
+    let mut req = client.get(format!(
+        "{}/repos/{}/pulls/{}",
+        endpoint("https://api.github.com"),
+        repo,
+        number
+    ));
+    if let Some(token) = setting("MERGEYARD_GITHUB_TOKEN") {
+        req = req.bearer_auth(token)
+    }
+    read(req, GITHUB).await
+}
+
 async fn record_answer(
     db: &Store,
     id: i64,
@@ -728,41 +752,43 @@ async fn record_answer(
     input: Answer,
     trial: bool,
 ) -> rusqlite::Result<StatusCode> {
-    use crate::review::{GITHUB, endpoint, read, setting};
     let state = if trial {
         "Trial ready"
     } else {
         "Awaiting approval"
     };
-    let Some((job,base))=db.0.lock().unwrap().query_row(
-        "SELECT repo,number,base FROM runs JOIN automatic ON run=id WHERE id=? AND sha=? AND state=?",
-        params![id,input.sha,state],|r|Ok((Job{id,repo:r.get(0)?,number:r.get(1)?},r.get::<_,String>(2)?))
-    ).optional()? else{return Ok(StatusCode::CONFLICT)};
-    let client = match reqwest::Client::builder()
-        .user_agent("MergeYard")
-        .redirect(reqwest::redirect::Policy::none())
-        .timeout(std::time::Duration::from_secs(30))
-        .build()
-    {
-        Ok(c) => c,
-        Err(_) => return Ok(StatusCode::BAD_GATEWAY),
+    let Some((job, base, manual)) =
+        db.0.lock()
+            .unwrap()
+            .query_row(
+                "SELECT repo,number,coalesce(a.base,m.base),m.run IS NOT NULL FROM runs
+         LEFT JOIN automatic a ON a.run=id LEFT JOIN manual_chains m ON m.run=id
+         WHERE id=? AND sha=? AND state=? AND (a.run IS NOT NULL OR (?=0 AND m.device=?))",
+                params![id, input.sha, state, trial, device],
+                |r| {
+                    Ok((
+                        Job {
+                            id,
+                            repo: r.get(0)?,
+                            number: r.get(1)?,
+                        },
+                        r.get::<_, String>(2)?,
+                        r.get::<_, bool>(3)?,
+                    ))
+                },
+            )
+            .optional()?
+    else {
+        return Ok(StatusCode::CONFLICT);
     };
-    let mut req = client.get(format!(
-        "{}/repos/{}/pulls/{}",
-        endpoint("https://api.github.com"),
-        job.repo,
-        job.number
-    ));
-    if let Some(token) = setting("MERGEYARD_GITHUB_TOKEN") {
-        req = req.bearer_auth(token)
-    }
-    let Ok(pr) = read(req, GITHUB).await else {
+    let Ok(pr) = pull_request(&job.repo, job.number).await else {
         return Ok(StatusCode::BAD_GATEWAY);
     };
     let branch = db.merged_branch(id)?;
     let mut conn = db.0.lock().unwrap();
     let tx = conn.transaction()?;
     if (branch.is_none() && (pr["state"] != "open" || pr["draft"] != false))
+        || (manual && !manual::eligible(&pr, &job.repo, job.number))
         || crate::checks::target(&pr, branch.as_deref())
             != Some((input.sha.as_str(), base.as_str()))
         || !pr["head"]["repo"]["full_name"]
@@ -773,7 +799,11 @@ async fn record_answer(
         tx.commit()?;
         return Ok(StatusCode::CONFLICT);
     }
-    if tx.execute("UPDATE runs SET state='Done',updated=unixepoch() WHERE id=? AND state=? AND EXISTS(SELECT 1 FROM devices WHERE device=? AND role='admin' AND revoked IS NULL AND expires>unixepoch()) AND EXISTS(SELECT 1 FROM automatic a JOIN policies p ON p.repo=runs.repo WHERE a.run=runs.id AND p.enabled AND p.version=a.version)",params![id,state,device])?!=1{return Ok(StatusCode::CONFLICT)}
+    if tx.execute("UPDATE runs SET state='Done',updated=unixepoch() WHERE id=?1 AND state=?2
+        AND EXISTS(SELECT 1 FROM devices WHERE device=?3 AND role='admin' AND pending=0 AND revoked IS NULL AND expires>unixepoch())
+        AND (EXISTS(SELECT 1 FROM automatic a JOIN policies p ON p.repo=runs.repo WHERE a.run=runs.id AND p.enabled AND p.version=a.version)
+             OR (?4=0 AND EXISTS(SELECT 1 FROM manual_chains WHERE run=?1 AND device=?3)))",
+        params![id,state,device,trial])?!=1{return Ok(StatusCode::CONFLICT)}
     if trial {
         let promoted = trials::promote(&tx, &job, device, &pr)?;
         tx.commit()?;
@@ -882,7 +912,7 @@ impl Store {
             params![t.repo, t.number, t.key, step.name],
         )? == 0
         {
-            let old=tx.query_row("SELECT id FROM runs JOIN bindings ON run=id WHERE request=? AND repo=? AND number=? AND workflow=? AND step=? AND id NOT IN(SELECT run FROM automatic)",params![t.key,t.repo,t.number,data.version,step.id],|r|r.get(0)).optional()?;
+            let old=tx.query_row("SELECT id FROM runs JOIN bindings ON run=id WHERE request=? AND repo=? AND number=? AND workflow=? AND step=? AND id NOT IN(SELECT run FROM automatic UNION ALL SELECT run FROM manual_chains)",params![t.key,t.repo,t.number,data.version,step.id],|r|r.get(0)).optional()?;
             return Ok(crate::subscriptions::Binding::matching(tx, old, personal)?);
         }
         let id = tx.last_insert_rowid();

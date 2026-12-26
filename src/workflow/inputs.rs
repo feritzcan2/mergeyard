@@ -120,7 +120,8 @@ impl Store {
         let db = self.0.lock().unwrap();
         let mut query = db.prepare(EARLIER)?;
         let trial = db.query_row(
-            "SELECT NOT EXISTS(SELECT 1 FROM automatic WHERE run=?)",
+            "SELECT NOT EXISTS(SELECT 1 FROM automatic WHERE run=?1)
+             AND NOT EXISTS(SELECT 1 FROM manual_chains WHERE run=?1)",
             [id],
             |r| r.get::<_, bool>(0),
         )?;

@@ -76,6 +76,16 @@ impl Store {
           CREATE TABLE IF NOT EXISTS devices(device TEXT PRIMARY KEY, name TEXT NOT NULL, repo TEXT REFERENCES projects, role TEXT NOT NULL, digest BLOB UNIQUE NOT NULL, pending INTEGER NOT NULL, expires INTEGER NOT NULL, revoked INTEGER);
           CREATE TABLE IF NOT EXISTS desktop(id INTEGER PRIMARY KEY CHECK(id=1), device TEXT NOT NULL UNIQUE REFERENCES devices, profile TEXT NOT NULL);
           CREATE TABLE IF NOT EXISTS personal_runs(run INTEGER PRIMARY KEY REFERENCES runs, device TEXT NOT NULL REFERENCES devices, choice TEXT NOT NULL);
+          CREATE TABLE IF NOT EXISTS manual_chains(
+            run INTEGER PRIMARY KEY REFERENCES runs, root INTEGER NOT NULL REFERENCES runs,
+            device TEXT NOT NULL REFERENCES devices, base TEXT NOT NULL, accounts TEXT,
+            CHECK ((run=root)=(accounts IS NOT NULL)));
+          CREATE INDEX IF NOT EXISTS manual_root ON manual_chains(root);
+          CREATE TRIGGER IF NOT EXISTS cancel_manual_chains AFTER UPDATE OF revoked ON devices WHEN NEW.revoked IS NOT NULL BEGIN
+            UPDATE runs SET state='Cancelled',updated=unixepoch(),result='The device that started this trial lost access.'
+              WHERE id IN (SELECT run FROM manual_chains WHERE device=NEW.device)
+                AND state IN ('Queued','Preparing','Reviewing','Awaiting approval','Interrupted','Blocked');
+          END;
           CREATE TABLE IF NOT EXISTS scopes(repo TEXT REFERENCES projects, revision INTEGER, excluded TEXT NOT NULL, PRIMARY KEY(repo,revision));
           CREATE TABLE IF NOT EXISTS approvals(run INTEGER PRIMARY KEY REFERENCES runs,device TEXT NOT NULL,sha TEXT NOT NULL,answer INTEGER NOT NULL,created INTEGER DEFAULT(unixepoch()));
           CREATE TABLE IF NOT EXISTS workflows(repo TEXT REFERENCES projects,version INTEGER,body TEXT NOT NULL,PRIMARY KEY(repo,version));
@@ -114,6 +124,8 @@ impl Store {
           CREATE TABLE IF NOT EXISTS checks(run INTEGER PRIMARY KEY,due INTEGER NOT NULL,deadline INTEGER NOT NULL,trial_base TEXT);
 
           CREATE TABLE IF NOT EXISTS decisions(id INTEGER PRIMARY KEY,run INTEGER,decision TEXT,created INTEGER DEFAULT(unixepoch()));
+          UPDATE runs SET state='Interrupted',result='Service restarted. Resume this workflow trial from its original device.'
+           WHERE state IN ('Queued','Preparing','Reviewing') AND id IN(SELECT run FROM manual_chains);
           UPDATE runs SET state='Waiting' WHERE state IN ('Preparing','Reviewing') AND id IN(SELECT run FROM checks);
           UPDATE runs SET state='Queued' WHERE state IN ('Preparing','Reviewing') AND id IN (SELECT run FROM automatic) AND id NOT IN (SELECT run FROM commands);
            UPDATE runs SET state='Interrupted',result='Service restarted. Check the runner and retry.' WHERE state IN ('Preparing','Reviewing');")?;
@@ -208,7 +220,7 @@ impl Store {
         let mut db = self.0.lock().unwrap();
         let tx = db.transaction()?;
         tx.execute("UPDATE checks SET trial_base=? WHERE run=? AND trial_base IS NULL AND run NOT IN (SELECT run FROM automatic)",params![base,id])?;
-        let pinned=tx.execute("UPDATE runs SET sha=?1,title=?2,state='Reviewing',updated=unixepoch() WHERE id=?3 AND state='Preparing' AND (sha IS NULL OR (sha=?1 AND (EXISTS(SELECT 1 FROM automatic WHERE run=id AND base=?4) OR EXISTS(SELECT 1 FROM checks WHERE run=id AND trial_base=?4))))",params![sha,title,id,base])?==1;
+        let pinned=tx.execute("UPDATE runs SET sha=?1,title=?2,state='Reviewing',updated=unixepoch() WHERE id=?3 AND state='Preparing' AND (sha IS NULL OR (sha=?1 AND (EXISTS(SELECT 1 FROM automatic WHERE run=id AND base=?4) OR EXISTS(SELECT 1 FROM manual_chains WHERE run=id AND base=?4) OR EXISTS(SELECT 1 FROM checks WHERE run=id AND trial_base=?4))))",params![sha,title,id,base])?==1;
         if pinned {
             tx.commit()?;
         }
@@ -229,6 +241,16 @@ impl Store {
         Self::cancel_in(&self.0.lock().unwrap(), id)
     }
     pub(crate) fn cancel_in(db: &Connection, id: i64) -> Result<bool> {
+        if let Some(root) = db
+            .query_row("SELECT root FROM manual_chains WHERE run=?", [id], |r| {
+                r.get::<_, i64>(0)
+            })
+            .optional()?
+        {
+            return Ok(db.execute("UPDATE runs SET state='Cancelled',updated=unixepoch(),result='Workflow trial cancelled.'
+                WHERE id IN (SELECT run FROM manual_chains WHERE root=?)
+                AND state IN ('Queued','Preparing','Reviewing','Awaiting approval','Interrupted','Blocked')", [root])? > 0);
+        }
         Ok(db.execute("UPDATE runs SET state='Cancelled',updated=unixepoch(),
                 result=CASE WHEN state IN ('Queued','Preparing','Reviewing') THEN 'Cancelled by an administrator.' ELSE result END
                 WHERE id=? AND state IN ('Queued','Preparing','Reviewing','Awaiting approval','Waiting','Trial ready')",[id])?==1)
@@ -253,10 +275,18 @@ impl Store {
             Err((_, detail)) => ("Blocked", *detail),
         };
         if tx.execute("UPDATE runs SET state=?,result=?,updated=unixepoch() WHERE id=? AND state IN ('Preparing','Reviewing')",params![state,result,job.id])?==0{return Ok(())}
+        let manual = crate::workflow::manual::owner(&tx, job.id)?;
+        if let Some(device) = &manual
+            && crate::changes::verify_admin(&tx, device).is_err()
+        {
+            tx.execute("UPDATE runs SET state='Interrupted',result='The device that started this trial lost access.' WHERE id=?", [job.id])?;
+            return tx.commit();
+        }
         if outcome.is_ok() {
             // A standalone trial has no execution chain to read its inputs from.
             tx.execute("UPDATE runs SET result=?2||char(10)||result WHERE id=?1
                 AND NOT EXISTS(SELECT 1 FROM automatic WHERE run=?1)
+                AND NOT EXISTS(SELECT 1 FROM manual_chains WHERE run=?1)
                 AND EXISTS(SELECT 1 FROM bindings b JOIN workflows w ON w.repo=runs.repo AND b.workflow=w.version
                     JOIN json_each(w.body,'$.steps') s ON json_extract(s.value,'$.id')=b.step
                     WHERE b.run=?1 AND json_array_length(s.value,'$.inputs')>0)",
@@ -266,6 +296,14 @@ impl Store {
             } else {
                 crate::workflow::trials::release(&tx, job, answer)?;
             }
+        }
+        // A manual trial reports its own failure on the run. Its result must
+        // never replace or clear an existing monitoring problem on this PR.
+        if manual.is_some() {
+            if matches!(outcome, Err(("stale", _))) {
+                tx.execute("UPDATE runs SET state='Superseded' WHERE id=?", [job.id])?;
+            }
+            return tx.commit();
         }
         let standalone = tx.query_row(
             "SELECT EXISTS(SELECT 1 FROM assignments WHERE run=?)",
@@ -331,6 +369,7 @@ impl Store {
          "retired":query("SELECT repo,vm,created FROM retired ORDER BY created DESC")?,
          "projects":query("SELECT repo,publish,enabled,seeded,error,(SELECT paths FROM draft_policy WHERE repo=projects.repo) AS draftPaths,coalesce((SELECT version FROM draft_policy WHERE repo=projects.repo),0) AS draftVersion,coalesce((SELECT max(version) FROM workflows WHERE repo=projects.repo),0) AS workflow,(SELECT body FROM workflows WHERE repo=projects.repo ORDER BY version DESC LIMIT 1) AS graph,coalesce((SELECT max(revision) FROM scopes WHERE repo=projects.repo),1) AS revision,coalesce((SELECT excluded FROM scopes WHERE repo=projects.repo ORDER BY revision DESC LIMIT 1),'') AS excluded,runners.state AS runner, coalesce(maximum,3) AS slots,peak FROM projects LEFT JOIN limits USING(repo) LEFT JOIN policies USING(repo) LEFT JOIN runners USING(repo) ORDER BY repo")?,
          "runs":query("SELECT id,repo,number,title,sha,state,result,created,updated,
+            (SELECT root FROM manual_chains WHERE run=id AND ?1 IS NULL) AS manualChain,
             (SELECT json_extract(choice,'$.provider') FROM personal_runs WHERE run=id AND ?1 IS NULL) AS provider,
             (SELECT json_extract(choice,'$.model') FROM personal_runs WHERE run=id AND ?1 IS NULL) AS personalModel,(SELECT kind FROM assignments WHERE run=id) AS assignment,(SELECT question FROM assignments WHERE run=id) AS question,(SELECT version FROM assignments WHERE run=id) AS helper_version,(SELECT step FROM assignments WHERE run=id) AS helper_step,(SELECT branch FROM merged WHERE run=id) AS merged,(SELECT label FROM step_info WHERE run_id=id) AS label,(SELECT agent FROM step_info WHERE run_id=id) AS agent,(SELECT revision FROM run_scope WHERE run=id) AS scope,(SELECT workflow FROM bindings WHERE run=id) AS version,(SELECT parent FROM bindings WHERE run=id) AS parent,(SELECT step FROM bindings WHERE run=id) AS step,(SELECT answer FROM bindings WHERE run=id) AS answer,(SELECT answer FROM first_trials WHERE run=id AND accepted IS NULL) AS trialAnswer,(SELECT digest FROM first_trials WHERE run=id AND accepted IS NULL) AS trialKey,(SELECT publish FROM automatic WHERE run=id) AS canPublish,(SELECT memory FROM reservations WHERE run=id) AS memory,(SELECT cpu FROM reservations WHERE run=id) AS cpu,(SELECT setup FROM commands WHERE run=id) AS setup,(SELECT state FROM effects WHERE run=id) AS delivery,EXISTS(SELECT 1 FROM automatic WHERE run=id) AS automatic FROM runs WHERE id IN (SELECT id FROM runs WHERE ?1 IS NULL OR (repo=?1 AND id NOT IN(SELECT run FROM assignments)) ORDER BY id DESC LIMIT 200)
           OR (?1 IS NULL AND state IN ('Trial ready','Awaiting approval')) ORDER BY id DESC")?,

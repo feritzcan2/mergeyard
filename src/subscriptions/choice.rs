@@ -30,6 +30,29 @@ const DENIED: &str = "The selected device no longer has access. Sign in on this 
 const UNAVAILABLE: &str = "This program is unavailable. Check Personal subscriptions on this Mac.";
 
 impl Choice {
+    pub(crate) fn for_agent(agent: &crate::agents::Agent, identity: &str) -> Option<Self> {
+        Some(Self {
+            provider: agent.provider.program()?,
+            model: agent.model.clone(),
+            identity: identity.to_owned(),
+        })
+    }
+
+    // All accounts were confirmed by the initiating device before the PR was
+    // pinned. Recheck ownership now and the actual sign-in at each CLI turn.
+    pub(crate) fn save_chain_step(
+        self,
+        tx: &Connection,
+        id: i64,
+        device: String,
+    ) -> rusqlite::Result<()> {
+        Binding {
+            device,
+            choice: self,
+        }
+        .save(tx, id)
+    }
+
     pub(crate) fn supported() -> bool {
         local()
     }
@@ -74,11 +97,7 @@ impl Choice {
 
 impl Binding {
     fn supports_agent(&self, agent: &crate::agents::Agent) -> bool {
-        use crate::agents::Provider as Source;
-        matches!(
-            (agent.provider, self.choice.provider),
-            (Source::Claude, Provider::Claude) | (Source::Codex, Provider::Codex)
-        ) && Choice::valid_model(&agent.model)
+        agent.provider.program() == Some(self.choice.provider) && Choice::valid_model(&agent.model)
     }
 
     pub(crate) fn matches_agent(&self, agent: &crate::agents::Agent) -> bool {
