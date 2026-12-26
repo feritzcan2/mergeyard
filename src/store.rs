@@ -95,6 +95,29 @@ impl Store {
           CREATE TABLE IF NOT EXISTS trial_recipients(run INTEGER PRIMARY KEY REFERENCES first_trials,contact INTEGER NOT NULL);
           CREATE INDEX IF NOT EXISTS first_trials_key ON first_trials(repo,digest,accepted);
           CREATE TABLE IF NOT EXISTS bindings(run INTEGER PRIMARY KEY REFERENCES runs,workflow INTEGER NOT NULL,parent INTEGER UNIQUE REFERENCES runs,step TEXT NOT NULL,answer INTEGER);
+          CREATE TABLE IF NOT EXISTS parallel_branches(
+              fork INTEGER NOT NULL REFERENCES runs,branch TEXT NOT NULL,
+              root INTEGER NOT NULL UNIQUE REFERENCES runs,tip INTEGER NOT NULL UNIQUE REFERENCES runs,
+              PRIMARY KEY(fork,branch),CHECK(fork<root AND root<=tip));
+          -- A stopped branch invalidates its waiting barriers and siblings,
+          -- including nested groups. Completed history is never rewritten.
+          CREATE TRIGGER IF NOT EXISTS stop_parallel AFTER UPDATE OF state ON runs
+          WHEN NEW.state IN ('Cancelled','Superseded') AND OLD.state<>NEW.state
+            AND EXISTS(SELECT 1 FROM parallel_branches WHERE tip=NEW.id OR fork=NEW.id)
+          BEGIN
+            UPDATE runs SET state=NEW.state,updated=unixepoch(),
+                result=CASE NEW.state WHEN 'Cancelled' THEN 'Parallel work cancelled.'
+                       ELSE 'The parallel workflow is no longer current.' END
+              WHERE id IN (WITH RECURSIVE linked(id) AS (
+                SELECT NEW.id
+                UNION SELECT p.fork FROM parallel_branches p JOIN linked ON p.tip=linked.id
+                UNION SELECT p.tip FROM parallel_branches p JOIN linked ON p.fork=linked.id
+              ) SELECT id FROM linked)
+              AND state IN ('Queued','Preparing','Reviewing','Waiting','Trial ready','Awaiting approval','Blocked','Interrupted');
+            DELETE FROM problems WHERE run IN (
+              SELECT id FROM runs WHERE repo=NEW.repo AND number=NEW.number AND state IN ('Cancelled','Superseded')
+              AND EXISTS(SELECT 1 FROM parallel_branches WHERE tip=id OR fork=id));
+          END;
           CREATE TABLE IF NOT EXISTS run_scope(run INTEGER PRIMARY KEY REFERENCES runs, revision INTEGER, author TEXT);
           CREATE TABLE IF NOT EXISTS policies(repo TEXT PRIMARY KEY,enabled INTEGER NOT NULL,version INTEGER NOT NULL DEFAULT 1,seeded INTEGER NOT NULL DEFAULT 0,error TEXT);
           CREATE TABLE IF NOT EXISTS seen(repo TEXT,number INTEGER,sha TEXT, PRIMARY KEY(repo,number,sha));
@@ -239,7 +262,8 @@ impl Store {
     pub(crate) fn cancel_in(db: &Connection, id: i64) -> Result<bool> {
         Ok(db.execute("UPDATE runs SET state='Cancelled',updated=unixepoch(),
                 result=CASE WHEN state IN ('Queued','Preparing','Reviewing') THEN 'Cancelled by an administrator.' ELSE result END
-                WHERE id=? AND state IN ('Queued','Preparing','Reviewing','Awaiting approval','Waiting','Trial ready')",[id])?==1)
+                WHERE id=? AND (state IN ('Queued','Preparing','Reviewing','Awaiting approval','Waiting','Trial ready')
+                  OR (state='Blocked' AND id IN (SELECT fork FROM parallel_branches)))",[id])?==1)
     }
     pub fn finish(
         &self,
@@ -282,7 +306,20 @@ impl Store {
         )?;
         if let Err((code, detail)) = outcome {
             if code=="stale" && tx.execute("UPDATE runs SET state='Superseded' WHERE id=? AND id IN (SELECT run FROM automatic)",[job.id])?>0{return tx.commit()}
-            tx.execute("INSERT INTO problems(repo,code,detail,run) VALUES(?,?,?,?) ON CONFLICT(repo,code) DO UPDATE SET hits=hits+1,run=excluded.run,detail=excluded.detail",params![job.repo,if code.starts_with("subscription-"){code.to_owned()}else if standalone{format!("assignment-{}",job.id)}else{format!("{code}-{}",job.number)},detail,job.id])?;
+            let key = if code.starts_with("subscription-") {
+                code.to_owned()
+            } else if standalone {
+                format!("assignment-{}", job.id)
+            } else if tx.query_row(
+                "SELECT EXISTS(SELECT 1 FROM parallel_branches WHERE tip=?)",
+                [job.id],
+                |r| r.get(0),
+            )? {
+                format!("{code}-{}-run-{}", job.number, job.id)
+            } else {
+                format!("{code}-{}", job.number)
+            };
+            tx.execute("INSERT INTO problems(repo,code,detail,run) VALUES(?,?,?,?) ON CONFLICT(repo,code) DO UPDATE SET hits=hits+1,run=excluded.run,detail=excluded.detail",params![job.repo,key,detail,job.id])?;
         } else if !standalone {
             if let Some(personal) = crate::subscriptions::Binding::read(&tx, job.id)? {
                 tx.execute(
@@ -290,7 +327,9 @@ impl Store {
                     params![job.repo, personal.issue(), job.id],
                 )?;
             }
-            tx.execute("DELETE FROM problems WHERE repo=? AND code NOT LIKE 'subscription-%' AND code NOT LIKE 'assignment-%' AND code NOT LIKE 'publication-%' AND code NOT LIKE 'proposal-%' AND code NOT LIKE 'notice-%' AND code NOT LIKE 'unlinked-%' AND run IN (SELECT id FROM runs WHERE number=? AND id<=? AND (id IN (SELECT run FROM commands))=(? IN (SELECT run FROM commands)))",params![job.repo,job.number,job.id,job.id])?;
+            tx.execute("DELETE FROM problems WHERE repo=? AND code NOT LIKE 'subscription-%' AND code NOT LIKE 'assignment-%' AND code NOT LIKE 'publication-%' AND code NOT LIKE 'proposal-%' AND code NOT LIKE 'notice-%' AND code NOT LIKE 'unlinked-%' AND run IN (SELECT id FROM runs WHERE number=? AND id<=?
+              AND NOT (state='Blocked' AND EXISTS(SELECT 1 FROM parallel_branches WHERE tip=id OR fork=id))
+              AND (id IN (SELECT run FROM commands))=(? IN (SELECT run FROM commands)))",params![job.repo,job.number,job.id,job.id])?;
         }
         tx.commit()
     }
@@ -340,7 +379,11 @@ impl Store {
          "projects":query("SELECT repo,publish,enabled,seeded,error,(SELECT paths FROM draft_policy WHERE repo=projects.repo) AS draftPaths,coalesce((SELECT version FROM draft_policy WHERE repo=projects.repo),0) AS draftVersion,coalesce((SELECT max(version) FROM workflows WHERE repo=projects.repo),0) AS workflow,(SELECT body FROM workflows WHERE repo=projects.repo ORDER BY version DESC LIMIT 1) AS graph,coalesce((SELECT max(revision) FROM scopes WHERE repo=projects.repo),1) AS revision,coalesce((SELECT excluded FROM scopes WHERE repo=projects.repo ORDER BY revision DESC LIMIT 1),'') AS excluded,runners.state AS runner, coalesce(maximum,3) AS slots,peak FROM projects LEFT JOIN limits USING(repo) LEFT JOIN policies USING(repo) LEFT JOIN runners USING(repo) ORDER BY repo")?,
          "runs":query("SELECT id,repo,number,title,sha,state,result,created,updated,
             (SELECT json_extract(choice,'$.provider') FROM personal_runs WHERE run=id AND ?1 IS NULL) AS provider,
-            (SELECT json_extract(choice,'$.model') FROM personal_runs WHERE run=id AND ?1 IS NULL) AS personalModel,(SELECT kind FROM assignments WHERE run=id) AS assignment,(SELECT question FROM assignments WHERE run=id) AS question,(SELECT version FROM assignments WHERE run=id) AS helper_version,(SELECT step FROM assignments WHERE run=id) AS helper_step,(SELECT branch FROM merged WHERE run=id) AS merged,(SELECT label FROM step_info WHERE run_id=id) AS label,(SELECT agent FROM step_info WHERE run_id=id) AS agent,(SELECT revision FROM run_scope WHERE run=id) AS scope,(SELECT workflow FROM bindings WHERE run=id) AS version,(SELECT parent FROM bindings WHERE run=id) AS parent,(SELECT step FROM bindings WHERE run=id) AS step,(SELECT answer FROM bindings WHERE run=id) AS answer,(SELECT answer FROM first_trials WHERE run=id AND accepted IS NULL) AS trialAnswer,(SELECT digest FROM first_trials WHERE run=id AND accepted IS NULL) AS trialKey,(SELECT publish FROM automatic WHERE run=id) AS canPublish,(SELECT memory FROM reservations WHERE run=id) AS memory,(SELECT cpu FROM reservations WHERE run=id) AS cpu,(SELECT setup FROM commands WHERE run=id) AS setup,(SELECT state FROM effects WHERE run=id) AS delivery,EXISTS(SELECT 1 FROM automatic WHERE run=id) AS automatic FROM runs WHERE id IN (SELECT id FROM runs WHERE ?1 IS NULL OR (repo=?1 AND id NOT IN(SELECT run FROM assignments)) ORDER BY id DESC LIMIT 200)
+            (SELECT json_extract(choice,'$.model') FROM personal_runs WHERE run=id AND ?1 IS NULL) AS personalModel,(SELECT kind FROM assignments WHERE run=id) AS assignment,(SELECT question FROM assignments WHERE run=id) AS question,(SELECT version FROM assignments WHERE run=id) AS helper_version,(SELECT step FROM assignments WHERE run=id) AS helper_step,(SELECT branch FROM merged WHERE run=id) AS merged,(SELECT label FROM step_info WHERE run_id=id) AS label,(SELECT agent FROM step_info WHERE run_id=id) AS agent,(SELECT revision FROM run_scope WHERE run=id) AS scope,(SELECT workflow FROM bindings WHERE run=id) AS version,
+            coalesce((SELECT parent FROM bindings WHERE run=id),(SELECT fork FROM parallel_branches WHERE root=id)) AS parent,
+            (SELECT branch FROM parallel_branches WHERE root=id) AS branchRoot,
+            (SELECT parent FROM bindings WHERE run=id AND EXISTS(SELECT 1 FROM parallel_branches WHERE fork=parent)) AS joinedFork,
+            (SELECT step FROM bindings WHERE run=id) AS step,(SELECT answer FROM bindings WHERE run=id) AS answer,(SELECT answer FROM first_trials WHERE run=id AND accepted IS NULL) AS trialAnswer,(SELECT digest FROM first_trials WHERE run=id AND accepted IS NULL) AS trialKey,(SELECT publish FROM automatic WHERE run=id) AS canPublish,(SELECT memory FROM reservations WHERE run=id) AS memory,(SELECT cpu FROM reservations WHERE run=id) AS cpu,(SELECT setup FROM commands WHERE run=id) AS setup,(SELECT state FROM effects WHERE run=id) AS delivery,EXISTS(SELECT 1 FROM automatic WHERE run=id) AS automatic FROM runs WHERE id IN (SELECT id FROM runs WHERE ?1 IS NULL OR (repo=?1 AND id NOT IN(SELECT run FROM assignments)) ORDER BY id DESC LIMIT 200)
           OR (?1 IS NULL AND state IN ('Trial ready','Awaiting approval')) ORDER BY id DESC")?,
          "problems":query("SELECT p.*,(SELECT kind FROM assignments WHERE run=r.id) AS assignment,r.number,i.label,i.step,i.workflow AS version,i.agent,(SELECT setup FROM commands WHERE run=r.id) AS setup,EXISTS(SELECT 1 FROM automatic WHERE run=r.id) AS automatic,(SELECT state FROM effects WHERE run=r.id) AS delivery FROM problems p LEFT JOIN runs r ON r.id=p.run LEFT JOIN step_info i ON i.run_id=p.run ORDER BY p.run DESC")?}),
         )

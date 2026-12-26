@@ -47,7 +47,7 @@ pub(super) fn register(tx: &Transaction<'_>, id: i64, step: &Step) -> Result<()>
     // Human decisions already have a gate. A timer has no result to approve.
     if matches!(
         step.agent,
-        StepKind::Approval | StepKind::Proposal | StepKind::Wait
+        StepKind::Approval | StepKind::Proposal | StepKind::Wait | StepKind::Parallel
     ) {
         return Ok(());
     }

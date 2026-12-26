@@ -566,7 +566,7 @@ impl Intent {
                 {
                     return Err(invalid());
                 }
-                for edge in ["yes", "no"] {
+                for edge in ["yes", "no", "join"] {
                     if let Some(Value::String(target)) = fields.get_mut(edge) {
                         *target = flow.steps[resolve(&flow, target)?].id.clone();
                     }
@@ -581,10 +581,12 @@ impl Intent {
                     }
                     *condition = json!(c);
                 }
-                if let Some(Value::Array(inputs)) = fields.get_mut("inputs") {
-                    for input in inputs {
-                        let target = input.as_str().ok_or_else(invalid)?;
-                        *input = json!(flow.steps[resolve(&flow, target)?].id);
+                for field in ["inputs", "branches"] {
+                    if let Some(Value::Array(inputs)) = fields.get_mut(field) {
+                        for input in inputs {
+                            let target = input.as_str().ok_or_else(invalid)?;
+                            *input = json!(flow.steps[resolve(&flow, target)?].id);
+                        }
                     }
                 }
                 if let Some(Value::String(target)) =
