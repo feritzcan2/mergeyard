@@ -2,6 +2,7 @@ import { draftPaths, type ProjectAccess } from "./DraftPolicy";
 import { config, type AgentRow } from "./Agents";
 import { useMemo, useState, type ReactNode } from "react";
 import "./workflow.css";
+import { WorkflowMap, type MapRun } from "./WorkflowMap";
 export type Profile = {
   canUndo?: number;
   name: string;
@@ -56,13 +57,7 @@ type Props = {
     workflow: number;
     graph: string | null;
   };
-  runs: {
-    id: number;
-    step: string | null;
-    answer: number | null;
-    state: string;
-    version: number | null;
-  }[];
+  runs: MapRun[];
   select: (id: number) => void;
   onDiscuss: (step?: Step) => void;
   assistantOpen: boolean;
@@ -99,7 +94,6 @@ export function Workflow({
     } catch {}
     return { entry: "", steps: [] };
   }, [p.graph]);
-  const [open, pick] = useState<string | null>(null);
   const allowed = draftPaths(p);
   const named = (id: string | null | undefined) =>
     graph.steps.find((x) => x.id === id);
@@ -116,16 +110,6 @@ export function Workflow({
       return "The agent cannot draft changes in this directory.";
     return "";
   }
-  const jump = (id: string | null) => {
-    const target = named(id);
-    return target ? (
-      <button className="wfJump" onClick={() => pick(target.id)}>
-        {target.name || "Unnamed step"}
-      </button>
-    ) : (
-      <span>End</span>
-    );
-  };
   /** What the step may read, run or publish, in plain sentences. */
   function access(step: Step): string[] {
     const actor = agentOf(step);
@@ -184,6 +168,7 @@ export function Workflow({
     const actor = agentOf(step);
     const ai = step.agent === "read" || step.agent === "write";
     const rows: [string, ReactNode][] = [
+      ["Step type", kinds[step.agent]],
       [
         "Saved step",
         step.origin &&
@@ -253,18 +238,64 @@ export function Workflow({
     ];
     return rows.filter((row) => row[1]);
   }
-  const starts = (id: string) =>
-    [
-      graph.entry === id && "pull request",
-      graph.merged?.entry === id &&
-        "after merge" +
-          (graph.merged.branch ? " into " + graph.merged.branch : ""),
-    ].filter(Boolean);
+
+  function detail(step: Step, run?: MapRun) {
+    const n = graph.steps.indexOf(step);
+    const actor = agentOf(step);
+    const problem = denied(step);
+    return (
+      <div
+        className="wfDetail"
+        role="group"
+        aria-label={"Step " + (n + 1) + " details"}
+      >
+        <h3>{step.name}</h3>
+        {problem && <p role="alert">{problem}</p>}
+        <dl>
+          {facts(step).map(([label, value]) => (
+            <div key={label}>
+              <dt>{label}</dt>
+              <dd>{value}</dd>
+            </div>
+          ))}
+          <div>
+            <dt>Access</dt>
+            <dd>
+              {access(step).map((line) => (
+                <p key={line}>{line}</p>
+              ))}
+            </dd>
+          </div>
+        </dl>
+        {(step.agent === "read" || step.agent === "write") &&
+          !problem &&
+          (step.agent === "read" || step.path) && (
+            <PromptPreview
+              key={JSON.stringify([step, p.draftVersion, actor?.version])}
+              step={step}
+              repo={p.repo}
+            />
+          )}
+        <div className="wfActions">
+          {run && (
+            <button
+              className={
+                run.state === "Trial ready" ? "reviewPending" : undefined
+              }
+              onClick={() => select(run.id)}
+            >
+              Run #{run.id} · {outcome(run)}
+            </button>
+          )}
+          <button onClick={() => onDiscuss(step)}>Discuss this step</button>
+        </div>
+      </div>
+    );
+  }
   return (
     <section className="wf">
       <div className="wfHead">
         <div>
-          <h2 className="wfRepo">{p.repo}</h2>
           <small>
             {p.workflow ? "v" + p.workflow : "No workflow"} ·{" "}
             {p.enabled ? "Watching pull requests" : "Automation off"}
@@ -289,152 +320,14 @@ export function Workflow({
           )}
         </div>
       ) : (
-        <>
-          <dl className="wfTriggers">
-            <div>
-              <dt>Pull request</dt>
-              <dd>{graph.entry ? jump(graph.entry) : <span>Off</span>}</dd>
-            </div>
-            <div>
-              <dt>After merge</dt>
-              <dd>
-                {graph.merged ? (
-                  <>
-                    <span>into {graph.merged.branch || "—"}</span>
-                    {jump(graph.merged.entry)}
-                  </>
-                ) : (
-                  <span>Off</span>
-                )}
-              </dd>
-            </div>
-          </dl>
-          <ol className="wfFlow">
-            {graph.steps.map((step, n) => {
-              const run = runs.find(
-                (r) => r.version === p.workflow && r.step === step.id,
-              );
-              const problem = denied(step);
-              const shown = open === step.id;
-              const begins = starts(step.id);
-              const actor = agentOf(step);
-              return (
-                <li key={step.id} className={shown ? "on" : ""}>
-                  <button
-                    className="wfPick"
-                    aria-label={
-                      "Step " + (n + 1) + ": " + (step.name || "Unnamed step")
-                    }
-                    aria-expanded={shown}
-                    onClick={() => pick(shown ? null : step.id)}
-                  >
-                    <span className="wfNum">{n + 1}</span>
-                    <span className="wfName">
-                      {step.name || "Unnamed step"}
-                    </span>
-                    <span className="wfState">
-                      {problem ? "Needs attention" : run ? outcome(run) : ""}
-                    </span>
-                    <span className="wfKind">
-                      {kinds[step.agent]}
-                      {step.actor &&
-                        " · " + (actor?.name ?? "Unavailable agent")}
-                      {begins.length > 0 &&
-                        " · Starts on " + begins.join(" and ")}
-                    </span>
-                  </button>
-                  <dl className="wfLinks">
-                    {!step.yes && !step.no && !step.retry ? (
-                      <div>
-                        <dd>Ends here</dd>
-                      </div>
-                    ) : step.agent === "wait" ? (
-                      <div>
-                        <dt>Next</dt>
-                        <dd>{jump(step.yes)}</dd>
-                      </div>
-                    ) : (
-                      <>
-                        <div className="yes">
-                          <dt>Yes</dt>
-                          <dd>{jump(step.yes)}</dd>
-                        </div>
-                        <div className="no">
-                          <dt>No</dt>
-                          <dd>
-                            {step.retry && (
-                              <>
-                                <span>retry via</span>
-                                {jump(step.retry.target)}
-                                <span>up to {step.retry.limit}×, then</span>
-                              </>
-                            )}
-                            {jump(step.no)}
-                          </dd>
-                        </div>
-                      </>
-                    )}
-                  </dl>
-                  {shown && (
-                    <div
-                      className="wfDetail"
-                      role="group"
-                      aria-label={"Step " + (n + 1) + " details"}
-                    >
-                      {problem && <p role="alert">{problem}</p>}
-                      <dl>
-                        {facts(step).map(([label, value]) => (
-                          <div key={label}>
-                            <dt>{label}</dt>
-                            <dd>{value}</dd>
-                          </div>
-                        ))}
-                        <div>
-                          <dt>Access</dt>
-                          <dd>
-                            {access(step).map((line) => (
-                              <p key={line}>{line}</p>
-                            ))}
-                          </dd>
-                        </div>
-                      </dl>
-                      {(step.agent === "read" || step.agent === "write") &&
-                        !problem &&
-                        (step.agent === "read" || step.path) && (
-                          <PromptPreview
-                            key={JSON.stringify([
-                              step,
-                              p.draftVersion,
-                              actor?.version,
-                            ])}
-                            step={step}
-                            repo={p.repo}
-                          />
-                        )}
-                      <div className="wfActions">
-                        {run && (
-                          <button
-                            className={
-                              run.state === "Trial ready"
-                                ? "reviewPending"
-                                : undefined
-                            }
-                            onClick={() => select(run.id)}
-                          >
-                            Run #{run.id} · {outcome(run)}
-                          </button>
-                        )}
-                        <button onClick={() => onDiscuss(step)}>
-                          Discuss this step
-                        </button>
-                      </div>
-                    </div>
-                  )}
-                </li>
-              );
-            })}
-          </ol>
-        </>
+        <WorkflowMap
+          graph={graph}
+          version={p.workflow}
+          runs={runs}
+          denied={denied}
+          detail={detail}
+          selectRun={select}
+        />
       )}
     </section>
   );

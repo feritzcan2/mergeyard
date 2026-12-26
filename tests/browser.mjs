@@ -1,3 +1,4 @@
+import { makeWorkflowExample } from "./workflow-map-fixture.mjs";
 import { assistantServer } from "./assistant-fixture.mjs";
 import { firstTrial } from "./first-fixture.mjs";
 import { chromium } from "playwright-core";
@@ -291,6 +292,7 @@ test("P21D · review a shared edit, respect local edits in another tab and resto
   }
   await page.goto(origin + "/#/agents");
   await other.goto(origin + "/#/workflow");
+  await other.getByRole("button", { name: "Discuss workflow" }).click();
   const field = other.getByLabel("Message", { exact: true });
   await field.fill("Local work in progress");
   const btn = (name) => page.getByRole("button", { name, exact: true });
@@ -792,5 +794,144 @@ test("P22D · keep suggestions across navigation, cancel late responses and reco
   await msg.fill("Multi\nline");
   await msg.press("Enter");
   assert.match(await msg.inputValue(), /\n$/);
+  assert.deepEqual(errors, []);
+});
+
+test("Workflow map · separate triggers, live attempts and assistant-only changes", async (t) => {
+  const api = await assistantServer(t);
+  const repo = await makeWorkflowExample(api);
+  const browser = await chromium.launch({ channel: "chrome" });
+  t.after(() => browser.close());
+  const page = await browser.newPage({
+    viewport: { width: 1240, height: 820 },
+  });
+  const [name, value] = api.cookie.split("=");
+  await page
+    .context()
+    .addCookies([
+      { url: api.origin, name, value, httpOnly: true, sameSite: "Strict" },
+    ]);
+  const errors = [];
+  page.on("pageerror", (err) => errors.push(err.message));
+  page.setDefaultTimeout(7500);
+  await page.goto(
+    api.origin + "/#/projects/" + encodeURIComponent(repo) + "/workflow",
+  );
+  const canvas = page.locator(".wfMap");
+  const opened = canvas.getByRole("region", { name: "Pull request opened" });
+  const merged = canvas.getByRole("region", { name: "Merged to development" });
+  await opened.getByText("PR Reviewer").waitFor();
+  await merged.getByText("Environment Verifier").waitFor();
+  await page.screenshot({ path: "target/workflow-map.png" });
+  assert.equal(
+    await page.getByRole("region", { name: "Assistant for " + repo }).count(),
+    0,
+  );
+  assert.equal(await opened.locator(".line-card").count(), 2);
+  assert.equal(await merged.locator(".line-card").count(), 1);
+  assert.equal(
+    await canvas
+      .locator(".line-word")
+      .allTextContents()
+      .then((x) => x.join(",")),
+    "No,No",
+  );
+  await opened.getByText("10 changes").waitFor();
+  await opened.getByText("7 passed").waitFor();
+  await opened.getByText("1 retrying").waitFor();
+  await opened.getByText("PR #88 · Attempt 2").waitFor();
+  await merged.getByText("6 changes").waitFor();
+  await merged.getByText("5 passed").waitFor();
+  await canvas.getByText("2 running", { exact: true }).waitFor();
+  assert.equal(await opened.getByText(/PR #14|PR #15/).count(), 0);
+  assert.equal(await opened.getByText("Run Commands").count(), 0);
+  const event = await opened.locator(".line-event").boundingBox();
+  const [first, second] = await Promise.all(
+    [0, 1].map((n) => opened.locator(".line-card").nth(n).boundingBox()),
+  );
+  assert.equal(event.width, 196);
+  assert.equal(first.width, 224);
+  assert.equal(first.x - event.x - event.width, 49);
+  assert.equal(second.x - first.x - first.width, 88);
+  assert.equal(first.y, second.y);
+  const toggle = canvas.locator("summary").first();
+  await toggle.click();
+  assert(!(await opened.isVisible()));
+  assert(await merged.isVisible());
+  await toggle.click();
+  await page.setViewportSize({ width: 390, height: 720 });
+  await page.screenshot({ path: "target/workflow-map-390.png" });
+  const narrow = await opened.locator(".line-card").first().boundingBox();
+  assert(narrow.x + narrow.width <= 390);
+  assert(await opened.evaluate((e) => e.scrollWidth > e.clientWidth));
+  assert(
+    await page.locator(".wf").evaluate((e) => e.scrollWidth === e.clientWidth),
+  );
+  await opened.getByRole("button", { name: "Step 2: Fix it" }).click();
+  const info = page.getByRole("group", { name: "Step 2 details" });
+  await info.getByText("src/Invoices.cs", { exact: true }).waitFor();
+  await info.getByRole("button", { name: "Discuss this step" }).click();
+  await page.getByText("Step · Fix it · v1").waitFor();
+  await page.getByRole("button", { name: "Close assistant" }).click();
+  await opened.getByText("No → Fix it ×2, then End").waitFor();
+  await opened.getByText("No · End", { exact: true }).waitFor();
+
+  // Both entry points share a step. An ordinary join and a retry each
+  // point back to a card that was already drawn.
+  api.sql("UPDATE runs SET state='Trial ready' WHERE number=91");
+  await api.call("workflows", {
+    repo,
+    version: 1,
+    flow: {
+      entry: "gate",
+      merged: { entry: "timer", branch: "qa" },
+      steps: [
+        {
+          agent: "approval",
+          id: "gate",
+          name: "Ready?",
+          instructions: "Proceed?",
+          yes: "timer",
+          no: "timer",
+        },
+        {
+          agent: "wait",
+          id: "timer",
+          name: "Pause",
+          delayMinutes: 4,
+          yes: "checks",
+        },
+        {
+          agent: "dotnet",
+          id: "checks",
+          name: "Verify",
+          retry: { target: "timer", limit: 3 },
+        },
+      ],
+    },
+  });
+  await page.getByText("v2 · Automation off").waitFor();
+  const prior = canvas.locator(".wfEarlier");
+  await prior.getByText("2 active runs from earlier workflow versions").click();
+  await prior.getByRole("button", { name: /PR #91.*Trial ready/ }).waitFor();
+  await prior.getByRole("button", { name: /PR #88.*Reviewing/ }).waitFor();
+  assert.equal(await opened.locator(".line-card").count(), 3);
+  assert.equal(
+    await opened.getByRole("button", { name: "Go to Pause" }).count(),
+    2,
+  );
+  const qa = canvas.getByRole("region", { name: "Merged to qa" });
+  assert.equal(await qa.locator(".line-card").count(), 2);
+  await qa.getByText("No → Pause ×3, then End").waitFor();
+  await qa.getByRole("button", { name: "Go to Pause" }).click();
+  const pause = qa.getByRole("button", { name: "Step 2: Pause" });
+  assert(await pause.evaluate((e) => document.activeElement === e));
+  assert.equal(await pause.getAttribute("aria-expanded"), "true");
+  assert.equal(
+    await opened
+      .getByRole("button", { name: "Step 2: Pause" })
+      .getAttribute("aria-expanded"),
+    "false",
+  );
   assert.deepEqual(errors, []);
 });

@@ -1,0 +1,706 @@
+/* Workflow map: trigger → card → branches, left to right on a dotted ground.
+   Sizes follow the earlier canvas at its 14px root: 196px trigger, 224px card,
+   49px first connector, 88px Yes/No connector, 13px text. Everything is under
+   .wfMap, and app.css element rules (button, i, p, summary) are reset here. */
+.wfMap {
+  --ground: #111112;
+  --dot: rgba(41, 41, 45, 0.68);
+  --card-bg: #18181a;
+  --edge: #222224;
+  --edge-strong: #3a3a3e;
+  --fg: #ededee;
+  --dim: #a2a2a8;
+  --faint: #8d8d94;
+  --blue: #9db9ee;
+  --running: #7b9ddd;
+  --waiting: #c9a052;
+  --yes: #57ab5a;
+  --no: #e88d85;
+  --taken: #a2a2a8;
+  --open: #4a4a51;
+  --gutter: 18px;
+  min-width: 0;
+  color: var(--dim);
+  background: var(--ground)
+    radial-gradient(circle, var(--dot) 0.8px, transparent 1px) 0 0 / 14px 14px;
+  font-size: 13px;
+  line-height: 20px;
+}
+.wfMap ul {
+  list-style: none;
+  margin: 0;
+  padding: 0;
+}
+.wfMap p {
+  margin: 0;
+  color: inherit;
+}
+.wfMap i {
+  display: inline;
+  width: auto;
+  height: auto;
+  border-radius: 0;
+  background: none;
+  color: inherit;
+  font-style: normal;
+}
+.wfMap svg {
+  flex: none;
+}
+
+/* Groups, with a rule between them */
+.wfMap .workflow-group {
+  position: relative;
+  border-bottom: 1px solid var(--edge);
+}
+.wfMap .workflow-group > summary {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  width: fit-content;
+  max-width: 100%;
+  margin: 0;
+  padding: 14px var(--gutter) 12px;
+  border-radius: 0;
+  list-style: none;
+  cursor: pointer;
+  font-size: 13px;
+  font-weight: 600;
+  color: var(--fg);
+  overflow-wrap: anywhere;
+}
+.wfMap .workflow-group > summary::-webkit-details-marker {
+  display: none;
+}
+.wfMap .workflow-group > summary::before {
+  content: "";
+  flex: none;
+  width: 6px;
+  height: 6px;
+  border: solid var(--dim);
+  border-width: 0 1.5px 1.5px 0;
+  transform: rotate(-45deg);
+}
+.wfMap .workflow-group[open] > summary::before {
+  transform: rotate(45deg) translateY(-2px);
+}
+.wfMap .workflow-group > summary span + span {
+  font-size: 12px;
+  font-weight: 400;
+  color: var(--dim);
+}
+.wfMap .workflow-group > summary span.live {
+  color: var(--blue);
+}
+.wfMap .workflow-group > summary:focus-visible {
+  outline: 2px solid var(--blue);
+  outline-offset: -2px;
+}
+
+/* One line: what starts it, then its steps. A wide line scrolls by itself. */
+.wfMap .line-scroll {
+  min-width: 0;
+  overflow-x: auto;
+  overflow-y: hidden;
+  overscroll-behavior-x: contain;
+  -webkit-overflow-scrolling: touch;
+  scrollbar-width: thin;
+  scrollbar-color: var(--edge-strong) transparent;
+}
+.wfMap .line {
+  display: flex;
+  align-items: flex-start;
+  width: max-content;
+  min-width: 100%;
+  padding: 5px var(--gutter) 27px;
+}
+.wfMap .line-scroll + .line-scroll {
+  border-top: 1px solid var(--edge);
+}
+
+/* The trigger. Its first line is level with the title of a card. */
+.wfMap .line-event {
+  flex: none;
+  width: 196px;
+  min-width: 0;
+  padding: 9px 11px;
+  border: 1px solid var(--edge);
+  border-radius: 8px;
+  background: var(--ground);
+  font-size: 13px;
+  line-height: 20px;
+  color: var(--dim);
+  overflow-wrap: anywhere;
+}
+.wfMap .line-event h3 {
+  display: flex;
+  gap: 7px;
+  margin: 0;
+  font-size: 13px;
+  font-weight: 600;
+  line-height: 20px;
+  letter-spacing: 0;
+  color: var(--fg);
+}
+.wfMap .line-event h3 > svg {
+  width: 16px;
+  height: 16px;
+  margin-top: 2px;
+  color: #a98bee;
+}
+
+/* The tree. Each item draws its own part of the connector at the height of
+   the first line of what it leads to (--y), so nothing is measured. */
+.wfMap .line-ways {
+  --y: 20px;
+  --card: 224px;
+  --trunk: 13px;
+  --word: 60px;
+  --arrow: 28px;
+  flex: none;
+  font-size: 13px;
+  line-height: 20px;
+  color: var(--dim);
+}
+.wfMap .line-way,
+.wfMap .line-lead {
+  --above: 0px;
+  position: relative;
+  padding-top: var(--above);
+}
+.wfMap .line-way {
+  --way: var(--taken);
+  --down: var(--open);
+  padding-left: var(--word);
+}
+/* Without an answer there is no word to leave room for: 21 + 28 = 49px. */
+.wfMap .line-way[data-route="start"],
+.wfMap .line-way[data-route="next"] {
+  --word: 21px;
+}
+.wfMap .line-way[data-route="yes"] {
+  --way: #467f49;
+}
+.wfMap .line-way[data-route="no"] {
+  --way: #a76a65;
+}
+.wfMap .line-way + .line-way {
+  --above: 20px;
+}
+.wfMap .line-lead {
+  display: flex;
+  align-items: flex-start;
+  padding-left: var(--arrow);
+}
+.wfMap .line-lead + .line-lead {
+  --above: 12px;
+}
+.wfMap .line-main {
+  flex: none;
+  width: var(--card);
+  overflow-wrap: anywhere;
+}
+
+/* To the first, straight on. All end at the same edge, so that they meet. */
+.wfMap .line-way::before,
+.wfMap .line-lead::before {
+  content: "";
+  position: absolute;
+  left: 0;
+  top: 0;
+  height: calc(var(--above) + var(--y));
+  border-bottom: 1px solid var(--way);
+  pointer-events: none;
+}
+.wfMap .line-way::before {
+  width: var(--word);
+}
+.wfMap .line-lead::before {
+  width: var(--arrow);
+}
+/* To each below it, off the line that comes down. */
+.wfMap .line-way + .line-way::before,
+.wfMap .line-lead + .line-lead::before {
+  border-left: 1px solid var(--way);
+  border-bottom-left-radius: 6px;
+}
+.wfMap .line-way + .line-way::before {
+  left: var(--trunk);
+  width: calc(var(--word) - var(--trunk));
+}
+/* On down to the next. */
+.wfMap .line-way:not(:last-child)::after,
+.wfMap .line-lead:not(:last-child)::after {
+  content: "";
+  position: absolute;
+  left: 0;
+  top: calc(var(--y) - 1px);
+  bottom: 0;
+  border-left: 1px solid var(--way);
+  pointer-events: none;
+}
+.wfMap .line-way + .line-way:not(:last-child)::after,
+.wfMap .line-lead + .line-lead:not(:last-child)::after {
+  top: 0;
+}
+.wfMap .line-way:not(:last-child)::after {
+  left: var(--trunk);
+  border-color: var(--down);
+}
+.wfMap .line-lead:has(> .line-main .retry)::before {
+  border-bottom-style: dashed;
+}
+
+/* The arrowhead at the card. */
+.wfMap .line-tip {
+  position: absolute;
+  left: calc(var(--arrow) - 7px);
+  top: calc(var(--above) + var(--y) - 3.5px);
+  width: 6px;
+  height: 6px;
+  border: solid var(--way);
+  border-width: 1px 1px 0 0;
+  transform: rotate(45deg);
+  pointer-events: none;
+}
+/* Yes and No: an oval on the line, with the ground behind it. */
+.wfMap .line-word {
+  position: absolute;
+  z-index: 1;
+  left: calc(var(--trunk) + 8px);
+  top: calc(var(--above) + var(--y) - 11px);
+  padding: 0 6px;
+  border: 1px solid var(--way);
+  border-radius: 14px;
+  background: var(--ground);
+  font-size: 12px;
+  line-height: 20px;
+  white-space: nowrap;
+  text-transform: capitalize;
+}
+.wfMap .line-way[data-route="yes"] > .line-word {
+  color: var(--yes);
+}
+.wfMap .line-way[data-route="no"] > .line-word {
+  color: var(--no);
+}
+
+/* The card */
+.wfMap .line-card {
+  position: relative;
+  display: block;
+  width: 100%;
+  min-height: 74px;
+  margin: 0;
+  padding: 9px 12px 10px;
+  border: 1px solid var(--edge-strong);
+  border-radius: 8px;
+  background: var(--card-bg);
+  box-shadow: 0 1px 2px rgba(0, 0, 0, 0.3);
+  font: inherit;
+  font-size: 13px;
+  font-weight: 400;
+  line-height: 20px;
+  color: var(--dim);
+  text-align: left;
+  white-space: normal;
+  overflow-wrap: anywhere;
+  cursor: pointer;
+  user-select: text;
+  -webkit-user-select: text;
+  transition: border-color 0.12s;
+}
+.wfMap .line-card:hover {
+  border-color: var(--dim);
+  background: var(--card-bg);
+}
+.wfMap .line-card.live {
+  border-color: #61759d;
+}
+.wfMap .line-card.asks {
+  border-color: var(--waiting);
+  background: #24221e;
+}
+.wfMap .line-card.error {
+  border-color: var(--no);
+}
+.wfMap .line-card.selected {
+  outline: 2px solid var(--blue);
+  outline-offset: 2px;
+}
+.wfMap .line-card:focus-visible {
+  outline: 2px solid var(--blue);
+  outline-offset: 2px;
+}
+.wfMap .line-title {
+  display: block;
+  font-size: 13px;
+  font-weight: 600;
+  line-height: 20px;
+  color: var(--fg);
+}
+
+/* Who does it: a 24px square, the name, the program on the right. */
+.wfMap .line-who {
+  display: flex;
+  align-items: center;
+  gap: 9px;
+  margin-top: 5px;
+  min-width: 0;
+}
+.wfMap .line-who > span {
+  min-width: 0;
+}
+.wfMap .face {
+  position: relative;
+  flex: none;
+  display: grid;
+  place-items: center;
+  width: 24px;
+  height: 24px;
+  border-radius: 5px;
+  color: #fff;
+}
+.wfMap .face > svg {
+  width: 17px;
+  height: 17px;
+}
+.wfMap .face-0 {
+  background: #1c7690;
+}
+.wfMap .face-1 {
+  background: #a8590f;
+}
+.wfMap .face-2 {
+  background: #2a7d50;
+}
+.wfMap .face-3 {
+  background: #b03a62;
+}
+.wfMap .face-4 {
+  background: #5558cf;
+}
+.wfMap .face-5 {
+  background: #7a4fb5;
+}
+.wfMap .program-mark {
+  flex: none;
+  display: grid;
+  margin-left: auto;
+  color: var(--fg);
+}
+.wfMap .program-mark > svg {
+  width: 16px;
+  height: 16px;
+}
+
+/* What it may do: Read, Write, Run Commands. */
+.wfMap .line-tools {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 4px;
+  margin-top: 5px;
+}
+.wfMap .line-tools > i {
+  display: inline-flex;
+  align-items: center;
+  gap: 3.5px;
+  padding: 1px 6px;
+  border-radius: 5.6px;
+  font-size: 12px;
+  font-weight: 600;
+  line-height: 18px;
+  white-space: nowrap;
+}
+.wfMap .line-tools svg {
+  width: 12.6px;
+  height: 12.6px;
+}
+.wfMap .line-tools > .read {
+  color: #89c3ff;
+  background: rgba(137, 195, 255, 0.11);
+}
+.wfMap .line-tools > .write {
+  color: #ffae72;
+  background: rgba(255, 174, 114, 0.11);
+}
+.wfMap .line-tools > .command {
+  color: #c8a7ff;
+  background: rgba(200, 167, 255, 0.11);
+}
+
+/* Its numbers and state */
+.wfMap .line-counts {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 2px 14px;
+  margin-top: 7px;
+  font-variant-numeric: tabular-nums;
+}
+.wfMap .line-counts > .ok {
+  color: var(--yes);
+}
+.wfMap .line-counts > .live {
+  color: var(--blue);
+}
+.wfMap .line-counts > .bad {
+  color: var(--no);
+}
+.wfMap .line-counts > .waiting {
+  color: var(--waiting);
+}
+.wfMap .line-later {
+  display: flex;
+  align-items: center;
+  margin-top: 6px;
+  color: var(--faint);
+}
+.wfMap .line-later svg {
+  width: 14px;
+  height: 14px;
+  margin-right: 6px;
+}
+.wfMap .line-live {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  margin-top: 6px;
+  color: var(--fg);
+}
+.wfMap .live-dot {
+  flex: none;
+  display: block;
+  width: 6px;
+  height: 6px;
+  border-radius: 50%;
+  background: var(--running);
+  animation: wfMap-live 1.6s ease-in-out infinite;
+}
+@keyframes wfMap-live {
+  50% {
+    opacity: 0.3;
+  }
+}
+@media (prefers-reduced-motion: reduce) {
+  .wfMap .live-dot {
+    animation: none;
+  }
+  .wfMap .line-card {
+    transition: none;
+  }
+}
+/* Where a way ends */
+.wfMap .line-outcomes {
+  display: flex;
+  align-items: flex-end;
+  justify-content: flex-end;
+}
+.wfMap .line-end::before {
+  content: "";
+  position: absolute;
+  right: 12px;
+  top: -9px;
+  width: 7px;
+  height: 8px;
+  border-right: 1px solid #467f49;
+  border-bottom: 1px solid #467f49;
+  border-radius: 0 0 6px;
+}
+.wfMap .line-end {
+  position: relative;
+  margin-top: 8px;
+  padding-inline: 7px;
+  border: 1px solid var(--edge-strong);
+  border-radius: 14px;
+  background: var(--card-bg);
+  font-size: 12px;
+  color: var(--yes);
+}
+.wfMap .line-main > .line-exit {
+  display: block;
+  width: max-content;
+  max-width: 100%;
+  min-height: 0;
+  margin: 0;
+  padding: 10px 0 0 4px;
+  border: 0;
+  border-radius: 0;
+  background: none;
+  font: inherit;
+  font-size: 13px;
+  font-weight: 400;
+  line-height: 20px;
+  color: var(--fg);
+  text-align: left;
+  white-space: normal;
+  overflow-wrap: anywhere;
+}
+.wfMap .line-main > button.line-exit {
+  cursor: pointer;
+  text-decoration: underline;
+  text-decoration-color: var(--edge-strong);
+  text-underline-offset: 3px;
+}
+.wfMap .line-main > button.line-exit:hover {
+  background: none;
+  text-decoration-color: currentColor;
+}
+.wfMap .line-main > button.line-exit:focus-visible {
+  outline: 2px solid var(--blue);
+  outline-offset: 2px;
+}
+
+/* Narrow screens keep the same map and scroll each line sideways. */
+@media (max-width: 620px) {
+  .wfMap {
+    --gutter: 12px;
+  }
+}
+
+.wfMap .opens .line-event h3 svg {
+  color: #57ab5a;
+}
+.wfMap .line-scroll:focus-visible {
+  outline: 1px solid var(--blue);
+  outline-offset: -2px;
+}
+.wfMap .line-lead.detour::before {
+  border-bottom-style: dashed;
+}
+.wfMap .line-lead.is-live > .line-tip::after {
+  content: "";
+  position: absolute;
+  width: 6px;
+  height: 6px;
+  border-radius: 50%;
+  background: var(--blue);
+  transform: rotate(-45deg) translateX(-10px);
+}
+.wfMap .line-retry,
+.wfMap .line-issue,
+.wfMap .line-after {
+  display: block;
+  margin-top: 2px;
+}
+.wfMap .line-issue {
+  color: var(--no);
+}
+.wfMap .line-after {
+  font-size: 12px;
+  color: var(--dim);
+  line-height: 18px;
+  margin: 0 0 3px;
+}
+.wfMap .line-main:has(> .line-exit) {
+  width: auto;
+  max-width: var(--card);
+}
+.wfMap .line-main > span.line-exit {
+  color: var(--dim);
+}
+.wf .wfMap {
+  flex: 1;
+}
+.wfMap .wfDetail {
+  background: var(--card-bg);
+  margin: 0;
+  padding: 14px var(--gutter);
+  border-top: 1px solid var(--edge-strong);
+}
+.wfMap .wfDetail > h3 {
+  margin-bottom: 12px;
+  color: var(--fg);
+}
+.wfMap .wfDetail dl {
+  max-width: 880px;
+}
+
+@container (max-width: 500px) {
+  .wfMap .line {
+    flex-direction: column;
+    padding-top: 0;
+  }
+  .wfMap .line-event {
+    display: flex;
+    flex-wrap: wrap;
+    width: fit-content;
+    max-width: calc(100cqw - 24px);
+    padding: 6px 9px;
+    column-gap: 6px;
+    align-items: center;
+  }
+  .wfMap .line-event p:last-child {
+    padding-left: 6px;
+    border-left: 1px solid var(--edge-strong);
+  }
+  .wfMap .line > .line-ways {
+    padding: 0 0 0 12px;
+  }
+  .wfMap .line-way[data-route="start"] {
+    --word: 9px;
+    --arrow: 16px;
+    --above: 13px;
+  }
+  .wfMap .line-way[data-route="start"]::before {
+    border-left: 1px solid var(--way);
+    border-bottom-left-radius: 6px;
+  }
+  .wfMap .line-card {
+    scroll-margin-inline: 46px;
+  }
+  .wfMap .line-ways {
+    --card: clamp(185px, 60cqw, 224px);
+  }
+  .wfMap .line-scroll {
+    scrollbar-width: thin;
+  }
+  .wfMap .line-way + .line-way {
+    --above: 13px;
+  }
+  .wf .wfHead {
+    padding-block: 7px;
+    gap: 5px;
+  }
+  .wf .wfHead button {
+    font-size: 12px;
+    padding: 3px 6px;
+  }
+  .wf .wfHead > div {
+    flex-basis: auto;
+  }
+}
+
+.wfMap .line-end.negative {
+  color: var(--no);
+}
+.wfMap .line-end.negative::before {
+  border-color: #a76a65;
+}
+.wfMap .wfEarlier {
+  padding: 9px var(--gutter);
+  background: var(--ground);
+  border-bottom: 1px solid var(--edge);
+}
+.wfMap .wfEarlier summary {
+  color: var(--waiting);
+  cursor: pointer;
+}
+.wfMap .wfEarlier button {
+  display: block;
+  text-align: left;
+  white-space: normal;
+  overflow-wrap: anywhere;
+  border: 0;
+  background: transparent;
+  color: var(--blue);
+  font-weight: 400;
+}
+.wfMap .wfEarlier button:hover {
+  text-decoration: underline;
+}
+.wfMap .line-card {
+  scroll-margin-block: calc(var(--toolbar) + 10px);
+}
+.wfMap .line-content {
+  display: block;
+}

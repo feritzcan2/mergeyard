@@ -251,7 +251,9 @@ function App() {
     setFocus(undefined);
     setDiscuss(
       Boolean(
-        workflowProject && window.matchMedia("(min-width: 901px)").matches,
+        workflowProject &&
+        !workflowProject.workflow &&
+        window.matchMedia("(min-width: 901px)").matches,
       ),
     );
     returnTo.current = null;

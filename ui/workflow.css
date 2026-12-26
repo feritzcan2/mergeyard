@@ -1,20 +1,19 @@
-/* Workflow, read-only. Bundled before app.css, so every rule is class-scoped
-   to outrank its element defaults. Colours come from the app.css tokens.
-   One column at every width: the Assistant panel sits beside it on desktop. */
+/* Workflow screen and the selected step inspector. */
 .body .workflows {
-  background: none;
-  overflow: visible;
+  min-width: 0;
 }
 .wf {
   container-type: inline-size;
-  border-bottom: 1px solid var(--line);
+  display: flex;
+  flex-direction: column;
+  min-height: calc(100dvh - var(--toolbar));
 }
 .wf .wfHead {
   display: flex;
   align-items: center;
   flex-wrap: wrap;
   gap: 8px;
-  padding: 12px var(--gutter);
+  padding: 8px var(--gutter);
   border-bottom: 1px solid var(--line);
 }
 .wf .wfHead > div {
@@ -22,18 +21,6 @@
   min-width: 0;
   margin-right: auto;
 }
-.wf .wfHead h2 {
-  overflow: hidden;
-  white-space: nowrap;
-  text-overflow: ellipsis;
-}
-
-@media (max-width: 620px) {
-  .wf .wfHead .wfRepo {
-    display: none;
-  }
-}
-
 /* Empty */
 .wf .wfBlank {
   max-width: 420px;
@@ -74,135 +61,9 @@
   color: var(--muted);
   overflow-wrap: anywhere;
 }
-.wf .wfJump {
-  min-height: 0;
-  max-width: 100%;
-  padding: 1px 0;
-  border: 0;
-  border-radius: 3px;
-  background: none;
-  color: var(--text);
-  font-weight: 400;
-  overflow-wrap: anywhere;
-  white-space: normal;
-  text-align: left;
-}
-.wf .wfJump::before {
-  content: "→";
-  margin-right: 2px;
-  color: var(--muted);
-}
-.wf .wfJump:hover {
-  background: none;
-  color: var(--accent);
-}
-
-/* Triggers */
-.wf .wfTriggers {
-  display: grid;
-  gap: 4px;
-  padding: 12px var(--gutter);
-  border-bottom: 1px solid var(--line);
-}
-.wf .wfTriggers dt {
-  width: 92px;
-}
-
-/* Steps: flat rows, connections under each name, details on selection */
-.wf .wfFlow {
-  max-width: 760px;
-  margin: 0;
-  padding: 0;
-  list-style: none;
-}
-.wf .wfFlow > li {
-  padding: 0 var(--gutter);
-  border-bottom: 1px solid var(--line);
-}
-.wf .wfFlow > li:last-child {
-  border-bottom: 0;
-}
-.wf .wfFlow > li.on {
-  background: var(--hover);
-}
-.wf .wfPick {
-  display: grid;
-  grid-template-columns: 20px minmax(0, 1fr) auto;
-  gap: 1px 10px;
-  justify-content: stretch;
-  width: 100%;
-  padding: 10px 0 4px;
-  border: 0;
-  border-radius: 0;
-  background: none;
-  text-align: left;
-  white-space: normal;
-}
-.wf .wfPick:hover {
-  background: none;
-}
-.wf .wfPick:hover .wfName {
-  color: var(--accent);
-}
-.wf .wfPick:focus-visible {
-  outline-offset: 2px;
-}
-.wf .wfNum {
-  grid-row: span 2;
-  align-self: start;
-  width: 20px;
-  border-radius: 5px;
-  background: var(--surface);
-  color: var(--muted);
-  font-size: 11px;
-  font-weight: 600;
-  font-variant-numeric: tabular-nums;
-  line-height: 20px;
-  text-align: center;
-}
-.wf li.on .wfNum {
-  background: var(--accent);
-  color: #fff;
-}
-.wf .wfName {
-  overflow: hidden;
-  font-weight: 550;
-  white-space: nowrap;
-  text-overflow: ellipsis;
-}
-.wf .wfState {
-  font-size: 12px;
-  font-weight: 400;
-  color: var(--muted);
-  white-space: nowrap;
-}
-.wf .wfKind {
-  grid-column: 2 / -1;
-  font-size: 12px;
-  font-weight: 400;
-  color: var(--muted);
-}
-.wf .wfLinks {
-  display: grid;
-  gap: 1px;
-  padding: 0 0 10px 30px;
-  font-size: 12px;
-}
-.wf .wfLinks dt {
-  width: 30px;
-}
-.wf .wfLinks .yes dt {
-  color: var(--ok, #6dbb8c);
-}
-.wf .wfLinks .no dt {
-  color: var(--warn, #d9a25e);
-}
-
 /* Details of the selected step */
 .wf .wfDetail {
-  margin-left: 30px;
-  padding: 10px 0 14px;
-  border-top: 1px solid var(--line);
+  margin: 0;
 }
 .wf .wfDetail > [role="alert"] {
   margin: 0 0 8px;
@@ -261,14 +122,7 @@
 
 /* Narrow: beside the Assistant, in a small window or on a phone */
 @container (max-width: 460px) {
-  .wf .wfTriggers > div,
   .wf .wfDetail dl > div {
     display: block;
-  }
-  .wf .wfDetail {
-    margin-left: 0;
-  }
-  .wf .wfLinks {
-    padding-left: 0;
   }
 }
