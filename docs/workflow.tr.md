@@ -8,7 +8,7 @@
 |---|---|---|
 | Agent | Kim yapacak? | Kimlik, ad, sürüm, model, kalıcı uzmanlık talimatı, azami izinler ve yol kapsamı |
 | Prompt | Bu sefer ne yapacak? | AI adımının görev metni. Başarı ölçütü ayrı gösterilir. |
-| Task | Bu görevi tekrar kullanacak mıyım? | Adım içinde yazılır. İsteğe bağlı Save step ile kopyalanabilir. Bağımsız Task kimliği ve zorunlu kayıt akışı yok. |
+| Task | Bu görevi tekrar kullanacak mıyım? | Adım içinde yazılır. Save step ile ortak tanıma bağlanabilir. Bağımsız Task kimliği ve zorunlu kayıt akışı yok. |
 | Tools | Hangi kaynağa, hangi işlem için erişebilir? | Motorun sunduğu sınırlı yetenekler. Bağlantı anahtarları sunucuda kalır. |
 | Runner | Komut nerede çalışır? | Proje ayarı. İlk yöntem Lima VM. İşin gereksinimi desteklenmezse açıklama gösterilir. |
 | Trigger | Ne zaman ve hangi kapsamda başlar? | Olay türü, proje filtresi, giriş adımı. PR değişikliği, merge, Slack talebi veya elle başlatma için uygun girdiler. |
@@ -51,15 +51,15 @@ Girdiler adım kimlikleriyle seçilir. Kaynak aynı akışta önce çalışmış
 
 ## Sürüm ve uygulama sırası
 
-1. P21A. Mevcut Agent enum'u StepKind olur. Agents tablosu kimlik, ad, sürüm ve gövde tutar. Güncelleme beklenen sürümle yapılır. Saved steps mevcut profiles üzerinden çalışır. Kopyada yönlendirme, yayın, bağlama özel girdi kimlikleri ve kimlik bilgileri bulunmaz.
-2. P21B. Workflow kaydında seçilen Agent'ın sürümü sunucuda doğrulanır ve içerik kopyası sabitlenir. Eski workflow veya run kendiliğinden güncellenmez. Yalnız açık güncelleme yeni workflow sürümü üretir. Silme yeni kullanımı engeller. Acil yetki iptali güncel politikayla uygulanır. Mevcut MergeYard kayıtları okunabilir kalır. Eski ürün verisi içeri alınmaz.
+1. P21A. Mevcut Agent enum'u StepKind olur. Agents tablosu kimlik, ad, sürüm ve gövde tutar. Güncelleme beklenen sürümle yapılır. Saved steps mevcut profiles üzerinden çalışır. Ortak tanımda yönlendirme, yayın, bağlama özel girdi kimlikleri ve kimlik bilgileri bulunmaz.
+2. P21B. Workflow kaydında seçilen Agent'ın sürümü sunucuda doğrulanır ve içerik kopyası sabitlenir. Ortak Agent veya kayıtlı adımı değiştirince tüm bağlı projeler aynı işlemde güncellenir. Motor her bağlı workflow için yeni sürüm kaydeder. Kullanıcı ayrıca güncelleme yapmaz. Başlamış zincirler ilk sürümle tamamlanır. Kullanımdaki kayıt silinemez. Acil yetki iptali güncel politikayla uygulanır. Mevcut MergeYard kayıtları okunabilir kalır. Eski ürün verisi içeri alınmaz.
 3. P21C. Tipli girişler, ortak prompt hazırlayıcı, yetki doğrulaması, deneme kapısı ve AI gerektirmeyen türler. Adım adı, proje, model adı veya örnek sıra üzerinden özel yönlendirme yapılmaz.
 4. P21D. Mac ve web ortak editörü, Agents ve Saved steps, görünür sürüm farkı, önizleme ve zincir görünümü. Her dilim aynı mimari Fable oturumunda incelenir. Görsel tasarım aynı tasarım Fable oturumuyla sürdürülür.
 
 ## Kabul
 
 - Kullanıcı bir Senior .NET Developer tanımlar. Security Review ve Performance Review aynı uzmanlıkla farklı görevleri ve yalnız okumayı kullanır. Write Unit Tests tests/ içinde, Fix Bugs src/ içinde taslak üretir. Bunlar yalnız test verisidir. İsimleri ve sıraları değişince aynı motor çalışır.
-- Bir Agent güncellemesi açık run ve kaydedilmiş workflow'u değiştirmez. Eşzamanlı düzenleme çakışması görünür. Açık geçiş yeni sürümü kullanır.
+- Agent veya kayıtlı adım güncellemesi tüm bağlı projelerde hemen görünür. Çalışan zincir eski sürümdedir. Yeni işler yeni sürümü kullanır. Eşzamanlı düzenleme çakışması görünür.
 - İzin ve yol matrisi, trial ve yayın kapısı, güncel iptal, viewer gizliliği, SHA değişikliği ve doğrulanmamış taslak testleri geçer.
 - Yanlış dal girdisi, kesilmiş yanıt, model hatası, önceki çıktıdaki kötü niyetli talimat, büyük ve gizli log, bekleme sırasında yeniden başlatma ve tekrarlanan bildirim sınanır.
 - Yalnız deterministik adımlı bir akış sıfır model çağrısıyla çalışır. Aynı düzenleme ve deneme senaryosu Mac kabuğu ile webde doğrulanır.
@@ -71,10 +71,10 @@ Kullanıcı kararıyla Assistant seçili projeyi ve ortak kütüphaneleri yönet
 | Hedef | İşlem |
 |---|---|
 | Bağlı proje | Workflow, tetikleyici, adımlar, görevler, yönlendirme, denemeler, proje ayarları, proje runner ayarları ve işler oluşturulabilir veya yönetilebilir. Kod değişikliği mevcut taslak, doğrulama ve onay yolunu izler. |
-| Ortak Agents ve Saved steps | Görüntüleme, oluşturma, sürüm kontrollü düzenleme ve kaldırma. Önizleme ortak kapsamı belirtir. Kopyalayan projelerin sabitlenmiş sürümleri ve çalışan işler korunur. |
+| Ortak Agents ve Saved steps | Görüntüleme, oluşturma, sürüm kontrollü düzenleme ve kaldırma. Önizleme ortak kapsamı belirtir. Tüm bağlı projeler tek kayıtla güncellenir. Çalışan işler korunur. |
 | Diğer projeler ve sunucu | Başka proje bağlamı, yeni proje oluşturma, başka projenin ayarlarını veya işlerini değiştirme, cihazlar, ekip yetkileri, sunucu bağlantıları ve gizli değerler kapsam dışında. |
 
 - Panelde bağlı proje daima görünür. Proje değişirse konuşma ve bekleyen öneriler yeni projeye taşınmaz. Proje kimliğini oturumun yetkili isteğinden motor alır. Modelin yanıtı hedef proje veya serbest API adresi belirleyemez.
 - P22A. Motor yalnız izin verilen tipli değişiklikleri kabul eder. Yetki, kapsam, nesne kimliği ve sürüm hem öneri hem uygulama anında denetlenir. Sunucudaki işlem doğrulamaları normal arayüzle paylaşılır. Serbest SQL, terminal veya HTTP vekili yoktur.
 - P22B. Kullanıcı değişecek alanları ve kapsamı görür. Ortak tanım değişikliği, silme, izin genişletme ve dış etki açık onay gerektirir. Uygulama yalnız önizlenen değişikliği bir kez gerçekleştirir. Çakışmada eski öneri geçersizdir. Kim, hangi projede, hangi ortak sürümü veya proje ayarını değiştirdiği kaydedilir. Sırlar saklanmaz.
-- P22C. Aynı yönetici A ve B projelerini yönetebilse bile A Assistant'ı B'yi okuyamaz veya değiştiremez. A'dan ortak Agent ve kayıtlı adım ekleme, düzenleme ve silme sınanır. B'deki kopya, kayıtlı workflow ve çalışan run değişmez. Viewer, sahte hedef, yetki iptali, sürüm yarışı, çift onay, prompt enjeksiyonu ve global sunucu eylemleri için negatif testler çalışır. Mac ve webde aynı panel doğrulanır.
+- P22C. Aynı yönetici A ve B projelerini yönetebilse bile A Assistant'ı B'yi okuyamaz veya değiştiremez. A'dan ortak Agent ve kayıtlı adım ekleme, düzenleme ve silme sınanır. B'deki bağlı adım da güncellenir. Yerel ayarları, dalları ve çalışan işleri korunur. A Assistant'ı B üzerinde doğrudan işlem yapamaz. Viewer, sahte hedef, yetki iptali, sürüm yarışı, çift onay, prompt enjeksiyonu ve global sunucu eylemleri için negatif testler çalışır. Mac ve webde aynı panel doğrulanır.
