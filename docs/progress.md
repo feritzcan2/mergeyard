@@ -287,7 +287,10 @@ P24 tasarım incelemesi Fable 5f2da1d8-19f3-49ca-a310-b8943ace0d45. Yeni önceli
 P24A incelemeleri Fable 3f1f0a0c-ce0c-41ff-8318-29700e7bd351 ve tasarım b848eb2f-f6c4-4095-95ab-bac77c5a66e6. Bir mesajdaki düzenlemeler sırayla uygulanır ve yalnız son graf doğrulanır. Çözülemeyen adımın sırası ve adı gösterilir. Aynı dala eklemeler tarif sırasını korur. Kaydedilen ve önerilen grafik arasında geçiş, yeni adımı seçme ve sonraki turda düzenleme 1380 ve 390 pikselde Chrome ile sınandı. Model yanıtları yerel test sunucusundan geldi.
 
 - [x] P24A · Çoklu düzenleme, taslağı görme, taslaktaki adıma odaklanma ve düzeltme.
-- [ ] P24B · Kullanıcı tanımlı koşullar, birden çok bağımsız tekrar ve dal birleştirme. Başarısız teknik denetim No sayılmaz.
+P24B incelemesi Fable 06cc4ddc-b016-4bda-9285-0bca08624faa. İlk koşul kabulünde güncel PR yeniden okunuyor. Sayaçlar zincir boyunca her kaynak için bağımsızdır. İki dönüşün aynı girişe ulaştığı ve motorun arada yeniden başladığı test bunu doğruladı. 128 adımlık güvenli üst sınır kayıtta denetleniyor. Yazar ve etiket harf büyüklüğünü göz ardı eder. Yerel GitHub ve model taklitleri ile koşul, yeniden adlandırma, eksik sayfa, değişen etiket, birleşen yollar ve onay öncesi bütçe reddi sınandı.
+
+- [x] P24B · Kullanıcı tanımlı koşullar, birden çok bağımsız tekrar ve dal birleştirme. Başarısız teknik denetim No sayılmaz.
+- [ ] P24B2 · Farklı hedef dallarda bağımsız merge tetikleyicileri ve ayrı harita satırları.
 - [ ] P24C · Sohbet bağlamı, tüm ekranlardan erişim, uygulama ve proje işlemleri. Yetki ve onaylar korunur.
 - [ ] P24D · Başarılı ve reddedilen değişiklikleri, işleyen akışı ve dar ekranı uçtan uca doğrula.
 

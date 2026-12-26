@@ -427,6 +427,11 @@ impl Intent {
                     return Err(invalid());
                 }
                 scope.edited = Some(step.id.clone());
+                if let Some(c) = &mut step.condition {
+                    for source in c.sources_mut() {
+                        *source = flow.steps[resolve(&flow, source)?].id.clone();
+                    }
+                }
                 for input in &mut step.inputs {
                     *input = flow.steps[resolve(&flow, input)?].id.clone();
                 }
@@ -516,6 +521,16 @@ impl Intent {
                     if let Some(Value::String(target)) = fields.get_mut(edge) {
                         *target = flow.steps[resolve(&flow, target)?].id.clone();
                     }
+                }
+                if let Some(condition) = fields.get_mut("condition").filter(|c| !c.is_null()) {
+                    let mut c = serde_json::from_value::<crate::workflow::condition::Condition>(
+                        condition.take(),
+                    )
+                    .map_err(|_| invalid())?;
+                    for source in c.sources_mut() {
+                        *source = flow.steps[resolve(&flow, source)?].id.clone();
+                    }
+                    *condition = json!(c);
                 }
                 if let Some(Value::Array(inputs)) = fields.get_mut("inputs") {
                     for input in inputs {

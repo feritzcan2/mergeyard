@@ -1,3 +1,4 @@
+pub(crate) mod condition;
 pub(crate) mod inputs;
 pub(crate) mod library;
 pub(crate) mod prompt;
@@ -16,6 +17,7 @@ use std::collections::HashSet;
 #[serde(rename_all = "lowercase")]
 pub enum StepKind {
     Read,
+    Condition,
     Notify,
     Deployment,
     Newrelic,
@@ -38,6 +40,8 @@ pub struct Origin {
 #[derive(Clone, Deserialize, Serialize, Debug)]
 #[serde(deny_unknown_fields)]
 pub struct Step {
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub condition: Option<condition::Condition>,
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub inputs: Vec<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -129,42 +133,85 @@ impl Flow {
         done.insert(id);
         true
     }
-    pub(crate) fn valid(&self) -> bool {
-        if self.steps.is_empty() || self.steps.len() > 32 {
-            return false;
+    // Ordinary edges form a DAG. Include every bounded return when checking
+    // reachability, including returns nested in another retry path.
+    fn reachable<'a>(
+        &'a self,
+        starts: impl IntoIterator<Item = &'a str>,
+        skip: Option<&str>,
+    ) -> HashSet<&'a str> {
+        let mut pending = Vec::from_iter(starts);
+        let mut seen = HashSet::new();
+        while let Some(id) = pending.pop() {
+            if Some(id) == skip || !seen.insert(id) {
+                continue;
+            }
+            if let Some(step) = self.find(id) {
+                pending.extend(step.routes());
+            }
         }
-        let mut done = HashSet::new();
+        seen
+    }
+    fn entries(&self) -> impl Iterator<Item = &str> {
+        std::iter::once(self.entry.as_str())
+            .filter(|id| !id.is_empty())
+            .chain(self.merged.iter().map(|m| m.entry.as_str()))
+    }
+    pub(crate) fn valid(&self) -> bool {
+        self.validate().is_ok()
+    }
+    pub(crate) fn validate(&self) -> Result<(), Problem> {
+        if self.steps.is_empty()
+            || self.steps.len() > 32
+            || self.entries().next().is_none()
+            || self.entries().any(|id| self.find(id).is_none())
+        {
+            return Err(Problem::invalid(
+                "Use 1–32 steps and choose an existing step for each trigger.",
+            ));
+        }
         if let Some(m) = &self.merged {
+            let merged = self.reachable([m.entry.as_str()], None);
             if m.branch.is_empty()
                 || m.branch.len() > 200
                 || !m
                     .branch
                     .bytes()
                     .all(|b| b.is_ascii_alphanumeric() || b"._/-".contains(&b))
-                || !self.visit(&m.entry, &mut HashSet::new(), &mut done)
+                || self.steps.iter().any(|s| {
+                    merged.contains(s.id.as_str())
+                        && (matches!(s.agent, StepKind::Proposal | StepKind::Notify) || s.publish)
+                })
             {
-                return false;
+                return Err(Problem::invalid(
+                    "Use a valid merge branch and keep publication, notifications and draft PRs off the merge path.",
+                ));
             }
-            if let Some(rule) = self
-                .steps
-                .iter()
-                .find(|s| done.contains(s.id.as_str()) && s.retry.is_some())
-                .and_then(|s| s.retry.as_ref())
-                && !self.visit(&rule.target, &mut HashSet::new(), &mut done)
-            {
-                return false;
-            }
-            if self.steps.iter().any(|s| {
-                done.contains(s.id.as_str())
-                    && (matches!(s.agent, StepKind::Proposal | StepKind::Notify) || s.publish)
-            }) {
-                return false;
-            }
-        } else if self.entry.is_empty() {
-            return false;
         }
-        self.steps.iter().all(|s| {
-            !s.id.is_empty()
+        let mut ordinary = HashSet::new();
+        let reachable = self.reachable(self.entries(), None);
+        if !self
+            .steps
+            .iter()
+            .all(|s| self.visit(&s.id, &mut HashSet::new(), &mut ordinary))
+            || ordinary.len() != self.steps.len()
+        {
+            return Err(Problem::invalid(
+                "Use unique step IDs and existing Yes and No destinations. Return to a previous step only with a bounded retry.",
+            ));
+        }
+        if let Some(s) = self
+            .steps
+            .iter()
+            .find(|s| !reachable.contains(s.id.as_str()))
+        {
+            return Err(Problem::invalid(format!(
+                "No trigger reaches the step “{}”. Connect it or remove it.",
+                s.name
+            )));
+        }
+        for s in &self.steps {
+            let valid = !s.id.is_empty()
                 && s.id.len() <= 64
                 && s.id
                     .bytes()
@@ -180,7 +227,17 @@ impl Flow {
                 && !s.criteria.contains('\0')
                 && (s.criteria.is_empty() || matches!(s.agent, StepKind::Read | StepKind::Write))
                 && (s.agent == StepKind::Wait || s.delay.is_none())
+                && (s.agent == StepKind::Condition || s.condition.is_none())
                 && match s.agent {
+                    StepKind::Condition => {
+                        !s.publish
+                            && !s.exclusive
+                            && s.project.is_empty()
+                            && s.path.is_empty()
+                            && s.check.is_none()
+                            && s.instructions.is_empty()
+                            && s.condition.as_ref().is_some_and(|c| c.valid(self, s))
+                    }
                     StepKind::Wait => {
                         matches!(s.delay, Some(1..=10080))
                             && !s.publish
@@ -244,48 +301,82 @@ impl Flow {
                             && s.instructions.is_empty()
                             && (s.project.is_empty() || valid_target(&s.project))
                     }
-                }
-        }) && (self.entry.is_empty() || self.visit(&self.entry, &mut HashSet::new(), &mut done))
-            && self.valid_retry(&mut done)
-            && done.len() == self.steps.len()
-            && self.valid_inputs()
-    }
-    // Ordinary edges stay acyclic. A single optional No detour may lead back
-    // to the check. A publishing step cannot participate in a loop.
-    fn valid_retry<'a>(&'a self, done: &mut HashSet<&'a str>) -> bool {
-        let mut rules = self
-            .steps
-            .iter()
-            .filter_map(|s| s.retry.as_ref().map(|r| (s, r)));
-        let Some((check, rule)) = rules.next() else {
-            return true;
-        };
-        if rules.next().is_some()
-            || !done.contains(check.id.as_str())
-            || !(1..=3).contains(&rule.limit)
-            || rule.target == check.id
-        {
-            return false;
-        }
-        let mut branch = HashSet::new();
-        if !self.visit(&rule.target, &mut HashSet::new(), &mut branch)
-            || !branch.contains(check.id.as_str())
-        {
-            return false;
-        }
-        for step in self
-            .steps
-            .iter()
-            .filter(|s| s.publish && branch.contains(s.id.as_str()))
-        {
-            let mut reachable = HashSet::new();
-            self.visit(&step.id, &mut HashSet::new(), &mut reachable);
-            if reachable.contains(check.id.as_str()) {
-                return false;
+                };
+            if !valid {
+                return Err(Problem::invalid(if s.agent == StepKind::Condition {
+                    format!(
+                        "Check the rules in “{}”. Use 1–16 rules and only results available on every incoming path.",
+                        s.name
+                    )
+                } else {
+                    format!("Check the fields and allowed connections of “{}”.", s.name)
+                }));
             }
         }
-        done.extend(branch);
-        true
+        if !self.valid_inputs() {
+            return Err(Problem::invalid(
+                "Select only previous results that are available on every path to the receiving AI step.",
+            ));
+        }
+        self.validate_retries()
+    }
+    fn validate_retries(&self) -> Result<(), Problem> {
+        let mut bound = self.steps.len();
+        let mut longest = (0, "");
+        for step in &self.steps {
+            // A publication may be downstream of a retry but never on a cycle,
+            // even if returning requires traversing several different detours.
+            if step.publish
+                && self
+                    .reachable(step.routes(), None)
+                    .contains(step.id.as_str())
+            {
+                return Err(Problem::invalid(format!(
+                    "Publishing step “{}” cannot be repeated. Publish after the retry loop.",
+                    step.name
+                )));
+            }
+            if let Some(rule) = &step.retry {
+                let mut branch = HashSet::new();
+                if !(1..=3).contains(&rule.limit)
+                    || !self.visit(&rule.target, &mut HashSet::new(), &mut branch)
+                    || !branch.contains(step.id.as_str())
+                {
+                    return Err(Problem::invalid(format!(
+                        "Retry “{}” up to 1–3 times, directly or through a path back to it.",
+                        step.name
+                    )));
+                }
+                // Reachable ordinary nodes decrease by at least one per hop.
+                // A return restores the difference plus that hop. Each source
+                // spends its own counter only once per chain, even when nested.
+                let mut suffix = HashSet::new();
+                self.visit(&step.id, &mut HashSet::new(), &mut suffix);
+                let extra = (branch.len() - suffix.len() + 1) * usize::from(rule.limit);
+                bound += extra;
+                if extra > longest.0 {
+                    longest = (extra, step.name.as_str());
+                }
+            }
+        }
+        if bound > 128 {
+            return Err(Problem::invalid(format!(
+                "These retry paths allow up to {bound} steps. Shorten the return path at “{}” or reduce retry limits to stay within 128.",
+                longest.1
+            )));
+        }
+        Ok(())
+    }
+}
+impl Step {
+    fn routes(&self) -> impl Iterator<Item = &str> {
+        [
+            self.yes.as_deref(),
+            self.no.as_deref(),
+            self.retry.as_ref().map(|r| r.target.as_str()),
+        ]
+        .into_iter()
+        .flatten()
     }
 }
 pub fn valid_target(s: &str) -> bool {
@@ -542,7 +633,7 @@ pub fn advance(tx: &Transaction<'_>, job: &Job, yes: bool) -> rusqlite::Result<(
         let prior: u32 = tx.query_row(
             "WITH RECURSIVE history(run) AS (
           SELECT parent FROM bindings WHERE run=? UNION ALL
-          SELECT b.parent FROM bindings b JOIN history h ON b.run=h.run WHERE b.parent IS NOT NULL)
+          SELECT b.parent FROM bindings b JOIN history h ON b.run=h.run WHERE b.parent < b.run)
           SELECT count(*) FROM history JOIN bindings USING(run) WHERE step=? AND answer=0",
             params![job.id, source.id],
             |r| r.get(0),

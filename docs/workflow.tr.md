@@ -25,14 +25,14 @@
 - Ortak hedef aynı satırda bir kez çizilir. Diğer yollar o karta gider. No kartında tekrar sınırı ve sınır dolunca izlenecek yol yazılır. Adım ve bağlantılar yalnız kayıtlı akıştan gelir.
 - Asistan yeni akış, yeni adım, bir adımı düzenleme veya kaldırma, tetikleyici, bağlantı, önceki sonuçları kullanma, Agent ve kayıtlı adım bağlama gibi istekleri önizlemeye çevirir. Tam değiştirmede kaldırılanlar ve atlanabilecek onaylar belirtilir. Yönetici öneriyi konuşarak düzeltir, sonra uygulamayı onaylar. Hiçbir sohbet mesajı insan onayını ya da ilk deneme kabulünü veremez.
 - Kimlik ve sürüm çözümlemesi sunucuda yapılır. Modelin kapsamına girmeyen proje veya kütüphane verisini kullanıcıdan JSON olarak yazması istenmez. Taslağın değişiklik özeti, etkilediği projeler, çalıştıracağı komutlar ve deneme gereksinimleri yöneticiye gösterilir.
-- Karar veren adımlarda Yes ve No, tek sonuçlu adımda Next, terminal adımda bitiş gösterilir. Bağlantı boşsa o dal biter. Teknik hata Problems'a gider ve No dalını tetiklemez. Bekleme süre dolana kadar kalıcıdır. No üzerinden tek sınırlı düzeltme dönüşü 1–3 kez çalışabilir. Teknik tekrar bütçesi ayrıdır.
+- Karar veren adımlarda Yes ve No, tek sonuçlu adımda Next, terminal adımda bitiş gösterilir. Bağlantı boşsa o dal biter. Teknik hata Problems'a gider ve No dalını tetiklemez. Bekleme süre dolana kadar kalıcıdır. Her kararın No yolu kendi adımını veya geri dönen bir yolu 1–3 kez tekrarlayabilir. Teknik tekrar bütçesi ayrıdır.
 - Kaydetme ve etkinleştirme ayrıdır. Yeni veya anlamı değişmiş adım ilk gerçek denemeden geçer. Model, uzmanlık, görev, izin, girdi, komut ve hedef değişikliği denemeyi yeniler. Yalnız görsel konum veya görünen ad bunu gerektirmez. Trial dış yazım yapmaz ve grafı ilerletmez. Dış işlem adımlarında alıcı ve içerik önizlenir.
 
 ### İlk çalışma kuralları
 
 - Manuel deneme hiçbir zaman yayınlanamaz. Otomatik akışta ilk sonuç gerçek SHA ve önceki girdilerle üretilir. Runs ekranında Trial ready olarak gösterilir. İnsanın kendi kararını verdiği adımlar ikinci bir onay istemez.
 - Onay kaydı proje, adım kimliği ve davranışı belirleyen ayar özetine bağlıdır. Sağlayıcı, model, görev, ölçüt, kullanılan girdiler, izinler, komut, yol, yayın ve prompt sözleşmesi özete girer. Görünen isim ve sonraki bağlantılar girmez. Aynı ayarın bekleyen diğer sonuçları seçilirse her sonuç kendi SHA ve yetkileriyle ayrı denetlenir. Birinin reddi diğerlerinin sonucunu değiştirmez.
-- Onayda hesaplanan sonuç aynen kullanılır. Ağ erişimli özel komutta önizleme çevrimdışıdır. Onay gerçek komutu başlatır ve yalnız gerçek çalışmanın çıkış kodu yönlendirme yapar. Bildirim önce hedef ve metni gösterir. Slack kanalı onaydan sonra açılır.
+- Onayda AI ve test sonuçları aynen kullanılır. Koşul onaylandığında güncel PR bilgileriyle yeniden değerlendirilir. Ağ erişimli özel komutta önizleme çevrimdışıdır. Onay gerçek komutu başlatır ve yalnız gerçek çalışmanın çıkış kodu yönlendirme yapar. Bildirim önce hedef ve metni gösterir. Slack kanalı onaydan sonra açılır.
 - Tutulan bir sonuç için görev tamamlandığından VM rezervasyonu tutulmaz. Değişen commit, kapanan PR veya izleme iptali eski kararı geçersiz kılar. Eski sonuç izin veya alıcı değişimi yüzünden artık kullanılamıyorsa onay isteği reddedilir ve neden run içinde görünür.
 
 ## Türler ve yetki
@@ -43,7 +43,8 @@ AI Review karar ve bulgu üretir. AI Draft izinli dosyada SHA'ya bağlı değiş
 |---|---|
 | Run command | Yönetici betiği veya yapılandırılmış test. Runner içinde çalışır. Bilinçli 0 ve 10 çıkışları Yes ve No verir. Diğer kodlar teknik hatadır. |
 | Human approval | Kararı yetkili kişi verir. Revizyon ve taslak gösterilir, eski onay geçersizdir. |
-| Condition / Check | Önceki Yes ve No sonuçları doğrudan yönlendirir. Deployment ve New Relic gibi kontrollerde seçilebilir tipli alanlar vardır. Serbest ifade dili yoktur. |
+| Condition | Bir veya daha fazla kuralı PR bilgilerine ve aynı zincirdeki önceki kararlara uygular. Model çağrısı yapmaz. |
+| Check | Deployment ve New Relic gibi kontrollerde seçilebilir tipli alanlar vardır. |
 | Wait | Kalıcı son tarih veya kontrolün tekrar aralığı. Beklerken runner tutmaz. |
 | Notification | İzinli hedefe bildirim. Alıcı, bağlantı, yetki ve tekrar koruması gönderimden önce doğrulanır. |
 | Action | Adı ve girdileri belirli işlemler. Örneğin yorum yayınlama veya onaylı taslak PR açma. Keyfi API çağrısı yoktur. |
@@ -110,3 +111,11 @@ Hatalı yanıtlar ve bilgi soruları taslağı silmez. Aynı projedeki yeni bir 
 Bir mesajda birden çok adım eklenebilir, çıkarılabilir, başka bir dala taşınabilir veya mevcut bir hedefe bağlanabilir. Bir düzenlemenin ortasındaki bağlantısız adım sonraki düzenlemede bağlanabilir. Motor yalnız tamamlanan grafı kayda uygun bulursa önizleme sunar. Hatalı bir düzenleme önceki öneriyi ve kayıtlı sürümü korur. Sıradaki değişiklik yalnız son taslağı temel alır.
 
 Kullanıcı Draft ve Saved görünümleri arasında geçiş yapabilir. Taslaktaki bir adım doğrudan seçilip konuşmada değiştirilebilir. Taslak hiçbir run başlatmaz. Kullanıcı değişiklikleri onayladığında bir workflow sürümü kaydedilir. Önceden başlamış zincirler kendi ayarlarıyla biter.
+
+### Koşullar ve tekrarlar
+
+Bir koşul 1–16 kural içerebilir. Tümünün veya herhangi birinin sağlanması seçilir. Kaynak dal, hedef dal, başlık, yazar, etiket ve değişen dosya yolu eşitlik, başlangıç, bitiş veya içerme ile karşılaştırılır. Kuralın sonucu tersine çevrilebilir. Yazar ve etikette harf büyüklüğü önemsizdir. Bir etiket veya dosya eşleşirse kural sağlanır. Adı değişen dosyanın iki yolu da değerlendirilir. Eksik veri, 3.000'den fazla dosya veya okuyamadığımız bir sayfa işlemi durdurur. Bir kural Yes için yeterli olsa bile bütün girdiler doğrulanır.
+
+Önceki karar kuralı aynı sürüm, PR, commit ve zincirde, her giriş yolunda karşılaşılan adımın en son Yes veya No yanıtını okuyabilir. Koşuldan sonra yollar ortak bir adıma tekrar bağlanabilir. İlk kabulde etiket, başlık veya diğer bilgiler aynı SHA üzerinde değişebildiğinden koşul tekrar çalışır. Kendi başına bir etiket değişikliği akış başlatmaz.
+
+Bir adımın deneme sayacı aynı zincirde sıfırlanmaz. İç içe dönen iki yol birbirinin hakkını yenilemez. Normal bağlantılar döngüsüzdür ve bir yayın adımı hiçbir dönüş yolunda bulunamaz. 32 adım ve eski tek dönüşün üç tekrarına denk gelen üst sınır 128 adım çalıştırmasıdır. Motor kayıttan önce normal adım sayısına her dönüşte yeniden ulaşılabilecek adımlar için güvenli bir üst tahmin ekler. Ayrı dalların bütçeleri birlikte sayıldığından bu değer tek yürütmeden uzun olabilir.

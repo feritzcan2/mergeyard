@@ -534,6 +534,11 @@ pub fn workflow_change(
                     || p.exclusive != s.exclusive
             });
         match s.agent {
+            StepKind::Condition
+                if before.is_some_and(|p| json!(p.condition) != json!(s.condition)) =>
+            {
+                warn("Changes which requests take the Yes and No paths.")
+            }
             StepKind::Command | StepKind::Dotnet if changed_content => warn(
                 "Runs repository code with network and package access after first result approval.",
             ),
@@ -606,10 +611,12 @@ pub fn workflow_change(
                 .warnings
                 .push(format!("Merge trigger: {} → {}", merge(old), merge(flow)));
         }
-        for gate in previous
-            .iter()
-            .filter(|s| matches!(s.agent, StepKind::Approval | StepKind::Wait))
-        {
+        for gate in previous.iter().filter(|s| {
+            matches!(
+                s.agent,
+                StepKind::Approval | StepKind::Wait | StepKind::Condition
+            )
+        }) {
             if !flow
                 .steps
                 .iter()

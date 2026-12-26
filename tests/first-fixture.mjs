@@ -3,7 +3,7 @@ import { createServer } from "node:http";
 import assert from "node:assert/strict";
 import { setTimeout as delay } from "node:timers/promises";
 
-export async function firstTrial(t, beforeResponse) {
+export async function firstTrial(t, beforeResponse, changes = {}) {
   const repo = "org/payments",
     heads = new Map(),
     posts = [],
@@ -13,11 +13,16 @@ export async function firstTrial(t, beforeResponse) {
       number,
       title: "Handle invoice " + number,
       user: { login: "dev", id: 12 },
-      head: { sha: heads.get(number), repo: { full_name: repo } },
-      base: { sha: "base" },
+      head: {
+        sha: heads.get(number),
+        ref: "feature/invoices",
+        repo: { full_name: repo },
+      },
+      base: { sha: "base", ref: "main" },
+      labels: changes.labels ?? [{ name: "billing" }],
       state: "open",
       draft: false,
-      changed_files: 1,
+      changed_files: changes.count ?? 1,
     };
   }
   const mock = createServer(async (req, res) => {
@@ -59,7 +64,9 @@ export async function firstTrial(t, beforeResponse) {
     if (req.url.includes("/pulls?")) return send([...heads.keys()].map(pr));
     const n = Number(/\/pulls\/(\d+)/.exec(req.url)?.[1]);
     if (req.url.includes("/files"))
-      return send([{ filename: "a", patch: "+line " + n }]);
+      return send(
+        changes.files?.(req.url, n) ?? [{ filename: "a", patch: "+line " + n }],
+      );
     if (!heads.has(n)) return res.writeHead(404).end();
     return send(pr(n));
   });

@@ -7,31 +7,8 @@ impl Flow {
     // Removing a required source must cut every route to the consumer,
     // including the second trigger and bounded retry edges.
     pub(crate) fn bypasses(&self, source: &str, target: &str) -> bool {
-        let mut pending = vec![self.entry.as_str()];
-        if let Some(m) = &self.merged {
-            pending.push(&m.entry)
-        }
-        let mut visited = HashSet::new();
-        while let Some(id) = pending.pop() {
-            if id == source || !visited.insert(id) {
-                continue;
-            }
-            if id == target {
-                return true;
-            }
-            if let Some(s) = self.find(id) {
-                pending.extend(
-                    [
-                        s.yes.as_deref(),
-                        s.no.as_deref(),
-                        s.retry.as_ref().map(|r| r.target.as_str()),
-                    ]
-                    .into_iter()
-                    .flatten(),
-                );
-            }
-        }
-        false
+        self.reachable(self.entries(), Some(source))
+            .contains(target)
     }
     pub(super) fn valid_inputs(&self) -> bool {
         self.steps.iter().all(|s| {
@@ -116,21 +93,32 @@ pub(crate) fn input_error(error: rusqlite::Error) -> crate::review::Issue {
     }
 }
 
+const EARLIER: &str = "WITH RECURSIVE chain(id,depth) AS (
+          SELECT parent,1 FROM bindings WHERE run=?1 AND parent < run
+          UNION ALL SELECT b.parent,c.depth+1 FROM chain c JOIN bindings b ON b.run=c.id
+          WHERE b.parent < b.run)
+          SELECT b.answer,coalesce(r.result,'') FROM chain c JOIN runs r ON r.id=c.id JOIN bindings b ON b.run=c.id
+          JOIN runs current ON current.id=?1 JOIN bindings root ON root.run=current.id
+          WHERE b.step=?2 AND b.workflow=root.workflow AND r.repo=current.repo AND r.number=current.number
+            AND r.sha=current.sha AND r.state='Done' AND b.answer IS NOT NULL ORDER BY c.depth LIMIT 1";
+
 impl Store {
+    pub(crate) fn earlier_answer(&self, id: i64, source: &str) -> rusqlite::Result<Option<bool>> {
+        use rusqlite::OptionalExtension;
+        self.0
+            .lock()
+            .unwrap()
+            .query_row(EARLIER, rusqlite::params![id, source], |row| row.get(0))
+            .optional()
+    }
+
     pub fn inputs(&self, id: i64, step: &Step) -> rusqlite::Result<Vec<Value>> {
         if step.inputs.is_empty() {
             return Ok(vec![]);
         }
         let secrets = crate::connections::secrets();
         let db = self.0.lock().unwrap();
-        let mut query=db.prepare("WITH RECURSIVE chain(id,depth) AS (
-          SELECT parent,1 FROM bindings WHERE run=?1
-          UNION ALL SELECT b.parent,c.depth+1 FROM chain c JOIN bindings b ON b.run=c.id
-          WHERE b.parent IS NOT NULL AND c.depth<128)
-          SELECT b.answer,coalesce(r.result,'') FROM chain c JOIN runs r ON r.id=c.id JOIN bindings b ON b.run=c.id
-          JOIN runs current ON current.id=?1 JOIN bindings root ON root.run=current.id
-          WHERE b.step=?2 AND b.workflow=root.workflow AND r.repo=current.repo AND r.number=current.number
-            AND r.sha=current.sha AND r.state='Done' AND b.answer IS NOT NULL ORDER BY c.depth LIMIT 1")?;
+        let mut query = db.prepare(EARLIER)?;
         let trial = db.query_row(
             "SELECT NOT EXISTS(SELECT 1 FROM automatic WHERE run=?)",
             [id],

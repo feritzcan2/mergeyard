@@ -1,5 +1,5 @@
 import type { Impact } from "./LibraryImpact";
-import { kinds, type Graph } from "./Workflow";
+import { rulesText, kinds, type Graph } from "./Workflow";
 
 type Operation =
   | { type: "automation"; watch: boolean; publish: boolean }
@@ -101,6 +101,7 @@ export function AssistantSummary({
             {i + 1}. {s.name}
           </strong>
           <small>{kinds[s.agent]}</small>
+          {s.condition && <pre>{rulesText(s, steps)}</pre>}
           {s.identity && (
             <p>
               Agent · {s.identity.name} v{s.identity.version} ·{" "}
