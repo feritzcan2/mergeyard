@@ -1,3 +1,4 @@
+import { firstTrial } from "./first-fixture.mjs";
 import { chromium } from "playwright-core";
 import { server } from "./fixture.mjs";
 import test from "node:test";
@@ -333,5 +334,62 @@ test("browser — pair, trial, access problem and successful retry", async (t) =
   await page.getByText("Revoke access").click();
   await viewer.getByLabel("Pairing code").waitFor();
   assert.equal(await viewer.getByText("Review passed.").count(), 0);
+  assert.deepEqual(errors, []);
+});
+
+test("P21 — review three held results together and navigate only their own chain", async (t) => {
+  const { origin, cookie, heads, wait, calls, posts } = await firstTrial(t);
+  heads.set(31, "31a5");
+  heads.set(32, "32a6");
+  heads.set(33, "33a7");
+  await wait(
+    (s) => s.runs.filter((r) => r.state === "Trial ready").length === 3,
+  );
+  const browser = await chromium.launch({ channel: "chrome" });
+  t.after(() => browser.close());
+  const page = await browser.newPage();
+  const [name, value] = cookie.split("=");
+  await page
+    .context()
+    .addCookies([
+      { url: origin, name, value, httpOnly: true, sameSite: "Strict" },
+    ]);
+  const errors = [];
+  page.on("pageerror", (err) => errors.push(err.message));
+  page.setDefaultTimeout(7500);
+  await page.goto(origin);
+  await page.getByRole("button", { name: "Review 3 first results" }).click();
+  await page.getByText("First result · No").waitFor();
+  assert.equal(posts.length, 0);
+  const optIn = page.getByRole("checkbox", { name: /Also accept 2/ });
+  assert.equal(await optIn.isChecked(), false);
+  await optIn.check();
+  const act = page.getByRole("button", { name: "Accept and publish (3)" });
+  await act.waitFor();
+  await page.screenshot({ path: "target/first-ready.png" });
+  await page.setViewportSize({ width: 390, height: 700 });
+  assert(
+    await page
+      .locator(".drawer")
+      .evaluate((el) => el.scrollWidth <= el.clientWidth + 1),
+  );
+  await page.screenshot({ path: "target/first-390.png" });
+  await act.click();
+  const chain = page.getByRole("group", { name: "Workflow chain" });
+  await chain.getByRole("button", { name: /Manual check/ }).click();
+  await page.getByText("Resolve this issue?").waitFor();
+  const complete = await wait(
+    (s) => s.runs.filter((r) => r.delivery === "Published").length === 3,
+  );
+  const approved = complete.runs.find((r) => r.number === 31 && r.parent);
+  assert.equal(calls.length, 3);
+  assert.equal(posts.length, 3);
+  assert.deepEqual(posts.map((p) => p.commit_id).sort(), [...heads.values()]);
+  assert.equal(await chain.getByRole("button").count(), 2);
+  assert.match(page.url(), new RegExp("local/" + approved.id + "$"));
+  await page.setViewportSize({ width: 1280, height: 800 });
+  await page.screenshot({ path: "target/first-chain.png" });
+  await chain.getByRole("button", { name: /Check invoices No/ }).click();
+  assert.match(page.url(), new RegExp("local/" + approved.parent + "$"));
   assert.deepEqual(errors, []);
 });

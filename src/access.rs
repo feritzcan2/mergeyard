@@ -130,6 +130,16 @@ pub fn filter(app: &App, user: Access, snapshot: &mut Value) -> rusqlite::Result
                     user.repo.is_some() && row["repo"].as_str() == user.repo.as_deref()
                 });
                 items.retain(|row| row["assignment"].is_null());
+                if field == "runs" {
+                    for row in items.iter_mut() {
+                        let fields = row.as_object_mut().unwrap();
+                        fields.remove("trialKey");
+                        fields.remove("canPublish");
+                        if matches!(row["agent"].as_str(), Some("notify" | "approval")) {
+                            row["result"] = Value::Null;
+                        }
+                    }
+                }
                 if field == "projects" {
                     for row in items {
                         row.as_object_mut().unwrap().remove("draftPaths");

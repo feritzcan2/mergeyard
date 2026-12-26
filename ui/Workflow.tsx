@@ -538,14 +538,22 @@ export function Workflow({
                         <div>
                           <dt>Last</dt>
                           <dd>
-                            <span>
+                            <button
+                              type="button"
+                              className={
+                                run.state === "Trial ready"
+                                  ? "reviewPending"
+                                  : undefined
+                              }
+                              onClick={() => select(run.id)}
+                            >
                               Run #{run.id} ·{" "}
                               {run.answer === null
                                 ? run.state
                                 : run.answer
                                   ? "Yes"
                                   : "No"}
-                            </span>
+                            </button>
                           </dd>
                         </div>
                       )}

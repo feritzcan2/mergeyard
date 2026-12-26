@@ -1,3 +1,5 @@
+import { RunChain } from "./RunChain";
+import { TrialReview } from "./TrialReview";
 import { DraftPolicy } from "./DraftPolicy";
 import { Agents, type AgentRow } from "./Agents";
 import { Brand, Sidebar, Toolbar, Empty } from "./Shell";
@@ -83,6 +85,9 @@ type Run = BoundStep & {
   helper_version: number | null;
   merged?: string | null;
   answer: number | null;
+  trialAnswer: number | null;
+  trialKey: string | null;
+  canPublish: number | null;
   parent: number | null;
   scope: number | null;
   cpu: number | null;
@@ -463,6 +468,46 @@ function App() {
     });
   }
   const list = runs.filter((r) => !filter || r.repo === filter);
+  const pending = admin ? list.filter((r) => r.state === "Trial ready") : [];
+  function openRun(id: number) {
+    history.pushState(null, "", "#/runs/local/" + id);
+    setPage(0);
+    setError("");
+    select(id);
+  }
+  async function acceptResults(held: { id: number; sha: string | null }[]) {
+    if (busy) return;
+    wait(true);
+    setError("");
+    const failed: number[] = [];
+    try {
+      for (const run of held) {
+        const res = await fetch("/api/v1/runs/" + run.id + "/accept-trial", {
+          method: "POST",
+          headers: { "Content-Type": "application/json" },
+          body: JSON.stringify({ sha: run.sha }),
+        });
+        if (res.status === 401) {
+          setSigned(false);
+          return;
+        }
+        if (!res.ok) failed.push(run.id);
+      }
+      if (failed.length)
+        setError(
+          "Could not accept run " +
+            failed.map((id) => "#" + id).join(", ") +
+            ". Check the latest run details for changes to the PR, permissions or recipient.",
+        );
+    } catch {
+      setError(
+        "Connection lost during approval. Review the latest status of each run before trying again.",
+      );
+    } finally {
+      wait(false);
+      await refresh().catch(() => online(false));
+    }
+  }
   const launch = admin && (
     <button className="primary" onClick={() => start(filter)}>
       <Icon n={3} />
@@ -477,7 +522,10 @@ function App() {
         page={page}
         go={go}
         icon={(i) => <Icon n={i >= 3 ? i + 4 : i} />}
-        counts={{ 1: problems.length }}
+        counts={{
+          0: admin ? runs.filter((r) => r.state === "Trial ready").length : 0,
+          1: problems.length,
+        }}
         connected={connected}
         signOut={() => send("logout", {}, () => setSigned(false))}
       />
@@ -513,7 +561,17 @@ function App() {
                     <option key={p.repo}>{p.repo}</option>
                   ))}
                 </select>
-                <small>{list.length} recent runs</small>
+                {pending.length ? (
+                  <button
+                    className="reviewPending"
+                    onClick={() => openRun(pending[pending.length - 1].id)}
+                  >
+                    Review {pending.length} first{" "}
+                    {pending.length === 1 ? "result" : "results"}
+                  </button>
+                ) : (
+                  <small>{list.length} recent runs</small>
+                )}
               </div>
             )}
             {!list.length && (
@@ -530,10 +588,7 @@ function App() {
               <button
                 className={"row " + (current?.id === r.id ? "active" : "")}
                 key={r.id}
-                onClick={() => {
-                  history.pushState(null, "", "#/runs/local/" + r.id);
-                  select(r.id);
-                }}
+                onClick={() => openRun(r.id)}
               >
                 <i className={r.state} />
                 <div>
@@ -1512,11 +1567,7 @@ function App() {
                 <small>Based on the PR diff only. No tests were run.</small>
               )}
               {current.question && <p>{current.question}</p>}
-              {current.parent && (
-                <button onClick={() => select(current.parent!)}>
-                  From step run #{current.parent}
-                </button>
-              )}
+              <RunChain runs={runs} current={current} select={openRun} />
               {current.scope && (
                 <p>
                   Workflow v{current.version} · Developer scope v{current.scope}
@@ -1558,10 +1609,17 @@ function App() {
                     Run with Docker
                   </button>
                 )}
-              <pre>{current.result || "Waiting for the step…"}</pre>
+              {!admin &&
+              !current.result &&
+              ["approval", "notify"].includes(current.agent ?? "") ? (
+                <p>Details are visible to administrators.</p>
+              ) : (
+                <pre>{current.result || "Waiting for the step…"}</pre>
+              )}
               {admin &&
                 current.step &&
                 (current.state === "Done" ||
+                  current.state === "Trial ready" ||
                   current.state === "Awaiting approval") && (
                   <Draft
                     key={current.id}
@@ -1579,6 +1637,22 @@ function App() {
                     }
                   />
                 )}
+              {admin && current.state === "Trial ready" && (
+                <TrialReview
+                  key={current.id}
+                  current={current}
+                  busy={busy}
+                  runs={runs}
+                  publishing={
+                    !!projects.find((p) => p.repo === current.repo)?.publish
+                  }
+                  accept={acceptResults}
+                  open={openRun}
+                  cancel={() =>
+                    send("runs/" + current.id + "/cancel", {}, () => {})
+                  }
+                />
+              )}
               {admin && current.state === "Awaiting approval" && (
                 <div className="buttons">
                   {(current.agent === "proposal" ? [false] : [true, false]).map(
@@ -1605,7 +1679,8 @@ function App() {
                 </div>
               )}
               {!admin ||
-              current.agent === "proposal" ? null : current.automatic &&
+              current.agent === "proposal" ||
+              current.state === "Trial ready" ? null : current.automatic &&
                 ["Interrupted", "Blocked"].includes(current.state) ? (
                 <button
                   disabled={busy}

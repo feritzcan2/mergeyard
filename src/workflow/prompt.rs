@@ -4,6 +4,7 @@ use axum::{Json, extract::State, http::StatusCode};
 use serde::Deserialize;
 use serde_json::{Value, json};
 
+pub(super) const VERSION: u32 = 1;
 impl Step {
     pub fn system_prompt(&self) -> String {
         let (contract, default_task, default_criteria) = match self.agent {

@@ -79,6 +79,8 @@ test("P08 — project scope, viewer denial and revocation of a live stream", asy
   );
   assert.equal(snapshot.runs.length, 1);
   assert.equal(snapshot.devices, undefined);
+  assert.equal(snapshot.runs[0].trialKey, undefined);
+  assert.equal(snapshot.runs[0].canPublish, undefined);
   assert.equal(snapshot.projects[0].draftPaths, undefined);
   assert.equal(snapshot.projects[0].draftVersion, undefined);
   assert.deepEqual(Object.keys(snapshot).sort(), [
@@ -100,6 +102,7 @@ test("P08 — project scope, viewer denial and revocation of a live stream", asy
     "step-trials",
     "connections",
     "runs/1/answer",
+    "runs/1/accept-trial",
     "projects",
     "projects/drafts",
     "trials",

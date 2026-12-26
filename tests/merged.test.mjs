@@ -1,4 +1,4 @@
-import { server } from "./fixture.mjs";
+import { acceptHeld, server } from "./fixture.mjs";
 import { createServer } from "node:http";
 import { execFileSync } from "node:child_process";
 import { test } from "node:test";
@@ -100,6 +100,7 @@ test("P05 — merge commit, deployment, missing connection, durable wait and ope
       s = await (
         await fetch(api.origin + "/api/v1/snapshot", { headers: { cookie } })
       ).json();
+      if (await acceptHeld(api, cookie, s.runs)) continue;
       if (match(s)) return s;
       await delay(80);
     }

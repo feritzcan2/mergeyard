@@ -139,7 +139,7 @@ pub async fn limit(State(app): State<App>, Json(data): Json<Value>) -> StatusCod
 pub async fn draft(State(app): State<App>, Path(id): Path<i64>) -> Result<Json<Value>, StatusCode> {
     use rusqlite::OptionalExtension;
     let body=app.db.0.lock().unwrap().query_row(
-        "SELECT body FROM drafts JOIN runs ON run=id WHERE run=? AND state IN ('Done','Awaiting approval')",
+        "SELECT body FROM drafts JOIN runs ON run=id WHERE run=? AND state IN ('Done','Awaiting approval','Trial ready')",
         [id],|row|row.get::<_,String>(0)).optional().map_err(|_|StatusCode::INTERNAL_SERVER_ERROR)?;
     match body {
         Some(text) => {

@@ -1,4 +1,4 @@
-import { server, addAgent } from "./fixture.mjs";
+import { acceptHeld, server, addAgent } from "./fixture.mjs";
 import { createServer } from "node:http";
 import test from "node:test";
 import assert from "node:assert/strict";
@@ -6,6 +6,8 @@ import { setTimeout as delay } from "node:timers/promises";
 test("P03 — mapped DM, publication opt-in, account reuse and lost acknowledgement", async (t) => {
   const repo = "org/repo",
     posts = [];
+  let opened = 0,
+    pauseAtNotice = false;
   let head = "seed",
     account = 7,
     hang = false,
@@ -34,6 +36,7 @@ test("P03 — mapped DM, publication opt-in, account reuse and lost acknowledgem
         user: { team_id: "T1", id: "U7", deleted: false, is_bot: false },
       });
     if (req.url === "/api/conversations.open") {
+      opened++;
       let body = "";
       for await (const chunk of req) body += chunk;
       assert.equal(JSON.parse(body).users, "U7");
@@ -109,6 +112,14 @@ test("P03 — mapped DM, publication opt-in, account reuse and lost acknowledgem
       s = await (
         await fetch(api.origin + "/api/v1/snapshot", { headers: { cookie } })
       ).json();
+      if (
+        await acceptHeld(
+          api,
+          cookie,
+          s.runs.filter((r) => !pauseAtNotice || r.agent !== "notify"),
+        )
+      )
+        continue;
       if (match(s)) return s;
       await delay(80);
     }
@@ -161,7 +172,26 @@ test("P03 — mapped DM, publication opt-in, account reuse and lost acknowledgem
   );
   await wait((s) => !s.runs[0].automatic && s.runs[0].state === "Done");
   assert.equal(posts.length, 0);
+  pauseAtNotice = true;
+  await approve("relink");
+  let held = (await wait((s) => s.runs[0].state === "Trial ready")).runs[0];
+  assert.match(held.result, /alex .*T1 .*U7/);
+  assert.equal(opened, 0);
+  assert.equal(posts.length, 0);
+  await post("slack/contacts", { ...contact, remove: true });
+  await post("slack/contacts", contact);
+  await post("runs/" + held.id + "/accept-trial", { sha: held.sha }, 409);
+  assert.equal(opened, 0);
+  assert.equal(posts.length, 0);
+  const retired = await wait((s) => s.runs[0].state === "Superseded");
+  assert.match(retired.runs[0].result, /Slack account changed/);
   await approve("live");
+  held = (await wait((s) => s.runs[0].state === "Trial ready")).runs[0];
+  assert.match(held.result, /Review complete/);
+  assert.equal(opened, 0);
+  assert.equal(posts.length, 0);
+  await post("runs/" + held.id + "/accept-trial", { sha: held.sha });
+  pauseAtNotice = false;
   await wait((s) => s.runs[0].step === "dm" && s.runs[0].state === "Done");
   assert.equal(posts.length, 1);
   assert.equal(posts[0].channel, "D1");

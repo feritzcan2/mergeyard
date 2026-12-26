@@ -71,6 +71,9 @@ impl Store {
           CREATE TABLE IF NOT EXISTS request_messages(id INTEGER PRIMARY KEY,request INTEGER REFERENCES requests,team TEXT,event TEXT,ts TEXT,author TEXT,body TEXT,UNIQUE(team,event),UNIQUE(request,ts));
           CREATE TABLE IF NOT EXISTS proposals(run INTEGER PRIMARY KEY REFERENCES runs,repo TEXT,number INTEGER,sha TEXT,branch TEXT UNIQUE,target TEXT,stage TEXT,tip TEXT,remote INTEGER,digest TEXT,UNIQUE(repo,number,sha));
           CREATE TABLE IF NOT EXISTS drafts(run INTEGER PRIMARY KEY REFERENCES runs,body TEXT NOT NULL);
+          CREATE TABLE IF NOT EXISTS first_trials(run INTEGER PRIMARY KEY REFERENCES runs,repo TEXT NOT NULL,digest TEXT NOT NULL,answer INTEGER,device TEXT,accepted INTEGER);
+          CREATE TABLE IF NOT EXISTS trial_recipients(run INTEGER PRIMARY KEY REFERENCES first_trials,contact INTEGER NOT NULL);
+          CREATE INDEX IF NOT EXISTS first_trials_key ON first_trials(repo,digest,accepted);
           CREATE TABLE IF NOT EXISTS bindings(run INTEGER PRIMARY KEY REFERENCES runs,workflow INTEGER NOT NULL,parent INTEGER UNIQUE REFERENCES runs,step TEXT NOT NULL,answer INTEGER);
           CREATE TABLE IF NOT EXISTS run_scope(run INTEGER PRIMARY KEY REFERENCES runs, revision INTEGER, author TEXT);
           CREATE TABLE IF NOT EXISTS policies(repo TEXT PRIMARY KEY,enabled INTEGER NOT NULL,version INTEGER NOT NULL DEFAULT 1,seeded INTEGER NOT NULL DEFAULT 0,error TEXT);
@@ -156,7 +159,7 @@ impl Store {
             .unwrap_or(false)
     }
     pub fn cancel(&self, id: i64) -> Result<bool> {
-        Ok(self.0.lock().unwrap().execute("UPDATE runs SET state='Cancelled',updated=unixepoch() WHERE id=? AND state IN ('Queued','Preparing','Reviewing','Awaiting approval','Waiting')",[id])?==1)
+        Ok(self.0.lock().unwrap().execute("UPDATE runs SET state='Cancelled',updated=unixepoch() WHERE id=? AND state IN ('Queued','Preparing','Reviewing','Awaiting approval','Waiting','Trial ready')",[id])?==1)
     }
     pub fn finish(
         &self,
@@ -186,8 +189,11 @@ impl Store {
                     JOIN json_each(w.body,'$.steps') s ON json_extract(s.value,'$.id')=b.step
                     WHERE b.run=?1 AND json_array_length(s.value,'$.inputs')>0)",
                 params![job.id, "Standalone trial ran without the selected previous results."])?;
-            crate::workflow::advance(&tx, job, answer)?;
-            tx.execute("INSERT INTO effects(run,marker,state) SELECT run,?,'Pending' FROM automatic WHERE run=? AND publish",params![format!("<!-- mergeyard:{} -->",uuid::Uuid::new_v4()),job.id])?;
+            if crate::workflow::trials::hold(&tx, job, answer)? {
+                tx.execute("UPDATE runs SET state='Trial ready' WHERE id=?", [job.id])?;
+            } else {
+                crate::workflow::trials::release(&tx, job, answer)?;
+            }
         }
         let standalone = tx.query_row(
             "SELECT EXISTS(SELECT 1 FROM assignments WHERE run=?)",
@@ -246,7 +252,8 @@ impl Store {
          "requests":query("SELECT r.id,r.repo,r.channel,r.team,r.thread,r.author,r.state,r.revision,(SELECT body FROM replies WHERE request=r.id AND revision=r.revision) AS reply,(SELECT actor FROM replies WHERE request=r.id AND revision=r.revision) AS actor,(SELECT body FROM request_messages WHERE request=r.id ORDER BY id LIMIT 1) AS title,(SELECT body FROM request_messages WHERE request=r.id ORDER BY id DESC LIMIT 1) AS latest FROM requests r ORDER BY id DESC LIMIT 100")?,
          "retired":query("SELECT repo,vm,created FROM retired ORDER BY created DESC")?,
          "projects":query("SELECT repo,publish,enabled,seeded,error,(SELECT paths FROM draft_policy WHERE repo=projects.repo) AS draftPaths,coalesce((SELECT version FROM draft_policy WHERE repo=projects.repo),0) AS draftVersion,coalesce((SELECT max(version) FROM workflows WHERE repo=projects.repo),0) AS workflow,(SELECT body FROM workflows WHERE repo=projects.repo ORDER BY version DESC LIMIT 1) AS graph,coalesce((SELECT max(revision) FROM scopes WHERE repo=projects.repo),1) AS revision,coalesce((SELECT excluded FROM scopes WHERE repo=projects.repo ORDER BY revision DESC LIMIT 1),'') AS excluded,runners.state AS runner, coalesce(maximum,3) AS slots,peak FROM projects LEFT JOIN limits USING(repo) LEFT JOIN policies USING(repo) LEFT JOIN runners USING(repo) ORDER BY repo")?,
-         "runs":query("SELECT id,repo,number,title,sha,state,result,created,updated,(SELECT kind FROM assignments WHERE run=id) AS assignment,(SELECT question FROM assignments WHERE run=id) AS question,(SELECT version FROM assignments WHERE run=id) AS helper_version,(SELECT step FROM assignments WHERE run=id) AS helper_step,(SELECT branch FROM merged WHERE run=id) AS merged,(SELECT label FROM step_info WHERE run_id=id) AS label,(SELECT agent FROM step_info WHERE run_id=id) AS agent,(SELECT revision FROM run_scope WHERE run=id) AS scope,(SELECT workflow FROM bindings WHERE run=id) AS version,(SELECT parent FROM bindings WHERE run=id) AS parent,(SELECT step FROM bindings WHERE run=id) AS step,(SELECT answer FROM bindings WHERE run=id) AS answer,(SELECT memory FROM reservations WHERE run=id) AS memory,(SELECT cpu FROM reservations WHERE run=id) AS cpu,(SELECT setup FROM commands WHERE run=id) AS setup,(SELECT state FROM effects WHERE run=id) AS delivery,EXISTS(SELECT 1 FROM automatic WHERE run=id) AS automatic FROM runs WHERE ?1 IS NULL OR (repo=?1 AND id NOT IN(SELECT run FROM assignments)) ORDER BY id DESC LIMIT 200")?,
+         "runs":query("SELECT id,repo,number,title,sha,state,result,created,updated,(SELECT kind FROM assignments WHERE run=id) AS assignment,(SELECT question FROM assignments WHERE run=id) AS question,(SELECT version FROM assignments WHERE run=id) AS helper_version,(SELECT step FROM assignments WHERE run=id) AS helper_step,(SELECT branch FROM merged WHERE run=id) AS merged,(SELECT label FROM step_info WHERE run_id=id) AS label,(SELECT agent FROM step_info WHERE run_id=id) AS agent,(SELECT revision FROM run_scope WHERE run=id) AS scope,(SELECT workflow FROM bindings WHERE run=id) AS version,(SELECT parent FROM bindings WHERE run=id) AS parent,(SELECT step FROM bindings WHERE run=id) AS step,(SELECT answer FROM bindings WHERE run=id) AS answer,(SELECT answer FROM first_trials WHERE run=id AND accepted IS NULL) AS trialAnswer,(SELECT digest FROM first_trials WHERE run=id AND accepted IS NULL) AS trialKey,(SELECT publish FROM automatic WHERE run=id) AS canPublish,(SELECT memory FROM reservations WHERE run=id) AS memory,(SELECT cpu FROM reservations WHERE run=id) AS cpu,(SELECT setup FROM commands WHERE run=id) AS setup,(SELECT state FROM effects WHERE run=id) AS delivery,EXISTS(SELECT 1 FROM automatic WHERE run=id) AS automatic FROM runs WHERE id IN (SELECT id FROM runs WHERE ?1 IS NULL OR (repo=?1 AND id NOT IN(SELECT run FROM assignments)) ORDER BY id DESC LIMIT 200)
+          OR (?1 IS NULL AND state IN ('Trial ready','Awaiting approval')) ORDER BY id DESC")?,
          "problems":query("SELECT p.*,(SELECT kind FROM assignments WHERE run=r.id) AS assignment,r.number,i.label,i.step,i.workflow AS version,i.agent,(SELECT setup FROM commands WHERE run=r.id) AS setup,EXISTS(SELECT 1 FROM automatic WHERE run=r.id) AS automatic,(SELECT state FROM effects WHERE run=r.id) AS delivery FROM problems p LEFT JOIN runs r ON r.id=p.run LEFT JOIN step_info i ON i.run_id=p.run ORDER BY p.run DESC")?}),
         )
     }

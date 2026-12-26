@@ -1,4 +1,4 @@
-import { server, addAgent } from "./fixture.mjs";
+import { acceptHeld, server, addAgent } from "./fixture.mjs";
 import test from "node:test";
 import { createServer } from "node:http";
 import assert from "node:assert/strict";
@@ -114,6 +114,7 @@ test("P03 P09 P14 — opt-in, restart after posting, cancellation and head race"
       s = await (
         await fetch(api.origin + "/api/v1/snapshot", { headers: { cookie } })
       ).json();
+      if (await acceptHeld(api, cookie, s.runs)) continue;
       if (matches(s)) return s;
       await delay(80);
     }

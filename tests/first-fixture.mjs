@@ -1,0 +1,135 @@
+import { addAgent, server } from "./fixture.mjs";
+import { createServer } from "node:http";
+import assert from "node:assert/strict";
+import { setTimeout as delay } from "node:timers/promises";
+
+export async function firstTrial(t, beforeResponse) {
+  const repo = "org/payments",
+    heads = new Map(),
+    posts = [],
+    calls = [];
+  function pr(number) {
+    return {
+      number,
+      title: "Handle invoice " + number,
+      user: { login: "dev", id: 12 },
+      head: { sha: heads.get(number), repo: { full_name: repo } },
+      base: { sha: "base" },
+      state: "open",
+      draft: false,
+      changed_files: 1,
+    };
+  }
+  const mock = createServer(async (req, res) => {
+    const send = (v) => res.end(JSON.stringify(v));
+    const input = async () => {
+      let raw = "";
+      for await (const part of req) raw += part;
+      return JSON.parse(raw);
+    };
+    if (req.url === "/v1/models/fixture")
+      return send({ type: "model", id: "fixture" });
+    if (req.url === "/v1/messages") {
+      calls.push(await input());
+      await beforeResponse?.(calls.length);
+      return send({
+        stop_reason: "end_turn",
+        content: [
+          {
+            text: JSON.stringify({
+              answer: false,
+              report: "Evidence " + calls.length,
+            }),
+          },
+        ],
+      });
+    }
+    if (req.url === "/user") return send({ id: 42 });
+    if (req.url.includes("/reviews")) {
+      if (req.method === "GET") return send(posts);
+      const review = {
+        ...(await input()),
+        id: posts.length + 1,
+        user: { id: 42 },
+      };
+      posts.push(review);
+      return send(review);
+    }
+    assert.equal(req.method, "GET");
+    if (req.url.includes("/pulls?")) return send([...heads.keys()].map(pr));
+    const n = Number(/\/pulls\/(\d+)/.exec(req.url)?.[1]);
+    if (req.url.includes("/files"))
+      return send([{ filename: "a", patch: "+line " + n }]);
+    if (!heads.has(n)) return res.writeHead(404).end();
+    return send(pr(n));
+  });
+  await new Promise((resolve) => mock.listen(0, "127.0.0.1", resolve));
+  t.after(() => {
+    mock.closeAllConnections();
+    mock.close();
+  });
+  let api = await server(t, {
+    MERGEYARD_FIXTURE_URL: "http://127.0.0.1:" + mock.address().port,
+    MERGEYARD_ANTHROPIC_KEY: "fixture-private-value",
+    MERGEYARD_GITHUB_WRITE_TOKEN: "publisher",
+    MERGEYARD_GITHUB_TOKEN: "reader",
+  });
+  const cookie = (await api.post("/api/v1/pair", { code: api.code })).headers
+    .get("set-cookie")
+    .split(";")[0];
+  const post = async (path, body) =>
+    (await api.post("/api/v1/" + path, body, cookie)).status;
+  const snapshot = async () =>
+    (
+      await fetch(api.origin + "/api/v1/snapshot", { headers: { cookie } })
+    ).json();
+  const wait = async (predicate) => {
+    let s;
+    for (let i = 0; i < 150; i++) {
+      s = await snapshot();
+      if (predicate(s)) return s;
+      await delay(80);
+    }
+    assert.fail(JSON.stringify({ runs: s.runs, problems: s.problems, posts }));
+  };
+  assert.equal(await post("projects", { repo }), 204);
+  const actor = await addAgent(api, cookie);
+  const step = {
+    id: "policy",
+    name: "Check invoices",
+    agent: "read",
+    actor,
+    instructions: "No hard-coded secrets",
+    publish: true,
+    no: "gate",
+  };
+  const gate = {
+    id: "gate",
+    name: "Manual check",
+    agent: "approval",
+    instructions: "Resolve this issue?",
+  };
+  const flow = { entry: step.id, steps: [step, gate] };
+  assert.equal(await post("workflows", { repo, version: 0, flow }), 204);
+  assert.equal(await post("policy", { repo, watch: true, publish: true }), 204);
+  await wait((s) => s.projects[0].seeded);
+  return {
+    repo,
+    actor,
+    step,
+    gate,
+    flow,
+    heads,
+    posts,
+    calls,
+    wait,
+    snapshot,
+    post,
+    cookie,
+    origin: api.origin,
+    restart: async () => {
+      api = await api.restart();
+    },
+    accept: (r, sha = r.sha) => post("runs/" + r.id + "/accept-trial", { sha }),
+  };
+}

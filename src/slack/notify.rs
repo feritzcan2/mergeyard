@@ -158,6 +158,37 @@ pub async fn deliver(
         tx.commit().map_err(|_| STORAGE)?;
         return Ok(("Skipped".into(), false));
     };
+    // Keep approval bound to the exact mapping the operator saw. Contact ids
+    // are never reused, including when a GitHub login is linked again.
+    {
+        let conn = db.0.lock().unwrap();
+        let held = conn
+            .execute(
+                "INSERT OR REPLACE INTO trial_recipients(run,contact)
+             SELECT run,?2 FROM first_trials WHERE run=?1 AND accepted IS NULL
+               AND EXISTS(SELECT 1 FROM contacts WHERE id=?2)",
+                params![job.id, contact],
+            )
+            .map_err(|_| STORAGE)?;
+        if held == 1 {
+            let author = pr["user"]["login"].as_str().ok_or(LINK)?;
+            return Ok((
+                format!("Slack DM to {author} ({team} / {member}). No message sent.\n{message}"),
+                true,
+            ));
+        }
+        if conn
+            .query_row(
+                "SELECT EXISTS(SELECT 1 FROM first_trials f LEFT JOIN trial_recipients t USING(run)
+             WHERE f.run=?1 AND (f.accepted IS NULL OR t.contact IS NOT ?2))",
+                params![job.id, contact],
+                |r| r.get::<_, bool>(0),
+            )
+            .map_err(|_| STORAGE)?
+        {
+            return Err(LINK);
+        }
+    }
     let token = setting("MERGEYARD_SLACK_BOT_TOKEN").ok_or(ACCOUNT)?;
     let bot = verify(client, &token, &team, &member).await?;
     let opened = read(

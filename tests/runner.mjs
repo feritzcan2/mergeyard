@@ -1,4 +1,4 @@
-import { server, addAgent } from "./fixture.mjs";
+import { acceptHeld, server, addAgent } from "./fixture.mjs";
 import test from "node:test";
 import { createServer } from "node:http";
 import assert from "node:assert/strict";
@@ -454,7 +454,7 @@ test("P07 — real VM, mock GitHub tarball, restore, build and test", async (t) 
                       name: "Verify checkout",
                       exclusive: true,
                       instructions:
-                        'test -f Test.cs && test ! -w /var/run/docker.sock && test -z "$MERGEYARD_GITHUB_TOKEN" && test -z "$MERGEYARD_NUGET_TOKEN" || exit 2\necho checked',
+                        'test -f Test.cs && test ! -w /var/run/docker.sock && test -z "$MERGEYARD_GITHUB_TOKEN" && test -z "$MERGEYARD_NUGET_TOKEN" || exit 2\nif ! grep -q "00000000" /proc/net/route; then echo offline; exit 10; fi\necho checked',
                       yes: "inspect",
                     },
                     {
@@ -563,6 +563,16 @@ test("P07 — real VM, mock GitHub tarball, restore, build and test", async (t) 
     for (let i = 0; i < (load ? 1800 : 600); i++) {
       await delay(500);
       const { runs } = await snap();
+      if (
+        custom &&
+        runs[0]?.step === "check" &&
+        runs[0].state === "Trial ready"
+      ) {
+        assert.equal(runs[0].trialAnswer, 0);
+        assert.match(runs[0].result, /offline/);
+        assert.equal(runs[0].answer, null);
+      }
+      if (await acceptHeld(api, cookie, runs)) continue;
       const blocked = runs.find((r) => r.state === "Blocked");
       if (blocked) assert.fail(blocked.result.slice(-1000));
       if (stale) {

@@ -1,6 +1,7 @@
 pub(crate) mod inputs;
 pub(crate) mod library;
 pub(crate) mod prompt;
+pub(crate) mod trials;
 use crate::{
     App,
     store::{Job, Store},
@@ -388,6 +389,7 @@ fn bind(
     if !step.publish {
         tx.execute("UPDATE automatic SET publish=0 WHERE run=?", [id])?;
     }
+    trials::register(tx, id, step)?;
     if step.agent == StepKind::Proposal {
         crate::proposal::bind(tx, id)?;
     }
@@ -544,7 +546,7 @@ pub async fn answer(
     axum::Extension(actor): axum::Extension<crate::Access>,
     Json(input): Json<Answer>,
 ) -> StatusCode {
-    match record_answer(&app.db, id, &actor.device, input).await {
+    match record_answer(&app.db, id, &actor.device, input, false).await {
         Ok(status) => status,
         Err(_) => StatusCode::INTERNAL_SERVER_ERROR,
     }
@@ -554,11 +556,17 @@ async fn record_answer(
     id: i64,
     device: &str,
     input: Answer,
+    trial: bool,
 ) -> rusqlite::Result<StatusCode> {
     use crate::review::{GITHUB, endpoint, read, setting};
+    let state = if trial {
+        "Trial ready"
+    } else {
+        "Awaiting approval"
+    };
     let Some((job,base))=db.0.lock().unwrap().query_row(
-        "SELECT repo,number,base FROM runs JOIN automatic ON run=id WHERE id=? AND sha=? AND state='Awaiting approval'",
-        params![id,input.sha],|r|Ok((Job{id,repo:r.get(0)?,number:r.get(1)?},r.get::<_,String>(2)?))
+        "SELECT repo,number,base FROM runs JOIN automatic ON run=id WHERE id=? AND sha=? AND state=?",
+        params![id,input.sha,state],|r|Ok((Job{id,repo:r.get(0)?,number:r.get(1)?},r.get::<_,String>(2)?))
     ).optional()? else{return Ok(StatusCode::CONFLICT)};
     let client = match reqwest::Client::builder()
         .user_agent("MergeYard")
@@ -591,11 +599,20 @@ async fn record_answer(
             .as_str()
             .is_some_and(|s| s.eq_ignore_ascii_case(&job.repo))
     {
-        tx.execute("UPDATE runs SET state='Superseded',result='The pull request changed before approval.' WHERE id=? AND state='Awaiting approval'",[id])?;
+        tx.execute("UPDATE runs SET state='Superseded',result='The pull request changed before approval.' WHERE id=? AND state=?",params![id,state])?;
         tx.commit()?;
         return Ok(StatusCode::CONFLICT);
     }
-    if tx.execute("UPDATE runs SET state='Done',updated=unixepoch() WHERE id=? AND state='Awaiting approval' AND EXISTS(SELECT 1 FROM devices WHERE device=? AND role='admin' AND revoked IS NULL AND expires>unixepoch())",params![id,device])?!=1{return Ok(StatusCode::CONFLICT)}
+    if tx.execute("UPDATE runs SET state='Done',updated=unixepoch() WHERE id=? AND state=? AND EXISTS(SELECT 1 FROM devices WHERE device=? AND role='admin' AND revoked IS NULL AND expires>unixepoch()) AND EXISTS(SELECT 1 FROM automatic a JOIN policies p ON p.repo=runs.repo WHERE a.run=runs.id AND p.enabled AND p.version=a.version)",params![id,state,device])?!=1{return Ok(StatusCode::CONFLICT)}
+    if trial {
+        let promoted = trials::promote(&tx, &job, device, &pr)?;
+        tx.commit()?;
+        return Ok(if promoted {
+            StatusCode::NO_CONTENT
+        } else {
+            StatusCode::CONFLICT
+        });
+    }
     tx.execute(
         "INSERT INTO approvals(run,device,sha,answer) VALUES(?,?,?,?)",
         params![id, device, input.sha, input.yes],

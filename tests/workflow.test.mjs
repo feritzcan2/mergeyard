@@ -1,4 +1,4 @@
-import { server, addAgent } from "./fixture.mjs";
+import { acceptHeld, server, addAgent } from "./fixture.mjs";
 import { createServer } from "node:http";
 import { test } from "node:test";
 import assert from "node:assert/strict";
@@ -84,6 +84,7 @@ test("P01/P02 — user-defined routes, pinned run and explicit answers", async (
       const s = await (
         await fetch(api.origin + "/api/v1/snapshot", { headers: { cookie } })
       ).json();
+      if (await acceptHeld(api, cookie, s.runs)) continue;
       if (match(s)) return s;
       await delay(80);
     }

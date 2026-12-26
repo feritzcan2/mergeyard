@@ -1,0 +1,93 @@
+/* Run chain: a vertical mini timeline for the run drawer. Selectors carry two
+   classes so they outrank the drawer's element rules in app.css. */
+.runChain {
+  min-width: 0;
+  margin: 14px 0 0;
+  padding-top: 12px;
+  border-top: 1px solid var(--line);
+}
+.runChain h4 {
+  margin: 0 0 6px;
+  font-size: 11px;
+  font-weight: 600;
+  color: var(--muted);
+}
+.runChain .rcNote {
+  margin: 0 0 6px;
+  font-size: 12px;
+  color: var(--muted);
+}
+.runChain ol {
+  margin: 0 -8px;
+  padding: 0;
+  list-style: none;
+}
+.runChain li {
+  position: relative;
+}
+.runChain li:not(:last-child)::after {
+  content: "";
+  position: absolute;
+  left: 11px;
+  top: 20px;
+  bottom: -9px;
+  width: 1px;
+  background: var(--line);
+  pointer-events: none;
+}
+.runChain .rcRow {
+  display: grid;
+  grid-template-columns: 7px minmax(0, 1fr) auto;
+  gap: 0 10px;
+  align-items: baseline;
+  justify-content: stretch;
+  width: 100%;
+  min-height: 0;
+  margin: 0;
+  padding: 5px 8px;
+  border: 0;
+  background: none;
+  font-weight: 400;
+  text-align: left;
+  white-space: normal;
+}
+.runChain .rcRow:hover {
+  background: var(--hover);
+}
+.runChain .rcRow[aria-current] {
+  background: var(--selected);
+}
+.runChain .rcRow:focus-visible {
+  outline-offset: -2px;
+}
+.runChain .rcRow i {
+  align-self: start;
+  margin-top: 6px;
+}
+.runChain .rcRow b {
+  min-width: 0;
+  overflow: hidden;
+  font-weight: 550;
+  white-space: nowrap;
+  text-overflow: ellipsis;
+}
+.runChain .rcRow span {
+  font-size: 12px;
+  color: var(--muted);
+  white-space: nowrap;
+}
+.runChain .rcRow [data-result="Yes"] {
+  color: var(--ok, #6dbb8c);
+}
+.runChain .rcRow [data-result="No"],
+.runChain .rcRow [data-result="Blocked"] {
+  color: var(--warn, #d9a25e);
+}
+.runChain .rcRow .rcMeta {
+  display: block;
+  grid-column: 2 / -1;
+  margin: 0;
+  font-size: 12px;
+  font-variant-numeric: tabular-nums;
+  color: var(--muted);
+}

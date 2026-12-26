@@ -50,9 +50,9 @@ impl Store {
         crate::workflow::sync_trigger(&tx, &p.repo)?;
         // A change to PR publishing cannot grant merged jobs publication rights.
         if p.watch {
-            tx.execute("UPDATE automatic SET version=(SELECT version FROM policies WHERE repo=?1),publish=0 WHERE run IN(SELECT id FROM runs JOIN merged ON run=id WHERE repo=?1 AND state IN ('Queued','Preparing','Reviewing','Awaiting approval','Waiting','Blocked','Interrupted')) AND version=(SELECT version-1 FROM policies WHERE repo=?1)",[&p.repo])?;
+            tx.execute("UPDATE automatic SET version=(SELECT version FROM policies WHERE repo=?1),publish=0 WHERE run IN(SELECT id FROM runs JOIN merged ON run=id WHERE repo=?1 AND state IN ('Queued','Preparing','Reviewing','Awaiting approval','Waiting','Trial ready','Blocked','Interrupted')) AND version=(SELECT version-1 FROM policies WHERE repo=?1)",[&p.repo])?;
         }
-        tx.execute("UPDATE runs SET state='Superseded' WHERE repo=? AND id IN (SELECT run FROM automatic) AND (?=0 OR id NOT IN(SELECT run FROM merged)) AND state IN ('Queued','Preparing','Reviewing','Awaiting approval','Waiting')",params![p.repo,p.watch])?;
+        tx.execute("UPDATE runs SET state='Superseded' WHERE repo=? AND id IN (SELECT run FROM automatic) AND (?=0 OR id NOT IN(SELECT run FROM merged)) AND state IN ('Queued','Preparing','Reviewing','Awaiting approval','Waiting','Trial ready')",params![p.repo,p.watch])?;
         tx.execute("INSERT INTO events(run) VALUES(NULL)", [])?;
         tx.commit()?;
         Ok(true)
@@ -124,6 +124,15 @@ impl Store {
             let open_enabled=tx.query_row("SELECT json_extract(body,'$.entry')<>'' FROM workflows WHERE repo=? ORDER BY version DESC LIMIT 1",[repo],|r|r.get::<_,bool>(0)).optional()?.unwrap_or(false);
             if let Some((branch,since))=&window && tx.execute("UPDATE merge_watch SET since=max(since,unixepoch()-600) WHERE repo=? AND branch=? AND since=unixepoch(?)",params![repo,branch,since])?==0{return Ok(())}
             let (revision,excluded)=tx.query_row("SELECT revision,excluded FROM scopes WHERE repo=? ORDER BY revision DESC LIMIT 1",[repo],|r|Ok((r.get::<_,i64>(0)?,r.get::<_,String>(1)?))).optional()?.unwrap_or((1,String::new()));
+            // Only a complete, successful open-PR poll may retire pending results.
+            // Post-merge runs use a different trigger and keep their own lifetime.
+            let open: Option<Vec<u64>> = prs.iter().map(|pr| pr["number"].as_u64()).collect();
+            if let Some(open) = open {
+                tx.execute("UPDATE runs SET state='Superseded',updated=unixepoch(),result='Pull request is no longer open.'
+                    WHERE repo=? AND state IN ('Trial ready','Awaiting approval') AND id NOT IN(SELECT run FROM merged)
+                    AND number NOT IN (SELECT value FROM json_each(?))",
+                    params![repo,serde_json::json!(open).to_string()])?;
+            }
             for (pr, merged) in prs
                 .into_iter()
                 .map(|p| (p, false))
@@ -177,7 +186,7 @@ impl Store {
                     {
                         continue;
                     }
-                    tx.execute("UPDATE runs SET state='Superseded',result='Newer commit received.' WHERE repo=? AND number=? AND sha<>? AND state IN ('Awaiting approval','Waiting') AND id NOT IN (SELECT run FROM merged)",params![repo,n,sha])?;
+                    tx.execute("UPDATE runs SET state='Superseded',result='Newer commit received.' WHERE repo=? AND number=? AND sha<>? AND state IN ('Awaiting approval','Waiting','Trial ready') AND id NOT IN (SELECT run FROM merged)",params![repo,n,sha])?;
                     (sha, base)
                 };
                 let author = pr["user"]["login"].as_str().unwrap_or_default();

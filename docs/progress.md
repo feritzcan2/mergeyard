@@ -12,7 +12,7 @@
 | 6 Clean start | Reviewed | Empty state, initial scan, failed page, restart and re-enable |
 | 7 Distribution | Local previews tested | Apple Silicon DMG and Ubuntu ARM64 service. KVM, x86_64 runtime and notarization pending |
 | P20 Execution providers | Implemented and reviewed | Real VZ and fake provider. Only Lima is selectable |
-| P21 Workflow model | A and B reviewed, C and D open | Shared identities, propagation and editor verified. Remaining permissions, preview, context, trial and UI checks in workflow.tr.md |
+| P21 Workflow model | A–C reviewed, D in progress | Identity, live propagation, permissions, preview, inputs and first trials tested. Next steps include the wait step, shared-change impact, editor and Mac verification |
 | P22 Project assistant | Planned | Project and shared libraries only. Scope, actions and isolation tests in workflow.tr.md |
 
 ## Reference observations
@@ -26,7 +26,7 @@ The legacy tests run only against a disposable checkout. Run `bash tests/baselin
 | P03 | Manual outside-action trials can publish | Intentional change. Manual trials never publish. A real send is a separate authorized operation. |
 | P04 | Mention, clarification, approval and retry after an interrupted post | Keep one request per thread and one publication per decision |
 | P05 | No pinned merge timer evidence | New test must keep one delayed retry across restart. |
-| P06 | Manual trial is listed before launch. The first automatic run can count as a trial. | Keep the immediate row. The first automatic run advances the workflow and may publish under project permissions. A manual trial never advances or publishes. |
+| P06 | Manual trial is listed before launch. The first automatic run can count as a trial. | Show the run immediately. Hold the first automatic result for each new setting until explicit approval. A manual trial never advances or publishes. |
 | P07 | No legacy feed credentials used | Deferred to real restore and Testcontainers in 4A. |
 | P08 | Restricted identity cannot read server connections, administrator sees account | Check both HTTP roles against the same fake account |
 | P09 | Restart after posting does not duplicate the thread response | Keep a durable effect identity and reconcile on restart |
@@ -203,3 +203,7 @@ Fable d574ec01-d173-4979-b533-3e31ae6c2efb sonrası yeni projelerde taslak kapal
 ### P21C · Görev ve başarı ölçütü
 Yeni AI adımları bir Agent seçer. İlk model kaydında ve değişiminde sağlayıcı erişimi kontrol edilir. Önizleme ve çalışma aynı hazırlayıcıyı kullanır. PR verisi ve önceki sonuçlar önizlemede yer tutucudur. Fable abb3dfac-1111-4ae1-8697-1295e8ff0743 sonrası görev dolu ve ölçüt boşsa görev esas alınır.
 Aynı Agent'a bağlı dört görev, taklit sağlayıcıyla önizleme eşliği ve Chrome'da görev düzenleme geçti. İzin iptalini kalıcı hâle getiren P09 testinde Ref ve Pull aşamalarında yeniden başlatıp tekrar gönderirken sıfır yeni dal ve sıfır PR doğrulandı. pnpm check, 13 Rust, 24 Node ve 2 Chrome testi geçti. Gerçek Lima üzerinde iki farklı hatalı derlemenin son çıktıları iki taslağa gitti, başarılı .NET testi ve onaydan sonra yanıtı kaybolan tek taslak PR uzlaştırıldı (95 saniye). GitHub ve model taklit edildi.
+
+### P21C · İlk gerçek sonuç ve P21D zincir görünümü
+Fable 5d1778a1-d1d6-457e-bb5d-fe12af783f71 ve tasarım 6d7e974e-2fc9-4749-8e25-bc917e1909dd. Adım ilk gerçek PR ve girdileriyle çalışır. Onaydan önce ilerleme, PR yorumu veya Slack DM yoktur. Alıcı, politika, SHA, taslak yetkisi ve cihaz tekrar denetlenir. Geçersiz sonuç kabul sırasında gerekçesiyle kapanır. Aynı ayar hesaplanırken kabul gelirse eşdeğer hesaplama beklemeden ilerler. Önceden bekleyenler ayrı seçim ister. Özel komutun çevrimdışı önizlemesi canlı onay yerine geçmez. Gerçek VM'de çevrimdışı No ardından izin verilen ağla Yes alındı, ikinci komutun No kararı ve insan onayına yönlendirme doğrulandı (65 sn).
+pnpm check, 13 Rust, 27 Node ve 3 Chrome testi geçti. Node sayısına diğer çalışma ağacındaki depo adresi testi de dahildir. İlk sonuç beklerken SIGKILL, eşzamanlı iki kabul, yeni commit, yetki ve Slack alıcı değişimi, kapanan PR, görev veya bağlantı değişimi, üç ayrı sonucu birlikte seçme ve aynı zincirde gezinme denendi. GitHub, model ve Slack test sunucularıdır. 1280 ve 390 piksel görüntüler kontrol edildi. Dağıtım paketi henüz bu değişikliği içermiyor.

@@ -444,7 +444,7 @@ async fn execute<M: Machine>(db: &Store, t: &Task) -> Result<(String, bool), Str
             .lock()
             .unwrap()
             .query_row(
-                "SELECT NOT EXISTS(SELECT 1 FROM automatic WHERE run=?)",
+                "SELECT NOT EXISTS(SELECT 1 FROM automatic WHERE run=?1) OR EXISTS(SELECT 1 FROM first_trials WHERE run=?1 AND accepted IS NULL)",
                 [id],
                 |r| r.get::<_, bool>(0),
             )

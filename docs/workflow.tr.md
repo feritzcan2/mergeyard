@@ -25,6 +25,13 @@
 - Karar veren adımlarda Yes ve No, tek sonuçlu adımda Next, terminal adımda bitiş gösterilir. Bağlantı boşsa o dal biter. Teknik hata Problems'a gider ve No dalını tetiklemez. Bekleme süre dolana kadar kalıcıdır. No üzerinden tek sınırlı düzeltme dönüşü 1–3 kez çalışabilir. Teknik tekrar bütçesi ayrıdır.
 - Kaydetme ve etkinleştirme ayrıdır. Yeni veya anlamı değişmiş adım ilk gerçek denemeden geçer. Model, uzmanlık, görev, izin, girdi, komut ve hedef değişikliği denemeyi yeniler. Yalnız görsel konum veya görünen ad bunu gerektirmez. Trial dış yazım yapmaz ve grafı ilerletmez. Dış işlem adımlarında alıcı ve içerik önizlenir.
 
+### İlk çalışma kuralları
+
+- Manuel deneme hiçbir zaman yayınlanamaz. Otomatik akışta ilk sonuç gerçek SHA ve önceki girdilerle üretilir. Runs ekranında Trial ready olarak gösterilir. İnsanın kendi kararını verdiği adımlar ikinci bir onay istemez.
+- Onay kaydı proje, adım kimliği ve davranışı belirleyen ayar özetine bağlıdır. Model ve görev, ölçüt, kullanılan girdiler, izinler, komut, yol, yayın ve prompt sözleşmesi özete girer. Görünen isim ve sonraki bağlantılar girmez. Aynı ayarın bekleyen diğer sonuçları seçilirse her sonuç kendi SHA ve yetkileriyle ayrı denetlenir. Birinin reddi diğerlerinin sonucunu değiştirmez.
+- Onayda hesaplanan sonuç aynen kullanılır. Ağ erişimli özel komutta önizleme çevrimdışıdır. Onay gerçek komutu başlatır ve yalnız gerçek çalışmanın çıkış kodu yönlendirme yapar. Bildirim önce hedef ve metni gösterir. Slack kanalı onaydan sonra açılır.
+- Tutulan bir sonuç için görev tamamlandığından VM rezervasyonu tutulmaz. Değişen commit, kapanan PR veya izleme iptali eski kararı geçersiz kılar. Eski sonuç izin veya alıcı değişimi yüzünden artık kullanılamıyorsa onay isteği reddedilir ve neden run içinde görünür.
+
 ## Türler ve yetki
 
 AI Review karar ve bulgu üretir. AI Draft izinli dosyada SHA'ya bağlı değişiklik taslağı üretir. Sadece bu iki tür Agent ister. Read işlemleri PR farkı ve izinli kaynak okuması olarak gösterilir. Write yalnız taslak oluşturur. Komutlar ve yayın ayrı adımlardır. Modelin serbest terminal erişimi yoktur.

@@ -105,3 +105,22 @@ export async function addAgent(api, cookie, draftPaths = []) {
   ).json();
   return snapshot.agents.find((a) => a.name === "Test agent").id;
 }
+
+// An operator action exercised via the same HTTP route as the dashboard.
+// Tests about trial safety use explicit decisions instead.
+export async function acceptHeld(api, cookie, runs) {
+  const pending = runs.find((r) => r.state === "Trial ready");
+  if (!pending) return false;
+  const { id, sha } = pending;
+  const response = await api.post(
+    "/api/v1/runs/" + id + "/accept-trial",
+    { sha },
+    cookie,
+  );
+  assert.equal(
+    response.status,
+    204,
+    "Accept first result for " + pending.step + " at " + sha,
+  );
+  return true;
+}
