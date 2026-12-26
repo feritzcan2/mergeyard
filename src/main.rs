@@ -3,6 +3,7 @@ use access::{Access, issue};
 mod api;
 mod capacity;
 mod connections;
+mod edits;
 mod feed;
 mod platform;
 mod projects;
@@ -151,6 +152,7 @@ async fn main() -> std::io::Result<()> {
         .route("/api/v1/connections", post(connections::change))
         .route("/api/v1/snapshot", get(api::snapshot))
         .route("/api/v1/events", get(api::events))
+        .route("/api/v1/runs/{id}/draft", get(api::draft))
         .route("/api/v1/runs/{id}/answer", post(workflow::answer))
         .route("/api/v1/runs/{id}/decision", post(api::decision))
         .route("/api/v1/step-trials", post(workflow::trial))

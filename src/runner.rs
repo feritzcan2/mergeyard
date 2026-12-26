@@ -378,6 +378,19 @@ async fn execute(db: &Store, t: &Task) -> Result<(String, bool), String> {
         return Err("Run no longer active".into());
     }
     let step = db.step(id).map_err(|_| "Cannot load step")?;
+    let mut edits = db.inherited_edits(id)?;
+    let writer = step
+        .as_ref()
+        .filter(|s| s.agent == crate::workflow::Agent::Write);
+    if let Some(s) = writer {
+        db.progress(id, "Preparing a source change")?;
+        let evidence=db.0.lock().unwrap().query_row("SELECT COALESCE((SELECT result FROM runs JOIN bindings ON id=parent WHERE run=?),'')",[id],|r|r.get::<_,String>(0)).map_err(|_|"Cannot read previous step")?;
+        edits.push(crate::edits::propose(&t.job, s, &sha, &edits, &evidence).await?);
+    }
+    let changes = serde_json::to_string(&edits).map_err(|_| "Invalid change set")?;
+    if changes.len() > 64000 {
+        return Err("The change set exceeds 64 KB.".into());
+    }
     let command = step
         .as_ref()
         .filter(|s| s.agent == crate::workflow::Agent::Command)
@@ -397,7 +410,7 @@ async fn execute(db: &Store, t: &Task) -> Result<(String, bool), String> {
     if !command.is_empty() {
         db.progress(id, "Running configured command")?;
     }
-    let relay = if command.is_empty() {
+    let relay = if writer.is_none() && command.is_empty() {
         crate::feed::open(name, &t.job.repo).await?
     } else {
         None
@@ -417,7 +430,7 @@ async fn execute(db: &Store, t: &Task) -> Result<(String, bool), String> {
         return Err("Expected a relative test project path".into());
     }
     // Never place the private relay capability in the systemd description or argv.
-    let header = format!("{feed}\n{}\n", serde_json::json!(command));
+    let header = format!("{feed}\n{}\n{changes}\n", serde_json::json!(command));
     input.splice(..0, header.bytes());
     let redact = |text: String| match feed.split('/').nth(3) {
         Some(secret) if !secret.is_empty() => text.replace(secret, "[private-feed]"),
@@ -459,7 +472,7 @@ async fn execute(db: &Store, t: &Task) -> Result<(String, bool), String> {
             "DynamicUser=yes",
             "-p",
             "PrivateTmp=yes",
-            "-p",if isolated_trial{"PrivateNetwork=yes"}else{"PrivateNetwork=no"},
+            "-p",if writer.is_some() || isolated_trial{"PrivateNetwork=yes"}else{"PrivateNetwork=no"},
             "-p",
             "ProtectHome=yes",
             "-p","ProtectProc=invisible",
@@ -482,11 +495,19 @@ async fn execute(db: &Store, t: &Task) -> Result<(String, bool), String> {
             include_str!("../guest/test.sh"),
             "test",
             &target,
+            if writer.is_some() {"edit"}else{"run"},
         ],
         input,
     )
     .await.map_err(redact)?;
     match code {
+        0 if writer.is_some() => {
+            db.save_edits(id, &edits)?;
+            Ok((
+                "Draft applied in the VM. No changes were published.".into(),
+                true,
+            ))
+        }
         0 => Ok((redact(out), true)),
         10 => Ok((redact(out), false)),
         other => Err(format!(

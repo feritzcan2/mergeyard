@@ -8,6 +8,45 @@ declare global {
     mergeyardReady?: Promise<void>;
   }
 }
+function Draft({ id }: { id: number }) {
+  const [changes, setChanges] = useState<
+    { path: string; before: string; after: string }[]
+  >([]);
+  const [error, setError] = useState(false);
+  useEffect(() => {
+    const controller = new AbortController();
+    fetch("/api/v1/runs/" + id + "/draft", {
+      cache: "no-store",
+      signal: controller.signal,
+    })
+      .then(async (res) => {
+        if (!res.ok) throw Error();
+        setChanges(await res.json());
+      })
+      .catch(() => {
+        if (!controller.signal.aborted) setError(true);
+      });
+    return () => controller.abort();
+  }, [id]);
+  if (error)
+    return (
+      <p role="alert">Could not load the draft. Reopen this run to retry.</p>
+    );
+  return changes.length ? (
+    <section>
+      <h2>Draft changes</h2>
+      {changes.map((change, index) => (
+        <div key={index}>
+          <strong>{change.path}</strong>
+          <p>Before</p>
+          <pre>{change.before}</pre>
+          <p>After</p>
+          <pre>{change.after}</pre>
+        </div>
+      ))}
+    </section>
+  ) : null;
+}
 type BoundStep = {
   agent: string | null;
   label: string | null;
@@ -138,6 +177,7 @@ function App() {
     version: number;
     approve: boolean;
     custom: boolean;
+    write: boolean;
     name: string;
   }>();
   const [show, open] = useState(false);
@@ -317,7 +357,11 @@ function App() {
       step: row.step,
       version: row.version,
       name: row.label || row.step,
-      approve: row.agent === "command" || row.agent === "dotnet",
+      write: row.agent === "write",
+      approve:
+        row.agent === "write" ||
+        row.agent === "command" ||
+        row.agent === "dotnet",
       custom: row.agent === "command",
     });
   }
@@ -765,7 +809,11 @@ function App() {
                     step: s.id,
                     version: p.workflow,
                     custom: s.agent === "command",
-                    approve: s.agent === "dotnet" || s.agent === "command",
+                    write: s.agent === "write",
+                    approve:
+                      s.agent === "write" ||
+                      s.agent === "dotnet" ||
+                      s.agent === "command",
                     name: s.name,
                   })
                 }
@@ -930,6 +978,12 @@ function App() {
                   </button>
                 )}
               <pre>{current.result || "Waiting for the step…"}</pre>
+              {admin &&
+                current.step &&
+                (current.state === "Done" ||
+                  current.state === "Awaiting approval") && (
+                  <Draft key={current.id} id={current.id} />
+                )}
               {admin && current.state === "Awaiting approval" && (
                 <div className="buttons">
                   {[true, false].map((yes) => (
@@ -1019,11 +1073,13 @@ function App() {
             <h1>{testStep ? "Try " + testStep.name : "Run trial"}</h1>
             {testStep ? (
               <p>
-                {testStep.custom
-                  ? "Run the configured command in a private VM workspace without network access."
-                  : testStep.approve
-                    ? "Run trusted PR code in the project VM with network and configured private package access."
-                    : "Send the diff to your model with this step’s instructions."}{" "}
+                {testStep.write
+                  ? "Send the selected source file to the model and apply its draft in a private VM workspace."
+                  : testStep.custom
+                    ? "Run the configured command in a private VM workspace without network access."
+                    : testStep.approve
+                      ? "Run trusted PR code in the project VM with network and configured private package access."
+                      : "Send the diff to your model with this step’s instructions."}{" "}
                 This trial stops here and publishes nothing.
               </p>
             ) : (

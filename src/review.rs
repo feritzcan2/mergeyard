@@ -143,13 +143,7 @@ async fn review(client: &Client, db: &Store, job: &Job) -> Result<(String, bool)
             "decision",
             "The agent returned no valid Yes or No decision. Check its instructions and retry.",
         );
-        let raw = text.trim();
-        let body = raw
-            .strip_prefix("```json")
-            .or_else(|| raw.strip_prefix("```"))
-            .and_then(|v| v.strip_suffix("```"))
-            .unwrap_or(raw);
-        let d: Decision = serde_json::from_str(body.trim()).map_err(|_| invalid)?;
+        let d: Decision = serde_json::from_str(json_body(&text)).map_err(|_| invalid)?;
         if d.report.trim().is_empty() {
             return Err(invalid);
         }
@@ -196,4 +190,14 @@ pub async fn work(db: Store) {
             }
         }
     }
+}
+
+pub(crate) fn json_body(text: &str) -> &str {
+    let raw = text.trim();
+    let body = raw
+        .strip_prefix("```json")
+        .or_else(|| raw.strip_prefix("```"))
+        .and_then(|v| v.strip_suffix("```"))
+        .unwrap_or(raw);
+    body.trim()
 }

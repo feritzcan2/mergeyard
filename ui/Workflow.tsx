@@ -2,7 +2,8 @@ import { useState } from "react";
 type Step = {
   id: string;
   name: string;
-  agent: "read" | "dotnet" | "approval" | "command";
+  agent: "read" | "dotnet" | "approval" | "command" | "write";
+  path?: string;
   instructions: string;
   project: string;
   publish: boolean;
@@ -41,7 +42,10 @@ function valid(graph: Graph) {
     if (
       !step ||
       !step.name.trim() ||
-      ((step.agent === "approval" || step.agent === "command") &&
+      (step.agent === "write" && !step.path?.trim()) ||
+      ((step.agent === "write" ||
+        step.agent === "approval" ||
+        step.agent === "command") &&
         !step.instructions.trim())
     )
       return false;
@@ -194,6 +198,7 @@ export function Workflow({
                       onChange={(e) =>
                         modify(s.id, {
                           agent: e.target.value as Step["agent"],
+                          path: "",
                           project: "",
                           instructions: "",
                           publish: false,
@@ -202,6 +207,7 @@ export function Workflow({
                     >
                       <option value="read">Read · Analyze PR</option>
                       <option value="approval">Human · Admin decision</option>
+                      <option value="write">Write · Draft an edit</option>
                       <option value="command">Run · Custom command</option>
                       <option value="dotnet">Run · .NET tests</option>
                     </select>
@@ -229,6 +235,36 @@ export function Workflow({
                         />{" "}
                         Allow PR comment
                       </label>
+                    </>
+                  ) : s.agent === "write" ? (
+                    <>
+                      <label>
+                        Source path
+                        <input
+                          required
+                          value={s.path ?? ""}
+                          placeholder="src/Example.cs"
+                          onChange={(e) =>
+                            modify(s.id, { path: e.target.value })
+                          }
+                        />
+                      </label>
+                      <label>
+                        Change instructions
+                        <textarea
+                          required
+                          maxLength={4000}
+                          value={s.instructions}
+                          onChange={(e) =>
+                            modify(s.id, { instructions: e.target.value })
+                          }
+                        />
+                      </label>
+                      <small>
+                        The model receives this file and the previous result.
+                        Later VM steps apply the draft to the same commit.
+                        Nothing is pushed.
+                      </small>
                     </>
                   ) : s.agent === "command" ? (
                     <label>

@@ -99,6 +99,7 @@ test("P08 — project scope, viewer denial and revocation of a live stream", asy
   ]) {
     assert.equal((await post("/api/v1/" + path, {}, cookie)).status, 403, path);
   }
+  assert.equal((await read("runs/1/draft")).status, 403);
   const stream = await read("events");
   const reader = stream.body.getReader();
   await reader.read();

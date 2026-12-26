@@ -5,9 +5,40 @@ export HOME=$PWD
 export DOTNET_CLI_TELEMETRY_OPTOUT=1 DOTNET_NOLOGO=1 DOTNET_ROOT=/opt/mergeyard/dotnet
 IFS= read -r relay
 IFS= read -r script
+IFS= read -r edits
 mkdir source
 cd source
 tar --exclude='*/._*' --no-same-owner --no-same-permissions -xzf - --strip-components=1
+if [[ "$edits" != '[]' ]]; then
+    CHANGES="$edits" python3 - <<'PYEDIT'
+import json, os, pathlib, stat
+for change in json.loads(os.environ["CHANGES"]):
+    parts = change["path"].split("/")
+    path = pathlib.Path.cwd()
+    for part in parts:
+        if not part or part.startswith("."):
+            raise SystemExit("Invalid draft path")
+        path = path / part
+        if path.is_symlink():
+            raise SystemExit("Refusing to edit a symbolic link")
+    info = path.stat()
+    if not stat.S_ISREG(info.st_mode) or info.st_nlink != 1 or info.st_size > 160000:
+        raise SystemExit("Expected a single regular source file")
+    source = path.read_bytes().decode("utf8")
+    before = change["before"]
+    after = change["after"]
+    if source.count(before) == 0:
+        # Only tolerate a uniform line ending conversion in the tarball.
+        ending = "\r\n" if "\r\n" in source else "\n"
+        if ending == "\r\n" and "\n" in source.replace(ending, ""):
+            raise SystemExit("Ambiguous line endings")
+        before, after = [text.replace("\r\n","\n").replace("\n",ending) for text in (before,after)]
+    if not before or source.count(before) != 1:
+        raise SystemExit("Draft does not match the pinned source")
+    path.write_bytes(source.replace(before, after, 1).encode("utf8"))
+PYEDIT
+fi
+if [[ ${2:-} == edit ]]; then exit 0; fi
 if [[ ! -d .git ]]; then
     echo 'Source archive without Git history. GitVersionEnabled=false for this test build.'
     export GitVersionEnabled=false

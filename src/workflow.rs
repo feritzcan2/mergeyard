@@ -12,6 +12,7 @@ use std::collections::HashSet;
 pub enum Agent {
     Read,
     Dotnet,
+    Write,
     Command,
     Approval,
 }
@@ -26,6 +27,8 @@ pub struct Step {
     pub instructions: String,
     #[serde(default)]
     pub project: String,
+    #[serde(default)]
+    pub path: String,
     #[serde(default)]
     pub publish: bool,
     #[serde(default)]
@@ -89,6 +92,12 @@ impl Flow {
                 && s.name.len() <= 100
                 && s.instructions.len() <= 4000
                 && match s.agent {
+                    Agent::Write => {
+                        !s.publish
+                            && s.project.is_empty()
+                            && !s.instructions.trim().is_empty()
+                            && crate::edits::source_path(&s.path)
+                    }
                     Agent::Read => s.project.is_empty(),
                     Agent::Command => {
                         !s.publish
@@ -168,6 +177,10 @@ fn bind(
         "INSERT INTO bindings(run,workflow,parent,step) VALUES(?,?,?,?)",
         params![id, version, parent, step.id],
     )?;
+    tx.execute(
+        "INSERT INTO drafts(run,body) SELECT ?,body FROM drafts WHERE run=?",
+        params![id, parent],
+    )?;
     if !step.publish {
         tx.execute("UPDATE automatic SET publish=0 WHERE run=?", [id])?;
     }
@@ -177,7 +190,7 @@ fn bind(
             params![step.instructions, id],
         )?;
     }
-    if matches!(step.agent, Agent::Dotnet | Agent::Command) {
+    if matches!(step.agent, Agent::Dotnet | Agent::Command | Agent::Write) {
         tx.execute("INSERT INTO commands(run,setup) VALUES(?,0)", [id])?;
         if step.exclusive {
             tx.execute("INSERT INTO exclusive_jobs VALUES(?)", [id])?;
@@ -356,7 +369,7 @@ impl Store {
             return Ok(None);
         };
         if step.agent == Agent::Approval
-            || matches!(step.agent, Agent::Dotnet | Agent::Command) && !data.approve
+            || matches!(step.agent, Agent::Dotnet | Agent::Command | Agent::Write) && !data.approve
         {
             return Ok(None);
         }

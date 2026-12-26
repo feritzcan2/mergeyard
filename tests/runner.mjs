@@ -30,12 +30,13 @@ test("P07 — real VM, mock GitHub tarball, restore, build and test", async (t) 
   const pkg = execFileSync("zip", ["-q", "-", "Fixture.Lib.nuspec"], {
     cwd: dir,
   });
+  const write = process.env.MERGEYARD_WORKFLOW === "write";
   const custom = process.env.MERGEYARD_WORKFLOW === "custom";
   const broken = process.env.MERGEYARD_WORKFLOW === "broken";
-  if (broken)
+  if (broken || write)
     writeFileSync(
       join(dir, "repo", "Broken.cs"),
-      "public class Broken { missing syntax }",
+      "public class Broken { missing\nsyntax }",
     );
   const docker = process.env.MERGEYARD_TEST_DOCKER === "1";
   if (docker) {
@@ -118,8 +119,32 @@ test("P07 — real VM, mock GitHub tarball, restore, build and test", async (t) 
     }
     if (req.url.includes("tarball")) return res.end(tar);
     const send = (v) => res.end(JSON.stringify(v));
+    if (write && req.url.endsWith("/contents/Broken.cs?ref=" + sha))
+      return send({
+        type: "file",
+        path: "Broken.cs",
+        encoding: "base64",
+        content: Buffer.from(
+          "public class Broken { missing\r\nsyntax }",
+        ).toString("base64"),
+      });
     if (req.url === "/v1/messages") {
       models++;
+      if (write)
+        return send({
+          stop_reason: "end_turn",
+          content: [
+            {
+              text:
+                "```json\n" +
+                JSON.stringify({
+                  before: "missing\nsyntax",
+                  after: "public int Value => 1;",
+                }) +
+                "\n```",
+            },
+          ],
+        });
       return send({
         stop_reason: "end_turn",
         content: [
@@ -300,7 +325,13 @@ test("P07 — real VM, mock GitHub tarball, restore, build and test", async (t) 
                       {
                         id: "review",
                         name: "PR review",
-                        agent: "read",
+                        agent: write ? "write" : "read",
+                        ...(write
+                          ? {
+                              path: "Broken.cs",
+                              instructions: "Repair invalid syntax",
+                            }
+                          : {}),
                         yes: "tests",
                       },
                       {
@@ -374,11 +405,26 @@ test("P07 — real VM, mock GitHub tarball, restore, build and test", async (t) 
         assert.equal(runs[0].sha, sha);
         assert.equal(runs[0].version, 1);
         assert.equal(runs[0].answer, 1);
+        if (write) {
+          for (const row of runs.slice(0, 2)) {
+            const draft = await fetch(
+              api.origin + "/api/v1/runs/" + row.id + "/draft",
+              { headers: { cookie } },
+            );
+            assert.deepEqual(await draft.json(), [
+              {
+                path: "Broken.cs",
+                before: "missing\r\nsyntax",
+                after: "public int Value => 1;",
+              },
+            ]);
+          }
+        }
         assert.equal(models, 1);
         assert.equal(writes, 0);
         assert.match(runs[0].result, /Passed: +[1-9]/);
         console.log(
-          "Review and unit tests",
+          write ? "Draft and unit tests" : "Review and unit tests",
           sha,
           runs[0].result.match(/Passed: +[0-9]+/)[0],
         );

@@ -82,3 +82,9 @@ Open work includes live provider and Linux testing, Write and bounded fix/rechec
 ### 5D · connections
 
 Server administrators can save a GitHub read token, a separate publication token, the Anthropic key and model ID from Connections. Environment overrides remain read-only. Secrets are stored unencrypted in 0600 files under the 0700 application home. They must be protected in backups. Connection changes log the device, field name, operation and timestamp only. Fable identified a duplicate-publication risk when changing GitHub accounts. The effect now stores the sender identity in the transaction entering Sending. The lost-response test rotates the account before restart and verifies that the first publication is recognized. tests/connections.test.mjs checks restart, file permissions, no credential values in snapshots and read-only GitHub usage. No production tokens used.
+
+### 5E · Write drafts
+
+A workflow author selects an existing source path and instructions. Write requests one exact replacement from the model. A network-isolated VM unit applies it to the pinned archive. Later command steps replay the ordered draft on a fresh checkout of that revision. Administrators can inspect the before/after text in Runs, including at the approval step. Viewers cannot fetch it. This stage never publishes code.
+
+Fable reviewed the backend and guest script. Based on that review Read and Write now share JSON fence handling and draft application tolerates uniform CRLF/LF differences. The real VM sample (MERGEYARD_WORKFLOW=write node --test tests/runner.mjs) fixed a deliberately invalid C# file and the next step compiled it and passed one test. GitHub and model responses were fixtures. Both draft endpoints returned the same replacement and there were zero external writes. pnpm check, pnpm test, browser and eight-tab tests passed. Live model responses, remote publication and bounded rechecks are separate gates.
