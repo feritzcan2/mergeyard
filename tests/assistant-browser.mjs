@@ -683,7 +683,7 @@ test("P24D · a clean workspace builds, revises and runs a conversation-defined 
   const reviews = [],
     writes = [];
   const merged = [];
-  let securityPasses = false;
+  let securityDecisions = [];
   const pulls = [
     {
       number: 68,
@@ -732,8 +732,7 @@ test("P24D · a clean workspace builds, revises and runs a conversation-defined 
     review(payload) {
       reviews.push(payload);
       const security = payload.system.includes("broken authorization");
-      const answer = !security || securityPasses;
-      if (security && reviews.length === 1) securityPasses = true;
+      const answer = !security || securityDecisions.shift();
       return { answer, report: "Evidence " + reviews.length };
     },
   };
@@ -901,42 +900,77 @@ test("P24D · a clean workspace builds, revises and runs a conversation-defined 
       .getByRole("heading", { name: "Run #" + job.id, exact: true })
       .waitFor();
   }
-  pulls.push(pull(67, "7"));
-  const stopped = await wait((s) => chain(s, 67)[0]?.state === "Trial ready");
-  await inspect(chain(stopped, 67)[0]);
-  await btn("Stop this run").click();
-  await wait((s) => chain(s, 67)[0].state === "Cancelled");
-  assert.equal(reviews.length, 0);
-
-  pulls.push({ ...pull(69, "c"), title: "Update price rules" });
-  for (const [step, count] of [
-    ["route", 0],
-    ["security", 1],
-    ["explain", 2],
-    ["perf", 4],
-  ]) {
-    const held = await wait((s) =>
-      s.runs.some((r) => r.step === step && r.state === "Trial ready"),
+  // The reviewed workflow proceeds automatically to the explicit human
+  // decision. Each PR fails its own first check and passes its retry.
+  async function reachSignoff(pr) {
+    const offset = reviews.length;
+    securityDecisions = [false, true];
+    pulls.push(pr);
+    const pending = await wait((s) =>
+      chain(s, pr.number).some((r) => r.state === "Awaiting approval"),
     );
-    const job = held.runs.find(
-      (r) => r.step === step && r.state === "Trial ready",
+    const steps = chain(pending, pr.number);
+    assert.deepEqual(
+      steps.map((r) => [r.step, r.state, r.answer]),
+      [
+        ["route", "Done", 1],
+        ["security", "Done", 0],
+        ["explain", "Done", 1],
+        ["security", "Done", 1],
+        ["perf", "Done", 1],
+        ["signoff", "Awaiting approval", null],
+      ],
     );
-    assert.equal(job.number, 69);
-    assert.equal(reviews.length, count);
-    assert.equal(writes.length, 0);
-    await inspect(job);
-    const accept = btn(
-      step === "route" ? "Approve and recheck" : "Accept result",
+    assert.ok(
+      steps.every(
+        (r) =>
+          r.trialKey === null &&
+          r.sha === pr.head.sha &&
+          r.version === 1 &&
+          r.canPublish === 0,
+      ),
     );
-    await accept.click();
-    await accept.waitFor({ state: "hidden" });
+    const calls = reviews.slice(offset);
+    assert.equal(calls.length, 4);
+    assert.deepEqual(securityDecisions, []);
+    assert.ok(
+      calls.every((r) => r.system.includes("Review backend correctness.")),
+    );
+    assert.match(calls[1].system, /Describe the failing case/);
+    assert.match(calls[3].system, /expensive queries/);
+    // Distinct evidence numbers also rule out reuse from a different PR.
+    assert.deepEqual(
+      calls.map(
+        (call) => call.messages[0].content.match(/Evidence \d+/g) ?? [],
+      ),
+      [[], ["Evidence " + (offset + 1)], [], ["Evidence " + (offset + 3)]],
+    );
+    for (const [index, answer] of [
+      [1, false],
+      [3, true],
+    ]) {
+      const payload = JSON.parse(calls[index].messages[0].content);
+      assert.deepEqual(payload.untrustedStepOutputs, [
+        {
+          step: "security",
+          answer,
+          text: "Evidence " + (offset + index),
+          truncated: false,
+        },
+      ]);
+    }
+    assert.deepEqual(writes, []);
+    await inspect(steps.at(-1));
+    const timeline = page.getByRole("group", { name: "Workflow chain" });
+    assert.equal(await timeline.getByRole("button").count(), steps.length);
+    await timeline.getByText(/Attempt 2/).waitFor();
   }
-  const pending = await wait((s) =>
-    s.runs.some((r) => r.state === "Awaiting approval"),
-  );
-  const approval = pending.runs.find((r) => r.state === "Awaiting approval");
-  assert.equal(approval.step, "signoff");
-  await inspect(approval);
+  await reachSignoff(pull(67, "7"));
+  await btn("Cancel").click();
+  await wait((s) => chain(s, 67).at(-1)?.state === "Cancelled");
+  assert.equal(api.sql("select count(*) from approvals"), "0");
+  await btn("Close").click();
+  await reachSignoff({ ...pull(69, "c"), title: "Update price rules" });
   const discuss = btn("Discuss this run");
   assert(await discuss.evaluate((el) => el.scrollWidth <= el.clientWidth));
   await page
@@ -960,14 +994,9 @@ test("P24D · a clean workspace builds, revises and runs a conversation-defined 
       (r) => r.number === 69 && r.sha === "c".repeat(40) && r.version === 1,
     ),
   );
-  assert.equal(reviews.length, 4);
-  assert(
-    reviews.every((r) => r.system.includes("Review backend correctness.")),
-  );
-  assert.match(reviews[1].messages[0].content, /Evidence 1/);
-  assert.match(reviews[3].system, /expensive queries/);
-  assert.match(reviews[3].messages[0].content, /Evidence 3/);
-  assert.doesNotMatch(reviews[3].messages[0].content, /Evidence 1|Evidence 2/);
+  assert.equal(reviews.length, 8);
+  assert.equal(api.sql("select count(*) from approvals"), "1");
+  assert.equal(api.sql("select count(*) from first_trials"), "0");
   assert.equal(done.problems.length, 0);
   assert.deepEqual(writes, []);
   assert.equal(api.sql("select count(*) from effects"), "0");
@@ -1001,7 +1030,7 @@ test("P24D · a clean workspace builds, revises and runs a conversation-defined 
   await btn("Runs").click();
 
   // Exercise the same graph with no label, an exhausted return, and both merge triggers.
-  securityPasses = false;
+  securityDecisions = [false, false];
   pulls.push({ ...pull(70, "d"), labels: [] }, pull(71, "e"));
   for (const [number, branch] of [
     [72, "development"],
@@ -1055,12 +1084,22 @@ test("P24D · a clean workspace builds, revises and runs a conversation-defined 
   const all = await snapshot();
   assert.equal(chain(all, 72)[0].answer, 0);
   assert.equal(chain(all, 73)[0].answer, 1);
-  assert.equal(reviews.length, 7);
+  assert.equal(reviews.length, 11);
+  assert.deepEqual(securityDecisions, []);
   assert.deepEqual(
     chain(all, 67).map((r) => [r.step, r.state]),
-    [["route", "Cancelled"]],
+    [
+      ["route", "Done"],
+      ["security", "Done"],
+      ["explain", "Done"],
+      ["security", "Done"],
+      ["perf", "Done"],
+      ["signoff", "Cancelled"],
+    ],
   );
-  assert.equal(all.runs.length, 14);
+  assert.equal(all.runs.length, 19);
+  assert.equal(api.sql("select count(*) from approvals"), "3");
+  assert.equal(api.sql("select count(*) from first_trials"), "0");
   assert.equal(all.problems.length, 0);
   assert.equal(api.sql("select count(*) from effects"), "0");
   assert.deepEqual(writes, []);
