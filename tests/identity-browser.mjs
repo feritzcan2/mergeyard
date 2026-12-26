@@ -3,7 +3,7 @@
 import test from "node:test";
 import assert from "node:assert/strict";
 import { chromium } from "playwright-core";
-import { assistantServer } from "./assistant-fixture.mjs";
+import { assistantData, assistantServer } from "./assistant-fixture.mjs";
 
 const actor = "Senior .NET Developer";
 const expertise = "Review .NET services and write minimal source edits.";
@@ -140,14 +140,16 @@ async function exercise({
     () => one('[aria-label="Assistant scope"]')?.value === "@workspace",
   );
   await send(message);
-  for (let i = 1; i <= 3; i++) {
-    await wait("preview " + i, () =>
-      one(".assistant")?.textContent.includes("Change " + i + " of 4"),
-    );
-    await inspect();
-  }
   const draft = await wait("draft", () =>
     one('[aria-label="Workflow draft for ' + repo + '"]'),
+  );
+  assert(
+    one('[aria-label="Assistant scope"]').value === "@workspace",
+    "Project was created before approval",
+  );
+  assert(
+    draft.textContent.includes(actor),
+    "The proposed agent is missing from the draft",
   );
   await wait("performance card", () =>
     draft.querySelector('button[aria-label^="Step 2:"]'),
@@ -160,7 +162,23 @@ async function exercise({
       draft.textContent.includes(change) ||
       one(".wfDraft")?.textContent.includes(change),
   );
-  await inspect();
+  // The new Agent's write access, the project's paths and the workflow
+  // using them each require a separate decision after project creation.
+  for (let remaining = 3; remaining >= 0; remaining--) {
+    await wait(
+      "remaining approvals " + remaining,
+      () =>
+        one(".paPlan") &&
+        document.querySelectorAll(".paPlan .separateApprovals > div").length ===
+          remaining,
+    );
+    if (remaining < 3)
+      assert(
+        one(".paReason")?.textContent,
+        "Missing reason for a separate approval",
+      );
+    await inspect();
+  }
   await wait("saved workflow", () =>
     one(".wfHead")?.textContent.includes("v1"),
   );
@@ -318,9 +336,12 @@ async function verify(t, webview) {
   );
   assert.equal(runs.length, 0);
   assert.deepEqual(
-    api.requests.map((payload) => payload.messages.map((m) => m.content)),
-    [[message], [follow], [update], [revoke]],
+    api.requests.map((payload) => payload.messages[0].content),
+    [message, follow, update, revoke],
   );
+  assert.equal(assistantData(api.requests[1]).history.at(-1).message, message);
+  assert.equal(assistantData(api.requests[1]).scope, "@workspace");
+  assert.equal(assistantData(api.requests[2]).scope, repo);
   assert.ok(github.length > 0);
   assert.ok(github.every((request) => request === "GET /repos/" + repo));
   assert.deepEqual(JSON.parse(projects[0].draftPaths), ["tests/"]);

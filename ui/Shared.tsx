@@ -18,14 +18,45 @@ type Shared = {
   agent?: AgentConfig;
   step?: Step;
 };
-export type Preview = {
-  id: string;
-  repo: string | null;
+export type ChangeDetail = {
   impact: Impact;
   change: Shared | AssistantChange | { kind: "createProject"; name: string };
-  later?: string[];
-  total?: number;
 };
+type Approval = {
+  reason: string | null;
+  items: (ChangeDetail & { title: string })[];
+};
+export type Preview = ChangeDetail & {
+  id: string;
+  repo: string | null;
+  target?: string;
+  groups?: Approval[];
+};
+
+// The scope owns the approval. The workflow can belong to a project that
+// doesn't exist yet and can depend on definitions in earlier groups.
+export function workflowDraft(preview?: Preview) {
+  for (const group of preview?.groups ?? [])
+    for (const item of group.items)
+      if (item.change.kind === "workflow") return item.change;
+  if (preview?.change.kind === "workflow") return preview.change;
+}
+
+export function SeparateApprovals({ groups }: { groups: Approval[] }) {
+  if (groups.length < 2) return null;
+  return (
+    <div className="separateApprovals">
+      <strong>Requires separate approval</strong>
+      {groups.slice(1).map((group, i) => (
+        <div key={i}>
+          {group.items.map((item) => item.title).join(" · ")}
+          {group.reason && <small>{group.reason}</small>}
+        </div>
+      ))}
+    </div>
+  );
+}
+
 export type Applied = {
   createdProject?: string;
   next?: Preview;
@@ -111,6 +142,22 @@ export function useLibrary(
   return { shared, modal, reviewAssistant };
 }
 
+function actionTitle(change: ChangeDetail["change"], undo: boolean) {
+  if (change.kind === "createProject") return "Create project";
+  if (change.kind === "workflow")
+    return change.version ? "Update workflow" : "Create workflow";
+  if (change.kind === "project") return "Review project change";
+  return (
+    (undo
+      ? "Restore previous version of "
+      : change.agent || change.step
+        ? change.version
+          ? "Update "
+          : "Create "
+        : "Remove ") + change.name
+  );
+}
+
 function ReviewDialog({
   agents,
   preview,
@@ -134,23 +181,16 @@ function ReviewDialog({
     dialog.showModal();
     return () => dialog.close();
   }, []);
-  const { change, impact } = preview;
-  const title =
-    change.kind === "createProject"
-      ? "Create project"
-      : change.kind === "workflow"
-        ? change.version
-          ? "Update workflow"
-          : "Create workflow"
-        : change.kind === "project"
-          ? "Review project change"
-          : (undo
-              ? "Restore previous version of "
-              : change.agent || change.step
-                ? change.version
-                  ? "Update "
-                  : "Create "
-                : "Remove ") + change.name;
+  const { change, impact, groups = [] } = preview;
+  const current = groups[0];
+  const items = current?.items ?? [preview];
+  const together = items.length > 1;
+  const scope = preview.target ?? preview.repo;
+  const definitions = items.flatMap(({ change }) =>
+    change.kind === "agent" && change.id
+      ? [{ id: change.id, name: change.name }]
+      : [],
+  );
   return (
     <dialog
       className="changeDialog"
@@ -164,8 +204,9 @@ function ReviewDialog({
       }}
     >
       <LibraryImpact
-        title={title}
-        repo={preview.repo === "@workspace" ? "Workspace" : preview.repo}
+        title={together ? "Review plan" : actionTitle(change, undo)}
+        repo={scope === "@workspace" ? "Workspace" : scope}
+        together={together ? items.length : undefined}
         kind={change.kind}
         workflow={
           change.kind === "workflow"
@@ -178,25 +219,30 @@ function ReviewDialog({
         onApply={apply}
       >
         {error && <p role="alert">{error}</p>}
-        {!!preview.later?.length && (
-          <p>
-            Only this change will be applied. Review separately afterward ·{" "}
-            {preview.later.join(" → ")}
-          </p>
-        )}
-        {change.kind === "createProject" ? (
-          <>
-            <b>{change.name}</b>
-            <p>
-              This adds the repository to MergeYard. It starts no jobs and makes
-              no changes on GitHub.
-            </p>
-          </>
-        ) : change.kind === "workflow" || change.kind === "project" ? (
-          <AssistantSummary change={change} impact={impact} />
-        ) : (
-          <Definition change={change} agents={agents} />
-        )}
+        {current?.reason && <p className="approvalReason">{current.reason}</p>}
+        <SeparateApprovals groups={groups} />
+        {items.map(({ change, impact }, index) => (
+          <div className="approvalItem" key={index}>
+            {together && (
+              <h3>
+                {index + 1}. {current.items[index].title}
+              </h3>
+            )}
+            {change.kind === "createProject" ? (
+              <p>
+                Add <b>{change.name}</b> to MergeYard. This makes no changes on
+                GitHub.
+              </p>
+            ) : change.kind === "workflow" || change.kind === "project" ? (
+              <AssistantSummary change={change} impact={impact} />
+            ) : (
+              <Definition
+                change={change}
+                agents={[...definitions, ...agents]}
+              />
+            )}
+          </div>
+        ))}
       </LibraryImpact>
     </dialog>
   );
@@ -206,7 +252,7 @@ export function Definition({
   agents,
 }: {
   change: Shared;
-  agents: AgentRow[];
+  agents: Pick<AgentRow, "id" | "name">[];
 }) {
   const a = change.agent,
     s = change.step;

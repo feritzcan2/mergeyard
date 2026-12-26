@@ -25,6 +25,7 @@ export function LibraryImpact({
   title,
   repo,
   kind,
+  together,
   workflow,
   impact,
   busy,
@@ -35,6 +36,7 @@ export function LibraryImpact({
   title: string;
   repo?: string | null;
   kind?: string;
+  together?: number;
   workflow?: { version: number; steps: number };
   impact: Impact;
   busy: boolean;
@@ -68,18 +70,20 @@ export function LibraryImpact({
       <h2 id={heading}>{title}</h2>
       <p className="impactLead">
         {repo && <span className="impactScope">{repo}</span>}
-        {kind === "project" || kind === "createProject"
-          ? null
-          : workflow
-            ? (workflow.version === 1 ? "Creates" : "Saves") +
-              " workflow v" +
-              workflow.version +
-              " with " +
-              count(workflow.steps, "step") +
-              "."
-            : impact.projects.length
-              ? "Updates " + count(impact.projects.length, "workflow") + "."
-              : "No saved workflow uses this definition."}
+        {together
+          ? "Saves all " + together + " changes together."
+          : kind === "project" || kind === "createProject"
+            ? null
+            : workflow
+              ? (workflow.version === 1 ? "Creates" : "Saves") +
+                " workflow v" +
+                workflow.version +
+                " with " +
+                count(workflow.steps, "step") +
+                "."
+              : impact.projects.length
+                ? "Updates " + count(impact.projects.length, "workflow") + "."
+                : "No saved workflow uses this definition."}
         {trials > 0 &&
           " The first run of " +
             count(trials, "step") +
@@ -173,7 +177,7 @@ export function LibraryImpact({
             Cancel
           </button>
           <button className="primary" disabled={blocked}>
-            Apply changes
+            {together ? "Save " + together + " changes" : "Apply changes"}
           </button>
         </div>
       </div>

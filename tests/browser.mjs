@@ -1,5 +1,5 @@
 import { makeWorkflowExample } from "./workflow-map-fixture.mjs";
-import { assistantServer } from "./assistant-fixture.mjs";
+import { assistantData, assistantServer } from "./assistant-fixture.mjs";
 import { firstTrial } from "./first-fixture.mjs";
 import { chromium } from "playwright-core";
 import { server } from "./fixture.mjs";
@@ -636,9 +636,10 @@ test("P22D · design, refine, approve and inspect a workflow through the scoped 
     (await snapshot()).projects.find((p) => p.repo === other).workflow,
     0,
   );
+  assert.ok(requests.every((payload) => assistantData(payload).scope === repo));
   assert.doesNotMatch(
     JSON.stringify(requests),
-    /unsent private thought|org\/payments|org\/analytics|Look for concurrency issues|src\/Invoices.cs|Evet, uygula|Step · Settle/,
+    /unsent private thought|org\/analytics|Evet, uygula|Step · Settle/,
   );
   assert.deepEqual(errors, []);
 });
