@@ -490,3 +490,260 @@ for (const mode of ["stop", "revoke", "settings", "discard"]) {
     },
   );
 }
+
+const replacement = { kind: "workflow", flow };
+const lowerLimit = {
+  kind: "project",
+  operation: { type: "runnerLimit", max: 2 },
+};
+const diagnosticsWarning = /untrusted run or problem details/i;
+
+function largeWorkflow(map) {
+  const count = map ? 32 : 5;
+  const id = (i) => "id" + String(i).padStart(map ? 62 : 2, "0");
+  const steps = Array.from({ length: count }, (_, i) => {
+    const next = i + 1 < count ? id(i + 1) : null;
+    return {
+      ...step,
+      id: id(i),
+      name: ("Gate " + i).padEnd(map ? 100 : 8, "x"),
+      instructions: map ? "Continue?" : "a".repeat(3000),
+      yes: next,
+      no: next,
+    };
+  });
+  return { entry: id(0), steps };
+}
+
+for (const view of ["workflow", "draft"]) {
+  for (const map of [true, false]) {
+    test(
+      "P25A · a clipped " +
+        view +
+        " " +
+        (map ? "map" : "read") +
+        " permits step edits and blocks full replacement",
+      async (t) => {
+        const api = await fixture(t);
+        const large = largeWorkflow(map);
+        const input = {};
+        if (view === "workflow") {
+          await api.call("workflows", { repo, version: 0, flow: large });
+        } else {
+          api.suggest("large", { kind: "workflow", flow: large });
+          const draft = await api.ask(repo, "large");
+          Object.assign(input, {
+            thread: draft.thread,
+            prior: draft.preview.id,
+          });
+        }
+        const intent = {
+          reply: "Replace",
+          ...(map ? { action: replacement } : { actions: [replacement] }),
+        };
+        rounds(
+          api,
+          "replace",
+          ...(map ? [] : [read(view), read("overview")]),
+          intent,
+        );
+        const error = await api.call(
+          path,
+          { ...input, message: "replace" },
+          400,
+        );
+        assert.match(
+          error.error,
+          /part of the workflow or draft.*context limit.*specific steps/i,
+        );
+        const data = assistantData(api.requests.at(-1));
+        assert.equal((map ? data[view] : data.results[0].data).truncated, true);
+        assert.equal(api.sql("select count(*) from assistant_changes"), "0");
+        rounds(api, "patch", read(view), {
+          reply: "Edit",
+          action: {
+            kind: "step",
+            name: large.entry,
+            fields: { name: "Edited" },
+          },
+        });
+        const { preview } = await api.call(
+          path,
+          { ...input, message: "patch" },
+          200,
+        );
+        assert.equal(preview.change.flow.steps[0].name, "Edited");
+        assert.deepEqual(
+          preview.change.flow.steps.map((s) => s.id),
+          large.steps.map((s) => s.id),
+        );
+        await api.apply(preview);
+        assert.equal(api.sql("select count(*) from assistant_changes"), "1");
+      },
+    );
+  }
+}
+
+test("P25A · run detail warnings cover all plan items, revisions and later independent approvals", async (t) => {
+  const api = await fixture(t);
+  api.sql(
+    "insert into runs(id,repo,number,request,state,result) values(90,'team/service',17,'hold','Waiting','Untrusted result')",
+  );
+  const actions = [
+    replacement,
+    lowerLimit,
+    { kind: "project", operation: { type: "cancelRun", id: 90 } },
+  ];
+  rounds(api, "prepare", read("runs", "overview"), {
+    reply: "Prepare",
+    actions,
+  });
+  const first = await api.call(path, { message: "prepare", run: 90 }, 200);
+  assert.equal(first.preview.groups.length, 2);
+  assert.doesNotMatch(JSON.stringify(first.preview), diagnosticsWarning);
+  const rename = (name) => ({
+    reply: "Revise",
+    action: { kind: "step", name: "gate", fields: { name } },
+  });
+  rounds(api, "review", read({ view: "run", id: 90 }), rename("Checked"));
+  const revise = (message, prior) =>
+    api.call(path, { message, thread: first.thread, prior }, 200);
+  const { preview } = await revise("review", first.preview.id);
+  assert.deepEqual(
+    preview.groups.map((g) => g.items.length),
+    [2, 1],
+  );
+  assert.match(preview.groups[1].reason, /cancel/i);
+  assert.equal(
+    preview.impact.warnings.filter((w) => diagnosticsWarning.test(w)).length,
+    1,
+  );
+  for (const item of preview.groups.flatMap((g) => g.items)) {
+    assert.equal(
+      item.impact.warnings.filter((w) => diagnosticsWarning.test(w)).length,
+      1,
+    );
+  }
+  for (let i = 0; i < 7; i++) await revise("question", preview.id);
+  api.responses.set("again", rename("Reviewed"));
+  const { preview: revised } = await revise("again", preview.id);
+  assert.ok(
+    revised.groups.every((g) =>
+      g.items.every((item) =>
+        item.impact.warnings.some((w) => diagnosticsWarning.test(w)),
+      ),
+    ),
+  );
+  await api.apply(preview, 409);
+  await api.apply(revised, 400, undefined, false);
+  const { next } = await api.apply(revised, 200);
+  assert.deepEqual(next.groups, revised.groups.slice(1));
+  assert.equal(api.sql("select state from runs where id=90"), "Waiting");
+  await api.apply(next, 400, undefined, false);
+  await api.apply(next);
+  assert.equal(api.sql("select state from runs where id=90"), "Cancelled");
+  assert.equal(api.sql("select count(*) from assistant_changes"), "3");
+});
+
+test("P25A · problem details in history trigger acknowledgement only while that context is present", async (t) => {
+  const api = await fixture(t);
+  api.sql(
+    "insert into problems(repo,code,detail) values ('team/service','network','Untrusted detail')",
+  );
+  rounds(api, "diagnose", read("problems"), { reply: "Network problem." });
+  const { thread } = await api.ask(repo, "diagnose");
+  api.suggest("limit", lowerLimit);
+  const { preview } = await api.ask(repo, "limit", 200, thread);
+  assert.equal(preview.impact.warnings.length, 1);
+  assert.match(preview.impact.warnings[0], diagnosticsWarning);
+  await api.apply(preview, 400, undefined, false);
+  for (let i = 0; i < 6; i++) await api.ask(repo, "question " + i, 200, thread);
+  const blocked = await api.call(
+    path,
+    { message: "limit", thread, prior: preview.id },
+    400,
+  );
+  assert.match(blocked.error, /Only workflow suggestions can be revised/);
+  await api.apply(preview, 400, undefined, false);
+  await api.call("changes/discard", { repo, id: preview.id });
+  const { preview: fresh } = await api.ask(repo, "limit", 200, thread);
+  assert.deepEqual(fresh.impact.warnings, []);
+  await api.apply(fresh, 204, undefined, false);
+});
+
+test("P25A · mask credential-shaped fields and values, while allowing questions about headers", async (t) => {
+  const api = await fixture(t);
+  const credentials = [
+    "ghp_example1234",
+    "github_pat_example1234",
+    "xoxb-fake-example",
+    "Bearer synthetic-example",
+    "AKIAEXAMPLE012345678",
+    "prefix_AKIAEXAMPLE012345678",
+    "eyJhbGciOiJIUzI1NiJ9.eyJ1c2VyIjoxfQ.signature",
+    "log.eyJhbGciOiJIUzI1NiJ9.eyJ1c2VyIjoxfQ.signature",
+    "Authorization: Basic aW52YWxpZDox",
+    "Authorization: unsafe",
+    '{"Authorization": "unsafe", "other": "example"}',
+  ];
+  const text = credentials.map((s) => "Output " + s).join("\n");
+  const data = Object.fromEntries(credentials.map((k) => [k, "secret field"]));
+  api.sql(`insert into runs(id,repo,number,request,state,result) values(90,'team/service',17,'hold','Waiting','${text}');
+    insert into step_outputs(run,data) values(90,'${JSON.stringify(data)}');`);
+  for (const value of credentials) await api.ask(repo, value, 400);
+  assert.equal(api.requests.length, 0);
+  const message = "Authorization: başlığını doğrula";
+  rounds(api, message, read({ view: "run", id: 90 }), { reply: text });
+  const result = await api.ask(repo, message);
+  assert.equal(api.requests[0].messages[0].content, message);
+  const record = assistantData(api.requests[1]).results[0].data;
+  assert.deepEqual(record.data, {});
+  assert.deepEqual(
+    record.result.split("\n"),
+    credentials.map(() => "[redacted]"),
+  );
+  assert.ok(result.reply.startsWith(record.result));
+  for (const value of credentials) {
+    assert.ok(!JSON.stringify(api.requests).includes(value));
+    assert.ok(!result.reply.includes(value));
+  }
+  api.suggest("bad key", {
+    kind: "step",
+    name: "gate",
+    fields: { outputs: { ghp_example1234: "string" } },
+  });
+  assert.match(
+    (await api.ask(repo, "bad key", 400)).error,
+    /sensitive or hidden/i,
+  );
+});
+
+test("P25A · short answers can clarify a question, and never approve a pending change", async (t) => {
+  const api = await fixture(t);
+  for (const answer of ["Evet!", "yes", "Tamam."]) {
+    api.responses.set("ask", { reply: "Lower the limit?" });
+    const { thread } = await api.ask(repo, "ask");
+    api.suggest(answer, lowerLimit);
+    const { preview } = await api.ask(repo, answer, 200, thread);
+    assert.ok(preview);
+    assert.equal(api.requests.at(-1).messages[0].content, answer);
+    assert.match(
+      assistantData(api.requests.at(-1)).history.at(-1).reply,
+      /Lower the limit/,
+    );
+    const count = api.requests.length;
+    for (const prior of [preview.id, undefined]) {
+      const reply = await api.call(
+        path,
+        { message: answer, thread, prior },
+        200,
+      );
+      assert.equal(reply.preview.id, preview.id);
+      assert.match(reply.reply, /Review change/);
+    }
+    assert.equal(api.requests.length, count);
+    assert.equal(api.sql("select count(*) from limits"), "0");
+    assert.equal(api.sql("select count(*) from assistant_changes"), "0");
+    await api.call("changes/discard", { repo, id: preview.id });
+  }
+});

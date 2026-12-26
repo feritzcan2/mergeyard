@@ -23,25 +23,68 @@ pub(super) struct History(VecDeque<Exchange>);
 struct Exchange {
     message: String,
     reply: String,
+    #[serde(skip)]
+    read_diagnostics: bool,
 }
 impl History {
+    pub(super) fn includes_diagnostics(&self) -> bool {
+        self.0.iter().any(|e| e.read_diagnostics)
+    }
+
     // Store only completed exchanges, never model requests, results or preview IDs.
-    pub(super) fn push(&mut self, message: &str, reply: &str) {
+    pub(super) fn push(&mut self, message: &str, reply: &str, read_diagnostics: bool) {
         if self.0.len() == 6 {
             self.0.pop_front();
         }
         self.0.push_back(Exchange {
             message: clip(message, 600),
             reply: clip(reply, 1000),
+            read_diagnostics,
         });
     }
+}
+
+// A question may mention a header by name. A supplied value or auth scheme
+// is sensitive even if the credential itself has no recognizable prefix.
+fn authorization_value(line: &str) -> bool {
+    line.match_indices("authorization").any(|(index, field)| {
+        let rest = line[index + field.len()..].trim_start_matches(['"', '\'', ' ', '\t']);
+        let Some(value) = rest.strip_prefix(':') else {
+            return false;
+        };
+        if value.trim_start().starts_with(['"', '\'']) {
+            return true;
+        }
+        let mut words = value.split_whitespace();
+        let Some(first) = words.next() else {
+            return false;
+        };
+        matches!(
+            first,
+            "basic" | "bearer" | "digest" | "token" | "negotiate" | "apikey"
+        ) || words.next().is_none()
+            || first.len() >= 20
+            || first
+                .bytes()
+                .any(|b| b.is_ascii_digit() || b"+/_=-".contains(&b))
+    })
+}
+
+// A credential can be part of a field name such as prefix_AKIA… .
+fn credential_token(token: &str) -> bool {
+    let has = |prefix: &str, min| {
+        token.match_indices(prefix).any(|(i, _)| {
+            token.len() - i >= min && (i == 0 || !token.as_bytes()[i - 1].is_ascii_alphanumeric())
+        })
+    };
+    has("sk-", 16) || has("akia", 8) || has("eyj", 6)
 }
 
 // Mask before any clipping, including names, output keys and prior replies.
 // A multiline key must stay hidden even when only its tail fits the context.
 pub(super) fn mask(text: &str, secrets: &[String]) -> String {
     let mut private = false;
-    let clean = text
+    let mut clean = text
         .split('\n')
         .map(|line| {
             let lower = line.to_ascii_lowercase();
@@ -69,7 +112,11 @@ pub(super) fn mask(text: &str, secrets: &[String]) -> String {
                 "api_key=",
                 "api-key:",
                 "api-key=",
-                "authorization:",
+                "accountkey=",
+                "sharedaccesssignature",
+                "github_pat_",
+                "ghp_",
+                "xoxb-",
                 "xoxp-",
                 "xoxa-",
                 "xoxs-",
@@ -80,14 +127,20 @@ pub(super) fn mask(text: &str, secrets: &[String]) -> String {
                 "ghs_",
                 "ghr_",
                 "glpat-",
+                "sk-ant-",
                 "sk-proj-",
                 "nrak-",
             ]
             .iter()
             .any(|key| compact.contains(key))
+                || lower.contains("private key")
+                || authorization_value(&lower)
+                || lower.match_indices("bearer").any(|(index, word)| {
+                    lower[index + word.len()..].starts_with(char::is_whitespace)
+                })
                 || lower
-                    .split(|c: char| !c.is_ascii_alphanumeric() && !matches!(c, '-' | '_'))
-                    .any(|token| token.starts_with("sk-") && token.len() >= 16)
+                    .split(|c: char| !c.is_ascii_alphanumeric() && !matches!(c, '-' | '_' | '.'))
+                    .any(credential_token)
                 || lower.split_whitespace().any(|word| {
                     word.split_once("://").is_some_and(|(_, url)| {
                         let authority = url.split('/').next().unwrap_or_default();
@@ -111,7 +164,10 @@ pub(super) fn mask(text: &str, secrets: &[String]) -> String {
         })
         .collect::<Vec<_>>()
         .join("\n");
-    workflow::inputs::redact(clean, secrets)
+    for secret in secrets {
+        clean = clean.replace(secret, "[redacted]");
+    }
+    clean
 }
 
 fn clip(text: &str, limit: usize) -> String {
@@ -131,29 +187,43 @@ fn clip(text: &str, limit: usize) -> String {
     format!("{}{marker}{}", &text[..head], &text[tail..])
 }
 
-fn scrub(value: &mut Value, secrets: &[String]) {
+fn scrub(value: &mut Value, secrets: &[String]) -> bool {
+    let mut cut = false;
     match value {
-        Value::String(s) => *s = clip(&mask(s, secrets), 5_000),
-        Value::Array(values) => values.iter_mut().for_each(|v| scrub(v, secrets)),
+        Value::String(s) => {
+            let clean = mask(s, secrets);
+            cut = clean.len() > 5_000;
+            *s = clip(&clean, 5_000);
+        }
+        Value::Array(values) => {
+            for v in values {
+                cut |= scrub(v, secrets);
+            }
+        }
         Value::Object(map) => map.retain(|key, v| {
             if key == "identity" || mask(key, secrets) != *key {
                 return false;
             }
-            scrub(v, secrets);
+            cut |= scrub(v, secrets);
             true
         }),
         _ => (),
     }
+    cut
 }
 
 // Keep the envelope valid JSON even for oversized, heavily escaped records.
-fn bounded(mut value: Value, limit: usize, secrets: &[String]) -> Value {
-    scrub(&mut value, secrets);
+// Track clipping independently of anything written inside an untrusted field.
+fn bounded(mut value: Value, limit: usize, secrets: &[String]) -> (Value, bool) {
+    let cut = scrub(&mut value, secrets);
     let text = value.to_string();
     if text.len() <= limit {
-        return value;
+        return (value, cut);
     }
-    json!({"truncated":true,"excerpt":clip(&text,(limit-64)/2)})
+    (
+        json!({"truncated":true,"excerpt":clip(&text,(limit-64)/2)}),
+        true,
+    )
 }
 
 #[derive(Deserialize)]
@@ -305,7 +375,7 @@ impl Turn<'_> {
         input: &Message,
         draft: Option<&Flow>,
         secrets: &[String],
-    ) -> Result<Answer> {
+    ) -> Result<(Answer, bool)> {
         let (version, saved, mut data) = self.checked(scope, input, |tx, history| {
             let (version, saved) = intent::saved_workflow(tx, &scope.repo)?;
             let mut data = json!({
@@ -336,9 +406,13 @@ impl Turn<'_> {
             }
             Ok((version, saved, data))
         })?;
+        let mut partial_workflow = false;
+        let mut read_diagnostics = false;
         for key in ["workflow", "draft", "selectedStep", "selectedRun"] {
             if let Some(item) = data.get_mut(key) {
-                *item = bounded(item.take(), 10_000, secrets);
+                let (value, cut) = bounded(item.take(), 10_000, secrets);
+                partial_workflow |= cut && key != "selectedRun";
+                *item = value;
             }
         }
         let history = &mut data["history"];
@@ -370,7 +444,16 @@ impl Turn<'_> {
                 server_reply(&input.message, &block).await?
             };
             let batch = match interpret(&response)? {
-                Response::Finish(answer) => return self.checked(scope, input, |_, _| Ok(answer)),
+                Response::Finish(answer) => return self.checked(scope, input, |_, _| {
+                    if partial_workflow && answer.action.iter().chain(&answer.actions)
+                        .any(|a| matches!(a, intent::Intent::Workflow { .. }))
+                    {
+                        return Err(Problem::invalid(
+                            "Assistant only received part of the workflow or draft because it exceeded the context limit. It cannot safely replace the whole workflow. Ask for edits to specific steps instead."
+                        ));
+                    }
+                    Ok((answer, read_diagnostics))
+                }),
                 Response::Read(batch) if round < ROUNDS => batch,
                 _ => {
                     return Err(Problem::invalid(
@@ -394,11 +477,19 @@ impl Turn<'_> {
                     }
                     let remaining = MAX_CONTEXT
                         .saturating_sub(data.to_string().len() + query.to_string().len() + 1024);
+                    let workflow = matches!(
+                        request,
+                        Read::Workflow {} | Read::Draft {} | Read::Step { .. }
+                    );
                     let item = if remaining < 512 {
+                        partial_workflow |= workflow;
                         json!({"error":"Context limit. Use available results."})
                     } else {
-                        let result =
+                        let (result, cut) =
                             bounded(source.read(&request)?, remaining.min(MAX_RESULT), secrets);
+                        partial_workflow |= cut && workflow;
+                        read_diagnostics |=
+                            matches!(request, Read::Run { .. } | Read::Problems { .. });
                         json!({"request":query,"data":result})
                     };
                     data["results"].as_array_mut().unwrap().push(item);
