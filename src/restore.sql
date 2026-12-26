@@ -29,6 +29,8 @@ DELETE FROM problems WHERE code='runner-docker';
 DELETE FROM retired;
 UPDATE limits SET peak=0;
 UPDATE first_trials SET digest='archived-' || digest WHERE accepted IS NOT NULL AND digest NOT LIKE 'archived-%';
+-- Keep the Assistant audit trail, but do not transfer review grants to a new installation.
+DROP TABLE IF EXISTS reviewed_flows;
 UPDATE runs SET state='Superseded', updated=unixepoch(),
     result=coalesce(result || char(10), '') || 'Stopped during database restore. Check the original installation before starting a new run.'
     WHERE state IN ('Queued','Preparing','Reviewing','Waiting','Trial ready','Awaiting approval');
