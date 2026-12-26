@@ -8,7 +8,7 @@
 |---|---|---|
 | Agent | Kim yapacak? | Kimlik, ad, sürüm, model, kalıcı uzmanlık talimatı, azami izinler ve yol kapsamı |
 | Prompt | Bu sefer ne yapacak? | AI adımının görev metni. Başarı ölçütü ayrı gösterilir. |
-| Task | Bu görevi tekrar kullanacak mıyım? | Adım içinde yazılır. Save step ile ortak tanıma bağlanabilir. Bağımsız Task kimliği ve zorunlu kayıt akışı yok. |
+| Task | Bu görevi tekrar kullanacak mıyım? | Adım içinde yazılır. Assistant üzerinden ortak tanıma bağlanabilir. Bağımsız Task kimliği ve zorunlu kayıt akışı yok. |
 | Tools | Hangi kaynağa, hangi işlem için erişebilir? | Motorun sunduğu sınırlı yetenekler. Bağlantı anahtarları sunucuda kalır. |
 | Runner | Komut nerede çalışır? | Proje ayarı. İlk yöntem Lima VM. İşin gereksinimi desteklenmezse açıklama gösterilir. |
 | Trigger | Ne zaman ve hangi kapsamda başlar? | Olay türü, proje filtresi, giriş adımı. PR değişikliği, merge, Slack talebi veya elle başlatma için uygun girdiler. |
@@ -16,12 +16,13 @@
 | Workflow | Adımlar nasıl bağlanıyor? | Değişmez sürüm, tetikleyiciler, adımlar ve bağlantılar |
 | Run | Ne oldu? | Bir tetiklenmenin çalışma kaydı. İlgili adımlar aynı zincirde gösterilir. Aynı adımın her denemesi ayrı izlenir. |
 
-## Editör
+## Assistant ile workflow oluşturma
 
-- Workspace altında Runs, Problems, Requests, Workflows ve Projects. Yönetim altında Agents, Members, Connections ve Health. Rolün erişemediği sayfalar gizli. Proje seçimi korunur. Runner ve proje izinleri Projects içindedir.
-- Boş akış tetikleyici seçimiyle başlar. İlk adım ve sonraki her bağlantıda aynı ekleme menüsü kullanılır. Kullanıcı yeni bir tür veya Saved steps seçebilir. Hazır bir PR sırası eklenmez.
-- Akış üzerinde ad, tür, AI ise Agent adı, durum ve bağlantılar görünür. Ayrıntılar seçili adımın sağ panelinde açılır. Önce gerekli alanlar gelir. Retry ve girdi ayrıntıları isteğe bağlıdır. Dar ekranda aynı panel tek sütun açılır.
-- AI seçilince kullanıcı Agent seçer veya yerinde oluşturur, görevi ve başarı ölçütünü yazar, girdileri seçer. İzin özeti kapalı yeteneğin nedenini açıklar. Yönetici önizlemesi gerçek çağrıyla aynı hazırlayıcıyı kullanır. Girdi henüz yoksa yer tutucu olduğu belirtilir. Kimlik bilgileri hiçbir önizlemeye girmez.
+- Workspace altında Runs, Problems, Requests, Workflow ve Projects var. Yönetim altında Agents, Members, Connections ve Health yer alır. Proje seçimi korunur. Runner ve proje izinleri Projects içindedir.
+- 26 Aralık kullanıcı kararıyla workflow oluşturma ve değiştirme yalnız proje Assistant'ıyla konuşarak yapılır. Boş ekranda kullanıcı istediği tetikleyiciyi ve davranışı anlatır. Önceden belirlenmiş adım sırası, elle adım ekleme, bağlantı düzenleme veya workflow kaydetme formu yoktur.
+- Akış salt okunur gösterilir. İki tetikleyici, adımlar, Agent, görev, izinler, sonuçlar, bağlantılar ve sınırlı tekrarlar incelenebilir. Bir adım seçilerek konuşma o adıma bağlanabilir. Dar ekranda da aynı panel kullanılır.
+- Asistan yeni akış, yeni adım, bir adımı düzenleme veya kaldırma, tetikleyici, bağlantı, önceki sonuçları kullanma, Agent ve kayıtlı adım bağlama gibi istekleri önizlemeye çevirir. Tam değiştirmede kaldırılanlar ve atlanabilecek onaylar belirtilir. Yönetici öneriyi konuşarak düzeltir, sonra uygulamayı onaylar. Hiçbir sohbet mesajı insan onayını ya da ilk deneme kabulünü veremez.
+- Kimlik ve sürüm çözümlemesi sunucuda yapılır. Modelin kapsamına girmeyen proje veya kütüphane verisini kullanıcıdan JSON olarak yazması istenmez. Taslağın değişiklik özeti, etkilediği projeler, çalıştıracağı komutlar ve deneme gereksinimleri yöneticiye gösterilir.
 - Karar veren adımlarda Yes ve No, tek sonuçlu adımda Next, terminal adımda bitiş gösterilir. Bağlantı boşsa o dal biter. Teknik hata Problems'a gider ve No dalını tetiklemez. Bekleme süre dolana kadar kalıcıdır. No üzerinden tek sınırlı düzeltme dönüşü 1–3 kez çalışabilir. Teknik tekrar bütçesi ayrıdır.
 - Kaydetme ve etkinleştirme ayrıdır. Yeni veya anlamı değişmiş adım ilk gerçek denemeden geçer. Model, uzmanlık, görev, izin, girdi, komut ve hedef değişikliği denemeyi yeniler. Yalnız görsel konum veya görünen ad bunu gerektirmez. Trial dış yazım yapmaz ve grafı ilerletmez. Dış işlem adımlarında alıcı ve içerik önizlenir.
 
@@ -61,7 +62,7 @@ Girdiler adım kimlikleriyle seçilir. Kaynak aynı akışta önce çalışmış
 1. P21A. Mevcut Agent enum'u StepKind olur. Agents tablosu kimlik, ad, sürüm ve gövde tutar. Güncelleme beklenen sürümle yapılır. Saved steps mevcut profiles üzerinden çalışır. Ortak tanımda yönlendirme, yayın, bağlama özel girdi kimlikleri ve kimlik bilgileri bulunmaz.
 2. P21B. Workflow kaydında seçilen Agent'ın sürümü sunucuda doğrulanır ve içerik kopyası sabitlenir. Ortak Agent veya kayıtlı adımı değiştirince tüm bağlı projeler aynı işlemde güncellenir. Motor her bağlı workflow için yeni sürüm kaydeder. Kullanıcı ayrıca güncelleme yapmaz. Başlamış zincirler ilk sürümle tamamlanır. Kullanımdaki kayıt silinemez. Acil yetki iptali güncel politikayla uygulanır. Mevcut MergeYard kayıtları okunabilir kalır. Eski ürün verisi içeri alınmaz.
 3. P21C. Tipli girişler, ortak prompt hazırlayıcı, yetki doğrulaması, deneme kapısı ve AI gerektirmeyen türler. Adım adı, proje, model adı veya örnek sıra üzerinden özel yönlendirme yapılmaz.
-4. P21D. Mac ve web ortak editörü, Agents ve Saved steps, görünür sürüm farkı, önizleme ve zincir görünümü. Her dilim aynı mimari Fable oturumunda incelenir. Görsel tasarım aynı tasarım Fable oturumuyla sürdürülür.
+4. P21D. Mac ve web ortak akış görünümü, Agents ve Saved steps, görünür sürüm farkı, önizleme ve zincir görünümü. Her dilim aynı mimari Fable oturumunda incelenir. Görsel tasarım aynı tasarım Fable oturumuyla sürdürülür.
 
 ## Kabul
 
@@ -88,4 +89,4 @@ Kullanıcı kararıyla Assistant seçili projeyi ve ortak kütüphaneleri yönet
 
 ### Mesaj sınırı
 
-Bir yönetici Gönder'i seçtiğinde model sağlayıcısı yalnız o mesajı ve sabit işlem tarifini alır. Her mesaj kendi başına yorumlanır. Proje ve kütüphane kayıtları, önceki mesajlar ve bağlı projelerin adları bu çağrıya eklenmez. Yönetici tam adları kullanır. Sunucu erişim kapsamını belirler, adları kimliklere çevirir ve değişikliği hesaplar. Yönetici etki listesini doğrudan sunucudan görür. Proje ve ortak kayıtların özetleri de yerelde oluşturulur. Sonraki bir adımın onaylanan görev gereği PR verisini model sağlayıcısına göndermesi kendi ayrı kurallarına tabidir.
+Bir yönetici Gönder'i seçtiğinde model sağlayıcısı yalnız o mesajı ve sabit işlem tarifini alır. Seçilen adımı, önceki öneriyi ve kayıt sürümlerini sunucu yerelde yorumlar. Proje ve kütüphane kayıtları, önceki mesajlar ve bağlı projelerin adları bu çağrıya eklenmez. Yönetici tam adları kullanır. Sunucu erişim kapsamını belirler, adları kimliklere çevirir ve değişikliği hesaplar. Yönetici etki listesini doğrudan sunucudan görür. Proje ve ortak kayıtların özetleri de yerelde oluşturulur. Sonraki bir adımın onaylanan görev gereği PR verisini model sağlayıcısına göndermesi kendi ayrı kurallarına tabidir.

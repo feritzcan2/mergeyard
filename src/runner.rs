@@ -93,9 +93,20 @@ impl Store {
         self.command(request, old.as_deref())
     }
     fn command(&self, request: Request, stopped_vm: Option<&str>) -> rusqlite::Result<Option<i64>> {
-        let trial = request.trial;
         let mut db = self.0.lock().unwrap();
         let tx = db.transaction()?;
+        let out = Self::command_in(&tx, request, stopped_vm)?;
+        if out.is_some() {
+            tx.commit()?;
+        }
+        Ok(out)
+    }
+    pub(crate) fn command_in(
+        tx: &rusqlite::Transaction<'_>,
+        request: Request,
+        stopped_vm: Option<&str>,
+    ) -> rusqlite::Result<Option<i64>> {
+        let trial = request.trial;
         if !tx.query_row(
             "SELECT EXISTS(SELECT 1 FROM projects WHERE repo=?)",
             [&trial.repo],
@@ -154,15 +165,23 @@ impl Store {
         if request.docker {
             tx.execute("INSERT INTO docker_jobs VALUES(?)", [id])?;
         }
-        tx.commit()?;
         Ok(Some(id))
     }
     pub fn limit(&self, repo: &str, max: u32) -> rusqlite::Result<()> {
         let mut db = self.0.lock().unwrap();
         let tx = db.transaction()?;
-        tx.execute("INSERT INTO limits(repo,maximum) VALUES(?,?) ON CONFLICT(repo) DO UPDATE SET maximum=excluded.maximum",params![repo,max])?;
+        Self::limit_in(&tx, repo, max)?;
         tx.execute("INSERT INTO events(run) VALUES(NULL)", [])?;
         tx.commit()
+    }
+    pub(crate) fn limit_in(
+        tx: &rusqlite::Transaction<'_>,
+        repo: &str,
+        max: u32,
+    ) -> rusqlite::Result<()> {
+        tx.execute("INSERT INTO limits(repo,maximum) VALUES(?,?) ON CONFLICT(repo) DO UPDATE SET maximum=excluded.maximum",params![repo,max])?;
+        tx.execute("INSERT INTO limit_revisions(repo,version) VALUES(?,1) ON CONFLICT(repo) DO UPDATE SET version=version+1",[repo])?;
+        Ok(())
     }
     fn machines(&self, busy: bool) -> rusqlite::Result<Vec<String>> {
         let db = self.0.lock().unwrap();

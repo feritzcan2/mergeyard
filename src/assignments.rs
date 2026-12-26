@@ -8,17 +8,27 @@ use serde_json::{Value, json};
 #[derive(Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct Assignment {
-    repo: String,
-    number: u32,
-    key: String,
-    question: String,
-    version: Option<i64>,
-    step: Option<String>,
+    pub(crate) repo: String,
+    pub(crate) number: u32,
+    pub(crate) key: String,
+    pub(crate) question: String,
+    pub(crate) version: Option<i64>,
+    pub(crate) step: Option<String>,
 }
 impl Store {
     fn assign(&self, a: &Assignment) -> rusqlite::Result<Option<i64>> {
         let mut conn = self.0.lock().unwrap();
         let tx = conn.transaction()?;
+        let out = Self::assign_in(&tx, a)?;
+        if out.is_some() {
+            tx.commit()?;
+        }
+        Ok(out)
+    }
+    pub(crate) fn assign_in(
+        tx: &rusqlite::Transaction<'_>,
+        a: &Assignment,
+    ) -> rusqlite::Result<Option<i64>> {
         let (kind, title, context) = match (&a.step, a.version) {
             (Some(id), Some(version)) if a.number == 0 => {
                 let step=tx.query_row("SELECT j.value FROM workflows w,json_each(w.body,'$.steps') j WHERE w.repo=? AND w.version=? AND json_extract(j.value,'$.id')=?",params![a.repo,version,id],|r|r.get::<_,String>(0)).optional()?;
@@ -42,7 +52,6 @@ impl Store {
             "INSERT INTO assignments VALUES(?,?,?,?,?,?)",
             params![id, kind, a.question, a.version, a.step, context],
         )?;
-        tx.commit()?;
         Ok(Some(id))
     }
     pub fn assignment(&self, id: i64) -> rusqlite::Result<Option<(String, Option<String>)>> {
@@ -61,11 +70,7 @@ pub async fn create(
     State(app): State<App>,
     Json(data): Json<Assignment>,
 ) -> Result<Json<Value>, StatusCode> {
-    if !crate::projects::valid_repo(&data.repo)
-        || !(8..=128).contains(&data.key.len())
-        || data.question.trim().is_empty()
-        || data.question.len() > 4000
-    {
+    if !data.valid() {
         return Err(StatusCode::BAD_REQUEST);
     }
     let id = app
@@ -74,4 +79,13 @@ pub async fn create(
         .map_err(|_| StatusCode::INTERNAL_SERVER_ERROR)?
         .ok_or(StatusCode::CONFLICT)?;
     Ok(Json(json!({"id":id})))
+}
+
+impl Assignment {
+    pub(crate) fn valid(&self) -> bool {
+        crate::projects::valid_repo(&self.repo)
+            && (8..=128).contains(&self.key.len())
+            && !self.question.trim().is_empty()
+            && self.question.len() <= 4000
+    }
 }

@@ -223,9 +223,14 @@ pnpm check, 13 Rust, 30 Node, 4 Chrome geçti. Doğrudan kayıt, iki yönetici, 
 ### P22 · Proje asistanı
 
 - [x] A. Yalnız seçili proje bağlamı, ortak kütüphaneler, workflow değişiklikleri, cihaz ve sürüm denetimleri.
-- [ ] B. Proje ayarları, runner, denemeler ve iş yönetimi için ortak kayıt ve önizleme.
-- [ ] C. Masaüstü ve web paneli, etki gösterimi, kapsam ve onay testleri.
+- [x] B. Proje ayarları, runner, denemeler ve iş yönetimi için ortak kayıt ve önizleme.
+- [ ] C. Workflow yalnız Assistant ile konuşarak oluşturulur. Devam mesajı ve seçili adım yerelde çözülür. Elle ekleme ve düzenleme kaldırılır.
+- [ ] D. Masaüstü ve web paneli, etki gösterimi, kapsam, onay ve dar ekran testleri.
 
 P22A · Fable 9b54e893-8a83-4640-8f5f-1a01f91a37df. Yönetici mesajını yorumlayan sağlayıcı yalnız sabit yönergeyi ve o anda girilen mesajı alır. Proje, önceki mesajlar, tanımlar ve değişiklik kapsamı sunucuda kalır. Yeni bir adım girilen dala eklenirken eski hedef korunur. Silme, tetikleyici, bağlantı ve tam akış değişiklikleri ayrı biçimde gösterilir. Aşılan onay veya bekleme adıyla belirtilir. Yönetici kabulü olmadan uygulama yoktur. Agent, kayıtlı adım, workflow ve tek adım işlemleri P21D kayıt yolunu kullanır.
 
 pnpm check ve 14 odaklı servis testi geçti. 6 asistan testi yerel sağlayıcı taklidiyle giden mesajın tam içeriğini, kapsamı, ikinci cihazı, geç gelen yanıtı, ortak düzenleme ve silmeyi, sürüm çakışmasını, onay tekrarını ve hedef değiştirme girişimlerini sınadı. Gerçek sağlayıcıya mesaj gönderilmedi.
+
+P22B · Fable e264b76c-b8dc-4274-9842-9e5aa533e430. Yönetici onayından sonra izleme, yayın, geliştirici listeleri, taslak izinleri, runner sınırı ve sabit kurulum, adım denemesi, manuel iş, iptal ve tekrar deneme mevcut kayıt işlevlerinden geçer. Liste düzenlemeleri ad ve yol bazında yapılır. Önceki ve yeni liste, işlemden etkilenen işler ve modelin oluşturduğu metinler önizlemeye girer. İlk sonuç ve insan onayını Assistant veremez.
+
+İlk turda pnpm check, 13 Rust ve 39 Node geçti. Fable düzeltmelerinden sonra pnpm check ve 10 asistan testi geçti. Kurulumun önizlemesi veritabanında veya kuyrukta bir iş bırakmadı. 26 Aralık kullanıcı kararıyla önceki elle adım ekleme tasarımı iptal edildi. Akışı düzenleme konuşmaya taşınır. Acil durdurma ve insan onayları sağlayıcıya bağlı kalmaz.

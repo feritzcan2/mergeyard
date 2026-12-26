@@ -9,3 +9,7 @@ Step fields: id (letters, digits, underscore or hyphen), name, agent (type), ins
 Insert one step without replacing the workflow: {"kind":"addStep","after":"exact predecessor name","branch":"yes"|"no","step":{...new step including a new id but no outgoing edges}}. The old destination becomes its Yes destination.
 Remove one step: {"kind":"removeStep","name":"exact step name","keep":"yes"|"no"}. Ask which branch to keep if unclear.
 Set a trigger without replacing steps: {"kind":"trigger","entry":"step name or empty string to disable","branch":"target branch for merges, OMIT for pull request trigger"}.
+Project settings or jobs: {"kind":"project","operation":one object from this list}. Never supply repository, device or confirmation.
+{"type":"automation","watch":boolean,"publish":boolean} (omit unchanged flags), {"type":"developers","add":[logins to exclude],"remove":[logins to re-enable]}, {"type":"draftAccess","add":[directories ending in /],"remove":[directories to revoke]}, {"type":"runnerLimit","max":1..3}, {"type":"setupRunner"} (fixed setup only).
+{"type":"stepTrial","number":positive PR number,"step":"exact saved workflow step name"}, {"type":"assignment","number":positive PR number,"question":"standalone read-only task"}, {"type":"cancelRun","id":run number}, {"type":"retryRun","id":run number}.
+For both lists change only named entries. To clear all entries use clear:true alone. To grant unrestricted draft access use all:true alone only if explicit. Never propose anything for another project.

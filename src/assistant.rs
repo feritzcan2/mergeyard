@@ -2,6 +2,7 @@
 //! vocabulary is translated locally against one project, never a global snapshot.
 //! Do not add a project name, conversation history or a tool callback to ask().
 mod intent;
+pub(crate) mod project;
 use crate::{
     Access, App,
     changes::{self, Change, Impact, Problem, Project, Result},
@@ -49,6 +50,7 @@ pub type Conversations = Arc<Mutex<HashMap<(String, String), Conversation>>>;
 pub(crate) struct Scope {
     pub repo: String,
     guard: String,
+    pub reworded: bool,
 }
 impl Scope {
     fn capture(db: &Connection, repo: &str) -> Result<Self> {
@@ -59,6 +61,7 @@ impl Scope {
             coalesce((SELECT max(revision) FROM scopes WHERE repo=p.repo),1),
             coalesce((SELECT version FROM draft_policy WHERE repo=p.repo),0),
             coalesce((SELECT maximum FROM limits WHERE repo=p.repo),3),
+            coalesce((SELECT version FROM limit_revisions WHERE repo=p.repo),0),
             (SELECT json_group_array(json_array(id,version)) FROM (SELECT id,version FROM agents ORDER BY id)),
             (SELECT json_group_array(json_array(name,version)) FROM (SELECT name,version FROM profiles ORDER BY name)),
             (SELECT coalesce(max(rowid),0) FROM connection_log))
@@ -67,6 +70,7 @@ impl Scope {
         Ok(Self {
             repo: repo.into(),
             guard: fingerprint(&versions),
+            reworded: false,
         })
     }
     pub fn check(&self, db: &Connection) -> Result<()> {
@@ -79,6 +83,23 @@ impl Scope {
     }
 }
 
+fn generated(value: &Value, message: &str) -> bool {
+    match value {
+        Value::Array(values) => values.iter().any(|v| generated(v, message)),
+        Value::Object(object) => object.iter().any(|(key, v)| {
+            if matches!(
+                key.as_str(),
+                "question" | "instructions" | "criteria" | "expertise"
+            ) {
+                v.as_str()
+                    .is_some_and(|s| !s.is_empty() && !message.contains(s))
+            } else {
+                generated(v, message)
+            }
+        }),
+        _ => false,
+    }
+}
 fn protected(value: &Value, secrets: &[String]) -> bool {
     match value {
         Value::String(s) => {
@@ -140,7 +161,7 @@ pub async fn respond(
             "Remove credentials and hidden control characters from the message.",
         ));
     }
-    let scope = {
+    let mut scope = {
         let mut db = app.db.0.lock().unwrap();
         let tx = db.transaction()?;
         changes::verify_admin(&tx, &actor.device)?;
@@ -174,7 +195,11 @@ pub async fn respond(
             .unwrap()
             .remove(&(actor.device.clone(), Some(repo.clone())));
     }
-    let answer = interpret(input.message).await?;
+    let answer = interpret(input.message.clone()).await?;
+    scope.reworded = answer
+        .action
+        .as_ref()
+        .is_some_and(|action| generated(&json!(action), &input.message));
     let mut reply = redact(answer.reply, &secrets);
     let mut suggestion = {
         let mut db = app.db.0.lock().unwrap();
@@ -399,6 +424,14 @@ pub fn record(tx: &Transaction<'_>, device: &str, repo: &str, change: &Change) -
             )?,
         ),
         Change::Workflow { version, .. } => ("workflow", repo, version + 1),
+        Change::Project { operation, audit } => {
+            let kind = json!(operation);
+            tx.execute(
+                "INSERT INTO assistant_changes(device,repo,kind,target,version) VALUES(?,?,?,?,?)",
+                params![device, repo, kind["type"].as_str(), audit.0, audit.1],
+            )?;
+            return Ok(());
+        }
     };
     tx.execute(
         "INSERT INTO assistant_changes(device,repo,kind,target,version) VALUES(?,?,?,?,?)",

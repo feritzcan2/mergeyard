@@ -59,6 +59,8 @@ pub struct Impact {
     pub profiles: Vec<String>,
     pub active: i64,
     pub warnings: Vec<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub lists: Option<[Vec<String>; 2]>,
     // Pin dependencies that are not edited directly, such as a saved step's
     // selected agent. Never give these internal guards to the model.
     #[serde(skip)]
@@ -78,6 +80,7 @@ impl Impact {
         self.projects == other.projects
             && self.profiles == other.profiles
             && self.warnings == other.warnings
+            && self.lists == other.lists
             && self.dependencies == other.dependencies
     }
     pub fn project(&mut self, tx: &Transaction<'_>, project: Project) -> Result<()> {
@@ -91,6 +94,12 @@ impl Impact {
 #[derive(Deserialize, Serialize)]
 #[serde(tag = "kind", rename_all = "camelCase", deny_unknown_fields)]
 pub enum Change {
+    #[serde(skip_deserializing)]
+    Project {
+        operation: assistant::project::Operation,
+        #[serde(skip)]
+        audit: (String, Option<i64>),
+    },
     Agent(agents::Edit),
     SavedStep(Box<ProfileEdit>),
     Workflow {
@@ -104,6 +113,7 @@ pub enum Change {
 impl Change {
     pub(crate) async fn validate(&mut self, app: &App) -> Result<()> {
         match self {
+            Self::Project { .. } => Ok(()),
             Self::Agent(edit) => edit.validate(app).await,
             Self::SavedStep(edit) => edit.normalize(),
             Self::Workflow { version, flow, .. } => {
@@ -127,6 +137,11 @@ impl Change {
         impact: &mut Impact,
     ) -> Result<()> {
         let agent = match self {
+            Self::Project { operation, audit } => {
+                let scope = scope.ok_or_else(Problem::forbidden)?;
+                *audit = operation.stage(tx, &scope.repo, impact)?;
+                return Ok(());
+            }
             Self::Agent(edit) => {
                 edit.write(tx, impact)?;
                 edit.id.as_deref()
@@ -191,6 +206,9 @@ fn transact(
         scope.check(&tx)?;
     }
     change.stage(&tx, scope, &mut impact)?;
+    if scope.is_some_and(|s| s.reworded) {
+        impact.warnings.push("The assistant drafted or reworded text. Read the full instructions, question or script before applying.".into());
+    }
     if commit
         && expected.is_none()
         && (!impact.projects.is_empty()

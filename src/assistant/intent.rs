@@ -5,10 +5,10 @@ use crate::{
     workflow::{Flow, Step},
 };
 use rusqlite::{OptionalExtension, Transaction};
-use serde::Deserialize;
+use serde::{Deserialize, Serialize};
 use serde_json::{Map, Value, json};
 
-#[derive(Deserialize, PartialEq)]
+#[derive(Serialize, Deserialize, PartialEq)]
 #[serde(rename_all = "camelCase")]
 pub enum Mode {
     Create,
@@ -16,7 +16,7 @@ pub enum Mode {
     Remove,
 }
 
-#[derive(Deserialize)]
+#[derive(Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub enum View {
     Overview,
@@ -25,9 +25,12 @@ pub enum View {
     Workflow,
 }
 
-#[derive(Deserialize)]
+#[derive(Serialize, Deserialize)]
 #[serde(tag = "kind", rename_all = "camelCase", deny_unknown_fields)]
 pub enum Intent {
+    Project {
+        operation: super::project::Operation,
+    },
     AddStep {
         after: String,
         branch: Branch,
@@ -63,7 +66,7 @@ pub enum Intent {
         fields: Option<Map<String, Value>>,
     },
 }
-#[derive(Deserialize)]
+#[derive(Serialize, Deserialize)]
 #[serde(rename_all = "lowercase")]
 pub enum Branch {
     Yes,
@@ -77,7 +80,7 @@ impl Branch {
         }
     }
 }
-fn index(flow: &Flow, name: &str) -> Result<usize> {
+pub(super) fn index(flow: &Flow, name: &str) -> Result<usize> {
     let mut found = flow
         .steps
         .iter()
@@ -99,7 +102,7 @@ fn invalid() -> Problem {
     Problem::invalid("Check the suggested fields, step type and exact name. Nothing was changed.")
 }
 
-fn workflow(tx: &Transaction<'_>, repo: &str) -> Result<(i64, Option<Flow>)> {
+pub(super) fn workflow(tx: &Transaction<'_>, repo: &str) -> Result<(i64, Option<Flow>)> {
     let item = tx
         .query_row(
             "SELECT version,body FROM workflows WHERE repo=? ORDER BY version DESC LIMIT 1",
@@ -199,6 +202,18 @@ impl Intent {
         reply: &mut String,
     ) -> Result<Option<Change>> {
         let change = match self {
+            Self::Project { mut operation } => {
+                if let super::project::Operation::Automation { watch, publish } = &mut operation {
+                    let (enabled,live)=tx.query_row("SELECT coalesce(a.enabled,0),p.publish FROM projects p LEFT JOIN policies a USING(repo) WHERE p.repo=?",[repo],|r|Ok((r.get::<_,bool>(0)?,r.get::<_,bool>(1)?)))?;
+                    let next = watch.unwrap_or(enabled);
+                    *watch = Some(next);
+                    *publish = Some(publish.unwrap_or(next && live));
+                }
+                Change::Project {
+                    operation,
+                    audit: Default::default(),
+                }
+            }
             Self::Inspect { view } => {
                 *reply = describe(tx, repo, view)?;
                 return Ok(None);

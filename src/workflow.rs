@@ -678,11 +678,11 @@ async fn record_answer(
 #[derive(Deserialize)]
 pub struct StepTrial {
     #[serde(flatten)]
-    trial: crate::store::Trial,
-    version: i64,
-    step: String,
+    pub(crate) trial: crate::store::Trial,
+    pub(crate) version: i64,
+    pub(crate) step: String,
     #[serde(default)]
-    approve: bool,
+    pub(crate) approve: bool,
 }
 pub async fn trial(
     State(app): State<App>,
@@ -702,6 +702,16 @@ impl Store {
     fn trial_step(&self, data: StepTrial) -> rusqlite::Result<Option<i64>> {
         let mut db = self.0.lock().unwrap();
         let tx = db.transaction()?;
+        let out = Self::trial_step_in(&tx, data)?;
+        if out.is_some() {
+            tx.commit()?;
+        }
+        Ok(out)
+    }
+    pub(crate) fn trial_step_in(
+        tx: &rusqlite::Transaction<'_>,
+        data: StepTrial,
+    ) -> rusqlite::Result<Option<i64>> {
         let t = data.trial;
         let Some(body) = tx
             .query_row(
@@ -735,8 +745,7 @@ impl Store {
             return tx.query_row("SELECT id FROM runs JOIN bindings ON run=id WHERE request=? AND repo=? AND number=? AND workflow=? AND step=? AND id NOT IN(SELECT run FROM automatic)",params![t.key,t.repo,t.number,data.version,step.id],|r|r.get(0)).optional();
         }
         let id = tx.last_insert_rowid();
-        bind(&tx, id, data.version, None, step)?;
-        tx.commit()?;
+        bind(tx, id, data.version, None, step)?;
         Ok(Some(id))
     }
 }

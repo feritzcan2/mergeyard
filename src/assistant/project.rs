@@ -1,0 +1,369 @@
+//! Project operations share the existing handlers' transaction bodies.
+//! Preview rolls back, so workers cannot observe or claim a prospective job.
+use super::intent;
+use crate::{
+    assignments::Assignment,
+    changes::{Impact, Problem, Result},
+    projects::{DraftPolicy, Project},
+    publication::Policy,
+    runner::Request,
+    store::{Store, Trial},
+    workflow::{self, StepTrial},
+};
+use rusqlite::{OptionalExtension, Transaction, params};
+use serde::{Deserialize, Serialize};
+
+#[derive(Deserialize, Serialize)]
+#[serde(tag = "type", rename_all = "camelCase", deny_unknown_fields)]
+pub enum Operation {
+    Automation {
+        watch: Option<bool>,
+        publish: Option<bool>,
+    },
+    Developers {
+        #[serde(default)]
+        add: Vec<String>,
+        #[serde(default)]
+        remove: Vec<String>,
+        #[serde(default)]
+        clear: bool,
+    },
+    DraftAccess {
+        #[serde(default)]
+        all: bool,
+        #[serde(default)]
+        add: Vec<String>,
+        #[serde(default)]
+        remove: Vec<String>,
+        #[serde(default)]
+        clear: bool,
+    },
+    RunnerLimit {
+        max: u32,
+    },
+    SetupRunner {},
+    StepTrial {
+        number: u32,
+        step: String,
+    },
+    Assignment {
+        number: u32,
+        question: String,
+    },
+    CancelRun {
+        id: i64,
+    },
+    RetryRun {
+        id: i64,
+    },
+}
+
+fn missing() -> Problem {
+    Problem::conflict(
+        "This operation is unavailable in the selected project. Refresh and check its current state.",
+    )
+}
+fn invalid() -> Problem {
+    Problem::invalid("Check the proposed project settings or job parameters.")
+}
+fn key() -> String {
+    uuid::Uuid::new_v4().to_string()
+}
+
+fn adjust(old: &[String], add: &[String], remove: &[String], clear: bool) -> Result<Vec<String>> {
+    if clear && (!add.is_empty() || !remove.is_empty())
+        || remove.iter().any(|v| !old.contains(v) || add.contains(v))
+    {
+        return Err(invalid());
+    }
+    let mut next = if clear {
+        vec![]
+    } else {
+        old.iter()
+            .filter(|v| !remove.contains(v))
+            .cloned()
+            .collect()
+    };
+    for v in add {
+        if !next.contains(v) {
+            next.push(v.clone());
+        }
+    }
+    if next == old {
+        return Err(Problem::invalid("These settings are already in effect."));
+    }
+    Ok(next)
+}
+impl Operation {
+    /// Returns only an audit target and revision. No question, script or reply
+    /// is copied into the audit log.
+    pub fn stage(
+        &self,
+        tx: &Transaction<'_>,
+        repo: &str,
+        impact: &mut Impact,
+    ) -> Result<(String, Option<i64>)> {
+        let version = match self {
+            Self::Automation { watch, publish } => {
+                let (enabled,live,revision)=tx.query_row("SELECT coalesce(a.enabled,0),p.publish,coalesce(a.version,0) FROM projects p LEFT JOIN policies a USING(repo) WHERE p.repo=?",[repo],
+                    |r|Ok((r.get::<_,bool>(0)?,r.get::<_,bool>(1)?,r.get::<_,i64>(2)?)))?;
+                let watch = watch.unwrap_or(enabled);
+                let publish = publish.unwrap_or(watch && live);
+                if (publish && !watch) || (watch == enabled && live == publish) {
+                    return Err(invalid());
+                }
+                let policy = Policy {
+                    repo: repo.into(),
+                    watch,
+                    publish,
+                };
+                let active=tx.prepare("SELECT id FROM runs WHERE repo=? AND id IN (SELECT run FROM automatic) AND (?=0 OR id NOT IN(SELECT run FROM merged)) AND state IN ('Queued','Preparing','Reviewing','Awaiting approval','Waiting','Trial ready') ORDER BY id")?
+                    .query_map(params![repo,watch], |r|r.get::<_,i64>(0))?.collect::<rusqlite::Result<Vec<_>>>()?;
+                if !Store::policy_in(tx, &policy)? {
+                    return Err(Problem::conflict(
+                        "Save a workflow before enabling monitoring.",
+                    ));
+                }
+                if !active.is_empty() {
+                    impact.warnings.push(format!(
+                        "Changing automation supersedes the following runs: {active:?}."
+                    ));
+                }
+                if watch && !enabled {
+                    impact.warnings.push("Monitoring will process new commits and merges. The initial scan skips existing PR heads.".into())
+                }
+                if publish && !live {
+                    impact.warnings.push("Enables GitHub and Slack delivery. A second installation could duplicate these actions.".into())
+                }
+                Some(revision + 1)
+            }
+            Self::Developers { add, remove, clear } => {
+                let (revision,old)=tx.query_row("SELECT revision,excluded FROM scopes WHERE repo=? ORDER BY revision DESC LIMIT 1",[repo],|r|Ok((r.get::<_,i64>(0)?,r.get::<_,String>(1)?))).optional()?.unwrap_or((1,String::new()));
+                let names: Vec<_> = old
+                    .split(',')
+                    .filter(|v| !v.is_empty())
+                    .map(str::to_owned)
+                    .collect();
+                let lower = |items: &[String]| {
+                    items
+                        .iter()
+                        .map(|s| s.to_ascii_lowercase())
+                        .collect::<Vec<_>>()
+                };
+                let excluded = adjust(&names, &lower(add), &lower(remove), *clear)?;
+                impact.lists = Some([names, excluded.clone()]);
+                let p = Project {
+                    repo: repo.into(),
+                    revision,
+                    excluded: excluded.clone(),
+                };
+                if revision < 1 || !p.valid() {
+                    return Err(invalid());
+                }
+                let enabled: Vec<_> = old
+                    .split(',')
+                    .filter(|v| {
+                        !v.is_empty() && !excluded.iter().any(|e| e.eq_ignore_ascii_case(v))
+                    })
+                    .collect();
+                if !enabled.is_empty() {
+                    impact.warnings.push(format!(
+                        "New PR activity from {} can trigger automation again.",
+                        enabled.join(", ")
+                    ));
+                }
+                if !Store::save_project_in(tx, &p)? {
+                    return Err(missing());
+                }
+                Some(revision + 1)
+            }
+            Self::DraftAccess {
+                all,
+                add,
+                remove,
+                clear,
+            } => {
+                let (version, raw) = tx
+                    .query_row(
+                        "SELECT version,paths FROM draft_policy WHERE repo=?",
+                        [repo],
+                        |r| Ok((r.get::<_, i64>(0)?, r.get::<_, Option<String>>(1)?)),
+                    )
+                    .optional()?
+                    .unwrap_or((0, None));
+                let old = raw
+                    .as_deref()
+                    .map(serde_json::from_str::<Vec<String>>)
+                    .transpose()
+                    .map_err(|_| missing())?;
+                if (*all && (*clear || old.is_none() || !add.is_empty() || !remove.is_empty()))
+                    || (old.is_none() && (!clear || !add.is_empty() || !remove.is_empty()))
+                {
+                    return Err(Problem::invalid(
+                        "Clear unrestricted access before adding individual directories.",
+                    ));
+                }
+                let paths = if *all || old.is_none() {
+                    Vec::new()
+                } else {
+                    adjust(old.as_ref().unwrap(), add, remove, *clear)?
+                };
+                let unrestricted = || vec!["All source directories".to_string()];
+                impact.lists = Some([
+                    old.unwrap_or_else(unrestricted),
+                    if *all { unrestricted() } else { paths.clone() },
+                ]);
+                let policy = DraftPolicy {
+                    repo: repo.into(),
+                    version,
+                    all: *all,
+                    paths: paths.clone(),
+                };
+                if !policy.valid() {
+                    return Err(invalid());
+                }
+                let mut wider = *all;
+                for path in &paths {
+                    wider |= !crate::projects::allows_draft(tx, repo, path)?;
+                }
+                if wider {
+                    impact.warnings.push(
+                        "Expands project draft access. Existing Agent restrictions still apply."
+                            .into(),
+                    )
+                }
+                if !policy.save(tx)? {
+                    return Err(missing());
+                }
+                workflow::refresh_draft_problem(tx, repo)?;
+                if let Some(detail) = tx
+                    .query_row(
+                        "SELECT detail FROM problems WHERE repo=? AND code='draft-access'",
+                        [repo],
+                        |r| r.get::<_, String>(0),
+                    )
+                    .optional()?
+                {
+                    impact.warnings.push(detail);
+                }
+                Some(version + 1)
+            }
+            Self::RunnerLimit { max } => {
+                if !(1..=3).contains(max) {
+                    return Err(invalid());
+                }
+                let previous = tx
+                    .query_row("SELECT maximum FROM limits WHERE repo=?", [repo], |r| {
+                        r.get::<_, u32>(0)
+                    })
+                    .optional()?
+                    .unwrap_or(3);
+                if previous == *max {
+                    return Err(invalid());
+                }
+                if *max > previous {
+                    impact.warnings.push(format!("Raises the concurrent job limit from {previous} to {max}. This can use more CPU and memory."))
+                }
+                Store::limit_in(tx, repo, *max)?;
+                Some(tx.query_row(
+                    "SELECT version FROM limit_revisions WHERE repo=?",
+                    [repo],
+                    |r| r.get(0),
+                )?)
+            }
+            Self::SetupRunner {} => {
+                if tx.query_row("SELECT EXISTS(SELECT 1 FROM runs JOIN commands ON run=id WHERE repo=? AND setup=1 AND state IN ('Queued','Preparing','Reviewing'))",[repo],|r|r.get::<_,bool>(0))?{return Err(missing());}
+                let current = tx
+                    .query_row("SELECT vm FROM runners WHERE repo=?", [repo], |r| {
+                        r.get::<_, String>(0)
+                    })
+                    .optional()?;
+                impact.dependencies.push(current.unwrap_or_default());
+                impact.warnings.push("Queues the built-in Ubuntu setup in a dedicated VM. This may download an image and install packages as root inside the VM.".into());
+                let job = Request {
+                    trial: Trial {
+                        repo: repo.into(),
+                        number: 0,
+                        key: key(),
+                    },
+                    setup: true,
+                    approve: true,
+                    docker: false,
+                    rebuild: false,
+                };
+                let id = Store::command_in(tx, job, None)?.ok_or_else(missing)?;
+                return Ok((format!("run:{id}"), None));
+            }
+            Self::StepTrial { number, step } => {
+                let (version, flow) = intent::workflow(tx, repo)?;
+                let flow = flow.ok_or_else(missing)?;
+                let s = &flow.steps[intent::index(&flow, step)?];
+                let trial = Trial {
+                    repo: repo.into(),
+                    number: *number,
+                    key: key(),
+                };
+                if !trial.valid() {
+                    return Err(invalid());
+                }
+                impact.warnings.push(format!("Try {} on PR #{}. The step may use the configured provider, runner or integrations. No publication or workflow advancement.",s.name,number));
+                let id = Store::trial_step_in(
+                    tx,
+                    StepTrial {
+                        trial,
+                        version,
+                        step: s.id.clone(),
+                        approve: true,
+                    },
+                )?
+                .ok_or_else(missing)?;
+                return Ok((format!("run:{id}"), Some(version)));
+            }
+            Self::Assignment { number, question } => {
+                let task = Assignment {
+                    repo: repo.into(),
+                    number: *number,
+                    key: key(),
+                    question: question.clone(),
+                    version: None,
+                    step: None,
+                };
+                if *number == 0 || !task.valid() {
+                    return Err(invalid());
+                }
+                impact.warnings.push(format!("Sends this question and the diff of PR #{number} to the model as a separate read-only task."));
+                let id = Store::assign_in(tx, &task)?.ok_or_else(missing)?;
+                return Ok((format!("run:{id}"), None));
+            }
+            Self::CancelRun { id } | Self::RetryRun { id } => {
+                // Resolve against this repository first. Neither a forged id nor
+                // a retry after the run changed may address another job.
+                let (state,assignment,seq)=tx.query_row("SELECT state,EXISTS(SELECT 1 FROM assignments WHERE run=r.id),coalesce((SELECT max(seq) FROM events WHERE run=r.id),0) FROM runs r WHERE id=? AND repo=?",params![id,repo],
+                    |r|Ok((r.get::<_,String>(0)?,r.get::<_,bool>(1)?,r.get::<_,i64>(2)?))).optional()?.ok_or_else(missing)?;
+                impact.dependencies.push(format!("{id}/{seq}"));
+                let changed = if matches!(self, Self::CancelRun { .. }) {
+                    impact.warnings.push(format!(
+                        "Cancel run #{id} ({state}). Its remaining steps will not run."
+                    ));
+                    Store::cancel_in(tx, *id)?
+                } else {
+                    impact.warnings.push(format!("Retry run #{id} ({state}) under its original settings. An automatic workflow can continue to publication."));
+                    Store::decide_in(
+                        tx,
+                        *id,
+                        if assignment {
+                            "retry-assignment"
+                        } else {
+                            "resume"
+                        },
+                    )?
+                };
+                if !changed {
+                    return Err(missing());
+                }
+                return Ok((format!("run:{id}"), None));
+            }
+        };
+        Ok((repo.to_owned(), version))
+    }
+}

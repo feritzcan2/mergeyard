@@ -30,6 +30,14 @@ impl Store {
     pub fn policy(&self, p: &Policy) -> Result<bool> {
         let mut db = self.0.lock().unwrap();
         let tx = db.transaction()?;
+        let out = Self::policy_in(&tx, p)?;
+        if out {
+            tx.execute("INSERT INTO events(run) VALUES(NULL)", [])?;
+            tx.commit()?;
+        }
+        Ok(out)
+    }
+    pub(crate) fn policy_in(tx: &rusqlite::Transaction<'_>, p: &Policy) -> rusqlite::Result<bool> {
         if p.watch
             && !tx.query_row(
                 "SELECT EXISTS(SELECT 1 FROM workflows WHERE repo=?)",
@@ -47,19 +55,28 @@ impl Store {
             return Ok(false);
         }
         tx.execute("INSERT INTO policies(repo,enabled) VALUES(?,?) ON CONFLICT(repo) DO UPDATE SET enabled=excluded.enabled,seeded=CASE WHEN enabled=excluded.enabled THEN seeded ELSE 0 END,version=version+1,error=NULL",params![p.repo,p.watch])?;
-        crate::workflow::sync_trigger(&tx, &p.repo)?;
+        crate::workflow::sync_trigger(tx, &p.repo)?;
         // A change to PR publishing cannot grant merged jobs publication rights.
         if p.watch {
             tx.execute("UPDATE automatic SET version=(SELECT version FROM policies WHERE repo=?1),publish=0 WHERE run IN(SELECT id FROM runs JOIN merged ON run=id WHERE repo=?1 AND state IN ('Queued','Preparing','Reviewing','Awaiting approval','Waiting','Trial ready','Blocked','Interrupted')) AND version=(SELECT version-1 FROM policies WHERE repo=?1)",[&p.repo])?;
         }
         tx.execute("UPDATE runs SET state='Superseded' WHERE repo=? AND id IN (SELECT run FROM automatic) AND (?=0 OR id NOT IN(SELECT run FROM merged)) AND state IN ('Queued','Preparing','Reviewing','Awaiting approval','Waiting','Trial ready')",params![p.repo,p.watch])?;
-        tx.execute("INSERT INTO events(run) VALUES(NULL)", [])?;
-        tx.commit()?;
         Ok(true)
     }
     pub fn decide(&self, id: i64, decision: &str) -> Result<bool> {
         let mut db = self.0.lock().unwrap();
         let tx = db.transaction()?;
+        let out = Self::decide_in(&tx, id, decision)?;
+        if out {
+            tx.commit()?;
+        }
+        Ok(out)
+    }
+    pub(crate) fn decide_in(
+        tx: &rusqlite::Transaction<'_>,
+        id: i64,
+        decision: &str,
+    ) -> rusqlite::Result<bool> {
         let count=match decision{
            "retry-assignment"=>tx.execute("UPDATE runs SET state='Queued',result=NULL,sha=NULL,updated=unixepoch() WHERE id=? AND id IN(SELECT run FROM assignments) AND state IN ('Interrupted','Blocked')",[id])?,
            "notice-confirm"|"notice-dismiss"=>{
@@ -88,7 +105,6 @@ impl Store {
         )?;
         tx.execute("DELETE FROM problems WHERE run=?", [id])?;
         tx.execute("INSERT INTO events(run) VALUES(?)", [id])?;
-        tx.commit()?;
         Ok(true)
     }
     fn watched(&self) -> Result<Vec<(String, i64)>> {

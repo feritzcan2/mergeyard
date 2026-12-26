@@ -63,6 +63,7 @@ impl Store {
           CREATE TABLE IF NOT EXISTS runners(repo TEXT PRIMARY KEY,vm TEXT NOT NULL UNIQUE,state TEXT NOT NULL);
           CREATE TABLE IF NOT EXISTS retired(repo TEXT,vm TEXT,created INTEGER);
           CREATE TABLE IF NOT EXISTS limits(repo TEXT PRIMARY KEY,maximum INTEGER DEFAULT 3, peak INTEGER DEFAULT 0);
+          CREATE TABLE IF NOT EXISTS limit_revisions(repo TEXT PRIMARY KEY,version INTEGER NOT NULL);
           CREATE TABLE IF NOT EXISTS reservations(run INTEGER PRIMARY KEY,memory INTEGER NOT NULL,cpu INTEGER NOT NULL,exclusive INTEGER NOT NULL);
           CREATE TABLE IF NOT EXISTS exclusive_jobs(run INTEGER PRIMARY KEY REFERENCES runs);
           CREATE TABLE IF NOT EXISTS docker_jobs(run INTEGER PRIMARY KEY);
@@ -172,7 +173,10 @@ impl Store {
             .unwrap_or(false)
     }
     pub fn cancel(&self, id: i64) -> Result<bool> {
-        Ok(self.0.lock().unwrap().execute("UPDATE runs SET state='Cancelled',updated=unixepoch() WHERE id=? AND state IN ('Queued','Preparing','Reviewing','Awaiting approval','Waiting','Trial ready')",[id])?==1)
+        Self::cancel_in(&self.0.lock().unwrap(), id)
+    }
+    pub(crate) fn cancel_in(db: &Connection, id: i64) -> Result<bool> {
+        Ok(db.execute("UPDATE runs SET state='Cancelled',updated=unixepoch() WHERE id=? AND state IN ('Queued','Preparing','Reviewing','Awaiting approval','Waiting','Trial ready')",[id])?==1)
     }
     pub fn finish(
         &self,
