@@ -193,17 +193,35 @@ async fn review(client: &Client, db: &Store, job: &Job) -> Result<Decision, Issu
         return Err(("stale", "Review target changed."));
     }
     let condition = step.as_ref().and_then(|s| s.condition.as_ref());
+    // A branch or its join can finish between two polling cycles. The SHA
+    // alone does not tell us that a formerly open PR is still eligible.
+    let guarded = timer
+        || condition.is_some()
+        || (step.is_some() && {
+            let connection = db.0.lock().unwrap();
+            connection
+                .query_row(
+                    "SELECT EXISTS(SELECT 1 FROM parallel_branches
+                 WHERE tip=?1 OR fork=(SELECT parent FROM bindings WHERE run=?1))",
+                    [job.id],
+                    |r| r.get::<_, bool>(0),
+                )
+                .map_err(|_| STORAGE)?
+        });
+    let changed = |pr: &Value| {
+        guarded
+            && ((branch.is_none() && (pr["state"] != "open" || pr["draft"] != false))
+                || !pr["head"]["repo"]["full_name"]
+                    .as_str()
+                    .is_some_and(|name| name.eq_ignore_ascii_case(&job.repo)))
+    };
+    if changed(&pr) {
+        return Err((
+            "stale",
+            "The pull request is closed, in draft or from another repository.",
+        ));
+    }
     if timer || condition.is_some() {
-        if (branch.is_none() && (pr["state"] != "open" || pr["draft"] != false))
-            || !pr["head"]["repo"]["full_name"]
-                .as_str()
-                .is_some_and(|name| name.eq_ignore_ascii_case(&job.repo))
-        {
-            return Err((
-                "stale",
-                "The pull request is closed, in draft or from another repository.",
-            ));
-        }
         if let Some(predicate) = condition {
             return predicate
                 .evaluate(db, job.id, &pr, gh)
@@ -225,6 +243,7 @@ async fn review(client: &Client, db: &Store, job: &Job) -> Result<Decision, Issu
         let current = request_json(gh(""), GITHUB, true).await?;
         if crate::checks::target(&current, branch.as_deref()) != Some((sha, base.as_str()))
             || (branch.is_none() && current["state"] != "open")
+            || changed(&current)
         {
             return Err(stale);
         }
@@ -271,7 +290,9 @@ async fn review(client: &Client, db: &Store, job: &Job) -> Result<Decision, Issu
     }
     let check = || async {
         let current = read(gh(""), GITHUB).await?;
-        if crate::checks::target(&current, branch.as_deref()) != Some((sha, base.as_str())) {
+        if crate::checks::target(&current, branch.as_deref()) != Some((sha, base.as_str()))
+            || changed(&current)
+        {
             return Err(("stale", "The pull request changed. Start a new trial."));
         }
         Ok(())
