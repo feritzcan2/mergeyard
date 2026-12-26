@@ -127,6 +127,7 @@ type Snapshot = Intake & {
     version: string;
     ram: number;
     cores: number;
+    runnerIssue: string | null;
     draining: boolean;
     capacity: number;
     pending: number;
@@ -1122,6 +1123,9 @@ function App() {
             <article>
               <div>
                 <h3>Host capacity</h3>
+                {snapshot.server.runnerIssue && (
+                  <p role="status">{snapshot.server.runnerIssue}</p>
+                )}
                 <p>
                   {snapshot.server.ram} GiB RAM · {snapshot.server.cores}{" "}
                   logical CPUs ·{" "}

@@ -177,15 +177,11 @@ impl Store {
             vm: vm.to_owned(),
         }))
     }
-    fn release(&self, task: &Task, result: &Result<String, String>) -> rusqlite::Result<()> {
+    fn release(&self, task: &Task, peak: Option<u32>) -> rusqlite::Result<()> {
         let mut db = self.0.lock().unwrap();
         let tx = db.transaction()?;
         if !task.budget.exclusive
-            && let Ok(log) = result
-            && let Some(peak) = log
-                .lines()
-                .rev()
-                .find_map(|s| s.strip_prefix("Peak MiB: ")?.parse::<u32>().ok())
+            && let Some(peak) = peak
         {
             tx.execute("INSERT INTO limits(repo,peak) VALUES(?,?) ON CONFLICT(repo) DO UPDATE SET peak=max(peak,excluded.peak)",params![task.job.repo,peak])?;
         }
@@ -193,13 +189,29 @@ impl Store {
         tx.execute("INSERT INTO events(run) VALUES(?)", [task.job.id])?;
         tx.commit()
     }
-    fn no_capacity(&self, vm: &str) -> rusqlite::Result<()> {
+    fn wait_for_host(&self, issue: Option<&str>) -> rusqlite::Result<()> {
         let mut db = self.0.lock().unwrap();
         let tx = db.transaction()?;
-        let reason = "Insufficient host memory. This VM needs 8 GiB plus host reserve.";
+        let mut changed=tx.execute("DELETE FROM problems WHERE code='runner-host' AND (? IS NULL OR NOT EXISTS (SELECT 1 FROM runs r JOIN commands c ON c.run=r.id WHERE r.repo=problems.repo AND r.state='Queued'))",[issue])?;
+        if let Some(reason) = issue {
+            changed+=tx.execute("UPDATE runs SET result=?1 WHERE state='Queued' AND id IN(SELECT run FROM commands) AND result IS NOT ?1",[reason])?;
+            changed+=tx.execute("INSERT INTO problems(repo,code,detail,run)
+                 SELECT repo,'runner-host',?1,min(id) FROM runs JOIN commands ON run=id WHERE state='Queued' GROUP BY repo
+                 ON CONFLICT(repo,code) DO UPDATE SET detail=excluded.detail,run=excluded.run
+                 WHERE problems.detail IS NOT excluded.detail OR problems.run IS NOT excluded.run",[reason])?;
+        }
+        if changed > 0 {
+            tx.execute("INSERT INTO events(run) VALUES(NULL)", [])?;
+        }
+        tx.commit()
+    }
+    fn no_capacity(&self, vm: &str, reason: &str) -> rusqlite::Result<()> {
+        let mut db = self.0.lock().unwrap();
+        let tx = db.transaction()?;
+
         let id=tx.query_row("UPDATE runs SET state='Blocked',result=?1 WHERE id=(SELECT id FROM runs JOIN commands ON run=id JOIN runners USING(repo) WHERE vm=?2 AND runs.state='Queued' ORDER BY id LIMIT 1) RETURNING id",params![reason,vm],|r|r.get::<_,i64>(0)).optional()?;
         if let Some(id) = id {
-            tx.execute("INSERT INTO problems(repo,code,detail,run) SELECT repo,'runner-memory',?1,id FROM runs WHERE id=?2 ON CONFLICT(repo,code) DO UPDATE SET hits=hits+1,run=excluded.run",params![reason,id])?;
+            tx.execute("INSERT INTO problems(repo,code,detail,run) SELECT repo,'runner-capacity',?1,id FROM runs WHERE id=?2 ON CONFLICT(repo,code) DO UPDATE SET hits=hits+1,run=excluded.run,detail=excluded.detail",params![reason,id])?;
             tx.execute("INSERT INTO events(run) VALUES(?)", [id])?;
         }
         tx.commit()
@@ -371,6 +383,25 @@ async fn start(name: &str) -> Result<(), String> {
         )
         .await?;
     }
+    // Give each job its weighted share and lend idle CPU within the VM budget.
+    platform::guest(
+        &[
+            "shell",
+            "--workdir",
+            "/",
+            name,
+            "sudo",
+            "bash",
+            "-ec",
+            r#"set -eu
+printf '[Slice]\nCPUQuota=300%%\n' > /run/systemd/system/mergeyardjobs.slice
+systemctl daemon-reload
+systemctl start mergeyardjobs.slice
+"#,
+        ],
+        vec![],
+    )
+    .await?;
     Ok(())
 }
 async fn execute(db: &Store, t: &Task) -> Result<(String, bool), String> {
@@ -385,6 +416,22 @@ async fn execute(db: &Store, t: &Task) -> Result<(String, bool), String> {
         )
         .await
         .map(|out| (out, true));
+    }
+    let disk = platform::guest(
+        &["shell", "--workdir", "/", name, "df", "-Pk", "/var/tmp"],
+        vec![],
+    )
+    .await?;
+    let free = disk
+        .lines()
+        .nth(1)
+        .and_then(|row| row.split_whitespace().nth(3))
+        .and_then(|v| v.parse::<u64>().ok())
+        .ok_or("Cannot measure runner workspace disk space.")?;
+    if free < 2 * 1024 * 1024 {
+        return Err(
+            "Runner workspace has less than 2 GiB free. Check disk use before retrying.".into(),
+        );
     }
     db.progress(id, "Fetching the pull request commit")?;
     let (sha, mut input) = archive(db, &t.job).await?;
@@ -481,7 +528,7 @@ async fn execute(db: &Store, t: &Task) -> Result<(String, bool), String> {
             "/",
             name,
             "sudo",
-            "systemd-run",
+            "python3", "-I", "-c",include_str!("../guest/measure.py"),
             "--expand-environment=no",
             "--quiet",
             "--pipe",
@@ -505,7 +552,9 @@ async fn execute(db: &Store, t: &Task) -> Result<(String, bool), String> {
             "-p",if t.docker{"SupplementaryGroups=docker"}else{"PrivateDevices=yes"},
             "-p","ProtectKernelTunables=yes",
             "-p",
-            &format!("CPUQuota={}%",if t.docker {150} else {t.budget.cpu*100}),
+            &format!("CPUQuota={}%",if t.docker {150} else {300}),
+            "--slice=mergeyardjobs.slice",
+            "-p",&format!("CPUWeight={}",t.budget.cpu*100),
             "-p",
             "RuntimeMaxSec=1800",
             "-p","TimeoutStopSec=5",
@@ -562,6 +611,10 @@ systemctl show "$unit" --property Result --value 2>/dev/null || true
 systemctl stop "$unit" 2>/dev/null || true
 case "$(systemctl show "$unit" --property ActiveState --value)" in inactive|failed) ;; *) exit 1 ;; esac
 systemctl reset-failed "$unit" 2>/dev/null || true
+if [[ -f "/run/$unit.peak" ]]; then
+    printf "working-set=%s\n" "$(cat "/run/$unit.peak")"
+    unlink "/run/$unit.peak"
+fi
 if [ "$2" = docker ]; then
   for i in {1..75}; do
     set -o pipefail
@@ -600,12 +653,21 @@ async fn run_slot(db: Store, task: Task) -> bool {
       value=tokio::time::timeout(Duration::from_secs(2400),execute(&db,&task))=>value.unwrap_or_else(|_|Err("Runner timed out".into())),
       _=async{while db.active(id){tokio::time::sleep(Duration::from_millis(200)).await}}=>Err("Cancelled".into())
     };
+    let mut peak = None;
     let clean = if task.setup {
         result.is_ok()
     } else {
         match cleanup(&task).await {
             Ok(status) => {
-                if status.trim() == "oom-kill" {
+                if let Ok((out, _)) = &mut result {
+                    peak = status
+                        .lines()
+                        .find_map(|s| s.strip_prefix("working-set=")?.parse::<u32>().ok());
+                    if let Some(value) = peak {
+                        out.push_str(&format!("\nWorking set MiB: {value}"));
+                    }
+                }
+                if status.lines().any(|s| s.trim() == "oom-kill") {
                     let _=db.0.lock().unwrap().execute("INSERT INTO limits(repo,peak) VALUES(?,4096) ON CONFLICT(repo) DO UPDATE SET peak=max(peak,4096)",[&task.job.repo]);
                     result = Err(if task.docker || task.budget.memory == 6144 {
                         "Memory limit reached at maximum capacity. Reduce the workload.".into()
@@ -631,7 +693,7 @@ async fn run_slot(db: Store, task: Task) -> bool {
         Ok((out, answer)) => (Ok(out), answer),
         Err(msg) => (Err(msg), false),
     };
-    let saved = clean && db.release(&task, &result).is_ok();
+    let saved = clean && db.release(&task, peak).is_ok();
     let value = match result {
         Ok(out) => Ok(out),
         Err(ref msg) => Err(("runner", msg.as_str())),
@@ -661,6 +723,7 @@ async fn machine(db: Store, vm: String) {
     while !jobs.is_empty() {
         if clean
             && !crate::draining()
+            && platform::runner_issue().is_none()
             && let Ok(Some(task)) = db.reserve(&vm)
         {
             jobs.spawn(run_slot(db.clone(), task));
@@ -690,12 +753,20 @@ pub async fn work(db: Store) {
             }
             return;
         }
+        let issue = platform::runner_issue();
+        if db.wait_for_host(issue).is_err() || issue.is_some() {
+            tokio::time::sleep(Duration::from_secs(2)).await;
+            continue;
+        }
         for vm in db.machines(false).unwrap_or_default() {
             if running.contains_key(&vm) {
                 continue;
             }
             if capacity == 0 {
-                let _ = db.no_capacity(&vm);
+                let _ = db.no_capacity(
+                    &vm,
+                    "Insufficient host memory. This VM needs 8 GiB plus host reserve.",
+                );
                 continue;
             }
             if running.len() >= capacity {
@@ -711,14 +782,70 @@ pub async fn work(db: Store) {
 mod tests {
     use super::*;
     #[test]
+    fn old_peak_is_discarded_once_without_resetting_the_slot_limit() {
+        let db = Store::init(rusqlite::Connection::open_in_memory().unwrap()).unwrap();
+        let db = std::sync::Arc::try_unwrap(db.0)
+            .unwrap()
+            .into_inner()
+            .unwrap();
+        db.execute_batch("INSERT INTO projects VALUES('a/b',0); INSERT INTO limits VALUES('a/b',2,2302); DELETE FROM runner_metrics;").unwrap();
+        let reopened = Store::init(db).unwrap();
+        let db = std::sync::Arc::try_unwrap(reopened.0)
+            .unwrap()
+            .into_inner()
+            .unwrap();
+        assert_eq!(
+            db.query_row("SELECT maximum,peak FROM limits", [], |row| Ok((
+                row.get::<_, i64>(0)?,
+                row.get::<_, i64>(1)?
+            )))
+            .unwrap(),
+            (2, 0)
+        );
+        db.execute("UPDATE limits SET peak=1024", []).unwrap();
+        let reopened = Store::init(db).unwrap();
+        assert_eq!(
+            reopened.snapshot(None).unwrap()["projects"][0]["peak"],
+            1024
+        );
+    }
+    #[test]
+    fn temporary_disk_pressure_preserves_queue_and_emits_one_problem() {
+        let db = Store::init(rusqlite::Connection::open_in_memory().unwrap()).unwrap();
+        db.0.lock().unwrap().execute_batch("INSERT INTO projects VALUES('a/b',0); INSERT INTO runners VALUES('a/b','probe','Stopped'); INSERT INTO runs(repo,number,request,state) VALUES('a/b',1,'one','Queued'),('a/b',2,'two','Queued'); INSERT INTO commands VALUES(1,0),(2,0);").unwrap();
+        db.wait_for_host(Some("Low disk")).unwrap();
+        let cursor = db.cursor().unwrap();
+        for _ in 0..30 {
+            db.wait_for_host(Some("Low disk")).unwrap();
+        }
+        assert_eq!(db.cursor().unwrap(), cursor);
+        let snap = db.snapshot(None).unwrap();
+        assert_eq!(snap["problems"].as_array().unwrap().len(), 1);
+        assert!(
+            snap["runs"]
+                .as_array()
+                .unwrap()
+                .iter()
+                .all(|r| r["state"] == "Queued")
+        );
+        db.wait_for_host(None).unwrap();
+        assert!(
+            db.snapshot(None).unwrap()["problems"]
+                .as_array()
+                .unwrap()
+                .is_empty()
+        );
+        assert_eq!(db.reserve("probe").unwrap().unwrap().job.number, 1);
+    }
+    #[test]
     fn no_capacity_does_not_quarantine_or_mark_unprepared_vm_ready() {
         let db = Store::init(rusqlite::Connection::open_in_memory().unwrap()).unwrap();
         db.0.lock().unwrap().execute_batch("INSERT INTO projects VALUES('a/b',0);INSERT INTO runners VALUES('a/b','probe','New'); INSERT INTO runs(repo,number,request,state) VALUES('a/b',0,'setup-one','Queued'); INSERT INTO commands VALUES(1,1);").unwrap();
-        db.no_capacity("probe").unwrap();
+        db.no_capacity("probe", "Insufficient host memory").unwrap();
         let snapshot = db.snapshot(None).unwrap();
         assert_eq!(snapshot["projects"][0]["runner"], "New");
         assert_eq!(snapshot["runs"][0]["state"], "Blocked");
-        assert_eq!(snapshot["problems"][0]["code"], "runner-memory");
+        assert_eq!(snapshot["problems"][0]["code"], "runner-capacity");
     }
     #[test]
     fn reservations_block_setup_and_preserve_the_next_job() {
@@ -747,16 +874,16 @@ mod tests {
         assert!(db.reserve("test").unwrap().is_none());
         db.cancel(first.job.id).unwrap();
         assert!(db.reserve("test").unwrap().is_none());
-        db.release(&first, &Err("cancelled".into())).unwrap();
+        db.release(&first, None).unwrap();
         let third = db.reserve("test").unwrap().unwrap();
         assert!(db.reserve("test").unwrap().is_none());
         for task in [second, third] {
-            db.release(&task, &Ok(String::new())).unwrap()
+            db.release(&task, None).unwrap()
         }
         let docker = db.reserve("test").unwrap().unwrap();
         assert!(docker.docker);
         assert!(db.reserve("test").unwrap().is_none());
-        db.release(&docker, &Ok(String::new())).unwrap();
+        db.release(&docker, None).unwrap();
         assert_eq!(db.reserve("test").unwrap().unwrap().job.number, 5)
     }
 }

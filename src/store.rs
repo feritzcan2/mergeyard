@@ -32,7 +32,8 @@ impl Store {
         Self::init(db)
     }
     pub(crate) fn init(db: Connection) -> Result<Self> {
-        if db.query_row("PRAGMA user_version", [], |row| row.get::<_, i64>(0))? > 1 {
+        let version = db.query_row("PRAGMA user_version", [], |row| row.get::<_, i64>(0))?;
+        if version > 1 {
             return Err(rusqlite::Error::InvalidQuery);
         }
         db.execute_batch("PRAGMA journal_mode=WAL; PRAGMA synchronous=FULL; PRAGMA foreign_keys=ON;
@@ -82,11 +83,17 @@ impl Store {
           CREATE TABLE IF NOT EXISTS merge_seen(repo TEXT,number INTEGER,sha TEXT,PRIMARY KEY(repo,number,sha));
           CREATE TABLE IF NOT EXISTS merged(run INTEGER PRIMARY KEY,branch TEXT NOT NULL);
           CREATE TABLE IF NOT EXISTS checks(run INTEGER PRIMARY KEY,due INTEGER NOT NULL,deadline INTEGER NOT NULL,trial_base TEXT);
-          PRAGMA user_version=1;
+
           CREATE TABLE IF NOT EXISTS decisions(id INTEGER PRIMARY KEY,run INTEGER,decision TEXT,created INTEGER DEFAULT(unixepoch()));
           UPDATE runs SET state='Waiting' WHERE state IN ('Preparing','Reviewing') AND id IN(SELECT run FROM checks);
           UPDATE runs SET state='Queued' WHERE state IN ('Preparing','Reviewing') AND id IN (SELECT run FROM automatic) AND id NOT IN (SELECT run FROM commands);
            UPDATE runs SET state='Interrupted',result='Service restarted. Check the runner and retry.' WHERE state IN ('Preparing','Reviewing');")?;
+        db.execute_batch("BEGIN IMMEDIATE;
+          PRAGMA user_version=1;
+          CREATE TABLE IF NOT EXISTS runner_metrics(name TEXT PRIMARY KEY);
+          UPDATE limits SET peak=0 WHERE NOT EXISTS (SELECT 1 FROM runner_metrics WHERE name='working-set');
+          INSERT OR IGNORE INTO runner_metrics VALUES('working-set');
+          COMMIT;")?;
         crate::slack::notify::uncertain(&db, None)?;
         Ok(Self(Arc::new(Mutex::new(db))))
     }

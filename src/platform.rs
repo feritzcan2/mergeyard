@@ -98,23 +98,43 @@ pub async fn listen() -> io::Result<tokio::net::TcpListener> {
     Ok(socket)
 }
 
-pub fn lima() -> tokio::process::Command {
+const TOOL_PATH: &str = "/opt/homebrew/bin:/usr/local/bin:/usr/bin:/bin:/usr/sbin:/sbin";
+fn lima_program() -> Option<PathBuf> {
+    use std::os::unix::fs::PermissionsExt;
     let packaged = env::current_exe()
-        .unwrap()
-        .parent()
-        .unwrap()
+        .ok()?
+        .parent()?
         .join("../Resources/lima/bin/limactl");
-    let program = if packaged.is_file() {
-        packaged
-    } else {
-        PathBuf::from("limactl")
-    };
+    let user = PathBuf::from(env::var_os("HOME")?).join(".local/bin/limactl");
+    [packaged, user]
+        .into_iter()
+        .chain(env::split_paths(TOOL_PATH).map(|p| p.join("limactl")))
+        .find(|p| {
+            p.metadata()
+                .is_ok_and(|m| m.is_file() && m.permissions().mode() & 0o111 != 0)
+        })
+}
+pub fn runner_issue() -> Option<&'static str> {
+    if !virtualized() {
+        return Some(
+            "Command jobs need read and write access to /dev/kvm. Check the service account and restart its user session after group changes.",
+        );
+    }
+    if lima_program().is_none() {
+        return Some(
+            "Command jobs need executable limactl in ~/.local/bin or a system bin directory.",
+        );
+    }
+    if free_mib().is_some_and(|v| v < 8192) {
+        return Some("Free at least 8 GiB on the runner host before starting a VM.");
+    }
+    None
+}
+pub fn lima() -> tokio::process::Command {
+    let program = lima_program().unwrap_or_else(|| PathBuf::from("limactl"));
     let mut cmd = tokio::process::Command::new(program);
     cmd.env_clear()
-        .env(
-            "PATH",
-            "/opt/homebrew/bin:/usr/local/bin:/usr/bin:/bin:/usr/sbin:/sbin",
-        )
+        .env("PATH", TOOL_PATH)
         .env("HOME", env::var_os("HOME").unwrap())
         .env("LIMA_HOME", lima_home())
         .current_dir("/")

@@ -59,7 +59,8 @@ test("P07 — real VM, mock GitHub tarball, restore, build and test", async (t) 
       'using DotNet.Testcontainers.Builders; public class DockerTest { [Xunit.Fact] public async System.Threading.Tasks.Task StartsAlpine(){ await using var container=new ContainerBuilder().WithImage("alpine:3.21").WithCommand("sleep","60").Build(); await container.StartAsync(); var check=await container.ExecAsync(new[]{"echo","ok"}); Xunit.Assert.Equal("ok",check.Stdout.Trim()); }}',
     );
   }
-  let packages = 0,
+  let hits = 0,
+    packages = 0,
     opened = false,
     writes = 0,
     models = 0;
@@ -116,8 +117,16 @@ test("P07 — real VM, mock GitHub tarball, restore, build and test", async (t) 
         try {
           if (match[2] === "index.json")
             return res.end(JSON.stringify({ versions: readdirSync(path) }));
+          const payload = readFileSync(join(path, match[3], match[4]));
+          const tag = '"' + match[4] + '"';
+          res.setHeader("ETag", tag);
+          if (req.headers["if-none-match"] === tag) {
+            hits++;
+            res.writeHead(304);
+            return res.end();
+          }
           packages++;
-          return res.end(readFileSync(join(path, match[3], match[4])));
+          return res.end(payload);
         } catch {
           res.writeHead(404);
           return res.end();
@@ -182,7 +191,7 @@ test("P07 — real VM, mock GitHub tarball, restore, build and test", async (t) 
     }
     if (req.method !== "GET") writes++;
     const pr = {
-      number: 1,
+      number: Number(req.url.match(/\/pulls\/(\d+)$/)?.[1] || 1),
       title: "Review workflow",
       state: "open",
       draft: false,
@@ -288,7 +297,9 @@ test("P07 — real VM, mock GitHub tarball, restore, build and test", async (t) 
     api.options.env.MERGEYARD_HOME + "/mergeyard.db",
     "INSERT INTO projects(repo) VALUES('org/repo'); INSERT INTO runners VALUES('org/repo','probe','Stopped');",
   ]);
-  let overlap = 0,
+  const load = process.env.MERGEYARD_LOAD === "1";
+  let guestOverlap = 0,
+    overlap = 0,
     cancelled = false;
   const run = async (setup, n = 1) => {
     const response = await api.post(
@@ -305,7 +316,7 @@ test("P07 — real VM, mock GitHub tarball, restore, build and test", async (t) 
     );
     assert.equal(response.status, 200);
     const id = (await response.json()).id;
-    for (let i = 0; i < 600; i++) {
+    for (let i = 0; i < (load ? 1800 : 600); i++) {
       await delay(500);
       const s = await (
         await fetch(api.origin + "/api/v1/snapshot", { headers: { cookie } })
@@ -318,7 +329,42 @@ test("P07 — real VM, mock GitHub tarball, restore, build and test", async (t) 
           r.result?.startsWith("Restoring"),
       ).length;
       overlap = Math.max(overlap, count);
-      if (n === 4 && count === 3 && !cancelled) {
+      if (load) {
+        const reserved = s.runs.reduce(
+          (total, job) => total + (job.memory || 0),
+          0,
+        );
+        assert(reserved <= 6144, "VM reservations exceeded 6 GiB");
+      }
+      if (load && count > guestOverlap && (n === 4 || n > 10)) {
+        const units = execFileSync(
+          "limactl",
+          [
+            "shell",
+            "--workdir",
+            "/",
+            "probe",
+            "bash",
+            "-ec",
+            'for f in /sys/fs/cgroup/mergeyardjobs.slice/mergeyard-*.service/cgroup.procs; do if test -f "$f"; then head -1 "$f"; fi; done',
+          ],
+          {
+            env: { ...process.env, LIMA_HOME: resolve("target/lima") },
+            encoding: "utf8",
+            timeout: 10000,
+          },
+        );
+        guestOverlap = Math.max(
+          guestOverlap,
+          units.split("\n").filter(Boolean).length,
+        );
+      }
+      if (
+        n === 4 &&
+        count === 3 &&
+        (!load || guestOverlap === 3) &&
+        !cancelled
+      ) {
         cancelled = true;
         assert.equal(
           (await api.post("/api/v1/runs/" + id + "/cancel", {}, cookie)).status,
@@ -340,6 +386,17 @@ test("P07 — real VM, mock GitHub tarball, restore, build and test", async (t) 
               .join(" "),
           );
         assert.match(row.result, setup ? /10\.0\.302/ : /Passed: +[1-9]/);
+        if (load && !setup) {
+          const peak = Number(row.result.match(/Peak MiB: (\d+)/)?.[1]);
+          assert(peak > 0);
+          assert.equal(row.sha, sha);
+          assert.match(row.result, /Verified test results: [1-9]/);
+          const working = Number(
+            row.result.match(/Working set MiB: (\d+)/)?.[1],
+          );
+          assert(working > 0, "Missing guest memory sample");
+          return { peak, working };
+        }
         return;
       }
     }
@@ -473,7 +530,7 @@ test("P07 — real VM, mock GitHub tarball, restore, build and test", async (t) 
       await delay(100);
     assert.equal((await snap()).projects[0].seeded, 1);
     opened = true;
-    for (let i = 0; i < 600; i++) {
+    for (let i = 0; i < (load ? 1800 : 600); i++) {
       await delay(500);
       const { runs } = await snap();
       const blocked = runs.find((r) => r.state === "Blocked");
@@ -636,7 +693,52 @@ test("P07 — real VM, mock GitHub tarball, restore, build and test", async (t) 
     );
   } else await run(false);
   if (!sample && !custom) assert(packages > 0);
-  if (process.env.MERGEYARD_PARALLEL) {
+  if (load) {
+    for (const max of [1, 3]) {
+      for (let tries = 0; ; tries++) {
+        const state = await (
+          await fetch(api.origin + "/api/v1/snapshot", { headers: { cookie } })
+        ).json();
+        if (state.projects[0].runner === "Stopped") break;
+        assert(tries < 120, "VM must be stopped before each batch");
+        await delay(250);
+      }
+      assert.equal(
+        (await api.post("/api/v1/limit", { repo: "org/repo", max }, cookie))
+          .status,
+        204,
+      );
+      overlap = 0;
+      const start = performance.now();
+      guestOverlap = 0;
+      const beforeHits = hits;
+      const before = packages;
+      const peaks = await Promise.all(
+        [10, 11, 12].map((n) => run(false, n + max)),
+      );
+      console.log(
+        "Batch",
+        JSON.stringify({
+          max,
+          overlap,
+          guestOverlap,
+          hits: hits - beforeHits,
+          peaks,
+          downloads: packages - before,
+          seconds: (performance.now() - start) / 1000,
+        }),
+      );
+      assert.equal(overlap, max);
+      assert.equal(guestOverlap, max);
+      if (sample) {
+        assert(hits > beforeHits);
+        assert.equal(packages, before);
+      }
+    }
+    assert.equal(writes, 0);
+  }
+  if (load || process.env.MERGEYARD_PARALLEL) {
+    guestOverlap = 0;
     await Promise.all([run(false, 2), run(false, 3), run(false, 4)]);
     assert.equal(overlap, 3);
     assert.equal(cancelled, true);
