@@ -1,3 +1,4 @@
+pub(crate) mod library;
 use crate::{
     App,
     store::{Job, Store},
@@ -24,12 +25,18 @@ pub enum StepKind {
 #[derive(Clone, Deserialize, Serialize, Debug)]
 #[serde(deny_unknown_fields)]
 pub struct Origin {
+    #[serde(default)]
+    linked: bool,
     name: String,
     version: u32,
 }
 #[derive(Clone, Deserialize, Serialize, Debug)]
 #[serde(deny_unknown_fields)]
 pub struct Step {
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub actor: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub identity: Option<library::Identity>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     origin: Option<Origin>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -268,9 +275,17 @@ pub async fn save(State(app): State<App>, Json(edit): Json<Edit>) -> StatusCode 
     }
 }
 impl Store {
-    fn save_flow(&self, e: Edit) -> rusqlite::Result<usize> {
+    fn save_flow(&self, mut e: Edit) -> rusqlite::Result<usize> {
         let mut db = self.0.lock().unwrap();
         let tx = db.transaction()?;
+        for s in &mut e.flow.steps {
+            if !s.resolve(&tx, true)? {
+                return Ok(0);
+            }
+        }
+        if !e.flow.valid() {
+            return Ok(0);
+        }
         let n = tx.execute(
             "INSERT INTO workflows(repo,version,body)
           SELECT repo,?2+1,?3 FROM projects WHERE repo=?1
@@ -605,8 +620,7 @@ impl Store {
     }
 }
 
-// Profiles are reusable settings. Saving a workflow embeds its own copy so that
-// later edits to the library cannot change an approved workflow or running job.
+// Linked steps follow library changes. Previous workflow versions are immutable.
 #[derive(Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct ProfileEdit {
@@ -632,6 +646,7 @@ pub async fn profile(State(app): State<App>, Json(data): Json<ProfileEdit>) -> S
             return StatusCode::BAD_REQUEST;
         }
         s.origin = None;
+        s.identity = None;
         s.name = data.name.clone();
         s.id = "profile".into();
         s.yes = None;
@@ -660,6 +675,9 @@ pub async fn profile(State(app): State<App>, Json(data): Json<ProfileEdit>) -> S
         } else {
             tx.execute("UPDATE profiles SET version=version+1,body=? WHERE name=? AND version=? AND body IS NOT NULL",params![body,data.name,data.version])?
         };
+        if n > 0 && !library::propagate(&tx)? {
+            return Ok(0);
+        }
         if n > 0 {
             tx.execute("INSERT INTO events(run) VALUES(NULL)", [])?;
         }

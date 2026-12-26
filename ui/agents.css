@@ -1,0 +1,23 @@
+.body form.agentEdit {
+  display: grid;
+  gap: 12px;
+  width: 100%;
+  max-width: 540px;
+  padding: 16px var(--gutter);
+  background: none;
+  box-shadow: none;
+  border: none;
+}
+.body form.agentEdit label {
+  display: grid;
+  gap: 4px;
+  min-width: 0;
+}
+.body form.agentEdit :is(input, textarea) {
+  width: 100%;
+  min-width: 0;
+  margin: 0;
+}
+.body .wfPanel form.agentEdit {
+  padding: 8px 0;
+}

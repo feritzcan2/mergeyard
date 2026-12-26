@@ -41,3 +41,220 @@ test("P21A — identities have scoped draft permissions and stable IDs across ed
   assert.notEqual((await list())[0].id, id);
   await put(change, 409);
 });
+
+test("P21B — shared edits atomically refresh two current graphs and preserve the original run", async (t) => {
+  const { createServer } = await import("node:http");
+  const { setTimeout: delay } = await import("node:timers/promises");
+  const calls = [];
+  let release;
+  const mock = createServer(async (req, res) => {
+    const send = (x) => res.end(JSON.stringify(x));
+    if (req.url === "/v1/models/second")
+      return send({ type: "model", id: "second" });
+    if (req.url === "/v1/messages") {
+      let raw = "";
+      for await (const buf of req) raw += buf;
+      calls.push(JSON.parse(raw));
+      if (calls.length === 1) await new Promise((r) => (release = r));
+      return send({
+        stop_reason: "end_turn",
+        content: [{ text: JSON.stringify({ answer: true, report: "ok" }) }],
+      });
+    }
+    send(
+      req.url.includes("/files")
+        ? [{ filename: "x.cs", patch: "+1" }]
+        : {
+            title: "PR",
+            state: "open",
+            head: { sha: "one" },
+            base: { sha: "base" },
+            changed_files: 1,
+          },
+    );
+  });
+  await new Promise((r) => mock.listen(0, "127.0.0.1", r));
+  t.after(() => {
+    release?.();
+    mock.closeAllConnections();
+    mock.close();
+  });
+  const api = await server(t, {
+    MERGEYARD_FIXTURE_URL: "http://127.0.0.1:" + mock.address().port,
+    MERGEYARD_ANTHROPIC_KEY: "fixture",
+    MERGEYARD_MODEL: "fallback",
+  });
+  const cookie = (await api.post("/api/v1/pair", { code: api.code })).headers
+    .get("set-cookie")
+    .split(";")[0];
+  const snapshot = async () =>
+    await (
+      await fetch(api.origin + "/api/v1/snapshot", { headers: { cookie } })
+    ).json();
+  const post = async (path, data, status = 204) =>
+    assert.equal(
+      (await api.post("/api/v1/" + path, data, cookie)).status,
+      status,
+      path,
+    );
+  const wait = async (match) => {
+    for (let i = 0; i < 120; i++) {
+      const s = await snapshot();
+      if (match(s)) return s;
+      await delay(80);
+    }
+    assert.fail(JSON.stringify((await snapshot()).runs));
+  };
+  const name = "Developer",
+    agent = { expertise: "Old role", model: "first", draftPaths: ["src/"] };
+  await post("agents", { name, version: 0, agent });
+  const [{ id }] = (await snapshot()).agents;
+  const step = {
+    id: "check",
+    agent: "read",
+    actor: id,
+    name: "Review",
+    instructions: "First task",
+  };
+  await post("profiles", { name: "Shared", version: 0, step });
+  for (const repo of ["org/a", "org/b"]) {
+    await post("projects", { repo });
+    const next =
+      repo === "org/a"
+        ? { ...step, id: "next", instructions: "Performance" }
+        : {
+            id: "next",
+            agent: "write",
+            name: "Draft",
+            actor: id,
+            path: "src/a.cs",
+            instructions: "Fix",
+          };
+    await post("workflows", {
+      repo,
+      version: 0,
+      flow: {
+        entry: "check",
+        steps: [
+          {
+            ...step,
+            yes: "next",
+            origin: { name: "Shared", version: 1, linked: true },
+          },
+          next,
+        ],
+      },
+    });
+  }
+  const trial = (version) =>
+    post(
+      "step-trials",
+      {
+        repo: "org/a",
+        number: 3,
+        key: "shared-trial-key-" + version,
+        version,
+        step: "check",
+        approve: false,
+      },
+      200,
+    );
+  await post(
+    "agents",
+    { id, name, version: 1, agent: { ...agent, model: "unavailable" } },
+    502,
+  );
+  await trial(1);
+  await wait(() => release);
+  await post(
+    "agents",
+    { id, name, version: 1, agent: { ...agent, draftPaths: [] } },
+    409,
+  );
+  await post("agents", { id, name, version: 1, remove: true }, 409);
+  await post("profiles", { name: "Shared", version: 1, step: null }, 409);
+  assert((await snapshot()).projects.every((p) => p.workflow === 1));
+  await post("agents", {
+    id,
+    name: "Renamed",
+    version: 1,
+    agent: { ...agent, expertise: "New role", model: "second" },
+  });
+  await post("profiles", {
+    name: "Shared",
+    version: 1,
+    step: { ...step, instructions: "Second task" },
+  });
+  for (const p of (await snapshot()).projects) {
+    const [a, b] = JSON.parse(p.graph).steps;
+    assert.equal(p.workflow, 3);
+    assert.equal(a.yes, b.id);
+    assert.equal(a.instructions, "Second task");
+    assert.equal(a.identity.name, "Renamed");
+    assert.equal(b.identity.version, 2);
+  }
+  release();
+  await wait((s) => s.runs[0].state === "Done");
+  await trial(3);
+  const done = await wait(
+    (s) => s.runs.length === 2 && s.runs[0].state === "Done",
+  );
+  assert.deepEqual(
+    done.runs.map((r) => r.version),
+    [3, 1],
+  );
+  assert.deepEqual(
+    calls.map((c) => c.model),
+    ["first", "second"],
+  );
+  assert.match(calls[0].system, /Old role.*First task/s);
+  assert.match(calls[1].system, /New role.*Second task/s);
+});
+
+test("P21B — local targets stay local when shared settings change", async (t) => {
+  const api = await server(t);
+  const cookie = (await api.post("/api/v1/pair", { code: api.code })).headers
+    .get("set-cookie")
+    .split(";")[0];
+  const send = async (path, data) =>
+    assert.equal((await api.post("/api/v1/" + path, data, cookie)).status, 204);
+  const step = {
+    name: "Build",
+    id: "build",
+    agent: "dotnet",
+    project: "example.csproj",
+  };
+  await send("profiles", { name: "Build", version: 0, step });
+  for (const repo of ["org/first", "org/second"]) {
+    await send("projects", { repo });
+    await send("workflows", {
+      repo,
+      version: 0,
+      flow: {
+        entry: "build",
+        steps: [
+          {
+            ...step,
+            project: repo + ".csproj",
+            origin: { name: "Build", version: 1, linked: true },
+          },
+        ],
+      },
+    });
+  }
+  await send("profiles", {
+    name: "Build",
+    version: 1,
+    step: { ...step, project: "new.csproj", exclusive: true },
+  });
+  const s = await (
+    await fetch(api.origin + "/api/v1/snapshot", { headers: { cookie } })
+  ).json();
+  assert.equal(s.projects.length, 2);
+  for (const p of s.projects) {
+    const [local] = JSON.parse(p.graph).steps;
+    assert.equal(local.project, p.repo + ".csproj");
+    assert(local.exclusive);
+    assert.equal(local.origin.version, 2);
+  }
+});

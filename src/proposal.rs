@@ -95,6 +95,9 @@ impl Proposal<'_> {
         if self.digest.as_deref() != Some(&fingerprint(&self.draft)) {
             return Err("The approved draft has changed.");
         }
+        let edits: Vec<crate::edits::Edit> =
+            serde_json::from_str(&self.draft).map_err(|_| "Invalid draft.")?;
+        self.db.check_draft(&edits)?;
         if self.token.is_empty()
             || setting("MERGEYARD_GITHUB_WRITE_TOKEN").as_deref() != Some(&self.token)
         {

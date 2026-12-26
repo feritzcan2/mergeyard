@@ -1,3 +1,4 @@
+import { Agents, type AgentRow } from "./Agents";
 import { Brand, Sidebar, Toolbar, Empty } from "./Shell";
 import { Requests, type Intake } from "./Requests";
 import { pages as names, route } from "./routes";
@@ -118,6 +119,7 @@ type Device = {
 };
 type Snapshot = Intake & {
   me: Device;
+  agents?: AgentRow[];
   profiles?: Profile[];
   server?: {
     sync: Record<string, number>;
@@ -254,19 +256,23 @@ function App() {
       }
       if (!res.ok)
         throw Error(
-          path.endsWith("/decision") && res.status === 502
-            ? "Could not read the full Slack conversation. Check bot identity and history permissions."
-            : path === "slack/contacts"
-              ? "Check the GitHub username, Slack workspace and member IDs, bot access and existing links."
-              : path === "slack/links"
-                ? "Check the connected workspace, bot channel membership, and Slack user IDs."
-                : res.status === 409
-                  ? path === "policy"
-                    ? "Save a workflow before enabling automation."
-                    : path.endsWith("/decision")
-                      ? "Check that the runner is ready and the original automation policy is still active."
-                      : "This request has changed. Check its current status."
-                  : "Could not save this request. Check the details and try again.",
+          path === "agents" && res.status === 502
+            ? "Cannot verify the model. Check its ID and your Anthropic connection."
+            : path.endsWith("/decision") && res.status === 502
+              ? "Could not read the full Slack conversation. Check bot identity and history permissions."
+              : path === "slack/contacts"
+                ? "Check the GitHub username, Slack workspace and member IDs, bot access and existing links."
+                : path === "slack/links"
+                  ? "Check the connected workspace, bot channel membership, and Slack user IDs."
+                  : res.status === 409
+                    ? ["profiles", "agents"].includes(path)
+                      ? "Check for name conflicts, linked steps, changed permissions or a newer version."
+                      : path === "policy"
+                        ? "Save a workflow before enabling automation."
+                        : path.endsWith("/decision")
+                          ? "Check that the runner is ready and the original automation policy is still active."
+                          : "This request has changed. Check its current status."
+                    : "Could not save this request. Check the details and try again.",
         );
       done(res.status === 204 ? null : await res.json());
       await refresh();
@@ -1049,17 +1055,20 @@ function App() {
           ))}
         {page === 7 && admin && (
           <>
+            <Agents
+              agents={snapshot.agents ?? []}
+              busy={busy}
+              model={
+                snapshot.connections?.find((c) => c.model)?.model ?? undefined
+              }
+              send={send}
+            />
             <div className="bar">
-              Reusable agents
-              <button onClick={() => go(4)}>Open workflow</button>
+              Saved steps<button onClick={() => go(4)}>Open workflow</button>
             </div>
             <article>
-              <p>
-                Choose Save as agent on a workflow step. Adding an agent copies
-                its settings without publishing or routing permissions. Editing
-                a saved agent leaves existing steps unchanged. Review
-                repository-specific paths and commands before reuse.
-              </p>
+              Saved steps update every linked workflow. Routing and publication
+              stay local to each project.
             </article>
             {snapshot.profiles?.map((profile) => {
               const step: Step = JSON.parse(profile.body);
@@ -1102,7 +1111,7 @@ function App() {
                         );
                     }}
                   >
-                    Remove agent
+                    Remove saved step
                   </button>
                 </article>
               );
@@ -1307,10 +1316,15 @@ function App() {
               <Workflow
                 key={p.repo + ":" + p.workflow}
                 project={p}
+                agents={snapshot.agents ?? []}
+                send={send}
+                model={
+                  snapshot.connections?.find((c) => c.model)?.model ?? undefined
+                }
                 profiles={snapshot.profiles ?? []}
                 saveProfile={(step) => {
                   const name = prompt(
-                    "Agent name. Saved settings are shared with administrators and copied into new steps. Routing and publication are excluded.",
+                    "Saved step name. Shared settings apply across projects.",
                     step.name,
                   )?.trim();
                   if (!name) return;
@@ -1320,9 +1334,7 @@ function App() {
                   if (
                     old &&
                     !confirm(
-                      "Replace " +
-                        old.name +
-                        " for future use? Existing workflows keep their settings.",
+                      "Replace " + old.name + " in every linked workflow now?",
                     )
                   )
                     return;

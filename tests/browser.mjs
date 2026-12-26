@@ -84,6 +84,15 @@ test("browser — pair, trial, access problem and successful retry", async (t) =
     await page.screenshot({ path: "target/projects-" + width + ".png" });
   }
   await page.setViewportSize(desktop);
+  await page.getByRole("button", { name: "Agents", exact: true }).click();
+  await page.getByRole("button", { name: "New agent" }).click();
+  await page.getByLabel("Agent name").fill("Senior .NET Developer");
+  await page.getByLabel("Model ID").fill("example");
+  await page.getByLabel("Expertise").fill("Review .NET for reliability");
+  await page.getByLabel("Draft directories").fill("src/, tests/");
+  await page.getByRole("button", { name: "Create agent" }).click();
+  await page.getByText("Senior .NET Developer · v1").waitFor();
+  await page.screenshot({ path: "target/agents.png" });
   await page.getByRole("button", { name: "Workflow", exact: true }).click();
   const pick = (n) =>
     page.getByRole("button", { name: new RegExp("^Step " + n + ":") }).click();
@@ -93,6 +102,9 @@ test("browser — pair, trial, access problem and successful retry", async (t) =
   await page.getByLabel("Step type for step 1").selectOption("dotnet");
   await page.getByText("Add step").click();
   await page.getByLabel("Step 2 name").fill("Check failures");
+  await page
+    .getByLabel("Agent for step 2")
+    .selectOption({ label: "Senior .NET Developer · v1" });
   assert(await page.getByText("Save workflow").isDisabled());
   await pick(1);
   await page
@@ -117,6 +129,9 @@ test("browser — pair, trial, access problem and successful retry", async (t) =
   await page.getByText("Add step").click();
   await page.getByLabel("Step 3 name").fill("Repair invoice");
   await page.getByLabel("Step type for step 3").selectOption("write");
+  await page
+    .getByLabel("Agent for step 3")
+    .selectOption({ label: "Senior .NET Developer · v1" });
   await page.getByLabel("Source path").fill("src/Invoice.cs");
   await page
     .getByLabel("Change instructions")
@@ -211,6 +226,15 @@ test("browser — pair, trial, access problem and successful retry", async (t) =
   await page.reload();
   await page.getByLabel("Step 1 name").waitFor();
   await page.screenshot({ path: "target/workflow.png" });
+  await pick(2);
+  assert.equal(
+    await page
+      .getByLabel("Agent for step 2")
+      .locator("option:checked")
+      .textContent(),
+    "Senior .NET Developer · v1",
+  );
+  await pick(1);
   await page.getByText("Ask about this step").first().click();
   await page.getByLabel("Question").fill("Explain failure routing");
   await page.getByText("Start task").click();

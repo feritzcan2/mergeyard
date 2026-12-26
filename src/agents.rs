@@ -16,7 +16,10 @@ pub struct Agent {
 impl Agent {
     fn valid(&self) -> bool {
         let mut paths = HashSet::new();
-        !self.model.is_empty()
+        self.model
+            .as_bytes()
+            .first()
+            .is_some_and(u8::is_ascii_alphanumeric)
             && self.model.len() <= 128
             && self
                 .model
@@ -59,6 +62,21 @@ pub async fn save(State(app): State<App>, Json(edit): Json<Edit>) -> StatusCode 
     {
         return StatusCode::BAD_REQUEST;
     }
+    // Before changing the model for existing consumers, verify it without
+    // sending any project data or holding the SQLite lock during network I/O.
+    if let (Some(id), Some(agent)) = (&edit.id, &edit.agent) {
+        let old = app.db.0.lock().unwrap().query_row(
+            "SELECT json_extract(body,'$.model') FROM agents WHERE id=? AND version=?",
+            params![id, edit.version],
+            |r| r.get::<_, String>(0),
+        );
+        let Ok(old) = old else {
+            return StatusCode::CONFLICT;
+        };
+        if agent.model != old && !available(&agent.model).await {
+            return StatusCode::BAD_GATEWAY;
+        }
+    }
     let body = edit.agent.map(|a| serde_json::to_string(&a).unwrap());
     let write = || -> rusqlite::Result<usize> {
         let mut conn = app.db.0.lock().unwrap();
@@ -69,6 +87,9 @@ pub async fn save(State(app): State<App>, Json(edit): Json<Edit>) -> StatusCode 
             (Some(id),None)=>tx.execute("DELETE FROM agents WHERE id=? AND version=? AND name=?",params![id,edit.version,edit.name])?,
             _=>return Err(rusqlite::Error::InvalidQuery)
         };
+        if n > 0 && !crate::workflow::library::propagate(&tx)? {
+            return Ok(0);
+        }
         if n > 0 {
             tx.execute("INSERT INTO events(run) VALUES(NULL)", [])?;
         }
@@ -79,5 +100,54 @@ pub async fn save(State(app): State<App>, Json(edit): Json<Edit>) -> StatusCode 
         Ok(1) => StatusCode::NO_CONTENT,
         Ok(_) => StatusCode::CONFLICT,
         Err(_) => StatusCode::INTERNAL_SERVER_ERROR,
+    }
+}
+
+async fn available(model: &str) -> bool {
+    use crate::review::{endpoint, read, setting};
+    let Some(key) = setting("MERGEYARD_ANTHROPIC_KEY") else {
+        return false;
+    };
+    let Ok(client) = reqwest::Client::builder()
+        .timeout(std::time::Duration::from_secs(10))
+        .redirect(reqwest::redirect::Policy::none())
+        .build()
+    else {
+        return false;
+    };
+    let request = client
+        .get(format!(
+            "{}/v1/models/{model}",
+            endpoint("https://api.anthropic.com")
+        ))
+        .header("anthropic-version", "2023-06-01")
+        .header("x-api-key", key);
+    read(request, ("model", "Model unavailable"))
+        .await
+        .is_ok_and(|v| v["type"] == "model" && v["id"].as_str().is_some_and(|s| !s.is_empty()))
+}
+
+#[cfg(test)]
+mod tests {
+    #[test]
+    fn current_permissions_override_an_older_draft() {
+        let db =
+            crate::store::Store::init(rusqlite::Connection::open_in_memory().unwrap()).unwrap();
+        let body = r#"{"draftPaths":["src/"]}"#;
+        db.0.lock()
+            .unwrap()
+            .execute("INSERT INTO agents VALUES('id','Editor',1,?)", [body])
+            .unwrap();
+        assert!(db.check_draft_access(Some("id"), "src/file.rs").is_ok());
+        assert!(db.check_draft_access(Some("id"), "src2/file.rs").is_err());
+        db.0.lock()
+            .unwrap()
+            .execute("UPDATE agents SET body='{}'", [])
+            .unwrap();
+        assert!(db.check_draft_access(Some("id"), "src/file.rs").is_err());
+        assert!(
+            db.check_draft_access(Some("missing"), "src/file.rs")
+                .is_err()
+        );
     }
 }

@@ -1,8 +1,11 @@
+import { AgentEditor, config, type AgentProps } from "./Agents";
 import { useState } from "react";
 import "./workflow.css";
 export type Profile = { name: string; version: number; body: string };
 export type Step = {
-  origin?: { name: string; version: number };
+  actor?: string;
+  identity?: unknown;
+  origin?: { name: string; version: number; linked?: boolean };
   id: string;
   name: string;
   agent:
@@ -35,7 +38,7 @@ type Graph = {
   entry: string;
   steps: Step[];
 };
-type Props = {
+type Props = AgentProps & {
   project: {
     repo: string;
     enabled: number;
@@ -164,6 +167,9 @@ function valid(graph: Graph) {
 }
 export function Workflow({
   project: p,
+  agents,
+  send,
+  model,
   profiles,
   saveProfile,
   runs,
@@ -178,12 +184,34 @@ export function Workflow({
     p.graph ? JSON.parse(p.graph) : { entry: "", steps: [] },
   );
   const [dirty, change] = useState(false);
+  const [creating, create] = useState<string | null>(null);
   const [picked, pick] = useState<string | null>(null);
   function update(next: Graph) {
     change(true);
     edit(next);
   }
   function modify(id: string, patch: Partial<Step>) {
+    if (
+      graph.steps.find((s) => s.id === id)?.origin?.linked &&
+      Object.keys(patch).some((k) =>
+        [
+          "actor",
+          "agent",
+          "path",
+          "instructions",
+          "project",
+          "exclusive",
+        ].includes(k),
+      )
+    ) {
+      if (
+        !confirm(
+          "Make this a local step before editing shared settings? Other projects will keep the shared version.",
+        )
+      )
+        return;
+      patch.origin = undefined;
+    }
     update({
       ...graph,
       steps: graph.steps.map((s) => (s.id === id ? { ...s, ...patch } : s)),
@@ -269,7 +297,11 @@ export function Workflow({
               if (profile)
                 add({
                   ...JSON.parse(profile.body),
-                  origin: { name: profile.name, version: profile.version },
+                  origin: {
+                    name: profile.name,
+                    version: profile.version,
+                    linked: true,
+                  },
                 });
             }}
           >
@@ -480,13 +512,13 @@ export function Workflow({
             <h3 className="wfCaption">Step {i + 1}</h3>
             {s.origin && (
               <small>
-                Copied from {s.origin.name} · v{s.origin.version}
-                {profiles.some(
-                  (p) =>
-                    p.name === s.origin?.name && p.version > s.origin.version,
-                )
-                  ? " · Newer settings available"
-                  : ""}
+                {s.origin.linked ? "Linked to" : "Copied from"} {s.origin.name}{" "}
+                · v{s.origin.version}
+                {s.origin.linked && (
+                  <button onClick={() => modify(s.id, { origin: undefined })}>
+                    Make local
+                  </button>
+                )}
               </small>
             )}
             <label>
@@ -506,6 +538,8 @@ export function Workflow({
                 onChange={(e) =>
                   modify(s.id, {
                     agent: e.target.value as Step["agent"],
+                    actor: undefined,
+                    identity: undefined,
                     check: ["deployment", "newrelic"].includes(e.target.value)
                       ? {
                           interval: 5,
@@ -531,6 +565,56 @@ export function Workflow({
                 ))}
               </select>
             </label>
+            {(s.agent === "read" || s.agent === "write") && (
+              <>
+                <label>
+                  Agent
+                  <select
+                    aria-label={"Agent for step " + (i + 1)}
+                    value={s.actor ?? ""}
+                    onChange={(e) =>
+                      modify(s.id, {
+                        actor: e.target.value || undefined,
+                        identity: undefined,
+                      })
+                    }
+                  >
+                    <option value="">Server default</option>
+                    {agents.map((a) => (
+                      <option
+                        key={a.id}
+                        value={a.id}
+                        disabled={
+                          s.agent === "write" && !config(a).draftPaths.length
+                        }
+                      >
+                        {a.name} · v{a.version}
+                      </option>
+                    ))}
+                  </select>
+                </label>
+                {creating === s.id ? (
+                  <AgentEditor
+                    model={model}
+                    busy={busy}
+                    send={send}
+                    close={() => create(null)}
+                  />
+                ) : (
+                  <button onClick={() => create(s.id)}>New agent</button>
+                )}
+                {agents
+                  .filter((a) => a.id === s.actor)
+                  .map((a) => (
+                    <small key={a.id}>
+                      {config(a).model} ·{" "}
+                      {s.agent === "read"
+                        ? "Read only"
+                        : "Drafts in " + config(a).draftPaths.join(", ")}
+                    </small>
+                  ))}
+              </>
+            )}
             {s.check ? (
               <>
                 {s.agent === "newrelic" ? (

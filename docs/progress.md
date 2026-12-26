@@ -11,6 +11,9 @@
 | 5 Team workflows | Reviewed through 5M, live checks pending | Requests, notifications and role checks |
 | 6 Clean start | Reviewed | Empty state, initial scan, failed page, restart and re-enable |
 | 7 Distribution | Local previews tested | Apple Silicon DMG and Ubuntu ARM64 service. KVM, x86_64 runtime and notarization pending |
+| P20 Execution providers | Implemented and reviewed | Real VZ and fake provider. Only Lima is selectable |
+| P21 Workflow model | A and B reviewed, C and D open | Shared identities, propagation and editor verified. Remaining permissions, preview, context, trial and UI checks in workflow.tr.md |
+| P22 Project assistant | Planned | Project and shared libraries only. Scope, actions and isolation tests in workflow.tr.md |
 
 ## Reference observations
 
@@ -181,3 +184,8 @@ Mimari Fable 6edd9c60-43ef-408f-b410-a45454e91c65 ile görüşüldü. P20 sını
 ### P21A ve editör
 Agent kimliği ile StepKind ayrıldı. Kimlik oluşturma, eşzamanlı düzenleme, silip aynı adla tekrar açma, geçersiz yol ve viewer reddi testleri geçti. Fable ef6a5734-c11e-4a45-b07a-e9fcbe0081a0 ortak güncelleme öncesi tek deneme ve kapsam özeti önerdi. Dağıtım politika ayarını değiştirmemeli.
 Tasarım Fable oturumu yeni adım listesi ve sağ ayar panelini uyguladı. Güncellenmiş Chrome senaryosu tetikleyici, adım seçimi, Yes/No, retry, kaydetme ve tekrar açmayı geçti. Paket 7025dda kabuk sürümünde kaldı.
+
+### P21B · Ortak tanımlara canlı bağlantı
+Fable 42e6e45e-d4ad-485e-9a5d-18f5e2970541. Agent ve kayıtlı adım güncellemesi bağlı projelerin yeni sürümlerini aynı işlemde üretir. Mevcut işler ve yönlendirme korunur. Kullanılan kayıt silinemez. Eski bağlantısız kopyalar olduğu gibi kalır. Yeni kayıtlı adımlar bağlıdır, yerel kopyaya çevrilebilir.
+İnceleme sonrası proje yolları yerel kaldı. Model değişiminde sağlayıcı erişimi denetleniyor. İlk kayıt için doğrulama ve gerçek provider denemesi açık. Taslak oluşturmadan, uygulamadan ve yayınlamadan önce güncel Agent yetkisi aranır. İki proje, değişirken çalışan deneme, yanlış model, geçersiz yol, yerel .csproj ve yetki iptali testleri geçti. Chrome'da aynı Agent iki adımda seçildi ve kaydedildi. Son tam kontrolde pnpm check, 10 Rust, 20 servis ve 2 Chrome testi geçti. Sonradan eklenen Rust ve yol testleri ayrıca geçti.
+Kalanlarda ortak değişiklik denemesi ve etki özeti, ayrıntılı kayıt hatası, geri alma, proje izinleri, seçili girdiler ve P22 bulunuyor. Son oluşturulan DMG 7025dda sürümündedir.
