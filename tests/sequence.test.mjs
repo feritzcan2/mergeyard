@@ -147,7 +147,7 @@ test("P24C · a missing workflow step is caught before creating even the prerequ
   assert.equal(api.sql("select count(*) from workflows"), "0");
 });
 
-test("P25 · recheck every changed model before a grouped approval can write", async (t) => {
+test("P25D · a failed model check keeps the complete plan for a fresh single-use approval", async (t) => {
   const api = await prepare(t, [
     agent,
     {
@@ -157,17 +157,134 @@ test("P25 · recheck every changed model before a grouped approval can write", a
     },
     workflow,
     watch,
+    publish,
   ]);
   api.models.add("unavailable");
   const { preview } = await api.ask(repo, message);
   api.models.delete("unavailable");
   const failure = await api.apply(preview, 502);
   assert.match(failure.error, /Edit 2 of 4.*Cannot verify the model/);
+  assert.deepEqual(await api.pending(), preview);
+  assert.equal(api.count(), 0);
+  assert.equal((await api.snapshot()).agents.length, 0);
+  assert.equal(api.sql("select count(*) from workflows"), "0");
+  api.models.add("unavailable");
+  await api.apply(preview, 409, api.admin2);
+  await api.apply(preview, 400, undefined, false);
+  const { next } = await api.apply(preview, 200);
+  assert.deepEqual(next.groups, preview.groups.slice(1));
+  assert.deepEqual(next.change, publish);
+  assert.equal(api.sql("select publish from projects"), "0");
+  assert.equal(api.count(), 4);
+  await api.apply(preview, 409);
+  assert.deepEqual(await api.pending(), next);
+  await api.apply(next);
+  assert.equal(api.count(), 5);
+  assert.equal(api.requests.length, 1);
+});
+
+test("P25D · a failed model check cannot bypass a later settings conflict", async (t) => {
+  const api = await prepare(t, [agent, workflow]);
+  const { preview } = await api.ask(repo, message);
+  api.models.delete("fixture");
+  await api.apply(preview, 502);
+  assert.deepEqual(await api.pending(), preview);
+  await api.call("limit", { repo, max: 2 }, 204, api.admin2);
+  api.models.add("fixture");
+  await api.apply(preview, 409);
   assert.ok(!(await api.pending()));
   assert.equal(api.count(), 0);
   assert.equal((await api.snapshot()).agents.length, 0);
-  await api.apply(preview, 409);
-  assert.equal(api.sql("select count(*) from workflows"), "0");
+});
+
+test(
+  "P25D · changing provider with the same model needs a separate approval that can be retried",
+  { skip: process.platform !== "darwin" },
+  async (t) => {
+    const api = await prepare(t, [
+      { ...agent, name: "Other" },
+      {
+        ...agent,
+        mode: "update",
+        fields: { provider: "server", model: "fixture" },
+      },
+      { kind: "project", operation: { type: "runnerLimit", max: 2 } },
+    ]);
+    await api.call("agents", {
+      name: agent.name,
+      version: 0,
+      agent: {
+        ...agent.fields,
+        model: "fixture",
+        provider: "codex",
+        draftPaths: [],
+      },
+    });
+    const { preview } = await api.ask(repo, message);
+    assert.deepEqual(
+      preview.groups.map((g) => g.items.length),
+      [1, 1, 1],
+    );
+    assert.match(preview.groups[1].reason, /provider/i);
+    const { next: change } = await api.apply(preview, 200);
+    assert.match(change.impact.warnings.join(" "), /Codex.*Server API/);
+    await api.apply(change, 400, undefined, false);
+    api.models.delete("fixture");
+    await api.apply(change, 502);
+    assert.deepEqual(await api.pending(), change);
+    assert.equal(api.count(), 1);
+    assert.equal(
+      api.sql(
+        "select json_extract(body,'$.provider') from agents where name='Backend'",
+      ),
+      "codex",
+    );
+    api.models.add("fixture");
+    const { next: limit } = await api.apply(change, 200);
+    assert.equal(
+      api.sql("select version from agents where name='Backend'"),
+      "2",
+    );
+    assert.equal(api.sql("select count(*) from limits"), "0");
+    await api.apply(change, 409);
+    await api.apply(limit);
+    assert.equal(api.count(), 3);
+  },
+);
+
+test("P25D · widening an existing Agent draft path is separate, narrowing it can be grouped", async (t) => {
+  const change = (path, max) => [
+    { ...agent, mode: "update", fields: { draftPaths: [path] } },
+    { kind: "project", operation: { type: "runnerLimit", max } },
+  ];
+  const api = await prepare(t, change("src/", 2));
+  await api.call("agents", {
+    name: agent.name,
+    version: 0,
+    agent: { ...agent.fields, model: "fixture", draftPaths: ["src/core/"] },
+  });
+  const { preview } = await api.ask(repo, message);
+  assert.equal(preview.groups.length, 2);
+  assert.match(preview.groups[0].reason, /draft/i);
+  assert.match(preview.impact.warnings.join(" "), /expands to src\//);
+  await api.apply(preview, 400, undefined, false);
+  assert.equal(api.sql("select version from agents"), "1");
+  const { next } = await api.apply(preview, 200);
+  assert.equal(api.sql("select count(*) from limits"), "0");
+  await api.apply(next);
+  api.responses.set("Narrow scope", {
+    reply: "Review.",
+    actions: change("src/core/", 1),
+  });
+  const { preview: narrower } = await api.ask(repo, "Narrow scope");
+  assert.equal(narrower.groups.length, 1);
+  assert.equal(narrower.groups[0].reason, null);
+  assert.equal(narrower.groups[0].items.length, 2);
+  await api.apply(narrower);
+  assert.equal(
+    api.sql("select json_extract(body,'$.draftPaths[0]') from agents"),
+    "src/core/",
+  );
 });
 
 test("P24C · no partial plan when a hidden, unsafe or out-of-scope operation follows", async (t) => {
