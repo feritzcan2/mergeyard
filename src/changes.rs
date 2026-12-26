@@ -188,6 +188,41 @@ pub struct Pending {
     scope: Option<Scope>,
     impact: Impact,
 }
+impl Pending {
+    pub(crate) fn belongs(&self, id: &str, scope: &Scope, now: Instant) -> bool {
+        self.id == id
+            && self.expires > now
+            && self
+                .scope
+                .as_ref()
+                .is_some_and(|old| scope.same_settings(old))
+    }
+    pub(crate) fn renew(&mut self, now: Instant) {
+        self.expires = now + assistant::SESSION_DURATION;
+    }
+    pub(crate) fn response(&self) -> Value {
+        json!({"id":self.id,"repo": self.scope.as_ref().map(|s| &s.repo),"change":self.change,"impact":self.impact})
+    }
+    pub(crate) fn workflow_draft(
+        &self,
+        scope: &mut Scope,
+    ) -> Option<(crate::workflow::Flow, bool)> {
+        let Change::Workflow {
+            flow, replacement, ..
+        } = &self.change
+        else {
+            return None;
+        };
+        let mut flow = flow.clone();
+        let old = self.scope.as_ref()?;
+        scope.edited = old.edited.clone();
+        scope.reworded = old.reworded;
+        for step in &mut flow.steps {
+            step.identity = None;
+        }
+        Some((flow, *replacement))
+    }
+}
 pub type Previews = Arc<Mutex<HashMap<(String, Option<String>), Pending>>>;
 
 fn transact(
@@ -254,20 +289,23 @@ pub(crate) fn prepare(
     let impact = transact(app, actor, &mut change, scope.as_ref(), false, None)?;
     let repo = scope.as_ref().map(|s| s.repo.clone());
     let id = uuid::Uuid::new_v4().to_string();
-    let response = Json(json!({"id":id,"repo":repo,"change":change,"impact":impact}));
     let mut pending = app.previews.lock().unwrap();
     let now = Instant::now();
     pending.retain(|_, p| p.expires > now);
-    pending.insert(
-        (actor.device.clone(), repo),
-        Pending {
-            id,
-            expires: now + Duration::from_secs(600),
-            change,
-            scope,
-            impact,
-        },
-    );
+    let item = Pending {
+        id,
+        expires: now
+            + if scope.is_some() {
+                assistant::SESSION_DURATION
+            } else {
+                Duration::from_secs(600)
+            },
+        change,
+        scope,
+        impact,
+    };
+    let response = Json(item.response());
+    pending.insert((actor.device.clone(), repo), item);
     Ok(response)
 }
 
@@ -287,6 +325,20 @@ pub struct Apply {
     #[serde(default)]
     acknowledge: bool,
 }
+pub async fn discard(
+    State(app): State<App>,
+    Extension(actor): Extension<Access>,
+    Json(request): Json<Apply>,
+) -> StatusCode {
+    // Ignoring an old discard is safe. It must not erase a newer suggestion.
+    let key = (actor.device, request.repo);
+    let mut pending = app.previews.lock().unwrap();
+    if pending.get(&key).is_some_and(|p| p.id == request.id) {
+        pending.remove(&key);
+    }
+    StatusCode::NO_CONTENT
+}
+
 pub async fn apply(
     State(app): State<App>,
     Extension(actor): Extension<Access>,

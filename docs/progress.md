@@ -224,8 +224,8 @@ pnpm check, 13 Rust, 30 Node, 4 Chrome geçti. Doğrudan kayıt, iki yönetici, 
 
 - [x] A. Yalnız seçili proje bağlamı, ortak kütüphaneler, workflow değişiklikleri, cihaz ve sürüm denetimleri.
 - [x] B. Proje ayarları, runner, denemeler ve iş yönetimi için ortak kayıt ve önizleme.
-- [ ] C. Workflow yalnız Assistant ile konuşarak oluşturulur. Devam mesajı ve seçili adım yerelde çözülür. Elle ekleme ve düzenleme kaldırılır.
-- [ ] D. Masaüstü ve web paneli, etki gösterimi, kapsam, onay ve dar ekran testleri.
+- [x] C. Assistant ile workflow oluşturma, önceki öneriyi düzeltme ve seçili adımı yerelde çözme.
+- [ ] D. Elle workflow düzenleme kaldırılır. Masaüstü ve web paneli, etki gösterimi, kapsam, onay ve dar ekran testleri.
 
 P22A · Fable 9b54e893-8a83-4640-8f5f-1a01f91a37df. Yönetici mesajını yorumlayan sağlayıcı yalnız sabit yönergeyi ve o anda girilen mesajı alır. Proje, önceki mesajlar, tanımlar ve değişiklik kapsamı sunucuda kalır. Yeni bir adım girilen dala eklenirken eski hedef korunur. Silme, tetikleyici, bağlantı ve tam akış değişiklikleri ayrı biçimde gösterilir. Aşılan onay veya bekleme adıyla belirtilir. Yönetici kabulü olmadan uygulama yoktur. Agent, kayıtlı adım, workflow ve tek adım işlemleri P21D kayıt yolunu kullanır.
 
@@ -234,3 +234,7 @@ pnpm check ve 14 odaklı servis testi geçti. 6 asistan testi yerel sağlayıcı
 P22B · Fable e264b76c-b8dc-4274-9842-9e5aa533e430. Yönetici onayından sonra izleme, yayın, geliştirici listeleri, taslak izinleri, runner sınırı ve sabit kurulum, adım denemesi, manuel iş, iptal ve tekrar deneme mevcut kayıt işlevlerinden geçer. Liste düzenlemeleri ad ve yol bazında yapılır. Önceki ve yeni liste, işlemden etkilenen işler ve modelin oluşturduğu metinler önizlemeye girer. İlk sonuç ve insan onayını Assistant veremez.
 
 İlk turda pnpm check, 13 Rust ve 39 Node geçti. Fable düzeltmelerinden sonra pnpm check ve 10 asistan testi geçti. Kurulumun önizlemesi veritabanında veya kuyrukta bir iş bırakmadı. 26 Aralık kullanıcı kararıyla önceki elle adım ekleme tasarımı iptal edildi. Akışı düzenleme konuşmaya taşınır. Acil durdurma ve insan onayları sağlayıcıya bağlı kalmaz.
+
+P22C · Fable 4122f590-27cc-47c0-9a63-c0ddfc3f7414. Seçili adım, sürüm ve önceki önizleme kimliği yerelde çözülüyor. Birden fazla mesajla hazırlanan workflow, eski bağlantıları koruyarak düzenleniyor. Kayıtlı adımlar adla bağlanıyor, yerel kopyaya geçmek ayrı bir seçim. Başarısız turlar ve bilgi soruları son öneriyi koruyor. Oturum ve öneri süreleri birlikte 30 dakika. Açıkça bırakılan ya da yeni bir öneriyle değiştirilen sürüm artık onaylanamıyor.
+
+pnpm check ve 16 yerel asistan testi geçti. Taklit sağlayıcıda 503, geçersiz JSON, yanlış ad, ikinci sekme, seçili adım sürümü, yanlış proje ve cihaz, salt okunur özet, bekleyen taslağı düzeltme, paylaşılan adımdan ayrılma ve iki kez onay denendi. Sunucuya giden seçim ve öneri bilgileri sağlayıcı isteğinde yoktu. Gerçek model ve masaüstü paneli bu dilimde sınanmadı.

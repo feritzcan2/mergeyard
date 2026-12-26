@@ -212,6 +212,7 @@ async fn main() -> std::io::Result<()> {
         .route("/api/v1/library/preview", post(changes::preview))
         .route("/api/v1/library/previous", post(changes::previous))
         .route("/api/v1/changes/apply", post(changes::apply))
+        .route("/api/v1/changes/discard", post(changes::discard))
         .route("/api/v1/agents", post(agents::save))
         .route("/api/v1/profiles", post(workflow::profile))
         .route("/api/v1/assignments", post(assignments::create))

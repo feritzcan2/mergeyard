@@ -1,0 +1,325 @@
+import { test } from "node:test";
+import assert from "node:assert/strict";
+import { assistantServer } from "./assistant-fixture.mjs";
+import { addAgent } from "./fixture.mjs";
+
+const repo = "internal/invoices";
+const other = "other/calendar";
+const path = "projects/" + repo + "/assistant";
+const hold = {
+  id: "hold",
+  name: "Check payment",
+  agent: "approval",
+  instructions: "Approve the invoice?",
+};
+const create = { kind: "workflow", flow: { entry: hold.id, steps: [hold] } };
+const insert = {
+  kind: "addStep",
+  after: "@selected",
+  branch: "yes",
+  step: { id: "later", agent: "wait", delayMinutes: 3, name: "Pause" },
+};
+const revise = { kind: "revise", fields: { delayMinutes: 5 } };
+
+test("P22C · select an existing step, insert and correct a draft in conversation, then confirm exactly once", async (t) => {
+  const { call, ask, apply, suggest, requests, snapshot, sql } =
+    await assistantServer(t);
+  await call("projects", { repo });
+  suggest("Başlat", create);
+  const first = await ask(repo, "Başlat");
+  await apply(first.preview);
+  const { thread } = first;
+  const focus = { step: hold.id, version: 1 };
+  suggest("Bunun ardından üç dakika bekle", insert);
+  const second = await call(
+    path,
+    { message: "Bunun ardından üç dakika bekle", thread, focus },
+    200,
+  );
+  assert.equal(second.preview.change.flow.steps[1].delayMinutes, 3);
+  suggest("Beş dakika olsun", revise);
+  const third = await call(
+    path,
+    { message: "Beş dakika olsun", focus, thread, prior: second.preview.id },
+    200,
+  );
+  const [before, after] = third.preview.change.flow.steps;
+  assert.equal(before.instructions, hold.instructions);
+  assert.equal(before.yes, after.id);
+  assert.equal(after.delayMinutes, 5);
+  assert.equal(third.preview.change.version, 1);
+  await apply(second.preview, 409);
+  const yes = await call(
+    path,
+    { message: "Evet, uygula!", focus, thread, prior: third.preview.id },
+    200,
+  );
+  assert.match(yes.reply, /Review change/);
+  assert.deepEqual(yes.preview, third.preview);
+  assert.equal((await snapshot()).projects[0].workflow, 1);
+  assert.equal(sql("SELECT count(*) FROM assistant_changes"), "1");
+  await apply(third.preview);
+  await apply(third.preview, 409);
+  const p = (await snapshot()).projects[0];
+  assert.equal(p.workflow, 2);
+  assert.equal(JSON.parse(p.graph).steps[1].delayMinutes, 5);
+  assert.deepEqual(
+    requests.map((r) => r.messages),
+    ["Başlat", "Bunun ardından üç dakika bekle", "Beş dakika olsun"].map(
+      (content) => [{ role: "user", content }],
+    ),
+  );
+  assert.doesNotMatch(
+    JSON.stringify(requests),
+    /internal\/invoices|Check payment|Approve the invoice|[a-f0-9]{8}-[a-f0-9]{4}-/,
+  );
+});
+
+test("P22C · reject mismatched selection, version, prior proposal, thread, project or device", async (t) => {
+  const { call, ask, apply, suggest, admin2, requests } =
+    await assistantServer(t);
+  for (const project of [repo, other])
+    await call("projects", { repo: project });
+  suggest("create", create);
+  const first = await ask(repo, "create");
+  const thread = first.thread,
+    prior = first.preview.id;
+  const input = { message: "revise", thread, prior };
+  await call(path, { ...input, thread: undefined }, 409);
+  await call(path, { ...input, prior: "not-my-preview" }, 409);
+  await call(path, input, 409, admin2);
+  await call("projects/" + other + "/assistant", input, 409);
+  await call(
+    path,
+    { message: "missing", focus: { step: "hold", version: 0 } },
+    409,
+  );
+  await apply(first.preview);
+  await call(path, input, 409);
+  await call(
+    path,
+    { message: "revise", focus: { step: "hold", version: 2 } },
+    409,
+  );
+  await call(
+    path,
+    { message: "revise", focus: { step: "missing", version: 1 } },
+    409,
+  );
+  assert.equal(requests.length, 1);
+  suggest("revise", revise);
+  await call(path, { message: "revise", thread }, 400);
+  suggest("here", insert);
+  await call(path, { message: "here", thread }, 400);
+  const focused = await call(
+    path,
+    { message: "here", thread, focus: { step: "hold", version: 1 } },
+    200,
+  );
+  await call("workflows", {
+    repo,
+    version: 1,
+    flow: { entry: "hold", steps: [{ ...hold, name: "changed elsewhere" }] },
+  });
+  const n = requests.length;
+  await call(
+    path,
+    { message: "revise", thread, prior: focused.preview.id },
+    409,
+  );
+  await call(
+    path,
+    { message: "here", thread, focus: { step: "hold", version: 1 } },
+    409,
+  );
+  assert.equal(requests.length, n);
+  await apply(focused.preview, 409);
+});
+
+test("P22C · reuse a saved step without transmitting its contents, then detach explicitly", async (t) => {
+  const api = await assistantServer(t);
+  const { ask, call, apply, suggest, snapshot, requests } = api;
+  await call("projects", { repo });
+  const actor = await addAgent(api, api.cookie);
+  const instructions = "Validate invoice rounding";
+  await call("profiles", {
+    name: "Calculations",
+    version: 0,
+    step: {
+      agent: "read",
+      id: "answer",
+      name: "Check amounts",
+      actor,
+      instructions,
+    },
+  });
+  suggest("use a shared step", {
+    kind: "workflow",
+    flow: {
+      entry: "amounts",
+      steps: [{ saved: "Calculations", id: "amounts", name: "Local check" }],
+    },
+  });
+  const { preview, thread } = await ask(repo, "use a shared step");
+  let s = preview.change.flow.steps[0];
+  assert.equal(s.actor, actor);
+  assert.equal(s.instructions, instructions);
+  assert.equal(s.name, "Local check");
+  assert.deepEqual(s.origin, {
+    name: "Calculations",
+    linked: true,
+    version: 1,
+  });
+  await apply(preview);
+  const focus = { step: "amounts", version: 1 };
+  const action = {
+    kind: "step",
+    name: "@selected",
+    fields: { instructions: "Do this here only." },
+  };
+  suggest("edit", action);
+  await call(path, { message: "edit", thread, focus }, 400);
+  suggest("local", { kind: "detach", name: "@selected" });
+  const draft = await call(path, { message: "local", thread, focus }, 200);
+  assert.match(draft.preview.impact.warnings.join(" "), /Stops following/);
+  const next = await call(
+    path,
+    { message: "edit", thread, focus, prior: draft.preview.id },
+    200,
+  );
+  await apply(next.preview);
+  const state = await snapshot();
+  s = JSON.parse(state.projects[0].graph).steps[0];
+  assert.equal(s.origin, undefined);
+  assert.equal(s.actor, actor);
+  assert.equal(s.instructions, action.fields.instructions);
+  assert.equal(JSON.parse(state.profiles[0].body).instructions, instructions);
+  assert.doesNotMatch(
+    JSON.stringify(requests),
+    /Calculations|Validate invoice rounding|Test agent|Review carefully/,
+  );
+});
+
+test("P22C · compose before the first save, resolve implicit agent and named input locally", async (t) => {
+  const api = await assistantServer(t);
+  const { ask, call, apply, suggest, snapshot } = api;
+  await call("projects", { repo });
+  const actor = await addAgent(api, api.cookie);
+  suggest("first", create);
+  const base = await ask(repo, "first");
+  const step = {
+    id: "analyze",
+    agent: "read",
+    name: "Check records",
+    actor: "@only",
+    inputs: [hold.name],
+    instructions: "Inspect the ledger",
+  };
+  suggest("read", { ...insert, step });
+  const next = await call(
+    path,
+    { message: "read", thread: base.thread, prior: base.preview.id },
+    200,
+  );
+  assert.equal(next.preview.change.flow.steps[1].actor, actor);
+  assert.deepEqual(next.preview.change.flow.steps[1].inputs, ["hold"]);
+  await apply(next.preview);
+  assert.equal((await snapshot()).projects[0].workflow, 1);
+  await call("agents", {
+    version: 0,
+    name: "Another",
+    agent: { model: "fixture", expertise: "Check totals", draftPaths: [] },
+  });
+  const err = await call(
+    path,
+    { message: "read", focus: { step: "hold", version: 1 } },
+    400,
+  );
+  assert.match(err.error, /Another.*Test agent/);
+  suggest("bad", {
+    ...insert,
+    step: { ...step, origin: { name: "Other", version: 1, linked: true } },
+  });
+  await call(
+    path,
+    { message: "bad", focus: { step: "hold", version: 1 } },
+    400,
+  );
+});
+
+test("P22C · invalid turns and questions keep the last good draft until explicitly discarded", async (t) => {
+  const { call, ask, suggest, apply, snapshot, responses, admin2 } =
+    await assistantServer(t);
+  await call("projects", { repo });
+  suggest("first", create);
+  const a = await ask(repo, "first");
+  const thread = a.thread;
+  suggest("insert", insert);
+  const b = await call(
+    path,
+    { message: "insert", thread, prior: a.preview.id },
+    200,
+  );
+  const reply = (message, status = 200) =>
+    call(path, { message, thread, prior: b.preview.id }, status);
+  responses.set("invalid", "bad json");
+  await reply("invalid", 400);
+  responses.set("failed", 503);
+  await reply("failed", 502);
+  suggest("typo", { kind: "step", name: "mistyped", fields: { name: "Wait" } });
+  const typo = await reply("typo", 400);
+  assert.match(typo.error, /mistyped.*Check payment.*Pause/);
+  suggest("tell me", { kind: "inspect", view: "workflow" });
+  const info = await reply("tell me");
+  assert.match(info.reply, /Proposed workflow.*\n.*Check payment.*\n.*Pause/);
+  assert.equal(info.preview.id, b.preview.id);
+  const plain = await reply("question");
+  assert.equal(plain.preview.id, b.preview.id);
+  suggest("fix", revise);
+  const c = await reply("fix");
+  assert.deepEqual(c.preview.impact.projects[0].steps, [
+    "Check payment",
+    "Pause",
+  ]);
+  await call("changes/discard", { repo, id: c.preview.id }, 204, admin2);
+  await call("changes/discard", { repo, id: b.preview.id });
+  await apply(c.preview);
+  assert.equal(
+    JSON.parse((await snapshot()).projects[0].graph).steps[1].delayMinutes,
+    5,
+  );
+  const d = await ask(repo, "first", 200, thread);
+  await call("changes/discard", { repo, id: d.preview.id });
+  await apply(d.preview, 409);
+  await call(path, { message: "fix", thread, prior: d.preview.id }, 409);
+});
+
+test("P22C · changes in a second window invalidate an older suggestion without affecting unrelated scopes", async (t) => {
+  const { call, ask, suggest, apply, snapshot } = await assistantServer(t);
+  await call("projects", { repo });
+  suggest("open", create);
+  const a = await ask(repo, "open");
+  const b = await ask(repo, "open");
+  const conflict = await call(
+    path,
+    { message: "continue", thread: a.thread, prior: a.preview.id },
+    409,
+  );
+  assert.match(conflict.error, /another tab/);
+  await apply(a.preview, 409);
+  await apply(b.preview);
+  suggest("max", {
+    kind: "project",
+    operation: { type: "runnerLimit", max: 2 },
+  });
+  const op = await ask(repo, "max", 200, b.thread);
+  suggest("revise", revise);
+  const error = await call(
+    path,
+    { message: "revise", thread: b.thread, prior: op.preview.id },
+    400,
+  );
+  assert.match(error.error, /Only workflow/);
+  await apply(op.preview);
+  assert.equal((await snapshot()).projects[0].slots, 2);
+});

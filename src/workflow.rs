@@ -80,13 +80,13 @@ pub struct Retry {
     pub(crate) target: String,
     pub(crate) limit: u8,
 }
-#[derive(Deserialize, Serialize)]
+#[derive(Clone, Deserialize, Serialize)]
 #[serde(deny_unknown_fields)]
 pub struct Merge {
     pub(crate) branch: String,
     pub(crate) entry: String,
 }
-#[derive(Deserialize, Serialize)]
+#[derive(Clone, Deserialize, Serialize)]
 #[serde(deny_unknown_fields)]
 pub struct Flow {
     #[serde(default, skip_serializing_if = "Option::is_none")]

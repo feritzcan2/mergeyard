@@ -90,3 +90,9 @@ Kullanıcı kararıyla Assistant seçili projeyi ve ortak kütüphaneleri yönet
 ### Mesaj sınırı
 
 Bir yönetici Gönder'i seçtiğinde model sağlayıcısı yalnız o mesajı ve sabit işlem tarifini alır. Seçilen adımı, önceki öneriyi ve kayıt sürümlerini sunucu yerelde yorumlar. Proje ve kütüphane kayıtları, önceki mesajlar ve bağlı projelerin adları bu çağrıya eklenmez. Yönetici tam adları kullanır. Sunucu erişim kapsamını belirler, adları kimliklere çevirir ve değişikliği hesaplar. Yönetici etki listesini doğrudan sunucudan görür. Proje ve ortak kayıtların özetleri de yerelde oluşturulur. Sonraki bir adımın onaylanan görev gereği PR verisini model sağlayıcısına göndermesi kendi ayrı kurallarına tabidir.
+
+### Bir öneri üzerinde konuşma
+
+Akış ve adımları Assistant ile düzenlenir. Yönetici bir adım seçerse sunucu bu adımın kimliğini ve kayıtlı workflow sürümünü doğrular. Bir önceki öneri üzerinde çalışmaya yalnız aynı proje ve cihazdan devam edilebilir. Önizleme her zaman son kaydedilen sürümle karşılaştırılır. Kullanıcı tek uygulama ile tüm farkı kaydeder. Öneri görünürken farklı bir tanımı düzenlemek için önce mevcut öneriyi uygulamak veya bırakmak gerekir.
+
+Hatalı yanıtlar ve bilgi soruları taslağı silmez. Aynı projedeki yeni bir öneri öncekinin yerini alır. Öneri ve konuşma son etkinlikten 30 dakika sonra veya servis yeniden başladığında sona erer. Yalnız kütüphane ekranından başlatılan değişiklik onayı 10 dakika geçerlidir. Sohbet metni onay yerine geçmez. Çalışan işlerin ayarları korunur.

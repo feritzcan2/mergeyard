@@ -12,6 +12,12 @@ pub struct Identity {
     pub config: Agent,
 }
 impl Step {
+    pub(crate) fn has_origin(&self) -> bool {
+        self.origin.as_ref().is_some_and(|o| o.linked)
+    }
+    pub(crate) fn detach(&mut self) -> bool {
+        self.origin.take().is_some_and(|o| o.linked)
+    }
     pub fn model(&self) -> Option<String> {
         self.identity.as_ref().map(|a| a.config.model.clone())
     }

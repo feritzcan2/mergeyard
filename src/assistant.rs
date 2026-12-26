@@ -24,6 +24,7 @@ use std::{
     time::{Duration, Instant},
 };
 
+pub(crate) const SESSION_DURATION: Duration = Duration::from_secs(1800);
 const INSTRUCTIONS: &str = include_str!("assistant/instructions.txt");
 
 #[derive(Deserialize)]
@@ -31,6 +32,50 @@ const INSTRUCTIONS: &str = include_str!("assistant/instructions.txt");
 pub struct Message {
     message: String,
     thread: Option<String>,
+    focus: Option<Focus>,
+    prior: Option<String>,
+}
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct Focus {
+    step: String,
+    version: i64,
+}
+impl Focus {
+    fn check(&self, tx: &Transaction<'_>, repo: &str) -> Result<()> {
+        let (version, flow) = intent::workflow(tx, repo)?;
+        if version != self.version
+            || !flow.is_some_and(|f| f.steps.iter().any(|s| s.id == self.step))
+        {
+            return Err(Problem::conflict(
+                "This workflow changed. Select the step again.",
+            ));
+        }
+        Ok(())
+    }
+}
+
+fn asks_to_apply(message: &str) -> bool {
+    let words = message
+        .trim()
+        .trim_end_matches(['.', '!', '?'])
+        .replace(',', "")
+        .to_lowercase();
+    matches!(
+        words.as_str(),
+        "evet"
+            | "uygula"
+            | "evet uygula"
+            | "onayla"
+            | "onaylıyorum"
+            | "evet onaylıyorum"
+            | "yes"
+            | "apply"
+            | "yes apply"
+            | "confirm"
+            | "apply it"
+            | "yes apply it"
+    )
 }
 #[derive(Deserialize)]
 #[serde(deny_unknown_fields)]
@@ -51,6 +96,7 @@ pub(crate) struct Scope {
     pub repo: String,
     guard: String,
     pub reworded: bool,
+    pub edited: Option<String>,
 }
 impl Scope {
     fn capture(db: &Connection, repo: &str) -> Result<Self> {
@@ -71,7 +117,11 @@ impl Scope {
             repo: repo.into(),
             guard: fingerprint(&versions),
             reworded: false,
+            edited: None,
         })
+    }
+    pub fn same_settings(&self, previous: &Scope) -> bool {
+        self.repo == previous.repo && self.guard == previous.guard
     }
     pub fn check(&self, db: &Connection) -> Result<()> {
         if Self::capture(db, &self.repo)?.guard != self.guard {
@@ -165,18 +215,27 @@ pub async fn respond(
         let mut db = app.db.0.lock().unwrap();
         let tx = db.transaction()?;
         changes::verify_admin(&tx, &actor.device)?;
-        Scope::capture(&tx, &repo)?
+        let scope = Scope::capture(&tx, &repo)?;
+        if let Some(selected) = &input.focus {
+            selected.check(&tx, &repo)?;
+        }
+        scope
     };
     let key = (actor.device.clone(), repo.clone());
     let ticket = uuid::Uuid::new_v4().to_string();
-    {
+    let prior = {
+        if input.prior.is_some() && input.thread.is_none() {
+            return Err(Problem::conflict(
+                "Continue a suggestion in its original conversation.",
+            ));
+        }
         let mut threads = app.conversations.lock().unwrap();
         let now = Instant::now();
         threads.retain(|_, t| t.expires > now);
         if let Some(thread) = input.thread {
             if threads.get(&key).is_none_or(|t| t.thread != thread) {
                 return Err(Problem::conflict(
-                    "Conversation expired or belongs to a different project. Reopen Assistant.",
+                    "This conversation expired or was replaced in another tab. The saved workflow remains in effect. Reopen Assistant.",
                 ));
             }
         } else {
@@ -184,19 +243,38 @@ pub async fn respond(
                 key.clone(),
                 Conversation {
                     thread: uuid::Uuid::new_v4().to_string(),
-                    expires: now + Duration::from_secs(1800),
+                    expires: now + SESSION_DURATION,
                     latest: String::new(),
                 },
             );
         }
-        threads.get_mut(&key).unwrap().latest = ticket.clone();
-        app.previews
-            .lock()
-            .unwrap()
-            .remove(&(actor.device.clone(), Some(repo.clone())));
-    }
+        let thread = threads.get_mut(&key).unwrap();
+        let k = (actor.device.clone(), Some(repo.clone()));
+        let mut pending = app.previews.lock().unwrap();
+        let previous = if let Some(id) = input.prior.as_deref() {
+            let item = pending.get_mut(&k).filter(|p| p.belongs(id,&scope,now))
+                .ok_or_else(|| Problem::conflict("That suggestion expired or the settings changed. Request a new suggestion."))?;
+            item.renew(now);
+            Some(item)
+        } else {
+            None
+        };
+        thread.expires = now + SESSION_DURATION;
+        thread.latest = ticket.clone();
+        // A conversational acknowledgement can never authorize a change.
+        if asks_to_apply(&input.message) {
+            let mut response = json!({"thread":thread.thread,"reply":"Use Review change and confirm there. A chat message cannot approve a change."});
+            if let Some(p) = previous {
+                response["preview"] = p.response();
+            }
+            return Ok(Json(response));
+        }
+        // Preserve the last good suggestion on failed turns and read-only questions.
+        // Only a new, successfully validated preview replaces the previous one.
+        previous.and_then(|p| p.workflow_draft(&mut scope))
+    };
     let answer = interpret(input.message.clone()).await?;
-    scope.reworded = answer
+    scope.reworded |= answer
         .action
         .as_ref()
         .is_some_and(|action| generated(&json!(action), &input.message));
@@ -206,15 +284,46 @@ pub async fn respond(
         let tx = db.transaction()?;
         changes::verify_admin(&tx, &actor.device)?;
         scope.check(&tx)?;
+        if input.prior.is_some()
+            && prior.is_none()
+            && answer
+                .action
+                .as_ref()
+                .is_some_and(|act| !matches!(act, intent::Intent::Inspect { .. }))
+        {
+            return Err(Problem::invalid(
+                "Only workflow suggestions can be revised. Apply or discard the current suggestion before requesting a different change.",
+            ));
+        }
+        if prior.is_some()
+            && matches!(
+                answer.action,
+                Some(
+                    intent::Intent::Project { .. }
+                        | intent::Intent::SavedStep { .. }
+                        | intent::Intent::Agent { .. }
+                )
+            )
+        {
+            return Err(Problem::invalid(
+                "Apply or discard your pending workflow before changing other settings.",
+            ));
+        }
         match answer.action {
-            Some(action) => action.resolve(&tx, &repo, &mut reply)?,
+            Some(action) => action.resolve(
+                &tx,
+                &mut scope,
+                input.focus.map(|f| f.step),
+                prior,
+                &mut reply,
+            )?,
             None => None,
         }
     };
     if let Some(ref mut edit) = suggestion {
         if protected(&json!(edit), &secrets) {
             return Err(Problem::invalid(
-                "Review sensitive fields in the editor instead.",
+                "The proposed change contains sensitive or hidden text. Remove it before continuing.",
             ));
         }
         edit.validate(&app).await?;
@@ -227,8 +336,17 @@ pub async fn respond(
     let mut response = json!({"thread":thread.thread,"reply":redact(reply,&secrets)});
     if let Some(change) = suggestion {
         response["preview"] = changes::prepare(&app, &actor, Some(scope), change)?.0;
+    } else if let Some(id) = input.prior
+        && let Some(p) = app
+            .previews
+            .lock()
+            .unwrap()
+            .get(&(actor.device.clone(), Some(repo)))
+            .filter(|p| p.belongs(&id, &scope, Instant::now()))
+    {
+        response["preview"] = p.response();
     }
-    thread.expires = Instant::now() + Duration::from_secs(1800);
+    thread.expires = Instant::now() + SESSION_DURATION;
     Ok(Json(response))
 }
 
@@ -286,6 +404,13 @@ pub fn workflow_change(
             }
         }
         let mut warn = |text: &str| impact.warnings.push(format!("{} · {text}", s.name));
+        if s.has_origin() != before.is_some_and(|p| p.has_origin()) {
+            warn(if s.has_origin() {
+                "Follows changes to a shared step."
+            } else {
+                "Stops following changes to a shared step."
+            });
+        }
         if s.publish && !before.is_some_and(|p| p.publish) {
             warn("Enables publishing a GitHub review when project publication is on.")
         }

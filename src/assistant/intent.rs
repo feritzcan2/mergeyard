@@ -2,11 +2,69 @@
 use crate::{
     agents,
     changes::{Change, Problem, Result},
-    workflow::{Flow, Step},
+    workflow::{Flow, Merge, Step, StepKind},
 };
 use rusqlite::{OptionalExtension, Transaction};
 use serde::{Deserialize, Serialize};
 use serde_json::{Map, Value, json};
+
+#[derive(Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct Plan {
+    entry: String,
+    merged: Option<Merge>,
+    steps: Vec<Map<String, Value>>,
+}
+
+// A reference to a saved step is resolved locally, including its type. The
+// assistant never has to guess a version, agent id or shared instructions.
+fn new_step(tx: &Transaction<'_>, mut fields: Map<String, Value>) -> Result<Step> {
+    if fields.contains_key("origin") || fields.contains_key("identity") {
+        return Err(invalid());
+    }
+    let mut step = if let Some(saved) = fields.remove("saved") {
+        let saved = saved.as_str().ok_or_else(invalid)?;
+        if !fields.contains_key("id")
+            || fields.keys().any(|key| {
+                !matches!(
+                    key.as_str(),
+                    "id" | "name"
+                        | "path"
+                        | "project"
+                        | "yes"
+                        | "no"
+                        | "inputs"
+                        | "retry"
+                        | "publish"
+                )
+            })
+        {
+            return Err(invalid());
+        }
+        let (version, text) = tx
+            .query_row(
+                "SELECT version,body FROM profiles WHERE name=? AND body IS NOT NULL",
+                [saved],
+                |r| Ok((r.get::<_, i64>(0)?, r.get::<_, String>(1)?)),
+            )
+            .optional()?
+            .ok_or_else(|| {
+                Problem::invalid("No saved step has that name. Ask for the saved steps.")
+            })?;
+        let mut data: Map<String, Value> = serde_json::from_str(&text).map_err(|_| invalid())?;
+        data.insert(
+            "origin".into(),
+            json!({"linked":true,"name":saved,"version":version}),
+        );
+        data.insert("name".into(), json!(saved));
+        data.extend(fields);
+        serde_json::from_value(Value::Object(data)).map_err(|_| invalid())?
+    } else {
+        serde_json::from_value(Value::Object(fields)).map_err(|_| invalid())?
+    };
+    resolve_actor(tx, &mut step)?;
+    Ok(step)
+}
 
 #[derive(Serialize, Deserialize, PartialEq)]
 #[serde(rename_all = "camelCase")]
@@ -34,7 +92,7 @@ pub enum Intent {
     AddStep {
         after: String,
         branch: Branch,
-        step: Box<Step>,
+        step: Map<String, Value>,
     },
     RemoveStep {
         name: String,
@@ -48,7 +106,13 @@ pub enum Intent {
         view: View,
     },
     Workflow {
-        flow: Flow,
+        flow: Plan,
+    },
+    Detach {
+        name: String,
+    },
+    Revise {
+        fields: Map<String, Value>,
     },
     Step {
         name: String,
@@ -87,9 +151,15 @@ pub(super) fn index(flow: &Flow, name: &str) -> Result<usize> {
         .enumerate()
         .filter(|(_, s)| s.id == name || s.name == name);
     let Some((i, _)) = found.next() else {
-        return Err(Problem::invalid(
-            "Step not found. Use an exact name or step ID.",
-        ));
+        let names = flow
+            .steps
+            .iter()
+            .map(|s| s.name.as_str())
+            .collect::<Vec<_>>()
+            .join(", ");
+        return Err(Problem::invalid(format!(
+            "Step not found: {name}. Select a step or use one of these names: {names}."
+        )));
     };
     if found.next().is_some() {
         return Err(Problem::invalid(
@@ -122,7 +192,7 @@ pub(super) fn workflow(tx: &Transaction<'_>, repo: &str) -> Result<(i64, Option<
     }
 }
 
-fn describe(tx: &Transaction<'_>, repo: &str, view: View) -> Result<String> {
+fn describe(tx: &Transaction<'_>, repo: &str, view: View, draft: Option<&Flow>) -> Result<String> {
     let rows=match view{
         View::Agents|View::SavedSteps=>{
             let sql=if matches!(view,View::Agents){"SELECT name,version,json_extract(body,'$.model') FROM agents ORDER BY name"}
@@ -130,9 +200,10 @@ fn describe(tx: &Transaction<'_>, repo: &str, view: View) -> Result<String> {
             tx.prepare(sql)?.query_map([],|r|Ok(format!("{} · v{} · {}",r.get::<_,String>(0)?,r.get::<_,i64>(1)?,r.get::<_,String>(2)?)))?.collect::<rusqlite::Result<Vec<_>>>()?
         }
         View::Workflow=>{
-            let (version,flow)=workflow(tx,repo)?;
-            let Some(flow)=flow else{return Ok("No workflow has been saved for this project.".into())};
-            let mut lines=vec![format!("{repo} · Workflow v{version}")];
+            let (version,saved)=workflow(tx,repo)?;
+            let Some(flow)=draft.or(saved.as_ref()) else{return Ok("No workflow has been saved for this project. Describe its trigger and first step to get started.".into())};
+            let title=if draft.is_some(){"Proposed workflow · not yet saved".to_owned()}else{format!("Workflow v{version}")};
+            let mut lines=vec![format!("{repo} · {title}")];
             for s in &flow.steps {
                 let route=|id:&Option<String>|id.as_ref().and_then(|id|flow.steps.iter().find(|step|step.id==*id)).map(|step|step.name.as_str()).unwrap_or("End");
                 lines.push(format!("{} · {:?}\n  Yes → {} · No → {}",s.name,s.agent,route(&s.yes),route(&s.no)));
@@ -180,7 +251,32 @@ fn resolve_actor(tx: &Transaction<'_>, step: &mut Step) -> Result<()> {
     if step.identity.is_some() {
         return Err(invalid());
     }
-    if let Some(name) = &step.actor {
+    if matches!(step.agent, StepKind::Read | StepKind::Write)
+        && (step.actor.is_none() || step.actor.as_deref() == Some("@only"))
+    {
+        let agents = tx
+            .prepare("SELECT id,name FROM agents ORDER BY name")?
+            .query_map([], |r| Ok((r.get::<_, String>(0)?, r.get::<_, String>(1)?)))?
+            .collect::<rusqlite::Result<Vec<_>>>()?;
+        match agents.as_slice() {
+            [] => {
+                return Err(Problem::invalid(
+                    "Create a shared agent first. Tell Assistant its name and expertise.",
+                ));
+            }
+            [(id, _)] => step.actor = Some(id.clone()),
+            _ => {
+                return Err(Problem::invalid(format!(
+                    "Choose an agent by name: {}.",
+                    agents
+                        .iter()
+                        .map(|(_, name)| name.as_str())
+                        .collect::<Vec<_>>()
+                        .join(", ")
+                )));
+            }
+        }
+    } else if let Some(name) = &step.actor {
         step.actor = Some(
             tx.query_row(
                 "SELECT id FROM agents WHERE name=?1 OR id=?1 ORDER BY id=?1 DESC LIMIT 1",
@@ -198,11 +294,58 @@ impl Intent {
     pub fn resolve(
         self,
         tx: &Transaction<'_>,
-        repo: &str,
+        scope: &mut super::Scope,
+        focus: Option<String>,
+        prior: Option<(Flow, bool)>,
         reply: &mut String,
     ) -> Result<Option<Change>> {
-        let change = match self {
+        let repo = &scope.repo;
+        let last = scope.edited.take();
+        let selected = |name: &str| -> Result<String> {
+            if name != "@selected" {
+                return Ok(name.to_owned());
+            }
+            focus.as_ref().or(last.as_ref()).cloned().ok_or_else(|| {
+                Problem::invalid("Select a step using Discuss this step, or give its name.")
+            })
+        };
+        let resolve = |flow: &Flow, name: &str| index(flow, &selected(name)?);
+        let action = if let Self::Revise { fields } = self {
+            let name = last.as_ref().filter(|_| prior.is_some()).ok_or_else(|| {
+                Problem::invalid(
+                    "Choose a step in the pending workflow by name, or ask for a new suggestion.",
+                )
+            })?;
+            Self::Step {
+                name: name.clone(),
+                fields,
+            }
+        } else {
+            self
+        };
+        if let Self::Inspect { view } = action {
+            *reply = describe(tx, repo, view, prior.as_ref().map(|(f, _)| f))?;
+            return Ok(None);
+        }
+        let base = || -> Result<(i64, Flow, bool)> {
+            let (version, current) = workflow(tx, repo)?;
+            let (flow, replacement) = match prior {
+                Some(draft) => draft,
+                None => (
+                    current.ok_or_else(|| {
+                        Problem::invalid("Describe a new workflow and its trigger first.")
+                    })?,
+                    false,
+                ),
+            };
+            Ok((version, flow, replacement))
+        };
+        let change = match action {
+            Self::Revise { .. } => unreachable!(),
             Self::Project { mut operation } => {
+                if let super::project::Operation::StepTrial { step, .. } = &mut operation {
+                    *step = selected(step)?;
+                }
                 if let super::project::Operation::Automation { watch, publish } = &mut operation {
                     let (enabled,live)=tx.query_row("SELECT coalesce(a.enabled,0),p.publish FROM projects p LEFT JOIN policies a USING(repo) WHERE p.repo=?",[repo],|r|Ok((r.get::<_,bool>(0)?,r.get::<_,bool>(1)?)))?;
                     let next = watch.unwrap_or(enabled);
@@ -214,14 +357,20 @@ impl Intent {
                     audit: Default::default(),
                 }
             }
-            Self::Inspect { view } => {
-                *reply = describe(tx, repo, view)?;
-                return Ok(None);
-            }
-            Self::Workflow { mut flow } => {
+            Self::Inspect { .. } => unreachable!(),
+            Self::Workflow { flow } => {
                 let (version, _) = workflow(tx, repo)?;
-                for s in &mut flow.steps {
-                    resolve_actor(tx, s)?;
+                let flow = Flow {
+                    entry: flow.entry,
+                    merged: flow.merged,
+                    steps: flow
+                        .steps
+                        .into_iter()
+                        .map(|s| new_step(tx, s))
+                        .collect::<Result<_>>()?,
+                };
+                if let [s] = flow.steps.as_slice() {
+                    scope.edited = Some(s.id.clone());
                 }
                 Change::Workflow {
                     version,
@@ -232,29 +381,44 @@ impl Intent {
             Self::AddStep {
                 after,
                 branch,
-                mut step,
+                step,
             } => {
-                let (version, old) = workflow(tx, repo)?;
-                let mut flow = old.ok_or_else(invalid)?;
-                let i = index(&flow, &after)?;
+                let (version, mut flow, replacement) = base()?;
+                let i = resolve(&flow, &after)?;
+                let mut step = new_step(tx, step)?;
                 if step.no.is_some() || step.yes.is_some() || step.retry.is_some() {
                     return Err(invalid());
                 }
-                resolve_actor(tx, &mut step)?;
+                scope.edited = Some(step.id.clone());
+                for input in &mut step.inputs {
+                    *input = flow.steps[resolve(&flow, input)?].id.clone();
+                }
                 // Preserve the displaced route. The model never needs to know
                 // the id or the body of the previous destination.
                 step.yes = branch.link(&mut flow.steps[i]).replace(step.id.clone());
-                flow.steps.insert(i + 1, *step);
+                flow.steps.insert(i + 1, step);
                 Change::Workflow {
                     version,
                     flow,
-                    replacement: false,
+                    replacement,
+                }
+            }
+            Self::Detach { name } => {
+                let (version, mut flow, replacement) = base()?;
+                let i = resolve(&flow, &name)?;
+                if !flow.steps[i].detach() {
+                    return Err(Problem::invalid("This step is already local."));
+                }
+                scope.edited = Some(flow.steps[i].id.clone());
+                Change::Workflow {
+                    version,
+                    flow,
+                    replacement,
                 }
             }
             Self::RemoveStep { name, keep } => {
-                let (version, old) = workflow(tx, repo)?;
-                let mut flow = old.ok_or_else(invalid)?;
-                let i = index(&flow, &name)?;
+                let (version, mut flow, replacement) = base()?;
+                let i = resolve(&flow, &name)?;
                 let mut drop = flow.steps.remove(i);
                 let next = keep.link(&mut drop).take();
                 for s in &mut flow.steps {
@@ -275,16 +439,15 @@ impl Intent {
                 Change::Workflow {
                     version,
                     flow,
-                    replacement: false,
+                    replacement,
                 }
             }
             Self::Trigger { entry, branch } => {
-                let (version, old) = workflow(tx, repo)?;
-                let mut flow = old.ok_or_else(invalid)?;
+                let (version, mut flow, replacement) = base()?;
                 let id = if entry.is_empty() {
                     String::new()
                 } else {
-                    flow.steps[index(&flow, &entry)?].id.clone()
+                    flow.steps[resolve(&flow, &entry)?].id.clone()
                 };
                 if let Some(branch) = branch {
                     flow.merged =
@@ -295,13 +458,12 @@ impl Intent {
                 Change::Workflow {
                     version,
                     flow,
-                    replacement: false,
+                    replacement,
                 }
             }
             Self::Step { name, mut fields } => {
-                let (version, old) = workflow(tx, repo)?;
-                let mut flow = old.ok_or_else(invalid)?;
-                let i = index(&flow, &name)?;
+                let (version, mut flow, replacement) = base()?;
+                let i = resolve(&flow, &name)?;
                 if fields.is_empty()
                     || ["id", "identity", "origin"]
                         .iter()
@@ -311,10 +473,31 @@ impl Intent {
                 }
                 for edge in ["yes", "no"] {
                     if let Some(Value::String(target)) = fields.get_mut(edge) {
-                        *target = flow.steps[index(&flow, target)?].id.clone();
+                        *target = flow.steps[resolve(&flow, target)?].id.clone();
                     }
                 }
+                if let Some(Value::Array(inputs)) = fields.get_mut("inputs") {
+                    for input in inputs {
+                        let target = input.as_str().ok_or_else(invalid)?;
+                        *input = json!(flow.steps[resolve(&flow, target)?].id);
+                    }
+                }
+                if let Some(Value::String(target)) =
+                    fields.get_mut("retry").and_then(|v| v.get_mut("target"))
+                {
+                    *target = flow.steps[resolve(&flow, target)?].id.clone();
+                }
                 let step = &mut flow.steps[i];
+                if step.has_origin()
+                    && ["agent", "actor", "instructions", "criteria", "exclusive"]
+                        .iter()
+                        .any(|key| fields.contains_key(*key))
+                {
+                    return Err(Problem::invalid(
+                        "That field belongs to a shared step. Edit the shared definition or detach it first.",
+                    ));
+                }
+                scope.edited = Some(step.id.clone());
                 let mut data = json!(step);
                 data.as_object_mut().unwrap().extend(fields);
                 *step = serde_json::from_value(data).map_err(|_| invalid())?;
@@ -322,7 +505,7 @@ impl Intent {
                 Change::Workflow {
                     version,
                     flow,
-                    replacement: false,
+                    replacement,
                 }
             }
             Self::Agent {

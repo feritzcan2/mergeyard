@@ -20,6 +20,7 @@ export async function assistantServer(t) {
     requests.push(payload);
     const message = payload.messages[0].content;
     const response = responses.get(message);
+    if (response === 503) return res.writeHead(503).end();
     const data = typeof response === "function" ? await response() : response;
     const text =
       typeof data === "string"
