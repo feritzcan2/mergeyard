@@ -7,6 +7,7 @@ type Link = {
   approvers: string;
   prompt: string;
   enabled: number;
+  respond: number;
 };
 export type Intake = {
   slack?: { team: string; state: string }[];
@@ -22,6 +23,8 @@ export type Intake = {
     revision: number;
     title: string;
     latest: string;
+    reply: string | null;
+    actor: string | null;
   }[];
 };
 type Props = Intake & {
@@ -29,6 +32,7 @@ type Props = Intake & {
   busy: boolean;
   save: (data: unknown, done: () => void) => void;
   connections: () => void;
+  retry: (id: number, revision: number, resend?: boolean) => void;
 };
 export function Requests({
   slack,
@@ -38,6 +42,7 @@ export function Requests({
   busy,
   save,
   connections,
+  retry,
 }: Props) {
   const status = slack?.[0];
   const [editing, edit] = useState<Link | null>();
@@ -72,8 +77,13 @@ export function Requests({
               {l.repo} · {l.channel}
             </h3>
             <small>
-              {l.team} · {l.enabled ? "Enabled" : "Paused"} · Approvers{" "}
-              {l.approvers}
+              {l.team} ·{" "}
+              {l.enabled
+                ? l.respond
+                  ? "Agent replies on"
+                  : "Intake only"
+                : "Paused"}{" "}
+              · Approvers {l.approvers}
             </small>
           </div>
           <button onClick={() => edit(l)}>Configure</button>
@@ -87,7 +97,11 @@ export function Requests({
               e.preventDefault();
               const data = new FormData(e.currentTarget);
               save(
-                { ...Object.fromEntries(data), enabled: data.has("enabled") },
+                {
+                  ...Object.fromEntries(data),
+                  enabled: data.has("enabled"),
+                  respond: data.has("respond"),
+                },
                 () => edit(undefined),
               );
             }}
@@ -161,9 +175,17 @@ export function Requests({
               />{" "}
               Enable intake for this channel
             </label>
+            <label>
+              <input
+                name="respond"
+                type="checkbox"
+                defaultChecked={!!editing?.respond}
+              />{" "}
+              Send new requests to the model and reply in Slack
+            </label>
             <small>
               Authorized messages are stored on this server. Link only trusted
-              channels.
+              channels. Only listed approvers may use the decision buttons.
             </small>
             <div className="buttons">
               <button type="button" onClick={() => edit(undefined)}>
@@ -186,11 +208,33 @@ export function Requests({
             </small>
             <h3>{r.title}</h3>
             {r.revision > 1 && <p>{r.latest}</p>}
+            {r.reply && <p>{r.reply}</p>}
+            {r.actor && <small>Decision by {r.actor} · </small>}
             <small>
               {r.revision} messages · {r.thread}
             </small>
           </div>
           <span>{r.state}</span>
+          {r.state === "Missing" && (
+            <button
+              disabled={busy}
+              onClick={() => {
+                if (
+                  confirm(
+                    "Check Slack before resending. Even a complete history search can miss a deleted or delayed reply. Send again if still missing?",
+                  )
+                )
+                  retry(r.id, r.revision, true);
+              }}
+            >
+              Authorize resend
+            </button>
+          )}
+          {["Blocked", "Uncertain", "Missing"].includes(r.state) && (
+            <button disabled={busy} onClick={() => retry(r.id, r.revision)}>
+              {r.state === "Blocked" ? "Retry agent" : "Check delivery"}
+            </button>
+          )}
         </article>
       ))}
     </>

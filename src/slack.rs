@@ -1,4 +1,5 @@
 mod history;
+pub mod replies;
 use crate::{App, connections::setting, review::endpoint, store::Store};
 use axum::{Json, extract::State, http::StatusCode};
 use futures_util::{SinkExt, StreamExt};
@@ -19,6 +20,8 @@ pub struct Link {
     approvers: String,
     prompt: String,
     enabled: bool,
+    #[serde(default)]
+    respond: bool,
 }
 fn valid_id(id: &str, prefix: &str) -> bool {
     (2..=32).contains(&id.len())
@@ -88,6 +91,14 @@ fn configure(db: &Store, d: Link) -> Db<bool> {
         ON CONFLICT(team,channel) DO UPDATE SET requesters=excluded.requesters,approvers=excluded.approvers,prompt=excluded.prompt,oldest=CASE WHEN slack_links.enabled=0 THEN unixepoch() ELSE slack_links.oldest END,enabled=excluded.enabled WHERE slack_links.repo=excluded.repo",
         params![d.repo,d.team,d.channel,d.requesters,d.approvers,d.prompt,d.enabled])?!=1{return Ok(false)}
     tx.execute("INSERT INTO events(run) VALUES(NULL)", [])?;
+    if d.respond {
+        tx.execute("INSERT OR IGNORE INTO responders(team,channel,after_id) SELECT ?,?,coalesce(max(id),0) FROM requests",params![d.team,d.channel])?;
+    } else {
+        tx.execute(
+            "DELETE FROM responders WHERE team=? AND channel=?",
+            params![d.team, d.channel],
+        )?;
+    }
     if !d.enabled {
         tx.execute(
             "DELETE FROM problems WHERE repo=? AND code=?",
@@ -175,6 +186,10 @@ fn ingest(db: &Store, team: &str, bot: &str, payload: &Value) -> Db<()> {
     };
     if tx.execute("INSERT OR IGNORE INTO request_messages(request,team,event,ts,author,body) VALUES(?,?,?,?,?,?)",params![request,team,id,ts,user,text])?==0{return Ok(())}
     tx.execute(
+        "INSERT OR REPLACE INTO request_activity(request) VALUES(?)",
+        [request],
+    )?;
+    tx.execute(
         "UPDATE requests SET revision=revision+1,state='Received' WHERE id=?",
         [request],
     )?;
@@ -238,7 +253,15 @@ async fn connect(db: &Store, app: &str, bot: &str) -> Result<(), ()> {
             .map_err(|_| ())?
             .map_err(|_| ())?;
     status(db, "Connected", team).map_err(|_| ())?;
+    let (ready, wait) = tokio::sync::oneshot::channel();
+    let replies = async {
+        if wait.await.is_ok() {
+            replies::work(db, team, user, bot).await
+        }
+    };
+    tokio::pin!(replies);
     let recovery = async {
+        let mut ready = Some(ready);
         loop {
             if history::catch_up(db, &client, bot, team, user)
                 .await
@@ -246,12 +269,15 @@ async fn connect(db: &Store, app: &str, bot: &str) -> Result<(), ()> {
             {
                 eprintln!("Slack recovery could not be saved")
             }
+            if let Some(tx) = ready.take() {
+                let _ = tx.send(());
+            }
             tokio::time::sleep(Duration::from_secs(600)).await;
         }
     };
     tokio::pin!(recovery);
     loop {
-        let message = tokio::select!{ _=&mut recovery=>return Err(()), m=tokio::time::timeout(Duration::from_secs(90),socket.next())=>m }
+        let message = tokio::select!{ _=&mut replies=>return Err(()), _=&mut recovery=>return Err(()), m=tokio::time::timeout(Duration::from_secs(90),socket.next())=>m }
             .map_err(|_| ())?
             .ok_or(())?
             .map_err(|_| ())?;
@@ -264,6 +290,9 @@ async fn connect(db: &Store, app: &str, bot: &str) -> Result<(), ()> {
                 let Some(id) = envelope["envelope_id"].as_str() else {
                     continue;
                 };
+                if envelope["type"] == "interactive" {
+                    replies::action(db, team, &envelope["payload"]).map_err(|_| ())?;
+                }
                 if envelope["type"] == "events_api" {
                     ingest(db, team, user, &envelope["payload"]).map_err(|_| ())?
                 }

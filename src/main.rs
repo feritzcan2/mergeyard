@@ -152,6 +152,10 @@ async fn main() -> std::io::Result<()> {
         tokio::spawn(review::work(app.db.clone()));
     }
     let router = Router::new()
+        .route(
+            "/api/v1/slack/requests/{id}/retry",
+            post(slack::replies::retry),
+        )
         .route("/api/v1/slack/links", post(slack::link))
         .route("/api/v1/connections", post(connections::change))
         .route("/api/v1/snapshot", get(api::snapshot))

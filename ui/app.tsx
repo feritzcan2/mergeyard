@@ -785,6 +785,13 @@ function App() {
             {...snapshot}
             busy={busy}
             connections={() => go(5)}
+            retry={(id, revision, resend = false) =>
+              send(
+                "slack/requests/" + id + "/retry",
+                { revision, resend },
+                () => {},
+              )
+            }
             save={(data, done) => send("slack/links", data, done)}
           />
         )}

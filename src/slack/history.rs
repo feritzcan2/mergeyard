@@ -1,7 +1,7 @@
 use super::*;
 use std::collections::BTreeSet;
 
-async fn get(
+pub(super) async fn get(
     client: &reqwest::Client,
     token: &str,
     method: &str,
@@ -62,8 +62,8 @@ impl Channel<'_> {
         } else {
             "conversations.history"
         };
-        // Bound each pass. Do not advance the checkpoint on truncated results.
-        for _ in 0..50 {
+        let mut seen = BTreeSet::new();
+        loop {
             let mut query = vec![
                 ("channel", self.channel.as_str()),
                 ("oldest", &self.oldest),
@@ -97,6 +97,9 @@ impl Channel<'_> {
                 ingest(self.db,self.team,self.bot,&json!({"type":"event_callback","team_id":self.team,"event_id":format!("history-{}-{ts}",self.channel),"event":event})).map_err(|_|())?;
             }
             cursor = field(&data["response_metadata"], "next_cursor").to_owned();
+            if !seen.insert(cursor.clone()) {
+                return Err(());
+            }
             if cursor.is_empty() {
                 return if data["has_more"] == true {
                     Err(())
@@ -105,13 +108,12 @@ impl Channel<'_> {
                 };
             }
         }
-        Err(())
     }
     async fn backfill(&self) -> Result<(), ()> {
         self.collect(None).await?;
         let threads = {
             let db = self.db.0.lock().unwrap();
-            db.prepare("SELECT thread FROM requests WHERE team=? AND channel=? AND state NOT IN ('Approved','Declined')").map_err(|_|())?.query_map(params![self.team,self.channel],|r|r.get::<_,String>(0)).map_err(|_|())?.collect::<Db<Vec<_>>>().map_err(|_|())?
+            db.prepare("SELECT thread FROM requests LEFT JOIN request_activity ON request=id WHERE coalesce(touched,unixepoch())>=unixepoch()-1209600 AND team=? AND channel=? AND state NOT IN ('Approved','Declined')").map_err(|_|())?.query_map(params![self.team,self.channel],|r|r.get::<_,String>(0)).map_err(|_|())?.collect::<Db<Vec<_>>>().map_err(|_|())?
         };
         for ts in threads {
             self.collect(Some(&ts)).await?
