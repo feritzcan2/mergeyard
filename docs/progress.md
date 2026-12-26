@@ -12,8 +12,8 @@
 | 6 Clean start | Reviewed | Empty state, initial scan, failed page, restart and re-enable |
 | 7 Distribution | Local previews tested | Apple Silicon DMG, Ubuntu ARM64 service, emulated x86_64 service and offline restore. Full-size ARM64 KVM trial passed. x86_64 KVM and notarization pending |
 | P20 Execution providers | Implemented and reviewed | Real VZ and fake provider. Only Lima is selectable |
-| P21 Workflow model | A–D reviewed | Identity, live propagation, permissions, preview, inputs, first trials, wait and shared-change impact tested. Mac verification pending |
-| P22 Project assistant | A–D reviewed | Project and shared libraries only. Browser and API verified with local provider fixtures. Mac verification pending |
+| P21 Workflow model | A–D reviewed | Identity, live propagation and draft revocation verified in Chrome and a Mac test window. Inputs, first results, waits and shared changes covered separately |
+| P22 Project assistant | A–D reviewed | Project and library changes tested in Chrome, a Mac test window and the API with local providers. P24 adds workspace scope |
 | P23 Subscription sign-in | Planned | TermLoop-style sign-in for Claude Code and ChatGPT via Codex. Provider limits, isolation and real sign-in trials pending |
 | P24 Conversational workflows | Browser and engine verified, live provider pending | Draft revisions, decisions, independent merge triggers and controlled actions. Real model interpretation is tracked with P23. |
 
@@ -343,6 +343,14 @@ Fable 91d4a0a3-0988-42ee-98d8-1428f94c955a ve bb7718b7-d9de-4083-8d8c-5014503a7b
 - İnceleme sonrasında test, diğer Lima ve QEMU süreçleri varken başlamayacak ve her bileşenin temizliğini ayrı deneyecek şekilde değiştirildi. Paket kopyalanamazsa eski paketin araçları kullanılabilir. Temizlik doğrulanmazsa test dizini korunur. İki koşu 8 ve 184 saniyede tekrar geçti.
 - Yerel test imzalı iki 0.1.0 derlemesi aynı şemayı kullandı. Motor, veri dizinindeki derlemeye özel runtime kopyasından çalıştı. Bu deneme yerinde ikili değişimini, otomatik güncellemeyi, sürüm veya şema geçişini, /Applications dizinini, karantinayı, App Translocation ya da noter onayını kapsamaz.
 
+### P21 ve P22 · Aynı sohbeti Mac ve tarayıcıda yürütme
+
+Fable ea7ade8f-4c2a-4183-b88b-456e2ec19ba3. `tests/identity-browser.mjs` aynı tarayıcı işlemlerini Chrome ve WKWebView’da çalıştırdı. Boş kurulumda proje, bir Agent, bağımsız proje izinleri ve dört görev içeren workflow ayrı onaylarla kuruldu. Taslak kaydedilmeden ikinci görev seçilerek düzeltildi. Ortak Agent güncellenince dört görev de yeni sürüme geçti. Her onayda uyarı kutusu görünür olmalı ve işaretlenmeden kayıt yapılamamalı. Kullanıcı mesajlarının dördü de yerel sağlayıcıya ayrı ayrı gitti. Bu sırada iş başlamadı.
+
+Sunucuda proje izninden `src/` kaldırılınca yalnız `tests/` kaldı. Kapsam dışındaki görevin istem önizlemesi reddedildi. Aynı görev denemede model çağrısı yapmadan durdu. İki okuma denemesinde çalışma anındaki model isteği incelendi. Sürüm 1 eski, sürüm 2 güncel uzmanlığı ve kendine ait görevi içerdi. GitHub test sunucusu yalnız GET aldı.
+
+Mac sınaması geçici kaynak kopyasından üretilen, yerel ad-hoc imzalı bir debug penceresi kullandı. Başlangıç ve sonuç bildirimi için test sürücüsü eklenen pencere gerçek WKWebView ve değişmemiş web arayüzüyle geçici test motoruna bağlandı. Üretim kabuğuna test kodu eklenmedi. Bu senaryo paket imzasını, dağıtılan gezinme kuralını veya gerçek bir sağlayıcının Türkçe yorumu nasıl yaptığını sınamaz.
+
 ### Kalan kabul çalışması
 
 - [x] Son workflow haritasını ve önceki sürümde kalan işlerin görünürlüğünü denetle.
@@ -352,7 +360,7 @@ Fable 91d4a0a3-0988-42ee-98d8-1428f94c955a ve bb7718b7-d9de-4083-8d8c-5014503a7b
 - [x] P12 ve P18 için fork, sırların ayrılması, özel paket iptali, ön hazırlık ve aynı hedefe yazan iki işi denetle.
 - [x] P13 için Mac güncellemesini, iki projeyi ve yalnız motor sürecini duraklatmayı doğrula.
 - [ ] P16–P19 için kalıcı Nucleus betiğiyle seri ve paralel iş sürelerini ve bellek kullanımını karşılaştır.
-- [ ] Mac WebView üzerinde P21 ve P22 konuşma akışını doğrula ve uygulama imzasının kapsamını açıkla.
+- [x] Mac WebView üzerinde P21 ve P22 konuşma akışını doğrula ve uygulama imzasının kapsamını açıkla.
 - [ ] P23A · İlk kurulum ve Connections üzerinden iki sağlayıcıda ayrı ayrı giriş, iptal, yeniden deneme, süre aşımı, yeniden açılış ve bağlantı kesme. Başka cihazın veya viewer’ın giriş işlemini göremediğini ve tamamlayamadığını doğrula.
 - [ ] P23B · Her abonelikle anahtar girmeden bir Assistant mesajı ve yayınsız PR denemesi çalıştır. Kota, geçersiz hesap ve bağlantı kaybında ücretli API’ye veya diğer hesaba geçilmediğini doğrula.
 - [ ] P23C · Kişisel Mac ve ekip sunucusu için izinli kullanım biçimlerini, CLI sürümlerini ve gerçek deneme sonuçlarını ayrı kaydet. Araç, hook, sır, VM ve başka oturuma erişim sınırlarını sına.
