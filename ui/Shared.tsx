@@ -1,6 +1,12 @@
 import { useState, useRef, useEffect } from "react";
 import { LibraryImpact, type Impact } from "./LibraryImpact";
-import type { AgentRow, AgentProps } from "./Agents";
+import {
+  config,
+  type AgentConfig,
+  type AgentRow,
+  type AgentProps,
+} from "./Agents";
+import { describeAgentModel } from "./ModelChoice";
 import type { Profile, Step } from "./Workflow";
 import { AssistantSummary, type AssistantChange } from "./AssistantSummary";
 
@@ -9,7 +15,7 @@ type Shared = {
   name: string;
   version: number;
   id?: string;
-  agent?: { model: string; expertise: string; draftPaths: string[] };
+  agent?: AgentConfig;
   step?: Step;
 };
 export type Preview = {
@@ -207,7 +213,7 @@ export function Definition({
   if (a)
     return (
       <>
-        <b>{a.model}</b>
+        <b>{describeAgentModel(a)}</b>
         <pre>{a.expertise}</pre>
         <small>
           {a.draftPaths.length
@@ -287,11 +293,20 @@ export function SavedSteps({
               Shared agent
               <select name="actor" required defaultValue={source.actor ?? ""}>
                 <option value="">Select an agent</option>
-                {agents.map((a) => (
-                  <option key={a.id} value={a.id}>
-                    {a.name} · v{a.version}
-                  </option>
-                ))}
+                {agents.map((a) => {
+                  const c = config(a);
+                  return (
+                    <option
+                      key={a.id}
+                      value={a.id}
+                      disabled={
+                        source.agent === "write" && !c.draftPaths.length
+                      }
+                    >
+                      {a.name} · v{a.version} · {describeAgentModel(c)}
+                    </option>
+                  );
+                })}
               </select>
             </label>
           )}
@@ -347,7 +362,11 @@ export function SavedSteps({
               </h3>
               <small>
                 {actor
-                  ? actor.name + " · v" + actor.version
+                  ? actor.name +
+                    " · v" +
+                    actor.version +
+                    " · " +
+                    describeAgentModel(config(actor))
                   : step.agent === "dotnet"
                     ? ".NET tests"
                     : "VM command"}

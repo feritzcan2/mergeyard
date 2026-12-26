@@ -2,6 +2,16 @@ import { useEffect, useId, useState } from "react";
 import "./model-choice.css";
 
 type Provider = "claude" | "codex";
+export type AgentProvider = "server" | Provider;
+export type AgentModel = { provider?: AgentProvider; model: string };
+export const agentProviders: Record<AgentProvider, string> = {
+  server: "Server API",
+  claude: "Claude subscription (Claude Code)",
+  codex: "ChatGPT subscription (Codex)",
+};
+export const describeAgentModel = ({ provider, model }: AgentModel) =>
+  agentProviders[provider ?? "server"] + " · " + model;
+
 export type PersonalChoice = {
   provider: Provider;
   model: string;
@@ -19,6 +29,7 @@ type Props = {
   value: PersonalChoice | undefined;
   onChange: (value: PersonalChoice | undefined) => void;
   disabled?: boolean;
+  locked?: boolean;
 };
 
 const names: Record<Provider, string> = {
@@ -103,7 +114,7 @@ export function useModelChoice(device: string | undefined, active: boolean) {
         a.identity === personal.identity,
     ) &&
       /^[a-zA-Z0-9][a-zA-Z0-9._-]{0,79}$/.test(personal.model));
-  return {
+  const source = {
     personal,
     ready,
     loaded,
@@ -117,12 +128,48 @@ export function useModelChoice(device: string | undefined, active: boolean) {
         />
       ) : null,
   };
+  // Keep the tab's general chat selection separate from a step's mandatory
+  // source. The account ID is only included with this user's manual request.
+  function forAgent(config?: AgentModel) {
+    const provider = config?.provider;
+    if (!provider || provider === "server") return source;
+    const account = accounts.find(
+      (a) => a.provider === provider && a.state === "connected" && a.identity,
+    );
+    const identity =
+      value?.provider === provider ? value.identity : account?.identity;
+    const choice = { provider, model: config.model, identity: identity ?? "" };
+    const ready = !!identity && identity === account?.identity;
+    return {
+      personal: ready ? choice : undefined,
+      ready,
+      field: (disabled: boolean) => (
+        <ModelChoice
+          locked
+          accounts={accounts}
+          value={choice}
+          disabled={disabled}
+          onChange={(next) => {
+            if (next && value?.provider === provider)
+              onChange({ ...value, identity: next.identity });
+          }}
+        />
+      ),
+    };
+  }
+  return { ...source, forAgent };
 }
 export type ModelSource = ReturnType<typeof useModelChoice>;
 
 // Who answers: the server's API key, or a personal subscription on this Mac.
 // A choice whose account is gone stays as it is, with a warning.
-export function ModelChoice({ accounts, value, onChange, disabled }: Props) {
+export function ModelChoice({
+  accounts,
+  value,
+  onChange,
+  disabled,
+  locked,
+}: Props) {
   const id = useId();
   const usable = (provider: Provider) =>
     accounts.find(
@@ -146,11 +193,11 @@ export function ModelChoice({ accounts, value, onChange, disabled }: Props) {
   return (
     <div className="modelChoice" role="group" aria-label="Model source">
       <div className="mcFields">
-        <label htmlFor={id + "p"}>Use</label>
+        <label htmlFor={id + "p"}>{locked ? "Required by agent" : "Use"}</label>
         <select
           id={id + "p"}
           value={value?.provider ?? ""}
-          disabled={disabled}
+          disabled={disabled || locked}
           aria-describedby={value ? id + "n" : undefined}
           onChange={(e) => choose(e.target.value)}
         >
@@ -177,7 +224,7 @@ export function ModelChoice({ accounts, value, onChange, disabled }: Props) {
               className="mcModel"
               type="text"
               value={value.model}
-              disabled={disabled}
+              disabled={disabled || locked}
               placeholder="default"
               maxLength={80}
               autoComplete="off"
@@ -227,7 +274,8 @@ export function ModelChoice({ accounts, value, onChange, disabled }: Props) {
         ) : (
           <p id={id + "n"} className="mcNote warn" role="alert">
             {names[value.provider]} is not connected on this Mac. Reconnect it
-            under Personal subscriptions, or choose another source.
+            under Personal subscriptions
+            {locked ? "." : ", or choose another source."}
           </p>
         ))}
     </div>

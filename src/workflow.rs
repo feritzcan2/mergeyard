@@ -2,8 +2,8 @@ pub(crate) mod condition;
 pub(crate) mod inputs;
 pub(crate) mod library;
 pub(crate) mod merge_triggers;
-mod parallel;
 pub(crate) mod outputs;
+mod parallel;
 pub(crate) mod prompt;
 pub(crate) mod trials;
 use crate::{
@@ -442,21 +442,23 @@ pub fn valid_target(s: &str) -> bool {
         && s.bytes()
             .all(|c| c.is_ascii_alphanumeric() || b"/._-".contains(&c))
 }
-pub async fn save(State(app): State<App>, Json(mut edit): Json<Edit>) -> StatusCode {
+pub async fn save(
+    State(app): State<App>,
+    Json(mut edit): Json<Edit>,
+) -> changes::Result<StatusCode> {
     // A linked step's output types come from its saved definition. Validate
     // references only after save_in resolves that definition in its transaction.
     if edit.flow.steps.len() > 32 || edit.version < 0 || edit.version == i64::MAX {
-        return StatusCode::BAD_REQUEST;
+        return Ok(StatusCode::BAD_REQUEST);
     }
-    match app.db.save_flow(&mut edit) {
-        Ok(1) => StatusCode::NO_CONTENT,
-        Ok(_) if !edit.flow.valid() => StatusCode::BAD_REQUEST,
-        Ok(_) => StatusCode::CONFLICT,
-        Err(_) => StatusCode::INTERNAL_SERVER_ERROR,
-    }
+    Ok(match app.db.save_flow(&mut edit)? {
+        1 => StatusCode::NO_CONTENT,
+        _ if !edit.flow.valid() => StatusCode::BAD_REQUEST,
+        _ => StatusCode::CONFLICT,
+    })
 }
 impl Store {
-    fn save_flow(&self, e: &mut Edit) -> rusqlite::Result<usize> {
+    fn save_flow(&self, e: &mut Edit) -> changes::Result<usize> {
         let mut db = self.0.lock().unwrap();
         let tx = db.transaction()?;
         let n = save_in(&tx, &e.repo, e.version, &mut e.flow)?;
@@ -472,7 +474,7 @@ pub(crate) fn save_in(
     repo: &str,
     version: i64,
     flow: &mut Flow,
-) -> rusqlite::Result<usize> {
+) -> changes::Result<usize> {
     for s in &mut flow.steps {
         if !s.resolve(tx, true)?
             || !s.has_required_actor()
@@ -484,6 +486,7 @@ pub(crate) fn save_in(
     if !flow.valid() {
         return Ok(0);
     }
+    flow.check_policy(tx, repo)?;
     let n = tx.execute(
         "INSERT INTO workflows(repo,version,body)
           SELECT repo,?2+1,?3 FROM projects WHERE repo=?1
@@ -507,7 +510,7 @@ impl Store {
         }).optional()
     }
 }
-fn decode(body: String) -> rusqlite::Result<Flow> {
+pub(crate) fn decode(body: String) -> rusqlite::Result<Flow> {
     serde_json::from_str(&body).map_err(|_| rusqlite::Error::InvalidQuery)
 }
 
@@ -550,6 +553,15 @@ fn bind(
     step: &Step,
     flow: &Flow,
 ) -> rusqlite::Result<()> {
+    if step.personal_agent().is_some()
+        && tx.query_row(
+            "SELECT EXISTS(SELECT 1 FROM automatic WHERE run=?)",
+            [id],
+            |r| r.get(0),
+        )?
+    {
+        return Err(rusqlite::Error::InvalidQuery);
+    }
     // Keep the unique linear child (the join) in bindings. Each branch
     // root has its own durable edge to the same parent in parallel_branches.
     tx.execute(
@@ -893,7 +905,7 @@ impl Store {
         &self,
         data: StepTrial,
         personal: Option<&crate::subscriptions::Binding>,
-    ) -> rusqlite::Result<Option<i64>> {
+    ) -> changes::Result<Option<i64>> {
         let mut db = self.0.lock().unwrap();
         let tx = db.transaction()?;
         let out = Self::trial_step_in(&tx, data, personal)?;
@@ -906,7 +918,7 @@ impl Store {
         tx: &rusqlite::Transaction<'_>,
         data: StepTrial,
         personal: Option<&crate::subscriptions::Binding>,
-    ) -> rusqlite::Result<Option<i64>> {
+    ) -> changes::Result<Option<i64>> {
         let t = data.trial;
         let Some(body) = tx
             .query_row(
@@ -922,9 +934,7 @@ impl Store {
         let Some(step) = flow.find(&data.step) else {
             return Ok(None);
         };
-        if personal.is_some() && step.agent != StepKind::Read {
-            return Ok(None);
-        }
+        step.check_provider(personal)?;
         if matches!(
             step.agent,
             StepKind::Approval | StepKind::Proposal | StepKind::Wait | StepKind::Parallel
@@ -941,7 +951,7 @@ impl Store {
         )? == 0
         {
             let old=tx.query_row("SELECT id FROM runs JOIN bindings ON run=id WHERE request=? AND repo=? AND number=? AND workflow=? AND step=? AND id NOT IN(SELECT run FROM automatic)",params![t.key,t.repo,t.number,data.version,step.id],|r|r.get(0)).optional()?;
-            return crate::subscriptions::Binding::matching(tx, old, personal);
+            return Ok(crate::subscriptions::Binding::matching(tx, old, personal)?);
         }
         let id = tx.last_insert_rowid();
         bind(tx, id, data.version, None, step, &flow)?;

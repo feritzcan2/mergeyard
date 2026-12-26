@@ -1,6 +1,7 @@
 use crate::{
     Access, App,
     changes::{self, Change, Impact, Problem},
+    subscriptions::Choice,
 };
 use axum::Extension;
 use axum::{Json, extract::State, http::StatusCode};
@@ -9,10 +10,36 @@ use rusqlite::params;
 use serde::{Deserialize, Serialize};
 use std::collections::HashSet;
 
+/// A shared requirement. Account selection belongs to an individual request.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Deserialize, Serialize)]
+#[serde(rename_all = "lowercase")]
+pub enum Provider {
+    #[default]
+    Server,
+    Claude,
+    Codex,
+}
+impl Provider {
+    pub fn is_server(&self) -> bool {
+        *self == Self::Server
+    }
+
+    pub fn title(self) -> &'static str {
+        match self {
+            Self::Server => "Server API",
+            Self::Claude => "Claude subscription (Claude Code)",
+            Self::Codex => "ChatGPT subscription (Codex)",
+        }
+    }
+}
+
 /// An AI identity. No task, credentials, routing or publication authority.
 #[derive(Clone, Debug, Deserialize, Serialize)]
 #[serde(deny_unknown_fields, rename_all = "camelCase")]
 pub struct Agent {
+    // Omission preserves old workflow digests and accepted first results.
+    #[serde(default, skip_serializing_if = "Provider::is_server")]
+    pub provider: Provider,
     pub model: String,
     pub expertise: String,
     // Empty grants read-only access. Directories include the trailing separator.
@@ -67,6 +94,25 @@ pub async fn save(
 }
 impl Edit {
     pub(crate) fn check_fields(&self) -> changes::Result<()> {
+        if let Some(agent) = &self.agent
+            && !agent.provider.is_server()
+        {
+            if !Choice::supported() {
+                return Err(Problem::invalid(
+                    "Personal subscriptions are available only on a local Mac. Choose Server API for a hosted workspace.",
+                ));
+            }
+            if !agent.draft_paths.is_empty() {
+                return Err(Problem::invalid(
+                    "Personal agents are read-only. Clear the draft directories or choose Server API.",
+                ));
+            }
+            if !Choice::valid_model(&agent.model) {
+                return Err(Problem::invalid(
+                    "Use a model ID supported by the selected program, or “default” to use its default model.",
+                ));
+            }
+        }
         if self.name.is_empty()
             || self.name.len() > 100
             || self.name.trim() != self.name
@@ -84,6 +130,7 @@ impl Edit {
         Ok(())
     }
 
+    /// Only returned IDs need verification against the server API.
     pub(crate) fn changed_model(
         &self,
         db: &rusqlite::Connection,
@@ -94,7 +141,7 @@ impl Edit {
         if let Some(id) = &self.id {
             let old = db
                 .query_row(
-                    "SELECT json_extract(body,'$.model') FROM agents WHERE id=? AND version=?",
+                    "SELECT body FROM agents WHERE id=? AND version=?",
                     params![id, self.version],
                     |r| r.get::<_, String>(0),
                 )
@@ -102,11 +149,14 @@ impl Edit {
                 .ok_or_else(|| {
                     Problem::conflict("This agent changed or was removed. Reload it to continue.")
                 })?;
-            if agent.model == old {
+            let old: Agent =
+                serde_json::from_str(&old).map_err(|_| rusqlite::Error::InvalidQuery)?;
+            if agent.provider == old.provider && agent.model == old.model {
                 return Ok(None);
             }
         }
-        Ok(Some(agent.model.clone()))
+        // Never send a personal model ID or an account to the API validator.
+        Ok(agent.provider.is_server().then(|| agent.model.clone()))
     }
     pub fn write(
         &self,
@@ -133,6 +183,13 @@ impl Edit {
             let old: Agent =
                 serde_json::from_str(&old).map_err(|_| rusqlite::Error::InvalidQuery)?;
             if let Some(next) = &self.agent {
+                if old.provider != next.provider {
+                    impact.warnings.push(format!(
+                        "Provider changes from {} to {}.",
+                        old.provider.title(),
+                        next.provider.title()
+                    ));
+                }
                 if old.model != next.model {
                     impact.warnings.push(format!(
                         "Model changes from {} to {}.",

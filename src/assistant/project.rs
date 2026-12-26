@@ -410,7 +410,7 @@ impl Operation {
                 return Ok((format!("run:{id}"), None));
             }
             Self::StepTrial { number, step } => {
-                let (version, flow) = intent::workflow(tx, repo)?;
+                let (version, flow) = intent::saved_workflow(tx, repo)?;
                 let flow = flow.ok_or_else(missing)?;
                 let s = &flow.steps[intent::index(&flow, step)?];
                 let trial = Trial {
@@ -426,7 +426,14 @@ impl Operation {
                         "Personal requests can review a diff. Choose Server API for a draft step.",
                     ));
                 }
-                let personal = selected.filter(|_| s.agent == workflow::StepKind::Read);
+                let configured;
+                let personal = if let Some(agent) = s.personal_agent() {
+                    configured = selected.and_then(|b| b.for_agent(agent));
+                    configured.as_ref()
+                } else {
+                    selected.filter(|_| s.agent == workflow::StepKind::Read)
+                };
+                s.check_provider(personal)?;
                 if let Some(b) = personal {
                     impact.warnings.push(format!("Try {} on PR #{} with {}. The Agent instructions and PR diff go to your personal account. No previous results, publication, workflow advancement or first-result approval.",s.name,number,request(b)?));
                 } else {

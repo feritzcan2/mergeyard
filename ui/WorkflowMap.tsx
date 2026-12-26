@@ -1,6 +1,7 @@
 import { useId, useState, type ReactNode } from "react";
 import type { Graph, Step } from "./Workflow";
 import { executions, type RunLink } from "./RunChain";
+import { describeAgentModel } from "./ModelChoice";
 import "./workflow-map.css";
 
 export function mergeTriggers(graph: Graph) {
@@ -103,16 +104,27 @@ function Owner({ step: s, color }: { step: Step; color: number }) {
         </i>
         <span>{label}</span>
         {ai && s.identity && (
-          <i className="program-mark" title={s.identity.config.model}>
-            <svg
-              viewBox="0 0 24 24"
-              aria-hidden="true"
-              stroke="#d87e58"
-              strokeWidth="2.45"
-              strokeLinecap="round"
-            >
-              <path d="M2.5 10 21 15M4 6l15 12M9 3l6 18m0-18L9 21M20 6 3.5 17M21 10 3 14" />
-            </svg>
+          <i
+            className="program-mark"
+            title={describeAgentModel(s.identity.config)}
+            role="img"
+            aria-label={describeAgentModel(s.identity.config)}
+          >
+            {s.identity.config.provider === "codex" ? (
+              <Icon name="command" />
+            ) : s.identity.config.provider === "claude" ? (
+              <svg
+                viewBox="0 0 24 24"
+                aria-hidden="true"
+                stroke="#d87e58"
+                strokeWidth="2.45"
+                strokeLinecap="round"
+              >
+                <path d="M2.5 10 21 15M4 6l15 12M9 3l6 18m0-18L9 21M20 6 3.5 17M21 10 3 14" />
+              </svg>
+            ) : (
+              <Icon name="box" />
+            )}
           </i>
         )}
       </span>

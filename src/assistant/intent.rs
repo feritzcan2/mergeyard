@@ -193,6 +193,17 @@ fn invalid() -> Problem {
 }
 
 pub(super) fn workflow(tx: &Transaction<'_>, repo: &str) -> Result<(i64, Option<Flow>)> {
+    let (version, mut flow) = saved_workflow(tx, repo)?;
+    if let Some(f) = &mut flow {
+        for s in &mut f.steps {
+            s.identity = None;
+        }
+    }
+    Ok((version, flow))
+}
+
+// Trials use the immutable saved identities. Edits resolve them again.
+pub(super) fn saved_workflow(tx: &Transaction<'_>, repo: &str) -> Result<(i64, Option<Flow>)> {
     let item = tx
         .query_row(
             "SELECT version,body FROM workflows WHERE repo=? ORDER BY version DESC LIMIT 1",
@@ -203,10 +214,7 @@ pub(super) fn workflow(tx: &Transaction<'_>, repo: &str) -> Result<(i64, Option<
     match item {
         None => Ok((0, None)),
         Some((version, body)) => {
-            let mut f: Flow = serde_json::from_str(&body).map_err(|_| invalid())?;
-            for s in &mut f.steps {
-                s.identity = None;
-            }
+            let f: Flow = serde_json::from_str(&body).map_err(|_| invalid())?;
             Ok((version, Some(f)))
         }
     }
@@ -215,7 +223,7 @@ pub(super) fn workflow(tx: &Transaction<'_>, repo: &str) -> Result<(i64, Option<
 fn describe(tx: &Transaction<'_>, repo: &str, view: View, draft: Option<&Flow>) -> Result<String> {
     let rows=match view{
         View::Agents|View::SavedSteps=>{
-            let sql=if matches!(view,View::Agents){"SELECT name,version,json_extract(body,'$.model') FROM agents ORDER BY name"}
+            let sql=if matches!(view,View::Agents){"SELECT name,version,coalesce(json_extract(body,'$.provider'),'server') || ' · ' || json_extract(body,'$.model') FROM agents ORDER BY name"}
             else{"SELECT name,version,json_extract(body,'$.agent') FROM profiles WHERE body IS NOT NULL ORDER BY name"};
             tx.prepare(sql)?.query_map([],|r|Ok(format!("{} · v{} · {}",r.get::<_,String>(0)?,r.get::<_,i64>(1)?,r.get::<_,String>(2)?)))?.collect::<rusqlite::Result<Vec<_>>>()?
         }
@@ -644,15 +652,33 @@ impl Intent {
                 if mode != Mode::Update && rename.is_some() {
                     return Err(invalid());
                 }
+                let has_model = fields.as_ref().is_some_and(|f| f.contains_key("model"));
                 let mut body = merge(&mode, old.as_ref().map(|r| r.2.as_str()), fields)?;
-                if mode == Mode::Create
-                    && let Some(data) = body.as_mut()
-                {
-                    if data.get("draftPaths").is_none() {
+                if let Some(data) = body.as_mut() {
+                    if mode == Mode::Create && data.get("draftPaths").is_none() {
                         data["draftPaths"] = json!([]);
                     }
-                    if data.get("model").is_none() {
-                        data["model"] = json!(crate::review::setting("MERGEYARD_MODEL"));
+                    let provider: agents::Provider = data
+                        .get("provider")
+                        .map(|p| serde_json::from_value(p.clone()))
+                        .transpose()
+                        .map_err(|_| invalid())?
+                        .unwrap_or_default();
+                    let previous = old
+                        .as_ref()
+                        .map(|r| serde_json::from_str::<agents::Agent>(&r.2))
+                        .transpose()
+                        .map_err(|_| invalid())?;
+                    if !has_model && previous.is_none_or(|a| a.provider != provider) {
+                        // Never carry a model ID across providers or look up a
+                        // server default for a personal Agent.
+                        data["model"] = if provider.is_server() {
+                            json!(crate::review::setting("MERGEYARD_MODEL").ok_or_else(||
+                                Problem::invalid("Choose a Server API model or a personal subscription for this agent.")
+                            )?)
+                        } else {
+                            json!("default")
+                        };
                     }
                 }
                 let edit = json!({"id":old.as_ref().map(|r|&r.0),"name":rename.unwrap_or(name),"version":old.as_ref().map_or(0,|r|r.1),"remove":mode==Mode::Remove,"agent":body});

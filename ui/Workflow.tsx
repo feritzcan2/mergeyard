@@ -1,5 +1,6 @@
 import { draftPaths, type ProjectAccess } from "./DraftPolicy";
 import { config, type AgentRow } from "./Agents";
+import { describeAgentModel, type AgentModel } from "./ModelChoice";
 import { useMemo, useState, type ReactNode } from "react";
 import "./workflow.css";
 import { WorkflowMap, type MapRun } from "./WorkflowMap";
@@ -16,7 +17,7 @@ export type Step = {
   join?: string;
   subflow?: { name: string; version: number; instance: string; source: string };
   actor?: string;
-  identity?: { name: string; version: number; config: { model: string } };
+  identity?: { name: string; version: number; config: AgentModel };
   origin?: { name: string; version: number; linked?: boolean };
   id: string;
   name: string;
@@ -304,8 +305,7 @@ export function Workflow({
               " · v" +
               actor.version +
               " · " +
-              config(actor).model +
-              " (Server API)"
+              describeAgentModel(step.identity?.config ?? config(actor))
             : step.actor
               ? "Unavailable agent"
               : "Not chosen"),
@@ -497,7 +497,13 @@ function PromptPreview({ step, repo }: { step: Step; repo: string }) {
         </small>
       ) : preview ? (
         <>
-          <small>{preview.model} · System instructions</small>
+          <small>
+            {describeAgentModel({
+              provider: step.identity?.config.provider,
+              model: preview.model,
+            })}{" "}
+            · System instructions
+          </small>
           <pre>{preview.system}</pre>
           <small>
             Data placeholders · Filled at runtime. Preview stays on this server.

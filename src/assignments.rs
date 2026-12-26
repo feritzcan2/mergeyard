@@ -23,7 +23,7 @@ pub struct Assignment {
     pub(crate) step: Option<String>,
 }
 impl Store {
-    fn assign(&self, a: &Assignment, personal: Option<&Binding>) -> rusqlite::Result<Option<i64>> {
+    fn assign(&self, a: &Assignment, personal: Option<&Binding>) -> changes::Result<Option<i64>> {
         let mut conn = self.0.lock().unwrap();
         let tx = conn.transaction()?;
         let out = Self::assign_in(&tx, a, personal)?;
@@ -36,13 +36,18 @@ impl Store {
         tx: &rusqlite::Transaction<'_>,
         a: &Assignment,
         personal: Option<&Binding>,
-    ) -> rusqlite::Result<Option<i64>> {
+    ) -> changes::Result<Option<i64>> {
         let (kind, title, context) = match (&a.step, a.version) {
             (Some(id), Some(version)) if a.number == 0 => {
                 let step=tx.query_row("SELECT j.value FROM workflows w,json_each(w.body,'$.steps') j WHERE w.repo=? AND w.version=? AND json_extract(j.value,'$.id')=?",params![a.repo,version,id],|r|r.get::<_,String>(0)).optional()?;
                 let Some(step) = step else { return Ok(None) };
                 let step: Step =
                     serde_json::from_str(&step).map_err(|_| rusqlite::Error::InvalidQuery)?;
+                // This helper sends the full materialized Agent definition.
+                // A personal Agent's instructions stay with its chosen source.
+                if step.personal_agent().is_some() {
+                    step.check_provider(personal)?;
+                }
                 (
                     "Step helper",
                     format!("Help with {}", step.name),
@@ -54,7 +59,7 @@ impl Store {
         };
         if tx.execute("INSERT OR IGNORE INTO runs(repo,number,request,state,title) SELECT repo,?,?,'Queued',? FROM projects WHERE repo=?",params![a.number,a.key,title,a.repo])?==0{
      let old=tx.query_row("SELECT id FROM runs JOIN assignments ON id=run WHERE request=? AND repo=? AND number=? AND question=? AND version IS ? AND step IS ?",params![a.key,a.repo,a.number,a.question,a.version,a.step],|r|r.get(0)).optional()?;
-     return Binding::matching(tx,old,personal);
+     return Ok(Binding::matching(tx,old,personal)?);
    }
         let id = tx.last_insert_rowid();
         tx.execute(

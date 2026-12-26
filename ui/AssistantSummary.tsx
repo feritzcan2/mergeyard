@@ -1,4 +1,5 @@
 import { mergeTriggers } from "./WorkflowMap";
+import { describeAgentModel } from "./ModelChoice";
 import type { Impact } from "./LibraryImpact";
 import { rulesText, kinds, type Graph } from "./Workflow";
 
@@ -112,7 +113,7 @@ export function AssistantSummary({
           {s.identity && (
             <p>
               Agent · {s.identity.name} v{s.identity.version} ·{" "}
-              {s.identity.config.model}
+              {describeAgentModel(s.identity.config)}
             </p>
           )}
           {s.origin?.linked && (
