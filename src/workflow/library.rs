@@ -48,6 +48,7 @@ impl Step {
             self.actor = source.actor;
             self.instructions = source.instructions;
             self.criteria = source.criteria;
+            self.outputs = source.outputs;
             // Source files and build targets belong to the repository.
             self.exclusive = source.exclusive;
         }
@@ -126,18 +127,23 @@ pub(crate) fn propagate(
             steps: Vec::new(),
             trials: Vec::new(),
         };
+        let previous = flow.clone();
         for step in &mut flow.steps {
-            let old = step.clone();
             if !step.resolve(tx, false)? {
                 return Err(Problem::conflict(format!(
                     "{repo} · {} requires its saved step, agent and draft permissions. Unlink it or adjust the scope first.",
                     step.name
                 )));
             }
-            if serde_json::to_string(&old).unwrap() != serde_json::to_string(&step).unwrap() {
+        }
+        // Resolve every producer first. The consumer may precede it in the step list.
+        for (old, step) in previous.steps.iter().zip(&flow.steps) {
+            if serde_json::to_string(old).unwrap() != serde_json::to_string(step).unwrap()
+                || previous.input_schemas(old) != flow.input_schemas(step)
+            {
                 changed.steps.push(step.name.clone());
-                let key = super::trials::digest(tx, &repo, step)?;
-                if key != super::trials::digest(tx,&repo,&old)? && !tx.query_row(
+                let key = super::trials::digest(tx, &repo, step, &flow)?;
+                if key != super::trials::digest(tx,&repo,old,&previous)? && !tx.query_row(
                     "SELECT EXISTS(SELECT 1 FROM first_trials WHERE repo=? AND digest=? AND accepted IS NOT NULL)",
                     params![repo,key],|r|r.get::<_,bool>(0))? {
                     changed.trials.push(step.name.clone());

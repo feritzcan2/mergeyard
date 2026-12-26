@@ -188,6 +188,7 @@ pub fn filter(app: &App, user: Access, snapshot: &mut Value) -> rusqlite::Result
                     for row in items.iter_mut() {
                         let fields = row.as_object_mut().unwrap();
                         fields.remove("trialKey");
+                        fields.remove("data");
                         fields.remove("provider");
                         fields.remove("personalModel");
                         fields.remove("canPublish");

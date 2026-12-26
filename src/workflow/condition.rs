@@ -1,6 +1,6 @@
 //! Predicates over a pinned pull request or a guaranteed earlier decision.
 //! No expression evaluation, model, command execution or side effects.
-use super::{Flow, Step};
+use super::{Flow, Step, outputs::OutputType};
 use crate::{
     review::{GITHUB, Issue, STORAGE, read},
     store::Store,
@@ -34,6 +34,7 @@ enum Field {
     Label,
     Path,
     Outcome,
+    Output,
 }
 
 #[derive(Clone, Debug, Serialize, Deserialize, PartialEq)]
@@ -43,6 +44,10 @@ enum Operator {
     StartsWith,
     EndsWith,
     Contains,
+    Gt,
+    Gte,
+    Lt,
+    Lte,
 }
 
 #[derive(Clone, Debug, Serialize, Deserialize)]
@@ -50,11 +55,13 @@ enum Operator {
 struct Rule {
     field: Field,
     op: Operator,
-    value: String,
+    value: Value,
     #[serde(default)]
     negate: bool,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     step: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    key: Option<String>,
 }
 
 const INCOMPLETE: Issue = (
@@ -63,22 +70,90 @@ const INCOMPLETE: Issue = (
 );
 const MISSING: Issue = (
     "condition",
-    "An earlier decision is required. Test this condition as part of its workflow.",
+    "An earlier decision or output is missing or redacted. Test this condition as part of its workflow.",
 );
 impl Rule {
+    fn valid(&self, flow: &Flow, current: &Step) -> bool {
+        let kind = match self.field {
+            Field::Outcome | Field::Output => {
+                let Some(source) = self.step.as_deref().and_then(|id| flow.find(id)) else {
+                    return false;
+                };
+                if source.id == current.id || flow.bypasses(&source.id, &current.id) {
+                    return false;
+                }
+                if self.field == Field::Outcome {
+                    return self.key.is_none()
+                        && self.op == Operator::Equals
+                        && matches!(self.value.as_str(), Some("yes" | "no"));
+                }
+                let Some(kind) = self.key.as_ref().and_then(|key| source.outputs.get(key)) else {
+                    return false;
+                };
+                *kind
+            }
+            _ if self.step.is_none() && self.key.is_none() => OutputType::String,
+            _ => return false,
+        };
+        kind.accepts(&self.value)
+            && match kind {
+                OutputType::String => {
+                    matches!(
+                        self.op,
+                        Operator::Equals
+                            | Operator::StartsWith
+                            | Operator::EndsWith
+                            | Operator::Contains
+                    ) && self.value.as_str().is_some_and(|s| {
+                        !s.trim().is_empty() && s.len() <= 256 && !s.chars().any(char::is_control)
+                    })
+                }
+                OutputType::Boolean => self.op == Operator::Equals,
+                OutputType::Number => matches!(
+                    self.op,
+                    Operator::Equals | Operator::Gt | Operator::Gte | Operator::Lt | Operator::Lte
+                ),
+            }
+    }
+
     fn matches(&self, text: &str) -> bool {
+        let Some(value) = self.value.as_str() else {
+            return false;
+        };
         let folded;
         let (text, value) = if matches!(self.field, Field::Author | Field::Label) {
-            folded = (text.to_lowercase(), self.value.to_lowercase());
+            folded = (text.to_lowercase(), value.to_lowercase());
             (folded.0.as_str(), folded.1.as_str())
         } else {
-            (text, self.value.as_str())
+            (text, value)
         };
         match self.op {
             Operator::Equals => text == value,
             Operator::StartsWith => text.starts_with(value),
             Operator::EndsWith => text.ends_with(value),
             Operator::Contains => text.contains(value),
+            _ => false,
+        }
+    }
+
+    fn matches_output(&self, actual: &Value) -> Result<bool, Issue> {
+        match (actual, &self.value) {
+            (Value::String(text), Value::String(_)) if !text.contains("[redacted]") => {
+                Ok(self.matches(text))
+            }
+            (Value::Bool(a), Value::Bool(b)) if self.op == Operator::Equals => Ok(a == b),
+            (Value::Number(a), Value::Number(b)) => {
+                let (a, b) = (a.as_f64().ok_or(MISSING)?, b.as_f64().ok_or(MISSING)?);
+                Ok(match self.op {
+                    Operator::Equals => a == b,
+                    Operator::Gt => a > b,
+                    Operator::Gte => a >= b,
+                    Operator::Lt => a < b,
+                    Operator::Lte => a <= b,
+                    _ => return Err(MISSING),
+                })
+            }
+            _ => Err(MISSING),
         }
     }
 }
@@ -88,23 +163,7 @@ impl Condition {
         self.rules.iter_mut().filter_map(|r| r.step.as_mut())
     }
     pub(super) fn valid(&self, flow: &Flow, current: &Step) -> bool {
-        (1..=16).contains(&self.rules.len())
-            && self.rules.iter().all(|r| {
-                !r.value.trim().is_empty()
-                    && r.value.len() <= 256
-                    && !r.value.chars().any(char::is_control)
-                    && if r.field == Field::Outcome {
-                        r.op == Operator::Equals
-                            && matches!(r.value.as_str(), "yes" | "no")
-                            && r.step.as_ref().is_some_and(|id| {
-                                id != &current.id
-                                    && flow.find(id).is_some()
-                                    && !flow.bypasses(id, &current.id)
-                            })
-                    } else {
-                        r.step.is_none()
-                    }
-            })
+        (1..=16).contains(&self.rules.len()) && self.rules.iter().all(|r| r.valid(flow, current))
     }
 
     pub(crate) async fn evaluate(
@@ -177,6 +236,15 @@ impl Condition {
         } else {
             Vec::new()
         };
+        let earlier = db
+            .earlier_results(
+                id,
+                self.rules.iter().filter_map(|rule| rule.step.as_deref()),
+            )
+            .map_err(|e| match e {
+                rusqlite::Error::QueryReturnedNoRows => MISSING,
+                _ => STORAGE,
+            })?;
         let mut matched = Vec::new();
         // Validate every input even when a short-circuit would give an answer.
         for (i, r) in self.rules.iter().enumerate() {
@@ -193,12 +261,19 @@ impl Condition {
                     found
                 }
                 Field::Path => paths.iter().any(|path| r.matches(path)),
-                Field::Outcome => {
-                    let yes = db
-                        .earlier_answer(id, r.step.as_deref().ok_or(STORAGE)?)
-                        .map_err(|_| STORAGE)?
+                Field::Outcome | Field::Output => {
+                    let result = earlier
+                        .get(r.step.as_deref().ok_or(MISSING)?)
                         .ok_or(MISSING)?;
-                    r.matches(if yes { "yes" } else { "no" })
+                    if r.field == Field::Outcome {
+                        r.matches(if result.answer { "yes" } else { "no" })
+                    } else {
+                        let value = result
+                            .data
+                            .get(r.key.as_deref().ok_or(MISSING)?)
+                            .ok_or(MISSING)?;
+                        r.matches_output(value)?
+                    }
                 }
             };
             if matches != r.negate {
@@ -222,5 +297,48 @@ impl Condition {
             ),
             answer,
         ))
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use serde_json::json;
+
+    #[test]
+    fn output_rules_must_match_a_declared_type_on_every_path() {
+        let valid = json!({"field":"output","step":"a","key":"score","op":"gt","value":-1.5});
+        let flow = |rule: Value| {
+            serde_json::from_value::<Flow>(json!({"entry":"a","steps":[
+                {"id":"a","agent":"read","name":"A","outputs":{"score":"number","ok":"boolean","label":"string"},"yes":"b"},
+                {"id":"b","agent":"condition","name":"B","condition":{"mode":"all","rules":[rule]}}
+            ]})).unwrap()
+        };
+        let mut f = flow(valid.clone());
+        assert!(f.valid());
+        f.merged.push(super::super::Merge {
+            branch: "main".into(),
+            entry: "b".into(),
+        });
+        assert!(!f.valid());
+        for patch in [
+            json!({"step":"missing"}),
+            json!({"step":"b"}),
+            json!({"key":"other"}),
+            json!({"key":null}),
+            json!({"op":"contains"}),
+            json!({"value":"1"}),
+            json!({"key":"ok","value":false}),
+            json!({"key":"ok","op":"equals","value":"false"}),
+            json!({"key":"label","op":"equals","value":true}),
+            json!({"field":"outcome","op":"equals","value":"yes"}),
+            json!({"field":"title","step":null,"op":"equals","value":"title"}),
+        ] {
+            let mut rule = valid.clone();
+            rule.as_object_mut()
+                .unwrap()
+                .extend(patch.as_object().unwrap().clone());
+            assert!(!flow(rule.clone()).valid(), "{rule}");
+        }
     }
 }

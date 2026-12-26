@@ -596,9 +596,16 @@ impl Intent {
                 }
                 let step = &mut flow.steps[i];
                 if step.has_origin()
-                    && ["agent", "actor", "instructions", "criteria", "exclusive"]
-                        .iter()
-                        .any(|key| fields.contains_key(*key))
+                    && [
+                        "agent",
+                        "actor",
+                        "instructions",
+                        "criteria",
+                        "outputs",
+                        "exclusive",
+                    ]
+                    .iter()
+                    .any(|key| fields.contains_key(*key))
                 {
                     return Err(Problem::invalid(
                         "That field belongs to a shared step. Edit the shared definition or detach it first.",
@@ -667,6 +674,7 @@ impl Intent {
                                 | "actor"
                                 | "instructions"
                                 | "criteria"
+                                | "outputs"
                                 | "exclusive"
                                 | "project"
                                 | "path"

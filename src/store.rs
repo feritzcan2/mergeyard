@@ -1,4 +1,4 @@
-use crate::platform;
+use crate::{platform, workflow::outputs::Decision};
 use rusqlite::{Connection, OptionalExtension, params};
 use serde::Deserialize;
 use serde_json::{Value, json};
@@ -91,6 +91,7 @@ impl Store {
           CREATE TABLE IF NOT EXISTS request_messages(id INTEGER PRIMARY KEY,request INTEGER REFERENCES requests,team TEXT,event TEXT,ts TEXT,author TEXT,body TEXT,UNIQUE(team,event),UNIQUE(request,ts));
           CREATE TABLE IF NOT EXISTS proposals(run INTEGER PRIMARY KEY REFERENCES runs,repo TEXT,number INTEGER,sha TEXT,branch TEXT UNIQUE,target TEXT,stage TEXT,tip TEXT,remote INTEGER,digest TEXT,UNIQUE(repo,number,sha));
           CREATE TABLE IF NOT EXISTS drafts(run INTEGER PRIMARY KEY REFERENCES runs,body TEXT NOT NULL);
+          CREATE TABLE IF NOT EXISTS step_outputs(run INTEGER PRIMARY KEY REFERENCES runs, data TEXT NOT NULL);
           CREATE TABLE IF NOT EXISTS first_trials(run INTEGER PRIMARY KEY REFERENCES runs,repo TEXT NOT NULL,digest TEXT NOT NULL,answer INTEGER,device TEXT,accepted INTEGER);
           CREATE TABLE IF NOT EXISTS trial_recipients(run INTEGER PRIMARY KEY REFERENCES first_trials,contact INTEGER NOT NULL);
           CREATE INDEX IF NOT EXISTS first_trials_key ON first_trials(repo,digest,accepted);
@@ -270,22 +271,28 @@ impl Store {
         job: &Job,
         outcome: std::result::Result<String, (&str, &str)>,
     ) -> Result<()> {
-        self.complete(job, outcome, true)
+        self.complete(job, outcome.map(|text| (text, true).into()))
     }
     pub fn complete(
         &self,
         job: &Job,
-        outcome: std::result::Result<String, (&str, &str)>,
-        answer: bool,
+        outcome: std::result::Result<Decision, (&str, &str)>,
     ) -> Result<()> {
         let mut db = self.0.lock().unwrap();
         let tx = db.transaction()?;
         let (state, result) = match &outcome {
-            Ok(text) => ("Done", text.as_str()),
+            Ok(decision) => ("Done", decision.report.as_str()),
             Err((_, detail)) => ("Blocked", *detail),
         };
         if tx.execute("UPDATE runs SET state=?,result=?,updated=unixepoch() WHERE id=? AND state IN ('Preparing','Reviewing')",params![state,result,job.id])?==0{return Ok(())}
-        if outcome.is_ok() {
+        if let Ok(decision) = &outcome {
+            let answer = decision.answer;
+            if !decision.data.is_empty() {
+                tx.execute(
+                    "INSERT INTO step_outputs(run,data) VALUES(?,?)",
+                    params![job.id, serde_json::to_string(&decision.data).unwrap()],
+                )?;
+            }
             // A standalone trial has no execution chain to read its inputs from.
             tx.execute("UPDATE runs SET result=?2||char(10)||result WHERE id=?1
                 AND NOT EXISTS(SELECT 1 FROM automatic WHERE run=?1)
@@ -358,6 +365,9 @@ impl Store {
                 let mut value = json!({});
                 for (n, name) in names.iter().enumerate() {
                     value[name] = match row.get_ref(n)? {
+                        rusqlite::types::ValueRef::Text(s) if name == "data" => {
+                            serde_json::from_slice(s).unwrap_or(Value::Null)
+                        }
                         rusqlite::types::ValueRef::Text(s) => json!(String::from_utf8_lossy(s)),
                         rusqlite::types::ValueRef::Integer(i) => json!(i),
                         _ => Value::Null,
@@ -378,6 +388,7 @@ impl Store {
          "retired":query("SELECT repo,vm,created FROM retired ORDER BY created DESC")?,
          "projects":query("SELECT repo,publish,enabled,seeded,error,(SELECT paths FROM draft_policy WHERE repo=projects.repo) AS draftPaths,coalesce((SELECT version FROM draft_policy WHERE repo=projects.repo),0) AS draftVersion,coalesce((SELECT max(version) FROM workflows WHERE repo=projects.repo),0) AS workflow,(SELECT body FROM workflows WHERE repo=projects.repo ORDER BY version DESC LIMIT 1) AS graph,coalesce((SELECT max(revision) FROM scopes WHERE repo=projects.repo),1) AS revision,coalesce((SELECT excluded FROM scopes WHERE repo=projects.repo ORDER BY revision DESC LIMIT 1),'') AS excluded,runners.state AS runner, coalesce(maximum,3) AS slots,peak FROM projects LEFT JOIN limits USING(repo) LEFT JOIN policies USING(repo) LEFT JOIN runners USING(repo) ORDER BY repo")?,
          "runs":query("SELECT id,repo,number,title,sha,state,result,created,updated,
+            (SELECT data FROM step_outputs WHERE run=id AND ?1 IS NULL) AS data,
             (SELECT json_extract(choice,'$.provider') FROM personal_runs WHERE run=id AND ?1 IS NULL) AS provider,
             (SELECT json_extract(choice,'$.model') FROM personal_runs WHERE run=id AND ?1 IS NULL) AS personalModel,(SELECT kind FROM assignments WHERE run=id) AS assignment,(SELECT question FROM assignments WHERE run=id) AS question,(SELECT version FROM assignments WHERE run=id) AS helper_version,(SELECT step FROM assignments WHERE run=id) AS helper_step,(SELECT branch FROM merged WHERE run=id) AS merged,(SELECT label FROM step_info WHERE run_id=id) AS label,(SELECT agent FROM step_info WHERE run_id=id) AS agent,(SELECT revision FROM run_scope WHERE run=id) AS scope,(SELECT workflow FROM bindings WHERE run=id) AS version,
             coalesce((SELECT parent FROM bindings WHERE run=id),(SELECT fork FROM parallel_branches WHERE root=id)) AS parent,
