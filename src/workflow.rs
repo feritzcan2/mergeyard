@@ -5,6 +5,7 @@ pub(crate) mod merge_triggers;
 pub(crate) mod outputs;
 mod parallel;
 pub(crate) mod prompt;
+pub(crate) mod subflows;
 pub(crate) mod trials;
 use crate::{
     Access, App,
@@ -50,6 +51,8 @@ pub struct Step {
     pub join: Option<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub condition: Option<condition::Condition>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub(crate) subflow: Option<subflows::Link>,
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub inputs: Vec<String>,
     #[serde(
@@ -123,6 +126,13 @@ pub struct Edit {
     flow: Flow,
 }
 
+fn valid_id(id: &str) -> bool {
+    (1..=64).contains(&id.len())
+        && id
+            .bytes()
+            .all(|b| b.is_ascii_alphanumeric() || b"_-".contains(&b))
+}
+
 impl Flow {
     fn find(&self, id: &str) -> Option<&Step> {
         self.steps.iter().find(|s| s.id == id)
@@ -188,6 +198,7 @@ impl Flow {
                 "Use 1–32 steps and choose an existing step for each trigger.",
             ));
         }
+        subflows::validate_links(self)?;
         let mut branches = HashSet::new();
         if self.merged.len() > 8 {
             return Err(Problem::invalid(
@@ -248,11 +259,7 @@ impl Flow {
                     s.name
                 )));
             }
-            let valid = !s.id.is_empty()
-                && s.id.len() <= 64
-                && s.id
-                    .bytes()
-                    .all(|b| b.is_ascii_alphanumeric() || b"_-".contains(&b))
+            let valid = valid_id(&s.id)
                 && !s.name.trim().is_empty()
                 && s.name.len() <= 100
                 && s.origin.as_ref().is_none_or(|o| {
@@ -449,13 +456,18 @@ pub async fn save(
     // A linked step's output types come from its saved definition. Validate
     // references only after save_in resolves that definition in its transaction.
     if edit.flow.steps.len() > 32 || edit.version < 0 || edit.version == i64::MAX {
-        return Ok(StatusCode::BAD_REQUEST);
+        return Err(Problem::invalid(
+            "Check the workflow version and the 32-step limit.",
+        ));
     }
-    Ok(match app.db.save_flow(&mut edit)? {
-        1 => StatusCode::NO_CONTENT,
-        _ if !edit.flow.valid() => StatusCode::BAD_REQUEST,
-        _ => StatusCode::CONFLICT,
-    })
+    if app.db.save_flow(&mut edit)? == 1 {
+        Ok(StatusCode::NO_CONTENT)
+    } else {
+        edit.flow.validate()?;
+        Err(Problem::conflict(
+            "Check this workflow's version, linked steps, agents and project permissions.",
+        ))
+    }
 }
 impl Store {
     fn save_flow(&self, e: &mut Edit) -> changes::Result<usize> {
@@ -475,6 +487,7 @@ pub(crate) fn save_in(
     version: i64,
     flow: &mut Flow,
 ) -> changes::Result<usize> {
+    subflows::verify(tx, flow)?;
     for s in &mut flow.steps {
         if !s.resolve(tx, true)?
             || !s.has_required_actor()
@@ -483,9 +496,7 @@ pub(crate) fn save_in(
             return Ok(0);
         }
     }
-    if !flow.valid() {
-        return Ok(0);
-    }
+    flow.validate()?;
     flow.check_policy(tx, repo)?;
     let n = tx.execute(
         "INSERT INTO workflows(repo,version,body)
@@ -991,6 +1002,11 @@ impl ProfileEdit {
             ));
         }
         self.step = if let Some(mut s) = self.step.take() {
+            if s.subflow.is_some() {
+                return Err(Problem::invalid(
+                    "Detach this step's subflow before saving it as an individual step.",
+                ));
+            }
             if !matches!(
                 s.agent,
                 StepKind::Read | StepKind::Write | StepKind::Dotnet | StepKind::Command

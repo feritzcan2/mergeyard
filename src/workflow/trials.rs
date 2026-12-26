@@ -20,6 +20,7 @@ pub(crate) fn digest(tx: &Transaction<'_>, repo: &str, s: &Step, flow: &Flow) ->
     definition.no = None;
     definition.retry = None;
     definition.origin = None;
+    definition.subflow = None;
     if let Some(identity) = &mut definition.identity {
         identity.name.clear();
         identity.version = 0;
