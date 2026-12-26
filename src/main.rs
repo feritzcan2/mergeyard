@@ -204,7 +204,11 @@ where
     workers.spawn(slack::work(app.db.clone()));
     workers.spawn(publication::work(app.db.clone()));
     for _ in 0..2 {
-        workers.spawn(review::work(app.db.clone()));
+        workers.spawn(review::work(app.db.clone(), false));
+        // Slow subscription calls must not consume the server review workers.
+        if cfg!(target_os = "macos") && local == app.origin {
+            workers.spawn(review::work(app.db.clone(), true));
+        }
     }
     platform::listen_for_drain()?;
     let router = Router::new()

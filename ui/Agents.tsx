@@ -136,7 +136,7 @@ export function Agents(props: AgentProps) {
                 {a.name} · v{a.version}
               </h3>
               <small>
-                {c.model} ·{" "}
+                Server API · {c.model} ·{" "}
                 {c.draftPaths.length
                   ? "Drafts in " + c.draftPaths.join(", ")
                   : "Read only"}

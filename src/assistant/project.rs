@@ -8,6 +8,7 @@ use crate::{
     publication::Policy,
     runner::Request,
     store::{Store, Trial},
+    subscriptions::Binding,
     workflow::{self, StepTrial},
 };
 use rusqlite::{OptionalExtension, Transaction, params};
@@ -207,7 +208,16 @@ impl Operation {
         tx: &Transaction<'_>,
         repo: &str,
         impact: &mut Impact,
+        selected: Option<&Binding>,
     ) -> Result<(String, Option<i64>)> {
+        let request = |account: &Binding| -> Result<String> {
+            if !account.available(tx, account.owner()) {
+                return Err(Problem::conflict(
+                    "Your selected account changed. Check Personal subscriptions, then ask again.",
+                ));
+            }
+            Ok(account.describe())
+        };
         let version = match self {
             Self::Automation { watch, publish } => {
                 let (enabled,live,revision)=tx.query_row("SELECT coalesce(a.enabled,0),p.publish,coalesce(a.version,0) FROM projects p LEFT JOIN policies a USING(repo) WHERE p.repo=?",[repo],
@@ -411,7 +421,17 @@ impl Operation {
                 if !trial.valid() {
                     return Err(invalid());
                 }
-                impact.warnings.push(format!("Try {} on PR #{}. The step may use the configured provider, runner or integrations. No publication or workflow advancement.",s.name,number));
+                if selected.is_some() && s.agent == workflow::StepKind::Write {
+                    return Err(Problem::invalid(
+                        "Personal requests can review a diff. Choose Server API for a draft step.",
+                    ));
+                }
+                let personal = selected.filter(|_| s.agent == workflow::StepKind::Read);
+                if let Some(b) = personal {
+                    impact.warnings.push(format!("Try {} on PR #{} with {}. The Agent instructions and PR diff go to your personal account. No previous results, publication, workflow advancement or first-result approval.",s.name,number,request(b)?));
+                } else {
+                    impact.warnings.push(format!("Try {} on PR #{}. The step may use the configured provider, runner or integrations. No publication or workflow advancement.",s.name,number));
+                }
                 let id = Store::trial_step_in(
                     tx,
                     StepTrial {
@@ -420,6 +440,7 @@ impl Operation {
                         step: s.id.clone(),
                         approve: true,
                     },
+                    personal,
                 )?
                 .ok_or_else(missing)?;
                 return Ok((format!("run:{id}"), Some(version)));
@@ -436,8 +457,12 @@ impl Operation {
                 if *number == 0 || !task.valid() {
                     return Err(invalid());
                 }
-                impact.warnings.push(format!("Sends this question and the diff of PR #{number} to the model as a separate read-only task."));
-                let id = Store::assign_in(tx, &task)?.ok_or_else(missing)?;
+                let dest = selected
+                    .map(request)
+                    .transpose()?
+                    .unwrap_or_else(|| "the server model".to_owned());
+                impact.warnings.push(format!("Sends this question and the diff of PR #{number} to {dest} as a separate read-only task."));
+                let id = Store::assign_in(tx, &task, selected)?.ok_or_else(missing)?;
                 return Ok((format!("run:{id}"), None));
             }
             Self::CancelRun { id } | Self::RetryRun { id } => {
@@ -471,7 +496,21 @@ impl Operation {
                         || "its original settings".to_owned(),
                         |v| format!("the original workflow v{v}"),
                     );
-                    impact.warnings.push(format!("Retry run #{id} ({state}) under {original}. An automatic workflow can continue to publication."));
+                    if let Some(saved) = Binding::read(tx, *id)? {
+                        if selected != Some(&saved) {
+                            return Err(Problem::invalid(
+                                "Only the original device, personal account and model can retry this task.",
+                            ));
+                        }
+                        impact.warnings.push(format!("Retry personal task #{id} using {}. The question and updated PR diff will be sent again.",request(&saved)?));
+                    } else {
+                        if assignment && selected.is_some() {
+                            return Err(Problem::invalid(
+                                "This task used Server API. Choose Server API to retry it, or start a new personal task.",
+                            ));
+                        }
+                        impact.warnings.push(format!("Retry run #{id} ({state}) under {original}. An automatic workflow can continue to publication."));
+                    }
                     Store::decide_in(
                         tx,
                         *id,
@@ -480,6 +519,7 @@ impl Operation {
                         } else {
                             "resume"
                         },
+                        selected.map_or("", Binding::owner),
                     )?
                 };
                 if !changed {

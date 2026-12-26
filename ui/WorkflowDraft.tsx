@@ -75,7 +75,10 @@ export function WorkflowDraft({ flow, version, repo, discuss }: Props) {
         "Agent",
         ai &&
           (step.identity
-            ? step.identity.name + " · " + step.identity.config.model
+            ? step.identity.name +
+              " · " +
+              step.identity.config.model +
+              " (Server API)"
             : "No agent chosen"),
       ],
       ["File", step.agent === "write" && step.path],

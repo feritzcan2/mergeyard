@@ -804,23 +804,33 @@ pub struct StepTrial {
 }
 pub async fn trial(
     State(app): State<App>,
-    Json(data): Json<StepTrial>,
-) -> Result<Json<serde_json::Value>, StatusCode> {
+    axum::Extension(actor): axum::Extension<Access>,
+    Json(input): Json<crate::api::Manual<StepTrial>>,
+) -> changes::Result<Json<serde_json::Value>> {
+    let (data, personal) = input.bind(&app, &actor)?;
     if !data.trial.valid() {
-        return Err(StatusCode::BAD_REQUEST);
+        return Err(Problem::invalid(
+            "Check the repository and pull request number.",
+        ));
     }
-    let id = app
-        .db
-        .trial_step(data)
-        .map_err(|_| StatusCode::INTERNAL_SERVER_ERROR)?
-        .ok_or(StatusCode::CONFLICT)?;
+    let id = app.db.trial_step(data, personal.as_ref())?.ok_or_else(|| {
+        Problem::conflict(if personal.is_some() {
+            "Use a read-only AI step, its saved version and the same account."
+        } else {
+            "Check the saved step, version and required permissions."
+        })
+    })?;
     Ok(Json(serde_json::json!({"id":id})))
 }
 impl Store {
-    fn trial_step(&self, data: StepTrial) -> rusqlite::Result<Option<i64>> {
+    fn trial_step(
+        &self,
+        data: StepTrial,
+        personal: Option<&crate::subscriptions::Binding>,
+    ) -> rusqlite::Result<Option<i64>> {
         let mut db = self.0.lock().unwrap();
         let tx = db.transaction()?;
-        let out = Self::trial_step_in(&tx, data)?;
+        let out = Self::trial_step_in(&tx, data, personal)?;
         if out.is_some() {
             tx.commit()?;
         }
@@ -829,6 +839,7 @@ impl Store {
     pub(crate) fn trial_step_in(
         tx: &rusqlite::Transaction<'_>,
         data: StepTrial,
+        personal: Option<&crate::subscriptions::Binding>,
     ) -> rusqlite::Result<Option<i64>> {
         let t = data.trial;
         let Some(body) = tx
@@ -845,6 +856,9 @@ impl Store {
         let Some(step) = flow.find(&data.step) else {
             return Ok(None);
         };
+        if personal.is_some() && step.agent != StepKind::Read {
+            return Ok(None);
+        }
         if matches!(
             step.agent,
             StepKind::Approval | StepKind::Proposal | StepKind::Wait
@@ -860,10 +874,14 @@ impl Store {
             params![t.repo, t.number, t.key, step.name],
         )? == 0
         {
-            return tx.query_row("SELECT id FROM runs JOIN bindings ON run=id WHERE request=? AND repo=? AND number=? AND workflow=? AND step=? AND id NOT IN(SELECT run FROM automatic)",params![t.key,t.repo,t.number,data.version,step.id],|r|r.get(0)).optional();
+            let old=tx.query_row("SELECT id FROM runs JOIN bindings ON run=id WHERE request=? AND repo=? AND number=? AND workflow=? AND step=? AND id NOT IN(SELECT run FROM automatic)",params![t.key,t.repo,t.number,data.version,step.id],|r|r.get(0)).optional()?;
+            return crate::subscriptions::Binding::matching(tx, old, personal);
         }
         let id = tx.last_insert_rowid();
         bind(tx, id, data.version, None, step)?;
+        if let Some(b) = personal {
+            b.save(tx, id)?;
+        }
         Ok(Some(id))
     }
 }

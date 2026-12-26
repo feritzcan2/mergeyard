@@ -6,6 +6,7 @@ import {
   existsSync,
   realpathSync,
 } from "node:fs";
+import { createConnection } from "node:net";
 import { join } from "node:path";
 import { setTimeout as delay } from "node:timers/promises";
 import assert from "node:assert/strict";
@@ -18,8 +19,8 @@ export async function until(fn) {
   }
   assert.fail("Timed out waiting for the isolated subscription program");
 }
-export async function personal(t, env = {}, github) {
-  const api = await assistantServer(t, github, undefined, env);
+export async function personal(t, env = {}, github, fallback) {
+  const api = await assistantServer(t, github, fallback, env);
   const dir = realpathSync(api.options.env.HOME);
   assert.equal(dir, realpathSync(api.options.env.MERGEYARD_HOME));
   const folder = join(dir, ".local/bin");
@@ -78,4 +79,19 @@ export async function personal(t, env = {}, github) {
         );
     },
   };
+}
+
+export async function desktop(api) {
+  const s = createConnection(join(api.dir, "desktop.sock"));
+  let line = "";
+  for await (const part of s) line += part;
+  const [url, code] = line.split(" ");
+  assert.equal(url, api.origin);
+  const cookie = await api.login(code);
+  assert.equal((await api.post("/api/v1/pair", { code })).status, 401);
+  const res = await fetch(url + "/api/v1/me", { headers: { cookie } });
+  const actor = await res.json();
+  assert.equal(actor.name, "This Mac");
+  assert(!("profile" in actor));
+  return { cookie, device: actor.device };
 }

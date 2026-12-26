@@ -90,9 +90,18 @@ pub fn exchange(
             };
             tx.execute("INSERT INTO devices(device,name,role,digest,pending,expires) VALUES(?,?,'admin',?,0,unixepoch()+43200)",params![device,name,digest(&token)])?;
             if ticket.desktop {
-                let profile = prior
-                    .map(|p| p.1)
-                    .unwrap_or_else(|| uuid::Uuid::new_v4().to_string());
+                // Only an expired, unrevoked native session can renew this
+                // profile. Preserve ownership of its personal jobs, never a
+                // token, a pending approval or a console administrator's job.
+                let profile = if let Some((old, profile, false)) = prior {
+                    tx.execute(
+                        "UPDATE personal_runs SET device=? WHERE device=?",
+                        params![device, old],
+                    )?;
+                    profile
+                } else {
+                    uuid::Uuid::new_v4().to_string()
+                };
                 tx.execute(
                     "INSERT OR REPLACE INTO desktop(id,device,profile) VALUES(1,?,?)",
                     params![device, profile],
@@ -179,6 +188,8 @@ pub fn filter(app: &App, user: Access, snapshot: &mut Value) -> rusqlite::Result
                     for row in items.iter_mut() {
                         let fields = row.as_object_mut().unwrap();
                         fields.remove("trialKey");
+                        fields.remove("provider");
+                        fields.remove("personalModel");
                         fields.remove("canPublish");
                         if matches!(row["agent"].as_str(), Some("notify" | "approval")) {
                             row["result"] = Value::Null;

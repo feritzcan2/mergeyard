@@ -27,34 +27,42 @@ pub async fn snapshot(State(app): State<App>, req: Request) -> Result<Json<Value
     Ok(Json(snapshot))
 }
 #[derive(serde::Deserialize)]
-pub struct TrialRequest {
+pub struct Manual<T> {
     #[serde(flatten)]
-    trial: Trial,
+    data: T,
     personal: Option<crate::subscriptions::Choice>,
+}
+
+impl<T> Manual<T> {
+    pub fn bind(
+        self,
+        app: &App,
+        actor: &crate::Access,
+    ) -> crate::changes::Result<(T, Option<crate::subscriptions::Binding>)> {
+        let binding = self
+            .personal
+            .map(|choice| choice.bind(app, actor))
+            .transpose()?;
+        Ok((self.data, binding))
+    }
 }
 
 pub async fn trial(
     State(app): State<App>,
     axum::Extension(actor): axum::Extension<crate::Access>,
-    Json(data): Json<TrialRequest>,
+    Json(input): Json<Manual<Trial>>,
 ) -> Result<Json<Value>, crate::changes::Problem> {
-    if !data.trial.valid() {
+    let (data, personal) = input.bind(&app, &actor)?;
+    if !data.valid() {
         return Err(crate::changes::Problem::invalid(
             "Choose a valid repository and pull request.",
         ));
     }
-    let personal = data
-        .personal
-        .map(|choice| choice.bind(&app, &actor))
-        .transpose()?;
-    let id = app
-        .db
-        .enqueue(&data.trial, personal.as_ref())?
-        .ok_or_else(|| {
-            crate::changes::Problem::conflict(
-                "Request key already in use for another trial or account.",
-            )
-        })?;
+    let id = app.db.enqueue(&data, personal.as_ref())?.ok_or_else(|| {
+        crate::changes::Problem::conflict(
+            "Request key already in use for another trial or account.",
+        )
+    })?;
     Ok(Json(json!({"id":id})))
 }
 pub async fn cancel(State(app): State<App>, Path(id): Path<i64>) -> StatusCode {
@@ -99,16 +107,18 @@ pub async fn policy(
 }
 pub async fn decision(
     State(app): State<App>,
+    axum::Extension(actor): axum::Extension<crate::Access>,
     Path(id): Path<i64>,
     Json(data): Json<Value>,
 ) -> StatusCode {
     if let Some(action @ ("notice-lookup" | "notice-resend")) = data["decision"].as_str() {
         return crate::slack::notify::lookup(&app.db, id, action == "notice-resend").await;
     }
-    match app
-        .db
-        .decide(id, data["decision"].as_str().unwrap_or_default())
-    {
+    match app.db.decide(
+        id,
+        data["decision"].as_str().unwrap_or_default(),
+        &actor.device,
+    ) {
         Ok(true) => StatusCode::NO_CONTENT,
         Ok(false) => StatusCode::CONFLICT,
         _ => StatusCode::INTERNAL_SERVER_ERROR,

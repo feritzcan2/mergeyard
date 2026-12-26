@@ -63,10 +63,10 @@ impl Store {
         tx.execute("UPDATE runs SET state='Superseded' WHERE repo=? AND id IN (SELECT run FROM automatic) AND (?=0 OR id NOT IN(SELECT run FROM merged)) AND state IN ('Queued','Preparing','Reviewing','Awaiting approval','Waiting','Trial ready')",params![p.repo,p.watch])?;
         Ok(true)
     }
-    pub fn decide(&self, id: i64, decision: &str) -> Result<bool> {
+    pub fn decide(&self, id: i64, decision: &str, device: &str) -> Result<bool> {
         let mut db = self.0.lock().unwrap();
         let tx = db.transaction()?;
-        let out = Self::decide_in(&tx, id, decision)?;
+        let out = Self::decide_in(&tx, id, decision, device)?;
         if out {
             tx.commit()?;
         }
@@ -76,7 +76,13 @@ impl Store {
         tx: &rusqlite::Transaction<'_>,
         id: i64,
         decision: &str,
+        device: &str,
     ) -> rusqlite::Result<bool> {
+        if let Some(binding) = crate::subscriptions::Binding::read(tx, id)?
+            && (decision != "retry-assignment" || !binding.available(tx, device))
+        {
+            return Ok(false);
+        }
         let count=match decision{
            "retry-assignment"=>tx.execute("UPDATE runs SET state='Queued',result=NULL,sha=NULL,updated=unixepoch() WHERE id=? AND id IN(SELECT run FROM assignments) AND state IN ('Interrupted','Blocked')",[id])?,
            "notice-confirm"|"notice-dismiss"=>{

@@ -211,7 +211,7 @@ impl Change {
             }
             Self::Project { operation, audit } => {
                 let scope = scope.ok_or_else(Problem::forbidden)?;
-                *audit = operation.stage(tx, &scope.repo, impact)?;
+                *audit = operation.stage(tx, &scope.repo, impact, scope.personal.as_ref())?;
                 return Ok(());
             }
             Self::Agent(edit) => {

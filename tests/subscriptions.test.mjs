@@ -9,9 +9,8 @@ import {
 } from "node:fs";
 import { execFileSync } from "node:child_process";
 import { tmpdir } from "node:os";
-import { createConnection } from "node:net";
 import { join } from "node:path";
-import { personal, until } from "./subscription-fixture.mjs";
+import { desktop, personal, until } from "./subscription-fixture.mjs";
 
 const mac = process.platform === "darwin";
 const attempt = () => ({ attempt: crypto.randomUUID() });
@@ -303,20 +302,7 @@ if (mac) {
 if (mac)
   test("P23A · only the local shell can reopen its profile, and revocation breaks that link", async (t) => {
     const api = await personal(t);
-    const link = async () => {
-      const s = createConnection(join(api.dir, "desktop.sock"));
-      let line = "";
-      for await (const part of s) line += part;
-      const [url, code] = line.split(" ");
-      assert.equal(url, api.origin);
-      const cookie = await api.login(code);
-      assert.equal((await api.post("/api/v1/pair", { code })).status, 401);
-      const res = await fetch(url + "/api/v1/me", { headers: { cookie } });
-      const actor = await res.json();
-      assert.equal(actor.name, "This Mac");
-      assert(!("profile" in actor));
-      return { cookie, device: actor.device };
-    };
+    const link = () => desktop(api);
     const first = await link();
     await api.action("codex", "login", attempt(), 204, first.cookie);
     const { identity } = await api.get("codex", first.cookie);

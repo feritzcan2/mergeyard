@@ -1,6 +1,13 @@
 // Standalone read jobs have no workflow binding, command, or publication intent.
-use crate::{App, store::Store, workflow::Step};
-use axum::{Json, extract::State, http::StatusCode};
+use crate::{
+    Access, App,
+    api::Manual,
+    changes::{self, Problem},
+    store::Store,
+    subscriptions::Binding,
+    workflow::Step,
+};
+use axum::{Extension, Json, extract::State};
 use rusqlite::{OptionalExtension, params};
 use serde::Deserialize;
 use serde_json::{Value, json};
@@ -16,10 +23,10 @@ pub struct Assignment {
     pub(crate) step: Option<String>,
 }
 impl Store {
-    fn assign(&self, a: &Assignment) -> rusqlite::Result<Option<i64>> {
+    fn assign(&self, a: &Assignment, personal: Option<&Binding>) -> rusqlite::Result<Option<i64>> {
         let mut conn = self.0.lock().unwrap();
         let tx = conn.transaction()?;
-        let out = Self::assign_in(&tx, a)?;
+        let out = Self::assign_in(&tx, a, personal)?;
         if out.is_some() {
             tx.commit()?;
         }
@@ -28,6 +35,7 @@ impl Store {
     pub(crate) fn assign_in(
         tx: &rusqlite::Transaction<'_>,
         a: &Assignment,
+        personal: Option<&Binding>,
     ) -> rusqlite::Result<Option<i64>> {
         let (kind, title, context) = match (&a.step, a.version) {
             (Some(id), Some(version)) if a.number == 0 => {
@@ -45,13 +53,17 @@ impl Store {
             _ => return Ok(None),
         };
         if tx.execute("INSERT OR IGNORE INTO runs(repo,number,request,state,title) SELECT repo,?,?,'Queued',? FROM projects WHERE repo=?",params![a.number,a.key,title,a.repo])?==0{
-     return tx.query_row("SELECT id FROM runs JOIN assignments ON id=run WHERE request=? AND repo=? AND number=? AND question=? AND version IS ? AND step IS ?",params![a.key,a.repo,a.number,a.question,a.version,a.step],|r|r.get(0)).optional()
+     let old=tx.query_row("SELECT id FROM runs JOIN assignments ON id=run WHERE request=? AND repo=? AND number=? AND question=? AND version IS ? AND step IS ?",params![a.key,a.repo,a.number,a.question,a.version,a.step],|r|r.get(0)).optional()?;
+     return Binding::matching(tx,old,personal);
    }
         let id = tx.last_insert_rowid();
         tx.execute(
             "INSERT INTO assignments VALUES(?,?,?,?,?,?)",
             params![id, kind, a.question, a.version, a.step, context],
         )?;
+        if let Some(b) = personal {
+            b.save(tx, id)?;
+        }
         Ok(Some(id))
     }
     pub fn assignment(&self, id: i64) -> rusqlite::Result<Option<(String, Option<String>)>> {
@@ -68,16 +80,18 @@ impl Store {
 }
 pub async fn create(
     State(app): State<App>,
-    Json(data): Json<Assignment>,
-) -> Result<Json<Value>, StatusCode> {
+    Extension(actor): Extension<Access>,
+    Json(input): Json<Manual<Assignment>>,
+) -> changes::Result<Json<Value>> {
+    let (data, personal) = input.bind(&app, &actor)?;
     if !data.valid() {
-        return Err(StatusCode::BAD_REQUEST);
+        return Err(Problem::invalid(
+            "Check the question, project and pull request number.",
+        ));
     }
-    let id = app
-        .db
-        .assign(&data)
-        .map_err(|_| StatusCode::INTERNAL_SERVER_ERROR)?
-        .ok_or(StatusCode::CONFLICT)?;
+    let id = app.db.assign(&data, personal.as_ref())?.ok_or_else(|| {
+        Problem::conflict("Check the saved step or start a new task with the intended account.")
+    })?;
     Ok(Json(json!({"id":id})))
 }
 

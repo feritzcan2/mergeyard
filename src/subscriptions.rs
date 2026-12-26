@@ -30,13 +30,28 @@ pub fn routes(local: bool) -> Router<App> {
 }
 
 type Key = (String, Provider);
-struct Operation {
-    attempt: Option<String>,
-    cancelled: bool,
+// Chats, PR work and status checks may share a verified sign-in. Only an
+// account change or directory cleanup needs to exclude every other user.
+enum Operation {
+    Readers(usize),
+    Change {
+        attempt: Option<String>,
+        cancelled: bool,
+    },
 }
 static RUNNING: LazyLock<Mutex<HashMap<Key, Operation>>> = LazyLock::new(Default::default);
 struct Lease(Key);
 impl Lease {
+    fn read(profile: &str, provider: Provider) -> Option<Self> {
+        let key = (profile.to_owned(), provider);
+        let mut running = RUNNING.lock().unwrap();
+        let Operation::Readers(count) = running.entry(key.clone()).or_insert(Operation::Readers(0))
+        else {
+            return None;
+        };
+        *count += 1;
+        Some(Self(key))
+    }
     fn take(device: &str, provider: Provider, attempt: Option<String>) -> Result<Self> {
         let key = (device.to_owned(), provider);
         let mut running = RUNNING.lock().unwrap();
@@ -47,7 +62,7 @@ impl Lease {
         }
         running.insert(
             key.clone(),
-            Operation {
+            Operation::Change {
                 attempt,
                 cancelled: false,
             },
@@ -56,7 +71,15 @@ impl Lease {
     }
     fn check(&self, app: &App, device: &str) -> Result<()> {
         verify_admin(&app.db.0.lock().unwrap(), device)?;
-        if crate::draining() || RUNNING.lock().unwrap()[&self.0].cancelled {
+        if crate::draining()
+            || matches!(
+                RUNNING.lock().unwrap()[&self.0],
+                Operation::Change {
+                    cancelled: true,
+                    ..
+                }
+            )
+        {
             return Err(Problem::conflict("Sign-in cancelled."));
         }
         Ok(())
@@ -72,7 +95,14 @@ impl Lease {
 }
 impl Drop for Lease {
     fn drop(&mut self) {
-        RUNNING.lock().unwrap().remove(&self.0);
+        let mut running = RUNNING.lock().unwrap();
+        if let Some(Operation::Readers(count)) = running.get_mut(&self.0)
+            && *count > 1
+        {
+            *count -= 1;
+            return;
+        }
+        running.remove(&self.0);
     }
 }
 const CHECK: Duration = Duration::from_secs(12);
@@ -92,10 +122,12 @@ async fn status(device: &str, p: Provider) -> Value {
         }
         return result;
     };
-    let Ok(_guard) = Lease::take(device, p, None) else {
+    let Some(_guard) = Lease::read(device, p) else {
         result["state"] = json!("busy");
-        if let Some(op) = RUNNING.lock().unwrap().get(&(device.to_owned(), p)) {
-            result["attempt"] = json!(op.attempt);
+        if let Some(Operation::Change { attempt, .. }) =
+            RUNNING.lock().unwrap().get(&(device.to_owned(), p))
+        {
+            result["attempt"] = json!(attempt);
         }
         return result;
     };
@@ -173,11 +205,13 @@ async fn change(
     let (provider, attempt) = match &request {
         Request::Cancel { provider, attempt } => {
             let mut active = RUNNING.lock().unwrap();
-            let op = active
-                .get_mut(&(actor.profile, *provider))
-                .filter(|op| op.attempt.as_ref() == Some(attempt))
-                .ok_or_else(|| Problem::conflict("Sign-in has already ended."))?;
-            op.cancelled = true;
+            match active.get_mut(&(actor.profile, *provider)) {
+                Some(Operation::Change {
+                    attempt: Some(id),
+                    cancelled,
+                }) if id == attempt => *cancelled = true,
+                _ => return Err(Problem::conflict("Sign-in has already ended.")),
+            }
             return Ok(StatusCode::NO_CONTENT);
         }
         Request::Login { provider, attempt } => {

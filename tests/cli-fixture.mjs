@@ -16,7 +16,9 @@ assert(home.startsWith(fs.realpathSync(root) + "/accounts/"));
 assert.equal(process.env.CFFIXED_USER_HOME, home);
 if (provider === "claude")
   assert.equal(process.env.CLAUDE_CODE_TMPDIR, process.cwd());
-assert.equal(dirname(config), home);
+const inference =
+  args.includes("--print") || args.includes('sandbox_mode="read-only"');
+assert.equal(dirname(config), inference ? dirname(home) : home);
 assert.equal(fs.realpathSync(config), config);
 assert.equal(fs.statSync(config).mode & 0o077, 0);
 assert.equal(dirname(process.cwd()), home);
@@ -28,8 +30,6 @@ assert.equal(
 for (const key of Object.keys(process.env))
   assert(!/KEY|TOKEN|MERGEYARD|PROXY|SECRET/.test(key));
 const modefile = join(root, "mode");
-const inference =
-  args.includes("--print") || args.includes('sandbox_mode="read-only"');
 const mode =
   !inference && fs.existsSync(modefile)
     ? fs.readFileSync(modefile, "utf8")
@@ -52,6 +52,23 @@ async function answer(input) {
   assert(instructions?.length > 20);
   assert(!args.some((arg) => arg.includes(input)));
   assert(!args.some((arg) => arg.includes(instructions)));
+  // The chosen CLI can read its own session, but cannot alter MergeYard's
+  // account confirmation or inspect a sibling turn's home or instructions.
+  assert.throws(() => fs.readFileSync(join(dirname(config), "linked")), {
+    code: "EPERM",
+  });
+  assert.throws(
+    () => fs.writeFileSync(join(dirname(config), "confirmed"), "unexpected"),
+    { code: "EPERM" },
+  );
+  fs.writeFileSync("private-turn", "private");
+  const turns = join(config, "turns");
+  if (fs.existsSync(turns)) {
+    const first = JSON.parse(fs.readFileSync(turns, "utf8").split("\n")[0]);
+    assert.throws(() => fs.readFileSync(join(first.work, "private-turn")), {
+      code: /EPERM|ENOENT/,
+    });
+  }
   const marker = join(root, "." + provider, "test-session");
   assert.throws(() => fs.readFileSync(marker), { code: "EPERM" });
   assert.throws(() => fs.writeFileSync(marker, "unexpected"), {
@@ -68,10 +85,17 @@ async function answer(input) {
   });
   fs.appendFileSync(
     join(config, "turns"),
-    JSON.stringify({ pid: process.pid, provider, model, instructions, input }) +
-      "\n",
+    JSON.stringify({
+      pid: process.pid,
+      work: process.cwd(),
+      provider,
+      model,
+      instructions,
+      input,
+    }) + "\n",
   );
   if (model === "slow") await new Promise(() => setInterval(() => {}, 1000));
+  if (input.startsWith("Suggest: ")) return input.slice("Suggest: ".length);
   if (input.startsWith("[") || input.startsWith("{")) {
     return JSON.stringify({ answer: true, report: "Reviewed by " + provider });
   }

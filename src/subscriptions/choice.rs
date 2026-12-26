@@ -102,6 +102,19 @@ impl Binding {
         )
         .optional()
     }
+    pub fn matching(
+        tx: &Connection,
+        id: Option<i64>,
+        wanted: Option<&Self>,
+    ) -> rusqlite::Result<Option<i64>> {
+        if let Some(id) = id
+            && Self::read(tx, id)?.as_ref() != wanted
+        {
+            return Ok(None);
+        }
+        Ok(id)
+    }
+
     pub fn save(&self, tx: &Connection, id: i64) -> rusqlite::Result<()> {
         self.profile_key(tx)
             .map_err(|_| rusqlite::Error::InvalidQuery)?;
@@ -113,6 +126,21 @@ impl Binding {
         )?;
         Ok(())
     }
+    pub fn owner(&self) -> &str {
+        &self.device
+    }
+    pub fn available(&self, tx: &Connection, device: &str) -> bool {
+        self.device == device
+            && self
+                .profile_key(tx)
+                .and_then(|key| self.open(&key))
+                .is_ok_and(|profile| profile.approved(&self.choice.identity))
+    }
+
+    pub fn describe(&self) -> String {
+        format!("{} · {}", self.title(), self.choice.model)
+    }
+
     pub fn title(&self) -> &'static str {
         match self.choice.provider {
             Provider::Claude => "Claude Code",
@@ -130,25 +158,11 @@ impl Binding {
         db: &Store,
         system: &str,
         message: &str,
-        queued: bool,
     ) -> Result<String, &'static str> {
-        // A status read or a chat turn can own the same profile briefly.
-        // Never hold the database lock or a runner slot while waiting.
-        let claim = async {
-            loop {
-                let key = self.profile_key(&db.0.lock().unwrap())?;
-                if let Ok(lease) = Lease::take(&key, self.choice.provider, None) {
-                    return Ok((lease, self.open(&key)?));
-                }
-                if !queued {
-                    return Err("This account is busy. Wait for the current request to finish.");
-                }
-                sleep(Duration::from_millis(150)).await;
-            }
-        };
-        let (_lease, profile) = timeout(Duration::from_secs(120), claim).await.map_err(
-            |_| "This account is still busy. Start another trial when it is available.",
-        )??;
+        let key = self.profile_key(&db.0.lock().unwrap())?;
+        let _lease = Lease::read(&key, self.choice.provider)
+            .ok_or("The account is changing. Wait for sign-in or disconnect to finish.")?;
+        let profile = self.open(&key)?;
         if !Choice::valid_model(&self.choice.model) {
             return Err(UNAVAILABLE);
         }

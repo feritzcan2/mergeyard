@@ -14,11 +14,12 @@ const TURN: &str =
 impl Profile {
     // All file names are separate parameters to the OS profile. Nothing
     // supplied by the user or a model is interpolated as policy or shell code.
-    fn isolated(&self, work: &Path) -> Result<Command> {
+    fn isolated(&self, home: &Path, work: &Path) -> Result<Command> {
         if !cfg!(target_os = "macos") {
             return Err(UNSAFE);
         }
         let mut cmd = self.launcher(work);
+        cmd.env("HOME", home).env("CFFIXED_USER_HOME", home);
         let exe = self.program.canonicalize().map_err(|_| FAILED)?;
         let mut package = exe.clone();
         let mut native = exe.clone();
@@ -50,7 +51,8 @@ impl Profile {
             ("PACKAGE", &package),
             ("CODEX_NATIVE", &native),
             ("SECURITY", security),
-            ("HOME", &self.root),
+            ("HOME", home),
+            ("CONFIG", &self.dir),
         ] {
             cmd.arg("-D")
                 .arg(format!("{key}={}", path.to_str().ok_or(UNSAFE)?));
@@ -78,10 +80,16 @@ impl Profile {
             return Err(ACCOUNT);
         }
         verify(self.account().await?)?;
-        let work = Work::new(&self.root)?;
-        let command = self.isolated(&work.0)?;
+        // Only the official program's configuration directory is shared.
+        // Concurrent requests cannot read one another's files or our markers.
+        let home = Work::new(&self.root)?;
+        let work = Work::new(&home.0)?;
+        let command = self.isolated(&home.0, &work.0)?;
         let result = match self.provider {
-            Provider::Claude => self.claude_turn(command, model, system, message).await?,
+            Provider::Claude => {
+                self.claude_turn(command, &home.0, model, system, message)
+                    .await?
+            }
             Provider::Codex => {
                 self.codex_turn(command, &work.0, model, system, message, verify)
                     .await?
@@ -97,14 +105,14 @@ impl Profile {
     async fn claude_turn(
         &self,
         mut cmd: Command,
+        home: &Path,
         model: &str,
         system: &str,
         message: &str,
     ) -> Result<String> {
         // Keep both texts out of process arguments. The prompt file lives
         // apart from the empty working directory and is removed on drop.
-        let prompt = Work::new(&self.root)?;
-        let file = prompt.0.join("instructions");
+        let file = home.join("instructions");
         fs::OpenOptions::new()
             .create_new(true)
             .write(true)

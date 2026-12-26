@@ -102,6 +102,7 @@ pub(crate) struct Scope {
     guard: String,
     pub reworded: bool,
     pub edited: Option<String>,
+    pub(crate) personal: Option<crate::subscriptions::Binding>,
     selected_run: Option<project::SelectedRun>,
     pub remaining: sequence::Queue,
     thread: String,
@@ -131,6 +132,7 @@ impl Scope {
             reworded: false,
             edited: None,
             selected_run: None,
+            personal: None,
             remaining: Default::default(),
             thread: String::new(),
         })
@@ -403,8 +405,11 @@ pub async fn respond(
         }
         draft
     };
-    let response = if let Some(selected) = input.personal {
-        let binding = selected.bind(&app, &actor)?;
+    scope.personal = input
+        .personal
+        .map(|selected| selected.bind(&app, &actor))
+        .transpose()?;
+    let response = if let Some(binding) = &scope.personal {
         let stopped = async {
             while app
                 .conversations
@@ -417,7 +422,7 @@ pub async fn respond(
             }
         };
         tokio::select! {
-            result=binding.ask(&app.db,INSTRUCTIONS,&input.message,false)=>result.map_err(|e|Problem::upstream(format!("{} · {e}",binding.title())))?,
+            result=binding.ask(&app.db,INSTRUCTIONS,&input.message)=>result.map_err(|e|Problem::upstream(format!("{} · {e}",binding.title())))?,
             _=stopped=>return Err(Problem::conflict("Request stopped.")),
         }
     } else {
