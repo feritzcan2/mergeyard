@@ -1,4 +1,4 @@
-import { server } from "./fixture.mjs";
+import { server, addAgent } from "./fixture.mjs";
 import { createServer } from "node:http";
 import test from "node:test";
 import assert from "node:assert/strict";
@@ -71,6 +71,8 @@ test("P03 — mapped DM, publication opt-in, account reuse and lost acknowledgem
       await delay(240);
       return send({ ok: true, channel: "D1", ts: "1700000000.001" });
     }
+    if (req.url === "/v1/models/fixture")
+      return send({ type: "model", id: "fixture" });
     if (req.url === "/v1/messages")
       return send({
         stop_reason: "end_turn",
@@ -117,8 +119,9 @@ test("P03 — mapped DM, publication opt-in, account reuse and lost acknowledgem
   await post("slack/contacts", { ...contact, team: "T2" }, 409);
   await post("slack/contacts", contact);
   await post("slack/contacts", contact, 409);
+  const actor = await addAgent(api, cookie);
   const steps = [
-    { id: "check", agent: "read", name: "Review", yes: "gate" },
+    { id: "check", actor, agent: "read", name: "Review", yes: "gate" },
     {
       id: "gate",
       agent: "approval",

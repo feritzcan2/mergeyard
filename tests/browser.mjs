@@ -6,6 +6,8 @@ import assert from "node:assert/strict";
 test("browser — pair, trial, access problem and successful retry", async (t) => {
   let fail = true;
   const mock = createServer((req, res) => {
+    if (req.url === "/v1/models/example")
+      return res.end(JSON.stringify({ type: "model", id: "example" }));
     if (req.url === "/v1/messages") {
       if (fail) res.writeHead(401);
       return res.end(
@@ -110,6 +112,14 @@ test("browser — pair, trial, access problem and successful retry", async (t) =
   await page
     .getByLabel("Agent for step 2")
     .selectOption({ label: "Senior .NET Developer · v1" });
+  await page.getByLabel("Task instructions").fill("Check invoice settlement.");
+  await page.getByLabel("Success criteria").fill("No duplicate charge.");
+  await page.getByText("Preview prompt").click();
+  await page
+    .getByText(
+      /Expertise: Review .NET for reliability.*Task: Check invoice settlement.*Success criteria: No duplicate charge/s,
+    )
+    .waitFor();
   assert(await page.getByText("Save workflow").isDisabled());
   await pick(1);
   await page

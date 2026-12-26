@@ -96,6 +96,7 @@ test("P08 — project scope, viewer denial and revocation of a live stream", asy
     "slack/contacts",
     "slack/links",
     "workflows",
+    "workflows/preview",
     "step-trials",
     "connections",
     "runs/1/answer",

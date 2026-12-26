@@ -198,6 +198,7 @@ for (const stage of ["Pending", "Ref", "Pull"])
       };
       sql(`BEGIN;
   INSERT INTO projects VALUES('org/repo',1);
+  UPDATE draft_policy SET paths=NULL,version=1 WHERE repo='org/repo';
   INSERT INTO policies(repo,enabled,seeded) VALUES('org/repo',1,1);
   INSERT INTO runs(id,repo,number,request,sha,state) VALUES(1,'org/repo',1,'publish','${sha}','Publishing');
   INSERT INTO approvals(run,device,sha,answer) SELECT 1,device,'${sha}',1 FROM devices WHERE role='admin' LIMIT 1;
@@ -209,6 +210,38 @@ for (const stage of ["Pending", "Ref", "Pull"])
       await api.restart();
       await wait(() => sql("select stage from proposals") === "Check");
       networkError = false;
+      if (stage === "Ref" || stage === "Pull") {
+        const change = async (version, all) =>
+          assert.equal(
+            (
+              await api.post(
+                "/api/v1/projects/drafts",
+                { repo: "org/repo", version, all, paths: [] },
+                cookie,
+              )
+            ).status,
+            204,
+          );
+        await change(1, false);
+        await api.restart();
+        assert.equal(
+          (
+            await api.post(
+              "/api/v1/runs/1/decision",
+              { decision: "retry-proposal" },
+              cookie,
+            )
+          ).status,
+          204,
+        );
+        await wait(() => sql("select stage from proposals") === "Check");
+        assert.match(
+          sql("select result from runs where id=1"),
+          /no longer allows drafts/,
+        );
+        assert.equal(refPosts + pullPosts, 0);
+        await change(2, true);
+      }
       if (stage === "Pending") {
         sql("UPDATE drafts SET body='[]'");
         assert.equal(

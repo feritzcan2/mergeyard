@@ -15,12 +15,8 @@ impl Step {
     pub fn model(&self) -> Option<String> {
         self.identity.as_ref().map(|a| a.config.model.clone())
     }
-    pub fn prompt(&self, contract: &str) -> String {
-        let role = self
-            .identity
-            .as_ref()
-            .map_or("", |a| a.config.expertise.as_str());
-        format!("{contract}\nExpertise: {role}\nTask: {}", self.instructions)
+    pub fn has_required_actor(&self) -> bool {
+        matches!(self.agent, StepKind::Read | StepKind::Write) == self.actor.is_some()
     }
     pub(super) fn resolve(&mut self, tx: &Transaction<'_>, saving: bool) -> rusqlite::Result<bool> {
         if let Some(origin) = self.origin.as_mut().filter(|o| o.linked) {
@@ -45,6 +41,7 @@ impl Step {
             origin.version = version;
             self.actor = source.actor;
             self.instructions = source.instructions;
+            self.criteria = source.criteria;
             // Source files and build targets belong to the repository.
             self.exclusive = source.exclusive;
         }

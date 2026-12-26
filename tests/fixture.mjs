@@ -74,3 +74,34 @@ export async function server(t, env = {}) {
     }
   }
 }
+
+export async function serverWithModels(t) {
+  const { createServer } = await import("node:http");
+  const mock = createServer((req, res) => {
+    if (!["/v1/models/test-model", "/v1/models/fixture"].includes(req.url))
+      return res.writeHead(404).end();
+    res.end(JSON.stringify({ type: "model", id: req.url.split("/").pop() }));
+  });
+  await new Promise((resolve) => mock.listen(0, "127.0.0.1", resolve));
+  t.after(() => mock.close());
+  return server(t, {
+    MERGEYARD_FIXTURE_URL: "http://127.0.0.1:" + mock.address().port,
+    MERGEYARD_ANTHROPIC_KEY: "fixture-private-value",
+  });
+}
+export async function addAgent(api, cookie, draftPaths = []) {
+  const res = await api.post(
+    "/api/v1/agents",
+    {
+      version: 0,
+      name: "Test agent",
+      agent: { model: "fixture", expertise: "Review carefully", draftPaths },
+    },
+    cookie,
+  );
+  assert.equal(res.status, 204);
+  const snapshot = await (
+    await fetch(api.origin + "/api/v1/snapshot", { headers: { cookie } })
+  ).json();
+  return snapshot.agents.find((a) => a.name === "Test agent").id;
+}

@@ -66,18 +66,22 @@ pub async fn save(State(app): State<App>, Json(edit): Json<Edit>) -> StatusCode 
     {
         return StatusCode::BAD_REQUEST;
     }
-    // Before changing the model for existing consumers, verify it without
-    // sending any project data or holding the SQLite lock during network I/O.
-    if let (Some(id), Some(agent)) = (&edit.id, &edit.agent) {
-        let old = app.db.0.lock().unwrap().query_row(
-            "SELECT json_extract(body,'$.model') FROM agents WHERE id=? AND version=?",
-            params![id, edit.version],
-            |r| r.get::<_, String>(0),
-        );
-        let Ok(old) = old else {
-            return StatusCode::CONFLICT;
+    // Verify model changes and initial selection with no project data.
+    if let Some(agent) = &edit.agent {
+        let changed = if let Some(id) = &edit.id {
+            let old = app.db.0.lock().unwrap().query_row(
+                "SELECT json_extract(body,'$.model') FROM agents WHERE id=? AND version=?",
+                params![id, edit.version],
+                |r| r.get::<_, String>(0),
+            );
+            let Ok(old) = old else {
+                return StatusCode::CONFLICT;
+            };
+            agent.model != old
+        } else {
+            true
         };
-        if agent.model != old && !available(&agent.model).await {
+        if changed && !available(&agent.model).await {
             return StatusCode::BAD_GATEWAY;
         }
     }

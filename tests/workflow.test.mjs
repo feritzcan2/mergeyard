@@ -1,4 +1,4 @@
-import { server } from "./fixture.mjs";
+import { server, addAgent } from "./fixture.mjs";
 import { createServer } from "node:http";
 import { test } from "node:test";
 import assert from "node:assert/strict";
@@ -11,6 +11,8 @@ test("P01/P02 — user-defined routes, pinned run and explicit answers", async (
   const repo = "org/graph";
   const mock = createServer(async (req, res) => {
     const send = (data) => res.end(JSON.stringify(data));
+    if (req.url === "/v1/models/fixture")
+      return send({ type: "model", id: "fixture" });
     if (req.url === "/v1/messages") {
       let raw = "";
       for await (const buf of req) raw += buf;
@@ -89,16 +91,18 @@ test("P01/P02 — user-defined routes, pinned run and explicit answers", async (
   };
   await send("projects", {});
   await send("policy", { watch: true, publish: false }, 409);
+  const actor = await addAgent(api, cookie);
   const a = {
     id: "a",
     name: "Safety",
+    actor,
     agent: "read",
     instructions: "first question",
     yes: "b",
     no: "c",
   };
-  const b = { id: "b", name: "Inspect docs", agent: "read" };
-  const c = { id: "c", name: "Inspect logging", agent: "read" };
+  const b = { id: "b", name: "Inspect docs", actor, agent: "read" };
+  const c = { id: "c", name: "Inspect logging", actor, agent: "read" };
   const edit = (version, steps, entry = "a", status = 204) =>
     send("workflows", { version, flow: { entry, steps } }, status);
   const proposal = { id: "b", name: "Draft PR", agent: "proposal" };

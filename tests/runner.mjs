@@ -1,4 +1,4 @@
-import { server } from "./fixture.mjs";
+import { server, addAgent } from "./fixture.mjs";
 import test from "node:test";
 import { createServer } from "node:http";
 import assert from "node:assert/strict";
@@ -96,6 +96,7 @@ test("P07 — real VM, mock GitHub tarball, restore, build and test", async (t) 
   let ref,
     remote,
     approved = false;
+  const evidence = [];
   const mock = createServer(async (req, res) => {
     if (req.url.startsWith("/feed/")) {
       if (
@@ -152,8 +153,15 @@ test("P07 — real VM, mock GitHub tarball, restore, build and test", async (t) 
           "public class Broken { missing\r\nsyntax }",
         ).toString("base64"),
       });
+    if (req.url === "/v1/models/fixture")
+      return send({ type: "model", id: "fixture" });
     if (req.url === "/v1/messages") {
       models++;
+      if (retry) {
+        let raw = "";
+        for await (const buf of req) raw += buf;
+        evidence.push(JSON.parse(JSON.parse(raw).messages[0].content).evidence);
+      }
       if (write)
         return send({
           stop_reason: "end_turn",
@@ -410,6 +418,10 @@ test("P07 — real VM, mock GitHub tarball, restore, build and test", async (t) 
   await run(true);
   if (process.env.MERGEYARD_WORKFLOW) {
     const repo = "org/repo";
+    const actor =
+      custom || broken
+        ? undefined
+        : await addAgent(api, cookie, write ? ["src/"] : []);
     if (write)
       assert.equal(
         (
@@ -497,6 +509,8 @@ test("P07 — real VM, mock GitHub tarball, restore, build and test", async (t) 
                         id: "review",
                         name: "PR review",
                         agent: write ? "write" : "read",
+                        actor,
+                        ...(retry ? { inputs: ["tests"] } : {}),
                         ...(write
                           ? {
                               path: "src/Broken.cs",
@@ -618,6 +632,13 @@ test("P07 — real VM, mock GitHub tarball, restore, build and test", async (t) 
         if (runs[0].state === "Done") {
           assert.match(runs[0].result, /Draft PR #17/);
           assert.equal(writes, 4);
+          assert.equal(evidence.length, 2);
+          for (const [result] of evidence) {
+            assert.equal(result.step, "tests");
+            assert.equal(result.answer, false);
+            assert.match(result.text, /Failed build/);
+          }
+          assert.notEqual(evidence[0][0].text, evidence[1][0].text);
           await delay(2500);
           assert.equal((await snap()).runs.length, 8);
           assert.equal(writes, 4);

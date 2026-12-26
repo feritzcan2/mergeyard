@@ -1,4 +1,4 @@
-import { server } from "./fixture.mjs";
+import { server, addAgent } from "./fixture.mjs";
 import test from "node:test";
 import { createServer } from "node:http";
 import assert from "node:assert/strict";
@@ -28,6 +28,8 @@ test("P03 P09 P14 — opt-in, restart after posting, cancellation and head race"
       return send({
         id: req.headers.authorization === "Bearer rotated" ? 84 : 42,
       });
+    if (req.url === "/v1/models/fixture")
+      return send({ type: "model", id: "fixture" });
     if (req.url === "/v1/messages") {
       let input = "";
       for await (const buf of req) input += buf;
@@ -134,12 +136,15 @@ test("P03 P09 P14 — opt-in, restart after posting, cancellation and head race"
   );
   await send("trials", { repo, number: 1, key: "first-run" });
   await wait((s) => s.runs[0].state === "Done");
+  const actor = await addAgent(api, cookie);
   await send("workflows", {
     repo,
     version: 0,
     flow: {
       entry: "review",
-      steps: [{ id: "review", name: "Reviewer", agent: "read", publish: true }],
+      steps: [
+        { id: "review", name: "Reviewer", actor, agent: "read", publish: true },
+      ],
     },
   });
   await send("policy", { repo, watch: true, publish: true });

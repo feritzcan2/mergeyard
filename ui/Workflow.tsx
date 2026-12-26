@@ -28,6 +28,7 @@ export type Step = {
   };
   path?: string;
   instructions: string;
+  criteria?: string;
   project: string;
   publish: boolean;
   exclusive?: boolean;
@@ -221,7 +222,7 @@ export function Workflow({
     if (
       graph.steps.find((s) => s.id === id)?.origin?.linked &&
       Object.keys(patch).some((k) =>
-        ["actor", "agent", "instructions", "exclusive"].includes(k),
+        ["actor", "agent", "instructions", "criteria", "exclusive"].includes(k),
       )
     ) {
       if (
@@ -277,6 +278,8 @@ export function Workflow({
   }
   const allowed = draftPaths(p);
   function denied(step: Step) {
+    if ((step.agent === "read" || step.agent === "write") && !step.actor)
+      return "Choose an agent for this AI step.";
     if (step.agent !== "write" || !step.path) return "";
     const path = step.path;
     if (allowed && !allowed.some((dir) => path.startsWith(dir)))
@@ -494,7 +497,13 @@ export function Workflow({
                       <span className="wfName">
                         {step.name || "Unnamed step"}
                       </span>
-                      <span className="wfKind">{kinds[step.agent]}</span>
+                      <span className="wfKind">
+                        {kinds[step.agent]}
+                        {step.actor &&
+                          " · " +
+                            (agents.find((a) => a.id === step.actor)?.name ??
+                              "Unavailable agent")}
+                      </span>
                     </button>
                     <dl>
                       {step.agent === "notify" || step.agent === "proposal" ? (
@@ -581,6 +590,7 @@ export function Workflow({
                     inputs: [],
                     agent: e.target.value as Step["agent"],
                     actor: undefined,
+                    criteria: undefined,
                     identity: undefined,
                     check: ["deployment", "newrelic"].includes(e.target.value)
                       ? {
@@ -621,7 +631,9 @@ export function Workflow({
                       })
                     }
                   >
-                    <option value="">Server default</option>
+                    <option value="" disabled>
+                      Choose agent…
+                    </option>
                     {agents.map((a) => (
                       <option
                         key={a.id}
@@ -762,10 +774,10 @@ export function Workflow({
             ) : s.agent === "read" ? (
               <>
                 <label>
-                  When should the answer be Yes?
+                  Task instructions
                   <textarea
                     maxLength={4000}
-                    placeholder="No bugs found in the diff"
+                    placeholder="Review the diff for concrete bugs"
                     value={s.instructions}
                     onChange={(e) =>
                       modify(s.id, { instructions: e.target.value })
@@ -876,6 +888,41 @@ export function Workflow({
                   onChange={(e) => modify(s.id, { project: e.target.value })}
                 />
               </label>
+            )}
+            {(s.agent === "read" || s.agent === "write") && (
+              <>
+                <label>
+                  Success criteria
+                  <textarea
+                    value={s.criteria ?? ""}
+                    maxLength={2000}
+                    placeholder={
+                      s.agent === "read"
+                        ? s.instructions.trim()
+                          ? "The task requirements above are satisfied"
+                          : "No concrete bugs in the patch"
+                        : "Produce a minimal applicable replacement"
+                    }
+                    onChange={(e) => modify(s.id, { criteria: e.target.value })}
+                  />
+                </label>
+                <small>
+                  {s.agent === "read"
+                    ? "Yes means the criteria are met."
+                    : "An applied edit still needs separate verification."}
+                </small>
+                {!denied(s) && (s.agent === "read" || s.path) && (
+                  <PromptPreview
+                    key={JSON.stringify([
+                      s,
+                      p.draftVersion,
+                      agents.find((a) => a.id === s.actor)?.version,
+                    ])}
+                    step={s}
+                    repo={p.repo}
+                  />
+                )}
+              </>
             )}
             {(s.agent === "read" || s.agent === "write") &&
               graph.steps.length > 1 && (
@@ -1047,7 +1094,10 @@ export function Workflow({
                 <button onClick={() => helper(s)}>Ask about this step</button>
               )}
               {["read", "write", "command", "dotnet"].includes(s.agent) && (
-                <button disabled={busy} onClick={() => saveProfile(s)}>
+                <button
+                  disabled={busy || !!denied(s)}
+                  onClick={() => saveProfile(s)}
+                >
                   Save step
                 </button>
               )}
@@ -1059,5 +1109,55 @@ export function Workflow({
         </div>
       )}
     </section>
+  );
+}
+
+function PromptPreview({ step, repo }: { step: Step; repo: string }) {
+  const [preview, set] = useState<{
+    system: string;
+    model: string;
+    content: string;
+  }>();
+  const [error, fail] = useState(false);
+  async function load() {
+    fail(false);
+    try {
+      const response = await fetch("/api/v1/workflows/preview", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ repo, step }),
+      });
+      if (!response.ok) throw Error();
+      set(await response.json());
+    } catch {
+      fail(true);
+    }
+  }
+  return (
+    <details
+      className="wfInputs"
+      onToggle={(e) => {
+        if (e.currentTarget.open && !preview) void load();
+      }}
+    >
+      <summary>Preview prompt</summary>
+      {error ? (
+        <small role="alert">
+          Cannot prepare this prompt. Check the agent, permissions and step
+          settings.
+        </small>
+      ) : preview ? (
+        <>
+          <small>{preview.model} · System instructions</small>
+          <pre>{preview.system}</pre>
+          <small>
+            Data placeholders · Filled at runtime. Preview stays on this server.
+          </small>
+          <pre>{preview.content}</pre>
+        </>
+      ) : (
+        <small>Preparing preview…</small>
+      )}
+    </details>
   );
 }

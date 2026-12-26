@@ -1,5 +1,6 @@
 pub(crate) mod inputs;
 pub(crate) mod library;
+pub(crate) mod prompt;
 use crate::{
     App,
     store::{Job, Store},
@@ -49,6 +50,8 @@ pub struct Step {
     pub agent: StepKind,
     #[serde(default)]
     pub instructions: String,
+    #[serde(default, skip_serializing_if = "String::is_empty")]
+    pub criteria: String,
     #[serde(default)]
     pub project: String,
     #[serde(default)]
@@ -163,6 +166,10 @@ impl Flow {
                     o.version > 0 && o.name.len() <= 100 && !o.name.trim().is_empty()
                 })
                 && s.instructions.len() <= 4000
+                && !s.instructions.contains('\0')
+                && s.criteria.len() <= 2000
+                && !s.criteria.contains('\0')
+                && (s.criteria.is_empty() || matches!(s.agent, StepKind::Read | StepKind::Write))
                 && match s.agent {
                     StepKind::Notify => {
                         !s.publish
@@ -284,6 +291,7 @@ impl Store {
         let tx = db.transaction()?;
         for s in &mut e.flow.steps {
             if !s.resolve(&tx, true)?
+                || !s.has_required_actor()
                 || (s.agent == StepKind::Write
                     && !crate::projects::allows_draft(&tx, &e.repo, &s.path)?)
             {
@@ -695,6 +703,9 @@ pub async fn profile(State(app): State<App>, Json(data): Json<ProfileEdit>) -> S
             StepKind::Read | StepKind::Write | StepKind::Dotnet | StepKind::Command
         ) || s.check.is_some()
         {
+            return StatusCode::BAD_REQUEST;
+        }
+        if !s.has_required_actor() {
             return StatusCode::BAD_REQUEST;
         }
         s.inputs.clear();

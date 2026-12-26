@@ -1,8 +1,8 @@
-import { server } from "./fixture.mjs";
+import { server, serverWithModels } from "./fixture.mjs";
 import { test } from "node:test";
 import assert from "node:assert/strict";
 test("P21A — identities have scoped draft permissions and stable IDs across edits", async (t) => {
-  const api = await server(t);
+  const api = await serverWithModels(t);
   const cookie = (await api.post("/api/v1/pair", { code: api.code })).headers
     .get("set-cookie")
     .split(";")[0];
@@ -24,6 +24,8 @@ test("P21A — identities have scoped draft permissions and stable IDs across ed
       status,
     );
   const create = { name, agent, version: 0 };
+  await put({ ...create, agent: { ...agent, model: "unavailable" } }, 502);
+  assert.deepEqual(await list(), []);
   for (const path of ["../", "/", "src", "secrets/", "src/.github/", "src/../"])
     await put({ ...create, agent: { ...agent, draftPaths: [path] } }, 400);
   await put({ ...create, agent: { ...agent, publish: true } }, 422);
@@ -49,6 +51,8 @@ test("P21B — shared edits atomically refresh two current graphs and preserve t
   let release;
   const mock = createServer(async (req, res) => {
     const send = (x) => res.end(JSON.stringify(x));
+    if (req.url === "/v1/models/first")
+      return send({ type: "model", id: "first" });
     if (req.url === "/v1/models/second")
       return send({ type: "model", id: "second" });
     if (req.url === "/v1/messages") {
@@ -115,6 +119,7 @@ test("P21B — shared edits atomically refresh two current graphs and preserve t
     actor: id,
     name: "Review",
     instructions: "First task",
+    criteria: "No authorization regressions",
   };
   await post("profiles", { name: "Shared", version: 0, step });
   for (const repo of ["org/a", "org/b"]) {
@@ -171,6 +176,12 @@ test("P21B — shared edits atomically refresh two current graphs and preserve t
     { id, name, version: 1, agent: { ...agent, model: "unavailable" } },
     502,
   );
+  const preview = await (
+    await api.post("/api/v1/workflows/preview", { repo: "org/a", step }, cookie)
+  ).json();
+  assert.equal(preview.model, "first");
+  assert.match(preview.content, /PR diff/);
+  assert.equal(calls.length, 0);
   await trial(1);
   await wait(() => release);
   await post(
@@ -214,12 +225,16 @@ test("P21B — shared edits atomically refresh two current graphs and preserve t
     calls.map((c) => c.model),
     ["first", "second"],
   );
-  assert.match(calls[0].system, /Old role.*First task/s);
+  assert.equal(calls[0].system, preview.system);
+  assert.match(
+    calls[0].system,
+    /Old role.*First task.*No authorization regressions/s,
+  );
   assert.match(calls[1].system, /New role.*Second task/s);
 });
 
 test("P21B — local targets stay local when shared settings change", async (t) => {
-  const api = await server(t);
+  const api = await serverWithModels(t);
   const cookie = (await api.post("/api/v1/pair", { code: api.code })).headers
     .get("set-cookie")
     .split(";")[0];
@@ -267,7 +282,7 @@ test("P21B — local targets stay local when shared settings change", async (t) 
 });
 
 test("P21C — draft scope is the intersection of project, identity and selected file", async (t) => {
-  const api = await server(t);
+  const api = await serverWithModels(t);
   const cookie = (await api.post("/api/v1/pair", { code: api.code })).headers
     .get("set-cookie")
     .split(";")[0];
@@ -365,4 +380,99 @@ test("P21C — draft scope is the intersection of project, identity and selected
   assert.equal((await snapshot()).problems.length, 0);
   await save(1, "docs/foo.cs");
   await save(1, "tests/foo.cs", 204);
+});
+
+test("P21C — one agent supplies four task prompts, credentials never appear in preview", async (t) => {
+  const api = await serverWithModels(t);
+  const cookie = (await api.post("/api/v1/pair", { code: api.code })).headers
+    .get("set-cookie")
+    .split(";")[0];
+  const repo = "org/four";
+  const send = async (path, data, status = 204) => {
+    const res = await api.post("/api/v1/" + path, data, cookie);
+    assert.equal(res.status, status, path);
+    if (status === 200) return res.json();
+  };
+  await send("projects", { repo });
+  await send("projects/drafts", {
+    repo,
+    version: 0,
+    all: false,
+    paths: ["src/", "tests/"],
+  });
+  await send("agents", {
+    version: 0,
+    name: "Senior .NET Developer",
+    agent: {
+      model: "fixture",
+      expertise: "C# expert",
+      draftPaths: ["src/", "tests/"],
+    },
+  });
+  const snap = async () =>
+    await (
+      await fetch(api.origin + "/api/v1/snapshot", { headers: { cookie } })
+    ).json();
+  const [{ id: actor }] = (await snap()).agents;
+  const steps = [
+    ["Security Review", "Check access control."],
+    ["Performance Review", "Review query plans."],
+    ["Write Unit Tests", "Extend boundary coverage.", "tests/Orders.cs"],
+    ["Fix Bugs", "Resolve the reported defect.", "src/Orders.cs"],
+  ].map(([name, instructions, path], i) => ({
+    id: "work" + i,
+    name,
+    instructions,
+    criteria: "Criteria " + i,
+    actor,
+    agent: path ? "write" : "read",
+    path,
+    yes: i < 3 ? "work" + (i + 1) : null,
+  }));
+  const flow = { entry: "work0", steps };
+  for (const index of [0, 2])
+    await send(
+      "workflows",
+      {
+        repo,
+        version: 0,
+        flow: {
+          ...flow,
+          steps: steps.map((s, i) =>
+            i === index ? { ...s, actor: undefined } : s,
+          ),
+        },
+      },
+      409,
+    );
+  await send("workflows", { repo, version: 0, flow });
+  for (const step of steps) {
+    const view = await send("workflows/preview", { repo, step }, 200);
+    assert.equal(view.model, "fixture");
+    assert(
+      view.system.endsWith(
+        "Expertise: C# expert\nTask: " +
+          step.instructions +
+          "\nSuccess criteria: " +
+          step.criteria,
+      ),
+    );
+    if (step.path) assert.equal(JSON.parse(view.content).path, step.path);
+    else assert.match(view.content, /PR diff/);
+  }
+  const masked = await send(
+    "workflows/preview",
+    { repo, step: { ...steps[0], instructions: "fixture-private-value" } },
+    200,
+  );
+  assert(!JSON.stringify(masked).includes("fixture-private-value"));
+  assert.match(masked.system, /redacted/);
+  const old = await send(
+    "workflows/preview",
+    { repo, step: { ...steps[0], criteria: undefined } },
+    200,
+  );
+  assert.match(old.system, /The task requirements above are satisfied/);
+  assert(!old.system.includes("No concrete bugs"));
+  assert.equal((await snap()).runs.length, 0);
 });

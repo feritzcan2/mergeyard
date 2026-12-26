@@ -1,8 +1,8 @@
-import { server } from "./fixture.mjs";
+import { serverWithModels, addAgent } from "./fixture.mjs";
 import { test } from "node:test";
 import assert from "node:assert/strict";
 test("P08 — agent library drops routing and publication, version checks protect edits", async (t) => {
-  const api = await server(t);
+  const api = await serverWithModels(t);
   const cookie = (await api.post("/api/v1/pair", { code: api.code })).headers
     .get("set-cookie")
     .split(";")[0];
@@ -21,14 +21,17 @@ test("P08 — agent library drops routing and publication, version checks protec
       ).status,
       status,
     );
+  const actor = await addAgent(api, cookie);
   const step = {
     id: "read",
+    actor,
     agent: "read",
     name: "Review",
     instructions: "First",
     yes: "next",
     publish: true,
   };
+  await put(0, { ...step, actor: undefined }, 400);
   await put(0, step);
   await put(0, step, 409);
   const first = await snapshot();
@@ -41,6 +44,7 @@ test("P08 — agent library drops routing and publication, version checks protec
   await put(1, null, 409);
   await put(2, null);
   assert.equal((await snapshot()).profiles.length, 0);
+  await put(0, { ...step, actor: undefined }, 400);
   await put(0, step);
   await put(1, step, 409);
   assert.equal((await snapshot()).profiles[0].version, 4);
