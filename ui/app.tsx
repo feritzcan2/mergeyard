@@ -110,6 +110,7 @@ type Device = {
 };
 type Snapshot = Intake & {
   me: Device;
+  contacts?: { repo: string; login: string; team: string; member: string }[];
   connections?: {
     key: string;
     label: string;
@@ -235,15 +236,19 @@ function App() {
       }
       if (!res.ok)
         throw Error(
-          path === "slack/links"
-            ? "Check the connected workspace, bot channel membership, and Slack user IDs."
-            : res.status === 409
-              ? path === "policy"
-                ? "Save a workflow before enabling automation."
-                : path.endsWith("/decision")
-                  ? "Check that the runner is ready and the original automation policy is still active."
-                  : "This request has changed. Check its current status."
-              : "Could not save this request. Check the details and try again.",
+          path.endsWith("/decision") && res.status === 502
+            ? "Could not read the full Slack conversation. Check bot identity and history permissions."
+            : path === "slack/contacts"
+              ? "Check the GitHub username, Slack workspace and member IDs, bot access and existing links."
+              : path === "slack/links"
+                ? "Check the connected workspace, bot channel membership, and Slack user IDs."
+                : res.status === 409
+                  ? path === "policy"
+                    ? "Save a workflow before enabling automation."
+                    : path.endsWith("/decision")
+                      ? "Check that the runner is ready and the original automation policy is still active."
+                      : "This request has changed. Check its current status."
+                  : "Could not save this request. Check the details and try again.",
         );
       done(res.status === 204 ? null : await res.json());
       await refresh();
@@ -508,7 +513,68 @@ function App() {
                     {p.hits === 1 ? "" : "s"}
                   </small>
                 </div>
-                {!admin ? null : p.code.startsWith("slack-") ? (
+                {admin && p.code.startsWith("recipient-") && (
+                  <button onClick={() => go(2)}>Open Projects</button>
+                )}
+                {!admin ? null : p.code.startsWith("unlinked-") ? (
+                  <button onClick={() => go(2)}>Open Projects</button>
+                ) : p.code.startsWith("notice-") ? (
+                  <div className="buttons">
+                    <button
+                      disabled={busy}
+                      onClick={() =>
+                        send(
+                          "runs/" + p.run + "/decision",
+                          { decision: "notice-lookup" },
+                          () => {},
+                        )
+                      }
+                    >
+                      Search Slack
+                    </button>
+                    {p.code.startsWith("notice-missing-") && (
+                      <button
+                        disabled={busy}
+                        onClick={() => {
+                          if (
+                            confirm(
+                              "Search again and resend if still missing? Slack history may omit deleted or delayed messages.",
+                            )
+                          )
+                            send(
+                              "runs/" + p.run + "/decision",
+                              { decision: "notice-resend" },
+                              () => {},
+                            );
+                        }}
+                      >
+                        Check and resend
+                      </button>
+                    )}
+                    {["notice-confirm", "notice-dismiss"].map((decision) => (
+                      <button
+                        key={decision}
+                        disabled={busy}
+                        onClick={() => {
+                          if (
+                            confirm(
+                              "Close this notification without sending another message?",
+                            )
+                          )
+                            send(
+                              "runs/" + p.run + "/decision",
+                              { decision },
+                              () => {},
+                            );
+                        }}
+                      >
+                        {decision === "notice-confirm"
+                          ? "Confirm delivered"
+                          : "Close without confirmation"}
+                      </button>
+                    ))}
+                  </div>
+                ) : p.code.startsWith("slack-") ? (
                   <button onClick={() => go(6)}>Open Requests</button>
                 ) : p.code === "runner-quarantine" ? (
                   <button onClick={() => go(2)}>Open Projects</button>
@@ -690,6 +756,75 @@ function App() {
                       </form>
                     </details>
                   )}
+                  {admin && (
+                    <details>
+                      <summary>Slack recipients</summary>
+                      {snapshot.contacts
+                        ?.filter((c) => c.repo === p.repo)
+                        .map((c) => (
+                          <p key={c.login}>
+                            {c.login} → {c.team} / {c.member}{" "}
+                            <button
+                              disabled={busy}
+                              onClick={() =>
+                                send(
+                                  "slack/contacts",
+                                  { ...c, remove: true },
+                                  () => {},
+                                )
+                              }
+                            >
+                              Unlink
+                            </button>
+                          </p>
+                        ))}
+                      <form
+                        className="scopeForm"
+                        onSubmit={(e) => {
+                          e.preventDefault();
+                          const form = e.currentTarget;
+                          const f = new FormData(form);
+                          const login = f.get("login"),
+                            team = f.get("team"),
+                            member = f.get("member");
+                          if (
+                            confirm(
+                              "Send future notifications for " +
+                                login +
+                                " to " +
+                                team +
+                                " / " +
+                                member +
+                                "?",
+                            )
+                          )
+                            send(
+                              "slack/contacts",
+                              { repo: p.repo, login, team, member },
+                              () => form.reset(),
+                            );
+                        }}
+                      >
+                        <label>
+                          GitHub username
+                          <input name="login" required />
+                        </label>
+                        <label>
+                          Slack workspace ID
+                          <input name="team" required placeholder="T…" />
+                        </label>
+                        <label>
+                          Slack member ID
+                          <input name="member" required placeholder="U…" />
+                        </label>
+                        <small>
+                          Verify both accounts belong to the same person. Each
+                          account can be linked once per project.
+                        </small>
+                        <button disabled={busy}>Link accounts</button>
+                      </form>
+                    </details>
+                  )}
                   <small>
                     {p.error ||
                       (p.enabled
@@ -751,7 +886,7 @@ function App() {
                           !confirm(
                             "Start your saved workflow on configured pull request and merge events? " +
                               (mode === "publish"
-                                ? "Configured steps may post PR comments or open draft PRs after approval."
+                                ? "Configured steps may send Slack DMs, post PR comments or open approved draft PRs."
                                 : "Results stay on this server."),
                           )
                         )

@@ -8,6 +8,7 @@ type Step = {
     | "approval"
     | "command"
     | "write"
+    | "notify"
     | "proposal"
     | "deployment"
     | "newrelic";
@@ -70,6 +71,12 @@ function valid(graph: Graph) {
           (step.agent === "newrelic" &&
             (!step.check.account ||
               !/^select /i.test(step.instructions.trim()))))) ||
+      (step.agent === "notify" &&
+        (!step.instructions.trim() ||
+          step.instructions.length > 2000 ||
+          step.yes ||
+          step.no ||
+          step.retry)) ||
       (step.agent === "proposal" &&
         (graph.entry === id ||
           graph.steps.some(
@@ -102,7 +109,9 @@ function valid(graph: Graph) {
     if (back && !visit(back.target)) return false;
     if (
       graph.steps.some(
-        (s) => visited.has(s.id) && (s.agent === "proposal" || s.publish),
+        (s) =>
+          visited.has(s.id) &&
+          (s.agent === "proposal" || s.agent === "notify" || s.publish),
       )
     )
       return false;
@@ -339,7 +348,7 @@ export function Workflow({
                                 region: "US",
                               }
                             : undefined,
-                          ...(e.target.value === "proposal"
+                          ...(["proposal", "notify"].includes(e.target.value)
                             ? { yes: null, no: null, retry: undefined }
                             : {}),
                           path: "",
@@ -354,6 +363,9 @@ export function Workflow({
                       </option>
                       <option value="newrelic">Check · New Relic</option>
                       <option value="read">Read · Analyze PR</option>
+                      <option value="notify">
+                        Notify · Slack DM to PR author
+                      </option>
                       <option value="proposal">
                         Open draft PR · Admin approval
                       </option>
@@ -532,6 +544,24 @@ export function Workflow({
                         Keep secrets out of the script.
                       </small>
                     </label>
+                  ) : s.agent === "notify" ? (
+                    <>
+                      <label>
+                        Message to PR author
+                        <textarea
+                          value={s.instructions}
+                          maxLength={2000}
+                          onChange={(e) =>
+                            modify(s.id, { instructions: e.target.value })
+                          }
+                        />
+                      </label>
+                      <p>
+                        This ends the workflow. Up to three notification runs
+                        per PR. Link accounts in Projects and enable publication
+                        for delivery. Trials only show a preview.
+                      </p>
+                    </>
                   ) : s.agent === "proposal" ? (
                     <small>
                       Connect the Yes path of a command or test that checks a
@@ -574,7 +604,8 @@ export function Workflow({
                       Run alone for fixed ports
                     </label>
                   )}
-                  {s.agent !== "proposal" &&
+                  {s.agent !== "notify" &&
+                    s.agent !== "proposal" &&
                     (["yes", "no"] as const).map((key) => (
                       <label key={key} className={key}>
                         {key === "yes"
@@ -600,7 +631,8 @@ export function Workflow({
                         </select>
                       </label>
                     ))}
-                  {s.agent !== "proposal" &&
+                  {s.agent !== "notify" &&
+                    s.agent !== "proposal" &&
                     (s.retry || !graph.steps.some((t) => t.retry)) &&
                     graph.steps.length > 1 && (
                       <>

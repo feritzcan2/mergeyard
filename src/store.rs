@@ -50,6 +50,8 @@ impl Store {
           CREATE TABLE IF NOT EXISTS scopes(repo TEXT REFERENCES projects, revision INTEGER, excluded TEXT NOT NULL, PRIMARY KEY(repo,revision));
           CREATE TABLE IF NOT EXISTS approvals(run INTEGER PRIMARY KEY REFERENCES runs,device TEXT NOT NULL,sha TEXT NOT NULL,answer INTEGER NOT NULL,created INTEGER DEFAULT(unixepoch()));
           CREATE TABLE IF NOT EXISTS workflows(repo TEXT REFERENCES projects,version INTEGER,body TEXT NOT NULL,PRIMARY KEY(repo,version));
+          CREATE TABLE IF NOT EXISTS contacts(id INTEGER PRIMARY KEY AUTOINCREMENT,repo TEXT NOT NULL REFERENCES projects,account INTEGER NOT NULL,login TEXT NOT NULL,team TEXT NOT NULL,member TEXT NOT NULL,UNIQUE(repo,account),UNIQUE(repo,login),UNIQUE(repo,team,member));
+          CREATE TABLE IF NOT EXISTS notices(run INTEGER PRIMARY KEY,team TEXT NOT NULL,member TEXT NOT NULL,marker TEXT UNIQUE,channel TEXT,ts TEXT,bot TEXT,missing INTEGER DEFAULT 0);
           CREATE TABLE IF NOT EXISTS slack_status(id INTEGER PRIMARY KEY,state TEXT,team TEXT);
           CREATE TABLE IF NOT EXISTS slack_links(repo TEXT REFERENCES projects,team TEXT,channel TEXT,requesters TEXT,approvers TEXT,prompt TEXT,enabled INTEGER,oldest INTEGER DEFAULT(unixepoch()),PRIMARY KEY(team,channel));
           CREATE TABLE IF NOT EXISTS requests(id INTEGER PRIMARY KEY,repo TEXT REFERENCES projects,team TEXT,channel TEXT,thread TEXT,author TEXT,prompt TEXT,state TEXT,revision INTEGER DEFAULT 0,UNIQUE(team,channel,thread));
@@ -81,6 +83,7 @@ impl Store {
           UPDATE runs SET state='Waiting' WHERE state IN ('Preparing','Reviewing') AND id IN(SELECT run FROM checks);
           UPDATE runs SET state='Queued' WHERE state IN ('Preparing','Reviewing') AND id IN (SELECT run FROM automatic) AND id NOT IN (SELECT run FROM commands);
            UPDATE runs SET state='Interrupted',result='Service restarted. Check the runner and retry.' WHERE state IN ('Preparing','Reviewing');")?;
+        crate::slack::notify::uncertain(&db, None)?;
         Ok(Self(Arc::new(Mutex::new(db))))
     }
     pub fn enqueue(&self, trial: &Trial) -> Result<Option<i64>> {
@@ -131,7 +134,7 @@ impl Store {
             .lock()
             .unwrap()
             .query_row(
-                "SELECT state IN ('Preparing','Reviewing') FROM runs WHERE id=?",
+                "SELECT state IN ('Preparing','Reviewing','Sending') FROM runs WHERE id=?",
                 [id],
                 |row| row.get(0),
             )
@@ -168,7 +171,7 @@ impl Store {
             if code=="stale" && tx.execute("UPDATE runs SET state='Superseded' WHERE id=? AND id IN (SELECT run FROM automatic)",[job.id])?>0{return tx.commit()}
             tx.execute("INSERT INTO problems(repo,code,detail,run) VALUES(?,?,?,?) ON CONFLICT(repo,code) DO UPDATE SET hits=hits+1,run=excluded.run,detail=excluded.detail",params![job.repo,format!("{code}-{}",job.number),detail,job.id])?;
         } else {
-            tx.execute("DELETE FROM problems WHERE repo=? AND code NOT LIKE 'publication-%' AND code NOT LIKE 'proposal-%' AND run IN (SELECT id FROM runs WHERE number=? AND id<=? AND (id IN (SELECT run FROM commands))=(? IN (SELECT run FROM commands)))",params![job.repo,job.number,job.id,job.id])?;
+            tx.execute("DELETE FROM problems WHERE repo=? AND code NOT LIKE 'publication-%' AND code NOT LIKE 'proposal-%' AND code NOT LIKE 'notice-%' AND code NOT LIKE 'unlinked-%' AND run IN (SELECT id FROM runs WHERE number=? AND id<=? AND (id IN (SELECT run FROM commands))=(? IN (SELECT run FROM commands)))",params![job.repo,job.number,job.id,job.id])?;
         }
         tx.commit()
     }
@@ -202,6 +205,7 @@ impl Store {
         };
         Ok(
             json!({"cursor":db.query_row("SELECT coalesce(max(seq),0) FROM events",[],|r|r.get::<_,i64>(0))?,
+         "contacts":query("SELECT repo,login,team,member FROM contacts ORDER BY repo,login")?,
          "slack":query("SELECT state,team FROM slack_status")?,
          "links":query("SELECT l.*,EXISTS(SELECT 1 FROM responders s WHERE s.team=l.team AND s.channel=l.channel) AS respond FROM slack_links l ORDER BY repo,channel")?,
          "requests":query("SELECT r.id,r.repo,r.channel,r.team,r.thread,r.author,r.state,r.revision,(SELECT body FROM replies WHERE request=r.id AND revision=r.revision) AS reply,(SELECT actor FROM replies WHERE request=r.id AND revision=r.revision) AS actor,(SELECT body FROM request_messages WHERE request=r.id ORDER BY id LIMIT 1) AS title,(SELECT body FROM request_messages WHERE request=r.id ORDER BY id DESC LIMIT 1) AS latest FROM requests r ORDER BY id DESC LIMIT 100")?,

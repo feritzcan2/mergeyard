@@ -1,4 +1,5 @@
 mod history;
+pub mod notify;
 pub mod replies;
 use crate::{App, connections::setting, review::endpoint, store::Store};
 use axum::{Json, extract::State, http::StatusCode};

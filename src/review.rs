@@ -110,6 +110,11 @@ async fn review(client: &Client, db: &Store, job: &Job) -> Result<(String, bool)
     {
         return Err(("stale", "Review target changed."));
     }
+    if let Some(s) = &step
+        && s.agent == crate::workflow::Agent::Notify
+    {
+        return crate::slack::notify::deliver(client, db, job, &pr, &s.instructions).await;
+    }
     if let Some(s) = check_step {
         let config = s.check.as_ref().ok_or(STORAGE)?;
         let result = crate::checks::evaluate(client, job, s, config, sha).await?;

@@ -88,6 +88,9 @@ pub async fn decision(
     Path(id): Path<i64>,
     Json(data): Json<Value>,
 ) -> StatusCode {
+    if let Some(action @ ("notice-lookup" | "notice-resend")) = data["decision"].as_str() {
+        return crate::slack::notify::lookup(&app.db, id, action == "notice-resend").await;
+    }
     match app
         .db
         .decide(id, data["decision"].as_str().unwrap_or_default())

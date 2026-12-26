@@ -11,6 +11,7 @@ use std::collections::HashSet;
 #[serde(rename_all = "lowercase")]
 pub enum Agent {
     Read,
+    Notify,
     Deployment,
     Newrelic,
     Dotnet,
@@ -123,11 +124,10 @@ impl Flow {
             {
                 return false;
             }
-            if self
-                .steps
-                .iter()
-                .any(|s| done.contains(s.id.as_str()) && (s.agent == Agent::Proposal || s.publish))
-            {
+            if self.steps.iter().any(|s| {
+                done.contains(s.id.as_str())
+                    && (matches!(s.agent, Agent::Proposal | Agent::Notify) || s.publish)
+            }) {
                 return false;
             }
         } else if self.entry.is_empty() {
@@ -143,6 +143,15 @@ impl Flow {
                 && s.name.len() <= 100
                 && s.instructions.len() <= 4000
                 && match s.agent {
+                    Agent::Notify => {
+                        !s.publish
+                            && s.project.is_empty()
+                            && !s.instructions.trim().is_empty()
+                            && s.instructions.len() <= 2000
+                            && s.yes.is_none()
+                            && s.no.is_none()
+                            && s.retry.is_none()
+                    }
                     Agent::Deployment | Agent::Newrelic => {
                         !s.publish
                             && s.project.is_empty()

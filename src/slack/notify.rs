@@ -1,0 +1,403 @@
+// Only administrator-authored text can reach the PR author's linked account.
+use super::*;
+use crate::{
+    review::{GITHUB, Issue, STORAGE, read},
+    store::Job,
+};
+use reqwest::Client;
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct Contact {
+    repo: String,
+    login: String,
+    team: String,
+    member: String,
+    #[serde(default)]
+    remove: bool,
+}
+const ACCOUNT: Issue = (
+    "recipient",
+    "Check the Slack workspace, bot permissions and active member in Projects.",
+);
+const LINK: Issue = (
+    "recipient",
+    "Link this PR author's GitHub account to a Slack member in Projects.",
+);
+async fn verify(client: &Client, token: &str, team: &str, member: &str) -> Result<String, Issue> {
+    let auth = read(
+        client
+            .post(format!("{}/api/auth.test", endpoint("https://slack.com")))
+            .bearer_auth(token),
+        ACCOUNT,
+    )
+    .await?;
+    if auth["ok"] != true || auth["team_id"] != team {
+        return Err(ACCOUNT);
+    }
+    let data = history::get(client, token, "users.info", &[("user", member)])
+        .await
+        .map_err(|_| ACCOUNT)?;
+    let user = &data["user"];
+    if user["id"] != member
+        || user["team_id"] != team
+        || user["deleted"] != false
+        || user["is_bot"] != false
+    {
+        return Err(ACCOUNT);
+    }
+    let bot = field(&auth, "user_id");
+    if !valid_id(bot, "UW") {
+        return Err(ACCOUNT);
+    }
+    Ok(bot.to_owned())
+}
+pub async fn link(State(app): State<App>, Json(data): Json<Contact>) -> StatusCode {
+    if !valid_id(&data.team, "T")
+        || !valid_id(&data.member, "UW")
+        || data.login.is_empty()
+        || data.login.len() > 39
+        || !data
+            .login
+            .bytes()
+            .all(|b| b.is_ascii_alphanumeric() || b == b'-')
+    {
+        return StatusCode::BAD_REQUEST;
+    }
+    let account = if data.remove {
+        None
+    } else {
+        let Ok(client) = Client::builder()
+            .user_agent("MergeYard")
+            .redirect(reqwest::redirect::Policy::none())
+            .timeout(Duration::from_secs(12))
+            .build()
+        else {
+            return StatusCode::BAD_GATEWAY;
+        };
+        let Some(token) = setting("MERGEYARD_SLACK_BOT_TOKEN") else {
+            return StatusCode::CONFLICT;
+        };
+        let mut request = client.get(format!(
+            "{}/users/{}",
+            endpoint("https://api.github.com"),
+            data.login
+        ));
+        if let Some(key) = setting("MERGEYARD_GITHUB_TOKEN") {
+            request = request.bearer_auth(key)
+        }
+        let Ok(user) = read(request, GITHUB).await else {
+            return StatusCode::BAD_GATEWAY;
+        };
+        let Some(id) = user["id"].as_i64().filter(|n| *n > 0) else {
+            return StatusCode::CONFLICT;
+        };
+        if !field(&user, "login").eq_ignore_ascii_case(&data.login)
+            || user["type"] != "User"
+            || verify(&client, &token, &data.team, &data.member)
+                .await
+                .is_err()
+        {
+            return StatusCode::CONFLICT;
+        }
+        Some(id)
+    };
+    let save = || -> Db<usize> {
+        let mut db = app.db.0.lock().unwrap();
+        let tx = db.transaction()?;
+        let n = if let Some(id) = account {
+            tx.execute("INSERT OR IGNORE INTO contacts(repo,login,team,member,account) SELECT repo,lower(?2),?3,?4,?5 FROM projects WHERE repo=?1",params![data.repo,data.login,data.team,data.member,id])?
+        } else {
+            tx.execute(
+                "DELETE FROM contacts WHERE repo=? AND login=lower(?) AND team=? AND member=?",
+                params![data.repo, data.login, data.team, data.member],
+            )?
+        };
+        if n == 1 && !data.remove {
+            tx.execute(
+                "DELETE FROM problems WHERE repo=? AND code='unlinked-'||lower(?)",
+                params![data.repo, data.login],
+            )?;
+        }
+        if n == 1 {
+            tx.execute("INSERT INTO events(run) VALUES(NULL)", [])?;
+        }
+        tx.commit()?;
+        Ok(n)
+    };
+    match save() {
+        Ok(1) => StatusCode::NO_CONTENT,
+        Ok(_) => StatusCode::CONFLICT,
+        _ => StatusCode::INTERNAL_SERVER_ERROR,
+    }
+}
+
+pub async fn deliver(
+    client: &Client,
+    db: &Store,
+    job: &Job,
+    pr: &Value,
+    text: &str,
+) -> Result<(String, bool), Issue> {
+    let message = format!("{} · PR #{}\n{}", job.repo, job.number, text.trim());
+    let allowed=db.0.lock().unwrap().query_row("SELECT EXISTS(SELECT 1 FROM automatic JOIN runs ON run=id JOIN policies USING(repo) JOIN projects USING(repo) WHERE run=? AND enabled AND automatic.version=policies.version AND projects.publish)",[job.id],|r|r.get::<_,bool>(0)).map_err(|_|STORAGE)?;
+    if !allowed {
+        return Ok((
+            format!("Preview only. No Slack message sent.\n{message}"),
+            true,
+        ));
+    }
+    let account = pr["user"]["id"].as_i64().ok_or(LINK)?;
+    let contact=db.0.lock().unwrap().query_row("SELECT c.id,c.team,c.member FROM contacts c JOIN run_scope s ON c.login=lower(s.author) WHERE c.repo=? AND c.account=? AND s.run=?",params![job.repo,account,job.id],|r|Ok((r.get::<_,i64>(0)?,r.get::<_,String>(1)?,r.get::<_,String>(2)?))).optional().map_err(|_|STORAGE)?;
+    let Some((contact, team, member)) = contact else {
+        let mut conn = db.0.lock().unwrap();
+        let tx = conn.transaction().map_err(|_| STORAGE)?;
+        if tx.execute("UPDATE runs SET state='Skipped',result='No Slack account linked for the PR author.' WHERE id=? AND state='Reviewing'",[job.id]).map_err(|_|STORAGE)?==1 && pr["user"]["type"]!="Bot"{
+          tx.execute("INSERT INTO problems(repo,code,detail,run) SELECT ?, 'unlinked-'||lower(author),'No notification sent. Link '||author||' in Projects for future notifications.',run FROM run_scope WHERE run=? ON CONFLICT(repo,code) DO UPDATE SET hits=hits+1,run=excluded.run",params![job.repo,job.id]).map_err(|_|STORAGE)?;
+        }
+        tx.commit().map_err(|_| STORAGE)?;
+        return Ok(("Skipped".into(), false));
+    };
+    let token = setting("MERGEYARD_SLACK_BOT_TOKEN").ok_or(ACCOUNT)?;
+    let bot = verify(client, &token, &team, &member).await?;
+    let opened = read(
+        client
+            .post(format!(
+                "{}/api/conversations.open",
+                endpoint("https://slack.com")
+            ))
+            .bearer_auth(&token)
+            .json(&json!({"users":member})),
+        ACCOUNT,
+    )
+    .await?;
+    let channel = field(&opened["channel"], "id");
+    if opened["ok"] != true || !valid_id(channel, "D") {
+        return Err(ACCOUNT);
+    }
+    let mut request = client.get(format!(
+        "{}/repos/{}/pulls/{}",
+        endpoint("https://api.github.com"),
+        job.repo,
+        job.number
+    ));
+    if let Some(key) = setting("MERGEYARD_GITHUB_TOKEN") {
+        request = request.bearer_auth(key)
+    }
+    let now = read(request, GITHUB).await?;
+    if now["state"] != "open"
+        || now["draft"] != false
+        || now["head"]["sha"] != pr["head"]["sha"]
+        || now["base"]["sha"] != pr["base"]["sha"]
+        || now["user"]["id"] != account
+        || !field(&now["head"]["repo"], "full_name").eq_ignore_ascii_case(&job.repo)
+    {
+        return Err(("stale", "The PR changed before Slack delivery."));
+    }
+    let prior =
+        db.0.lock()
+            .unwrap()
+            .query_row(
+                "SELECT marker,team,member,channel,bot FROM notices WHERE run=?",
+                [job.id],
+                |r| {
+                    Ok((
+                        r.get::<_, String>(0)?,
+                        r.get::<_, String>(1)?,
+                        r.get::<_, String>(2)?,
+                        r.get::<_, String>(3)?,
+                        r.get::<_, String>(4)?,
+                    ))
+                },
+            )
+            .optional()
+            .map_err(|_| STORAGE)?;
+    let marker = match prior {
+        Some((m, t, u, c, b)) if t == team && u == member && c == channel && b == bot => m,
+        Some(_) => return Err(ACCOUNT),
+        None => uuid::Uuid::new_v4().to_string(),
+    };
+    let payload = json!({"channel":channel,"text":format!("MergeYard · PR #{}",job.number),"unfurl_links":false,"unfurl_media":false,"blocks":[{"type":"section","block_id":marker,"text":{"type":"plain_text","text":message,"emoji":false}}]});
+    if setting("MERGEYARD_SLACK_BOT_TOKEN").as_ref() != Some(&token) {
+        return Err(ACCOUNT);
+    }
+    {
+        let mut conn = db.0.lock().unwrap();
+        let tx = conn.transaction().map_err(|_| STORAGE)?;
+        if tx.query_row("SELECT count(*) FROM notices n JOIN runs r ON r.id=n.run WHERE r.repo=? AND r.number=? AND r.id<>?",params![job.repo,job.number,job.id],|r|r.get::<_,u32>(0)).map_err(|_|STORAGE)?>=3{
+            tx.execute("UPDATE runs SET state='Skipped',result='PR notification limit reached.' WHERE id=? AND state='Reviewing'",[job.id]).map_err(|_|STORAGE)?;
+            tx.commit().map_err(|_|STORAGE)?;
+            return Ok(("Skipped".into(),false))
+        }
+        if tx.execute("UPDATE runs SET state='Sending',result='Sending Slack notification' WHERE id=?1 AND state='Reviewing' AND EXISTS(SELECT 1 FROM automatic a JOIN policies p ON p.repo=runs.repo JOIN projects j ON j.repo=p.repo JOIN contacts c ON c.repo=p.repo WHERE a.run=?1 AND p.enabled AND p.version=a.version AND j.publish AND c.id=?2)",params![job.id,contact]).map_err(|_|STORAGE)?!=1{return Err(LINK)}
+        tx.execute(
+            "INSERT INTO notices(run,team,member,marker,channel,bot) VALUES(?,?,?,?,?,?) ON CONFLICT(run) DO UPDATE SET missing=0",
+            params![job.id, team, member, marker,channel,bot],
+        )
+        .map_err(|_| STORAGE)?;
+        tx.commit().map_err(|_| STORAGE)?;
+    }
+    let response = read(
+        client
+            .post(format!(
+                "{}/api/chat.postMessage",
+                endpoint("https://slack.com")
+            ))
+            .bearer_auth(token)
+            .json(&payload),
+        ACCOUNT,
+    )
+    .await;
+    if let Ok(v) = &response
+        && v["ok"] == false
+    {
+        let reason = field(v, "error");
+        if matches!(
+            reason,
+            "missing_scope"
+                | "not_authed"
+                | "channel_not_found"
+                | "invalid_auth"
+                | "account_inactive"
+                | "not_in_channel"
+                | "restricted_action"
+                | "invalid_blocks"
+                | "ratelimited"
+                | "token_revoked"
+        ) {
+            let detail =
+                format!("Slack rejected this message ({reason}). Check the bot and retry.");
+            let mut conn = db.0.lock().unwrap();
+            let tx = conn.transaction().map_err(|_| STORAGE)?;
+            tx.execute(
+                "UPDATE runs SET state='Blocked',result=? WHERE id=? AND state='Sending'",
+                params![detail, job.id],
+            )
+            .map_err(|_| STORAGE)?;
+            tx.execute("INSERT INTO problems(repo,code,detail,run) VALUES(?,'recipient-rejected-'||?2,?3,?2)",params![job.repo,job.id,detail]).map_err(|_|STORAGE)?;
+            tx.commit().map_err(|_| STORAGE)?;
+            return Ok((detail, false));
+        }
+    }
+    let result = response
+        .ok()
+        .filter(|v| v["ok"] == true && v["channel"] == channel && timestamp(field(v, "ts")));
+    finish(db, job.id, result.as_ref()).map_err(|_| STORAGE)?;
+    Ok(("Slack delivery recorded".into(), true))
+}
+fn finish(db: &Store, id: i64, result: Option<&Value>) -> Db<()> {
+    let mut conn = db.0.lock().unwrap();
+    let tx = conn.transaction()?;
+    if let Some(v) = result {
+        tx.execute(
+            "UPDATE notices SET channel=?,ts=? WHERE run=?",
+            params![field(v, "channel"), field(v, "ts"), id],
+        )?;
+        tx.execute("UPDATE runs SET state='Done',result='Slack notification delivered.',updated=unixepoch() WHERE id=? AND state='Sending'",[id])?;
+        tx.execute("UPDATE bindings SET answer=1 WHERE run=?", [id])?;
+    } else {
+        uncertain(&tx, Some(id))?;
+    }
+    tx.commit()
+}
+pub fn uncertain(tx: &rusqlite::Connection, id: Option<i64>) -> Db<()> {
+    tx.execute("UPDATE runs SET state='Uncertain',result='Look up this message in the bot’s Slack history. MergeYard will not resend automatically.' WHERE state='Sending' AND (?1 IS NULL OR id=?1) AND id IN(SELECT run FROM notices WHERE ts IS NULL)",[id])?;
+    tx.execute("INSERT OR IGNORE INTO problems(repo,code,detail,run) SELECT repo,'notice-'||id,result,id FROM runs WHERE state='Uncertain' AND id IN (SELECT run FROM notices WHERE missing=0)",[])?;
+    Ok(())
+}
+
+async fn find(
+    client: &Client,
+    token: &str,
+    channel: &str,
+    bot: &str,
+    marker: &str,
+) -> Result<Option<String>, ()> {
+    let mut cursor = String::new();
+    for _ in 0..100 {
+        let page = history::get(
+            client,
+            token,
+            "conversations.history",
+            &[("channel", channel), ("cursor", &cursor), ("limit", "100")],
+        )
+        .await?;
+        for msg in page["messages"].as_array().ok_or(())? {
+            if msg["user"] == bot && msg["blocks"][0]["block_id"] == marker {
+                let ts = field(msg, "ts");
+                if !timestamp(ts) {
+                    return Err(());
+                }
+                return Ok(Some(ts.to_owned()));
+            }
+        }
+        cursor = field(&page["response_metadata"], "next_cursor").to_owned();
+        if cursor.is_empty() {
+            if page["has_more"] == true {
+                return Err(());
+            }
+            return Ok(None);
+        }
+    }
+    Err(())
+}
+pub async fn lookup(db: &Store, id: i64, resend: bool) -> StatusCode {
+    let Ok((team,member,channel,bot,marker,missing))=db.0.lock().unwrap().query_row("SELECT team,member,channel,bot,marker,missing FROM notices JOIN runs ON run=id WHERE run=? AND state='Uncertain'",[id],|r|Ok((r.get::<_,String>(0)?,r.get::<_,String>(1)?,r.get::<_,String>(2)?,r.get::<_,String>(3)?,r.get::<_,String>(4)?,r.get::<_,bool>(5)?))) else{return StatusCode::CONFLICT};
+    if resend && !missing {
+        return StatusCode::CONFLICT;
+    }
+    let Some(token) = setting("MERGEYARD_SLACK_BOT_TOKEN") else {
+        return StatusCode::BAD_GATEWAY;
+    };
+    let Ok(client) = Client::builder()
+        .redirect(reqwest::redirect::Policy::none())
+        .timeout(Duration::from_secs(12))
+        .build()
+    else {
+        return StatusCode::BAD_GATEWAY;
+    };
+    if verify(&client, &token, &team, &member).await.as_ref() != Ok(&bot) {
+        return StatusCode::BAD_GATEWAY;
+    }
+    let Ok(Ok(found)) = tokio::time::timeout(
+        Duration::from_secs(30),
+        find(&client, &token, &channel, &bot, &marker),
+    )
+    .await
+    else {
+        return StatusCode::BAD_GATEWAY;
+    };
+    let record = || -> Db<bool> {
+        let mut conn = db.0.lock().unwrap();
+        let tx = conn.transaction()?;
+        if !tx.query_row("SELECT EXISTS(SELECT 1 FROM runs JOIN notices ON run=id WHERE id=? AND state='Uncertain' AND marker=? AND missing=?)",params![id,marker,missing],|r|r.get::<_,bool>(0))?{return Ok(false)}
+        let decision = if let Some(ts) = found {
+            tx.execute("UPDATE notices SET ts=? WHERE run=?", params![ts, id])?;
+            tx.execute("UPDATE runs SET state='Done',result='Found the original Slack notification.' WHERE id=?",[id])?;
+            tx.execute("UPDATE bindings SET answer=1 WHERE run=?", [id])?;
+            "notice-found"
+        } else if resend {
+            if tx.execute("UPDATE runs SET state='Queued',result=NULL WHERE id=? AND EXISTS(SELECT 1 FROM automatic a JOIN policies p ON p.repo=runs.repo JOIN projects j ON j.repo=p.repo WHERE a.run=runs.id AND p.enabled AND p.version=a.version AND j.publish)",[id])?!=1{return Ok(false)}
+            "notice-resend"
+        } else {
+            tx.execute("UPDATE notices SET missing=1 WHERE run=?", [id])?;
+            tx.execute("UPDATE problems SET code='notice-missing-'||run,detail='Message not found in available Slack history. A delayed or deleted message may be missed.' WHERE run=?",[id])?;
+            tx.execute("INSERT INTO events(run) VALUES(?)", [id])?;
+            "notice-lookup"
+        };
+        if decision != "notice-lookup" {
+            tx.execute("DELETE FROM problems WHERE run=?", [id])?;
+        }
+        tx.execute(
+            "INSERT INTO decisions(run,decision) VALUES(?,?)",
+            params![id, decision],
+        )?;
+        tx.commit()?;
+        Ok(true)
+    };
+    match record() {
+        Ok(true) => StatusCode::NO_CONTENT,
+        Ok(false) => StatusCode::CONFLICT,
+        Err(_) => StatusCode::INTERNAL_SERVER_ERROR,
+    }
+}

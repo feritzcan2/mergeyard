@@ -61,6 +61,12 @@ impl Store {
         let mut db = self.0.lock().unwrap();
         let tx = db.transaction()?;
         let count=match decision{
+           "notice-confirm"|"notice-dismiss"=>{
+             let confirmed=decision=="notice-confirm";
+             let n=tx.execute("UPDATE runs SET state=?,result=? WHERE id=? AND state='Uncertain' AND id IN(SELECT run FROM notices)",params![if confirmed{"Done"}else{"Cancelled"},if confirmed{"Slack delivery confirmed by administrator."}else{"Administrator closed uncertain Slack delivery."},id])?;
+             if confirmed && n==1 {tx.execute("UPDATE bindings SET answer=1 WHERE run=?",[id])?;}
+             n
+           },
            "delivered"=>tx.execute("UPDATE effects SET state='Confirmed' WHERE run=? AND state='Uncertain'",[id])?,
            "retry"=>tx.execute("UPDATE effects SET state=CASE state WHEN 'Uncertain' THEN 'Recheck' ELSE 'Pending' END WHERE run=? AND state IN ('Uncertain','Failed')",[id])?,
            "lookup"|"abandon"|"retry-proposal"=>{
