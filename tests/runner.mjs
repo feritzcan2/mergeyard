@@ -7,6 +7,28 @@ import { execFileSync } from "node:child_process";
 import { resolve, join } from "node:path";
 import { writeFileSync, mkdirSync, mkdtempSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
+function checkGuestResults(result, expectedCount) {
+  // A mixed run still prints "Passed: 1". Require the TRX summary and
+  // verify the complete sample, including the container when enabled.
+  const count = Number(result.match(/^Verified test results: (\d+)$/m)?.[1]);
+  const expected =
+    expectedCount === undefined ? count > 0 : count === expectedCount;
+  assert.ok(
+    expected && !/Failed test results:|Failed: +[1-9]/.test(result),
+    "Expected all guest tests to pass.\n" + result.slice(-3000),
+  );
+}
+test("P07 proof rejects a partially passing guest suite", () => {
+  const mixed =
+    "Failed!  - Failed: 1, Passed: 1, Skipped: 0, Total: 2\nFailed test results: 1";
+  assert.throws(() => checkGuestResults(mixed, 2));
+  assert.throws(() =>
+    checkGuestResults(mixed + "\nVerified test results: 2", 2),
+  );
+  assert.throws(() => checkGuestResults("Verified test results: 1", 2));
+  checkGuestResults("Verified test results: 2\nWorking set MiB: 320", 2);
+});
+
 test("P07 — real VM, mock GitHub tarball, restore, build and test", async (t) => {
   const dir = mkdtempSync(join(tmpdir(), "mergeyard-test-"));
   t.after(() => rmSync(dir, { recursive: true }));
@@ -311,6 +333,8 @@ test("P07 — real VM, mock GitHub tarball, restore, build and test", async (t) 
     "INSERT INTO projects(repo) VALUES('org/repo'); INSERT INTO runners VALUES('org/repo','probe','Stopped');",
   ]);
   const load = process.env.MERGEYARD_LOAD === "1";
+  const verifyTests = (row) =>
+    checkGuestResults(row.result, sample ? undefined : docker ? 2 : 1);
   let guestOverlap = 0,
     overlap = 0,
     cancelled = false;
@@ -398,12 +422,12 @@ test("P07 — real VM, mock GitHub tarball, restore, build and test", async (t) 
               .filter((l) => l.includes("Passed:"))
               .join(" "),
           );
-        assert.match(row.result, setup ? /10\.0\.302/ : /Passed: +[1-9]/);
+        if (setup) assert.match(row.result, /10\.0\.302/);
+        else verifyTests(row);
         if (load && !setup) {
           const peak = Number(row.result.match(/Peak MiB: (\d+)/)?.[1]);
           assert(peak > 0);
           assert.equal(row.sha, sha);
-          assert.match(row.result, /Verified test results: [1-9]/);
           const working = Number(
             row.result.match(/Working set MiB: (\d+)/)?.[1],
           );
@@ -640,6 +664,7 @@ test("P07 — real VM, mock GitHub tarball, restore, build and test", async (t) 
           approved = true;
         }
         if (runs[0].state === "Done") {
+          verifyTests(runs[1]);
           assert.match(runs[0].result, /Draft PR #17/);
           assert.equal(writes, 4);
           assert.equal(evidence.length, 2);
@@ -692,7 +717,7 @@ test("P07 — real VM, mock GitHub tarball, restore, build and test", async (t) 
         const edits = await draft.json();
         assert.equal(edits.length, 2);
         assert.equal(edits[0].after, edits[1].before);
-        assert.match(runs[0].result, /Passed: +[1-9]/);
+        verifyTests(runs[0]);
         console.log(
           "Two failed builds, two incremental drafts, passing test on the pinned revision",
         );
@@ -721,7 +746,7 @@ test("P07 — real VM, mock GitHub tarball, restore, build and test", async (t) 
         }
         assert.equal(models, 1);
         assert.equal(writes, 0);
-        assert.match(runs[0].result, /Passed: +[1-9]/);
+        verifyTests(runs[0]);
         console.log(
           write ? "Draft and unit tests" : "Review and unit tests",
           sha,
@@ -739,7 +764,8 @@ test("P07 — real VM, mock GitHub tarball, restore, build and test", async (t) 
       stale ? 0 : proposal ? 6 : retry ? 5 : 1,
     );
   } else await run(false);
-  if (!sample && !custom) assert(packages > 0);
+  if (!custom)
+    assert(packages > 0, "Cold restore must download a private package");
   if (load) {
     for (const max of [1, 3]) {
       for (let tries = 0; ; tries++) {

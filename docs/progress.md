@@ -10,7 +10,7 @@
 | 4B Parallelism | Reviewed, load tests pending | Capacity and exclusive jobs, P16–19 |
 | 5 Team workflows | Reviewed through 5M, live checks pending | Requests, notifications and role checks |
 | 6 Clean start | Reviewed | Empty state, initial scan, failed page, restart and re-enable |
-| 7 Distribution | Local previews tested | Apple Silicon DMG and Ubuntu ARM64 service. KVM, x86_64 runtime and notarization pending |
+| 7 Distribution | Local previews tested | Apple Silicon DMG and Ubuntu ARM64 service. Reduced ARM64 KVM trial passed, x86_64 runtime and notarization pending |
 | P20 Execution providers | Implemented and reviewed | Real VZ and fake provider. Only Lima is selectable |
 | P21 Workflow model | A–D reviewed | Identity, live propagation, permissions, preview, inputs, first trials, wait and shared-change impact tested. Mac verification pending |
 | P22 Project assistant | A–D reviewed | Project and shared libraries only. Browser and API verified with local provider fixtures. Mac verification pending |
@@ -246,3 +246,23 @@ pnpm check, 13 Rust, 47 Node ve 6 gerçek Chrome testi geçti. 390 ve 1280 pikse
 Workflow haritası · 26 Aralık. Görsel inceleme 3b7f2640-8a87-4de3-b634-2673c1a973e2 ve f0471c6c-9664-46bb-8e1e-b285e3c4f748. Kod incelemesi 78a62998-8d6a-4482-946e-252ca7d49318. PR ve merge girişleri Teams görünümünde, ayrı ve daraltılabilir satırlarda çizilir. Dar ekranda tetikleyici ilk kartın üstüne geçer. Asistan yeni projede hazırdır, kayıtlı bir akışta kullanıcı çağırdığında açılır. Kartlar güncel sürümdeki son otomatik zincirleri özetler. Önceki sürümlerde açık işler ayrı listelenir. Tekrar sınırı ve son No hedefi kaynak kartta kalır. Ortak hedefe giden bağlantı doğru satıra kaydırıp odağı karta verir.
 
 pnpm check, 13 Rust, 47 Node ve 7 Chrome testi geçti. Testler 196 ve 224 piksel genişlikleri, 49 ve 88 piksel bağlantıları, 390 pikselde ilk kartı, tekrarlanan adımı, eski sürümde bekleyen işi, iki tetikleyicinin aynı adıma ulaşmasını ve asistanla düzenlemeyi doğruladı. İlk grafik sürümü ayrıca bağımsız geçici bir Mac penceresinde incelendi. Görüntülerdeki PR ve durumlar yerel test verisidir.
+
+### P07 ve P15 · Linux KVM denemesi
+
+Fable 1c7878a3-7b7c-43a6-adaa-57fe1ea111e7. Ubuntu 24.04 ARM64 üzerindeki 4 GiB test makinesinde, Lima 2.3.0 ile 2 GiB QEMU misafirinde KVM ve host paylaşımı olmadığı doğrulandı. Test sağlayıcısı yalnız Linux debug test ikilisinde bulunur. Üretim motorunun 8 GiB VM ve host rezervi denetimleri değişmedi.
+
+- `bash tests/kvm.sh` 66,18 saniyede kurulum, yerel özel kaynaktan bir paket, .NET 10.0.302 ile derleme, bir test ve VM kapanışını doğruladı.
+- `MERGEYARD_TEST_DOCKER=1 bash tests/kvm.sh` 96,63 saniyede gerçek Docker ile Alpine başlattı. İki test geçti ve VM kapandı.
+- `MERGEYARD_WORKFLOW=proposal` ile otomatik taslak dalı ve onay akışı 244,68 saniyede geçti. GitHub API ve model yerel test sunucusuydu. Bu çalışma, son yapılandırma kontrolleri eklenmeden önceki test ikilisini kullandı.
+
+Betiğin sonunda motorun VM'i kapatması sınanır. Test hata verirse çıkışta yalnız aynı dizindeki, başlangıçta durduğu doğrulanan probe için kapatma denenir. Aynı test dizininde ikinci eşzamanlı çağrı reddedilir. Gerçek NuGet indirmesi ilk örnekte aranıyordu. Denetim Nucleus örneğini de kapsayacak şekilde genişletildi. Bir tekrarda .NET iki testten birini başarısız saydı. systemd birimi 10 ile çıktı, ancak eski Node testi tek başarılı test gördüğü için geçti. Koşunun asıl hata metni saklanmadı. Dış test artık TRX özetiyle birlikte beklenen test sayısını doğruluyor. Aynı örnek bu düzeltmeyle 151,14 saniyede iki başarı ve sıfır hatayla tamamlandı. Karışık sonuç ayrıca regresyon testinde reddedildi. Bu küçük makinede üretim kapasitesi, üç paralel slot, x86_64 KVM ve canlı Azure Artifacts kanıtlanmadı.
+
+### Kalan kabul çalışması
+
+- [x] Son workflow haritasını ve önceki sürümde kalan işlerin görünürlüğünü denetle.
+- [x] Ayrı Ubuntu ARM64 makinesinde KVM ve Testcontainers denemesini yap.
+- [ ] Linux x86_64 paketiyle kurulum, yeni olay, yeniden başlatma ve güncelleme deneyi. Emülasyonu fiziksel makineden ayrı belirt.
+- [ ] Aşama 7 için çevrimdışı yedekleme, doğrulama ve boş hedefe geri yükleme. Mevcut veri ve önceki ürün dizinleri korunmalı.
+- [ ] P12–P13 ve P16–P19 için kalan kaynak, erişim, kesinti ve çakışma kontrollerini tamamla.
+- [ ] Mac paketinde P21 ve P22 konuşma akışını ve güncelleme sırasında devam eden işi doğrula.
+- [ ] P01–P22 kanıtlarını, açık kalan bağımlılıkları ve iki paketin son test sonuçlarını birlikte değerlendir.

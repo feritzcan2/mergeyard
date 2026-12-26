@@ -17,7 +17,21 @@ export async function server(t, env = {}) {
   const options = {
     env: { HOME: dir, PATH: "/usr/bin:/bin", MERGEYARD_HOME: dir, ...env },
   };
-  let proc = spawn(binary, ["serve"], { ...options, stdio: "inherit" });
+  const probe = env.MERGEYARD_TEST_LIMA_HOME && process.env.MERGEYARD_KVM_TEST;
+  const launch = () =>
+    spawn(
+      probe || binary,
+      probe
+        ? [
+            "--ignored",
+            "--exact",
+            "runner::kvm_test::serve_small_guest",
+            "--nocapture",
+          ]
+        : ["serve"],
+      { ...options, stdio: "inherit" },
+    );
+  let proc = launch();
   t.after(async () => {
     if (proc.exitCode === null && proc.signalCode === null) {
       const exit = once(proc, "exit");
@@ -30,7 +44,7 @@ export async function server(t, env = {}) {
     const exit = once(proc, "exit");
     proc.kill("SIGKILL");
     await exit;
-    proc = spawn(binary, ["serve"], { ...options, stdio: "inherit" });
+    proc = launch();
     return await connect();
   }
   return connect();

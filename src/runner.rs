@@ -8,6 +8,8 @@ use rusqlite::{OptionalExtension, params};
 use serde::Deserialize;
 use std::time::Duration;
 
+#[cfg(all(test, target_os = "linux", debug_assertions))]
+mod kvm_test;
 mod lima;
 mod linux;
 use lima::Lima as Active;

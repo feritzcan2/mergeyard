@@ -146,6 +146,13 @@ async fn main() -> std::io::Result<()> {
         Some("serve") => {}
         _ => return Err(std::io::Error::other("Usage: mergeyard serve | pair")),
     }
+    serve(runner::work).await
+}
+
+async fn serve<F>(run: impl FnOnce(store::Store) -> F) -> std::io::Result<()>
+where
+    F: Future<Output = ()> + Send + 'static,
+{
     let _lock = platform::prepare()?;
     let socket = platform::socket()?;
     let listener = platform::listen().await?;
@@ -172,7 +179,7 @@ async fn main() -> std::io::Result<()> {
     }));
     tokio::spawn(platform::disk_monitor());
     let mut workers = tokio::task::JoinSet::new();
-    workers.spawn(runner::work(app.db.clone()));
+    workers.spawn(run(app.db.clone()));
     workers.spawn(slack::work(app.db.clone()));
     workers.spawn(publication::work(app.db.clone()));
     for _ in 0..2 {
