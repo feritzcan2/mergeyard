@@ -89,6 +89,9 @@ pub enum Intent {
     Project {
         operation: super::project::Operation,
     },
+    NewStep {
+        step: Map<String, Value>,
+    },
     AddStep {
         after: String,
         branch: Branch,
@@ -130,7 +133,7 @@ pub enum Intent {
         fields: Option<Map<String, Value>>,
     },
 }
-#[derive(Serialize, Deserialize)]
+#[derive(Serialize, Deserialize, Clone, Copy, PartialEq, Eq, Hash)]
 #[serde(rename_all = "lowercase")]
 pub enum Branch {
     Yes,
@@ -291,6 +294,19 @@ fn resolve_actor(tx: &Transaction<'_>, step: &mut Step) -> Result<()> {
 }
 
 impl Intent {
+    pub(super) fn workflow_edit(&self) -> bool {
+        matches!(
+            self,
+            Self::AddStep { .. }
+                | Self::NewStep { .. }
+                | Self::RemoveStep { .. }
+                | Self::Trigger { .. }
+                | Self::Workflow { .. }
+                | Self::Detach { .. }
+                | Self::Step { .. }
+                | Self::Revise { .. }
+        )
+    }
     pub fn resolve(
         self,
         tx: &Transaction<'_>,
@@ -378,6 +394,23 @@ impl Intent {
                     replacement: true,
                 }
             }
+            Self::NewStep { step } => {
+                let (version, mut flow, replacement) = base()?;
+                let step = new_step(tx, step)?;
+                if flow.steps.iter().any(|s| s.id == step.id) {
+                    return Err(Problem::invalid(format!(
+                        "Step ID already in use: {}.",
+                        step.id
+                    )));
+                }
+                scope.edited = Some(step.id.clone());
+                flow.steps.push(step);
+                Change::Workflow {
+                    version,
+                    flow,
+                    replacement,
+                }
+            }
             Self::AddStep {
                 after,
                 branch,
@@ -386,7 +419,11 @@ impl Intent {
                 let (version, mut flow, replacement) = base()?;
                 let i = resolve(&flow, &after)?;
                 let mut step = new_step(tx, step)?;
-                if step.no.is_some() || step.yes.is_some() || step.retry.is_some() {
+                if flow.steps.iter().any(|s| s.id == step.id)
+                    || step.no.is_some()
+                    || step.yes.is_some()
+                    || step.retry.is_some()
+                {
                     return Err(invalid());
                 }
                 scope.edited = Some(step.id.clone());
@@ -421,6 +458,9 @@ impl Intent {
                 let i = resolve(&flow, &name)?;
                 let mut drop = flow.steps.remove(i);
                 let next = keep.link(&mut drop).take();
+                if let Some(id) = &next {
+                    scope.edited = Some(id.clone());
+                }
                 for s in &mut flow.steps {
                     for edge in [&mut s.yes, &mut s.no] {
                         if edge.as_ref() == Some(&drop.id) {
@@ -449,6 +489,7 @@ impl Intent {
                 } else {
                     flow.steps[resolve(&flow, &entry)?].id.clone()
                 };
+                scope.edited = (!id.is_empty()).then(|| id.clone());
                 if let Some(branch) = branch {
                     flow.merged =
                         (!id.is_empty()).then_some(crate::workflow::Merge { branch, entry: id });

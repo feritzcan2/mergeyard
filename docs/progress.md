@@ -15,6 +15,7 @@
 | P21 Workflow model | A–D reviewed | Identity, live propagation, permissions, preview, inputs, first trials, wait and shared-change impact tested. Mac verification pending |
 | P22 Project assistant | A–D reviewed | Project and shared libraries only. Browser and API verified with local provider fixtures. Mac verification pending |
 | P23 Subscription sign-in | Planned | TermLoop-style sign-in for Claude Code and ChatGPT via Codex. Provider limits, isolation and real sign-in trials pending |
+| P24 Conversational workflows | In progress | Compose and revise workflows, follow conditional routes, inspect and manage the application through chat |
 
 ## Reference observations
 
@@ -278,6 +279,17 @@ Betiğin sonunda motorun VM'i kapatması sınanır. Test hata verirse çıkışt
 ### P23 · TermLoop tarzı abonelik girişi
 
 Plan incelemesi Fable b0868fb2-670a-4e9a-915d-0eedd6f07bbf. Uygulama ve gerçek giriş testleri henüz yapılmadı. İzole test hesaplarında giriş ve bağlantı kesme sonrasında dış oturum dosyaları değişmemeli. İptal ve zaman aşımında yarım oturum, açık port veya alt süreç kalmamalı. Hesaba özel dizin yedeğe girmez, geri yüklemede yeniden giriş gerekir. Yetki iptalinde etkilenen iş Blocked olur, kuyruk korunur ve proje başına tek Problem gösterilir. Linux servisinde kişisel abonelik kullanımı varsayılan kapalıdır. Gözetimsiz kullanıma yalnız dağıtım ve iş türü için sağlayıcı desteği doğrulandığında izin verilir.
+
+### P24 · Doğal sohbet ve esnek workflow
+
+P24 tasarım incelemesi Fable 5f2da1d8-19f3-49ca-a310-b8943ace0d45. Yeni öncelik, kullanıcının tarif ettiği akışı tek mesajda kurabilmesi, görüp sonraki mesajlarla düzeltebilmesi. Adım, dal, tetikleyici ve deneme sayıları kullanıcıdan gelir. Birbirine bağlı workflow düzenlemeleri tek sürümde birlikte kaydedilir. Farklı yönetim işlemleri kendi kapsam ve onaylarını korur.
+
+P24A incelemeleri Fable 3f1f0a0c-ce0c-41ff-8318-29700e7bd351 ve tasarım b848eb2f-f6c4-4095-95ab-bac77c5a66e6. Bir mesajdaki düzenlemeler sırayla uygulanır ve yalnız son graf doğrulanır. Çözülemeyen adımın sırası ve adı gösterilir. Aynı dala eklemeler tarif sırasını korur. Kaydedilen ve önerilen grafik arasında geçiş, yeni adımı seçme ve sonraki turda düzenleme 1380 ve 390 pikselde Chrome ile sınandı. Model yanıtları yerel test sunucusundan geldi.
+
+- [x] P24A · Çoklu düzenleme, taslağı görme, taslaktaki adıma odaklanma ve düzeltme.
+- [ ] P24B · Kullanıcı tanımlı koşullar, birden çok bağımsız tekrar ve dal birleştirme. Başarısız teknik denetim No sayılmaz.
+- [ ] P24C · Sohbet bağlamı, tüm ekranlardan erişim, uygulama ve proje işlemleri. Yetki ve onaylar korunur.
+- [ ] P24D · Başarılı ve reddedilen değişiklikleri, işleyen akışı ve dar ekranı uçtan uca doğrula.
 
 ### Kalan kabul çalışması
 

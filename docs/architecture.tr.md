@@ -270,6 +270,7 @@ Agent raporu hata kodu, kısa açıklama, kanıt referansı, etkilenen kaynak ve
 | P21 | [Agent, görev, deterministik adımlar ve akış görünümü](workflow.tr.md) | Tek Agent ile dört farklı görev, sabit sürüm, daraltılan izinler, güvenli bağlam ve agentsız akış Mac ve webde doğrulanır. |
 | P22 | [Proje Assistant’ı ve ortak kütüphaneler](workflow.tr.md) | Workflow yalnız Assistant ile konuşarak oluşturulur ve düzenlenir. Seçili proje ve ortak Agents ile Saved steps yönetilir. Başka projeler ve sunucu yönetimi erişim dışıdır. Sürüm, onay ve kapsam testleri geçer. |
 | P23 | TermLoop tarzı Claude Code ve Codex abonelik girişi | Her sağlayıcıyla temiz kurulumdan giriş, yeniden açılış, Assistant mesajı ve yayınsız PR denemesi ayrı ayrı geçer. İptal, süre aşımı, kota, yanlış hesap ve yetki iptalinde izinsiz erişim, çift çağrı veya otomatik API geçişi olmaz. |
+| P24 | [Doğal sohbetle esnek workflow ve uygulama yönetimi](workflow.tr.md) | Kullanıcı birden fazla adımı tek mesajda tarif eder, taslakta dalları görür ve sonraki mesajlarla düzeltir. Değişiklikten önce etki görünür. İşlem yetkisi güncel oturumla sınırlıdır. |
 
 ## 11. Claude Fable incelemesi ve karar kaydı
 

@@ -1,0 +1,160 @@
+/* A workflow draft from the conversation, shown with the saved workflow's map. */
+.wfDraft {
+  container-type: inline-size;
+  min-width: 0;
+}
+.wfDraft .wfdNote {
+  display: flex;
+  align-items: baseline;
+  flex-wrap: wrap;
+  gap: 2px 10px;
+  padding: 8px var(--gutter, 18px);
+  border-bottom: 1px dashed var(--line);
+  font-size: 12px;
+  line-height: 18px;
+  color: var(--muted);
+}
+.wfDraft .wfdNote strong {
+  flex: none;
+  font-weight: 600;
+  color: var(--warn, #c9a052);
+}
+.wfDraft .wfdNote span {
+  min-width: 0;
+  overflow-wrap: anywhere;
+}
+.wfDraft .wfdEmpty {
+  margin: 0;
+  padding: 24px var(--gutter, 18px);
+  color: var(--muted);
+}
+
+/* A draft has no runs, so the map's change counter would only read "0". */
+.wfDraft .wfMap .line-event p[title] {
+  display: none;
+}
+/* Dashed card edges mark steps that exist only in the draft. */
+.wfDraft .wfMap button.line-card:not(.selected) {
+  border-style: dashed;
+}
+
+/* Details of the selected draft step */
+.wfDraft .wfdStep {
+  margin: 0;
+  padding: 14px var(--gutter, 18px);
+  border-top: 1px solid var(--edge-strong, var(--line));
+  background: var(--card-bg, var(--surface));
+  font-size: 13px;
+  line-height: 20px;
+}
+.wfDraft .wfdStep h3 {
+  margin: 0 0 10px;
+  font-size: 13px;
+  font-weight: 600;
+  color: var(--fg, var(--text));
+  overflow-wrap: anywhere;
+}
+.wfDraft .wfdStep h4 {
+  margin: 14px 0 6px;
+  font-size: 11px;
+  font-weight: 600;
+  letter-spacing: 0.04em;
+  text-transform: uppercase;
+  color: var(--muted);
+}
+.wfDraft .wfdStep dl {
+  display: grid;
+  gap: 6px;
+  max-width: 880px;
+  margin: 0;
+}
+.wfDraft .wfdStep dl > div {
+  display: flex;
+  align-items: baseline;
+  gap: 10px;
+  min-width: 0;
+}
+.wfDraft .wfdStep dt {
+  flex: none;
+  width: 92px;
+  font-size: 12px;
+  font-weight: 600;
+  color: var(--muted);
+}
+.wfDraft .wfdStep dd {
+  flex: 1;
+  min-width: 0;
+  margin: 0;
+  color: var(--text);
+  overflow-wrap: anywhere;
+}
+.wfDraft .wfdStep dd p {
+  margin: 0;
+  color: var(--text);
+  white-space: pre-wrap;
+}
+.wfDraft .wfdStep dd pre {
+  max-height: 270px;
+  margin: 0;
+  padding: 8px 10px;
+  overflow: auto;
+  border: 1px solid var(--line);
+  border-radius: var(--radius, 6px);
+  background: var(--bg);
+  font:
+    12px/1.5 ui-monospace,
+    "SF Mono",
+    Menlo,
+    monospace;
+  white-space: pre-wrap;
+  overflow-wrap: anywhere;
+}
+.wfDraft .wfdActions {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 8px;
+  margin-top: 12px;
+}
+
+/* Narrow: beside the Assistant, in a small window or on a phone */
+@container (max-width: 460px) {
+  .wfDraft .wfdStep dl > div {
+    display: block;
+  }
+  .wfDraft .wfdStep dt {
+    width: auto;
+  }
+}
+
+.wfCompare {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  flex-wrap: wrap;
+  padding: 10px var(--gutter);
+  border-bottom: 1px solid var(--line);
+}
+.wfCompare [role="group"] {
+  display: flex;
+  margin-right: auto;
+}
+.wfCompare [role="group"] button {
+  border-radius: 0;
+  color: var(--muted);
+}
+.wfCompare [role="group"] button:first-child {
+  border-radius: 6px 0 0 6px;
+}
+.wfCompare [role="group"] button:last-child {
+  border-radius: 0 6px 6px 0;
+  margin-left: -1px;
+}
+.wfCompare [aria-pressed="true"] {
+  color: var(--text);
+  background: var(--selected);
+}
+@media (min-width: 901px) {
+  .assistant .paShowDraft {
+    display: none;
+  }
+}

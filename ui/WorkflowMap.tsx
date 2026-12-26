@@ -1,4 +1,4 @@
-import { useState, type ReactNode } from "react";
+import { useId, useState, type ReactNode } from "react";
 import type { Graph, Step } from "./Workflow";
 import "./workflow-map.css";
 
@@ -257,6 +257,7 @@ export function WorkflowMap({
   detail,
   selectRun,
 }: Props) {
+  const mapId = useId();
   const earlier = runs.filter(
     (r) =>
       r.automatic &&
@@ -279,7 +280,7 @@ export function WorkflowMap({
     const activity = recent(runs, version, branch);
     const seen = new Set<string>();
     const choose = (id: string) => select({ entry: lane, id });
-    const cardId = (id: string) => "wf-card-" + lane + "-" + id;
+    const cardId = (id: string) => mapId + "-card-" + lane + "-" + id;
     function follow(id: string) {
       choose(id);
       const ref = document.getElementById(cardId(id));
@@ -365,13 +366,13 @@ export function WorkflowMap({
               aria-label={"Step " + (index + 1) + ": " + s.name}
               id={cardId(s.id)}
               aria-expanded={selected}
-              aria-describedby={"wf-info-" + lane + "-" + s.id}
+              aria-describedby={mapId + "-info-" + lane + "-" + s.id}
               onClick={() => (selected ? select(undefined) : choose(s.id))}
             >
               <span className="line-title">{s.name}</span>
               <span
                 className="line-content"
-                id={"wf-info-" + lane + "-" + s.id}
+                id={mapId + "-info-" + lane + "-" + s.id}
               >
                 {recap}
                 <Owner
@@ -393,7 +394,8 @@ export function WorkflowMap({
                 )}
                 {loops && (
                   <span className="line-retry">
-                    On Yes, return to “{source.name}”
+                    {s.agent === "wait" ? "Next" : "On Yes"}, return to “
+                    {source.name}”
                   </span>
                 )}
                 <Activity
@@ -404,7 +406,8 @@ export function WorkflowMap({
                 />
               </span>
             </button>
-            {(loops || (!s.yes && (!terminal || s.agent === "wait"))) && (
+            {((loops && !terminal) ||
+              (!s.yes && (!terminal || s.agent === "wait"))) && (
               <div className="line-outcomes">
                 <span className={"line-end" + (loops ? " negative" : "")}>
                   {loops

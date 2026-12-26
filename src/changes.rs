@@ -23,6 +23,13 @@ use std::{
 pub(crate) struct Problem(StatusCode, String);
 pub(crate) type Result<T> = std::result::Result<T, Problem>;
 impl Problem {
+    pub fn edit(self, index: usize, total: usize) -> Self {
+        if total > 1 {
+            Self(self.0, format!("Edit {index} of {total} · {}", self.1))
+        } else {
+            self
+        }
+    }
     pub fn invalid(reason: impl Into<String>) -> Self {
         Self(StatusCode::BAD_REQUEST, reason.into())
     }
