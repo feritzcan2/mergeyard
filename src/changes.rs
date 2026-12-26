@@ -190,8 +190,10 @@ pub struct Pending {
 }
 impl Pending {
     pub(crate) fn belongs(&self, id: &str, scope: &Scope, now: Instant) -> bool {
-        self.id == id
-            && self.expires > now
+        self.id == id && self.current(scope, now)
+    }
+    pub(crate) fn current(&self, scope: &Scope, now: Instant) -> bool {
+        self.expires > now
             && self
                 .scope
                 .as_ref()

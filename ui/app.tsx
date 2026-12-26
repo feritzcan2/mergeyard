@@ -1,4 +1,5 @@
 import { RunChain } from "./RunChain";
+import { ProjectAssistant, type Selection } from "./ProjectAssistant";
 import { useLibrary, SavedSteps } from "./Shared";
 import { TrialReview } from "./TrialReview";
 import { DraftPolicy } from "./DraftPolicy";
@@ -237,12 +238,31 @@ function App() {
   const [key, setKey] = useState(() => crypto.randomUUID());
   const [filter, setFilter] = useState("");
   const [code, setCode] = useState("");
-  const { shared, modal } = useLibrary(
+  const [discuss, setDiscuss] = useState(false);
+  const [focus, setFocus] = useState<Selection>();
+  const returnTo = useRef<HTMLElement | null>(null);
+  const workflowProject =
+    page === 4 && snapshot?.me.role === "admin"
+      ? filter
+        ? snapshot.projects.find((p) => p.repo === filter)
+        : snapshot.projects[0]
+      : undefined;
+  useEffect(() => {
+    setFocus(undefined);
+    setDiscuss(
+      Boolean(
+        workflowProject && window.matchMedia("(min-width: 901px)").matches,
+      ),
+    );
+    returnTo.current = null;
+  }, [workflowProject?.repo]);
+  const { shared, modal, reviewAssistant } = useLibrary(
     send,
     busy,
     error,
     signed,
     snapshot?.agents ?? [],
+    workflowProject?.repo,
   );
   async function refresh() {
     const res = await fetch("/api/v1/snapshot");
@@ -256,16 +276,23 @@ function App() {
     setSnapshot((old) => (old && old.cursor > next.cursor ? old : next));
     setSigned(true);
   }
-  async function send(path: string, body: unknown, done: (value: any) => void) {
+  async function send(
+    path: string,
+    body: unknown,
+    done: (value: any) => void,
+    conflict?: (reason: string) => void,
+  ) {
     if (busy) return;
     wait(true);
     setError("");
+    let received = false;
     try {
       const res = await fetch("/api/v1/" + path, {
         method: "POST",
         headers: { "Content-Type": "application/json" },
         body: JSON.stringify(body),
       });
+      received = true;
       if (res.status === 401) {
         setSigned(false);
         throw Error("Use a new pairing code to connect.");
@@ -275,6 +302,12 @@ function App() {
         res.headers.get("content-type")?.includes("application/json")
       ) {
         const problem = await res.json();
+        if (res.status === 409 && conflict) {
+          conflict(
+            problem.error || "Settings changed. Review the current workflow.",
+          );
+          return;
+        }
         if (typeof problem.error === "string") throw Error(problem.error);
       }
       if (!res.ok)
@@ -300,7 +333,12 @@ function App() {
       done(res.status === 204 ? null : await res.json());
       await refresh();
     } catch (e) {
-      setError((e as Error).message);
+      if (!received && path === "changes/apply" && conflict) {
+        conflict(
+          "Could not confirm the change. Check the current version before trying again.",
+        );
+        void refresh().catch(() => online(false));
+      } else setError((e as Error).message);
     } finally {
       wait(false);
     }
@@ -355,7 +393,11 @@ function App() {
       );
       setPage(allowed ? r.page : 0);
       select(!missing && allowed ? r.run : undefined);
-      setFilter(project || "");
+      setFilter(
+        allowed && r.page === 4
+          ? (r.repo ?? snapshot.projects[0]?.repo ?? "")
+          : project || "",
+      );
       setInvite("");
       open(false);
       if (
@@ -414,7 +456,23 @@ function App() {
   const { runs, projects, problems } = snapshot;
   const admin = snapshot.me.role === "admin";
   const current = runs.find((r) => r.id === selected);
+  function showFlow(project: string) {
+    setFilter(project);
+    setError("");
+    setInvite("");
+    select(undefined);
+    setPage(4);
+    history.pushState(
+      null,
+      "",
+      "#/projects/" + encodeURIComponent(project) + "/workflow",
+    );
+  }
   const go = (n: number) => {
+    if (n === 4 && projects.length)
+      return showFlow(
+        projects.find((p) => p.repo === filter)?.repo || projects[0].repo,
+      );
     setInvite("");
     history.pushState(null, "", "#/" + names[n].toLowerCase());
     setPage(n);
@@ -547,7 +605,26 @@ function App() {
       />
       <section className="body">
         <Toolbar title={names[page]}>
-          {admin && projects.length > 0 && (
+          {page === 4 && admin && projects.length > 0 && (
+            <select
+              className="projectChoice"
+              aria-label="Workflow project"
+              value={workflowProject?.repo ?? ""}
+              onChange={(e) => showFlow(e.target.value)}
+            >
+              {!workflowProject && (
+                <option value="" disabled>
+                  Choose a project
+                </option>
+              )}
+              {projects.map((p) => (
+                <option key={p.repo} value={p.repo}>
+                  {p.repo}
+                </option>
+              ))}
+            </select>
+          )}
+          {page !== 4 && admin && projects.length > 0 && (
             <button
               onClick={() => {
                 start(filter || projects[0].repo);
@@ -557,7 +634,7 @@ function App() {
               Give an agent work
             </button>
           )}
-          {launch}
+          {page !== 4 && launch}
         </Toolbar>
         {!show && note}
         {page === 0 && (
@@ -975,11 +1052,9 @@ function App() {
                         </small>
                       </div>
                       <div className="projectControls">
-                        {!p.workflow && (
-                          <button onClick={() => go(4)}>
-                            Configure workflow
-                          </button>
-                        )}
+                        <button onClick={() => showFlow(p.repo)}>
+                          {p.workflow ? "Open workflow" : "Describe workflow"}
+                        </button>
                         <select
                           disabled={!p.workflow && !p.enabled}
                           aria-label={"Automation for " + p.repo}
@@ -1361,61 +1436,39 @@ function App() {
                 <button onClick={() => go(2)}>Open Projects</button>
               </div>
             )}
-            {projects.map((p) => (
+            {workflowProject && (
               <Workflow
-                key={p.repo}
-                project={p}
+                key={workflowProject.repo}
+                project={workflowProject}
                 agents={snapshot.agents ?? []}
-                send={send}
-                model={
-                  snapshot.connections?.find((c) => c.model)?.model ?? undefined
-                }
-                profiles={snapshot.profiles ?? []}
-                saveProfile={(step) => {
-                  const name = prompt(
-                    "Saved step name. Shared settings apply across projects.",
-                    step.name,
-                  )?.trim();
-                  if (!name) return;
-                  const old = snapshot.profiles?.find(
-                    (x) => x.name.toLowerCase() === name.toLowerCase(),
-                  );
-                  shared(
-                    "profiles",
-                    { name, version: old?.version ?? 0, step },
-                    () => {},
-                  );
-                }}
-                runs={runs.filter((r) => r.repo === p.repo)}
-                busy={busy}
+                runs={runs.filter((r) => r.repo === workflowProject.repo)}
                 select={select}
                 settings={() => go(2)}
-                helper={(s) => {
-                  start(p.repo);
-                  setTask({ step: s.id, version: p.workflow, name: s.name });
+                assistantOpen={discuss && !current}
+                onDiscuss={(step) => {
+                  returnTo.current =
+                    document.activeElement instanceof HTMLElement
+                      ? document.activeElement
+                      : null;
+                  select(undefined);
+                  setFocus(
+                    step
+                      ? {
+                          step: step.id,
+                          version: workflowProject.workflow,
+                          name: step.name,
+                        }
+                      : undefined,
+                  );
+                  setDiscuss(true);
+                  requestAnimationFrame(() =>
+                    document
+                      .querySelector<HTMLTextAreaElement>(".paForm textarea")
+                      ?.focus(),
+                  );
                 }}
-                trial={(s) =>
-                  start(p.repo, "", {
-                    step: s.id,
-                    version: p.workflow,
-                    custom: s.agent === "command",
-                    write: s.agent === "write",
-                    approve:
-                      s.agent === "write" ||
-                      s.agent === "dotnet" ||
-                      s.agent === "command",
-                    name: s.name,
-                  })
-                }
-                save={(flow, done) =>
-                  send(
-                    "workflows",
-                    { repo: p.repo, version: p.workflow, flow },
-                    done,
-                  )
-                }
               />
-            ))}
+            )}
           </div>
         )}
         {page === 3 && admin && (
@@ -1507,6 +1560,39 @@ function App() {
           </>
         )}
       </section>
+      {workflowProject && (
+        <ProjectAssistant
+          key={workflowProject.repo}
+          repo={workflowProject.repo}
+          hidden={!discuss || Boolean(current)}
+          focus={focus}
+          clear={() => setFocus(undefined)}
+          expired={() => setSigned(false)}
+          discard={(preview, done) =>
+            send(
+              "changes/discard",
+              { repo: workflowProject.repo, id: preview.id },
+              done,
+            )
+          }
+          close={() => {
+            setDiscuss(false);
+            requestAnimationFrame(() =>
+              (
+                returnTo.current ??
+                document.querySelector<HTMLElement>(
+                  ".wfHead button:last-child, .wfBlank button",
+                )
+              )?.focus({ preventScroll: true }),
+            );
+          }}
+          preview={(preview, done, cancel, conflict) => {
+            setError("");
+            reviewAssistant(preview, done, cancel, conflict);
+          }}
+          applied={() => setFocus(undefined)}
+        />
+      )}
       {current && (
         <section className="drawer">
           <header>

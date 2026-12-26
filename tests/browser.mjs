@@ -1,3 +1,4 @@
+import { assistantServer } from "./assistant-fixture.mjs";
 import { firstTrial } from "./first-fixture.mjs";
 import { chromium } from "playwright-core";
 import { server } from "./fixture.mjs";
@@ -102,10 +103,13 @@ test("browser — pair, trial, access problem and successful retry", async (t) =
   await page.getByText("Senior .NET Developer · v1").waitFor();
   await page.screenshot({ path: "target/agents.png" });
   await page.getByRole("button", { name: "Workflow", exact: true }).click();
-  const pick = (n) =>
-    page.getByRole("button", { name: new RegExp("^Step " + n + ":") }).click();
-  assert.equal(await page.getByText("Remove step").count(), 0);
-  await page.getByText("Add step").click();
+  await page.getByText("No workflow yet").waitFor();
+  assert.equal(
+    await page
+      .getByRole("button", { name: /^Add step|^Save workflow|^Remove step/ })
+      .count(),
+    0,
+  );
   for (const [group, pages] of [
     ["Workspace", ["Runs", "Problems", "Requests", "Workflow", "Projects"]],
     ["Administration", ["Agents", "Members", "Connections", "Health"]],
@@ -119,179 +123,7 @@ test("browser — pair, trial, access problem and successful retry", async (t) =
       pages,
     );
   }
-  await page.getByLabel("Step type for step 1").selectOption("wait");
-  assert.equal(await page.getByLabel("Wait in minutes").inputValue(), "5");
-  await page.getByLabel("Wait in minutes").fill("10081");
-  assert(await page.getByText("Save workflow").isDisabled());
-  await page.getByLabel("Wait in minutes").fill("1");
-  assert.equal(await page.getByLabel("Next after step 1").count(), 1);
-  assert.equal(await page.getByLabel("no after step 1").count(), 0);
-  assert.equal(await page.getByText("Try this step").count(), 0);
-  await page.getByLabel("Step 1 name").fill("Verify invoices");
-  await page.getByLabel("Step type for step 1").selectOption("dotnet");
-  await page.getByText("Add step").click();
-  await page.getByLabel("Step 2 name").fill("Check failures");
-  await page
-    .getByLabel("Agent for step 2")
-    .selectOption({ label: "Senior .NET Developer · v1" });
-  await page.getByLabel("Task instructions").fill("Check invoice settlement.");
-  await page.getByLabel("Success criteria").fill("No duplicate charge.");
-  await page.getByText("Preview prompt").click();
-  await page
-    .getByText(
-      /Expertise: Review .NET for reliability.*Task: Check invoice settlement.*Success criteria: No duplicate charge/s,
-    )
-    .waitFor();
-  assert(await page.getByText("Save workflow").isDisabled());
-  await pick(1);
-  await page
-    .getByLabel("no after step 1")
-    .selectOption({ label: "Check failures" });
-  page.once("dialog", (dialog) => dialog.accept());
-  await page.getByText("Save workflow").click();
-  await page.getByText(/v1 · Automation off/).waitFor();
-  await page.reload();
-  await page.getByRole("button", { name: "Workflow", exact: true }).click();
-  assert.equal(
-    await page.getByLabel("Step type for step 1").inputValue(),
-    "dotnet",
-  );
-  assert.equal(
-    await page
-      .getByLabel("no after step 1")
-      .locator("option:checked")
-      .textContent(),
-    "Check failures",
-  );
-  await page.getByText("Add step").click();
-  await page.getByLabel("Step 3 name").fill("Repair invoice");
-  await page.getByLabel("Step type for step 3").selectOption("write");
-  await page
-    .getByLabel("Agent for step 3")
-    .selectOption({ label: "Senior .NET Developer · v1" });
-  await page.getByLabel("Source path").fill("tests/Invoice.cs");
-  await page.getByText(/Project draft access excludes/).waitFor();
-  assert(
-    await page.getByRole("button", { name: "Save workflow" }).isDisabled(),
-  );
-  await page.getByLabel("Source path").fill("src/Invoice.cs");
-  await page.getByText("Draft access · src/Invoice.cs").waitFor();
-  await page
-    .getByLabel("Change instructions")
-    .fill("Correct the rounding error");
-  await pick(1);
-  await page
-    .getByLabel("On No, retry via")
-    .first()
-    .selectOption({ label: "Repair invoice" });
-  assert(await page.getByText("Save workflow").isDisabled());
-  await pick(3);
-  await page
-    .getByLabel("yes after step 3")
-    .selectOption({ label: "Verify invoices" });
-  await pick(1);
-  await page.getByLabel("Maximum retries").selectOption("2");
-  await pick(3);
-  await page.getByText("Previous results (0)").click();
-  await page
-    .getByRole("checkbox", { name: /Verify invoices.*command log/ })
-    .check();
-  assert(
-    await page.getByRole("checkbox", { name: "Check failures" }).isDisabled(),
-  );
-  page.once("dialog", (dialog) => dialog.accept());
-  await page.getByText("Save workflow").click();
-  await page.getByText(/v2 · Automation off/).waitFor();
-  await page.reload();
-  await page.getByRole("button", { name: "Workflow", exact: true }).click();
-  assert.equal(await page.getByLabel("Maximum retries").inputValue(), "2");
-  await pick(3);
-  await page.getByText("Previous results (1)").waitFor();
-  assert.equal(
-    await page.getByLabel("Source path").inputValue(),
-    "src/Invoice.cs",
-  );
-  await page.getByText("Add step").click();
-  await page.getByLabel("Step 4 name").fill("Propose verified changes");
-  await page.getByLabel("Step type for step 4").selectOption("proposal");
-  await pick(1);
-  await page
-    .getByLabel("yes after step 1")
-    .selectOption({ label: "Propose verified changes" });
-  page.once("dialog", (dialog) => dialog.accept());
-  await page.getByText("Save workflow").click();
-  await page.getByText(/v3 · Automation off/).waitFor();
-  await page.reload();
-  await page.getByRole("button", { name: "Workflow", exact: true }).click();
-  await pick(4);
-  assert.equal(
-    await page.getByLabel("Step type for step 4").inputValue(),
-    "proposal",
-  );
-  assert.equal(await page.getByLabel("yes after step 4").count(), 0);
-  await page.getByText("Add step").click();
-  await page.getByLabel("Step 5 name").fill("Live in staging");
-  await page.getByLabel("Step type for step 5").selectOption("deployment");
-  await page.getByLabel("Deployment environment").fill("staging");
-  await page
-    .getByLabel("After merge, start at")
-    .selectOption({ label: "Live in staging" });
-  await page.getByLabel("Target branch").fill("dev");
-  await page.getByText("Add step").click();
-  await page.getByLabel("Step 6 name").fill("Check traffic");
-  await page.getByLabel("Step type for step 6").selectOption("newrelic");
-  await page.getByLabel("Account ID").fill("72");
-  await page
-    .getByLabel("NRQL")
-    .fill("SELECT count(*) AS result FROM Transaction");
-  await pick(5);
-  await page
-    .getByLabel("yes after step 5")
-    .selectOption({ label: "Check traffic" });
-  page.once("dialog", (dialog) => dialog.accept());
-  await page.getByText("Save workflow").click();
-  await page.getByText(/v4 · Automation off/).waitFor();
-  await page.reload();
-  await page.getByRole("button", { name: "Workflow", exact: true }).click();
-  assert.equal(await page.getByLabel("Target branch").inputValue(), "dev");
-  await pick(6);
-  assert.equal(await page.getByLabel("Account ID").inputValue(), "72");
-  page.once("dialog", (dialog) => dialog.accept("Invoice checks"));
-  await pick(1);
-  await page.getByText("Save step").first().click();
-  await page.getByLabel("Add saved step").waitFor();
-  await page.goto(origin + "/#/team/agents");
-  await page.getByText("Invoice checks · v1").waitFor();
-  await page.goto(origin + "/#/health");
-  await page.getByText("Host capacity").waitFor();
-  await page.goto(origin + "/#/projects/org%2Frepo/workflow");
-  await page.getByLabel("Add saved step").selectOption("Invoice checks");
-  assert.equal(
-    await page.getByLabel("Step 7 name").inputValue(),
-    "Invoice checks",
-  );
-  assert.equal(
-    await page.getByLabel("Step type for step 7").inputValue(),
-    "dotnet",
-  );
-  assert.equal(await page.getByLabel("yes after step 7").inputValue(), "");
-  await page.reload();
-  await page.getByLabel("Step 1 name").waitFor();
-  await page.screenshot({ path: "target/workflow.png" });
-  await pick(2);
-  assert.equal(
-    await page
-      .getByLabel("Agent for step 2")
-      .locator("option:checked")
-      .textContent(),
-    "Senior .NET Developer · v1",
-  );
-  await pick(1);
-  await page.getByText("Ask about this step").first().click();
-  await page.getByLabel("Question").fill("Explain failure routing");
-  await page.getByText("Start task").click();
-  await page.getByText("Review passed.").waitFor();
-  await page.getByLabel("Close", { exact: true }).click();
+  await page.getByRole("button", { name: "Projects", exact: true }).click();
   await page.getByText("Give an agent work").click();
   await page.getByLabel("Question").fill("Explain timeout handling");
   await page.getByLabel("Pull request number").fill("808");
@@ -344,6 +176,12 @@ test("browser — pair, trial, access problem and successful retry", async (t) =
         name: /Requests|Members|Run trial|Cancel|Run again|Run review trial/,
       })
       .count(),
+    0,
+  );
+  await viewer.goto(origin + "/#/workflow");
+  await viewer.getByText("Administrator access required.").waitFor();
+  assert.equal(
+    await viewer.getByRole("region", { name: /Assistant for/ }).count(),
     0,
   );
   await viewer.goto(origin + "/#/health");
@@ -453,7 +291,7 @@ test("P21D · review a shared edit, respect local edits in another tab and resto
   }
   await page.goto(origin + "/#/agents");
   await other.goto(origin + "/#/workflow");
-  const field = other.getByLabel("Step 1 name").first();
+  const field = other.getByLabel("Message", { exact: true });
   await field.fill("Local work in progress");
   const btn = (name) => page.getByRole("button", { name, exact: true });
   const modal = page.getByRole("dialog", { name: "Review library change" });
@@ -485,12 +323,8 @@ test("P21D · review a shared edit, respect local edits in another tab and resto
   await modal.getByLabel("I understand the change").check();
   await btn("Apply changes").click();
   await modal.waitFor({ state: "hidden" });
-  await other.getByText(/was saved while you edited/).waitFor();
+  await other.getByText(/v2 · /).first().waitFor();
   assert.equal(await field.inputValue(), "Local work in progress");
-  await other
-    .getByRole("button", { name: "Discard edits and load v2" })
-    .click();
-  assert.notEqual(await field.inputValue(), "Local work in progress");
   await page.setViewportSize({ width: 1280, height: 800 });
   await btn("Restore previous agent").click();
   await modal.getByText("Review carefully").waitFor();
@@ -511,5 +345,452 @@ test("P21D · review a shared edit, respect local edits in another tab and resto
     end.projects.find((p) => p.repo === "org/analytics").workflow,
     4,
   );
+  assert.deepEqual(errors, []);
+});
+
+test("P22D · design, refine, approve and inspect a workflow through the scoped conversation", async (t) => {
+  const api = await assistantServer(t);
+  const { origin, cookie, call, suggest, snapshot, requests, responses } = api;
+  const repo = "org/payments",
+    other = "org/analytics";
+  for (const name of [repo, other]) await call("projects", { repo: name });
+  const browser = await chromium.launch({ channel: "chrome" });
+  t.after(() => browser.close());
+  const page = await browser.newPage({
+    viewport: { width: 1280, height: 800 },
+  });
+  const [name, value] = cookie.split("=");
+  await page
+    .context()
+    .addCookies([
+      { url: origin, name, value, httpOnly: true, sameSite: "Strict" },
+    ]);
+  const errors = [];
+  page.on("pageerror", (err) => errors.push(err.message));
+  page.setDefaultTimeout(7500);
+  const button = (name) => page.getByRole("button", { name, exact: true });
+  const panel = page.getByRole("region", { name: "Assistant for " + repo });
+  const field = panel.getByLabel("Message", { exact: true });
+  const review = button("Review change");
+  const modal = page.getByRole("dialog", { name: "Review assistant change" });
+  const send = async (message, status = 200) => {
+    const done = page.waitForResponse((r) =>
+      r.url().endsWith("/" + repo + "/assistant"),
+    );
+    await field.fill(message);
+    await field.press("Enter");
+    const result = await done;
+    assert.equal(result.status(), status, await result.text());
+    await panel.getByText("Working…").waitFor({ state: "hidden" });
+  };
+  const submit = async (warn = true) => {
+    await modal.waitFor();
+    assert.equal(await button("Apply changes").isDisabled(), warn);
+    if (warn) await modal.getByLabel("I understand the change").check();
+    await button("Apply changes").click();
+    await modal.waitFor({ state: "hidden" });
+    await review.waitFor({ state: "hidden" });
+  };
+  const snap = async () =>
+    (await snapshot()).projects.find((p) => p.repo === repo);
+  await page.goto(origin + "/#/projects/org%2Fpayments/workflow");
+  await panel.waitFor();
+  await page.getByText("No workflow yet").waitFor();
+  assert.equal(
+    await page
+      .getByRole("button", {
+        name: /^Add step|^Add saved step|^Save workflow|^Remove step|^Try this step|^Run trial/,
+      })
+      .count(),
+    0,
+  );
+  assert.equal(
+    await page.locator(".wf input,.wf select,.wf textarea").count(),
+    0,
+  );
+  await page.screenshot({ path: "target/assistant-empty.png" });
+  suggest("Create the Payments reviewer", {
+    kind: "agent",
+    mode: "create",
+    name: "Payments",
+    fields: { expertise: "Look for concurrency issues.", draftPaths: ["src/"] },
+  });
+  await send("Create the Payments reviewer");
+  await review.click();
+  await modal.getByText("Look for concurrency issues.").waitFor();
+  assert.equal((await snapshot()).agents.length, 0);
+  await submit();
+  assert.equal((await snapshot()).agents.length, 1);
+  suggest("Allow drafts in src", {
+    kind: "project",
+    operation: { type: "draftAccess", add: ["src/"] },
+  });
+  await send("Allow drafts in src");
+  await review.click();
+  await modal.getByText("Before · None").waitFor();
+  await modal.getByText("After · src/").waitFor();
+  await submit();
+  const flow = {
+    entry: "verify",
+    merged: { entry: "deployed", branch: "dev" },
+    steps: [
+      {
+        agent: "dotnet",
+        id: "verify",
+        name: "Verify invoices",
+        yes: "propose",
+        no: "review",
+        retry: { target: "fix", limit: 2 },
+      },
+      {
+        agent: "read",
+        id: "review",
+        actor: "@only",
+        name: "Check failures",
+        instructions: "Explain the failing checks.",
+        criteria: "The failed check is recoverable.",
+        inputs: ["verify"],
+      },
+      {
+        agent: "write",
+        id: "fix",
+        actor: "Payments",
+        path: "src/Invoices.cs",
+        name: "Repair invoice",
+        instructions: "Repair only the failed check.",
+        yes: "verify",
+        inputs: ["verify"],
+      },
+      { agent: "proposal", id: "propose", name: "Propose verified changes" },
+      {
+        agent: "deployment",
+        id: "deployed",
+        name: "Live in staging",
+        instructions: "Staging",
+        check: { timeout: 120, interval: 10 },
+        yes: "traffic",
+      },
+      {
+        agent: "newrelic",
+        id: "traffic",
+        name: "Check traffic",
+        instructions: "SELECT count(*) FROM Transaction",
+        check: { account: 314, region: "EU", interval: 5, timeout: 80 },
+      },
+    ],
+  };
+  suggest(
+    "Check invoices on PRs and traffic after merges",
+    { kind: "workflow", flow },
+    "I prepared the steps for review.",
+  );
+  await send("Check invoices on PRs and traffic after merges");
+  await review.click();
+  await modal.getByText("Proposed workflow v1").waitFor();
+  assert.equal(await modal.getByText(/Agent · Payments v1/).count(), 2);
+  assert.equal((await snap()).workflow, 0);
+  await page.keyboard.press("Escape");
+  await modal.waitFor({ state: "hidden" });
+  suggest("Wait three minutes after Check traffic", {
+    kind: "addStep",
+    after: "Check traffic",
+    branch: "yes",
+    step: { agent: "wait", id: "pause", name: "Settle", delayMinutes: 3 },
+  });
+  await send("Wait three minutes after Check traffic");
+  responses.set("change it", 503);
+  await send("change it", 502);
+  await panel.getByRole("alert").waitFor();
+  await review.waitFor();
+  assert.equal(await field.inputValue(), "change it");
+  suggest("Actually make it five minutes", {
+    kind: "revise",
+    fields: { delayMinutes: 5 },
+  });
+  await send("Actually make it five minutes");
+  await send("Evet, uygula");
+  await panel.getByText(/chat message cannot approve/).waitFor();
+  assert.equal((await snap()).workflow, 0);
+  await review.click();
+  await modal.getByText("Wait 5 minutes", { exact: true }).waitFor();
+  await page.screenshot({ path: "target/assistant-review.png" });
+  await page.setViewportSize({ width: 390, height: 720 });
+  assert(await modal.evaluate((e) => e.clientWidth >= e.scrollWidth - 1));
+  await modal.getByText(/Creates workflow v1 with 7 steps/).waitFor();
+  const warnings = modal.getByRole("region", { name: "Warnings" });
+  assert(
+    await warnings.evaluate((e) => {
+      const rect = e.getBoundingClientRect();
+      const label = e
+        .closest("form")
+        .querySelector("input[type=checkbox]")
+        .getBoundingClientRect();
+      return (
+        rect.height > 0 &&
+        rect.top > 0 &&
+        rect.bottom <= label.top &&
+        label.bottom < innerHeight
+      );
+    }),
+  );
+  await page.screenshot({ path: "target/assistant-review-390.png" });
+  await submit();
+  assert.equal((await snap()).workflow, 1);
+  await page.setViewportSize({ width: 1280, height: 800 });
+  await page.reload();
+  await page.getByText(/v1 · Automation off/).waitFor();
+  assert.equal(
+    await page.locator(".wf input,.wf select,.wf textarea").count(),
+    0,
+  );
+  const pick = (n) =>
+    page.getByRole("button", { name: new RegExp("^Step " + n + ":") }).click();
+  await pick(1);
+  await page.getByRole("group", { name: "Step 1 details" }).waitFor();
+  await page.screenshot({ path: "target/workflow.png" });
+  await pick(3);
+  await page.getByText("src/Invoices.cs", { exact: true }).waitFor();
+  await page.getByText("Preview prompt").click();
+  await page.getByText(/System instructions/).waitFor();
+  assert.match(
+    await page.locator(".wfPreview").innerText(),
+    /Look for concurrency issues/,
+  );
+  await pick(6);
+  await page.getByText(/Account 314 · EU/).waitFor();
+  await pick(7);
+  await page.getByText("5 minutes", { exact: true }).waitFor();
+  await button("Discuss this step").click();
+  await panel.getByText(/Step · Settle · v1/).waitFor();
+  await panel.getByText(/Describe what “Settle”/).waitFor();
+  await button("Whole workflow").click();
+  assert.equal(await panel.locator(".paFocus").count(), 0);
+  await button("Discuss this step").click();
+  await panel.getByText(/Step · Settle · v1/).waitFor();
+  await page.screenshot({ path: "target/assistant-focused.png" });
+  suggest("Make this a 9 minute wait", {
+    kind: "step",
+    name: "@selected",
+    fields: { delayMinutes: 9 },
+  });
+  await send("Make this a 9 minute wait");
+  await review.click();
+  await modal.getByText("Wait 9 minutes").waitFor();
+  await submit(false);
+  await page.getByText(/v2 · Automation off/).waitFor();
+  await page.getByText("9 minutes", { exact: true }).waitFor();
+  assert.equal(await panel.getByText(/Step · Settle/).count(), 0);
+  suggest("Exclude bob", {
+    kind: "project",
+    operation: { type: "developers", add: ["bob"] },
+  });
+  await send("Exclude bob");
+  await review.click();
+  await modal.getByText("After · bob").waitFor();
+  await button("Cancel").click();
+  await button("Discard").click();
+  await panel.getByText("Excluded GitHub accounts · Discarded").waitFor();
+  await panel.getByText("Settle · Wait 9 minutes · Applied").waitFor();
+  assert.equal((await snap()).excluded, "");
+  await page.setViewportSize({ width: 390, height: 720 });
+  assert.equal(await page.locator(".assistant").count(), 1);
+  assert(await panel.evaluate((e) => e.scrollWidth <= e.clientWidth + 1));
+  assert(
+    await button("Close assistant").evaluate((e) => {
+      const r = e.getBoundingClientRect();
+      return e.contains(
+        document.elementFromPoint(r.x + r.width / 2, r.y + r.height / 2),
+      );
+    }),
+  );
+  await page.screenshot({ path: "target/assistant-390.png" });
+  await button("Close assistant").click();
+  await panel.waitFor({ state: "hidden" });
+  assert(
+    await page
+      .locator(".wf")
+      .evaluate((e) => e.clientWidth >= e.scrollWidth - 1),
+  );
+  assert(
+    await page.locator("aside [aria-current=page]").evaluate((e) => {
+      const rect = e.getBoundingClientRect();
+      return rect.left >= 0 && rect.right <= innerWidth;
+    }),
+  );
+  await page.screenshot({ path: "target/workflow-390.png" });
+  await button("Discuss this step").click();
+  assert(await field.evaluate((e) => document.activeElement === e));
+  await page.setViewportSize({ width: 1280, height: 800 });
+  await field.fill("unsent private thought");
+  await page.getByLabel("Workflow project").selectOption(other);
+  const second = page.getByRole("region", { name: "Assistant for " + other });
+  await second.waitFor();
+  assert.equal(
+    await second.getByLabel("Message", { exact: true }).inputValue(),
+    "",
+  );
+  assert.doesNotMatch(await second.innerText(), /wait|Settle|Exclude bob/);
+  assert.equal(
+    (await snapshot()).projects.find((p) => p.repo === other).workflow,
+    0,
+  );
+  assert.doesNotMatch(
+    JSON.stringify(requests),
+    /unsent private thought|org\/payments|org\/analytics|Look for concurrency issues|src\/Invoices.cs|Evet, uygula|Step · Settle/,
+  );
+  assert.deepEqual(errors, []);
+});
+
+test("P22D · keep suggestions across navigation, cancel late responses and recover from conflicts", async (t) => {
+  const api = await assistantServer(t);
+  const { call, origin, cookie, admin2, suggest, requests, responses } = api;
+  const repo = "org/ledger",
+    other = "org/identity";
+  for (const name of [repo, other]) await call("projects", { repo: name });
+  const browser = await chromium.launch({ channel: "chrome" });
+  t.after(() => browser.close());
+  const page = await browser.newPage();
+  const [name, value] = cookie.split("=");
+  await page
+    .context()
+    .addCookies([
+      { url: origin, name, value, httpOnly: true, sameSite: "Strict" },
+    ]);
+  const errors = [];
+  page.on("pageerror", (err) => errors.push(err.message));
+  page.setDefaultTimeout(7500);
+  const btn = (name) => page.getByRole("button", { name, exact: true });
+  const msg = page.getByLabel("Message", { exact: true });
+  const review = btn("Review change");
+  const modal = page.getByRole("dialog", { name: "Review assistant change" });
+  const proposal = {
+    kind: "workflow",
+    flow: {
+      entry: "timer",
+      steps: [{ id: "timer", agent: "wait", name: "Pause", delayMinutes: 4 }],
+    },
+  };
+  suggest("Add a timer", proposal);
+  const send = async (message) => {
+    await msg.fill(message);
+    await btn("Send").click();
+  };
+  await page.goto(origin + "/#/projects/org%2Fledger/workflow");
+  await send("Add a timer");
+  await review.waitFor();
+  await page.getByLabel("Workflow project").selectOption(other);
+  await page.getByRole("region", { name: "Assistant for " + other }).waitFor();
+  assert.equal(await review.count(), 0);
+  await page.getByLabel("Workflow project").selectOption(repo);
+  await review.waitFor();
+  await page.reload();
+  await review.waitFor();
+  await page
+    .getByText("Your previous suggestion is ready to review.")
+    .waitFor();
+  assert.equal(requests.length, 1);
+  let release, seen;
+  const started = new Promise((resolve) => (seen = resolve));
+  responses.set(
+    "One hour",
+    () =>
+      new Promise((resolve) => {
+        seen();
+        release = () =>
+          resolve({
+            reply: "Use one hour",
+            action: { kind: "revise", fields: { delayMinutes: 60 } },
+          });
+      }),
+  );
+  await send("One hour");
+  await started;
+  await btn("Stop").click();
+  await review.waitFor();
+  release();
+  await review.click();
+  await modal.getByText("Wait 4 minutes").waitFor();
+  assert.equal(await modal.getByText("Wait 60 minutes").count(), 0);
+  await call("limit", { repo, max: 1 }, 204, admin2);
+  await btn("Apply changes").click();
+  await modal.waitFor({ state: "hidden" });
+  await page
+    .getByRole("alert")
+    .filter({ hasText: /Settings changed/ })
+    .waitFor();
+  assert.equal(await review.count(), 0);
+  assert.equal(
+    (await api.snapshot()).projects.find((p) => p.repo === repo).workflow,
+    0,
+  );
+  await send("Add a timer");
+  await review.waitFor();
+  await call("limit", { repo, max: 2 }, 204, admin2);
+  await send("One more minute");
+  await page
+    .getByRole("alert")
+    .filter({ hasText: /suggestion expired/ })
+    .waitFor();
+  await review.waitFor({ state: "detached" });
+  assert.equal(await msg.inputValue(), "One more minute");
+  await send("Add a timer");
+  await review.waitFor();
+  // The server completes the turn, but its response is still in transit.
+  suggest("Let it wait six minutes", {
+    kind: "revise",
+    fields: { delayMinutes: 6 },
+  });
+  let delivered, resume;
+  const arrived = new Promise((resolve) => (delivered = resolve));
+  const held = new Promise((resolve) => (resume = resolve));
+  await page.route(
+    "**/assistant",
+    async (route) => {
+      const response = await route.fetch();
+      delivered(response.status());
+      await held;
+      await route.fulfill({ response }).catch(() => {});
+    },
+    { times: 1 },
+  );
+  await send("Let it wait six minutes");
+  assert.equal(await arrived, 200);
+  await btn("Stop").click();
+  await page.getByText(/finished before it could be stopped/).waitFor();
+  resume();
+  await review.click();
+  await modal.getByText("Wait 6 minutes").waitFor();
+  // Commit succeeds, but no HTTP reply reaches the browser.
+  let saved;
+  await page.route(
+    "**/changes/apply",
+    async (route) => {
+      const response = await route.fetch();
+      saved = response.status();
+      await route.abort("failed");
+    },
+    { times: 1 },
+  );
+  await btn("Apply changes").click();
+  await modal.waitFor({ state: "hidden" });
+  await page
+    .getByRole("alert")
+    .filter({ hasText: /Could not confirm the change/ })
+    .waitFor();
+  assert.equal(saved, 204);
+  await page.getByText(/v1 · Automation off/).waitFor();
+  await msg.fill("Multi");
+  await btn("Send").waitFor();
+  await page.waitForFunction(
+    () => !document.querySelector(".paSend button")?.disabled,
+  );
+  assert.equal(await review.count(), 0);
+  assert.equal(
+    (await api.snapshot()).projects.find((p) => p.repo === repo).workflow,
+    1,
+  );
+  await msg.fill("Multi\nline");
+  await msg.press("Enter");
+  assert.match(await msg.inputValue(), /\n$/);
   assert.deepEqual(errors, []);
 });

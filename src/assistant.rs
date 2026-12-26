@@ -34,6 +34,7 @@ pub struct Message {
     thread: Option<String>,
     focus: Option<Focus>,
     prior: Option<String>,
+    turn: Option<String>,
 }
 #[derive(Deserialize)]
 #[serde(deny_unknown_fields)]
@@ -89,6 +90,7 @@ pub struct Conversation {
     thread: String,
     expires: Instant,
     latest: String,
+    client_turn: Option<String>,
 }
 pub type Conversations = Arc<Mutex<HashMap<(String, String), Conversation>>>;
 
@@ -190,6 +192,65 @@ async fn interpret(message: String) -> Result<Answer> {
     Ok(answer)
 }
 
+// Recover only this device's pending change, never its conversation text.
+pub async fn pending(
+    State(app): State<App>,
+    Extension(actor): Extension<Access>,
+    Path((owner, name)): Path<(String, String)>,
+) -> Result<Json<Value>> {
+    current(&app, actor.device, format!("{owner}/{name}"), None)
+}
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct Stop {
+    turn: String,
+}
+
+pub async fn stop(
+    State(app): State<App>,
+    Extension(actor): Extension<Access>,
+    Path((owner, name)): Path<(String, String)>,
+    Json(input): Json<Stop>,
+) -> Result<Json<Value>> {
+    current(
+        &app,
+        actor.device,
+        format!("{owner}/{name}"),
+        Some(input.turn),
+    )
+}
+fn current(app: &App, device: String, repo: String, stop: Option<String>) -> Result<Json<Value>> {
+    if !projects::valid_repo(&repo) {
+        return Err(Problem::invalid("Choose a project."));
+    }
+    let mut threads = app.conversations.lock().unwrap();
+    let scope = {
+        let mut db = app.db.0.lock().unwrap();
+        let tx = db.transaction()?;
+        changes::verify_admin(&tx, &device)?;
+        Scope::capture(&tx, &repo)?
+    };
+    let now = Instant::now();
+    let Some(thread) = threads
+        .get_mut(&(device.clone(), repo.clone()))
+        .filter(|t| t.expires > now)
+    else {
+        return Ok(Json(json!({})));
+    };
+    // Mark only this exact turn as obsolete. A late provider reply cannot
+    // replace the draft, even if the client's aborted fetch reached the server.
+    if stop.is_some() && stop == thread.client_turn {
+        thread.latest.clear();
+        thread.client_turn = None;
+    }
+    let drafts = app.previews.lock().unwrap();
+    let preview = drafts
+        .get(&(device, Some(repo)))
+        .filter(|p| p.current(&scope, now))
+        .map(changes::Pending::response);
+    Ok(Json(json!({"thread":thread.thread,"preview":preview})))
+}
+
 pub async fn respond(
     State(app): State<App>,
     Extension(actor): Extension<Access>,
@@ -198,6 +259,10 @@ pub async fn respond(
 ) -> Result<Json<Value>> {
     let repo = format!("{owner}/{name}");
     if !projects::valid_repo(&repo)
+        || input
+            .turn
+            .as_ref()
+            .is_some_and(|id| uuid::Uuid::parse_str(id).is_err())
         || input.message.trim().is_empty()
         || input.message.chars().count() > 4000
     {
@@ -245,6 +310,7 @@ pub async fn respond(
                     thread: uuid::Uuid::new_v4().to_string(),
                     expires: now + SESSION_DURATION,
                     latest: String::new(),
+                    client_turn: None,
                 },
             );
         }
@@ -261,6 +327,7 @@ pub async fn respond(
         };
         thread.expires = now + SESSION_DURATION;
         thread.latest = ticket.clone();
+        thread.client_turn = input.turn;
         // A conversational acknowledgement can never authorize a change.
         if asks_to_apply(&input.message) {
             let mut response = json!({"thread":thread.thread,"reply":"Use Review change and confirm there. A chat message cannot approve a change."});

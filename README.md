@@ -30,10 +30,11 @@ The installer updates the binary without restarting an active service. Stop afte
 ## First project
 
 1. Configure a read-only GitHub token and a model in Connections. Local credential files are readable by the service account. Use a separate Slack app for each installation.
-2. Add the repository under Projects and choose developer exclusions. Define the workflow entry, steps and Yes/No destinations. A command step executes repository code in a VM. Use trusted repositories only. Docker jobs have root-equivalent access inside the VM.
-3. Try a step against a PR. Trials do not advance the workflow or publish results.
-4. Enable monitoring in Projects. The first successful scan records current PR commits without launching jobs. The same applies after monitoring resumes. New commits trigger the saved workflow.
-5. Keep publication off during testing. Only one installation should publish to a repository. Publishing requires a separate GitHub write token and explicit permission.
+2. Add the repository under Projects and open its Workflow. Describe the trigger, steps and Yes/No destinations in Assistant. Select **Discuss this step** to focus a request. You can refine an unsaved workflow over several messages. Each message goes to your configured model. Names, the selected step and pending suggestions are resolved locally. Keep credentials out of messages.
+3. Choose **Review change** to inspect and confirm the full proposal. Shared Agent and saved step changes reach every linked workflow. Running jobs keep their original definitions. A pending suggestion stays available on that device for 30 minutes of inactivity or until the service restarts.
+4. Ask Assistant to try a step on a specific PR. Trials never advance the workflow or publish results. Commands run repository code in a VM. Use trusted repositories only. Docker jobs have root-equivalent access inside the VM.
+5. Enable monitoring in Projects. The first successful scan records current PR commits without launching jobs. The same applies after monitoring resumes. New commits trigger the saved workflow.
+6. Keep publication off during testing. Only one installation should publish to a repository. Publishing requires a separate GitHub write token and explicit permission.
 
 ## Build and verification
 

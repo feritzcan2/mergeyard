@@ -323,3 +323,76 @@ test("P22C · changes in a second window invalidate an older suggestion without 
   await apply(op.preview);
   assert.equal((await snapshot()).projects[0].slots, 2);
 });
+
+test("P22D · recover by device and scope, and stop only the matching turn before a late answer", async (t) => {
+  const {
+    call,
+    ask,
+    apply,
+    suggest,
+    responses,
+    origin,
+    cookie,
+    admin2,
+    login,
+    requests,
+    snapshot,
+  } = await assistantServer(t);
+  for (const name of [repo, other]) await call("projects", { repo: name });
+  const read = async (token = cookie, project = repo, status = 200) => {
+    const res = await fetch(
+      origin + "/api/v1/projects/" + project + "/assistant",
+      { headers: { cookie: token } },
+    );
+    assert.equal(res.status, status);
+    if (status === 200) {
+      assert.equal(res.headers.get("cache-control"), "no-store");
+      return res.json();
+    }
+  };
+  assert.deepEqual(await read(), {});
+  suggest("build the first draft", create);
+  const a = await ask(repo, "build the first draft");
+  assert.deepEqual(await read(), { thread: a.thread, preview: a.preview });
+  assert.deepEqual(await read(admin2), {});
+  assert.deepEqual(await read(cookie, other), {});
+  assert.equal(requests.length, 1);
+  let release, seen;
+  const started = new Promise((resolve) => (seen = resolve));
+  responses.set(
+    "delayed insert",
+    () =>
+      new Promise((resolve) => {
+        seen();
+        release = () => resolve({ reply: "late", action: insert });
+      }),
+  );
+  const turn = "a81532a5-06e0-41f3-987d-8a03ba194ccc";
+  const late = call(
+    path,
+    { message: "delayed insert", thread: a.thread, prior: a.preview.id, turn },
+    409,
+  );
+  await started;
+  const current = await call(path + "/stop", { turn }, 200);
+  assert.deepEqual(current.preview, a.preview);
+  release();
+  await late;
+  assert.equal((await read()).preview.id, a.preview.id);
+  assert.equal((await snap()).workflow, 0);
+  async function snap() {
+    return (await snapshot()).projects.find((p) => p.repo === repo);
+  }
+  const { code } = await call("devices/invite", { name: "Viewer", repo }, 200);
+  const viewer = await login(code);
+  await read(viewer, repo, 403);
+  await call(path + "/stop", { turn }, 403, viewer);
+  await call("changes/discard", { repo, id: a.preview.id }, 403, viewer);
+  await apply(a.preview, 403, viewer);
+  await apply(a.preview);
+  assert.equal((await read()).preview, null);
+  assert.equal((await snap()).workflow, 1);
+  const b = await ask(repo, "build the first draft", 400, a.thread);
+  assert.match(b.error, /already/);
+  assert.equal((await read()).preview, null);
+});

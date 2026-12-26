@@ -1,0 +1,473 @@
+import { useEffect, useId, useRef, useState } from "react";
+import "./project-assistant.css";
+
+import type { Preview } from "./Shared";
+type AssistantPlan = Preview & { repo: string };
+export type Selection = { step: string; name: string; version: number };
+export type AssistantResult = {
+  reply: string;
+  thread: string;
+  preview?: AssistantPlan;
+};
+type Line = { from: "you" | "assistant" | "note"; text: string };
+
+function describe({ change, impact }: AssistantPlan): string {
+  if (change.kind === "workflow") {
+    const labels = impact.projects[0]?.steps ?? [];
+    if (!change.version)
+      return (
+        "New workflow · " +
+        change.flow.steps.length +
+        (change.flow.steps.length === 1 ? " step" : " steps")
+      );
+    const step = change.flow.steps.find((s) => s.name === labels[0]);
+    if (labels.length === 1 && step?.agent === "wait")
+      return (
+        step.name +
+        " · Wait " +
+        step.delayMinutes +
+        (step.delayMinutes === 1 ? " minute" : " minutes")
+      );
+    return (
+      "Workflow v" +
+      (change.version + 1) +
+      (labels.length
+        ? " · " + labels.slice(0, 2).join(", ") + (labels.length > 2 ? "…" : "")
+        : "")
+    );
+  }
+  if (change.kind === "project") {
+    const op = change.operation;
+    switch (op.type) {
+      case "developers":
+        return "Excluded GitHub accounts";
+      case "draftAccess":
+        return "Draft permissions";
+      case "automation":
+        return (
+          "Monitoring " +
+          (op.watch ? "on" : "off") +
+          " · Publication " +
+          (op.publish ? "on" : "off")
+        );
+      case "setupRunner":
+        return "Runner setup";
+      case "runnerLimit":
+        return "Concurrent jobs · " + op.max;
+      case "assignment":
+        return "Read-only task · PR #" + op.number;
+      case "stepTrial":
+        return "Step trial · PR #" + op.number;
+      case "cancelRun":
+        return "Cancel run #" + op.id;
+      case "retryRun":
+        return "Retry run #" + op.id;
+    }
+  }
+  return (change.kind === "agent" ? "Agent · " : "Saved step · ") + change.name;
+}
+
+/**
+ * Chat panel for one project. It only proposes: a suggested change is handed
+ * to `preview`, and the parent shows, confirms and applies it. Mount with
+ * `key={repo}` so switching projects drops the thread and any open request.
+ */
+export function ProjectAssistant({
+  repo,
+  close,
+  preview,
+  applied,
+  focus,
+  clear,
+  hidden,
+  discard,
+  expired,
+}: {
+  repo: string;
+  close: () => void;
+  preview: (
+    plan: Preview,
+    applied: () => void,
+    cancelled: () => void,
+    conflict: (reason: string) => void,
+  ) => void;
+  focus?: Selection;
+  clear: () => void;
+  hidden: boolean;
+  discard: (plan: Preview, done: () => void) => void;
+  expired: () => void;
+  applied: () => void;
+}) {
+  const [lines, setLines] = useState<Line[]>([]);
+  const [text, setText] = useState("");
+  const [pending, setPending] = useState(false);
+  const [error, setError] = useState("");
+  const [plan, setPlan] = useState<AssistantPlan>();
+  const [reviewing, setReviewing] = useState(false);
+  const thread = useRef<string | undefined>(undefined);
+  const request = useRef<AbortController | undefined>(undefined);
+  const endpoint =
+    "/api/v1/projects/" +
+    repo.split("/").map(encodeURIComponent).join("/") +
+    "/assistant";
+  const [restoring, restore] = useState(true);
+  const turn = useRef<string | undefined>(undefined);
+  const mounted = useRef(true);
+  const log = useRef<HTMLDivElement>(null);
+  const sent = useId();
+  const field = useRef<HTMLTextAreaElement>(null);
+  useEffect(() => {
+    if (!hidden) field.current?.focus();
+  }, [hidden, focus]);
+  useEffect(() => {
+    mounted.current = true;
+    void recover();
+    return () => {
+      mounted.current = false;
+      request.current?.abort();
+      if (turn.current)
+        void fetch(endpoint + "/stop", stopRequest(turn.current)).catch(
+          () => {},
+        );
+    };
+  }, []);
+  useEffect(() => {
+    if (log.current) log.current.scrollTop = log.current.scrollHeight;
+  }, [lines, pending, plan, error]);
+
+  function stopRequest(id: string) {
+    return {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({ turn: id }),
+      keepalive: true,
+    };
+  }
+  async function recover(stopped?: string) {
+    const controller = new AbortController();
+    request.current = controller;
+    restore(true);
+    try {
+      const response = await fetch(endpoint + (stopped ? "/stop" : ""), {
+        ...(stopped ? stopRequest(stopped) : {}),
+        cache: "no-store",
+        signal: controller.signal,
+      });
+      if (response.status === 401) {
+        if (mounted.current) expired();
+        return;
+      }
+      if (!response.ok) throw Error();
+      const saved: Partial<AssistantResult> = await response.json();
+      if (!mounted.current || request.current !== controller) return;
+      const previous = saved.preview;
+      thread.current = saved.thread;
+      if (stopped && (!previous || previous.id === plan?.id))
+        setLines((all) => [...all, { from: "note", text: "Stopped." }]);
+      if (previous?.repo === repo && typeof previous.id === "string") {
+        setPlan(previous);
+        if (previous.id !== plan?.id)
+          setLines((old) => [
+            ...old,
+            {
+              from: "note",
+              text: stopped
+                ? "The request finished before it could be stopped. Review the updated suggestion."
+                : "Your previous suggestion is ready to review.",
+            },
+          ]);
+      } else {
+        setPlan(undefined);
+      }
+    } catch {
+      if (!controller.signal.aborted && mounted.current)
+        setError(
+          "Could not check the pending suggestion. Reopen this project to reconnect.",
+        );
+    } finally {
+      if (mounted.current && request.current === controller) {
+        request.current = undefined;
+        restore(false);
+      }
+    }
+  }
+  async function send() {
+    const message = text.trim();
+    if (!message || restoring || pending || reviewing) return;
+    request.current?.abort();
+    const controller = new AbortController();
+    request.current = controller;
+    setText("");
+    setError("");
+    setPending(true);
+    setLines((all) => [...all, { from: "you", text: message }]);
+    turn.current = crypto.randomUUID();
+    let conflict = false;
+    let failure = "";
+    let result: AssistantResult | undefined;
+    try {
+      const res = await fetch(endpoint, {
+        method: "POST",
+        credentials: "same-origin",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({
+          message,
+          turn: turn.current,
+          thread: thread.current,
+          prior: plan?.id,
+          focus: focus
+            ? { step: focus.step, version: focus.version }
+            : undefined,
+        }),
+        signal: controller.signal,
+      });
+      const body: unknown = await res.json().catch(() => undefined);
+      const data = (body && typeof body === "object" ? body : {}) as Partial<
+        AssistantResult & { error: string }
+      >;
+      if (res.status === 401 && !controller.signal.aborted && mounted.current)
+        expired();
+      conflict = res.status === 409;
+      if (!res.ok)
+        failure =
+          typeof data.error === "string" && data.error
+            ? data.error
+            : res.status === 401
+              ? "Sign in again to continue."
+              : "The assistant is unavailable. Try again.";
+      else if (
+        typeof data.reply !== "string" ||
+        typeof data.thread !== "string"
+      )
+        failure = "The assistant sent an unreadable answer. Try again.";
+      else result = data as AssistantResult;
+    } catch {
+      failure = "Could not reach the server. Try again.";
+    }
+    if (
+      controller.signal.aborted ||
+      request.current !== controller ||
+      !mounted.current
+    )
+      return;
+    request.current = undefined;
+    setPending(false);
+    turn.current = undefined;
+    if (!result) {
+      setLines((all) => all.slice(0, -1));
+      setText((draft) => draft || message);
+      setError(failure);
+      if (conflict) {
+        clear();
+        void recover();
+      }
+      field.current?.focus();
+      return;
+    }
+    thread.current = result.thread;
+    setLines((all) => [...all, { from: "assistant", text: result.reply }]);
+    const next = result.preview;
+    if (next && typeof next === "object") {
+      if (next.repo === repo && typeof next.id === "string") setPlan(next);
+      else setError("A suggestion for another project was ignored.");
+    }
+    field.current?.focus();
+  }
+  function stop() {
+    request.current?.abort();
+    request.current = undefined;
+    setPending(false);
+    const stopped = turn.current;
+    turn.current = undefined;
+    void recover(stopped);
+  }
+  function review(current: AssistantPlan) {
+    setReviewing(true);
+    preview(
+      current,
+      () => {
+        if (!mounted.current) return;
+        applied();
+        setReviewing(false);
+        setPlan((now) => (now === current ? undefined : now));
+        setLines((all) => [
+          ...all,
+          { from: "note", text: describe(current) + " · Applied" },
+        ]);
+      },
+      () => {
+        if (mounted.current) setReviewing(false);
+      },
+      (reason) => {
+        if (!mounted.current) return;
+        setReviewing(false);
+        setError(reason);
+        clear();
+        void recover();
+      },
+    );
+  }
+  return (
+    <section
+      hidden={hidden}
+      className="assistant"
+      aria-label={"Assistant for " + repo}
+    >
+      <div className="paHead">
+        <div>
+          <h2>Assistant</h2>
+          <small title={repo}>{repo}</small>
+        </div>
+        <button
+          aria-label="Close assistant"
+          onClick={() => {
+            if (pending) stop();
+            close();
+          }}
+        >
+          <svg
+            aria-hidden="true"
+            viewBox="0 0 24 24"
+            fill="none"
+            stroke="currentColor"
+            strokeWidth="1.7"
+            strokeLinecap="round"
+          >
+            <path d="M6 6l12 12M18 6L6 18" />
+          </svg>
+        </button>
+      </div>
+      {focus && (
+        <div className="paFocus">
+          <small title={focus.name}>
+            Step · {focus.name} · v{focus.version}
+          </small>
+          <button type="button" onClick={clear}>
+            Whole workflow
+          </button>
+        </div>
+      )}
+      <div
+        className="paLog"
+        ref={log}
+        role="log"
+        aria-label="Conversation"
+        tabIndex={0}
+      >
+        {!lines.length && (
+          <p className="paHint">
+            {focus
+              ? "Describe what “" + focus.name + "” should do differently."
+              : "Describe when the workflow should start and what each step should do. You can refine a suggestion before applying it."}
+          </p>
+        )}
+        {lines.map((line, n) =>
+          line.from === "note" ? (
+            <p key={n} className="paNote">
+              {line.text}
+            </p>
+          ) : (
+            <div key={n} className={"paLine pa-" + line.from}>
+              <h3>{line.from === "you" ? "You" : "Assistant"}</h3>
+              <p>{line.text}</p>
+            </div>
+          ),
+        )}
+        {pending && (
+          <p className="paNote" role="status">
+            Working…
+          </p>
+        )}
+        {plan && !pending && !restoring && (
+          <div className="paPlan">
+            <small>
+              {plan.change.kind === "workflow"
+                ? "Unsaved workflow · " +
+                  plan.change.flow.steps.length +
+                  (plan.change.flow.steps.length === 1 ? " step" : " steps")
+                : describe(plan)}
+            </small>
+            <button
+              className="primary"
+              disabled={reviewing}
+              onClick={() => review(plan)}
+            >
+              Review change
+            </button>
+            <button
+              disabled={reviewing}
+              onClick={() =>
+                discard(plan, () => {
+                  if (!mounted.current) return;
+                  setPlan(undefined);
+                  setError("");
+                  setLines((all) => [
+                    ...all,
+                    { from: "note", text: describe(plan) + " · Discarded" },
+                  ]);
+                  field.current?.focus();
+                })
+              }
+            >
+              Discard
+            </button>
+          </div>
+        )}
+        {error && <p role="alert">{error}</p>}
+      </div>
+      <form
+        className="paForm"
+        onSubmit={(e) => {
+          e.preventDefault();
+          send();
+        }}
+      >
+        <textarea
+          ref={field}
+          aria-label="Message"
+          aria-describedby={sent}
+          placeholder={
+            plan?.change.kind === "workflow"
+              ? "Refine the suggested workflow…"
+              : focus
+                ? "Discuss this step…"
+                : "Message"
+          }
+          rows={3}
+          maxLength={4000}
+          value={text}
+          onChange={(e) => setText(e.target.value)}
+          onKeyDown={(e) => {
+            if (
+              e.key === "Enter" &&
+              !text.includes("\n") &&
+              !e.shiftKey &&
+              !e.nativeEvent.isComposing
+            ) {
+              e.preventDefault();
+              send();
+            }
+          }}
+        />
+        <div className="paSend">
+          <p id={sent}>
+            Your provider sees only this message. MergeYard uses the selected
+            step and pending suggestion locally. Omit secrets.
+          </p>
+          {pending ? (
+            <button type="button" onClick={stop}>
+              Stop
+            </button>
+          ) : (
+            <button
+              className="primary"
+              disabled={!text.trim() || reviewing || restoring}
+            >
+              Send
+            </button>
+          )}
+        </div>
+      </form>
+    </section>
+  );
+}

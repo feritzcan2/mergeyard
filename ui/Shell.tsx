@@ -1,4 +1,4 @@
-import type { ReactNode } from "react";
+import { useLayoutEffect, useRef, type ReactNode } from "react";
 
 export function Brand() {
   return (
@@ -37,6 +37,24 @@ export function Sidebar({
   connected: boolean;
   signOut: () => void;
 }) {
+  const strip = useRef<HTMLElement>(null);
+  useLayoutEffect(() => {
+    const nav = strip.current;
+    if (!nav) return;
+    function reveal() {
+      const current = nav?.querySelector<HTMLElement>('[aria-current="page"]');
+      if (!nav || !current || nav.scrollWidth <= nav.clientWidth) return;
+      const bounds = nav.getBoundingClientRect();
+      const item = current.getBoundingClientRect();
+      if (item.left < bounds.left || item.right > bounds.right)
+        nav.scrollLeft +=
+          item.left - bounds.left + (item.width - bounds.width) / 2;
+    }
+    const observer = new ResizeObserver(reveal);
+    observer.observe(nav);
+    reveal();
+    return () => observer.disconnect();
+  }, [page]);
   const shown = groups
     .map((group) => ({
       label: group.label,
@@ -44,7 +62,7 @@ export function Sidebar({
     }))
     .filter((group) => group.items.length);
   return (
-    <aside>
+    <aside ref={strip}>
       <Brand />
       {shown.map((group) => {
         return (

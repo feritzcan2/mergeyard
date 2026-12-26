@@ -12,8 +12,8 @@
 | 6 Clean start | Reviewed | Empty state, initial scan, failed page, restart and re-enable |
 | 7 Distribution | Local previews tested | Apple Silicon DMG and Ubuntu ARM64 service. KVM, x86_64 runtime and notarization pending |
 | P20 Execution providers | Implemented and reviewed | Real VZ and fake provider. Only Lima is selectable |
-| P21 Workflow model | A–C reviewed, D in progress | Identity, live propagation, permissions, preview, inputs and first trials tested. Next steps include the wait step, shared-change impact, editor and Mac verification |
-| P22 Project assistant | Planned | Project and shared libraries only. Scope, actions and isolation tests in workflow.tr.md |
+| P21 Workflow model | A–D reviewed | Identity, live propagation, permissions, preview, inputs, first trials, wait and shared-change impact tested. Mac verification pending |
+| P22 Project assistant | A–D reviewed | Project and shared libraries only. Browser and API verified with local provider fixtures. Mac verification pending |
 
 ## Reference observations
 
@@ -225,7 +225,7 @@ pnpm check, 13 Rust, 30 Node, 4 Chrome geçti. Doğrudan kayıt, iki yönetici, 
 - [x] A. Yalnız seçili proje bağlamı, ortak kütüphaneler, workflow değişiklikleri, cihaz ve sürüm denetimleri.
 - [x] B. Proje ayarları, runner, denemeler ve iş yönetimi için ortak kayıt ve önizleme.
 - [x] C. Assistant ile workflow oluşturma, önceki öneriyi düzeltme ve seçili adımı yerelde çözme.
-- [ ] D. Elle workflow düzenleme kaldırılır. Masaüstü ve web paneli, etki gösterimi, kapsam, onay ve dar ekran testleri.
+- [x] D. Elle workflow düzenleme kaldırılır. Masaüstü ve web paneli, etki gösterimi, kapsam, onay ve dar ekran testleri.
 
 P22A · Fable 9b54e893-8a83-4640-8f5f-1a01f91a37df. Yönetici mesajını yorumlayan sağlayıcı yalnız sabit yönergeyi ve o anda girilen mesajı alır. Proje, önceki mesajlar, tanımlar ve değişiklik kapsamı sunucuda kalır. Yeni bir adım girilen dala eklenirken eski hedef korunur. Silme, tetikleyici, bağlantı ve tam akış değişiklikleri ayrı biçimde gösterilir. Aşılan onay veya bekleme adıyla belirtilir. Yönetici kabulü olmadan uygulama yoktur. Agent, kayıtlı adım, workflow ve tek adım işlemleri P21D kayıt yolunu kullanır.
 
@@ -238,3 +238,7 @@ P22B · Fable e264b76c-b8dc-4274-9842-9e5aa533e430. Yönetici onayından sonra i
 P22C · Fable 4122f590-27cc-47c0-9a63-c0ddfc3f7414. Seçili adım, sürüm ve önceki önizleme kimliği yerelde çözülüyor. Birden fazla mesajla hazırlanan workflow, eski bağlantıları koruyarak düzenleniyor. Kayıtlı adımlar adla bağlanıyor, yerel kopyaya geçmek ayrı bir seçim. Başarısız turlar ve bilgi soruları son öneriyi koruyor. Oturum ve öneri süreleri birlikte 30 dakika. Açıkça bırakılan ya da yeni bir öneriyle değiştirilen sürüm artık onaylanamıyor.
 
 pnpm check ve 16 yerel asistan testi geçti. Taklit sağlayıcıda 503, geçersiz JSON, yanlış ad, ikinci sekme, seçili adım sürümü, yanlış proje ve cihaz, salt okunur özet, bekleyen taslağı düzeltme, paylaşılan adımdan ayrılma ve iki kez onay denendi. Sunucuya giden seçim ve öneri bilgileri sağlayıcı isteğinde yoktu. Gerçek model ve masaüstü paneli bu dilimde sınanmadı.
+
+P22D · Fable 5c6f732e-68ca-431e-bfd2-4ba72369990a ve 3c117f91-3bac-4f1c-bbe9-4a22f585d192. Tasarım 002a8013-c401-43bd-bd08-17fb49329fba ve 574aa0ef-881d-4598-b595-312e66edba03. Workflow salt okunur. Oluşturma, adım ve dal değişiklikleri Assistant görüşmesinden önerilir. Uygulama tek kullanımlık onaydan geçer. İzin uyarıları, seçilen adım, proje ve önerinin kısa özeti görünür. Aynı cihazda proje dönüşü ve sayfa yenileme, geçerli öneriyi sunucudan geri getirir. Konuşma metni saklanmaz. Stop eşleşen turu geçersiz kılar, sunucuda zaten bitmişse yeni öneri açıklanır. Çakışma ve kayıp onay yanıtında değişiklik tekrarlanmadan sunucudaki durum okunur.
+
+pnpm check, 13 Rust, 47 Node ve 6 gerçek Chrome testi geçti. 390 ve 1280 pikselde görüntüler incelendi. Yedi adım, PR ve merge girişi, No dönüşü, onayda gerçek etki, seçili adımla düzenleme, ikinci proje ve cihaz, yenileme, geç yanıt ve uyarı görünürlüğü sınandı. Son eklenen kayıp onay yanıtı ve Stop öncesi bitmiş tur ile iki P22D tarayıcı testi yeniden geçti. Ubuntu 24.04 ARM64 üzerinde de 47 Node testi geçti. Sağlayıcılar yerel taklitlerle sınandı. Canlı sağlayıcı ve imzalı WebView üzerinde bu görüşme akışının bağımsız doğrulaması açık.

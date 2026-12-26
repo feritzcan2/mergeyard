@@ -1,0 +1,199 @@
+/* Project Assistant: a right-hand panel beside the page body. Two-class
+   selectors so app.css element rules do not leak in. Tokens from app.css. */
+.assistant {
+  flex: none;
+  display: flex;
+  flex-direction: column;
+  width: min(380px, 40vw);
+  min-width: 0;
+  height: 100%;
+  max-height: 100vh;
+  max-height: 100dvh;
+  background: var(--sidebar, var(--bg));
+  border-left: 1px solid var(--line);
+}
+.assistant .paHead {
+  flex: none;
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  height: var(--toolbar, 52px);
+  padding: 0 12px 0 16px;
+  border-bottom: 1px solid var(--line);
+}
+.assistant .paHead > div {
+  flex: 1;
+  min-width: 0;
+}
+.assistant .paHead h2 {
+  margin: 0;
+  font-size: 13px;
+  line-height: 1.3;
+}
+.assistant .paHead small {
+  display: block;
+  margin: 0;
+  overflow: hidden;
+  color: var(--muted);
+  white-space: nowrap;
+  text-overflow: ellipsis;
+}
+.assistant .paHead button {
+  flex: none;
+  width: 28px;
+  margin: 0;
+  padding: 0;
+  border-color: transparent;
+  background: none;
+  color: var(--muted);
+}
+.assistant .paHead button:hover {
+  background: var(--pressed, rgba(255, 255, 255, 0.09));
+  color: var(--text);
+}
+.assistant .paLog {
+  flex: 1;
+  min-height: 0;
+  overflow-y: auto;
+  padding: 14px 16px;
+}
+.assistant .paLog:focus-visible {
+  outline-offset: -2px;
+}
+.assistant .paLog p {
+  margin: 0;
+  white-space: pre-wrap;
+  overflow-wrap: anywhere;
+}
+.assistant .paHint,
+.assistant .paNote {
+  color: var(--muted);
+}
+.assistant .paLog .paNote {
+  margin: 0 0 14px;
+  font-size: 12px;
+}
+.assistant .paLine {
+  margin: 0 0 14px;
+}
+.assistant .paLine h3 {
+  margin: 0 0 2px;
+  font-size: 11px;
+  font-weight: 600;
+  color: var(--muted);
+}
+.assistant .paLine p {
+  color: var(--text);
+}
+.assistant .paLine.pa-you p {
+  padding-left: 10px;
+  border-left: 2px solid var(--line);
+  color: var(--muted);
+}
+.assistant .paPlan {
+  margin: 0 0 12px;
+}
+.assistant .paPlan button {
+  margin: 0;
+}
+.assistant .paLog [role="alert"] {
+  margin: 0 0 4px;
+}
+.assistant .paForm {
+  flex: none;
+  display: block;
+  margin: 0;
+  padding: 10px 16px 12px;
+  border-top: 1px solid var(--line);
+}
+.assistant .paForm textarea {
+  display: block;
+  width: 100%;
+  min-height: 0;
+  margin: 0;
+  resize: none;
+  font-size: 13px;
+  color: var(--text);
+}
+.assistant .paSend {
+  display: flex;
+  align-items: flex-start;
+  gap: 12px;
+  margin-top: 8px;
+}
+.assistant .paSend p {
+  flex: 1;
+  min-width: 0;
+  margin: 0;
+  font-size: 11px;
+  line-height: 1.4;
+  color: var(--muted);
+}
+.assistant .paSend button {
+  flex: none;
+  width: auto;
+  margin: 0;
+}
+
+/* Overlay on narrow windows, full width on phones */
+@media (max-width: 900px) {
+  .assistant {
+    position: fixed;
+    right: 0;
+    inset-block: 0;
+    z-index: 5;
+    width: min(380px, 92vw);
+    height: auto;
+    box-shadow: -24px 0 48px rgba(0, 0, 0, 0.4);
+  }
+}
+@media (max-width: 620px) {
+  .assistant {
+    width: 100%;
+    border-left: 0;
+    box-shadow: none;
+  }
+}
+
+.assistant[hidden] {
+  display: none;
+}
+.assistant .paPlan,
+.assistant .paFocus {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 8px;
+  margin: 0 0 10px;
+}
+.assistant .paPlan small {
+  width: 100%;
+}
+.assistant .paFocus {
+  flex: none;
+  padding: 8px 16px;
+  margin: 0;
+  border-bottom: 1px solid var(--line);
+}
+.assistant .paFocus small {
+  flex: 1;
+  min-width: 80px;
+  overflow: hidden;
+  white-space: nowrap;
+  text-overflow: ellipsis;
+  color: var(--text);
+}
+.assistant .paFocus button {
+  font-size: 12px;
+}
+.assistant .paForm textarea {
+  line-height: 1.55;
+  padding: 8px;
+  background: var(--bg);
+}
+.body header .projectChoice {
+  width: auto;
+  min-width: 90px;
+  max-width: 60%;
+  text-overflow: ellipsis;
+}

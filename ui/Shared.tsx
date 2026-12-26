@@ -2,6 +2,7 @@ import { useState, useRef, useEffect } from "react";
 import { LibraryImpact, type Impact } from "./LibraryImpact";
 import type { AgentRow, AgentProps } from "./Agents";
 import type { Profile, Step } from "./Workflow";
+import { AssistantSummary, type AssistantChange } from "./AssistantSummary";
 
 type Shared = {
   kind: "agent" | "savedStep";
@@ -15,9 +16,14 @@ export type Preview = {
   id: string;
   repo: string | null;
   impact: Impact;
-  change: Shared;
+  change: Shared | AssistantChange;
 };
-type Send = (path: string, data: unknown, done: (value: any) => void) => void;
+type Send = (
+  path: string,
+  data: unknown,
+  done: (value: any) => void,
+  conflict?: (reason: string) => void,
+) => void;
 
 export function useLibrary(
   send: Send,
@@ -25,15 +31,28 @@ export function useLibrary(
   error: string,
   signed: boolean | undefined,
   agents: AgentRow[],
+  project?: string,
 ) {
   const [item, open] = useState<{
     preview: Preview;
     done: () => void;
     undo: boolean;
+    cancel?: () => void;
+    conflict?: (reason: string) => void;
   }>();
+  const scoped = item?.preview.repo;
   useEffect(() => {
-    if (!signed) open(undefined);
-  }, [signed]);
+    if (!signed || (scoped && scoped !== project)) open(undefined);
+  }, [signed, scoped, project]);
+  function reviewAssistant(
+    preview: Preview,
+    done: () => void,
+    cancel: () => void,
+    conflict: (reason: string) => void,
+  ) {
+    if (!project || preview.repo !== project || !signed) return cancel();
+    open({ preview, done, cancel, conflict, undo: false });
+  }
   const shared: AgentProps["send"] = (path, body, done) => {
     const undo = path === "library/previous";
     const input = body as Omit<Shared, "kind">;
@@ -46,7 +65,7 @@ export function useLibrary(
       (preview) => open({ preview, done, undo }),
     );
   };
-  const modal = item && (
+  const modal = item && (!scoped || scoped === project) && (
     <ReviewDialog
       key={item.preview.id}
       agents={agents}
@@ -54,20 +73,29 @@ export function useLibrary(
       busy={busy}
       error={error}
       undo={item.undo}
-      cancel={() => open(undefined)}
+      cancel={() => {
+        open(undefined);
+        item.cancel?.();
+      }}
       apply={() =>
         send(
           "changes/apply",
-          { id: item.preview.id, acknowledge: true },
+          { id: item.preview.id, repo: item.preview.repo, acknowledge: true },
           () => {
             open(undefined);
             item.done();
           },
+          item.conflict
+            ? (reason) => {
+                open(undefined);
+                item.conflict?.(reason);
+              }
+            : undefined,
         )
       }
     />
   );
-  return { shared, modal };
+  return { shared, modal, reviewAssistant };
 }
 
 function ReviewDialog({
@@ -95,15 +123,25 @@ function ReviewDialog({
   }, []);
   const { change, impact } = preview;
   const title =
-    (undo
-      ? "Restore previous version of "
-      : change.agent || change.step
-        ? "Update "
-        : "Remove ") + change.name;
+    change.kind === "workflow"
+      ? change.version
+        ? "Update workflow"
+        : "Create workflow"
+      : change.kind === "project"
+        ? "Review project change"
+        : (undo
+            ? "Restore previous version of "
+            : change.agent || change.step
+              ? change.version
+                ? "Update "
+                : "Create "
+              : "Remove ") + change.name;
   return (
     <dialog
       className="changeDialog"
-      aria-label="Review library change"
+      aria-label={
+        preview.repo ? "Review assistant change" : "Review library change"
+      }
       ref={ref}
       onCancel={(e) => {
         e.preventDefault();
@@ -112,13 +150,24 @@ function ReviewDialog({
     >
       <LibraryImpact
         title={title}
+        repo={preview.repo}
+        kind={change.kind}
+        workflow={
+          change.kind === "workflow"
+            ? { version: change.version + 1, steps: change.flow.steps.length }
+            : undefined
+        }
         impact={impact}
         busy={busy}
         onCancel={cancel}
         onApply={apply}
       >
         {error && <p role="alert">{error}</p>}
-        <Definition change={change} agents={agents} />
+        {change.kind === "workflow" || change.kind === "project" ? (
+          <AssistantSummary change={change} impact={impact} />
+        ) : (
+          <Definition change={change} agents={agents} />
+        )}
       </LibraryImpact>
     </dialog>
   );

@@ -11,6 +11,7 @@ export type Impact = {
   warnings: string[];
   active: number;
   profiles: string[];
+  lists?: [string[], string[]];
 };
 
 const count = (n: number, one: string, many = one + "s") =>
@@ -22,6 +23,9 @@ const count = (n: number, one: string, many = one + "s") =>
  */
 export function LibraryImpact({
   title,
+  repo,
+  kind,
+  workflow,
   impact,
   busy,
   onApply,
@@ -29,6 +33,9 @@ export function LibraryImpact({
   children,
 }: {
   title: string;
+  repo?: string | null;
+  kind?: string;
+  workflow?: { version: number; steps: number };
   impact: Impact;
   busy: boolean;
   onApply: () => void;
@@ -40,7 +47,7 @@ export function LibraryImpact({
   const critical = impact.warnings.length > 0;
   const warned = impact.warnings.join("\n");
   useEffect(() => agree(false), [warned]);
-  const steps = impact.projects.reduce((n, p) => n + p.steps.length, 0);
+
   const trials = impact.projects.reduce((n, p) => n + p.trials.length, 0);
   const blocked = busy || (critical && !understood);
   return (
@@ -60,30 +67,25 @@ export function LibraryImpact({
     >
       <h2 id={heading}>{title}</h2>
       <p className="impactLead">
-        {impact.projects.length
-          ? "This will update " +
-            count(steps, "step") +
-            " in " +
-            count(impact.projects.length, "project") +
-            "." +
-            (trials
-              ? " " +
-                count(trials, "step needs", "steps need") +
-                " a new first result."
-              : "")
-          : "No saved workflow uses this definition."}
+        {repo && <span className="impactScope">{repo}</span>}
+        {kind === "project"
+          ? null
+          : workflow
+            ? (workflow.version === 1 ? "Creates" : "Saves") +
+              " workflow v" +
+              workflow.version +
+              " with " +
+              count(workflow.steps, "step") +
+              "."
+            : impact.projects.length
+              ? "Updates " + count(impact.projects.length, "workflow") + "."
+              : "No saved workflow uses this definition."}
+        {trials > 0 &&
+          " The first run of " +
+            count(trials, "step") +
+            " waits for your review before continuing."}
       </p>
       {children && <div className="impactChange">{children}</div>}
-      {critical && (
-        <section className="impactPart impactWarn">
-          <h3>Needs your attention</h3>
-          <ul>
-            {impact.warnings.map((warning, n) => (
-              <li key={n}>{warning}</li>
-            ))}
-          </ul>
-        </section>
-      )}
       {impact.projects.length > 0 && (
         <section className="impactPart">
           <h3>Workflows that change</h3>
@@ -124,25 +126,42 @@ export function LibraryImpact({
           </ul>
         </section>
       )}
-      <section className="impactPart">
-        <h3>Runs in progress</h3>
-        <p>
-          {impact.active
-            ? count(impact.active, "run") +
-              " in progress " +
-              (impact.active === 1 ? "keeps" : "keep") +
-              " the settings " +
-              (impact.active === 1 ? "it" : "they") +
-              " started with."
-            : "No runs are in progress."}
-        </p>
-      </section>
+      {impact.projects.length > 0 && (
+        <section className="impactPart">
+          <h3>Runs in progress</h3>
+          <p>
+            {impact.active
+              ? count(impact.active, "run") +
+                " in progress " +
+                (impact.active === 1 ? "keeps" : "keep") +
+                " the settings " +
+                (impact.active === 1 ? "it" : "they") +
+                " started with."
+              : "No runs are in progress."}
+          </p>
+        </section>
+      )}
       <div className="impactConfirm">
+        {critical && (
+          <section
+            className="impactPart impactWarn"
+            aria-label="Warnings"
+            tabIndex={0}
+          >
+            <h3>Needs your attention</h3>
+            <ul id={heading + "-warnings"}>
+              {impact.warnings.map((warning, n) => (
+                <li key={n}>{warning}</li>
+              ))}
+            </ul>
+          </section>
+        )}
         {critical && (
           <label className="impactAgree">
             <input
               type="checkbox"
               checked={understood}
+              aria-describedby={heading + "-warnings"}
               disabled={busy}
               onChange={(e) => agree(e.target.checked)}
             />

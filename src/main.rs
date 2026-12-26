@@ -203,7 +203,11 @@ async fn main() -> std::io::Result<()> {
         .route("/api/v1/projects", post(projects::save))
         .route(
             "/api/v1/projects/{owner}/{project}/assistant",
-            post(assistant::respond),
+            get(assistant::pending).post(assistant::respond),
+        )
+        .route(
+            "/api/v1/projects/{owner}/{project}/assistant/stop",
+            post(assistant::stop),
         )
         .route("/api/v1/projects/drafts", post(projects::drafts))
         .route("/api/v1/policy", post(api::policy))
