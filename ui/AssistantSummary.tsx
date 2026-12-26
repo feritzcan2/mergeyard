@@ -1,6 +1,6 @@
 import { mergeTriggers } from "./WorkflowMap";
 import type { Impact } from "./LibraryImpact";
-import { rulesText, kinds, type Graph } from "./Workflow";
+import { rulesText, kinds, type Graph, type Step } from "./Workflow";
 
 type Operation =
   | { type: "automation"; watch: boolean; publish: boolean }
@@ -13,6 +13,56 @@ type Operation =
 export type AssistantChange =
   | { kind: "workflow"; version: number; flow: Graph }
   | { kind: "project"; operation: Operation };
+
+type PlanStep = Step & {
+  branches?: string[];
+  join?: string;
+  outputs?: Record<string, string>;
+  subflow?: { name: string; version: number; instance: string; source: string };
+};
+
+// An omitted route inside a parallel branch returns to its innermost join.
+function destinations(steps: PlanStep[]) {
+  const byId = new Map(steps.map((step) => [step.id, step]));
+  const joins = new Map<string, string>();
+  const name = (id?: string | null) =>
+    id ? (byId.get(id)?.name ?? id) : "End";
+  function walk(id: string | null | undefined, join: string) {
+    if (!id || id === join || joins.has(id)) return;
+    const step = byId.get(id);
+    if (!step) return;
+    joins.set(id, join);
+    if (step.join) {
+      walk(step.join, join);
+    } else {
+      walk(step.yes, join);
+      walk(step.no, join);
+      walk(step.retry?.target, join);
+    }
+  }
+  for (const step of steps)
+    if (step.join)
+      for (const branch of step.branches ?? []) walk(branch, step.join);
+
+  function routes(step: PlanStep) {
+    if (step.branches?.length)
+      return (
+        "In parallel · " +
+        step.branches.map(name).join(", ") +
+        " · Join at " +
+        name(step.join)
+      );
+    const join = joins.get(step.id);
+    const next = (id: string | null) =>
+      id ? name(id) : join ? "Join at " + name(join) : "End";
+    if (["wait", "notify", "proposal"].includes(step.agent))
+      return "Next → " + next(step.yes);
+    if (!step.yes && !step.no)
+      return join ? "Join at " + name(join) : "Ends here";
+    return "Yes → " + next(step.yes) + " · No → " + next(step.no);
+  }
+  return { name, routes };
+}
 
 function ProjectAction({
   op,
@@ -85,10 +135,10 @@ export function AssistantSummary({
 }) {
   if (change.kind === "project")
     return <ProjectAction op={change.operation} lists={impact.lists} />;
-  const { steps, entry } = change.flow;
+  const { entry } = change.flow;
+  const steps: PlanStep[] = change.flow.steps;
   const merges = mergeTriggers(change.flow);
-  const name = (id?: string | null) =>
-    steps.find((s) => s.id === id)?.name ?? "End";
+  const { name, routes } = destinations(steps);
   return (
     <>
       <b>Proposed workflow v{change.version + 1}</b>
@@ -120,6 +170,11 @@ export function AssistantSummary({
               Linked to {s.origin.name} v{s.origin.version}
             </p>
           )}
+          {s.subflow && (
+            <p>
+              Subflow · {s.subflow.name} v{s.subflow.version}
+            </p>
+          )}
           {s.instructions && <pre>{s.instructions}</pre>}
           {s.criteria && <p>Yes when · {s.criteria}</p>}
           {s.path && <p>Source · {s.path}</p>}
@@ -140,6 +195,14 @@ export function AssistantSummary({
           {s.inputs?.length ? (
             <p>Inputs · {s.inputs.map(name).join(", ")}</p>
           ) : null}
+          {s.outputs && Object.keys(s.outputs).length > 0 && (
+            <p>
+              Outputs ·{" "}
+              {Object.entries(s.outputs)
+                .map(([field, type]) => field + " (" + type + ")")
+                .join(", ")}
+            </p>
+          )}
           {s.exclusive && <p>Uses the whole runner</p>}
           {s.publish && <p>May post a GitHub review</p>}
           {s.retry && (
@@ -147,13 +210,7 @@ export function AssistantSummary({
               On No, retry via {name(s.retry.target)} up to {s.retry.limit}×
             </p>
           )}
-          <small>
-            {s.agent === "wait"
-              ? "Next → " + name(s.yes)
-              : s.yes || s.no
-                ? "Yes → " + name(s.yes) + " · No → " + name(s.no)
-                : "Ends here"}
-          </small>
+          <small>{routes(s)}</small>
         </div>
       ))}
     </>

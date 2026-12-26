@@ -88,6 +88,12 @@ aside nav .draftDot {
   background: none;
   color: var(--muted);
 }
+.assistant .paHead .paNew {
+  width: auto;
+  padding: 0 6px;
+  font-size: 12px;
+  color: var(--text);
+}
 .assistant .paHead button:hover {
   background: var(--pressed, rgba(255, 255, 255, 0.09));
   color: var(--text);
@@ -131,17 +137,17 @@ aside nav .draftDot {
   border-left: 2px solid var(--line);
   color: var(--muted);
 }
-.assistant .paPlan {
-  margin: 0 0 12px;
-}
 .assistant .paPlan button {
   margin: 0;
+  padding-inline: 8px;
 }
 .assistant .paLog [role="alert"] {
   margin: 0 0 4px;
 }
 .assistant .paForm {
   flex: none;
+  max-height: 65%;
+  overflow: auto;
   display: block;
   margin: 0;
   padding: 10px 16px 12px;
@@ -162,13 +168,19 @@ aside nav .draftDot {
   gap: 12px;
   margin-top: 8px;
 }
-.assistant .paSend p {
+.assistant .paContext {
   flex: 1;
   min-width: 0;
+}
+.assistant .paContext summary,
+.assistant .paContext p {
   margin: 0;
   font-size: 11px;
   line-height: 1.4;
-  color: var(--muted);
+}
+.assistant .paContext p {
+  margin-top: 6px;
+  font-size: 12px;
 }
 .assistant .paSend button {
   flex: none;
@@ -207,11 +219,23 @@ aside nav .draftDot {
   gap: 8px;
   margin: 0 0 10px;
 }
-.assistant .paNames {
-  width: 100%;
+.assistant .paPlan {
+  border-block: 1px solid var(--line);
+  padding-block: 12px;
   overflow-wrap: anywhere;
-  color: var(--text);
-  line-height: 1.45;
+}
+.assistant .paPlan ul {
+  width: 100%;
+  margin: 0;
+  padding: 0;
+  list-style: none;
+}
+.assistant .paPlan li + li {
+  margin-top: 4px;
+}
+.assistant .paPlan .paReason {
+  color: var(--warn);
+  font-size: 12px;
 }
 .assistant .paResume {
   display: grid;
@@ -227,6 +251,7 @@ aside nav .draftDot {
   overflow-wrap: anywhere;
 }
 .assistant .paPlan small {
+  display: block;
   overflow-wrap: anywhere;
   width: 100%;
 }

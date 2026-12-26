@@ -8,7 +8,7 @@ import {
   type AssistantPlan,
   type Selection,
 } from "./ProjectAssistant";
-import { useLibrary, SavedSteps } from "./Shared";
+import { useLibrary, SavedSteps, workflowDraft } from "./Shared";
 import { TrialReview } from "./TrialReview";
 import { DraftPolicy } from "./DraftPolicy";
 import { Agents, type AgentRow } from "./Agents";
@@ -257,9 +257,7 @@ function App() {
   const returnTo = useRef<HTMLElement | null>(null);
   const workflowProject =
     page === 4 && snapshot?.me.role === "admin"
-      ? filter
-        ? snapshot.projects.find((p) => p.repo === filter)
-        : snapshot.projects[0]
+      ? snapshot.projects.find((p) => p.repo === filter)
       : undefined;
   const assistantRepo = workflowProject?.repo ?? assistantTarget;
   const accountPanel =
@@ -292,9 +290,9 @@ function App() {
     setProposal(undefined);
   }, [assistantRepo, snapshot?.me.device]);
   const draft =
-    proposal?.repo === workflowProject?.repo &&
-    proposal?.change.kind === "workflow"
-      ? proposal.change
+    proposal?.repo === assistantRepo &&
+    (page !== 4 || workflowProject || (!filter && assistantRepo === WORKSPACE))
+      ? workflowDraft(proposal)
       : undefined;
   useEffect(() => {
     setCompare(false);
@@ -453,9 +451,10 @@ function App() {
       const allowed = snapshot.me.role === "admin" || r.page < 3;
       const project =
         r.repo && snapshot.projects.find((p) => p.repo === r.repo)?.repo;
+      const workspace = r.page === 4 && r.repo === WORKSPACE;
       const missing =
         r.unresolved ||
-        (!!r.repo && !project) ||
+        (!!r.repo && !project && !workspace) ||
         (!!r.run && !snapshot.runs.some((x) => x.id === r.run));
       setError(
         !allowed
@@ -467,10 +466,14 @@ function App() {
       setPage(allowed ? r.page : 0);
       select(!missing && allowed ? r.run : undefined);
       setFilter(
-        allowed && r.page === 4
+        allowed && r.page === 4 && !workspace
           ? (r.repo ?? snapshot.projects[0]?.repo ?? "")
           : project || "",
       );
+      if (allowed && workspace) {
+        setAssistantTarget(WORKSPACE);
+        setDiscuss(true);
+      }
       setInvite("");
       open(false);
       if (
@@ -533,7 +536,8 @@ function App() {
   const admin = snapshot.me.role === "admin";
   const current = runs.find((r) => r.id === selected);
   function showFlow(project: string) {
-    setFilter(project);
+    const workspace = project === WORKSPACE;
+    setFilter(workspace ? "" : project);
     setError("");
     setInvite("");
     select(undefined);
@@ -541,10 +545,13 @@ function App() {
     history.pushState(
       null,
       "",
-      "#/projects/" + encodeURIComponent(project) + "/workflow",
+      workspace
+        ? "#/workflow?project=" + encodeURIComponent(WORKSPACE)
+        : "#/projects/" + encodeURIComponent(project) + "/workflow",
     );
   }
   const go = (n: number) => {
+    if (n === 4 && draft) return showFlow(assistantRepo);
     if (n === 4 && projects.length)
       return showFlow(
         projects.find((p) => p.repo === filter)?.repo || projects[0].repo,
@@ -701,7 +708,7 @@ function App() {
           0: admin ? runs.filter((r) => r.state === "Trial ready").length : 0,
           1: problems.length,
         }}
-        draft={proposal?.change.kind === "workflow"}
+        draft={!!draft}
         connected={connected}
         signOut={() => send("logout", {}, () => setSigned(false))}
       />
@@ -1574,43 +1581,60 @@ function App() {
         )}
         {page === 4 && admin && (
           <div className="workflows">
-            {!projects.length && (
+            {!workflowProject && !draft && (
               <div className="empty">
-                <h1>Create a project first</h1>
+                <h1>
+                  {projects.length
+                    ? "Choose a project"
+                    : "Plan your first workflow"}
+                </h1>
+                <p>
+                  Ask Assistant to draft a project and workflow, or open
+                  Projects to get started.
+                </p>
+                {!discuss && (
+                  <button onClick={() => setDiscuss(true)}>
+                    Open assistant
+                  </button>
+                )}
                 <button onClick={() => go(2)}>Open Projects</button>
               </div>
             )}
-            {workflowProject && draft && (
+            {draft && (
               <>
-                <div className="wfCompare">
-                  <div role="group" aria-label="Compare workflow">
-                    <button
-                      aria-pressed={!compare}
-                      onClick={() => setCompare(false)}
-                    >
-                      Draft
-                    </button>
-                    <button
-                      aria-pressed={compare}
-                      onClick={() => setCompare(true)}
-                    >
-                      Saved{" "}
-                      {workflowProject.workflow
-                        ? "v" + workflowProject.workflow
-                        : ""}
-                    </button>
+                {(workflowProject || !discuss) && (
+                  <div className="wfCompare">
+                    {workflowProject && (
+                      <div role="group" aria-label="Compare workflow">
+                        <button
+                          aria-pressed={!compare}
+                          onClick={() => setCompare(false)}
+                        >
+                          Draft
+                        </button>
+                        <button
+                          aria-pressed={compare}
+                          onClick={() => setCompare(true)}
+                        >
+                          Saved{" "}
+                          {workflowProject.workflow
+                            ? "v" + workflowProject.workflow
+                            : ""}
+                        </button>
+                      </div>
+                    )}
+                    {!discuss && (
+                      <button onClick={() => setDiscuss(true)}>
+                        Continue conversation
+                      </button>
+                    )}
                   </div>
-                  {!discuss && (
-                    <button onClick={() => setDiscuss(true)}>
-                      Continue conversation
-                    </button>
-                  )}
-                </div>
-                {!compare && (
+                )}
+                {(!workflowProject || !compare) && (
                   <WorkflowDraft
                     flow={draft.flow}
                     version={draft.version}
-                    repo={workflowProject.repo}
+                    repo={proposal?.target ?? assistantRepo}
                     discuss={(step, name, trigger) => {
                       setFocus({
                         repo: assistantRepo,
@@ -1778,25 +1802,18 @@ function App() {
             setError(notice ?? "");
           }}
           changed={setProposal}
-          onWorkflow={!!workflowProject}
-          showDraft={() => {
-            if (!workflowProject && assistantRepo !== WORKSPACE)
+          onWorkflow={page === 4 && !!draft && !compare}
+          showDraft={(openMap) => {
+            if (page !== 4 || route(location.hash).repo !== assistantRepo)
               showFlow(assistantRepo);
             setCompare(false);
-            if (window.matchMedia("(max-width: 900px)").matches)
+            if (openMap && window.matchMedia("(max-width: 900px)").matches)
               setDiscuss(false);
           }}
           hidden={!discuss || Boolean(current)}
           focus={focus?.repo === assistantRepo ? focus : undefined}
           clear={() => setFocus(undefined)}
           expired={() => setSigned(false)}
-          discard={(preview, done) =>
-            send(
-              "changes/discard",
-              { repo: assistantRepo, id: preview.id },
-              done,
-            )
-          }
           close={() => {
             setDiscuss(false);
             requestAnimationFrame(() =>
