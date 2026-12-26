@@ -147,6 +147,7 @@ async fn main() -> std::io::Result<()> {
     let router = Router::new()
         .route("/api/v1/snapshot", get(api::snapshot))
         .route("/api/v1/events", get(api::events))
+        .route("/api/v1/runs/{id}/decision", post(api::decision))
         .route("/api/v1/policy", post(api::policy))
         .route("/api/v1/trials", post(api::trial))
         .route("/api/v1/runs/{id}/cancel", post(api::cancel))

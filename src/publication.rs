@@ -37,7 +37,29 @@ impl Store {
             return Ok(false);
         }
         tx.execute("INSERT INTO policies(repo,enabled) VALUES(?,?) ON CONFLICT(repo) DO UPDATE SET enabled=excluded.enabled,seeded=CASE WHEN enabled=excluded.enabled THEN seeded ELSE 0 END,version=version+1,error=NULL",params![p.repo,p.watch])?;
+        tx.execute("UPDATE runs SET state='Superseded' WHERE repo=? AND id IN (SELECT run FROM automatic) AND state IN ('Queued','Preparing','Reviewing')",[&p.repo])?;
         tx.execute("INSERT INTO events(run) VALUES(NULL)", [])?;
+        tx.commit()?;
+        Ok(true)
+    }
+    pub fn decide(&self, id: i64, decision: &str) -> Result<bool> {
+        let mut db = self.0.lock().unwrap();
+        let tx = db.transaction()?;
+        let count=match decision{
+           "delivered"=>tx.execute("UPDATE effects SET state='Confirmed' WHERE run=? AND state='Uncertain'",[id])?,
+           "retry"=>tx.execute("UPDATE effects SET state=CASE state WHEN 'Uncertain' THEN 'Recheck' ELSE 'Pending' END WHERE run=? AND state IN ('Uncertain','Failed')",[id])?,
+           "resume"=>tx.execute("UPDATE runs SET state='Queued',result=NULL WHERE id=? AND state='Blocked' AND EXISTS (SELECT 1 FROM automatic a JOIN policies p ON p.repo=runs.repo WHERE a.run=runs.id AND p.enabled AND p.version=a.version)",[id])?,
+           _=>0,
+        };
+        if count == 0 {
+            return Ok(false);
+        }
+        tx.execute(
+            "INSERT INTO decisions(run,decision) VALUES(?,?)",
+            params![id, decision],
+        )?;
+        tx.execute("DELETE FROM problems WHERE run=?", [id])?;
+        tx.execute("INSERT INTO events(run) VALUES(?)", [id])?;
         tx.commit()?;
         Ok(true)
     }
@@ -101,7 +123,7 @@ impl Store {
     }
     fn pending(&self) -> Result<Vec<Effect>> {
         let db = self.0.lock().unwrap();
-        db.prepare("SELECT run,repo,number,sha,base,result,marker,e.state FROM effects e JOIN runs r ON r.id=run JOIN automatic USING(run) WHERE e.state IN ('Pending','Sending') ORDER BY run")?.query_map([],|r|Ok(Effect{run:r.get(0)?,repo:r.get(1)?,number:r.get(2)?,sha:r.get(3)?,base:r.get(4)?,text:r.get(5)?,marker:r.get(6)?,state:r.get(7)?}))?.collect()
+        db.prepare("SELECT run,repo,number,sha,base,result,marker,e.state FROM effects e JOIN runs r ON r.id=run JOIN automatic USING(run) WHERE e.state IN ('Pending','Sending','Recheck') ORDER BY run")?.query_map([],|r|Ok(Effect{run:r.get(0)?,repo:r.get(1)?,number:r.get(2)?,sha:r.get(3)?,base:r.get(4)?,text:r.get(5)?,marker:r.get(6)?,state:r.get(7)?}))?.collect()
     }
     fn sending(&self, id: i64) -> Result<bool> {
         Ok(self.0.lock().unwrap().execute("UPDATE effects SET state='Sending' WHERE run=? AND state='Pending' AND EXISTS (SELECT 1 FROM automatic a JOIN runs r ON r.id=a.run JOIN projects p USING(repo) JOIN policies w USING(repo) WHERE a.run=? AND a.publish AND p.publish AND w.enabled AND a.version=w.version)",params![id,id])?==1)
@@ -114,7 +136,7 @@ impl Store {
             params![state, remote, id],
         )?;
         if state == "Uncertain" || state == "Failed" {
-            tx.execute("INSERT OR REPLACE INTO problems(repo,code,detail,run) SELECT repo,'publication-'||id,?,id FROM runs WHERE id=?",params![if state=="Uncertain"{"Comment delivery is uncertain. Check the PR before taking action."}else{"Could not verify GitHub access before publishing. No comment was sent."},id])?;
+            tx.execute("INSERT OR REPLACE INTO problems(repo,code,detail,run) SELECT repo,'publication-'||id,?,id FROM runs WHERE id=?",params![if state=="Uncertain"{"Comment delivery is uncertain. Check the PR before taking action."}else{"GitHub could not accept this review. Check PR permissions before retrying."},id])?;
         }
         tx.execute("INSERT INTO events(run) VALUES(?)", [id])?;
         tx.commit()
@@ -124,6 +146,8 @@ fn safe_body(text: &str) -> String {
     text.chars()
         .take(12000)
         .map(|c| match c {
+            '#' => '＃',
+            ':' => '：',
             '@' => '＠',
             '`' => 'ˋ',
             '~' => '～',
@@ -136,7 +160,7 @@ fn safe_body(text: &str) -> String {
         .collect()
 }
 async fn publish(client: &Client, db: &Store, e: Effect) -> Result<()> {
-    let uncertain = e.state == "Sending";
+    let uncertain = e.state != "Pending";
     let Some(token) = setting("MERGEON_GITHUB_TOKEN") else {
         return db.settle(e.run, if uncertain { "Uncertain" } else { "Failed" }, None);
     };
@@ -169,20 +193,31 @@ async fn publish(client: &Client, db: &Store, e: Effect) -> Result<()> {
                 })
                 .filter_map(|c| c["id"].as_u64())
                 .collect::<Vec<_>>();
+            if ids.is_empty() && items.len() < 100 && e.state == "Recheck" {
+                return db.settle(e.run, "Pending", None);
+            }
             if ids.len() == 1 {
                 return db.settle(e.run, "Published", Some(ids[0]));
             }
         }
         return db.settle(e.run, "Uncertain", None);
     }
-    let Ok(pr) = read(
-        client
-            .get(format!("{url}/pulls/{}", e.number))
-            .bearer_auth(&token),
-        GITHUB,
-    )
-    .await
-    else {
+    let mut latest = None;
+    for delay in [0, 1, 3] {
+        tokio::time::sleep(Duration::from_secs(delay)).await;
+        latest = read(
+            client
+                .get(format!("{url}/pulls/{}", e.number))
+                .bearer_auth(&token),
+            GITHUB,
+        )
+        .await
+        .ok();
+        if latest.is_some() {
+            break;
+        }
+    }
+    let Some(pr) = latest else {
         return db.settle(e.run, "Failed", None);
     };
     if pr["state"] != "open"
@@ -199,17 +234,21 @@ async fn publish(client: &Client, db: &Store, e: Effect) -> Result<()> {
         safe_body(&e.text),
         e.marker
     );
-    if let Ok(result) = read(
-        client
-            .post(comments)
-            .bearer_auth(token)
-            .json(&json!({"body":body,"event":"COMMENT","commit_id":e.sha})),
-        GITHUB,
-    )
-    .await
-        && let Some(id) = result["id"].as_u64()
+    if let Ok(response) = client
+        .post(comments)
+        .bearer_auth(token)
+        .json(&json!({"body":body,"event":"COMMENT","commit_id":e.sha}))
+        .send()
+        .await
     {
-        db.settle(e.run, "Published", Some(id))?
+        if matches!(response.status().as_u16(), 401 | 403 | 404 | 422 | 429) {
+            db.settle(e.run, "Failed", None)?;
+        } else if response.status().is_success()
+            && let Ok(result) = response.json::<Value>().await
+            && let Some(id) = result["id"].as_u64()
+        {
+            db.settle(e.run, "Published", Some(id))?;
+        }
     }
     Ok(())
 }

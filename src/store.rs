@@ -51,7 +51,10 @@ impl Store {
           CREATE TABLE IF NOT EXISTS events(seq INTEGER PRIMARY KEY AUTOINCREMENT,run INTEGER,created INTEGER NOT NULL DEFAULT(unixepoch()));
           CREATE TRIGGER IF NOT EXISTS added AFTER INSERT ON runs BEGIN INSERT INTO events(run) VALUES(new.id); END;
           CREATE TRIGGER IF NOT EXISTS changed AFTER UPDATE ON runs BEGIN INSERT INTO events(run) VALUES(new.id); END;
-          PRAGMA user_version=1; UPDATE runs SET state='Interrupted',result='Service restarted. Retry this review.' WHERE state IN ('Preparing','Reviewing');")?;
+          PRAGMA user_version=1;
+          CREATE TABLE IF NOT EXISTS decisions(id INTEGER PRIMARY KEY,run INTEGER,decision TEXT,created INTEGER DEFAULT(unixepoch()));
+          UPDATE runs SET state='Queued' WHERE state IN ('Preparing','Reviewing') AND id IN (SELECT run FROM automatic);
+           UPDATE runs SET state='Interrupted',result='Service restarted. Retry this review.' WHERE state IN ('Preparing','Reviewing');")?;
         Ok(Self(Arc::new(Mutex::new(db))))
     }
     pub fn enqueue(&self, trial: &Trial) -> Result<Option<i64>> {
@@ -113,9 +116,10 @@ impl Store {
             tx.execute("INSERT INTO effects(run,marker,state) SELECT run,?,'Pending' FROM automatic WHERE run=? AND publish",params![format!("<!-- mergeon:{} -->",uuid::Uuid::new_v4()),job.id])?;
         }
         if let Err((code, detail)) = outcome {
+            if code=="stale" && tx.execute("UPDATE runs SET state='Superseded' WHERE id=? AND id IN (SELECT run FROM automatic)",[job.id])?>0{return tx.commit()}
             tx.execute("INSERT INTO problems(repo,code,detail,run) VALUES(?,?,?,?) ON CONFLICT(repo,code) DO UPDATE SET hits=hits+1,run=excluded.run,detail=excluded.detail",params![job.repo,format!("{code}-{}",job.number),detail,job.id])?;
         } else {
-            tx.execute("DELETE FROM problems WHERE repo=? AND code NOT LIKE 'publication-%' AND run IN (SELECT id FROM runs WHERE number=? AND id<?)",params![job.repo,job.number,job.id])?;
+            tx.execute("DELETE FROM problems WHERE repo=? AND code NOT LIKE 'publication-%' AND run IN (SELECT id FROM runs WHERE number=? AND id<=?)",params![job.repo,job.number,job.id])?;
         }
         tx.commit()
     }
@@ -151,7 +155,7 @@ impl Store {
             json!({"cursor":db.query_row("SELECT coalesce(max(seq),0) FROM events",[],|r|r.get::<_,i64>(0))?,
          "projects":query("SELECT repo,publish,enabled,seeded,error FROM projects LEFT JOIN policies USING(repo) ORDER BY repo")?,
          "runs":query("SELECT id,repo,number,title,sha,state,result,created,updated,(SELECT state FROM effects WHERE run=id) AS delivery,EXISTS(SELECT 1 FROM automatic WHERE run=id) AS automatic FROM runs ORDER BY id DESC LIMIT 200")?,
-         "problems":query("SELECT p.*,r.number FROM problems p JOIN runs r ON r.id=p.run ORDER BY run DESC")?}),
+         "problems":query("SELECT p.*,r.number,EXISTS(SELECT 1 FROM automatic WHERE run=r.id) AS automatic,(SELECT state FROM effects WHERE run=r.id) AS delivery FROM problems p JOIN runs r ON r.id=p.run ORDER BY run DESC")?}),
         )
     }
 }

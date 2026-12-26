@@ -70,3 +70,17 @@ pub async fn policy(
         _ => StatusCode::INTERNAL_SERVER_ERROR,
     }
 }
+pub async fn decision(
+    State(app): State<App>,
+    Path(id): Path<i64>,
+    Json(data): Json<Value>,
+) -> StatusCode {
+    match app
+        .db
+        .decide(id, data["decision"].as_str().unwrap_or_default())
+    {
+        Ok(true) => StatusCode::NO_CONTENT,
+        Ok(false) => StatusCode::CONFLICT,
+        _ => StatusCode::INTERNAL_SERVER_ERROR,
+    }
+}

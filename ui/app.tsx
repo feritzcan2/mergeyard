@@ -19,6 +19,8 @@ type Run = {
   sha: string | null;
 };
 type Problem = {
+  automatic: number;
+  delivery: string | null;
   repo: string;
   number: number;
   code: string;
@@ -301,10 +303,44 @@ function App() {
                     {p.hits === 1 ? "" : "s"}
                   </small>
                 </div>
-                <button onClick={() => start(p.repo, String(p.number))}>
-                  <Icon n={6} />
-                  Retry trial
-                </button>
+                {p.automatic ? (
+                  <>
+                    {p.delivery === "Uncertain" && (
+                      <button
+                        onClick={() =>
+                          send(
+                            "runs/" + p.run + "/decision",
+                            { decision: "delivered" },
+                            () => {},
+                          )
+                        }
+                      >
+                        Mark delivered
+                      </button>
+                    )}
+                    <button
+                      onClick={() => {
+                        if (
+                          confirm(
+                            "Check the PR first. Retry this automatic run with its publishing permissions?",
+                          )
+                        )
+                          send(
+                            "runs/" + p.run + "/decision",
+                            { decision: p.delivery ? "retry" : "resume" },
+                            () => {},
+                          );
+                      }}
+                    >
+                      Retry automatic run
+                    </button>
+                  </>
+                ) : (
+                  <button onClick={() => start(p.repo, String(p.number))}>
+                    <Icon n={6} />
+                    Retry trial
+                  </button>
+                )}
               </article>
             ))
           ) : (

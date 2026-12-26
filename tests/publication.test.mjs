@@ -8,7 +8,8 @@ test("P03 P09 — opt-in, restart after posting, cancellation and head race", as
   let head = "old",
     pending = false,
     change = false,
-    posts = [];
+    posts = [],
+    lost = 0;
   const mock = createServer(async (req, res) => {
     res.setHeader("content-type", "application/json");
     const pr = {
@@ -34,10 +35,25 @@ test("P03 P09 — opt-in, restart after posting, cancellation and head race", as
       if (req.method === "GET") return send(posts);
       let raw = "";
       for await (const part of req) raw += part;
+      if (head === "lost") {
+        lost++;
+        res.destroy();
+        return;
+      }
       posts.push({ ...JSON.parse(raw), id: 5, user: { id: 42 } });
       return; // simulate a lost response after the remote mutation
     }
-    if (req.url.includes("/pulls?")) return send([pr]);
+    if (req.url.includes("/pulls?"))
+      return send([
+        pr,
+        { ...pr, number: 8, head: { ...pr.head, sha: "initial" } },
+        { ...pr, number: 9, draft: true },
+        {
+          ...pr,
+          number: 10,
+          head: { ...pr.head, repo: { full_name: "fork/repo" } },
+        },
+      ]);
     if (req.url.includes("/files"))
       return send([{ filename: "a", patch: "+a" }, { filename: "binary" }]);
     send(pr);
@@ -96,7 +112,22 @@ test("P03 P09 — opt-in, restart after posting, cancellation and head race", as
   pending = false;
   change = true;
   head = "fourth";
-  await wait((s) => s.runs[0].state === "Blocked");
+  await wait((s) => s.runs[0].state === "Superseded");
+  change = false;
+  await send("policy", { repo, watch: true, publish: false });
+  head = "private";
+  await wait((s) => s.runs[0].sha === "private" && s.runs[0].state === "Done");
+  assert.equal(posts.length, 1);
+  await send("policy", { repo, watch: true, publish: true });
+  head = "lost";
+  const unresolved = await wait((s) => s.runs[0].delivery === "Uncertain");
+  assert.equal(unresolved.problems.length, 1);
+  await delay(1200);
+  assert.equal(lost, 1);
+  await send("runs/" + unresolved.runs[0].id + "/decision", {
+    decision: "delivered",
+  });
+  await wait((s) => s.problems.length === 0);
   await send("policy", { repo, watch: false, publish: false });
   assert.equal(posts.length, 1);
 });
