@@ -1,9 +1,11 @@
 //! A model may request scoped reads or propose edits. Only the server selects
 //! application data and only a separate human approval may commit a proposal.
+mod chat;
 mod context;
 mod intent;
 mod sequence;
 pub(crate) mod workspace;
+pub(crate) use context::mask;
 pub(crate) use sequence::following;
 pub(crate) use workspace::WORKSPACE;
 pub(crate) mod project;
@@ -89,7 +91,7 @@ impl Answer {
     }
 }
 
-// In-memory only. GET exposes the opaque thread and preview, never the history.
+// The active part of a conversation. `chat` keeps its exchanges for later.
 pub struct Conversation {
     thread: String,
     expires: Instant,
@@ -116,10 +118,10 @@ impl Conversations {
         self.0.lock()
     }
 }
-impl Default for Conversations {
-    fn default() -> Self {
-        // Expiry is enforced on access. Also drop idle histories if nobody
-        // sends another message for the rest of the server's lifetime.
+impl Conversations {
+    pub fn new(db: crate::store::Store) -> Self {
+        // Expiry is enforced on access. Also drop idle and expired histories
+        // if nobody sends another message.
         let conversations = Self(Arc::default());
         let weak = Arc::downgrade(&conversations.0);
         tokio::spawn(async move {
@@ -130,10 +132,21 @@ impl Default for Conversations {
                 };
                 let now = Instant::now();
                 active.lock().unwrap().retain(|_, t| t.expires > now);
+                let _ = chat::expire(&db.0.lock().unwrap());
             }
         });
         conversations
     }
+}
+// Bring back a saved conversation that is not active.
+fn revive(threads: &mut Threads, db: &Connection, key: &(String, String)) -> Result<()> {
+    if threads.get(key).is_none_or(|t| t.expires <= Instant::now()) {
+        threads.remove(key);
+        if let Some(saved) = chat::load(db, &key.0, &key.1)? {
+            threads.insert(key.clone(), saved);
+        }
+    }
+    Ok(())
 }
 
 pub(crate) struct Scope {
@@ -249,7 +262,7 @@ async fn server_reply(message: &str, data: &str) -> Result<String> {
         })
 }
 
-// Recover only this device's pending change, never its conversation text.
+// Recover only this device's own conversation and pending change.
 pub async fn pending(
     State(app): State<App>,
     Extension(actor): Extension<Access>,
@@ -278,6 +291,7 @@ fn current(app: &App, device: String, repo: String, stop: Option<Stop>) -> Resul
     let tx = db.transaction()?;
     changes::verify_admin(&tx, &device)?;
     let mut scope = Scope::capture(&tx, &repo)?;
+    revive(&mut threads, &tx, &(device.clone(), repo.clone()))?;
     let now = Instant::now();
     let drafts = app.previews.lock().unwrap();
     if let Some(Stop::Reset { thread }) = &stop {
@@ -295,6 +309,8 @@ fn current(app: &App, device: String, repo: String, stop: Option<Stop>) -> Resul
             ));
         }
         threads.remove(&key);
+        chat::remove(&tx, &key.0, thread)?;
+        tx.commit()?;
         return Ok(Json(json!({})));
     }
     let mut response = json!({});
@@ -338,6 +354,8 @@ fn current(app: &App, device: String, repo: String, stop: Option<Stop>) -> Resul
         .map(changes::Pending::response);
     response["thread"] = json!(thread.thread);
     response["preview"] = json!(preview);
+    let secrets = connections::secrets();
+    response["history"] = json!(chat::shown(&tx, &thread.thread, &secrets)?);
     Ok(Json(response))
 }
 
@@ -406,6 +424,9 @@ pub async fn respond(
         let mut threads = app.conversations.lock().unwrap();
         let now = Instant::now();
         threads.retain(|_, t| t.expires > now);
+        if input.thread.is_some() {
+            revive(&mut threads, &app.db.0.lock().unwrap(), &key)?;
+        }
         let k = (actor.device.clone(), Some(repo.clone()));
         let mut pending = app.previews.lock().unwrap();
         if input.prior.is_none()
@@ -488,6 +509,14 @@ pub async fn respond(
         ));
     }
     scope.personal = personal;
+    let mut held = chat::Held::take(
+        &app.db.0.lock().unwrap(),
+        &actor.device,
+        &scope.thread,
+        scope.personal.as_ref(),
+    )?;
+    // A session remembers more than the recent exchanges.
+    scope.read_diagnostics |= held.diagnostics();
     let turn = context::Turn {
         app: &app,
         key: &key,
@@ -500,7 +529,7 @@ pub async fn respond(
     let (answer, read_diagnostics) = tokio::select! {
         biased;
         problem = turn.stopped() => return Err(problem),
-        result = turn.ask(&scope, &input, draft, &secrets) => result?,
+        result = turn.ask(&scope, &input, draft, &secrets, &mut held) => result?,
     };
     scope.read_diagnostics |= read_diagnostics;
     let (mut reply, actions) = answer.into_parts()?;
@@ -531,6 +560,7 @@ pub async fn respond(
     changes::verify_admin(&app.db.0.lock().unwrap(), &actor.device)?;
     let reply = context::mask(&reply, &secrets);
     let mut response = json!({"thread":thread.thread,"reply":reply});
+    let saw_diagnostics = scope.read_diagnostics;
     if let Some(change) = suggestion {
         turn.check_prior(&scope, input.prior.as_deref())?;
         response["preview"] =
@@ -547,15 +577,23 @@ pub async fn respond(
     }
     // Local displays can include member names, connection status or records
     // outside the provider's read vocabulary. Keep their contents local.
-    thread.history.push(
-        &input.message,
-        if local_display {
-            "Summary displayed locally."
-        } else {
-            &reply
+    let shared = local_display.then_some("Summary displayed locally.");
+    chat::save(
+        &mut app.db.0.lock().unwrap(),
+        &key.1,
+        &thread.thread,
+        &chat::Exchange {
+            message: &input.message,
+            reply: &reply,
+            shared,
+            diagnostics: read_diagnostics,
         },
-        read_diagnostics,
-    );
+        held,
+        saw_diagnostics,
+    )?;
+    thread
+        .history
+        .push(&input.message, shared.unwrap_or(&reply), read_diagnostics);
     thread.expires = Instant::now() + SESSION_DURATION;
     Ok(Json(response))
 }
@@ -591,6 +629,23 @@ pub fn workflow_change(
             "Check this workflow's version, linked steps, agents and project permissions.",
         ));
     }
+    if old.as_ref().is_some_and(|old| json!(old) == json!(flow)) {
+        return Err(Problem::invalid(
+            "This workflow already has those settings.",
+        ));
+    }
+    // Every linked channel starts with the same two steps. They are not
+    // saved while nothing follows them, so compare both sides with them.
+    let slack = |f: &Flow| !f.slack.is_empty();
+    let filled = slack(flow) || old.as_ref().is_some_and(slack);
+    let old = old.map(|f| if filled { f.with_requests() } else { f });
+    let shown = if filled {
+        flow.clone().with_requests()
+    } else {
+        flow.clone()
+    };
+    let saved = flow;
+    let flow = &shown;
     let previous = old.as_ref().map(|f| f.steps.as_slice()).unwrap_or_default();
     let mut project = Project {
         repo: repo.into(),
@@ -635,7 +690,7 @@ pub fn workflow_change(
         project.steps.push(s.name.clone());
         if let Some(agent) = s.personal_agent() {
             impact.warnings.push(format!(
-                "{} · {} · {}. Start this read-only step manually with your own account on this Mac. Monitoring cannot run this workflow.",
+                "{} · {} · {}. This review uses your own account on this Mac. Start it manually, or start automation in Projects on this Mac.",
                 s.name, agent.provider.title(), agent.model
             ));
         }
@@ -647,8 +702,18 @@ pub fn workflow_change(
                 "Stops following changes to a shared step."
             });
         }
+        // A step can serve pull requests, Slack requests or both.
+        let asked = flow.serves_requests(&s.id);
+        let reviews = !asked || flow.serves_pulls(&s.id);
         if s.publish && !before.is_some_and(|p| p.publish) {
-            warn("Enables publishing a GitHub review when project publication is on.")
+            if reviews {
+                warn("Enables publishing a GitHub review when project publication is on.")
+            }
+            if asked {
+                warn(
+                    "Posts its report in the Slack thread of the request when project publication is on.",
+                )
+            }
         }
         if !s.inputs.is_empty() && (before.is_none() || inputs_changed) {
             warn("Sends selected prior results to the model provider.")
@@ -673,7 +738,12 @@ pub fn workflow_change(
                 "Runs repository code with network and package access after first result approval.",
             ),
             StepKind::Notify if changed_content => {
-                warn("Can send a Slack direct message to the mapped PR author.")
+                if reviews {
+                    warn("Can send a Slack direct message to the mapped PR author.")
+                }
+                if asked {
+                    warn("Can write in the Slack thread of the request.")
+                }
             }
             StepKind::Proposal if s.push && !before.is_some_and(|p| p.push) => warn(
                 "Can push a commit to the pull request branch. The project must allow it under Draft access. The new commit starts the workflow again.",
@@ -691,14 +761,28 @@ pub fn workflow_change(
                             || p.start != s.start
                     }) =>
             {
+                if s.runs_claude() {
+                    warn(
+                        "Uses your Claude subscription through Claude Code in the project VM. It holds the whole VM while it works.",
+                    );
+                }
                 warn(
                     "Runs a coding agent with internet access in the project VM. It can change files within the current draft permissions.",
                 );
-                if !s.start.is_empty() {
+                if !s.start.is_empty() && !(asked && !reviews && s.start == workflow::TARGET) {
                     impact.warnings.push(format!(
-                        "{} · Starts from {}, not from the pull request. A draft PR will target that branch.",
+                        "{} · Starts from {}{}. A draft PR will target that branch.",
                         s.name,
-                        if s.start == workflow::TARGET { "the pull request's target branch" } else { &s.start }
+                        if s.start == workflow::TARGET {
+                            "the pull request's target branch"
+                        } else {
+                            &s.start
+                        },
+                        if reviews {
+                            ", not from the pull request"
+                        } else {
+                            ""
+                        }
                     ));
                 }
             }
@@ -717,6 +801,24 @@ pub fn workflow_change(
             }
         }
     }
+    let work = |f: Option<&Flow>| f.and_then(Flow::request_work).map(|s| s.name.clone());
+    let (before, after) = (work(old.as_ref()), work(Some(flow)));
+    if let Some(name) = &after
+        && before != after
+    {
+        impact.separate("Changes what an approved Slack request starts.");
+        impact.warnings.push(format!(
+            "“{name}” starts once the definition of a Slack request is approved. Automation must be on for this project."
+        ));
+    }
+    let gated = |f: &Flow| slack(f) && f.request_gate().is_some();
+    if slack(flow) && !gated(flow) && old.as_ref().is_none_or(gated) {
+        impact.warnings.push(if after.is_some() {
+            "Nobody approves the definition of a Slack request. Everyone who can ask in the channel can start this work.".into()
+        } else {
+            "Slack requests end with their definition. The approval buttons go away.".into()
+        });
+    }
     let mut removed = 0;
     for step in previous
         .iter()
@@ -728,11 +830,6 @@ pub fn workflow_change(
     if let Some(old) = &old {
         if removed > 0 {
             impact.separate("Removes existing workflow steps.");
-        }
-        if json!(old) == json!(flow) {
-            return Err(Problem::invalid(
-                "This workflow already has those settings.",
-            ));
         }
         if replacement {
             impact.warnings.insert(
@@ -807,7 +904,7 @@ pub fn workflow_change(
         .extend(flow.new_approval_warnings(old.as_ref()));
     impact
         .dependencies
-        .push(fingerprint(&json!(flow).to_string()));
+        .push(fingerprint(&json!(saved).to_string()));
     impact.project(tx, project)
 }
 

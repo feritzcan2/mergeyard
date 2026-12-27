@@ -1,5 +1,6 @@
 import { useState } from "react";
 import type { AgentProps } from "./Agents";
+import { FoldedStop } from "./Stop";
 export type ProjectAccess = {
   draftPaths: string | null;
   draftVersion: number;
@@ -23,25 +24,33 @@ export function DraftPolicy({
     paths === null ? "all" : paths.length ? "limit" : "none",
   );
   return (
-    <details>
-      <summary>
-        Draft access ·{" "}
-        {paths === null
-          ? p.draftVersion
-            ? "All files"
-            : "All files (legacy setting)"
-          : paths.length
-            ? paths.join(", ")
-            : "Read only"}
-        {p.autoPublish ? " · Opens draft PRs automatically" : ""}
-        {p.branchPush === 2
-          ? " · Pushes to PR branches automatically"
-          : p.branchPush
-            ? " · Pushes to PR branches after approval"
-            : ""}
-      </summary>
+    <FoldedStop
+      title="Draft access"
+      tone={paths?.length === 0 ? "off" : "on"}
+      detail={
+        <>
+          <span>
+            {paths === null
+              ? p.draftVersion
+                ? "All files"
+                : "All files (legacy setting)"
+              : paths.length
+                ? paths.join(", ")
+                : "Read only"}
+          </span>
+          {!!p.autoPublish && <span>Opens draft PRs automatically</span>}
+          {!!p.branchPush && (
+            <span>
+              {p.branchPush === 2
+                ? "Pushes to PR branches automatically"
+                : "Pushes to PR branches after approval"}
+            </span>
+          )}
+        </>
+      }
+    >
       <form
-        className="scopeForm"
+        className="stopForm"
         onSubmit={(e) => {
           e.preventDefault();
           const data = new FormData(e.currentTarget);
@@ -134,14 +143,6 @@ export function DraftPolicy({
           </label>
         )}
         <label>
-          <input
-            type="checkbox"
-            name="automation"
-            defaultChecked={!!p.automation}
-          />{" "}
-          Allow changes to GitHub Actions files
-        </label>
-        <label>
           Draft PRs, after the tests pass
           <select
             name="publishing"
@@ -162,13 +163,23 @@ export function DraftPolicy({
             <option value="auto">Push after the tests pass</option>
           </select>
         </label>
-        <small>
+        <label className="check">
+          <input
+            type="checkbox"
+            name="automation"
+            defaultChecked={!!p.automation}
+          />{" "}
+          Allow changes to GitHub Actions files
+        </label>
+        <p>
           Each agent is still limited to its own access. Revoking access also
           blocks pending drafts. GitHub Actions files can use repository
           secrets. Only people merge.
-        </small>
-        <button disabled={busy}>Save draft access</button>
+        </p>
+        <button className="primary" disabled={busy}>
+          Save draft access
+        </button>
       </form>
-    </details>
+    </FoldedStop>
   );
 }

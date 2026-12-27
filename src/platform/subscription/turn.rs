@@ -2,15 +2,28 @@
 //! The program sees its own sign-in and the supplied text, never the checkout.
 use super::{Account, Command, FAILED, Profile, Provider, Result, Stdio, TOOL_PATH, UNSAFE, Work};
 use serde_json::{Value, json};
-use std::{env, fs, io::Write, os::unix::fs::OpenOptionsExt, path::Path};
+use std::{
+    env, fs,
+    io::Write,
+    os::unix::fs::OpenOptionsExt,
+    path::{Path, PathBuf},
+};
 use tokio::io::{AsyncReadExt, AsyncWriteExt};
 
 pub(super) const TOOL: &str = "The program requested a tool. Personal requests have no tools.";
 const LIMIT: &str = "This subscription reached its usage limit. Check your plan or try later.";
-const UNREADABLE: &str = "The selected program could not read this subscription in the isolated session. Check Connections. No other provider was used.";
-const ACCOUNT: &str = "The signed-in account changed. Confirm your account again in Connections.";
+const UNREADABLE: &str = "The selected program could not read this subscription in the isolated session. Check Accounts. No other provider was used.";
+const ACCOUNT: &str = "The signed-in account changed. Confirm your account again in Accounts.";
 const TURN: &str =
     "The selected program did not finish. Check your sign-in, model and usage limit.";
+
+/// A conversation the program keeps in its own private directory. The caller
+/// sees the identifier as soon as there is something to remove.
+pub struct Session<'a> {
+    pub id: &'a mut Option<String>,
+    /// Starts a new session if there is none to continue.
+    pub full: &'a str,
+}
 
 impl Profile {
     // All file names are separate parameters to the OS profile. Nothing
@@ -85,14 +98,43 @@ impl Profile {
         model: &str,
         system: &str,
         message: &str,
+        mut session: Option<Session<'_>>,
     ) -> Result<String> {
         if !self.linked() {
             return Err(ACCOUNT);
         }
+        let mut message = message;
+        if let Some(session) = &mut session {
+            if session
+                .id
+                .as_ref()
+                .is_some_and(|id| self.record(id).is_none())
+            {
+                *session.id = None;
+            }
+            if session.id.is_none() {
+                message = session.full;
+            }
+        }
+        let resume = session.as_ref().is_some_and(|s| s.id.is_some());
+        let mut id = session.map(|s| s.id);
         // Only the official program's configuration directory is shared.
         // Concurrent requests cannot read one another's files or our markers.
-        let home = Work::new(&self.root)?;
-        let work = Work::new(&home.0)?;
+        let (home, work) = match &mut id {
+            // Claude Code finds a session by its working directory. Use the
+            // same empty one each time, without keeping it in between.
+            Some(id) if self.provider == Provider::Claude => {
+                let id = id.get_or_insert_with(|| uuid::Uuid::new_v4().to_string());
+                let home = Work::at(self.root.join(id))?;
+                let work = Work::at(home.0.join("session"))?;
+                (home, work)
+            }
+            _ => {
+                let home = Work::new(&self.root)?;
+                let work = Work::new(&home.0)?;
+                (home, work)
+            }
+        };
         self.keychain = self.claude_keychain(&work.0).await?;
         let verify = |a: Account| {
             if self.confirmed(&a) && a.identity == expected {
@@ -108,11 +150,13 @@ impl Profile {
         let command = self.isolated(&home.0, &work.0)?;
         let result = match self.provider {
             Provider::Claude => {
-                self.claude_turn(command, &home.0, model, system, message)
+                let session = id.as_deref().and_then(Option::as_deref);
+                let session = session.map(|id| (id, resume));
+                self.claude_turn(command, &home.0, model, system, message, session)
                     .await?
             }
             Provider::Codex => {
-                self.codex_turn(command, &work.0, model, system, message, verify)
+                self.codex_turn(command, &work.0, model, system, message, id, verify)
                     .await?
             }
         };
@@ -130,6 +174,7 @@ impl Profile {
         model: &str,
         system: &str,
         message: &str,
+        session: Option<(&str, bool)>,
     ) -> Result<String> {
         // Keep both texts out of process arguments. The prompt file lives
         // apart from the empty working directory and is removed on drop.
@@ -158,7 +203,6 @@ impl Profile {
             "none",
             "--max-turns",
             "1",
-            "--no-session-persistence",
             "--no-chrome",
             "--disable-slash-commands",
             "--system-prompt-snapshot",
@@ -166,6 +210,11 @@ impl Profile {
             "--system-prompt-file",
         ])
         .arg(file);
+        match session {
+            Some((id, true)) => cmd.args(["--resume", id]),
+            Some((id, false)) => cmd.args(["--session-id", id]),
+            None => cmd.arg("--no-session-persistence"),
+        };
         if model != "default" {
             cmd.args(["--model", model]);
         }
@@ -198,6 +247,7 @@ impl Profile {
         Ok(text)
     }
 
+    #[allow(clippy::too_many_arguments)]
     async fn codex_turn(
         &self,
         mut cmd: Command,
@@ -205,6 +255,7 @@ impl Profile {
         model: &str,
         system: &str,
         message: &str,
+        saved: Option<&mut Option<String>>,
         verify: impl Fn(Account) -> Result<()>,
     ) -> Result<String> {
         cmd.args([
@@ -220,17 +271,28 @@ impl Profile {
             .request("account/read", json!({"refreshToken":false}))
             .await?;
         verify(self.codex_account(&data)?.ok_or(ACCOUNT)?)?;
-        let mut params = json!({"cwd":work,"ephemeral":true,"baseInstructions":system,
+        let mut params = json!({"cwd":work,"baseInstructions":system,
             "approvalPolicy":"never","sandbox":"read-only","modelProvider":"openai"});
         if model != "default" {
             params["model"] = json!(model);
         }
-        let session = server.request("thread/start", params).await?;
+        let ephemeral = saved.is_none();
+        let resumed = saved.as_ref().and_then(|id| id.as_deref());
+        let method = if let Some(id) = resumed {
+            params["threadId"] = json!(id);
+            params["excludeTurns"] = json!(true);
+            "thread/resume"
+        } else {
+            params["ephemeral"] = json!(ephemeral);
+            "thread/start"
+        };
+        let session = server.request(method, params).await?;
         if session["sandbox"]["type"] != "readOnly"
             || session["sandbox"]["networkAccess"] != false
             || session["approvalPolicy"] != "never"
             || session["modelProvider"] != "openai"
-            || session["thread"]["ephemeral"] != true
+            || session["thread"]["ephemeral"] != ephemeral
+            || resumed.is_some_and(|id| session["thread"]["id"] != id)
             || session["cwd"].as_str().map(Path::new) != Some(work)
             || session["instructionSources"]
                 .as_array()
@@ -240,6 +302,12 @@ impl Profile {
             return Err(UNSAFE);
         }
         let thread = session["thread"]["id"].as_str().ok_or(TURN)?;
+        if let Some(saved) = saved {
+            if uuid::Uuid::parse_str(thread).is_err() {
+                return Err(TURN);
+            }
+            *saved = Some(thread.to_owned());
+        }
         let started = server
             .request(
                 "turn/start",
@@ -277,6 +345,71 @@ impl Profile {
             }
         }
         Err(TURN)
+    }
+}
+
+// Saved sessions. Claude Code writes projects/<directory>/<id>.jsonl and Codex
+// sessions/<year>/<month>/<day>/rollout-<time>-<id>.jsonl.
+impl Profile {
+    fn records(&self) -> Vec<(String, PathBuf)> {
+        let (folder, depth) = match self.provider {
+            Provider::Claude => ("projects", 1),
+            Provider::Codex => ("sessions", 3),
+        };
+        let mut folders = vec![self.dir.join(folder)];
+        let list = |folders: Vec<PathBuf>| {
+            folders
+                .into_iter()
+                .filter_map(|dir| fs::read_dir(dir).ok())
+                .flat_map(|entries| entries.flatten())
+                .collect::<Vec<_>>()
+        };
+        for _ in 0..depth {
+            folders = list(folders)
+                .into_iter()
+                .filter(|e| e.file_type().is_ok_and(|t| t.is_dir()))
+                .map(|e| e.path())
+                .collect();
+        }
+        list(folders)
+            .into_iter()
+            .filter_map(|entry| {
+                let path = entry.path();
+                let name = path.file_name()?.to_str()?.strip_suffix(".jsonl")?;
+                let id = name.get(name.len().checked_sub(36)?..)?;
+                uuid::Uuid::parse_str(id).ok()?;
+                Some((id.to_owned(), path))
+            })
+            .collect()
+    }
+    fn record(&self, id: &str) -> Option<PathBuf> {
+        self.records()
+            .into_iter()
+            .find_map(|(saved, path)| (saved == id).then_some(path))
+    }
+    pub fn sessions(&self) -> Vec<String> {
+        self.records().into_iter().map(|(id, _)| id).collect()
+    }
+    pub async fn forget(&self, id: &str) -> Result<()> {
+        let Some(path) = self.record(id) else {
+            return Ok(());
+        };
+        match self.provider {
+            // Each session has a working directory, and so a folder, of its own.
+            Provider::Claude => {
+                fs::remove_dir_all(path.parent().ok_or(FAILED)?).map_err(|_| FAILED)
+            }
+            // Codex also lists its sessions in a database.
+            Provider::Codex => {
+                let home = Work::new(&self.root)?;
+                let work = Work::new(&home.0)?;
+                let mut server = self.codex(self.isolated(&home.0, &work.0)?).await?;
+                server
+                    .request("thread/delete", json!({"threadId":id}))
+                    .await
+                    .map(|_| ())
+            }
+        }
     }
 }
 

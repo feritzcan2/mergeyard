@@ -97,15 +97,22 @@
   outline-offset: -2px;
 }
 
-/* One line: what starts it, then its steps. A wide line scrolls by itself. */
+/* One line: what starts it, then its steps. A wide line scrolls by itself:
+   drag the empty ground, swipe, or use the arrow keys. */
 .wfMap .line-scroll {
   min-width: 0;
   overflow-x: auto;
   overflow-y: hidden;
   overscroll-behavior-x: contain;
   -webkit-overflow-scrolling: touch;
-  scrollbar-width: thin;
-  scrollbar-color: var(--edge-strong) transparent;
+  scrollbar-width: none;
+  cursor: grab;
+  user-select: none;
+  -webkit-user-select: none;
+}
+.wfMap .line-scroll[data-panning],
+.wfMap .line-scroll[data-panning] * {
+  cursor: grabbing;
 }
 .wfMap .line {
   display: flex;
@@ -131,6 +138,9 @@
   line-height: 20px;
   color: var(--dim);
   overflow-wrap: anywhere;
+  cursor: auto;
+  user-select: text;
+  -webkit-user-select: text;
 }
 .wfMap .line-event h3 {
   display: flex;
@@ -239,6 +249,16 @@
 }
 .wfMap .line-way[data-route="no"] {
   --way: #a76a65;
+}
+/* A push starts the line again from its trigger, outside the graph. */
+.wfMap .line-way[data-route="push"] {
+  --word: 104px;
+}
+.wfMap .line-way[data-route="push"]::before {
+  border-bottom-style: dashed;
+}
+.wfMap .line-way[data-route="push"] > .line-word {
+  text-transform: none;
 }
 .wfMap .line-way + .line-way {
   --above: 20px;
@@ -707,9 +727,6 @@
   }
   .wfMap .line-ways {
     --card: clamp(185px, 60cqw, 224px);
-  }
-  .wfMap .line-scroll {
-    scrollbar-width: thin;
   }
   .wfMap .line-way + .line-way {
     --above: 13px;

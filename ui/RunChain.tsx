@@ -12,6 +12,9 @@ export type RunLink = {
   version: number | null;
   step: string | null;
 };
+/** What a run works on. A negative number is the ID of a Slack request. */
+export const subject = (number: number) =>
+  number < 0 ? "Slack request #" + -number : number ? "PR #" + number : "";
 type ChainRun = RunLink & {
   data?: Record<string, string | boolean | number> | null;
   label: string | null;

@@ -217,6 +217,85 @@ pub async fn guest(args: &[&str], input: Vec<u8>) -> Result<String, String> {
 pub async fn guest_status(args: &[&str], input: Vec<u8>) -> Result<(i32, String), String> {
     guest_output(args, input, 65536).await
 }
+async fn tail(mut pipe: impl tokio::io::AsyncRead + Unpin, limit: usize) -> io::Result<String> {
+    use tokio::io::AsyncReadExt;
+    let mut bytes = Vec::new();
+    let mut buffer = [0; 8192];
+    loop {
+        let len = pipe.read(&mut buffer).await?;
+        if len == 0 {
+            break;
+        }
+        bytes.extend_from_slice(&buffer[..len]);
+        if bytes.len() > limit {
+            bytes.drain(..limit / 2);
+        }
+    }
+    Ok(String::from_utf8_lossy(&bytes).into_owned())
+}
+/// Follows a long command line by line. Very long lines are skipped.
+pub async fn guest_stream(
+    args: &[&str],
+    input: Vec<u8>,
+    line: &mut (dyn FnMut(&str) -> Result<(), String> + Send),
+) -> Result<(i32, String), String> {
+    use std::process::Stdio;
+    use tokio::io::AsyncReadExt;
+    const LINE: usize = 8 * 1024 * 1024;
+    let mut child = lima()
+        .args(args)
+        .stdin(Stdio::piped())
+        .stdout(Stdio::piped())
+        .stderr(Stdio::piped())
+        .spawn()
+        .map_err(|_| "Lima is unavailable. Check the installation.".to_string())?;
+    let mut stdin = child.stdin.take().unwrap();
+    let mut out = child.stdout.take().unwrap();
+    let err = child.stderr.take().unwrap();
+    let read = async {
+        let mut kept = Vec::new();
+        let mut skip = false;
+        let mut buffer = [0; 65536];
+        loop {
+            let len = out
+                .read(&mut buffer)
+                .await
+                .map_err(|_| "Runner transport interrupted.")?;
+            for part in buffer[..len].split_inclusive(|b| *b == b'\n') {
+                if !skip {
+                    kept.extend_from_slice(part);
+                }
+                skip |= kept.len() > LINE;
+                if part.ends_with(b"\n") {
+                    if !skip {
+                        line(String::from_utf8_lossy(&kept).trim_end())?;
+                    }
+                    kept.clear();
+                    skip = false;
+                }
+            }
+            if len == 0 {
+                return Ok::<_, String>(());
+            }
+        }
+    };
+    let write = async {
+        // The command may end without reading everything.
+        let _ = stdin.write_all(&input).await;
+        drop(stdin);
+        Ok(())
+    };
+    let (_, _, stderr) = tokio::try_join!(read, write, async {
+        Ok(tail(err, 65536).await.unwrap_or_default())
+    })?;
+    let code = child
+        .wait()
+        .await
+        .ok()
+        .and_then(|s| s.code())
+        .ok_or("Runner transport interrupted.")?;
+    Ok((code, stderr))
+}
 /// Keeps the end of a longer output. A complete result needs a large limit.
 pub async fn guest_output(
     args: &[&str],
@@ -224,22 +303,6 @@ pub async fn guest_output(
     limit: usize,
 ) -> Result<(i32, String), String> {
     use std::process::Stdio;
-    use tokio::io::AsyncReadExt;
-    async fn tail(mut pipe: impl AsyncReadExt + Unpin, limit: usize) -> io::Result<String> {
-        let mut bytes = Vec::new();
-        let mut buffer = [0; 8192];
-        loop {
-            let len = pipe.read(&mut buffer).await?;
-            if len == 0 {
-                break;
-            }
-            bytes.extend_from_slice(&buffer[..len]);
-            if bytes.len() > limit {
-                bytes.drain(..limit / 2);
-            }
-        }
-        Ok(String::from_utf8_lossy(&bytes).into_owned())
-    }
     let mut child = lima()
         .args(args)
         .stdin(Stdio::piped())

@@ -27,7 +27,20 @@ impl Trial {
 pub struct Job {
     pub id: i64,
     pub repo: String,
-    pub number: u32,
+    /// The pull request, 0 without one, or the negative ID of a Slack request.
+    pub number: i64,
+}
+impl Job {
+    pub(crate) fn request(&self) -> Option<i64> {
+        (self.number < 0).then_some(-self.number)
+    }
+    /// Names the subject in problem codes.
+    pub(crate) fn subject(&self) -> String {
+        match self.request() {
+            Some(id) => format!("request-{id}"),
+            None => self.number.to_string(),
+        }
+    }
 }
 impl Store {
     pub fn open() -> Result<Self> {
@@ -102,9 +115,16 @@ impl Store {
           CREATE TABLE IF NOT EXISTS contacts(id INTEGER PRIMARY KEY AUTOINCREMENT,repo TEXT NOT NULL REFERENCES projects,account INTEGER NOT NULL,login TEXT NOT NULL,team TEXT NOT NULL,member TEXT NOT NULL,UNIQUE(repo,account),UNIQUE(repo,login),UNIQUE(repo,team,member));
           CREATE TABLE IF NOT EXISTS notices(run INTEGER PRIMARY KEY,team TEXT NOT NULL,member TEXT NOT NULL,marker TEXT UNIQUE,channel TEXT,ts TEXT,bot TEXT,missing INTEGER DEFAULT 0);
           CREATE TABLE IF NOT EXISTS slack_status(id INTEGER PRIMARY KEY,state TEXT,team TEXT);
+          CREATE TABLE IF NOT EXISTS slack_agents(team TEXT,channel TEXT,device TEXT NOT NULL REFERENCES devices,choice TEXT NOT NULL,PRIMARY KEY(team,channel));
+          CREATE TABLE IF NOT EXISTS slack_code(team TEXT,channel TEXT,PRIMARY KEY(team,channel));
           CREATE TABLE IF NOT EXISTS slack_names(id TEXT PRIMARY KEY,name TEXT NOT NULL);
           CREATE TABLE IF NOT EXISTS slack_links(repo TEXT REFERENCES projects,team TEXT,channel TEXT,requesters TEXT,approvers TEXT,prompt TEXT,enabled INTEGER,oldest INTEGER DEFAULT(unixepoch()),PRIMARY KEY(team,channel));
           CREATE TABLE IF NOT EXISTS requests(id INTEGER PRIMARY KEY,repo TEXT REFERENCES projects,team TEXT,channel TEXT,thread TEXT,author TEXT,prompt TEXT,state TEXT,revision INTEGER DEFAULT 0,UNIQUE(team,channel,thread));
+          CREATE TABLE IF NOT EXISTS request_work(request INTEGER PRIMARY KEY REFERENCES requests,answer INTEGER NOT NULL,state TEXT NOT NULL);
+          CREATE TABLE IF NOT EXISTS request_notes(id INTEGER PRIMARY KEY,request INTEGER NOT NULL REFERENCES requests,run INTEGER REFERENCES runs,kind TEXT NOT NULL,body TEXT NOT NULL,
+            marker TEXT UNIQUE NOT NULL,delivery TEXT NOT NULL DEFAULT 'Pending',due INTEGER NOT NULL DEFAULT(unixepoch()),tries INTEGER NOT NULL DEFAULT 0,sender TEXT,ts TEXT,closed INTEGER NOT NULL DEFAULT 0,
+            created INTEGER NOT NULL DEFAULT(unixepoch()),UNIQUE(run,kind));
+          CREATE INDEX IF NOT EXISTS request_runs ON runs(number) WHERE number<0;
           CREATE TABLE IF NOT EXISTS request_activity(request INTEGER PRIMARY KEY REFERENCES requests,touched INTEGER DEFAULT(unixepoch()));
           CREATE TABLE IF NOT EXISTS request_retries(request INTEGER REFERENCES requests,revision INTEGER,device TEXT,resend INTEGER,created INTEGER DEFAULT(unixepoch()));
           CREATE TABLE IF NOT EXISTS responders(team TEXT,channel TEXT,after_id INTEGER,PRIMARY KEY(team,channel));
@@ -156,6 +176,12 @@ impl Store {
           CREATE TABLE IF NOT EXISTS automatic(run INTEGER PRIMARY KEY,base TEXT NOT NULL,version INTEGER NOT NULL,publish INTEGER NOT NULL);
           CREATE TABLE IF NOT EXISTS workspace_changes(device TEXT NOT NULL,kind TEXT NOT NULL,target TEXT NOT NULL,version INTEGER NOT NULL,created INTEGER NOT NULL DEFAULT(unixepoch()));
           CREATE TABLE IF NOT EXISTS assistant_changes(device TEXT NOT NULL,repo TEXT NOT NULL REFERENCES projects,kind TEXT NOT NULL,target TEXT NOT NULL,version INTEGER,created INTEGER NOT NULL DEFAULT(unixepoch()));
+          CREATE TABLE IF NOT EXISTS assistant_chats(thread TEXT PRIMARY KEY,owner TEXT NOT NULL,repo TEXT NOT NULL,session TEXT,updated INTEGER NOT NULL DEFAULT(unixepoch()),UNIQUE(owner,repo));
+          CREATE TABLE IF NOT EXISTS assistant_messages(id INTEGER PRIMARY KEY,thread TEXT NOT NULL REFERENCES assistant_chats ON DELETE CASCADE,message TEXT NOT NULL,reply TEXT NOT NULL,shared TEXT,diagnostics INTEGER NOT NULL,created INTEGER NOT NULL DEFAULT(unixepoch()));
+          CREATE INDEX IF NOT EXISTS assistant_message_thread ON assistant_messages(thread);
+          CREATE TRIGGER IF NOT EXISTS forget_chats AFTER UPDATE OF revoked ON devices WHEN NEW.revoked IS NOT NULL BEGIN
+            DELETE FROM assistant_chats WHERE owner=coalesce((SELECT profile FROM desktop WHERE device=NEW.device),NEW.device);
+          END;
           CREATE TABLE IF NOT EXISTS connection_log(device TEXT,key TEXT,removed INTEGER,created INTEGER DEFAULT(unixepoch()));
           CREATE TABLE IF NOT EXISTS senders(run INTEGER PRIMARY KEY REFERENCES runs,actor INTEGER NOT NULL);
           CREATE TABLE IF NOT EXISTS effects(run INTEGER PRIMARY KEY,marker TEXT UNIQUE NOT NULL,state TEXT NOT NULL,remote INTEGER);
@@ -182,6 +208,12 @@ impl Store {
           CREATE TABLE IF NOT EXISTS runner_metrics(name TEXT PRIMARY KEY);
           UPDATE limits SET peak=0 WHERE NOT EXISTS (SELECT 1 FROM runner_metrics WHERE name='working-set');
           INSERT OR IGNORE INTO runner_metrics VALUES('working-set');
+          -- Earlier versions previewed commands without network access. Such a
+          -- result must not decide a workflow, so run those commands again.
+          UPDATE runs SET state='Queued',result=NULL WHERE state='Trial ready'
+            AND id IN(SELECT run_id FROM step_info WHERE agent='command')
+            AND NOT EXISTS(SELECT 1 FROM runner_metrics WHERE name='online-commands');
+          INSERT OR IGNORE INTO runner_metrics VALUES('online-commands');
           COMMIT;")?;
         crate::api::updates::install(&db)?;
         // Older MergeYard installations tracked just one branch per repository.
@@ -402,9 +434,9 @@ impl Store {
                 [job.id],
                 |r| r.get(0),
             )? {
-                format!("{code}-{}-run-{}", job.number, job.id)
+                format!("{code}-{}-run-{}", job.subject(), job.id)
             } else {
-                format!("{code}-{}", job.number)
+                format!("{code}-{}", job.subject())
             };
             tx.execute("INSERT INTO problems(repo,code,detail,run) VALUES(?,?,?,?) ON CONFLICT(repo,code) DO UPDATE SET hits=hits+1,run=excluded.run,detail=excluded.detail",params![job.repo,key,detail,job.id])?;
         } else if !standalone {

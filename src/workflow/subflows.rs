@@ -42,9 +42,10 @@ fn shape(flow: &Flow) -> Result<()> {
     if !(1..=32).contains(&flow.steps.len())
         || flow.find(&flow.entry).is_none()
         || !flow.merged.is_empty()
+        || !flow.slack.is_empty()
     {
         return Err(Problem::invalid(
-            "A subflow needs 1–32 steps, one local entry and no merge triggers.",
+            "A subflow needs 1–32 steps, one local entry and no merge or Slack triggers.",
         ));
     }
     if flow.steps.iter().any(|s| s.subflow.is_some()) {

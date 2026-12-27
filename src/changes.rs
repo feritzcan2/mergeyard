@@ -51,6 +51,11 @@ impl Problem {
         )
     }
 }
+impl std::fmt::Display for Problem {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str(&self.1)
+    }
+}
 impl From<rusqlite::Error> for Problem {
     fn from(_: rusqlite::Error) -> Self {
         Self(
@@ -73,12 +78,22 @@ pub struct Impact {
     pub warnings: Vec<String>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub lists: Option<[Vec<String>; 2]>,
+    /// Settings that change, as the reviewer reads them.
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    pub fields: Vec<Field>,
     // Pin dependencies that are not edited directly, such as a saved step's
     // selected agent. Never give these internal guards to the model.
     #[serde(skip)]
     pub dependencies: Vec<String>,
     #[serde(skip)]
     reason: Option<&'static str>,
+}
+#[derive(Clone, Serialize, PartialEq)]
+pub struct Field {
+    pub label: &'static str,
+    /// Nothing for a setting that is new.
+    pub before: Option<String>,
+    pub after: Option<String>,
 }
 #[derive(Clone, Serialize, PartialEq)]
 pub struct Project {
@@ -99,6 +114,7 @@ impl Impact {
             && self.profiles == other.profiles
             && self.warnings == other.warnings
             && self.lists == other.lists
+            && self.fields == other.fields
             && self.dependencies == other.dependencies
             && self.reason == other.reason
     }
@@ -413,6 +429,9 @@ fn commit(
             }
         }
     }
+    if let Some(verification) = &reviewed {
+        crate::slack::directory::remember(&tx, &verification.names)?;
+    }
     if let Some(scope) = scope {
         // Pin the next approval to the state created by this transaction.
         scope.refresh(&tx)?;
@@ -545,7 +564,7 @@ pub async fn apply(
         }
         Checks::from_items(group.items.iter())
     };
-    let verified = checks.verify().await;
+    let verified = checks.verify(true).await;
     // A discard, a newer turn or a concurrent approval during provider checks
     // invalidates this exact request. Never consume a different preview.
     let (mut pending, verified) = {

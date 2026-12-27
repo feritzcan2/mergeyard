@@ -1,83 +1,359 @@
-.body article.projectSettings {
-  display: block;
-  padding: 0;
-  margin: 0 clamp(16px, 3vw, 40px) 28px;
-  max-width: 940px;
-  border: 0;
+/* Projects: a list to choose from, then one project as a line of stops. */
+
+/* A filled node is in effect, a ring is not. The same mark is used in both. */
+.node {
+  flex: none;
+  width: 9px;
+  height: 9px;
+  border: 1.5px solid #6c6e75;
+  border-radius: 50%;
+  background: var(--bg);
 }
-.projectSettings .projectLine {
+.node.on {
+  border-color: var(--ok);
+  background: var(--ok);
+}
+.node.live {
+  border-color: var(--accent);
+  background: var(--accent);
+}
+.node.warn {
+  border-color: var(--warn);
+  background: var(--warn);
+}
+.owner {
+  font-weight: 400;
+  color: var(--muted);
+}
+.body .projectIssue {
+  color: var(--warn);
+}
+
+/* List */
+.projectList {
+  container-type: inline-size;
+}
+.projectRow {
+  position: relative;
+  display: grid;
+  grid-template-columns:
+    minmax(0, 2.2fr) minmax(0, 1.3fr) minmax(0, 1fr) minmax(0, 1.1fr)
+    minmax(0, 1.2fr) 16px;
+  align-items: center;
+  gap: 4px 16px;
+  min-height: 60px;
+  padding: 10px var(--gutter);
+  border-bottom: 1px solid var(--line);
+}
+.readOnly .projectRow {
+  grid-template-columns: minmax(0, 2.2fr) minmax(0, 1.3fr) minmax(0, 1.2fr) 16px;
+}
+.projectRow:hover {
+  background: var(--hover);
+}
+.projectName h3 {
+  font-size: 14px;
+  font-weight: 600;
+}
+.projectName h3 button {
+  display: block;
+  max-width: 100%;
+  min-height: 0;
+  padding: 0;
+  border: 0;
+  background: none;
+  font-weight: inherit;
+  text-align: left;
+  white-space: normal;
+  overflow-wrap: anywhere;
+}
+/* The name is the button, the whole row is its target. */
+.projectName h3 button::after {
+  content: "";
+  position: absolute;
+  inset: 0;
+}
+.projectName h3 button:focus-visible {
+  outline: 0;
+}
+.projectName h3 button:focus-visible::after {
+  outline: 2px solid var(--accent);
+  outline-offset: -2px;
+}
+.projectName p {
+  margin: 2px 0 0;
+  font-size: 12px;
+  overflow-wrap: anywhere;
+}
+.projectState {
   display: flex;
   align-items: center;
+  gap: 8px;
+}
+.projectLast {
+  font-size: 12px;
+  text-align: right;
+  color: var(--muted);
+}
+.projectGo,
+.projectBack svg {
+  width: 15px;
+  height: 15px;
+  fill: none;
+  stroke: currentColor;
+  stroke-width: 1.7;
+  stroke-linecap: round;
+  stroke-linejoin: round;
+}
+.projectGo {
+  color: #6c6e75;
+}
+@container (max-width: 760px) {
+  .projectList .projectRow {
+    display: flex;
+    flex-wrap: wrap;
+    gap: 6px 16px;
+    padding-block: 14px;
+    padding-right: calc(var(--gutter) + 24px);
+  }
+  .projectList .projectName {
+    flex: 0 0 100%;
+  }
+  .projectList .projectState {
+    font-size: 12px;
+  }
+  .projectList .projectGo {
+    position: absolute;
+    top: 16px;
+    right: var(--gutter);
+  }
+}
+
+/* One project */
+.projectSettings {
+  container-type: inline-size;
+  max-width: 920px;
+  padding: 20px var(--gutter) 32px;
+}
+.projectBack {
+  margin: -6px 0 10px -8px;
+  padding: 4px 8px 4px 4px;
+  border-color: transparent;
+  background: none;
+  color: var(--muted);
+}
+.projectBack:hover {
+  color: var(--text);
+}
+.projectHeading {
+  display: flex;
+  align-items: flex-start;
   justify-content: space-between;
   flex-wrap: wrap;
   gap: 12px;
-  border-bottom: 1px solid var(--line, #303036);
-  padding: 14px 0;
+  margin-bottom: 22px;
 }
-.projectSettings .projectHeading {
-  padding-top: 24px;
+.projectHeading > div:first-child {
+  flex: 1 1 260px;
+  min-width: 0;
 }
-.projectSettings .projectHeading h3 {
-  margin: 0;
-  font-size: 16px;
-  letter-spacing: -0.25px;
+.projectHeading h3 {
+  font-size: 22px;
+  font-weight: 650;
+  line-height: 1.25;
+  letter-spacing: -0.4px;
   overflow-wrap: anywhere;
 }
-.projectSettings .projectLine > div:first-child {
-  flex: 1 1 190px;
+.projectHeading p {
+  margin: 4px 0 0;
 }
-.projectSettings .projectLine strong {
+
+/* The line runs behind the nodes, from the first stop to the last. */
+.stop {
+  position: relative;
+}
+.stop::before {
+  content: "";
+  position: absolute;
+  top: 0;
+  bottom: 0;
+  left: 4px;
+  width: 1px;
+  background: #45474e;
+}
+.stop:first-child::before {
+  top: 24px;
+}
+.stop:last-child::before {
+  bottom: auto;
+  height: 24px;
+}
+.stopHead {
+  position: relative;
+  display: grid;
+  grid-template-columns: 9px minmax(0, 1fr) auto;
+  align-items: start;
+  column-gap: 18px;
+  padding: 16px 0;
+}
+.stopHead > .node {
+  margin-top: 5px;
+  box-shadow: 0 0 0 4px var(--bg);
+}
+.stop + .stop .stopHead::before {
+  content: "";
+  position: absolute;
+  top: 0;
+  right: 0;
+  left: 27px;
+  height: 1px;
+  background: var(--line);
+}
+.stopText h4,
+.stopText strong {
   display: block;
   margin: 0;
-  padding: 0;
-  height: auto;
+  font-size: 14px;
+  font-weight: 600;
+  line-height: 20px;
+  color: var(--text);
+}
+.stopText p,
+.stopText > span {
+  display: block;
+  max-width: 58ch;
+  margin: 2px 0 0;
   font-size: 13px;
-  font-weight: 550;
-}
-.projectSettings .projectLine small {
-  display: block;
-  margin-top: 3px;
-  color: var(--muted, #999ba2);
-}
-.projectSettings .projectLine .projectControls {
-  display: flex;
-  flex: 0 1 auto;
-  align-items: center;
-  gap: 8px;
-  flex-wrap: wrap;
-}
-.projectSettings .autoReview {
-  flex: 1 1 100%;
-  border-left: 2px solid var(--accent);
-  padding: 3px 12px;
+  color: var(--muted);
   overflow-wrap: anywhere;
 }
-.projectSettings .autoReview p {
-  margin: 0 0 6px;
-  max-width: 76ch;
+.stopText > span > span {
+  display: block;
+}
+.stopControls {
+  display: flex;
+  flex-wrap: wrap;
+  justify-content: flex-end;
+  gap: 8px;
+}
+.stop summary {
+  width: auto;
+  margin: 0;
+  font-size: 13px;
+  list-style: none;
+}
+.stop summary::-webkit-details-marker {
+  display: none;
+}
+.stopToggle {
+  padding: 4px 10px;
+  border: 1px solid var(--line);
+  border-radius: var(--radius);
+  background: var(--surface);
+  font-weight: 500;
+  line-height: 18px;
+  color: var(--text);
+}
+.stopToggle::before {
+  content: "Change";
+}
+.stop details[open] .stopToggle::before {
+  content: "Close";
+}
+.stop summary:hover .stopToggle {
+  background: #2b2c30;
+}
+.stopBody {
+  padding: 0 0 20px 27px;
+}
+
+/* Settings and confirmations inside a stop */
+.stopForm,
+.autoReview {
+  padding: 16px;
+  border-radius: 8px;
+  background: var(--surface);
+}
+.body .stopForm {
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(min(100%, 240px), 1fr));
+  align-items: end;
+  gap: 14px 16px;
+}
+.stopForm label:not(.check) {
+  display: grid;
+  gap: 5px;
+  font-size: 12px;
+}
+.stopForm :is(input:not([type="checkbox"]), select) {
+  width: 100%;
+  min-width: 0;
+  font-size: 13px;
+}
+.stopForm :is(.wide, .check, p) {
+  grid-column: 1 / -1;
+}
+.stopForm p {
+  max-width: 72ch;
+  margin: 0;
+  font-size: 12px;
+}
+.stopForm > button {
+  justify-self: start;
+}
+.autoReview {
+  overflow-wrap: anywhere;
+}
+.autoReview p {
+  margin: 0 0 8px;
+  max-width: 72ch;
   line-height: 1.55;
 }
-.projectSettings .autoReview p[role="alert"] {
+.autoReview p[role="alert"] {
   color: var(--warn);
 }
-.projectSettings .autoReview .autoActions {
+.autoReview .dailyStarts {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 8px;
+  margin: 12px 0;
+}
+.autoReview .autoActions {
   display: flex;
   flex-wrap: wrap;
   gap: 8px;
-  margin-top: 10px;
+  margin-top: 14px;
 }
-.projectSettings > details {
+@container (max-width: 640px) {
+  .stopHead:has(.stopControls) {
+    grid-template-columns: 9px minmax(0, 1fr);
+  }
+  .stopHead > .stopControls {
+    grid-column: 2;
+    justify-content: flex-start;
+    margin-top: 10px;
+  }
+}
+
+.retired {
+  padding: 12px var(--gutter);
+}
+.retired p {
   margin: 0;
-  border-bottom: 1px solid var(--line, #303036);
-  padding: 12px 0;
 }
-.projectSettings > details > summary {
-  color: var(--text, #e3e3e5);
-  font-size: 13px;
-  cursor: pointer;
+.retired ul {
+  margin: 8px 0 0;
+  padding: 0;
+  list-style: none;
 }
-.projectSettings > details > summary::marker {
-  color: var(--muted, #999ba2);
+.retired li {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 4px 12px;
+  padding: 5px 0;
+  overflow-wrap: anywhere;
 }
 
 /* Add project: opened from the toolbar, one field */
@@ -124,17 +400,4 @@
   display: flex;
   gap: 8px;
   margin-top: 4px;
-}
-
-.projectSettings .dailyStarts {
-  display: flex;
-  align-items: center;
-  gap: 8px;
-  flex-wrap: wrap;
-  margin: 8px 0;
-}
-
-.scopeForm label:has(> input[type="checkbox"]) {
-  display: block;
-  margin: 4px 0 8px;
 }

@@ -6,6 +6,7 @@ use super::{
     project::Operation,
     protected,
 };
+use crate::projects::PushMode;
 use serde_json::{Value, json};
 use std::{collections::HashMap, time::Instant};
 
@@ -38,6 +39,7 @@ impl Proposal {
                 Operation::Assignment { number, .. } => format!("Read-only task · PR #{number}"),
                 Operation::CancelRun { id } => format!("Cancel run #{id}"),
                 Operation::RetryRun { id } => format!("Retry run #{id}"),
+                Operation::Slack(edit) => edit.title(),
             },
             _ => "Workflow".into(),
         }
@@ -80,8 +82,23 @@ fn order(action: &Intent) -> u8 {
         } => 5,
         Intent::Subflow { .. } => 3,
         Intent::Project {
-            operation: Operation::DraftAccess { all, add, .. },
-        } if *all || !add.is_empty() => 3,
+            operation:
+                Operation::DraftAccess {
+                    all,
+                    add,
+                    auto_publish,
+                    branch_push,
+                    actions_files,
+                    ..
+                },
+        } if *all
+            || !add.is_empty()
+            || *auto_publish == Some(true)
+            || *actions_files == Some(true)
+            || branch_push.is_some_and(|mode| mode != PushMode::Off) =>
+        {
+            3
+        }
         // Keep a publication-free start with its workflow, before any
         // separately approved job. A publish request is always independent.
         Intent::Project {
@@ -94,6 +111,9 @@ fn order(action: &Intent) -> u8 {
         Intent::Project {
             operation: Operation::Automation { .. },
         } => 9,
+        Intent::Project {
+            operation: Operation::Slack(edit),
+        } if edit.last() => 9,
         Intent::Project { .. } => 8,
         _ => 4,
     }
@@ -163,6 +183,25 @@ pub(super) async fn first(
             "Choose the project before requesting this change.",
         ));
     }
+    let created = actions.iter().find_map(|a| match a {
+        Intent::CreateProject { owner, name } => Some(format!("{owner}/{name}")),
+        _ => None,
+    });
+    let repo = created.unwrap_or_else(|| scope.repo.clone());
+    for action in &mut actions {
+        if let Intent::Project {
+            operation: Operation::Slack(edit),
+        } = action
+            && let Err(question) = edit
+                .resolve(app, actor, &repo, scope.personal.as_ref())
+                .await?
+        {
+            // One open question stops the whole plan. The next message
+            // continues the conversation with the answer.
+            *reply = format!("{question}\n\nNo changes were made.");
+            return Ok(None);
+        }
+    }
     actions.sort_by_key(|a| (!matches!(a, Intent::CreateProject { .. }), order(a)));
     let mut proposals = Vec::<Proposal>::new();
     let secrets = connections::secrets();
@@ -203,7 +242,9 @@ pub(super) async fn first(
         }
     }
     let mut plan = rehearse(app, actor, scope, proposals, draft)?;
-    let verified = changes::Checks::from_items(plan.items()).verify().await?;
+    let verified = changes::Checks::from_items(plan.items())
+        .verify(false)
+        .await?;
     if plan.created().is_some() {
         verified.report(&mut plan.groups[0].items[0].impact);
     }

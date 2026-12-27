@@ -1,9 +1,10 @@
 //! Provider-independent application reads. There is deliberately no generic
 //! resource, repository, SQL, file, URL, command or credential argument.
 use super::{
-    Answer, App, Flow, INSTRUCTIONS, Message, Problem, Result, Scope, WORKSPACE, changes, intent,
-    review, server_reply, workflow,
+    Answer, App, Flow, Message, Problem, Result, Scope, WORKSPACE, changes, intent, review,
+    server_reply, workflow,
 };
+use crate::{projects, slack::brief};
 use rusqlite::{OptionalExtension, Transaction, params};
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
@@ -14,6 +15,8 @@ use std::{
 
 const ROUNDS: usize = 3;
 const BATCH: usize = 4;
+// Chances to repair a response that does not follow the format.
+const REPAIRS: usize = 2;
 const MAX_CONTEXT: usize = 64 * 1024;
 const MAX_RESULT: usize = 12 * 1024;
 
@@ -82,7 +85,7 @@ fn credential_token(token: &str) -> bool {
 
 // Mask before any clipping, including names, output keys and prior replies.
 // A multiline key must stay hidden even when only its tail fits the context.
-pub(super) fn mask(text: &str, secrets: &[String]) -> String {
+pub(crate) fn mask(text: &str, secrets: &[String]) -> String {
     let mut private = false;
     let mut clean = text
         .split('\n')
@@ -226,8 +229,6 @@ fn bounded(mut value: Value, limit: usize, secrets: &[String]) -> (Value, bool) 
     )
 }
 
-#[derive(Deserialize)]
-#[serde(untagged)]
 enum Response {
     Read(Batch),
     Finish(Answer),
@@ -285,6 +286,14 @@ enum Read {
         #[serde(default)]
         offset: u16,
     },
+    Slack {},
+    Requests {
+        #[serde(default)]
+        offset: u16,
+    },
+    Request {
+        id: i64,
+    },
 }
 
 fn invalid() -> Problem {
@@ -292,21 +301,35 @@ fn invalid() -> Problem {
         "Assistant returned an unsupported request or suggestion. Nothing was changed.",
     )
 }
-fn interpret(text: &str) -> Result<Response> {
+// The reason goes back to the model, so it names the exact field.
+fn interpret(text: &str) -> std::result::Result<Response, String> {
     if text.len() > 64 * 1024 {
-        return Err(invalid());
+        return Err("The response is longer than 64 KiB.".into());
     }
-    let response: Response =
-        serde_json::from_str(review::json_body(text)).map_err(|_| invalid())?;
-    match &response {
-        Response::Read(batch) if !(1..=BATCH).contains(&batch.reads.len()) => Err(invalid()),
-        Response::Finish(answer)
-            if answer.reply.trim().is_empty() || answer.reply.len() > 16_000 =>
-        {
-            Err(invalid())
+    let value: Value = serde_json::from_str(review::json_body(text)).map_err(|e| {
+        format!("The response must be exactly one JSON object and no other text. {e}")
+    })?;
+    if value.get("reads").is_some() {
+        let batch: Batch =
+            serde_json::from_value(value).map_err(|e| format!("Invalid read. {e}"))?;
+        if !(1..=BATCH).contains(&batch.reads.len()) {
+            return Err(format!("Request 1 to {BATCH} reads at a time."));
         }
-        _ => Ok(response),
+        return Ok(Response::Read(batch));
     }
+    let list = value.get("actions").and_then(Value::as_array).cloned();
+    let answer: Answer = serde_json::from_value(value).map_err(|e| {
+        let at = list.iter().flatten().enumerate().find_map(|(i, action)| {
+            serde_json::from_value::<intent::Intent>(action.clone())
+                .err()
+                .map(|e| format!("Invalid entry {i} in actions. {e}"))
+        });
+        at.unwrap_or_else(|| format!("Invalid answer. {e}"))
+    })?;
+    if answer.reply.trim().is_empty() || answer.reply.len() > 16_000 {
+        return Err("The reply must have 1 to 16000 bytes.".into());
+    }
+    Ok(Response::Finish(answer))
 }
 
 pub(super) struct Turn<'a> {
@@ -382,6 +405,7 @@ impl Turn<'_> {
         input: &Message,
         draft: Option<&Flow>,
         secrets: &[String],
+        held: &mut super::chat::Held,
     ) -> Result<(Answer, bool)> {
         let (version, saved, mut data) = self.checked(scope, input, |tx, history| {
             let (version, saved) = intent::saved_workflow(tx, &scope.repo)?;
@@ -397,6 +421,7 @@ impl Turn<'_> {
                 if let Some(flow) = saved.as_ref() {
                     data["workflow"] = flow_data(tx, flow, false)?;
                 }
+                data["slack"] = brief::channels(tx, &scope.repo, false)?;
             }
             if let Some(flow) = draft {
                 data["draft"] = flow_data(tx, flow, false)?;
@@ -416,10 +441,10 @@ impl Turn<'_> {
         })?;
         let mut partial_workflow = false;
         let mut read_diagnostics = false;
-        for key in ["workflow", "draft", "selectedStep", "selectedRun"] {
+        for key in ["workflow", "draft", "selectedStep", "selectedRun", "slack"] {
             if let Some(item) = data.get_mut(key) {
                 let (value, cut) = bounded(item.take(), 10_000, secrets);
-                partial_workflow |= cut && key != "selectedRun";
+                partial_workflow |= cut && !matches!(key, "selectedRun" | "slack");
                 *item = value;
             }
         }
@@ -432,7 +457,11 @@ impl Turn<'_> {
         if let Some(id) = data.get_mut("lastEdited") {
             scrub(id, secrets);
         }
-        for round in 0..=ROUNDS {
+        let mut round = 0;
+        let mut repairs = 0;
+        // A continued session already has everything before this.
+        let mut sent = None;
+        loop {
             data["readsLeft"] = json!(ROUNDS - round);
             let block = format!("UNTRUSTED_DATA_JSON\n{data}");
             if block.len() > MAX_CONTEXT {
@@ -443,15 +472,51 @@ impl Turn<'_> {
             // Keep the system instructions static on both transports. No CLI
             // tools, native provider callbacks or server fallback are needed.
             let response = if let Some(binding) = &scope.personal {
-                let prompt = format!("{}\n\n{block}", input.message);
-                binding
-                    .ask(&self.app.db, INSTRUCTIONS, &prompt)
+                let mut fresh = data.clone();
+                let fields = fresh.as_object_mut().unwrap();
+                fields.remove("history");
+                if let Some(count) = sent {
+                    fields.retain(|key, _| {
+                        matches!(key.as_str(), "scope" | "readsLeft" | "results" | "rejected")
+                    });
+                    fields["results"].as_array_mut().unwrap().drain(..count);
+                    if let Some(rejected) = fields.get_mut("rejected") {
+                        rejected.as_object_mut().unwrap().remove("response");
+                    }
+                }
+                sent = Some(data["results"].as_array().unwrap().len());
+                let next = format!("{}\n\nUNTRUSTED_DATA_JSON\n{fresh}", input.message);
+                let full = format!("{}\n\n{block}", input.message);
+                held.ask(binding, &self.app.db, &next, &full)
                     .await
                     .map_err(|e| Problem::upstream(format!("{} · {e}", binding.title())))?
             } else {
                 server_reply(&input.message, &block).await?
             };
-            let batch = match interpret(&response)? {
+            let response = match interpret(&response) {
+                Ok(response) => {
+                    data.as_object_mut().unwrap().remove("rejected");
+                    response
+                }
+                Err(reason) => {
+                    let reason = clip(&mask(&reason, secrets), 600);
+                    if repairs == REPAIRS {
+                        return Err(Problem::invalid(format!(
+                            "Assistant returned an unsupported request or suggestion. Nothing was changed. {reason}"
+                        )));
+                    }
+                    repairs += 1;
+                    let room = MAX_CONTEXT.saturating_sub(data.to_string().len() + 4096);
+                    let previous = mask(&response, secrets);
+                    data["rejected"] = json!({"reason":reason});
+                    // Escaping can at most double ordinary text.
+                    if previous.len() * 2 < room {
+                        data["rejected"]["response"] = json!(previous);
+                    }
+                    continue;
+                }
+            };
+            let batch = match response {
                 Response::Finish(answer) => return self.checked(scope, input, |_, _| {
                     if partial_workflow && answer.action.iter().chain(&answer.actions)
                         .any(|a| matches!(a, intent::Intent::Workflow { .. }))
@@ -469,6 +534,11 @@ impl Turn<'_> {
                     ));
                 }
             };
+            if batch.reads.iter().any(|r| matches!(r, Read::Slack {})) {
+                // Names the channels that can be linked. Without an answer
+                // from Slack, the saved settings are still there.
+                let _ = crate::slack::directory::load(false).await;
+            }
             self.checked(scope, input, |tx, _| {
                 let source = Source {
                     tx,
@@ -496,16 +566,21 @@ impl Turn<'_> {
                         let (result, cut) =
                             bounded(source.read(&request)?, remaining.min(MAX_RESULT), secrets);
                         partial_workflow |= cut && workflow;
-                        read_diagnostics |=
-                            matches!(request, Read::Run { .. } | Read::Problems { .. });
+                        read_diagnostics |= matches!(
+                            request,
+                            Read::Run { .. }
+                                | Read::Problems { .. }
+                                | Read::Requests { .. }
+                                | Read::Request { .. }
+                        );
                         json!({"request":query,"data":result})
                     };
                     data["results"].as_array_mut().unwrap().push(item);
                 }
                 Ok(())
             })?;
+            round += 1;
         }
-        Err(invalid())
     }
 }
 
@@ -558,7 +633,11 @@ fn flow_data(tx: &Transaction<'_>, flow: &Flow, detailed: bool) -> Result<Value>
         .iter()
         .map(|s| step_data(tx, s, detailed))
         .collect::<Result<Vec<_>>>()?;
-    Ok(json!({"entry":flow.entry, "merged":flow.merged, "steps":steps}))
+    let mut data = json!({"entry":flow.entry, "merged":flow.merged, "steps":steps});
+    if !flow.slack.is_empty() {
+        data["slack"] = json!(flow.slack);
+    }
+    Ok(data)
 }
 
 fn run(tx: &Transaction<'_>, repo: &str, id: i64, detailed: bool) -> Result<Value> {
@@ -571,8 +650,10 @@ fn run(tx: &Transaction<'_>, repo: &str, id: i64, detailed: bool) -> Result<Valu
           WHERE r.repo=?1 AND r.id=?2",
             params![repo, id, detailed],
             |r| {
+                let number = r.get::<_, i64>(0)?;
                 let mut value = json!({
-                    "id":id, "number":r.get::<_,i64>(0)?, "state":r.get::<_,String>(1)?,
+                    "id":id, "number":(number >= 0).then_some(number),
+                    "slackRequest":(number < 0).then_some(-number), "state":r.get::<_,String>(1)?,
                     "workflow":r.get::<_,Option<i64>>(2)?, "step":r.get::<_,Option<String>>(3)?,
                     "answer":r.get::<_,Option<bool>>(4)?
                 });
@@ -653,6 +734,9 @@ impl Source<'_, '_> {
                         }))
                     })?;
                 status["version"] = json!(self.version);
+                status["autoPublish"] = json!(projects::publishes_drafts(tx, repo)?);
+                status["branchPush"] = json!(projects::push_mode(tx, repo)?);
+                status["actionsFiles"] = json!(projects::allows_automation(tx, repo)?);
                 Ok(status)
             }
             Read::Overview {} => Ok(tx.query_row(
@@ -707,7 +791,7 @@ impl Source<'_, '_> {
                 Ok(json!({"name":name,"version":version,"step":step_data(tx, &step, true)?}))
             }
             Read::Runs { offset } if project => list(
-                "SELECT json_object('id',r.id,'number',r.number,'state',r.state,'workflow',b.workflow,'step',b.step)
+                "SELECT json_object('id',r.id,'number',iif(r.number<0,NULL,r.number),'slackRequest',iif(r.number<0,-r.number,NULL),'state',r.state,'workflow',b.workflow,'step',b.step)
                    FROM runs r LEFT JOIN bindings b ON b.run=r.id WHERE r.repo=?1 ORDER BY r.id DESC LIMIT 21 OFFSET ?2", *offset),
             Read::Run { id } if project => {
                 let id = id.or(self.input.run).filter(|id| *id > 0).ok_or_else(invalid)?;
@@ -717,6 +801,9 @@ impl Source<'_, '_> {
                 "SELECT json_object('code',code,'detail',CASE WHEN length(CAST(detail AS BLOB)) > 32768
                          THEN '[truncated]' ELSE detail END,'run',run,'hits',hits)
                    FROM problems WHERE repo=?1 ORDER BY rowid DESC LIMIT 21 OFFSET ?2", *offset),
+            Read::Slack {} if project => Ok(brief::channels(tx, repo, true)?),
+            Read::Requests { offset } if project => list(brief::REQUESTS, *offset),
+            Read::Request { id } if project => Ok(brief::request(tx, repo, *id)?.unwrap_or_default()),
             _ => Err(Problem::invalid("This read is unavailable in the selected scope.")),
         }
     }

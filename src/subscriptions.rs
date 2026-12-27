@@ -4,7 +4,7 @@ mod choice;
 use crate::{
     Access, App,
     changes::{Problem, Result, verify_admin},
-    platform::subscription::{Profile, Provider},
+    platform::subscription::{Profile, Provider, Session},
 };
 use axum::{Extension, Json, Router, extract::State, http::StatusCode, routing::get};
 pub use choice::{Binding, Choice};
@@ -16,7 +16,7 @@ use std::{
         LazyLock, Mutex,
         atomic::{AtomicBool, Ordering},
     },
-    time::Duration,
+    time::{Duration, Instant},
 };
 use tokio::time::{sleep, timeout};
 
@@ -25,6 +25,7 @@ pub fn routes(local: bool) -> Router<App> {
     if cfg!(target_os = "macos") && local {
         routes
             .route("/api/v1/subscriptions", get(list).post(change))
+            .route("/api/v1/coding-token", axum::routing::post(coding_token))
             .route(
                 "/api/v1/local-watch",
                 axum::routing::post(crate::workflow::local_watch::start),
@@ -329,6 +330,41 @@ async fn change(
     Ok(StatusCode::NO_CONTENT)
 }
 
+// Runs inside the request, so closing the page also ends the sign-in.
+async fn coding_token(
+    State(app): State<App>,
+    Extension(actor): Extension<Access>,
+) -> Result<StatusCode> {
+    let device = &actor.device;
+    let check = || verify_admin(&app.db.0.lock().unwrap(), device);
+    check()?;
+    let program = Provider::Claude
+        .program()
+        .ok_or_else(|| Problem::invalid("Install Claude Code on this Mac first."))?;
+    // Keeps cleanup away from the temporary folders of this sign-in.
+    let _lease = Lease::read(&actor.profile, Provider::Claude)
+        .ok_or_else(|| Problem::conflict("This account is already in use. Try again shortly."))?;
+    let profile =
+        Profile::open(Provider::Claude, &actor.profile, program).map_err(Problem::upstream)?;
+    let stopped = async {
+        while check().is_ok() && !crate::draining() {
+            sleep(Duration::from_millis(150)).await;
+        }
+    };
+    let token = tokio::select! {
+        result = timeout(login_timeout(), profile.coding_token()) => result
+            .unwrap_or(Err("Sign-in timed out. Try again."))
+            .map_err(Problem::upstream)?,
+        _ = stopped => return Err(Problem::conflict("Sign-in cancelled.")),
+    };
+    let db = app.db.0.lock().unwrap();
+    verify_admin(&db, device)?;
+    crate::connections::store(&db, device, crate::connections::CLAUDE_TOKEN, Some(&token))
+        .map_err(|_| Problem::upstream("Could not save the sign-in. Try again."))?;
+    db.execute("INSERT INTO events(topic) VALUES('connections')", [])?;
+    Ok(StatusCode::NO_CONTENT)
+}
+
 async fn disconnect(profile: &Profile) -> Result<()> {
     timeout(CHECK, profile.disconnect())
         .await
@@ -338,19 +374,42 @@ async fn disconnect(profile: &Profile) -> Result<()> {
         .map_err(Problem::upstream)
 }
 
+/// Removes a session that no conversation will continue. The maintenance below
+/// finds it again if the account is busy now.
+pub(crate) async fn forget(device: String, provider: Provider, id: String) {
+    // The program of a stopped request may still be exiting.
+    sleep(Duration::from_millis(500)).await;
+    let Some(_lease) = Lease::read(&device, provider) else {
+        return;
+    };
+    if let Some(program) = provider.program()
+        && let Ok(profile) = Profile::open(provider, &device, program)
+        && profile.linked()
+    {
+        let _ = timeout(CHECK, profile.forget(&id)).await;
+    }
+}
+
+const SWEEP: Duration = Duration::from_secs(3600);
+
 // Account directories live outside SQLite. Reconcile only private profiles,
 // never the user's CLI directories or any remotely hosted installation.
 pub async fn maintain(db: crate::store::Store) {
     let mut first = true;
+    let mut swept = Instant::now();
     let mut failures = HashMap::<Key, u8>::new();
     while !crate::draining() {
+        let sweep = first || swept.elapsed() > SWEEP;
+        if sweep {
+            swept = Instant::now();
+        }
         for (account, provider) in crate::platform::subscription::profiles() {
             let Ok(active)=db.0.lock().unwrap().query_row(
               "SELECT EXISTS(SELECT 1 FROM devices LEFT JOIN desktop USING(device)
                     WHERE role='admin' AND pending=0 AND revoked IS NULL AND
                           (desktop.profile=?1 OR (desktop.profile IS NULL AND device=?1 AND expires>unixepoch())))",
               [&account], |row| row.get::<_,bool>(0)) else {continue};
-            if active && !first {
+            if active && !sweep {
                 continue;
             }
             let Ok(_guard) = Lease::take(&account, provider, None, false) else {
@@ -366,8 +425,21 @@ pub async fn maintain(db: crate::store::Store) {
                 CLEANUP_FAILED.store(true, Ordering::Relaxed);
                 continue;
             };
+            if active && profile.pending() && !first {
+                continue;
+            }
             if active && !profile.pending() {
                 profile.clean_work();
+                for id in profile.sessions() {
+                    let used = db.0.lock().unwrap().query_row(
+                        "SELECT EXISTS(SELECT 1 FROM assistant_chats WHERE json_extract(session,'$.id')=?)",
+                        [&id],
+                        |row| row.get::<_, bool>(0),
+                    );
+                    if matches!(used, Ok(false)) {
+                        let _ = timeout(CHECK, profile.forget(&id)).await;
+                    }
+                }
             } else if missing || disconnect(&profile).await.is_err() {
                 let count = failures.entry(key).or_default();
                 *count += 1;

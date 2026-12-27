@@ -4,6 +4,7 @@ import {
   rulesText,
   stepFacts,
   kindOf,
+  serves,
   startOf,
   type Graph,
   type Step,
@@ -35,6 +36,7 @@ export function WorkflowDraft({ flow, version, repo, discuss }: Props) {
     const rows: [string, string][] = [];
     const starts = [
       flow.entry === step.id && "pull request opened or updated",
+      flow.slack === step.id && "Slack request",
       ...mergeTriggers(flow)
         .filter((m) => m.entry === step.id)
         .map((m) => "merge to " + m.branch),
@@ -66,6 +68,7 @@ export function WorkflowDraft({ flow, version, repo, discuss }: Props) {
     }
     if (
       step.agent === "wait" ||
+      step.agent === "define" ||
       step.agent === "notify" ||
       step.agent === "proposal"
     )
@@ -91,8 +94,9 @@ export function WorkflowDraft({ flow, version, repo, discuss }: Props) {
     const ai = step.agent === "read" || step.agent === "write";
     const code = step.agent === "command" || step.agent === "newrelic";
     const text = step.instructions?.trim();
+    const reach = serves(flow, step.id);
     const rows: [string, ReactNode][] = [
-      ["Step type", kindOf(step)],
+      ["Step type", kindOf(step, reach)],
       ...stepFacts(step, flow.steps),
       ["Yes when", step.condition && <p>{rulesText(step, flow.steps)}</p>],
       [
@@ -104,7 +108,7 @@ export function WorkflowDraft({ flow, version, repo, discuss }: Props) {
               describeAgentModel(step.identity.config)
             : "No agent chosen"),
       ],
-      ["Starts from", step.agent === "write" && startOf(step)],
+      ["Starts from", step.agent === "write" && startOf(step, reach)],
       ["Only file", step.agent === "write" && step.path],
       [
         "Limits",

@@ -3,8 +3,8 @@
 use super::intent;
 use crate::{
     assignments::Assignment,
-    changes::{Impact, Problem, Result},
-    projects::{DraftPolicy, Project},
+    changes::{Field, Impact, Problem, Result},
+    projects::{self, DraftPolicy, Project, PushMode},
     publication::Policy,
     runner::Request,
     store::{Store, Trial},
@@ -38,6 +38,12 @@ pub enum Operation {
         remove: Vec<String>,
         #[serde(default)]
         clear: bool,
+        #[serde(default, rename = "autoPublish")]
+        auto_publish: Option<bool>,
+        #[serde(default, rename = "branchPush")]
+        branch_push: Option<PushMode>,
+        #[serde(default, rename = "actionsFiles")]
+        actions_files: Option<bool>,
     },
     RunnerLimit {
         max: u32,
@@ -61,6 +67,8 @@ pub enum Operation {
         #[serde(default)]
         id: i64,
     },
+    #[serde(untagged)]
+    Slack(crate::slack::edit::Edit),
 }
 
 fn missing() -> Problem {
@@ -76,7 +84,7 @@ fn invalid() -> Problem {
 #[derive(Clone, Copy)]
 pub(super) struct SelectedRun {
     id: i64,
-    number: u32,
+    number: i64,
 }
 
 pub(super) fn select_run(tx: &Transaction<'_>, repo: &str, id: i64) -> Result<SelectedRun> {
@@ -121,6 +129,8 @@ pub(super) fn describe_run(
     let mut text = format!("Run #{id} · {state}");
     if number > 0 {
         text.push_str(&format!(" · PR #{number}"));
+    } else if number < 0 {
+        text.push_str(&format!(" · Slack request #{}", -number));
     }
     if let Some(sha) = sha {
         text.push_str(&format!(" · {sha}"));
@@ -171,18 +181,89 @@ fn adjust(old: &[String], add: &[String], remove: &[String], clear: bool) -> Res
     }
     Ok(next)
 }
+/// Settings beside the directories. Returns whether one of them changes.
+fn switch(
+    tx: &Transaction<'_>,
+    repo: &str,
+    auto_publish: Option<bool>,
+    branch_push: Option<PushMode>,
+    actions_files: Option<bool>,
+    impact: &mut Impact,
+) -> Result<bool> {
+    let mut change = |label, before: &str, after: &str| {
+        impact.fields.push(Field {
+            label,
+            before: Some(before.into()),
+            after: Some(after.into()),
+        });
+    };
+    let mut reasons = Vec::new();
+    let opens = |auto: bool| {
+        if auto {
+            "Opened automatically after the tests pass"
+        } else {
+            "Wait for approval"
+        }
+    };
+    let now = projects::publishes_drafts(tx, repo)?;
+    if let Some(next) = auto_publish.filter(|next| *next != now) {
+        change("Draft PRs", opens(now), opens(next));
+        if next {
+            reasons.push("Draft PRs open without your approval. Each change must still pass the workflow’s tests. A new branch can start repository CI with access to secrets.");
+        }
+    }
+    let pushes = |mode: PushMode| match mode {
+        PushMode::Off => "Not allowed",
+        PushMode::Ask => "Wait for approval",
+        PushMode::Auto => "Pushed automatically after the tests pass",
+    };
+    let now = projects::push_mode(tx, repo)?;
+    if let Some(next) = branch_push.filter(|next| *next != now) {
+        change("Pushes to pull request branches", pushes(now), pushes(next));
+        match next {
+            PushMode::Off => (),
+            PushMode::Ask => reasons.push("Tested changes can be pushed to a pull request’s own branch after your approval. One pull request receives at most 3 fixes."),
+            PushMode::Auto => reasons.push("Tested changes are pushed to a pull request’s own branch without your approval. Each push can start repository CI with access to secrets. One pull request receives at most 3 fixes."),
+        }
+    }
+    let files = |allowed: bool| {
+        if allowed {
+            "Agents may change them"
+        } else {
+            "Protected"
+        }
+    };
+    let now = projects::allows_automation(tx, repo)?;
+    if let Some(next) = actions_files.filter(|next| *next != now) {
+        change("GitHub Actions files", files(now), files(next));
+        if next {
+            reasons.push(
+                "Agents may change GitHub Actions files. These files can use repository secrets.",
+            );
+        }
+    }
+    let changed = !impact.fields.is_empty();
+    if !reasons.is_empty() {
+        impact.separate("Expands what may happen to tested code changes.");
+        impact
+            .warnings
+            .extend(reasons.into_iter().map(str::to_owned));
+    }
+    Ok(changed)
+}
 impl Operation {
     pub(super) fn bind_run(&mut self, selected: Option<SelectedRun>) -> Result<()> {
         if let Self::StepTrial { number, .. } | Self::Assignment { number, .. } = self {
             if *number == 0 {
                 *number = selected
                     .map(|target| target.number)
+                    .and_then(|n| u32::try_from(n).ok())
                     .filter(|n| *n > 0)
                     .ok_or_else(|| {
                         Problem::invalid("Select a run with a pull request or specify a PR number.")
                     })?;
             }
-            if selected.is_some_and(|target| target.number != *number) {
+            if selected.is_some_and(|target| target.number != i64::from(*number)) {
                 return Err(Problem::invalid(
                     "The requested PR differs from the selected run. Clear the selection to change PRs.",
                 ));
@@ -201,10 +282,17 @@ impl Operation {
         Ok(())
     }
 
+    pub(crate) fn slack_check(&self) -> Option<&crate::slack::Check> {
+        match self {
+            Self::Slack(edit) => edit.check(),
+            _ => None,
+        }
+    }
+
     /// Returns only an audit target and revision. No question, script or reply
     /// is copied into the audit log.
     pub fn stage(
-        &self,
+        &mut self,
         tx: &Transaction<'_>,
         repo: &str,
         impact: &mut Impact,
@@ -219,6 +307,7 @@ impl Operation {
             Ok(account.describe())
         };
         let version = match self {
+            Self::Slack(edit) => return Ok((edit.stage(tx, repo, impact)?, None)),
             Self::Automation { watch, publish } => {
                 let (enabled,live,revision)=tx.query_row("SELECT coalesce(a.enabled,0),p.publish,coalesce(a.version,0) FROM projects p LEFT JOIN policies a USING(repo) WHERE p.repo=?",[repo],
                     |r|Ok((r.get::<_,bool>(0)?,r.get::<_,bool>(1)?,r.get::<_,i64>(2)?)))?;
@@ -303,7 +392,19 @@ impl Operation {
                 add,
                 remove,
                 clear,
+                auto_publish,
+                branch_push,
+                actions_files,
             } => {
+                let switches = switch(
+                    tx,
+                    repo,
+                    *auto_publish,
+                    *branch_push,
+                    *actions_files,
+                    impact,
+                )?;
+                let directories = *all || *clear || !add.is_empty() || !remove.is_empty();
                 let (version, raw) = tx
                     .query_row(
                         "SELECT version,paths FROM draft_policy WHERE repo=?",
@@ -317,36 +418,44 @@ impl Operation {
                     .map(serde_json::from_str::<Vec<String>>)
                     .transpose()
                     .map_err(|_| missing())?;
-                if (*all && (*clear || old.is_none() || !add.is_empty() || !remove.is_empty()))
-                    || (old.is_none() && (!clear || !add.is_empty() || !remove.is_empty()))
+                if !directories && !switches {
+                    return Err(Problem::invalid("These settings are already in effect."));
+                }
+                if directories
+                    && ((*all
+                        && (*clear || old.is_none() || !add.is_empty() || !remove.is_empty()))
+                        || (old.is_none() && (!*clear || !add.is_empty() || !remove.is_empty())))
                 {
                     return Err(Problem::invalid(
                         "Clear unrestricted access before adding individual directories.",
                     ));
                 }
-                let paths = if *all || old.is_none() {
-                    Vec::new()
-                } else {
-                    adjust(old.as_ref().unwrap(), add, remove, *clear)?
+                let all = if directories { *all } else { old.is_none() };
+                let paths = match &old {
+                    Some(old) if !directories => old.clone(),
+                    Some(old) if !all => adjust(old, add, remove, *clear)?,
+                    _ => Vec::new(),
                 };
-                let unrestricted = || vec!["All files".to_string()];
-                impact.lists = Some([
-                    old.unwrap_or_else(unrestricted),
-                    if *all { unrestricted() } else { paths.clone() },
-                ]);
+                if directories {
+                    let unrestricted = || vec!["All files".to_string()];
+                    impact.lists = Some([
+                        old.unwrap_or_else(unrestricted),
+                        if all { unrestricted() } else { paths.clone() },
+                    ]);
+                }
                 let policy = DraftPolicy {
                     repo: repo.into(),
                     version,
-                    all: *all,
+                    all,
                     paths: paths.clone(),
-                    auto_publish: None,
-                    automation: None,
-                    branch_push: None,
+                    auto_publish: *auto_publish,
+                    automation: *actions_files,
+                    branch_push: *branch_push,
                 };
                 if !policy.valid() {
                     return Err(invalid());
                 }
-                let mut wider = *all;
+                let mut wider = directories && all;
                 for path in &paths {
                     wider |= !crate::projects::allows_draft(tx, repo, path)?;
                 }
@@ -435,9 +544,9 @@ impl Operation {
                 if !trial.valid() {
                     return Err(invalid());
                 }
-                if selected.is_some() && s.agent == workflow::StepKind::Write {
+                if selected.is_some() && s.agent == workflow::StepKind::Write && !s.runs_claude() {
                     return Err(Problem::invalid(
-                        "Personal requests can review a diff. Choose Server API for a draft step.",
+                        "Personal requests can review a diff. Choose Server API or a Claude Code agent for a write step.",
                     ));
                 }
                 let configured;
@@ -488,6 +597,7 @@ impl Operation {
                 return Ok((format!("run:{id}"), None));
             }
             Self::CancelRun { id } | Self::RetryRun { id } => {
+                let id = *id;
                 // Resolve against this repository first. Neither a forged id nor
                 // a retry after the run changed may address another job.
                 let (state, assignment, seq, workflow) = tx
@@ -513,14 +623,14 @@ impl Operation {
                     impact.warnings.push(format!(
                         "Cancel run #{id} ({state}). Its remaining steps will not run."
                     ));
-                    Store::cancel_in(tx, *id)?
+                    Store::cancel_in(tx, id)?
                 } else {
                     impact.separate("Retries a run.");
                     let original = workflow.map_or_else(
                         || "its original settings".to_owned(),
                         |v| format!("the original workflow v{v}"),
                     );
-                    if let Some(saved) = Binding::read(tx, *id)? {
+                    if let Some(saved) = Binding::read(tx, id)? {
                         if selected != Some(&saved) {
                             return Err(Problem::invalid(
                                 "Only the original device, personal account and model can retry this task.",
@@ -537,7 +647,7 @@ impl Operation {
                     }
                     Store::decide_in(
                         tx,
-                        *id,
+                        id,
                         if assignment {
                             "retry-assignment"
                         } else {

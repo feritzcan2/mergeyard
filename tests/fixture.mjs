@@ -152,9 +152,14 @@ export async function acceptHeld(api, cookie, runs) {
 }
 
 // A streamed Messages API response, as the coding agent requests it.
+let replies = 0;
 export function sse(res, content, stop = "tool_use") {
   const events = [
-    { type: "message_start", message: { usage: { input_tokens: 10 } } },
+    {
+      type: "message_start",
+      // Clients join content that has the same message ID.
+      message: { id: "msg_" + ++replies, usage: { input_tokens: 10 } },
+    },
   ];
   content.forEach((block, index) => {
     const tool = block.type === "tool_use";

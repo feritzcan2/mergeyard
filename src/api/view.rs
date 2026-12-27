@@ -115,11 +115,15 @@ pub(crate) fn dashboard(
             result["devices"] = devices(db)?;
         }
     }
-    if include("projects") {
+    // Linking a channel gives the workflow its first steps.
+    if include("projects") || include("links") {
         result["projects"] = rows(db, PROJECTS, [viewer])?;
         let trusted = crate::review::setting("MERGEYARD_TRUSTED_DOCKER_REPO");
         for project in result["projects"].as_array_mut().unwrap() {
             project["docker"] = json!(trusted.as_deref() == project["repo"].as_str());
+            if let Some(graph) = crate::workflow::requests::shown(db, project)? {
+                project["graph"] = json!(graph);
+            }
         }
     }
     // Problem cards include step, setup and delivery fields from the run.
@@ -173,7 +177,10 @@ const ADMIN: &[(&str, &str)] = &[
     ("names", "SELECT id,name FROM slack_names"),
     (
         "links",
-        "SELECT l.*,EXISTS(SELECT 1 FROM responders s WHERE s.team=l.team AND s.channel=l.channel) AS respond FROM slack_links l ORDER BY repo,channel",
+        "SELECT l.*,EXISTS(SELECT 1 FROM responders s WHERE s.team=l.team AND s.channel=l.channel) AS respond,
+         EXISTS(SELECT 1 FROM slack_code c WHERE c.team=l.team AND c.channel=l.channel) AS code,
+            json_extract(a.choice,'$.provider') AS provider,json_extract(a.choice,'$.model') AS model,a.device AS owner
+         FROM slack_links l LEFT JOIN slack_agents a ON a.team=l.team AND a.channel=l.channel ORDER BY repo,l.channel",
     ),
     (
         "requests",
@@ -181,7 +188,9 @@ const ADMIN: &[(&str, &str)] = &[
             (SELECT body FROM replies WHERE request=r.id AND revision=r.revision) AS reply,
             (SELECT actor FROM replies WHERE request=r.id AND revision=r.revision) AS actor,
             (SELECT body FROM request_messages WHERE request=r.id ORDER BY id LIMIT 1) AS title,
-            (SELECT body FROM request_messages WHERE request=r.id ORDER BY id DESC LIMIT 1) AS latest
+            (SELECT body FROM request_messages WHERE request=r.id ORDER BY id DESC LIMIT 1) AS latest,
+            (SELECT state FROM request_work WHERE request=r.id) AS work,
+            (SELECT max(remote) FROM proposals WHERE repo=r.repo AND number=-r.id) AS pull
          FROM requests r ORDER BY id DESC LIMIT 100",
     ),
     (

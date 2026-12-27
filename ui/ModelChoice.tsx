@@ -23,6 +23,7 @@ export type PersonalAccount = {
   state: string;
   email?: string;
   plan?: string;
+  problem?: string;
 };
 type Props = {
   accounts: PersonalAccount[];
@@ -30,6 +31,8 @@ type Props = {
   onChange: (value: PersonalChoice | undefined) => void;
   disabled?: boolean;
   locked?: boolean;
+  /** What the account is used for, when that is not a single request. */
+  purpose?: string;
 };
 
 const names: Record<Provider, string> = {
@@ -169,6 +172,7 @@ export function ModelChoice({
   onChange,
   disabled,
   locked,
+  purpose = "Sent as a personal request from this Mac only",
 }: Props) {
   const id = useId();
   const usable = (provider: Provider) =>
@@ -252,7 +256,7 @@ export function ModelChoice({
       {value &&
         (same ? (
           <p id={id + "n"} className="mcNote">
-            Sent as a personal request from this Mac only
+            {purpose}
             {who ? ", using " + who : ""}.
           </p>
         ) : current?.identity ? (

@@ -6,7 +6,7 @@ import test from "node:test";
 import { setTimeout as delay } from "node:timers/promises";
 import { server } from "./fixture.mjs";
 
-async function fixture(t, handle, timeoutMs) {
+async function fixture(t, handle, timeoutMs, env) {
   const active = new Set(),
     calls = [];
   const mock = createServer(async (req, res) => {
@@ -40,6 +40,7 @@ async function fixture(t, handle, timeoutMs) {
     MERGEYARD_GITHUB_TOKEN: "reader",
     MERGEYARD_GITHUB_WRITE_TOKEN: "publisher",
     MERGEYARD_FIXTURE_GITHUB_TIMEOUT_MS: timeoutMs,
+    ...env,
   });
   const cookie = (await api.post("/api/v1/pair", { code: api.code })).headers
     .get("set-cookie")
@@ -69,7 +70,7 @@ async function fixture(t, handle, timeoutMs) {
       }),
     );
   };
-  return { ...api, sql, post, wait, snapshot, calls };
+  return { ...api, sql, post, wait, snapshot, calls, cookie, send: api.post };
 }
 
 // Insert a complete queue in a single transaction, before the next scan.
@@ -84,6 +85,60 @@ const pr = (repo, number) => ({
   draft: false,
   head: { sha: "head" + number, repo: { full_name: repo } },
   base: { sha: "base" },
+});
+
+test("An administrator can scan a project now instead of waiting for the next regular scan", async (t) => {
+  let pulls = [pr("org/a", 1)];
+  let hold;
+  const api = await fixture(
+    t,
+    ({ query, reply }) => {
+      if (query.get("state") !== "open") return reply({});
+      const answer = pulls;
+      if (hold) return hold(() => reply(answer));
+      if (!answer) return reply({}, 503);
+      reply(answer);
+    },
+    undefined,
+    { MERGEYARD_FIXTURE_SCAN_SECONDS: "600" },
+  );
+  const scan = async (repo = "org/a") => {
+    const response = await api.send(
+      "/api/v1/projects/scan",
+      { repo },
+      api.cookie,
+    );
+    return [response.status, await response.json()];
+  };
+  assert.equal((await scan())[0], 409);
+  api.sql("BEGIN;" + project("org/a", true) + "COMMIT;");
+  await api.wait(() => api.sql("SELECT seeded FROM policies") === "1");
+  const quiet = api.calls.length;
+  assert.deepEqual(await scan(), [
+    200,
+    { started: 0, error: null, first: false },
+  ]);
+  pulls = [{ ...pr("org/a", 1), head: { ...pr("org/a", 1).head, sha: "new" } }];
+  assert.equal(api.calls.length, quiet + 1, "no regular scan in between");
+  assert.equal((await scan())[1].started, 1);
+  assert.equal(api.sql("SELECT sha FROM runs"), "new");
+
+  // A commit that arrives during a scan needs a scan that starts after it.
+  let release;
+  hold = (answer) => (release = answer);
+  const early = scan();
+  await api.wait(() => release);
+  pulls = [pr("org/a", 2)];
+  const late = scan();
+  hold = undefined;
+  release();
+  assert.equal((await early)[1].started, 0);
+  assert.equal((await late)[1].started, 1);
+
+  pulls = undefined;
+  const [status, failed] = await scan();
+  assert.equal(status, 200);
+  assert.match(failed.error, /Check GitHub access/);
 });
 
 test("A free slot reaches new projects and retries failed polls while three others are still waiting", async (t) => {

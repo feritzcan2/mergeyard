@@ -1,7 +1,7 @@
 import { personal, desktop } from "./subscription-fixture.mjs";
 import assert from "node:assert/strict";
 
-export async function watchSetup(t, provider = "claude") {
+export async function watchSetup(t, provider = "claude", shape) {
   const repo = "org/billing";
   const pr = {
     number: 1,
@@ -52,6 +52,7 @@ export async function watchSetup(t, provider = "claude") {
       ],
     },
   };
+  await shape?.(api, agent, workflow.flow);
   await api.call("workflows", workflow);
   await api.action(
     provider,

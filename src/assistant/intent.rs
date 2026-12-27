@@ -18,6 +18,8 @@ pub struct Plan {
         skip_serializing_if = "Vec::is_empty"
     )]
     merged: Vec<Merge>,
+    #[serde(default, skip_serializing_if = "String::is_empty")]
+    slack: String,
     steps: Vec<Map<String, Value>>,
 }
 
@@ -37,6 +39,7 @@ impl Plan {
         Ok(Flow {
             entry: self.entry,
             merged: self.merged,
+            slack: self.slack,
             steps,
         })
     }
@@ -219,6 +222,9 @@ pub enum Intent {
     Trigger {
         entry: String,
         branch: Option<String>,
+        /// The define step where Slack requests begin.
+        #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+        slack: bool,
     },
     Inspect {
         view: View,
@@ -314,11 +320,12 @@ pub(super) fn saved_workflow(tx: &Transaction<'_>, repo: &str) -> Result<(i64, O
             |r| Ok((r.get::<_, i64>(0)?, r.get::<_, String>(1)?)),
         )
         .optional()?;
+    let slack = crate::workflow::requests::linked(tx, repo)?;
     match item {
-        None => Ok((0, None)),
+        None => Ok((0, slack.then(Flow::only_requests))),
         Some((version, body)) => {
             let f: Flow = serde_json::from_str(&body).map_err(|_| invalid())?;
-            Ok((version, Some(f)))
+            Ok((version, Some(if slack { f.with_requests() } else { f })))
         }
     }
 }
@@ -337,6 +344,7 @@ fn describe(tx: &Transaction<'_>, repo: &str, view: View, draft: Option<&Flow>) 
             let mut lines=vec![format!("{repo} · {title}")];
             let label=|id:&str|flow.steps.iter().find(|s|s.id==id).map_or("Off",|s|s.name.as_str());
             lines.push(format!("Pull request → {}",label(&flow.entry)));
+            if !flow.slack.is_empty(){lines.push(format!("Slack request → {}",label(&flow.slack)));}
             for m in &flow.merged{lines.push(format!("Merge to {} → {}",m.branch,label(&m.entry)));}
             for s in &flow.steps {
                 let route=|id:&Option<String>|id.as_ref().and_then(|id|flow.steps.iter().find(|step|step.id==*id)).map(|step|step.name.as_str()).unwrap_or("End");
@@ -643,6 +651,12 @@ impl Intent {
             Self::RemoveStep { name, keep } => {
                 let (version, mut flow, replacement) = base()?;
                 let i = resolve(&flow, &name)?;
+                if flow.steps[i].id == flow.slack {
+                    return Err(Problem::invalid(format!(
+                        "Every Slack request starts with “{}”. Remove the steps after it instead.",
+                        flow.steps[i].name
+                    )));
+                }
                 let mut drop = flow.steps.remove(i);
                 let next = if let Some(call) = &drop.subflow {
                     if drop.id != call.instance {
@@ -694,7 +708,11 @@ impl Intent {
                     replacement,
                 }
             }
-            Self::Trigger { entry, branch } => {
+            Self::Trigger {
+                entry,
+                branch,
+                slack,
+            } => {
                 let (version, mut flow, replacement) = base()?;
                 let id = if entry.is_empty() {
                     String::new()
@@ -702,7 +720,15 @@ impl Intent {
                     flow.steps[resolve(&flow, &entry)?].id.clone()
                 };
                 scope.edited = (!id.is_empty()).then(|| id.clone());
-                if let Some(branch) = branch {
+                if slack {
+                    if branch.is_some() {
+                        return Err(invalid());
+                    }
+                    flow.slack = id;
+                    if flow.slack.is_empty() {
+                        flow.drop_unreachable();
+                    }
+                } else if let Some(branch) = branch {
                     if id.is_empty() {
                         let index=flow.merged.iter().position(|m|m.branch==branch)
                             .ok_or_else(||Problem::invalid(format!("Merge trigger “{branch}” was not found. Name the branch to remove.")))?;

@@ -8,11 +8,12 @@ import {
   symlinkSync,
   mkdtempSync,
   rmSync,
+  writeFileSync,
 } from "node:fs";
 import { execFileSync } from "node:child_process";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import { desktop, personal, until } from "./subscription-fixture.mjs";
+import { desktop, files, personal, until } from "./subscription-fixture.mjs";
 
 const mac = process.platform === "darwin";
 const attempt = () => ({ attempt: crypto.randomUUID() });
@@ -26,7 +27,7 @@ const gone = (pid) => {
   }
 };
 const empty = (dir) =>
-  !readdirSync(join(dir, "accounts"), { recursive: true }).some((v) =>
+  !files(join(dir, "accounts")).some((v) =>
     /test-session|pending|linked|confirmed/.test(v),
   );
 
@@ -408,6 +409,52 @@ if (mac)
     assert.deepEqual(
       api.events().map((x) => x.type),
       ["login", "failed logout", "failed logout", "logout"],
+    );
+    api.original();
+  });
+
+if (mac)
+  test("The coding sign-in stores its own token and leaves the connected account alone", async (t) => {
+    const api = await personal(t);
+    const { cookie } = await desktop(api);
+    const configured = async () =>
+      (await api.snapshot()).connections.find(
+        (c) => c.key === "MERGEYARD_CLAUDE_TOKEN",
+      ).configured;
+    await api.action("claude", "login", attempt(), 204, cookie);
+    const { identity } = await api.get("claude", cookie);
+    writeFileSync(join(api.dir, "deny-token"), "");
+    const denied = await api.call("coding-token", {}, 502, cookie);
+    assert.match(denied.error, /not completed/);
+    assert.equal(await configured(), false);
+    rmSync(join(api.dir, "deny-token"));
+
+    // Leaving the page ends the program.
+    writeFileSync(join(api.dir, "slow-token"), "");
+    const leave = new AbortController();
+    const request = fetch(api.origin + "/api/v1/coding-token", {
+      method: "POST",
+      headers: { cookie, origin: api.origin },
+      signal: leave.signal,
+    }).catch(() => {});
+    const { pid } = await until(() =>
+      api.events().find((e) => e.type === "coding sign-in" && e.slow),
+    );
+    leave.abort();
+    await request;
+    await until(() => gone(pid));
+    assert.equal(await configured(), false);
+    rmSync(join(api.dir, "slow-token"));
+
+    await api.call("coding-token", {}, 204, cookie);
+    assert.equal(await configured(), true);
+    assert(!JSON.stringify(await api.snapshot()).includes("sk-ant-oat"));
+    assert.equal((await api.get("claude", cookie)).identity, identity);
+    // Nothing of the temporary configuration is left.
+    assert(
+      !readdirSync(join(api.dir, "accounts"), { recursive: true }).some((v) =>
+        /setup-trace/.test(v),
+      ),
     );
     api.original();
   });

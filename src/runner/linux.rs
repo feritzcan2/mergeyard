@@ -1,4 +1,5 @@
 use super::{Budget, Machine};
+use base64::{Engine, engine::general_purpose::STANDARD};
 use std::time::Duration;
 async fn checked<M: Machine>(name: &str, args: &[&str], input: Vec<u8>) -> Result<String, String> {
     let (code, out) = M::run(name, args, input).await?;
@@ -25,6 +26,7 @@ if [ -e /var/lib/mergeyard-jobs/docker ]; then
   dpkg --configure -a >/dev/null 2>&1 || true
 fi
 rm -rf /var/lib/mergeyard-jobs
+rm -f /etc/sudoers.d/mergeyard-*
 for user in $(getent passwd | sed -n 's/^\(myjob[0-9]*\):.*/\1/p'); do userdel "$user"; done
 "#,
             "slice",
@@ -72,6 +74,17 @@ pub(super) struct Command<'a> {
     pub root: bool,
     pub docker: bool,
 }
+pub(super) struct Turn<'a> {
+    pub token: &'a str,
+    pub model: &'a str,
+    pub system: &'a str,
+    pub prompt: &'a str,
+    /// Another API address, only for tests.
+    pub server: &'a str,
+    pub seconds: u64,
+    pub resume: bool,
+    pub partial: bool,
+}
 impl Unit<'_> {
     // Cleanup must compare Docker state only after the baseline is complete.
     // A rejected PR or cancelled download has never received Docker access.
@@ -91,7 +104,6 @@ impl Unit<'_> {
     pub async fn execute<M: Machine>(
         &self,
         target: &str,
-        isolated_trial: bool,
         input: Vec<u8>,
     ) -> Result<(i32, String), String> {
         let name = self.name;
@@ -113,7 +125,6 @@ impl Unit<'_> {
             "DynamicUser=yes",
             "-p",
             "PrivateTmp=yes",
-            "-p",if isolated_trial{"PrivateNetwork=yes"}else{"PrivateNetwork=no"},
             "-p",
             "ProtectHome=yes",
             "-p","ProtectProc=invisible",
@@ -258,7 +269,10 @@ impl Unit<'_> {
         args.extend([
             "/bin/bash",
             "-c",
-            include_str!("../../guest/agent.sh"),
+            concat!(
+                include_str!("../../guest/env.sh"),
+                include_str!("../../guest/agent.sh")
+            ),
             "agent",
             &home,
             &seconds,
@@ -275,6 +289,93 @@ impl Unit<'_> {
             ))
         });
         Ok(result.filter(|_| code == 0))
+    }
+    /// The official program, verified, and root access for this job's user.
+    /// The caller holds the machine exclusively.
+    pub async fn prepare_claude<M: Machine>(&self, version: &str) -> Result<(), String> {
+        let id = self.id.to_string();
+        let script = include_str!("../../guest/claude-setup.sh");
+        checked::<M>(
+            self.name,
+            &["sudo", "bash", "-c", script, "setup", version, &id],
+            vec![],
+        )
+        .await
+        .map(drop)
+        .map_err(|e| {
+            let tail = e.trim().chars().rev().take(400).collect::<Vec<_>>();
+            let tail = tail.into_iter().rev().collect::<String>();
+            format!("Cannot install Claude Code on the runner. {tail}")
+        })
+    }
+    /// One turn of Claude Code with its own tools. The unit keeps it off the
+    /// local network. Inside the VM it may use sudo and Docker.
+    pub async fn claude<M: Machine>(
+        &self,
+        turn: &Turn<'_>,
+        line: &mut (dyn FnMut(&str) -> Result<(), String> + Send),
+    ) -> Result<(i32, String), String> {
+        let unit = format!("mergeyard-{}", self.id);
+        let home = format!("/var/lib/mergeyard-jobs/{}", self.id);
+        let seconds = turn.seconds.to_string();
+        // Containers run in their own slice next to it.
+        let memory = format!("MemoryMax={}M", self.budget.memory * 2 / 3);
+        let quota = format!("CPUQuota={}%", M::LIMITS.cpu * 100);
+        let properties = [
+            memory,
+            quota,
+            format!("User=myjob{}", self.id),
+            format!("WorkingDirectory={home}/source"),
+            format!("BindPaths={home}/tmp:/tmp {home}/tmp:/var/tmp"),
+            format!("RuntimeMaxSec={}", turn.seconds + 30),
+            "SupplementaryGroups=docker".into(),
+            "TimeoutStopSec=5".into(),
+            "IPAddressDeny=10.0.0.0/8 172.16.0.0/12 192.168.0.0/16 169.254.0.0/16 fc00::/7 fe80::/10".into(),
+            "CapabilityBoundingSet=~CAP_NET_ADMIN CAP_SYS_MODULE CAP_SYS_BOOT CAP_SYS_RAWIO CAP_BPF".into(),
+        ];
+        let mut args = vec![
+            "sudo",
+            "python3",
+            "-I",
+            "-c",
+            include_str!("../../guest/measure.py"),
+            "--expand-environment=no",
+            "--quiet",
+            "--collect",
+            "--pipe",
+            "--wait",
+            "--unit",
+            &unit,
+            "--slice=mergeyardjobs.slice",
+        ];
+        for property in &properties {
+            args.extend(["-p", property]);
+        }
+        args.extend([
+            "/bin/bash",
+            "-c",
+            concat!(
+                include_str!("../../guest/env.sh"),
+                include_str!("../../guest/claude.sh")
+            ),
+            "claude",
+            &home,
+            &seconds,
+            turn.model,
+            if turn.resume { "resume" } else { "" },
+            if turn.partial { "partial" } else { "" },
+        ]);
+        let input = format!(
+            "{}\n{}\n{}\n{}\n",
+            turn.token,
+            STANDARD.encode(turn.system),
+            STANDARD.encode(turn.prompt),
+            turn.server
+        );
+        let done = M::stream(self.name, &args, input.into_bytes(), line).await?;
+        let id = self.id.to_string();
+        checked::<M>(self.name, &self.guest("own", &id), vec![]).await?;
+        Ok(done)
     }
     /// The changed files, or the reason why they cannot be submitted.
     pub async fn collect<M: Machine>(&self) -> Result<Result<String, String>, String> {

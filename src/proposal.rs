@@ -6,6 +6,7 @@ use crate::{
     projects::PushMode,
     review::{GITHUB, endpoint, read, setting},
     store::{Job, Store},
+    workflow::requests::{self, Text},
 };
 use base64::{Engine, engine::general_purpose::STANDARD};
 use reqwest::Client;
@@ -26,8 +27,8 @@ const NEWER: &str = "A newer commit arrived on the pull request branch. Nothing 
 const LIMIT: u32 = 3;
 
 pub fn bind(tx: &Transaction<'_>, id: i64, push: bool) -> Db<()> {
-    let repo = tx.query_row("SELECT repo FROM runs WHERE id=?", [id], |r| {
-        r.get::<_, String>(0)
+    let (repo, request) = tx.query_row("SELECT repo,number<0 FROM runs WHERE id=?", [id], |r| {
+        Ok((r.get::<_, String>(0)?, r.get::<_, bool>(1)?))
     })?;
     let mode = crate::projects::push_mode(tx, &repo)?;
     if push && mode == PushMode::Off {
@@ -53,7 +54,7 @@ pub fn bind(tx: &Transaction<'_>, id: i64, push: bool) -> Db<()> {
     let reason:Option<String>=tx.query_row("SELECT CASE
         WHEN p.publish=0 THEN 'Draft PR skipped. Project publication is off.'
         WHEN d.body IS NULL OR b.answer<>1 OR i.agent NOT IN ('command','dotnet') THEN 'Draft PR skipped. A verified draft is required.'
-        WHEN (SELECT count(*) FROM proposals WHERE repo=r.repo AND number=r.number)>=3 THEN 'Draft PR skipped. Three publication attempts already exist for this PR.'
+        WHEN (SELECT count(*) FROM proposals WHERE repo=r.repo AND number=r.number)>=3 THEN 'Draft PR skipped. Three publication attempts already exist for this work.'
         END FROM runs r JOIN projects p USING(repo) JOIN bindings c ON c.run=r.id JOIN bindings b ON b.run=c.parent
         JOIN step_info i ON i.run_id=b.run LEFT JOIN drafts d ON d.run=r.id WHERE r.id=?", [id],|r|r.get(0))?;
     let auto = tx.query_row(
@@ -71,6 +72,10 @@ pub fn bind(tx: &Transaction<'_>, id: i64, push: bool) -> Db<()> {
         None if push => (
             "Awaiting approval",
             "Review the tested change. Approval adds it to the pull request branch as a new commit.",
+        ),
+        None if request => (
+            "Awaiting approval",
+            "Review the tested change. Approval opens a draft PR for the branch it started from.",
         ),
         None => (
             "Awaiting approval",
@@ -124,7 +129,11 @@ pub fn enqueue(tx: &Transaction<'_>, job: &Job, sha: &str, pr: &Value) -> Db<boo
     {
         return Ok(false);
     }
-    let branch = format!("mergeyard/{}-{}", job.number, uuid::Uuid::new_v4().simple());
+    let branch = format!(
+        "mergeyard/{}-{}",
+        job.subject(),
+        uuid::Uuid::new_v4().simple()
+    );
     if tx.execute("INSERT OR IGNORE INTO proposals(run,repo,number,sha,branch,target,stage,digest)
         SELECT ?1,?2,?3,?4,?5,?6,'Pending',?7 FROM projects p JOIN policies w USING(repo) JOIN automatic a ON a.run=?1
         WHERE p.repo=?2 AND w.enabled AND w.version=a.version AND p.publish AND (SELECT count(*) FROM proposals WHERE repo=?2 AND number=?3)<3
@@ -177,7 +186,9 @@ struct Proposal<'a> {
     client: &'a Client,
     id: i64,
     repo: String,
-    number: u32,
+    number: i64,
+    /// The Slack request that this work belongs to instead of a pull request.
+    request: Option<Text>,
     sha: String,
     base: String,
     branch: String,
@@ -233,6 +244,10 @@ impl Proposal<'_> {
     }
     async fn current(&self) -> Remote<()> {
         self.enabled()?;
+        // Only the approved change and its fixed starting commit count here.
+        if self.request.is_some() {
+            return Ok(());
+        }
         let pr = self.get(&format!("/pulls/{}", self.number)).await?;
         if self.push && pr["state"] == "open" && pr["head"]["sha"] != self.sha {
             return Err(NEWER);
@@ -452,7 +467,41 @@ impl Proposal<'_> {
         let tree = oid(&self
             .post("/git/trees", json!({"base_tree":root,"tree":tree}))
             .await?["sha"])?;
-        oid(&self.post("/git/commits",json!({"tree":tree,"parents":[parent],"message":format!("Apply {} draft for PR {}\n\nMergeYard {}",if self.approved(){"reviewed"}else{"tested"},self.number,self.branch)})).await?["sha"])
+        let message = match &self.request {
+            Some(text) => format!(
+                "{}\n\nSlack request {}\nMergeYard {}",
+                text.title, -self.number, self.branch
+            ),
+            None => format!(
+                "Apply {} draft for PR {}\n\nMergeYard {}",
+                if self.approved() {
+                    "reviewed"
+                } else {
+                    "tested"
+                },
+                self.number,
+                self.branch
+            ),
+        };
+        oid(&self
+            .post(
+                "/git/commits",
+                json!({"tree":tree,"parents":[parent],"message":message}),
+            )
+            .await?["sha"])
+    }
+    fn description(&self) -> (String, String) {
+        let proof = format!("Verified against {}.\n\n<!-- {} -->", self.sha, self.branch);
+        match &self.request {
+            Some(text) => (
+                text.title.clone(),
+                format!(
+                    "Slack request {}\n\n{}\n\n{proof}",
+                    -self.number, text.definition
+                ),
+            ),
+            None => (format!("Proposed changes for PR {}", self.number), proof),
+        }
     }
     fn approved(&self) -> bool {
         self.db
@@ -589,7 +638,8 @@ impl Proposal<'_> {
             self.verify_ref(&tip).await?;
             self.current().await?;
             self.stage("Pull", Some(&tip))?;
-            let body = json!({"title":format!("Proposed changes for PR {}",self.number),"draft":true,"head":self.branch,"base":self.target,"body":format!("Verified against {}.\n\n<!-- {} -->",self.sha,self.branch)});
+            let (title, text) = self.description();
+            let body = json!({"title":title,"draft":true,"head":self.branch,"base":self.target,"body":text});
             if let Ok(pr) = self.post("/pulls", body).await
                 && let Some(n) = self.matches(&pr, &tip)
             {
@@ -651,16 +701,20 @@ async fn enqueue_automatic(db: &Store, client: &Client, run: i64) -> Db<()> {
     let Some((job, sha, base)) = next else {
         return Ok(());
     };
-    let mut request = client.get(format!(
-        "{}/repos/{}/pulls/{}",
-        endpoint("https://api.github.com"),
-        job.repo,
-        job.number
-    ));
-    if let Some(token) = setting("MERGEYARD_GITHUB_TOKEN") {
-        request = request.bearer_auth(token);
-    }
-    let pr = read(request, GITHUB).await;
+    let pr = if let Some(subject) = db.request_subject(&job)? {
+        Ok(subject)
+    } else {
+        let mut request = client.get(format!(
+            "{}/repos/{}/pulls/{}",
+            endpoint("https://api.github.com"),
+            job.repo,
+            job.number
+        ));
+        if let Some(token) = setting("MERGEYARD_GITHUB_TOKEN") {
+            request = request.bearer_auth(token);
+        }
+        read(request, GITHUB).await
+    };
     let mut conn = db.0.lock().unwrap();
     let tx = conn.transaction()?;
     let wait = |reason: &str| {
@@ -700,9 +754,12 @@ pub async fn work(db: &Store, client: &Client, run: i64) -> Db<()> {
     let start = db.start(run)?.map(|(_, sha)| sha);
     let next=db.0.lock().unwrap().query_row("SELECT p.run,p.repo,p.number,p.sha,a.base,p.branch,p.target,p.stage,p.tip,d.body,p.digest FROM proposals p JOIN automatic a USING(run) JOIN drafts d USING(run) WHERE p.run=? AND stage IN ('Pending','Commit','Ref','Pull','Lookup','Retry')",[run],|r|{
         let repo:String=r.get(1)?;
-        Ok(Proposal{db,client,id:r.get(0)?,url:format!("{}/repos/{repo}",endpoint("https://api.github.com")),repo,number:r.get(2)?,sha:r.get(3)?,base:r.get(4)?,branch:r.get(5)?,target:r.get(6)?,stage:r.get(7)?,tip:r.get(8)?,draft:r.get(9)?,digest:r.get(10)?,token:setting("MERGEYARD_GITHUB_WRITE_TOKEN").unwrap_or_default(),start,push})
+        Ok(Proposal{db,client,request:None,id:r.get(0)?,url:format!("{}/repos/{repo}",endpoint("https://api.github.com")),repo,number:r.get(2)?,sha:r.get(3)?,base:r.get(4)?,branch:r.get(5)?,target:r.get(6)?,stage:r.get(7)?,tip:r.get(8)?,draft:r.get(9)?,digest:r.get(10)?,token:setting("MERGEYARD_GITHUB_WRITE_TOKEN").unwrap_or_default(),start,push})
     }).optional()?;
-    let Some(p) = next else { return Ok(()) };
+    let Some(mut p) = next else { return Ok(()) };
+    if p.number < 0 {
+        p.request = Some(requests::text(&db.0.lock().unwrap(), -p.number)?);
+    }
     // A long series of object reads should not occupy a worker indefinitely.
     // Treat a timeout like any other ambiguous delivery, never a blind retry.
     let delivery = async {

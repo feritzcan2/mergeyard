@@ -374,7 +374,11 @@ test("P22D · recover by device and scope, and stop only the matching turn befor
   assert.deepEqual(await read(), {});
   suggest("build the first draft", create);
   const a = await ask(repo, "build the first draft");
-  assert.deepEqual(await read(), { thread: a.thread, preview: a.preview });
+  assert.deepEqual(await read(), {
+    thread: a.thread,
+    preview: a.preview,
+    history: [{ message: "build the first draft", reply: a.reply }],
+  });
   assert.deepEqual(await read(admin2), {});
   assert.deepEqual(await read(cookie, other), {});
   assert.equal(requests.length, 1);

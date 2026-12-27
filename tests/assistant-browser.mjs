@@ -529,7 +529,6 @@ test("P24C · every screen opens the same scoped assistant, changing scope resto
     "Members",
     "Runs",
     "Problems",
-    "Requests",
     "Slack",
     "Connections",
     "Agents",
@@ -577,7 +576,7 @@ test("P25 · New chat clears a pending draft, step selection and short-term hist
   });
   const note = panel.getByText(/recent chat and relevant app data/);
   await note.click();
-  await panel.getByText(/New chat clears the conversation/).waitFor();
+  await panel.getByText(/New\s+chat deletes the conversation/).waitFor();
   await note.click();
   const initial = await send(first);
   const draft = page.getByRole("region", {
@@ -1249,4 +1248,41 @@ test("P24D · a local link arriving before the live update opens only that run",
     await viewer.locator("body").innerText(),
     /org\/one|Pending here/,
   );
+});
+
+test("a reload brings the conversation back, and never sends without knowing which one", async (t) => {
+  const { panel, page, send, requests, btn, responses } = await start(
+    t,
+    "projects/org%2Fpayments/workflow",
+    (api) => api.call("projects", { repo: "org/payments" }),
+  );
+  responses.set("Merhaba", { reply: "Size nasıl **yardım** edeyim?" });
+  const first = await send("Merhaba");
+  await page.reload();
+  await panel.getByText("Merhaba", { exact: true }).waitFor();
+  await panel.locator("strong", { hasText: "yardım" }).waitFor();
+  assert.equal((await send("Devam")).thread, first.thread);
+  assert.equal(assistantData(requests[1]).history[0].message, "Merhaba");
+  assert.equal(await panel.getByText("Merhaba", { exact: true }).count(), 1);
+
+  const get = (route) =>
+    route.request().method() === "GET" ? route.abort() : route.continue();
+  await page.route("**/assistant", get);
+  await page.reload();
+  await panel.getByText(/Could not check the pending suggestion/).waitFor();
+  const field = panel.getByLabel("Message", { exact: true });
+  await field.fill("Kayıp");
+  assert(await btn("Send").isDisabled());
+  await field.press("Enter");
+  assert.equal(requests.length, 2);
+  await page.unroute("**/assistant", get);
+  await page.reload();
+  await panel.getByText("Devam", { exact: true }).waitFor();
+  await btn("New chat").click();
+  await panel
+    .getByText("Merhaba", { exact: true })
+    .waitFor({ state: "detached" });
+  await page.reload();
+  await panel.getByText(/Describe when the workflow should start/).waitFor();
+  assert.equal(await panel.getByText("Merhaba", { exact: true }).count(), 0);
 });

@@ -82,6 +82,16 @@ impl Machine for Lima {
         command.extend_from_slice(args);
         platform::guest_status(&command, input).await
     }
+    async fn stream(
+        name: &str,
+        args: &[&str],
+        input: Vec<u8>,
+        line: &mut (dyn FnMut(&str) -> Result<(), String> + Send),
+    ) -> Result<(i32, String), String> {
+        let mut command = vec!["shell", "--workdir", "/", name];
+        command.extend_from_slice(args);
+        platform::guest_stream(&command, input, line).await
+    }
     async fn fetch(name: &str, args: &[&str]) -> Result<(i32, String), String> {
         let mut command = vec!["shell", "--workdir", "/", name];
         command.extend_from_slice(args);

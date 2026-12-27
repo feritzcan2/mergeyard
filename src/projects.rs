@@ -90,9 +90,9 @@ pub struct DraftPolicy {
     pub(crate) branch_push: Option<PushMode>,
 }
 /// May tested changes go to the pull request's own branch?
-#[derive(Clone, Copy, Deserialize, PartialEq)]
+#[derive(Clone, Copy, Deserialize, serde::Serialize, PartialEq)]
 #[serde(rename_all = "lowercase")]
-pub(crate) enum PushMode {
+pub enum PushMode {
     Off,
     Ask,
     Auto,

@@ -7,6 +7,7 @@ pub(crate) mod merge_triggers;
 pub(crate) mod outputs;
 mod parallel;
 pub(crate) mod prompt;
+pub(crate) mod requests;
 pub(crate) mod subflows;
 pub(crate) mod trials;
 use crate::{
@@ -34,6 +35,8 @@ pub enum StepKind {
     Approval,
     Wait,
     Proposal,
+    /// The channel agent and the people in Slack settle what to do.
+    Define,
 }
 
 #[derive(Clone, Deserialize, Serialize, Debug)]
@@ -143,6 +146,10 @@ pub struct Flow {
     )]
     pub(crate) merged: Vec<Merge>,
     pub(crate) entry: String,
+    /// The define step where a Slack request begins. Empty means that
+    /// linked channels only define and approve requests.
+    #[serde(default, skip_serializing_if = "String::is_empty")]
+    pub(crate) slack: String,
     pub(crate) steps: Vec<Step>,
 }
 #[derive(Deserialize)]
@@ -207,7 +214,8 @@ impl Flow {
         seen
     }
     fn entries(&self) -> impl Iterator<Item = &str> {
-        std::iter::once(self.entry.as_str())
+        [self.entry.as_str(), self.slack.as_str()]
+            .into_iter()
             .filter(|id| !id.is_empty())
             .chain(self.merged.iter().map(|m| m.entry.as_str()))
     }
@@ -330,6 +338,16 @@ impl Flow {
                             && s.instructions.is_empty()
                             && s.condition.as_ref().is_some_and(|c| c.valid(self, s))
                     }
+                    StepKind::Define => {
+                        !s.publish
+                            && !s.exclusive
+                            && s.project.is_empty()
+                            && s.path.is_empty()
+                            && s.check.is_none()
+                            && s.instructions.is_empty()
+                            && s.no.is_none()
+                            && s.retry.is_none()
+                    }
                     StepKind::Wait => {
                         matches!(s.delay, Some(1..=10080))
                             && !s.publish
@@ -400,10 +418,27 @@ impl Flow {
                         "Check the rules in “{}”. Use 1–16 rules and only results available on every incoming path.",
                         s.name
                     )
+                } else if s.agent == StepKind::Define {
+                    format!(
+                        "“{}” takes its instructions, model and code access from the Slack channel. Give it only a name and the step that follows.",
+                        s.name
+                    )
                 } else {
                     format!("Check the fields and allowed connections of “{}”.", s.name)
                 }));
             }
+        }
+        if let Some((s, id)) = self
+            .steps
+            .iter()
+            .flat_map(|s| s.inputs.iter().map(move |id| (s, id)))
+            .find(|(_, id)| self.settled_in_slack(id))
+        {
+            return Err(Problem::invalid(format!(
+                "“{}” receives the definition of its Slack request anyway. Remove “{}” from its previous results.",
+                s.name,
+                self.find(id).map_or("", |s| s.name.as_str())
+            )));
         }
         if !self.valid_inputs() {
             return Err(Problem::invalid(
@@ -411,6 +446,7 @@ impl Flow {
             ));
         }
         self.validate_starts()?;
+        self.validate_requests()?;
         self.validate_retries()
     }
     // Later steps build, test and publish on the commit where the coding
@@ -574,6 +610,7 @@ pub(crate) fn save_in(
             return Ok(0);
         }
     }
+    flow.drop_plain_requests();
     flow.validate()?;
     outputs::check_names(&flow.steps, || {
         tx.query_row(
@@ -649,6 +686,11 @@ fn bind(
     step: &Step,
     flow: &Flow,
 ) -> rusqlite::Result<()> {
+    // Decide this first. A local review never publishes, even in a project
+    // whose workflow may push.
+    if !step.publish {
+        tx.execute("UPDATE automatic SET publish=0 WHERE run=?", [id])?;
+    }
     if step.personal_agent().is_some()
         && tx.query_row(
             "SELECT EXISTS(SELECT 1 FROM automatic WHERE run=?)",
@@ -695,9 +737,6 @@ fn bind(
         )?;
         tx.execute("UPDATE runs SET state='Waiting',result='Waiting until '||(SELECT datetime(due,'unixepoch') FROM checks WHERE run=?1)||' UTC.' WHERE id=?1",[id])?;
     }
-    if !step.publish {
-        tx.execute("UPDATE automatic SET publish=0 WHERE run=?", [id])?;
-    }
     if step.agent == StepKind::Parallel {
         return parallel::start(tx, id, version, step, flow);
     }
@@ -736,7 +775,7 @@ fn bind(
         }
         let reason = "This step needs a ready runner. Prepare the runner in Projects.";
         if tx.execute("UPDATE runs SET state='Blocked',result=? WHERE id=? AND NOT EXISTS(SELECT 1 FROM runners WHERE repo=runs.repo AND state IN ('Ready','Busy','Stopped'))",params![reason,id])?>0{
-            tx.execute("INSERT INTO problems(repo,code,detail,run) SELECT repo,'runner-'||number,?,id FROM runs WHERE id=? ON CONFLICT(repo,code) DO UPDATE SET hits=hits+1,detail=excluded.detail,run=excluded.run",params![reason,id])?;
+            tx.execute("INSERT INTO problems(repo,code,detail,run) SELECT repo,'runner-'||CASE WHEN number<0 THEN 'request-'||-number ELSE number END,?,id FROM runs WHERE id=? ON CONFLICT(repo,code) DO UPDATE SET hits=hits+1,detail=excluded.detail,run=excluded.run",params![reason,id])?;
         }
     }
     Ok(())
@@ -892,7 +931,7 @@ pub async fn answer(
         Err(_) => StatusCode::INTERNAL_SERVER_ERROR,
     }
 }
-async fn pull_request(repo: &str, number: u32) -> Result<serde_json::Value, crate::review::Issue> {
+async fn pull_request(repo: &str, number: i64) -> Result<serde_json::Value, crate::review::Issue> {
     use crate::review::{GITHUB, endpoint, read, setting};
     let client = reqwest::Client::builder()
         .user_agent("MergeYard")
@@ -948,8 +987,12 @@ async fn record_answer(
     else {
         return Ok(StatusCode::CONFLICT);
     };
-    let Ok(pr) = pull_request(&job.repo, job.number).await else {
-        return Ok(StatusCode::BAD_GATEWAY);
+    let pr = match db.request_subject(&job)? {
+        Some(subject) => subject,
+        None => match pull_request(&job.repo, job.number).await {
+            Ok(pr) => pr,
+            Err(_) => return Ok(StatusCode::BAD_GATEWAY),
+        },
     };
     let branch = db.merged_branch(id)?;
     let mut conn = db.0.lock().unwrap();
@@ -1069,7 +1112,11 @@ impl Store {
         step.check_provider(personal)?;
         if matches!(
             step.agent,
-            StepKind::Approval | StepKind::Proposal | StepKind::Wait | StepKind::Parallel
+            StepKind::Approval
+                | StepKind::Proposal
+                | StepKind::Wait
+                | StepKind::Parallel
+                | StepKind::Define
         ) || matches!(
             step.agent,
             StepKind::Dotnet | StepKind::Command | StepKind::Write
@@ -1155,6 +1202,7 @@ impl ProfileEdit {
                 entry: s.id.clone(),
                 steps: vec![s],
                 merged: vec![],
+                slack: String::new(),
             };
             if !flow.valid() {
                 return Err(Problem::invalid(

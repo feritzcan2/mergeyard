@@ -92,6 +92,8 @@ INSERT INTO runners VALUES('org/private','old-machine','Busy');
 INSERT INTO reservations VALUES(2,2048,1,0);
 INSERT INTO slack_links(repo,team,channel,enabled,oldest) VALUES('org/private','T1','C1',1,1);
 INSERT INTO responders VALUES('T1','C1',0);
+INSERT INTO slack_agents SELECT 'T1','C1',device,'{}' FROM devices LIMIT 1;
+INSERT INTO slack_code VALUES('T1','C1');
 INSERT INTO first_trials VALUES(1,'org/private','old-proof',1,'test',1);
 INSERT INTO reviewed_flows VALUES('org/private',1);
 COMMIT;
@@ -164,6 +166,17 @@ os._exit(0)
   assert.equal(read("SELECT stage FROM proposals"), "Check");
   assert.equal(read("SELECT count(*) FROM responders"), "0");
   assert.equal(read("SELECT enabled FROM slack_links"), "0");
+  assert.equal(
+    sql(db(original), "SELECT count(*) FROM slack_agents"),
+    "1",
+    "The original keeps its lent account",
+  );
+  assert.equal(
+    read(
+      "SELECT count(*) FROM sqlite_master WHERE name IN('slack_agents','slack_code')",
+    ),
+    "0",
+  );
   assert.ok(Number(read("SELECT oldest FROM slack_links")) >= beforeRestore);
   assert.equal(read("SELECT count(*) FROM merge_watch"), "0");
   assert.equal(read("SELECT count(*) FROM runners"), "0");

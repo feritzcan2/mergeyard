@@ -79,6 +79,9 @@ impl Rule {
                 let Some(source) = self.step.as_deref().and_then(|id| flow.find(id)) else {
                     return false;
                 };
+                if flow.settled_in_slack(&source.id) {
+                    return false;
+                }
                 if source.id == current.id || flow.bypasses(&source.id, &current.id) {
                     return false;
                 }
@@ -218,7 +221,13 @@ impl Condition {
         pr: &Value,
         gh: impl Fn(&str) -> RequestBuilder,
     ) -> Result<(String, bool), Issue> {
-        let paths = if self.rules.iter().any(|r| r.field == Field::Path) {
+        let paths = if let Some(paths) = pr["paths"].as_array() {
+            // A Slack request has no pull request. These are its changes so far.
+            paths
+                .iter()
+                .filter_map(|p| p.as_str().map(str::to_owned))
+                .collect()
+        } else if self.rules.iter().any(|r| r.field == Field::Path) {
             let expected = pr["changed_files"].as_u64().ok_or(INCOMPLETE)?;
             if expected > 3000 {
                 return Err((

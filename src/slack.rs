@@ -1,6 +1,10 @@
+pub(crate) mod brief;
+mod code;
 pub(crate) mod directory;
+pub(crate) mod edit;
 mod history;
 pub mod notify;
+pub(crate) mod progress;
 pub mod replies;
 use crate::{
     App,
@@ -8,6 +12,7 @@ use crate::{
     connections::setting,
     review::endpoint,
     store::Store,
+    subscriptions::{Binding, Choice},
 };
 use axum::{Json, extract::State, http::StatusCode};
 use futures_util::{SinkExt, StreamExt};
@@ -30,9 +35,14 @@ pub struct Link {
     enabled: bool,
     #[serde(default)]
     respond: bool,
+    /// The agent may look up files of the project before it answers.
+    #[serde(default)]
+    code: bool,
     /// The administrator agreed that the bot joins this public channel.
     #[serde(default)]
     join: bool,
+    /// A personal account on this Mac that answers instead of the server API.
+    agent: Option<Choice>,
 }
 fn valid_id(id: &str, prefix: &str) -> bool {
     (2..=32).contains(&id.len())
@@ -47,24 +57,47 @@ fn valid_people(list: &str) -> bool {
 fn allows(list: &str, user: &str) -> bool {
     list.split(',').any(|u| u.trim() == user)
 }
-pub async fn link(State(app): State<App>, Json(data): Json<Link>) -> changes::Result<StatusCode> {
-    if !valid_id(&data.team, "T") || !valid_id(&data.channel, "CG") {
-        return Err(Problem::invalid("Choose a Slack channel."));
+impl Link {
+    fn validate(&self) -> changes::Result<()> {
+        if !valid_id(&self.team, "T") || !valid_id(&self.channel, "CG") {
+            return Err(Problem::invalid("Choose a Slack channel."));
+        }
+        if !valid_people(&self.requesters) || !valid_people(&self.approvers) {
+            return Err(Problem::invalid(
+                "Choose at least one person who can ask and one who can approve.",
+            ));
+        }
+        if self.prompt.trim().is_empty() || self.prompt.len() > 4000 {
+            return Err(Problem::invalid(
+                "Enter instructions of up to 4,000 characters.",
+            ));
+        }
+        Ok(())
     }
-    if !valid_people(&data.requesters) || !valid_people(&data.approvers) {
-        return Err(Problem::invalid(
-            "Choose at least one person who can ask and one who can approve.",
-        ));
+    /// A paused channel is saved without asking Slack.
+    fn check(&self) -> Option<Check> {
+        self.enabled.then(|| Check {
+            team: self.team.clone(),
+            channel: self.channel.clone(),
+            people: format!("{},{}", self.requesters, self.approvers),
+            join: self.join,
+        })
     }
-    if data.prompt.trim().is_empty() || data.prompt.len() > 4000 {
-        return Err(Problem::invalid(
-            "Enter instructions of up to 4,000 characters.",
-        ));
-    }
-    let mut names = Vec::new();
-    if data.enabled
-        && let Some(token) = setting("MERGEYARD_SLACK_BOT_TOKEN")
-    {
+}
+/// What Slack must confirm before a channel can accept requests.
+#[derive(Clone)]
+pub(crate) struct Check {
+    team: String,
+    channel: String,
+    people: String,
+    join: bool,
+}
+impl Check {
+    /// Joins the channel if that was agreed. Returns names to remember.
+    pub(crate) async fn run(&self) -> changes::Result<Vec<(String, String)>> {
+        let Some(token) = setting("MERGEYARD_SLACK_BOT_TOKEN") else {
+            return Ok(Vec::new());
+        };
         let client = reqwest::Client::builder()
             .redirect(reqwest::redirect::Policy::none())
             .timeout(Duration::from_secs(10))
@@ -76,38 +109,57 @@ pub async fn link(State(app): State<App>, Json(data): Json<Link>) -> changes::Re
         let auth = crate::review::read(auth, ("slack", "Slack unavailable"))
             .await
             .map_err(|_| Problem::upstream("Could not reach Slack. Try again."))?;
-        if auth["ok"] != true || auth["team_id"] != data.team {
+        if auth["ok"] != true || auth["team_id"] != self.team {
             return Err(Problem::conflict(
                 "This channel belongs to another workspace than the connected bot.",
             ));
         }
-        if data.join {
+        if self.join {
             directory::call(
                 &client,
                 &token,
                 "conversations.join",
-                &[("channel", &data.channel)],
+                &[("channel", &self.channel)],
             )
             .await
             .map_err(|fail| Problem::unprocessable(fail.message()))?;
             directory::forget();
         }
-        let people = format!("{},{}", data.requesters, data.approvers);
-        names = tokio::time::timeout(
+        tokio::time::timeout(
             Duration::from_secs(25),
-            history::verify(&client, &token, &data.channel, &people),
+            history::verify(&client, &token, &self.channel, &self.people),
         )
         .await
         .map_err(|_| Problem::unprocessable("Slack took too long to answer. Try again."))?
-        .map_err(Problem::unprocessable)?;
+        .map_err(Problem::unprocessable)
     }
-    if configure(&app.db, data, &names)? {
-        Ok(StatusCode::NO_CONTENT)
-    } else {
-        Err(Problem::conflict(
-            "This channel is linked to another project. Remove it there first.",
-        ))
+}
+const TAKEN: &str = "This channel is linked to another project. Remove it there first.";
+pub async fn link(
+    State(app): State<App>,
+    axum::Extension(actor): axum::Extension<crate::Access>,
+    Json(mut data): Json<Link>,
+) -> changes::Result<StatusCode> {
+    data.validate()?;
+    let grant = data
+        .agent
+        .take()
+        .filter(|_| data.respond)
+        .map(|choice| choice.bind(&app, &actor))
+        .transpose()?;
+    let names = match data.check() {
+        Some(check) => check.run().await?,
+        None => Vec::new(),
+    };
+    let mut conn = app.db.0.lock().unwrap();
+    let tx = conn.transaction()?;
+    if !configure(&tx, &data, grant.as_ref())? {
+        return Err(Problem::conflict(TAKEN));
     }
+    directory::remember(&tx, &names)?;
+    tx.execute("INSERT INTO events(run) VALUES(NULL)", [])?;
+    tx.commit()?;
+    Ok(StatusCode::NO_CONTENT)
 }
 #[derive(Deserialize)]
 #[serde(deny_unknown_fields)]
@@ -122,46 +174,58 @@ pub async fn unlink(
 ) -> changes::Result<StatusCode> {
     let mut conn = app.db.0.lock().unwrap();
     let tx = conn.transaction()?;
-    let key = params![data.team, data.channel];
+    if !forget_channel(&tx, &data.team, &data.channel)? {
+        return Err(Problem::conflict("This channel is no longer linked."));
+    }
+    tx.execute("INSERT INTO events(run) VALUES(NULL)", [])?;
+    tx.commit()?;
+    Ok(StatusCode::NO_CONTENT)
+}
+fn forget_channel(tx: &rusqlite::Transaction<'_>, team: &str, channel: &str) -> Db<bool> {
+    let key = params![team, channel];
     tx.execute("DELETE FROM responders WHERE team=? AND channel=?", key)?;
+    tx.execute("DELETE FROM slack_code WHERE team=? AND channel=?", key)?;
+    Binding::lend(None, tx, team, channel)?;
     tx.execute(
         "DELETE FROM problems WHERE code='slack-history-'||?2
          AND repo=(SELECT repo FROM slack_links WHERE team=?1 AND channel=?2)",
         key,
     )?;
-    if tx.execute("DELETE FROM slack_links WHERE team=? AND channel=?", key)? == 0 {
-        return Err(Problem::conflict("This channel is no longer linked."));
-    }
-    sync_problems(&tx)?;
-    tx.execute("INSERT INTO events(run) VALUES(NULL)", [])?;
-    tx.commit()?;
-    Ok(StatusCode::NO_CONTENT)
+    let found = tx.execute("DELETE FROM slack_links WHERE team=? AND channel=?", key)? == 1;
+    sync_problems(tx)?;
+    Ok(found)
 }
-fn configure(db: &Store, d: Link, names: &[(String, String)]) -> Db<bool> {
-    let mut conn = db.0.lock().unwrap();
-    let tx = conn.transaction()?;
+/// Without replies the agent has neither an account nor access to code.
+fn configure(tx: &rusqlite::Transaction<'_>, d: &Link, grant: Option<&Binding>) -> Db<bool> {
     if tx.execute("INSERT INTO slack_links(repo,team,channel,requesters,approvers,prompt,enabled)
         SELECT repo,?2,?3,?4,?5,?6,?7 FROM projects WHERE repo=?1
         ON CONFLICT(team,channel) DO UPDATE SET requesters=excluded.requesters,approvers=excluded.approvers,prompt=excluded.prompt,oldest=CASE WHEN slack_links.enabled=0 THEN unixepoch() ELSE slack_links.oldest END,enabled=excluded.enabled WHERE slack_links.repo=excluded.repo",
         params![d.repo,d.team,d.channel,d.requesters,d.approvers,d.prompt,d.enabled])?!=1{return Ok(false)}
-    tx.execute("INSERT INTO events(run) VALUES(NULL)", [])?;
-    directory::remember(&tx, names)?;
-    if d.respond {
-        tx.execute("INSERT OR IGNORE INTO responders(team,channel,after_id) SELECT ?,?,coalesce(max(id),0) FROM requests",params![d.team,d.channel])?;
-    } else {
-        tx.execute(
-            "DELETE FROM responders WHERE team=? AND channel=?",
-            params![d.team, d.channel],
-        )?;
-    }
+    let key = params![d.team, d.channel];
+    Binding::lend(grant.filter(|_| d.respond), tx, &d.team, &d.channel)?;
+    tx.execute(
+        if d.respond && d.code {
+            "INSERT OR IGNORE INTO slack_code(team,channel) VALUES(?,?)"
+        } else {
+            "DELETE FROM slack_code WHERE team=? AND channel=?"
+        },
+        key,
+    )?;
+    tx.execute(
+        if d.respond {
+            "INSERT OR IGNORE INTO responders(team,channel,after_id) SELECT ?,?,coalesce(max(id),0) FROM requests"
+        } else {
+            "DELETE FROM responders WHERE team=? AND channel=?"
+        },
+        key,
+    )?;
     if !d.enabled {
         tx.execute(
             "DELETE FROM problems WHERE repo=? AND code=?",
             params![d.repo, format!("slack-history-{}", d.channel)],
         )?;
     }
-    sync_problems(&tx)?;
-    tx.commit()?;
+    sync_problems(tx)?;
     Ok(true)
 }
 fn field<'a>(obj: &'a Value, key: &str) -> &'a str {
@@ -223,7 +287,7 @@ fn ingest(db: &Store, team: &str, bot: &str, payload: &Value) -> Db<()> {
         .optional()?;
     let request = if let Some((request, author, state)) = existing {
         if thread == ts
-            || matches!(state.as_str(), "Approved" | "Declined")
+            || matches!(state.as_str(), "Approved" | "Declined" | "Defined")
             || !(author == user && allows(&requesters, user) || allows(&approvers, user))
         {
             return Ok(());
@@ -315,7 +379,11 @@ async fn connect(db: &Store, app: &str, bot: &str) -> Result<(), ()> {
             _=async{while !crate::draining(){tokio::time::sleep(Duration::from_millis(500)).await;}}=>false
         };
         if ready {
-            replies::work(db, team, user, bot).await
+            // A model can think for minutes. Progress does not wait for it.
+            tokio::join!(
+                replies::work(db, team, user, bot),
+                progress::work(db, team, user, bot)
+            );
         }
     };
     tokio::pin!(replies);

@@ -122,9 +122,9 @@ impl Edit {
                     "Personal subscriptions are available only on a local Mac. Choose Server API for a hosted workspace.",
                 ));
             }
-            if agent.can_change("") {
+            if agent.provider == Provider::Codex && agent.can_change("") {
                 return Err(Problem::invalid(
-                    "Personal agents are read-only. Clear the draft directories or choose Server API.",
+                    "Codex agents are read-only. Clear the draft directories, or choose Claude Code or Server API.",
                 ));
             }
             if !Choice::valid_model(&agent.model) {

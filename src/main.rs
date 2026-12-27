@@ -217,7 +217,7 @@ where
         origin: origin.clone(),
         tickets: Default::default(),
         previews: Default::default(),
-        conversations: Default::default(),
+        conversations: assistant::Conversations::new(db.clone()),
         db,
     };
     if cfg!(target_os = "macos") && local == app.origin {
@@ -248,6 +248,7 @@ where
     // Both delivery loops persist their sending markers before external
     // writes and reconcile unresolved deliveries on the next pass.
     workers.restartable("slack", slack::work);
+    workers.restartable("requests", workflow::requests::work);
     workers.restartable("publication", publication::work);
     // Bound each pool independently. A full personal review must not
     // consume any server slots (or serialize the third parallel branch).
@@ -309,6 +310,7 @@ where
         )
         .route("/api/v1/projects/drafts", post(projects::drafts))
         .route("/api/v1/policy", post(api::policy))
+        .route("/api/v1/projects/scan", post(publication::scan))
         .route("/api/v1/limit", post(api::limit))
         .route("/api/v1/commands", post(api::command))
         .route("/api/v1/library/preview", post(changes::preview))

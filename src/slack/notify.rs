@@ -52,83 +52,104 @@ async fn verify(client: &Client, token: &str, team: &str, member: &str) -> Resul
     }
     Ok(bot.to_owned())
 }
-pub async fn link(State(app): State<App>, Json(data): Json<Contact>) -> StatusCode {
-    if !valid_id(&data.team, "T")
-        || !valid_id(&data.member, "UW")
-        || data.login.is_empty()
-        || data.login.len() > 39
-        || !data
-            .login
+impl Contact {
+    pub(super) fn new(repo: &str, login: &str, team: &str, member: &str, remove: bool) -> Self {
+        Self {
+            repo: repo.to_owned(),
+            login: login.to_owned(),
+            team: team.to_owned(),
+            member: member.to_owned(),
+            remove,
+        }
+    }
+    pub(super) fn valid(&self) -> bool {
+        valid_id(&self.team, "T") && valid_id(&self.member, "UW") && valid_login(&self.login)
+    }
+    /// The GitHub account behind the login, once Slack knows the member too.
+    pub(super) async fn account(&self) -> Result<i64, StatusCode> {
+        let client = Client::builder()
+            .user_agent("MergeYard")
+            .redirect(reqwest::redirect::Policy::none())
+            .timeout(Duration::from_secs(12))
+            .build()
+            .map_err(|_| StatusCode::BAD_GATEWAY)?;
+        let token = setting("MERGEYARD_SLACK_BOT_TOKEN").ok_or(StatusCode::CONFLICT)?;
+        let mut request = client.get(format!(
+            "{}/users/{}",
+            endpoint("https://api.github.com"),
+            self.login
+        ));
+        if let Some(key) = setting("MERGEYARD_GITHUB_TOKEN") {
+            request = request.bearer_auth(key)
+        }
+        let user = read(request, GITHUB)
+            .await
+            .map_err(|_| StatusCode::BAD_GATEWAY)?;
+        let id = user["id"]
+            .as_i64()
+            .filter(|n| *n > 0)
+            .ok_or(StatusCode::CONFLICT)?;
+        if !field(&user, "login").eq_ignore_ascii_case(&self.login)
+            || user["type"] != "User"
+            || verify(&client, &token, &self.team, &self.member)
+                .await
+                .is_err()
+        {
+            return Err(StatusCode::CONFLICT);
+        }
+        Ok(id)
+    }
+    /// An `account` links the person. Without one the link is removed.
+    pub(super) fn save(&self, tx: &rusqlite::Transaction<'_>, account: Option<i64>) -> Db<bool> {
+        let n = if let Some(id) = account {
+            tx.execute("INSERT OR IGNORE INTO contacts(repo,login,team,member,account) SELECT repo,lower(?2),?3,?4,?5 FROM projects WHERE repo=?1",params![self.repo,self.login,self.team,self.member,id])?
+        } else {
+            tx.execute(
+                "DELETE FROM contacts WHERE repo=? AND login=lower(?) AND team=? AND member=?",
+                params![self.repo, self.login, self.team, self.member],
+            )?
+        };
+        if n == 1 && account.is_some() {
+            tx.execute(
+                "DELETE FROM problems WHERE repo=? AND code='unlinked-'||lower(?)",
+                params![self.repo, self.login],
+            )?;
+        }
+        Ok(n == 1)
+    }
+}
+pub(super) fn valid_login(login: &str) -> bool {
+    (1..=39).contains(&login.len())
+        && login
             .bytes()
             .all(|b| b.is_ascii_alphanumeric() || b == b'-')
-    {
+}
+pub async fn link(State(app): State<App>, Json(data): Json<Contact>) -> StatusCode {
+    if !data.valid() {
         return StatusCode::BAD_REQUEST;
     }
     let account = if data.remove {
         None
     } else {
-        let Ok(client) = Client::builder()
-            .user_agent("MergeYard")
-            .redirect(reqwest::redirect::Policy::none())
-            .timeout(Duration::from_secs(12))
-            .build()
-        else {
-            return StatusCode::BAD_GATEWAY;
-        };
-        let Some(token) = setting("MERGEYARD_SLACK_BOT_TOKEN") else {
-            return StatusCode::CONFLICT;
-        };
-        let mut request = client.get(format!(
-            "{}/users/{}",
-            endpoint("https://api.github.com"),
-            data.login
-        ));
-        if let Some(key) = setting("MERGEYARD_GITHUB_TOKEN") {
-            request = request.bearer_auth(key)
+        match data.account().await {
+            Ok(id) => Some(id),
+            Err(status) => return status,
         }
-        let Ok(user) = read(request, GITHUB).await else {
-            return StatusCode::BAD_GATEWAY;
-        };
-        let Some(id) = user["id"].as_i64().filter(|n| *n > 0) else {
-            return StatusCode::CONFLICT;
-        };
-        if !field(&user, "login").eq_ignore_ascii_case(&data.login)
-            || user["type"] != "User"
-            || verify(&client, &token, &data.team, &data.member)
-                .await
-                .is_err()
-        {
-            return StatusCode::CONFLICT;
-        }
-        Some(id)
     };
-    let save = || -> Db<usize> {
+    let save = || -> Db<bool> {
         let mut db = app.db.0.lock().unwrap();
         let tx = db.transaction()?;
-        let n = if let Some(id) = account {
-            tx.execute("INSERT OR IGNORE INTO contacts(repo,login,team,member,account) SELECT repo,lower(?2),?3,?4,?5 FROM projects WHERE repo=?1",params![data.repo,data.login,data.team,data.member,id])?
-        } else {
-            tx.execute(
-                "DELETE FROM contacts WHERE repo=? AND login=lower(?) AND team=? AND member=?",
-                params![data.repo, data.login, data.team, data.member],
-            )?
-        };
-        if n == 1 && !data.remove {
-            tx.execute(
-                "DELETE FROM problems WHERE repo=? AND code='unlinked-'||lower(?)",
-                params![data.repo, data.login],
-            )?;
-        }
-        if n == 1 {
+        let saved = data.save(&tx, account)?;
+        if saved {
             tx.execute("INSERT INTO events(run) VALUES(NULL)", [])?;
         }
         tx.commit()?;
-        Ok(n)
+        Ok(saved)
     };
     match save() {
-        Ok(1) => StatusCode::NO_CONTENT,
-        Ok(_) => StatusCode::CONFLICT,
-        _ => StatusCode::INTERNAL_SERVER_ERROR,
+        Ok(true) => StatusCode::NO_CONTENT,
+        Ok(false) => StatusCode::CONFLICT,
+        Err(_) => StatusCode::INTERNAL_SERVER_ERROR,
     }
 }
 
@@ -139,13 +160,19 @@ pub async fn deliver(
     pr: &Value,
     text: &str,
 ) -> Result<(String, bool), Issue> {
-    let message = format!("{} · PR #{}\n{}", job.repo, job.number, text.trim());
+    let message = match job.request() {
+        Some(_) => text.trim().to_owned(),
+        None => format!("{} · PR #{}\n{}", job.repo, job.number, text.trim()),
+    };
     let allowed=db.0.lock().unwrap().query_row("SELECT EXISTS(SELECT 1 FROM automatic JOIN runs ON run=id JOIN policies USING(repo) JOIN projects USING(repo) WHERE run=? AND enabled AND automatic.version=policies.version AND projects.publish)",[job.id],|r|r.get::<_,bool>(0)).map_err(|_|STORAGE)?;
     if !allowed {
         return Ok((
             format!("Preview only. No Slack message sent.\n{message}"),
             true,
         ));
+    }
+    if let Some(request) = job.request() {
+        return in_thread(db, job, request, message).map_err(|_| STORAGE);
     }
     let account = pr["user"]["id"].as_i64().ok_or(LINK)?;
     let contact=db.0.lock().unwrap().query_row("SELECT c.id,c.team,c.member FROM contacts c JOIN run_scope s ON c.login=lower(s.author) WHERE c.repo=? AND c.account=? AND s.run=?",params![job.repo,account,job.id],|r|Ok((r.get::<_,i64>(0)?,r.get::<_,String>(1)?,r.get::<_,String>(2)?))).optional().map_err(|_|STORAGE)?;
@@ -315,6 +342,27 @@ pub async fn deliver(
         .filter(|v| v["ok"] == true && v["channel"] == channel && timestamp(field(v, "ts")));
     finish(db, job.id, result.as_ref()).map_err(|_| STORAGE)?;
     Ok(("Slack delivery recorded".into(), true))
+}
+/// The people of a Slack request read its thread, so the message goes there.
+fn in_thread(db: &Store, job: &Job, request: i64, message: String) -> Db<(String, bool)> {
+    let mut conn = db.0.lock().unwrap();
+    let tx = conn.transaction()?;
+    if tx.query_row(
+        "SELECT EXISTS(SELECT 1 FROM first_trials WHERE run=? AND accepted IS NULL)",
+        [job.id],
+        |r| r.get::<_, bool>(0),
+    )? {
+        return Ok((
+            format!("Message to the Slack thread of the request. No message sent.\n{message}"),
+            true,
+        ));
+    }
+    progress::add(&tx, request, Some(job.id), "notify", &message)?;
+    tx.commit()?;
+    Ok((
+        format!("Sent to the Slack thread of the request.\n{message}"),
+        true,
+    ))
 }
 fn finish(db: &Store, id: i64, result: Option<&Value>) -> Db<()> {
     let mut conn = db.0.lock().unwrap();

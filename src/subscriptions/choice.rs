@@ -1,6 +1,6 @@
 //! Explicit personal requests. Shared workflows never carry a device or an
 //! account. A queued trial may only use the account its caller selected.
-use super::{Duration, Lease, Profile, Provider, sleep, timeout};
+use super::{Duration, Lease, Profile, Provider, Session, sleep, timeout};
 use crate::{
     Access, App,
     changes::{self, Problem, verify_admin},
@@ -120,6 +120,15 @@ impl Binding {
         Some(request)
     }
 
+    /// The same account with another of its models.
+    pub(crate) fn with_model(&self, model: &str) -> Option<Self> {
+        Choice::valid_model(model).then(|| {
+            let mut request = self.clone();
+            request.choice.model = model.to_owned();
+            request
+        })
+    }
+
     fn open(&self, key: &str) -> Result<Profile, &'static str> {
         let provider = self.choice.provider;
         Profile::open(provider, key, provider.program().ok_or(UNAVAILABLE)?)
@@ -137,21 +146,55 @@ impl Binding {
         .map_err(|_| DENIED)
     }
 
+    fn load(row: &rusqlite::Row) -> rusqlite::Result<Self> {
+        let text: String = row.get(1)?;
+        Ok(Self {
+            device: row.get(0)?,
+            choice: serde_json::from_str(&text).map_err(|_| rusqlite::Error::InvalidQuery)?,
+        })
+    }
     pub fn read(tx: &Connection, id: i64) -> rusqlite::Result<Option<Self>> {
         tx.query_row(
             "SELECT device,choice FROM personal_runs WHERE run=?",
             [id],
-            |row| {
-                let text: String = row.get(1)?;
-                let choice: Choice =
-                    serde_json::from_str(&text).map_err(|_| rusqlite::Error::InvalidQuery)?;
-                Ok(Self {
-                    device: row.get(0)?,
-                    choice,
-                })
-            },
+            Self::load,
         )
         .optional()
+    }
+    /// The account an administrator lent to the agent of a Slack channel.
+    pub(crate) fn lent(
+        db: &Connection,
+        team: &str,
+        channel: &str,
+    ) -> rusqlite::Result<Option<Self>> {
+        db.query_row(
+            "SELECT device,choice FROM slack_agents WHERE team=? AND channel=?",
+            [team, channel],
+            Self::load,
+        )
+        .optional()
+    }
+    /// Everyone who may ask in the channel then uses this account. Each save
+    /// of the channel decides it again, so nobody else can widen the grant.
+    pub(crate) fn lend(
+        grant: Option<&Self>,
+        tx: &Connection,
+        team: &str,
+        channel: &str,
+    ) -> rusqlite::Result<()> {
+        tx.execute(
+            "DELETE FROM slack_agents WHERE team=? AND channel=?",
+            [team, channel],
+        )?;
+        if let Some(grant) = grant {
+            let value =
+                serde_json::to_string(&grant.choice).map_err(|_| rusqlite::Error::InvalidQuery)?;
+            tx.execute(
+                "INSERT INTO slack_agents(team,channel,device,choice) VALUES(?,?,?,?)",
+                params![team, channel, grant.device, value],
+            )?;
+        }
+        Ok(())
     }
     pub fn matching(
         tx: &Connection,
@@ -228,6 +271,34 @@ impl Binding {
         system: &str,
         message: &str,
     ) -> Result<String, &'static str> {
+        self.request(db, system, message, None).await
+    }
+    /// Continues the program's own session, or starts one with `full`.
+    pub(crate) async fn converse(
+        &self,
+        db: &Store,
+        system: &str,
+        next: &str,
+        full: &str,
+        id: &mut Option<String>,
+    ) -> Result<String, &'static str> {
+        self.request(db, system, next, Some(Session { id, full }))
+            .await
+    }
+    pub(crate) fn provider(&self) -> Provider {
+        self.choice.provider
+    }
+    /// A session belongs to one account and model.
+    pub(crate) fn session_key(&self) -> String {
+        serde_json::json!(self.choice).to_string()
+    }
+    async fn request(
+        &self,
+        db: &Store,
+        system: &str,
+        message: &str,
+        session: Option<Session<'_>>,
+    ) -> Result<String, &'static str> {
         let key = self.profile_key(&db.0.lock().unwrap())?;
         // Only a profile change can delay a reader. Bound the wait and check
         // access again after the change, before opening the CLI.
@@ -249,7 +320,13 @@ impl Binding {
             return Err(UNAVAILABLE);
         }
         let check = || verify_admin(&db.0.lock().unwrap(), &self.device).map_err(|_| DENIED);
-        let turn = profile.turn(&self.choice.identity, &self.choice.model, system, message);
+        let turn = profile.turn(
+            &self.choice.identity,
+            &self.choice.model,
+            system,
+            message,
+            session,
+        );
         tokio::select! {
             result=timeout(Duration::from_secs(120),turn)=>{
                 check()?;

@@ -12,6 +12,15 @@ import { join } from "node:path";
 import { setTimeout as delay } from "node:timers/promises";
 import assert from "node:assert/strict";
 
+// The app may remove a folder while it is being listed.
+export function files(folder) {
+  for (let i = 0; ; i++)
+    try {
+      return readdirSync(folder, { recursive: true });
+    } catch (e) {
+      if (e.code !== "ENOENT" || i === 20) throw e;
+    }
+}
 export async function until(fn) {
   for (let i = 0; i < 200; i++) {
     const answer = await fn();
@@ -113,7 +122,7 @@ export async function connect(api, provider) {
 
 export function turns(api) {
   const folder = join(api.dir, "accounts");
-  return readdirSync(folder, { recursive: true })
+  return files(folder)
     .filter((name) => name.endsWith("/turns"))
     .flatMap((name) =>
       readFileSync(join(folder, name), "utf8")

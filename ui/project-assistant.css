@@ -74,10 +74,6 @@ aside nav .draftDot {
     padding-inline: 7px;
     min-width: 0;
   }
-  .body > header .projectChoice {
-    min-width: 0;
-    max-width: 44vw;
-  }
 }
 .assistant .paHead button {
   flex: none;
@@ -280,12 +276,6 @@ aside nav .draftDot {
   line-height: 1.55;
   padding: 8px;
   background: var(--bg);
-}
-.body header .projectChoice {
-  width: auto;
-  min-width: 90px;
-  max-width: 60%;
-  text-overflow: ellipsis;
 }
 
 .assistant .paLog .markdown > * + * {
