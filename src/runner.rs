@@ -486,7 +486,11 @@ async fn revision(db: &Store, job: &Job) -> Result<(String, Client), String> {
         .await
         {
             Ok(data) => break data,
-            Err(error) if error == GITHUB && retries < 2 && db.active(job.id) => {
+            Err(error)
+                if error == GITHUB
+                    && retries < 2
+                    && db.active(job.id).map_err(|_| Store::STATUS_ERROR)? =>
+            {
                 retries += 1;
                 tokio::time::sleep(Duration::from_millis(400 * retries)).await;
             }
@@ -593,7 +597,7 @@ async fn execute<M: Machine>(
             "The job stopped or the PR changed. Start a new run for the current commit.".into(),
         );
     }
-    if !db.active(id) {
+    if !db.active(id).map_err(|_| Store::STATUS_ERROR)? {
         return Err("Run no longer active".into());
     }
     let step = &t.step;
@@ -692,7 +696,10 @@ async fn run_slot<M: Machine>(db: Store, task: Task) -> bool {
     let mut unit = task.unit();
     let mut result = tokio::select! {
       value=tokio::time::timeout(Duration::from_secs(2400),execute::<M>(&db,&task,&mut unit))=>value.unwrap_or_else(|_|Err("Runner timed out".into())),
-      _=async{while db.active(id){tokio::time::sleep(Duration::from_millis(200)).await}}=>Err("Cancelled".into())
+      stopped = db.wait_until_inactive(id, Duration::from_millis(200)) => match stopped {
+          Ok(()) => Err("Cancelled".into()),
+          Err(_) => Err(Store::STATUS_ERROR.into()),
+      },
     };
     let mut peak = None;
     let clean = if task.setup {

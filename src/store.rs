@@ -266,14 +266,32 @@ impl Store {
         }
         Ok(pinned)
     }
-    pub fn active(&self, id: i64) -> bool {
-        self.read(|db| {
+    pub(crate) const STATUS_ERROR: &'static str =
+        "Cannot verify run status. Check database access before retrying.";
+
+    pub fn active(&self, id: i64) -> Result<bool> {
+        use rusqlite::ErrorCode::{DatabaseBusy, DatabaseLocked};
+        let check = |db: &Connection| {
             db.prepare_cached(
-                "SELECT state IN ('Preparing','Reviewing','Sending') FROM runs WHERE id=?",
+                "SELECT EXISTS(SELECT 1 FROM runs WHERE id=? AND state IN ('Preparing','Reviewing','Sending'))",
             )?
             .query_row([id], |row| row.get(0))
-        })
-        .unwrap_or(false)
+        };
+        match self.read(check) {
+            // After a transient WAL lock, confirm the state once on the serialized
+            // writer. A failed check is neither cancellation nor permission to run.
+            Err(e) if matches!(e.sqlite_error_code(), Some(DatabaseBusy | DatabaseLocked)) => {
+                check(&self.0.lock().unwrap())
+            }
+            result => result,
+        }
+    }
+
+    pub async fn wait_until_inactive(&self, id: i64, interval: std::time::Duration) -> Result<()> {
+        while self.active(id)? {
+            tokio::time::sleep(interval).await;
+        }
+        Ok(())
     }
     pub fn cancel(&self, id: i64) -> Result<bool> {
         Self::cancel_in(&self.0.lock().unwrap(), id)
