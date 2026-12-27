@@ -137,11 +137,8 @@ export function AccountRow({
               account.checks.read,
               account.checks.publish,
               account.writes,
-            ).map((status) => (
-              <p
-                key={status.text}
-                className={"subsState " + (status.tone ?? "")}
-              >
+            ).map((status, i) => (
+              <p key={i} className={"subsState " + (status.tone ?? "")}>
                 {status.text}
               </p>
             ))}

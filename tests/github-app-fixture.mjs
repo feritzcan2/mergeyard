@@ -44,6 +44,8 @@ export async function appGithub(t, route = () => undefined, git) {
     installed: ["org/repo"],
     suspended: false,
     unknown: false,
+    /** GitHub fails when it is asked about the App. */
+    broken: false,
     permissions: {
       metadata: "read",
       contents: "write",
@@ -112,6 +114,7 @@ export async function appGithub(t, route = () => undefined, git) {
     };
     const asked = pathname.match(/^\/repos\/(.+)\/installation$/)?.[1];
     if (asked || pathname.startsWith("/app/")) {
+      if (state.broken) return send({}, 503);
       if (!signed(auth)) return send({}, 401);
       if (state.unknown) return send({ message: "Integration not found" }, 404);
       if (pathname === "/app/installations")

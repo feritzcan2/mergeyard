@@ -201,6 +201,37 @@ test("GitHub accounts — a project shows what its account may do, and which one
   assert(!state.calls.some(([path]) => !/^\/(user|repos\/)/.test(path)));
 });
 
+test("GitHub accounts — a check that a new choice overtook does not hide the newer result", async (t) => {
+  const { state, post, get } = await start(t);
+  await post("connections/check", {
+    service: "github",
+    values: { [READ]: "read-work", [WRITE]: "write-work" },
+  });
+  await post("projects", { repo: "home/shop" }, 204);
+  const { id } = await post("github-accounts", {
+    read: "read-home",
+    write: "write-home",
+  });
+  let release, held;
+  const reached = new Promise((resolve) => (held = resolve));
+  const gate = new Promise((resolve) => (release = resolve));
+  state.hold = (path, token) => {
+    if (path !== "/repos/home/shop/pulls" || token !== "read-work") return;
+    held();
+    return gate;
+  };
+  const old = post("github-projects/check", {}, 204);
+  await reached;
+  await post("github-projects", { repos: ["home/shop"], account: id }, 204);
+  await post("github-projects/check", {}, 204);
+  const access = async () =>
+    (await get("snapshot")).githubAccess.projects["home/shop"]?.access;
+  assert.equal(await access(), "ready");
+  release();
+  await old;
+  assert.equal(await access(), "ready");
+});
+
 test("GitHub accounts — a new project uses the account that lists its repository", async (t) => {
   const { state, post, get, accounts } = await start(t);
   await post("connections/check", {

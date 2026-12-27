@@ -9,14 +9,22 @@ const users = {
   home: { id: 2, login: "home-user", repos: ["home/shop", "home/blog"] },
 };
 export async function start(t) {
-  const state = { calls: [], dead: new Set(), down: false, open: [] };
-  const github = createServer((req, res) => {
+  const state = {
+    calls: [],
+    dead: new Set(),
+    down: false,
+    open: [],
+    /** Resolves when GitHub may answer about this path. */
+    hold: () => undefined,
+  };
+  const github = createServer(async (req, res) => {
     req.resume();
     const token = (req.headers.authorization ?? "").replace("Bearer ", "");
     const { pathname } = new URL(req.url, "http://localhost");
     state.calls.push([pathname, token]);
     const answer = (status, body) =>
       res.writeHead(status).end(JSON.stringify(body));
+    await state.hold(pathname, token);
     if (state.down) return answer(503, {});
     const user = users[token.split("-")[1]];
     if (!user || state.dead.has(token)) return answer(401, {});

@@ -11,8 +11,8 @@ export type GitHubAccess = {
     {
       access:
         "ready" | "unconfirmed" | "refused" | "reads" | "closed" | "unknown";
-      /** The GitHub App gives it. */
-      app: boolean;
+      /** Without its own account it works as the GitHub App. Null if unknown. */
+      app: boolean | null;
       /** An account that can do more. Empty for the default one. */
       better: string | null;
       checked: number;
@@ -36,17 +36,18 @@ const texts: Record<GitHubAccess["projects"][string]["access"], Status> = {
 };
 
 /** The name of the account that a project without its own choice uses. */
-export function defaultAccount(snapshot: Snapshot, repo?: string) {
+export function defaultAccount(snapshot: Snapshot, repo: string) {
   const { githubAccess: access, githubApp: app } = snapshot;
-  if (app && repo && access?.projects[repo]?.app)
-    return app.unreadable ? "GitHub App" : app.name;
+  const byApp = app ? access?.projects[repo]?.app : false;
+  if (app && byApp) return app.unreadable ? "GitHub App" : app.name;
   const tokens = snapshot.connections?.some(
     (c) => c.key.startsWith("MERGEYARD_GITHUB_") && c.configured,
   );
-  if (tokens) return access?.login ?? "Default account";
+  // It can still be the app until this is known.
+  if (tokens) return (byApp === false && access?.login) || "Default account";
   return app?.name ?? "No account";
 }
-export function accountName(snapshot: Snapshot, id: string, repo?: string) {
+export function accountName(snapshot: Snapshot, id: string, repo: string) {
   return (
     snapshot.githubAccounts?.find((a) => a.id === id)?.name ??
     defaultAccount(snapshot, repo)
@@ -69,12 +70,21 @@ export async function checkProjects(repos?: string[]) {
 export function useProjectChecks(snapshot: Snapshot, repos: string[]) {
   const known = snapshot.githubAccess?.projects;
   const missing = known ? repos.filter((repo) => !known[repo]) : [];
-  const wanted = missing.join(" ");
-  // Once for the same projects, also if GitHub or the server fails.
-  const asked = useRef("");
+  // Once for the same projects and saved values, also if GitHub or the server
+  // fails. A change makes the answer to an earlier request worthless.
+  const wanted =
+    missing.length &&
+    JSON.stringify([
+      missing,
+      snapshot.githubAccounts,
+      snapshot.githubApp,
+      snapshot.connections,
+      snapshot.connectionChecks,
+    ]);
+  const asked = useRef<string | 0>(0);
   useEffect(() => {
     if (wanted && asked.current !== wanted)
-      void checkProjects(wanted.split(" ")).catch(() => {});
+      void checkProjects(missing).catch(() => {});
     asked.current = wanted;
   }, [wanted]);
 }

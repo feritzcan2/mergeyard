@@ -357,6 +357,8 @@ function AppRow({
           autoFocus={asked}
           recheck={() =>
             void askCheck("connections/check", { service: "github" })
+              // Only then does the server look for a new installation.
+              .then(() => checkProjects())
               .then(refresh)
               .catch(() => {})
           }
@@ -381,12 +383,16 @@ function Projects({ snapshot, busy, send, refresh }: Props) {
   );
   const times = projects.flatMap((p) => known[p.repo]?.checked ?? []);
 
-  // One answer for all projects that the same account would help.
-  const offers = new Map<string, Snapshot["projects"]>();
+  // One answer for all projects that the same account would help. The default
+  // one can be the app in some and the user of the tokens in others.
+  const offers = new Map<string, { id: string; list: Snapshot["projects"] }>();
   for (const p of projects) {
     const better = known[p.repo]?.better;
-    if (typeof better === "string")
-      offers.set(better, [...(offers.get(better) ?? []), p]);
+    if (typeof better !== "string") continue;
+    const name = accountName(snapshot, better, p.repo);
+    const offer = offers.get(better + " " + name) ?? { id: better, list: [] };
+    offer.list.push(p);
+    offers.set(better + " " + name, offer);
   }
 
   async function checkAll() {
@@ -394,8 +400,10 @@ function Projects({ snapshot, busy, send, refresh }: Props) {
     setChecking(true);
     try {
       await Promise.all([
-        checkProjects(),
-        askCheck("connections/check", { service: "github" }),
+        // The server looks for a new installation of the app first.
+        askCheck("connections/check", { service: "github" }).then(() =>
+          checkProjects(),
+        ),
         ...accounts.map((a) => askCheck("github-accounts", { id: a.id })),
       ]);
       await refresh();
@@ -426,10 +434,10 @@ function Projects({ snapshot, busy, send, refresh }: Props) {
         </button>
       </div>
       {[...offers]
-        .filter(([, list]) => list.length > 1)
-        .map(([id, list]) => (
-          <div className="subsNote accountOffer" key={id}>
-            {accountName(snapshot, id)} can do more in{" "}
+        .filter(([, { list }]) => list.length > 1)
+        .map(([key, { id, list }]) => (
+          <div className="subsNote accountOffer" key={key}>
+            {accountName(snapshot, id, list[0].repo)} can do more in{" "}
             {list.map((p) => p.name || p.repo).join(", ")}.
             <button
               disabled={busy}

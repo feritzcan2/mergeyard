@@ -72,7 +72,22 @@ test("GitHub accounts — a project without access gets an account that has it",
   await row("work/api").getByRole("button", { name: "Use work-user" }).click();
   await row("work/api").getByText("Ready").waitFor();
   assert.equal(await choice.inputValue(), "");
+
+  // An error goes away with its cause, also when both tokens had the same one.
+  const account = page.getByRole("listitem").filter({
+    has: button("Manage · home-user"),
+  });
+  state.down = true;
   await button("Check again").click();
+  await account
+    .getByText(/Could not reach GitHub/)
+    .nth(1)
+    .waitFor();
+  await button("Check again").waitFor();
+  state.down = false;
+  await button("Check again").click();
+  await account.getByText("Can read and publish").waitFor();
+  assert.equal(await account.getByText(/Could not reach GitHub/).count(), 0);
   await button("Check again").waitFor();
 
   await page.setViewportSize({ width: 390, height: 820 });
@@ -91,6 +106,32 @@ test("GitHub accounts — a project without access gets an account that has it",
   await works.getByText("Ready").waitFor();
   await works.scrollIntoViewIfNeeded();
   await shot("accounts-project");
+
+  // Another choice during a check is checked as well.
+  const project = works.getByLabel("GitHub account for home/shop");
+  const second = await post("github-accounts", {
+    read: "read-home",
+    write: "write-home",
+    name: "Second",
+  });
+  let release, held;
+  const reached = new Promise((resolve) => (held = resolve));
+  const gate = new Promise((resolve) => (release = resolve));
+  state.hold = (path, token) => {
+    if (path !== "/repos/home/shop/pulls" || token !== "read-work") return;
+    held();
+    return gate;
+  };
+  await project.selectOption("");
+  await reached;
+  await works.getByText("Checking…").waitFor();
+  await project.selectOption({ label: "Second" });
+  await works.getByText("Ready").waitFor();
+  release();
+  state.hold = () => undefined;
+  await project.selectOption({ label: "home-user" });
+  await works.getByText("Ready").waitFor();
+  await post("github-accounts/remove", { id: second.id }, 204);
 
   await button("GitHub").click();
   await button("Manage · home-user").click();

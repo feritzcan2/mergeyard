@@ -493,6 +493,21 @@ async fn usual(
     };
     Ok(setting(key).map(|token| (Credential { token, app: None }, true)))
 }
+/// Whether a project without its own account works as the App. Unknown while
+/// GitHub does not answer.
+async fn by_app(repo: &str) -> Option<bool> {
+    let installation = match saved() {
+        Ok(Some(app)) => app.installation(repo).await,
+        Ok(None) => return Some(false),
+        Err(issue) => Err(issue),
+    };
+    match installation {
+        Ok(found) => Some(found.is_some()),
+        Err(issue) if issue == GITHUB => None,
+        // Work stops then. It does not continue with the default tokens.
+        Err(_) => Some(true),
+    }
+}
 /// Reading a public repository needs no identity.
 pub(crate) async fn authorize(
     request: RequestBuilder,
