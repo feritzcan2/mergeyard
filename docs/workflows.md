@@ -1,0 +1,115 @@
+# Projects and workflows
+
+A workflow is a map of steps. It starts when a pull request is opened or updated, when a commit is merged, or from a request in Slack. Each step ends with Yes or No, and each answer leads to the next step or to the end.
+
+- [Set up a project](#set-up-a-project)
+- [Agents](#agents)
+- [Design a workflow with Assistant](#design-a-workflow-with-assistant)
+- [Steps that write code](#steps-that-write-code)
+- [Test steps](#test-steps)
+- [Try a step or run the whole workflow](#try-a-step-or-run-the-whole-workflow)
+- [Automation](#automation)
+- [First results](#first-results)
+- [Approvals](#approvals)
+- [What waits for you](#what-waits-for-you)
+- [Slack](#slack)
+
+## Set up a project
+
+Without a project, MergeYard opens the setup wizard. **Add project…** opens it again for each further one. It is in the list of projects at the top of the menu. The wizard has three steps:
+
+- **Project**: enter a name and choose a GitHub repository. GitHub can be connected here to choose from your own repositories, with a GitHub App or a read-only token. Without either, enter a public repository.
+- **Computer**: connect the computer that runs the project's work, or do it later.
+- **Agent**: choose the model and reasoning of the default agent. Every project shares it, so later projects do not ask again.
+
+Then the agent begins. It looks at the code, its checks and the open pull requests, asks a question or two and suggests a workflow. Press one of the answers it offers or write your own. The suggestion appears as a map and changes with what you say. No run starts before you apply it under **Review change**.
+
+With the first project, the window shows only this conversation. The menu appears when the first workflow is saved, or earlier with **Set it up myself**, where you can also start from a template. After the first workflow is saved, MergeYard offers to test one of its steps on an open pull request. The test posts nothing to GitHub.
+
+In the menu, the frame at the top holds the project you chose and the pages that show only this project: **Runs**, **Needs attention**, **Workflow** and **Settings**. MergeYard opens with the project you chose last. The list there also says how much needs attention in each project, and which ones run only what you start (**Manual**). **All projects** shows the runs and problems of every project together. **Workflow** and **Settings** then open for the project you chose last. Everything under **Server** is shared by all projects.
+
+## Agents
+
+Agents, Assistant and Slack use the default agent. Change it under **Agents → Change default**, or give a single agent its own model and reasoning there. A change applies to the next conversation.
+
+MergeYard comes with six shared agents: Code reviewer, QA tester, Security reviewer, Software engineer, Documentation writer and Delivery lead. They follow the default agent. Edit or remove them under **Agents** like your own. A removed one does not come back by itself, but **New agent** then offers it as a template.
+
+## Design a workflow with Assistant
+
+Open the project's **Workflow** and describe the trigger, the steps and where Yes and No lead. Select **Discuss this step** to focus a request. You can refine an unsaved workflow over several messages. Then choose **Review change** to inspect and confirm the full proposal.
+
+Assistant is a Claude Code on the project's computer that can also read MergeYard and propose changes. Names, the selected step and pending suggestions are resolved locally. Keep credentials out of messages.
+
+Changes to a shared agent or a saved step reach every linked workflow. Running jobs keep their original definitions. A pending suggestion stays available on that device for 30 minutes of inactivity or until the service restarts.
+
+The conversation itself is saved for each device and scope, up to the last 100 exchanges, until 30 days pass without a new one. **New chat** deletes it. Each message starts a new Claude Code with up to six recent exchanges of the conversation. While it works, the chat shows its commands, tool calls and notes. They are deleted when the turn ends.
+
+## Steps that write code
+
+A coding step opens a draft PR to the pull request's branch, or pushes to that branch itself if you ask for it. Later coding steps of the same run continue on the same branch and PR. MergeYard reads the result from GitHub, and the next steps run on the pushed commit. The run page links to it. If an agent forgot to push or to open the PR, it is reminded once. Coding steps cannot run in parallel branches.
+
+A draft PR from a job does not start the pull request path, and a commit that a job pushed does not start the workflow again. MergeYard recognizes the commit by the job's branch and the committer's email. A pull request receives at most three fixes on its own branch. If a person pushes a newer commit during a job, that commit wins and the workflow starts again there.
+
+[Git and GitHub in a job](computers.md#git-and-github-in-a-job) says what each step may do in the repository.
+
+An agent's prompt holds the results that its step builds on: those chosen in the workflow and, for a coding step, the result of the step that answered No before it. A long text, such as the output of a failed test, is shortened there. All of it is in a file in the job's folder, next to the checkout and not in it. The other steps that ran before are only named, each with its file. MergeYard keeps up to 4 MB of a script's output for this. Of longer outputs it keeps the latest 200.
+
+## Test steps
+
+An agent finds out by itself how a project is built and tested, from the project's own documentation and build files. A test step is optional. Add one after the coding step if an exact command should decide how the workflow goes on, for example `npm ci && { npm test || exit 10; }`. It runs on the commit that the agent pushed. Exit status 0 answers Yes and 10 answers No.
+
+## Try a step or run the whole workflow
+
+To test one step, select it in the workflow and choose **Test this step**, or ask Assistant. You choose an open PR. This test never publishes on GitHub, sends no Slack message and never advances the workflow. A coding step in it is a dry run.
+
+To run the whole workflow, choose **Run workflow** on the workflow page and an open PR. This is a real run, the same as automation starts for a new commit: agents push, open draft PRs and post reviews, and Slack messages are sent. It needs automation to be on, and only one run at a time works on a PR.
+
+Commands run repository code on the connected computer. Use trusted repositories only.
+
+## Automation
+
+Automation is on by default. It starts when the first workflow of a project is saved, and new commits then trigger that workflow. The first successful scan records the current commits of open PRs without starting jobs. The same applies after automation resumes.
+
+To save a workflow without starting it, first choose **Manual** under **New commits** in the project's **Settings**, or ask Assistant to keep the project manual. You stop and start automation in the same place.
+
+Once automation is on, every coding step can write to the repository, and reviews appear on GitHub as soon as the agent posts them. To test single steps first, keep the project manual, because the test of a step never writes to GitHub. Writing requires the [GitHub App](github.md#github-app) or a separate GitHub write token. Only one installation should run automation for a repository.
+
+Earlier versions had a separate switch for publication. An update turns automation off in every project that ran with publication off, so that nothing starts to write by itself. Start automation there again when the agents may write. An update never starts automation: a project that already has a workflow keeps its setting.
+
+## First results
+
+The first result of a step with new settings waits for you before the workflow goes on. It does not hold back what the agent already published. A report in a Slack thread is held.
+
+**Always accept first results** on the run page turns this review off for the whole project when you accept the result, so later messages and reports are sent without it. Results that already wait still need your answer. To turn the review on again, set **First results** to **Wait for review** in **Settings**.
+
+## Approvals
+
+An approval step asks a person. It has **Always approve this step** above its answers. If it is checked when you approve, the step is approved in every later run without asking anyone, also in Slack, and whatever follows Yes starts by itself. The step asks again when its question changes, or after **Ask again** in **Settings**.
+
+## What waits for you
+
+**Needs attention** lists what waits for your answer, followed by work that stopped or needs a setting. The number beside it and the tab title count both. **Runs** shows what waits for your answer above everything else. Before you answer, the run page says which step follows each answer.
+
+**Notify me** also shows a browser notification when something new waits while the page is open in the background. The Mac app shows the count on its Dock icon instead. Neither reports anything while MergeYard's page or app is closed.
+
+If a workflow step need not report people without a Slack account, choose **Don't show again for this step** on that notice. **Show again** on the same page brings such notices back.
+
+## Slack
+
+Set up Slack under **Server → Slack**. It creates the Slack app with its permissions, then links channels by name. Use a separate Slack app for each installation. Assistant learns about Slack only while both of its tokens are saved, and can plan Slack steps only then. If you disconnect Slack later, the steps stay in the workflow and Assistant can still change or remove them.
+
+### Messages to the author of a pull request
+
+A Slack step of a pull request sends a direct message to the author. Nobody has to enter who that is. The first message to somebody waits while the agent **People finder** looks for them in Slack. It comes with the connection to Slack and is an ordinary agent, so you can change its model and instructions under **Agents**, or choose another one under **Slack → Notification recipients**. It runs on the project's computer and uses the access to Slack that Claude Code has there. Without such access it still has the list of members and their names.
+
+It links a person only with proof: the same e-mail address, a Slack profile that names the GitHub user, or a full name that nobody else has. The link counts for every project. If the agent is not certain, no message is sent, the workflow goes on, and **Needs attention** offers the people it could be. The same person is searched again after a week, or when you choose **Look again** under **Notification recipients**. Unlink a wrong person there, and the agent does not choose them again.
+
+### Requests in a channel
+
+A linked channel has an agent, a Claude Code on the project's computer. With **Give the agent this project’s code** it also gets a copy of the default branch. Everyone who can ask in the channel can then make it work with that computer's rights. **Runs** lists every request, and **From Slack** shows only them. Open one to read the thread and each step that the agent took for an answer.
+
+The channel adds a path to the project's **Workflow** map. **Define** is the channel agent, which settles the request with the people in the thread. **Approve** asks the channel's approvers under the definition. Every step type of the other paths can follow or go between them. Add them by asking Assistant, for example "after the approval an agent writes the code, runs the tests and opens a draft PR". Without automation, a request ends with its approval.
+
+This work belongs to the request and not to a pull request. It starts at the current commit of the default branch, or of the branch that the coding step names, and keeps that commit until the end. The coding step opens a draft PR to that branch, and later steps work on the commit it pushed. If the branch moves on in the meantime, conflicts appear in the draft PR. Automation, publication and the review of first results apply as on the other paths.
+
+The thread shows when the work starts, waits, stops or opens a PR. If the work could not start or was stopped, open the request and choose **Start work**. If it could not start, you can also mention the app in the thread. The agent then answers again, and the work follows from that answer.

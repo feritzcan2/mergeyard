@@ -28,6 +28,11 @@ before(async () => {
       `url.${join(dir, repo)}.insteadOf`,
       `https://github.com/${repo}.git`,
     ]);
+  // Git has another default on some systems.
+  execFileSync("git", [
+    ...["config", "--file", join(home, ".gitconfig")],
+    ...["init.defaultBranch", "main"],
+  ]);
   http = createServer((_, res) => res.end('{"token":"fixture"}'));
   sockets = new WebSocketServer({ server: http, maxPayload: 1 << 28 });
   await new Promise((resolve) => http.listen(0, "127.0.0.1", resolve));

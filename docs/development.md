@@ -1,0 +1,55 @@
+# Build and test
+
+Use Rust stable, Node and pnpm 10.14.0. Run commands from the repository root.
+
+```sh
+export CARGO_TARGET_DIR="$PWD/target"
+pnpm install --frozen-lockfile
+pnpm exec playwright-core install chromium-headless-shell
+pnpm check
+pnpm test
+node --test tests/browser.mjs tests/*-browser.mjs tests/tabs.mjs
+pnpm build
+```
+
+The browser tests use the installed Chrome. `tests/computers.test.mjs` and `tests/flow.test.mjs` run the installed Claude Code against a local model, without a sign-in. They are skipped where it is missing.
+
+## Mac window test
+
+On an Apple Silicon Mac with the Mac shell dependencies already cached, run both versions of the same Assistant scenario after the debug build.
+
+```sh
+MERGEYARD_TEST_WEBVIEW=1 node --test tests/identity-browser.mjs
+```
+
+This compares Chromium with a temporary ad-hoc signed debug copy of the Mac window. The test copy injects the browser driver and reports its result through a navigation handler. Both windows use isolated test data and local GitHub and model responses.
+
+## Mac upgrade test
+
+Build two distinct debug copies with `pnpm ui && bash packaging/macos.sh debug`. Keep the first bundle in a separate location before building the second one. The test copies both into a new temporary home. It requests a drain and opens the second build after the old engine exits.
+
+```sh
+export MERGEYARD_OLD_APP=/path/to/old/MergeYard.app
+export MERGEYARD_NEXT_APP=/path/to/new/MergeYard.app
+node --test tests/mac-update.mjs
+```
+
+## Packages
+
+Packages are written to `target/release`, or to `release` in `CARGO_TARGET_DIR`.
+
+`bash packaging/dmg.sh` builds the Mac app on an Apple Silicon Mac with the Xcode tools. Without a certificate the signature is only good for this Mac. Set `MERGEYARD_SIGN_IDENTITY="Apple Development"` to use yours. Public distribution still needs Developer ID signing and notarization.
+
+`bash packaging/linux.sh x86_64` and `bash packaging/linux.sh aarch64` build the Linux archives from the current checkout. On a Mac this needs Zig and `cargo install --locked cargo-zigbuild --root target/linux-tools`. On Linux it needs a C compiler and works for the machine's own processor. Where the program would need a newer glibc than 2.35, as on Debian 13, it also needs Zig and `cargo-zigbuild`.
+
+`bash tests/linux-smoke.sh` installs the archive on a clean virtual machine from [Lima](https://lima-vm.io) and tries every role, an update and a restart of the machine.
+
+## Pull requests and releases
+
+`.github/workflows/linux.yml` runs the checks and the tests, and builds the Linux package for every pull request. A push to `master` does the same and then publishes the package as a release, named after the version in `Cargo.toml` and the number of the run. A push to `development` starts nothing.
+
+The workflow runs on a self-hosted runner with the label `mergeyard-linux`. The runner needs Rust stable with `rustfmt` and `clippy`, a C compiler, Zig, `cargo-zigbuild`, `gh` and `sqlite3`. The repository is public, so pull requests from outside have to wait for approval before they run there.
+
+## How the Mac app updates
+
+Each build of the Mac app keeps its engine under `~/Library/Application Support/MergeYard/runtime`, so an older build can continue with its files while jobs finish. The Linux installer does the same under `~/.local/lib/mergeyard`.
