@@ -72,7 +72,7 @@ pub async fn change(
     }
     StatusCode::NO_CONTENT
 }
-fn valid(value: Option<&str>) -> bool {
+pub(crate) fn valid(value: Option<&str>) -> bool {
     value
         .is_none_or(|s| !s.is_empty() && s.len() <= 4096 && s.bytes().all(|c| c.is_ascii_graphic()))
 }

@@ -1,5 +1,6 @@
 import { useId, useState } from "react";
 import type { GitHubAppInfo } from "./GitHubApp";
+import { GitHubAccounts, type GitHubAccount } from "./GitHubAccounts";
 import {
   checked,
   ConnectionRow,
@@ -11,7 +12,11 @@ import {
 
 const READ = "MERGEYARD_GITHUB_TOKEN";
 const WRITE = "MERGEYARD_GITHUB_WRITE_TOKEN";
-type Projects = { enabled: number | null }[];
+type Projects = {
+  repo: string;
+  name?: string | null;
+  enabled: number | null;
+}[];
 
 /** GitHub with the server's own app, access tokens or both. */
 export function githubService(
@@ -100,6 +105,7 @@ export function GitHub({
   checks,
   projects,
   app,
+  accounts,
   refresh,
   signedOut,
 }: {
@@ -107,34 +113,47 @@ export function GitHub({
   checks: ConnectionChecks;
   projects: Projects;
   app: GitHubAppInfo | null;
+  accounts: GitHubAccount[] | null;
   refresh: () => Promise<unknown>;
   signedOut: () => void;
 }) {
   const title = useId();
   const fresh =
     !app &&
+    accounts?.length === 0 &&
     !connections.some(
       (c) => (c.key === READ || c.key === WRITE) && c.configured,
     );
   const [open, setOpen] = useState(fresh);
+  // The default access does nothing for projects that chose an account.
+  const others = projects.filter(
+    (p) => !accounts?.some((a) => a.repos.includes(p.repo)),
+  );
   return (
     <section className="subs conns" aria-labelledby={title}>
       <div className="subsHead">
         <h2 id={title}>Connection</h2>
         <p>
-          Used by all projects on this server. Credentials are stored in
-          owner-only files here and are never shown again.
+          Used by all projects that have no other account below. Credentials are
+          stored in owner-only files here and are never shown again.
         </p>
       </div>
       <ul role="list">
         <ConnectionRow
-          service={githubService(connections, checks, projects, app)}
+          service={githubService(connections, checks, others, app)}
           find={(key) => connections.find((c) => c.key === key)}
           open={open}
           toggle={setOpen}
           refresh={refresh}
           signedOut={signedOut}
           autoFocus={!fresh}
+        />
+        <GitHubAccounts
+          accounts={accounts}
+          adding={!fresh}
+          projects={projects}
+          refresh={refresh}
+          signedOut={signedOut}
         />
       </ul>
     </section>

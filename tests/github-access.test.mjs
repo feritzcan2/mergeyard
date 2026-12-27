@@ -1,5 +1,7 @@
 import test from "node:test";
 import assert from "node:assert/strict";
+import { rmSync, writeFileSync } from "node:fs";
+import { join } from "node:path";
 import { agents } from "./agent-fixture.mjs";
 
 const READ = {
@@ -137,6 +139,45 @@ test("a credential that ends is replaced while the job still works", async (t) =
   const used = [old, current, api.github.pushes[0], gh.split(" ")[1]];
   assert.equal(new Set(used).size, 4);
   assert.equal(api.head("late"), api.head("feature"));
+});
+
+test("a token of another account stays out of the run, also after that account is gone", async (t) => {
+  const age = `sed -i.old 's/"fetched":[0-9]*/"fetched":1/' ../github.json`;
+  const print = 'echo "now=$GH_TOKEN"';
+  const seen = [];
+  const api = await agents(t, {
+    agent: (turn) => {
+      const file = join(
+        api.options.env.MERGEYARD_HOME,
+        "MERGEYARD_GITHUB_ACCOUNTS.secret",
+      );
+      if (turn.out === undefined) {
+        // The project moves to another account while its job runs.
+        const account = { id: "a", name: "Other", user: 5, login: "other" };
+        account.read = "account-read-token";
+        account.write = "account-write-token";
+        account.repos = ["org/repo"];
+        writeFileSync(file, JSON.stringify([account]), { mode: 0o600 });
+        return { run: age };
+      }
+      seen.push(turn.out.trim());
+      if (seen.length === 1) return { run: print };
+      if (seen.length === 2) {
+        // The job still has the token of the removed account.
+        rmSync(file);
+        return { run: print };
+      }
+      return { say: "Done with " + turn.out };
+    },
+  });
+  await project(api, [fix]);
+  await watch(api);
+  api.github.open("feature");
+  const run = await api.ended(1);
+  assert.deepEqual(seen.slice(1, 3), Array(2).fill("now=account-write-token"));
+  const kept = api.db("select title,body from agent_activity");
+  assert.match(kept, /now=\[redacted\]/);
+  assert.doesNotMatch(kept + JSON.stringify(run), /account-(read|write)/);
 });
 
 test("each job gets the access that its step needs", async (t) => {

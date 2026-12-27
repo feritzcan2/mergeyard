@@ -1,6 +1,6 @@
-//! Who MergeYard is on GitHub. Where its own App is installed, it acts as the
-//! App, with tokens that last an hour and reach one repository. Elsewhere it
-//! uses the saved access tokens. An App that is installed but does not work is
+//! Who MergeYard is on GitHub. A project can choose one of the added accounts.
+//! For the others, where its own App is installed, it acts as the App, with tokens that last an hour and reach one repository. Elsewhere it
+//! uses the default access tokens. An App that is installed but does not work is
 //! an error: the work never moves to another identity by itself.
 use crate::{
     connections::{check, setting},
@@ -21,6 +21,7 @@ use std::{
     time::{Duration, SystemTime, UNIX_EPOCH},
 };
 
+pub mod accounts;
 pub mod app;
 
 /// The App and its private key, in an owner-only file like the tokens.
@@ -100,7 +101,8 @@ struct Cache {
     tokens: HashMap<(u64, String), Kept<String>>,
 }
 static CACHE: LazyLock<Mutex<Cache>> = LazyLock::new(Default::default);
-/// Every token of the last hour, also after another one took its place.
+/// Every token of the last hour, and every saved one that a job received, also
+/// after another one took its place. The job may still have it and print it.
 static ISSUED: LazyLock<Mutex<HashMap<String, u64>>> = LazyLock::new(Default::default);
 static CLIENT: LazyLock<Option<Client>> = LazyLock::new(|| {
     Client::builder()
@@ -402,14 +404,18 @@ pub(crate) fn forget() {
 }
 
 pub(crate) fn saved() -> Result<Option<GitHubApp>, Issue> {
-    platform::private_value(APP)
+    platform::saved_value(APP)
+        .map_err(|_| UNREADABLE)?
         .map(|text| serde_json::from_str(&text).map_err(|_| UNREADABLE))
         .transpose()
 }
 /// Values that must never reach a model, a log or a page.
 pub(crate) fn secrets() -> Vec<String> {
     let key = saved().ok().flatten().map(|app| app.key);
-    key.into_iter().chain(issued()).collect()
+    key.into_iter()
+        .chain(accounts::secrets())
+        .chain(issued())
+        .collect()
 }
 pub(crate) fn issued() -> Vec<String> {
     ISSUED.lock().unwrap().keys().cloned().collect()
@@ -424,12 +430,19 @@ pub(crate) async fn lend(
     repo: &str,
     access: Access,
 ) -> Result<Option<(Credential, Access)>, Issue> {
-    match find(repo, access, JOB_SECONDS).await? {
-        Some((found, true)) => Ok(Some((found, access))),
-        _ => Ok(find(repo, Access::Read, JOB_SECONDS)
+    let lent = match find(repo, access, JOB_SECONDS).await? {
+        Some((found, true)) => Some((found, access)),
+        _ => find(repo, Access::Read, JOB_SECONDS)
             .await?
-            .map(|(found, _)| (found, Access::Read))),
+            .map(|(found, _)| (found, Access::Read)),
+    };
+    if let Some((credential, _)) = &lent
+        && !credential.is_app()
+    {
+        let token = credential.token.clone();
+        ISSUED.lock().unwrap().insert(token, u64::MAX);
     }
+    Ok(lent)
 }
 /// The name and address for commits of the account that a token writes as.
 pub(crate) async fn identity(credential: &Credential) -> Result<(String, String), Issue> {
@@ -449,6 +462,13 @@ pub(crate) async fn identity(credential: &Credential) -> Result<(String, String)
 }
 /// The credential, and whether it has the wanted access.
 async fn find(repo: &str, access: Access, least: u64) -> Result<Option<(Credential, bool)>, Issue> {
+    if let Some(account) = accounts::chosen(repo)? {
+        let token = match access {
+            Access::Read => Some(account.read),
+            Access::Review | Access::Publish => account.write,
+        };
+        return Ok(token.map(|token| (Credential { token, app: None }, true)));
+    }
     if let Some(app) = saved()?
         && let Some(installation) = app.installation(repo).await?
     {
@@ -519,10 +539,15 @@ pub(crate) async fn general() -> Option<String> {
     if let Some(token) = setting(READ) {
         return Some(token);
     }
-    let app = saved().ok()??;
-    let list = app.installations().await.ok()?;
-    let installation = list.iter().find(|i| !i.suspended)?;
-    app.token(installation, None, Access::Read, 0).await.ok()
+    if let Ok(Some(app)) = saved()
+        && let Ok(list) = app.installations().await
+        && let Some(installation) = list.iter().find(|i| !i.suspended)
+        && let Ok(token) = app.token(installation, None, Access::Read, 0).await
+    {
+        return Some(token);
+    }
+    let accounts = accounts::saved().ok()?;
+    accounts.into_iter().next().map(|account| account.read)
 }
 /// The accounts that installed the App, and whether each has suspended it.
 pub(crate) async fn accounts() -> Result<Vec<(String, bool)>, Issue> {

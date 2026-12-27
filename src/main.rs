@@ -282,6 +282,11 @@ where
         .route("/api/v1/slack/directory", get(slack::directory::show))
         .route("/api/v1/connections", post(connections::change))
         .route("/api/v1/connections/check", post(connections::check::check))
+        .route("/api/v1/github-accounts", post(github::accounts::save))
+        .route(
+            "/api/v1/github-accounts/remove",
+            post(github::accounts::remove),
+        )
         .route("/api/v1/github-app", post(github::app::begin))
         .route("/api/v1/github-app/remove", post(github::app::remove))
         .route("/github-app/new", get(github::app::new))

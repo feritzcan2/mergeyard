@@ -8,6 +8,7 @@ import { SetupWizard } from "./SetupWizard";
 import { computerOf, Computers, isOnline, type Computer } from "./Computers";
 import { type Connection, type ConnectionChecks } from "./ServerConnections";
 import { GitHub } from "./GitHub";
+import type { GitHubAccount } from "./GitHubAccounts";
 import type { GitHubAppInfo } from "./GitHubApp";
 import { WorkflowDraft } from "./WorkflowDraft";
 import {
@@ -129,6 +130,8 @@ export type Snapshot = Intake & {
   connections?: Connection[];
   connectionChecks?: ConnectionChecks;
   githubApp?: GitHubAppInfo | null;
+  /** Null when the saved file is damaged. */
+  githubAccounts?: GitHubAccount[] | null;
   devices?: Device[];
   computers?: Computer[];
   cursor: number;
@@ -1280,6 +1283,11 @@ function Workspace({
             checks={snapshot.connectionChecks ?? {}}
             projects={projects}
             app={snapshot.githubApp ?? null}
+            accounts={
+              snapshot.githubAccounts === undefined
+                ? []
+                : snapshot.githubAccounts
+            }
             refresh={refresh}
             signedOut={signOut}
           />

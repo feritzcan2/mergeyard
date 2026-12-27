@@ -96,6 +96,7 @@ pub(crate) fn dashboard(
         if include("connections") {
             result["connections"] = crate::connections::summary();
             result["githubApp"] = crate::github::app::summary();
+            result["githubAccounts"] = crate::github::accounts::summary();
             result["connectionChecks"] = crate::connections::check::results();
         }
         // A manual refresh without a database change still refreshes host health.
