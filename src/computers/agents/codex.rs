@@ -1,6 +1,6 @@
 //! Codex. Its app server speaks JSON-RPC over its input and output. A program
 //! runs for one turn. The next turn goes on with the saved conversation.
-use super::{Model, Progress, Watch, count};
+use super::{Ask, Model, PATIENCE, Progress, Show, Watch, count};
 use crate::computers::{Reply, Turn, access, local, place::Here};
 use serde_json::{Value, json};
 use std::{collections::BTreeMap, fs, path::Path, sync::Arc, time::Duration};
@@ -33,6 +33,7 @@ const QUIET: [&str; 6] = [
 const START: u64 = 1;
 const OPEN: u64 = 2;
 const WORK: u64 = 3;
+const ACCOUNT: u64 = 4;
 
 fn hello() -> [Value; 2] {
     [
@@ -444,16 +445,81 @@ fn offered(config: &Value, list: &Value) -> Vec<Model> {
     }
     models
 }
-pub(super) async fn models(mut run: Command) -> Vec<Model> {
+/// Codex shows a code for its page and hears itself when it was entered.
+pub(super) async fn sign_in(mut run: Command, show: Show<'_>) -> Result<Reply, String> {
+    run.args(["app-server", "--disable", "hooks", "--disable", "plugins"]);
+    let (sender, input) = mpsc::unbounded_channel();
+    let start =
+        json!({"id":ACCOUNT,"method":"account/login/start","params":{"type":"chatgptDeviceCode"}});
+    for message in hello().iter().chain([&start]) {
+        let _ = sender.send(bytes(message));
+    }
+    let mut sender = Some(sender);
+    // Why it failed. Empty when it worked.
+    let mut end = None;
+    let mut line = |line: &str| {
+        let message = serde_json::from_str::<Value>(line).unwrap_or_default();
+        let why = |error: &Value| {
+            let text = error.as_str().filter(|text| !text.is_empty());
+            text.unwrap_or("Codex did not sign in.").to_owned()
+        };
+        if message["method"] == "account/login/completed" {
+            let result = &message["params"];
+            end = Some(if result["success"] == true {
+                String::new()
+            } else {
+                why(&result["error"])
+            });
+        } else if message["method"].is_null() && message["id"] == ACCOUNT {
+            let result = &message["result"];
+            match (
+                result["verificationUrl"].as_str(),
+                result["userCode"].as_str(),
+            ) {
+                (Some(url), Some(code)) => show(Ask {
+                    url: url.into(),
+                    code: Some(code.into()),
+                })?,
+                _ => end = Some(why(&message["error"]["message"])),
+            }
+        }
+        if end.is_some() {
+            // Codex ends with its input.
+            sender.take();
+        }
+        Ok(())
+    };
+    let reply = local::feed(run, input, PATIENCE, &mut line).await?;
+    Ok(match end {
+        Some(problem) => Reply {
+            code: i32::from(!problem.is_empty()),
+            out: problem,
+            ..Reply::default()
+        },
+        // It ended by itself, or the time is over.
+        None => Reply {
+            code: reply.code.max(1),
+            ..reply
+        },
+    })
+}
+/// Codex can also work without an account, for example with a model provider of
+/// the user's own. It says so itself.
+fn no_sign_in(account: &Value) -> bool {
+    account["requiresOpenaiAuth"] == true && account["account"].is_null()
+}
+/// Whether nobody is signed in, and the models.
+pub(super) async fn look(mut run: Command) -> (bool, Vec<Model>) {
     run.args(["app-server", "--disable", "hooks", "--disable", "plugins"]);
     let (sender, input) = mpsc::unbounded_channel();
     let config = json!({"id":OPEN,"method":"config/read","params":{}});
     let list = json!({"id":WORK,"method":"model/list","params":{}});
-    for message in hello().iter().chain([&config, &list]) {
+    let account = json!({"id":ACCOUNT,"method":"account/read","params":{}});
+    for message in hello().iter().chain([&config, &list, &account]) {
         let _ = sender.send(bytes(message));
     }
     let mut sender = Some(sender);
-    let (mut config, mut list) = (None, None);
+    let (mut config, mut list, mut account) = (None, None, None);
     let mut line = |line: &str| {
         let mut answer = serde_json::from_str::<Value>(line).unwrap_or_default();
         if answer["method"].is_null() {
@@ -461,17 +527,21 @@ pub(super) async fn models(mut run: Command) -> Vec<Model> {
             match answer["id"].as_u64() {
                 Some(OPEN) => config = Some(result),
                 Some(WORK) => list = Some(result),
+                Some(ACCOUNT) => account = Some(result),
                 _ => {}
             }
         }
-        if config.is_some() && list.is_some() {
+        if config.is_some() && list.is_some() && account.is_some() {
             sender.take();
         }
         Ok(())
     };
     let _ = local::feed(run, input, 20, &mut line).await;
     let config = config.unwrap_or_default();
-    offered(&config["config"], &list.unwrap_or_default())
+    (
+        no_sign_in(&account.unwrap_or_default()),
+        offered(&config["config"], &list.unwrap_or_default()),
+    )
 }
 
 pub(super) async fn forget(job: &Path) {
@@ -658,6 +728,20 @@ mod tests {
         }
     }
 
+    #[test]
+    fn only_a_needed_account_can_be_missing() {
+        assert!(no_sign_in(
+            &json!({"account":null,"requiresOpenaiAuth":true})
+        ));
+        assert!(!no_sign_in(
+            &json!({"account":null,"requiresOpenaiAuth":false})
+        ));
+        assert!(!no_sign_in(
+            &json!({"account":{"type":"chatgpt"},"requiresOpenaiAuth":true})
+        ));
+        // An earlier Codex does not know the question.
+        assert!(!no_sign_in(&Value::Null));
+    }
     #[test]
     fn the_users_own_model_comes_before_the_usual_one() {
         let model = |id: &str, usual: bool| {

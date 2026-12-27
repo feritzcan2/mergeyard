@@ -149,9 +149,8 @@ export function useLibrary(
         ? body
         : { ...input, kind: path === "agents" ? "agent" : "savedStep" },
       (preview: Preview) => {
-        // Without a workflow that changes there is nothing to look at.
-        if (!quick || preview.impact.projects.length)
-          return open({ preview, done, undo });
+        if (!quick) return open({ preview, done, undo });
+        // A choice in the table is the approval, also where workflows change.
         send(
           "changes/apply",
           { id: preview.id, repo: preview.repo, acknowledge: true },

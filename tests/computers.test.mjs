@@ -10,6 +10,7 @@ import {
   existsSync,
   mkdirSync,
   mkdtempSync,
+  readFileSync,
   readdirSync,
   realpathSync,
   rmSync,
@@ -29,7 +30,15 @@ const bash = (command) =>
 // Code. Only the model and GitHub are servers of this test.
 async function setup(t, { plans = {}, fork = false } = {}) {
   const dir = mkdtempSync(join(tmpdir(), "mergeyard-computer-"));
-  t.after(() => rmSync(dir, { recursive: true, force: true }));
+  // A program that was just stopped can still write its last file.
+  t.after(() =>
+    rmSync(dir, {
+      recursive: true,
+      force: true,
+      maxRetries: 10,
+      retryDelay: 100,
+    }),
+  );
   const repo = join(dir, "repo");
   mkdirSync(repo);
   const git = (...args) => execFileSync("git", ["-C", repo, ...args]);
@@ -254,7 +263,15 @@ async function setup(t, { plans = {}, fork = false } = {}) {
       ".timeout 2000",
       sql,
     ]).toString();
+  const read = async (path) => {
+    const res = await fetch(api.origin + "/api/v1/" + path, {
+      headers: { cookie },
+    });
+    assert.equal(res.status, 200, path);
+    return res.json();
+  };
   return Object.assign(api, {
+    read,
     connect,
     invite,
     start,
@@ -522,11 +539,14 @@ for (const failedFirst of [false, true])
     };
     writeFileSync(
       join(tools, "claude"),
-      `#!/bin/sh\n[ "$1" = --version ] && echo "9.9 (Test)" && exit\ncat >/dev/null\necho '${JSON.stringify(failed)}'\n`,
+      `#!/bin/sh\n[ "$1" = --version ] && echo "9.9 (Test)" && exit\n[ "$1" = auth ] && echo '{"loggedIn":false}' && exit 1\ncat >/dev/null\necho '${JSON.stringify(failed)}'\n`,
       { mode: 0o755 },
     );
     profile(tools + ":/usr/bin:/bin");
     await api.wait("check", (_, s) => /, 9\.9/.test(s.computers[0].info));
+    const [{ agents }] = (await api.snapshot()).computers;
+    const claude = JSON.parse(agents).find((a) => a.id === "claude");
+    assert.equal(claude.signedOut, true);
     if (!failedFirst) await api.start(1, "fix");
     const run = await api.ended(1);
     assert.equal(run.state, "Blocked");
@@ -535,6 +555,126 @@ for (const failedFirst of [false, true])
       /Please run \/login Run claude there and sign in\.$/,
     );
   });
+
+test("an agent's program is signed in from the page, without a browser there", async (t) => {
+  const api = await setup(t);
+  const tools = join(api.home, "tools");
+  mkdirSync(tools);
+  writeFileSync(
+    join(api.home, ".profile"),
+    `export PATH="${tools}:/usr/bin:/bin"\n`,
+  );
+  // They sign in like the real programs, but accept only the code of this test.
+  writeFileSync(
+    join(tools, "claude"),
+    `#!/bin/sh
+case "$1 $2" in
+  --version*) echo "9.9 (Test)" ;;
+  "auth status") [ -f "$HOME/claude" ] && echo '{"loggedIn":true}' || { echo '{"loggedIn":false}'; exit 1; } ;;
+  "auth login")
+    echo $$ > "$HOME/pid"
+    echo "If the browser didn't open, visit: https://example.com/claude?state=1"
+    printf 'Paste code here if prompted > '
+    read -r code
+    [ "$code" = "right#code" ] || { echo "Couldn't log in: wrong code" >&2; exit 1; }
+    touch "$HOME/claude" ;;
+esac
+`,
+    { mode: 0o755 },
+  );
+  writeFileSync(
+    join(tools, "codex"),
+    `#!${process.execPath}
+const { existsSync, writeFileSync } = require("node:fs");
+const file = process.env.HOME + "/codex";
+if (process.argv[2] === "--version") {
+  console.log("codex 9.9");
+  process.exit();
+}
+const say = (value) => console.log(JSON.stringify(value));
+require("node:readline").createInterface({ input: process.stdin }).on("line", (line) => {
+  const { id, method, params } = JSON.parse(line);
+  if (method === "account/read")
+    return say({ id, result: { account: existsSync(file) ? { type: "chatgpt" } : null, requiresOpenaiAuth: true } });
+  if (method !== "account/login/start") return id && say({ id, result: {} });
+  if (params.type !== "chatgptDeviceCode") return say({ id, error: { message: "no" } });
+  say({ id, result: { type: params.type, loginId: "1", verificationUrl: "https://example.com/codex", userCode: "ABCD-1234" } });
+  const timer = setInterval(() => {
+    if (!existsSync(file + "-approved")) return;
+    clearInterval(timer);
+    writeFileSync(file, "");
+    say({ method: "account/login/completed", params: { loginId: "1", success: true, error: null } });
+  }, 50);
+}).on("close", () => process.exit());
+`,
+    { mode: 0o755 },
+  );
+  const program = api.connect(api.origin, await api.invite(), "org/repo");
+  const out = (s) =>
+    JSON.parse(s.computers[0]?.agents ?? "[]").map((a) => !!a.signedOut);
+  await api.wait("both signed out", (_, s) => String(out(s)) === "true,true");
+  const [{ id: computer }] = (await api.snapshot()).computers;
+  const path = "computers/sign-in";
+  const start = async (agent) =>
+    path + "/" + (await api.json(path, { computer, agent }, 200)).id;
+  const state = async (open, ready) => {
+    for (let i = 0; i < 300; i++) {
+      const reply = await api.read(open);
+      if (ready(reply)) return reply;
+      await delay(50);
+    }
+    assert.fail("The sign-in does not go on");
+  };
+  await api.json(path, { computer, agent: "other" }, 400);
+
+  // A wrong code ends it and says why.
+  let open = await start("claude");
+  let now = await state(open, (s) => s.url);
+  assert.equal(now.url, "https://example.com/claude?state=1");
+  assert.equal(now.code, null);
+  await api.json(open, { code: "wrong" });
+  now = await state(open, (s) => s.done);
+  assert.match(now.problem, /wrong code/);
+  await api.json(open, { code: "right#code" }, 409);
+  // Cancelling ends the program there.
+  open = await start("claude");
+  await state(open, (s) => s.url);
+  const pid = Number(readFileSync(join(api.home, "pid"), "utf8"));
+  await api.json(open, {});
+  for (let i = 0; ; i++) {
+    try {
+      process.kill(pid, 0);
+    } catch {
+      break;
+    }
+    assert(i < 100, "The program still runs");
+    await delay(50);
+  }
+  // The right one works, and the page shows it at once.
+  open = await start("claude");
+  await state(open, (s) => s.url);
+  await api.json(open, { code: " right#code\n" });
+  now = await state(open, (s) => s.done);
+  assert.equal(now.problem, null);
+  assert.deepEqual(out(await api.snapshot()), [false, true]);
+
+  // Codex hears itself that its code was entered.
+  open = await start("codex");
+  now = await state(open, (s) => s.url);
+  assert.deepEqual(
+    [now.url, now.code],
+    ["https://example.com/codex", "ABCD-1234"],
+  );
+  writeFileSync(join(api.home, "codex-approved"), "");
+  now = await state(open, (s) => s.done);
+  assert.equal(now.problem, null);
+  assert.deepEqual(out(await api.snapshot()), [false, false]);
+
+  await program.stop();
+  await api.wait("offline", (_, s) => !s.server.online.length);
+  const refused = await api.json(path, { computer, agent: "codex" }, 400);
+  assert.match(refused.error, /offline/);
+});
 
 test("a new connection forgets where the last one ran its jobs", async (t) => {
   const secret = "computer-can-print-this";

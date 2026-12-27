@@ -318,14 +318,6 @@ test("P21D · review a shared edit, respect local edits in another tab and resto
   await field.fill("Local work in progress");
   const btn = (name) => page.getByRole("button", { name, exact: true });
   const modal = page.getByRole("dialog", { name: "Review library change" });
-  // Workflows use this agent, so a choice in the table shows them first.
-  const level = page.getByLabel("Reasoning of Test agent", { exact: true });
-  const before = await level.inputValue();
-  await level.selectOption("max");
-  await modal.getByText("org/analytics", { exact: true }).waitFor();
-  await page.keyboard.press("Escape");
-  await modal.waitFor({ state: "hidden" });
-  assert.equal(await level.inputValue(), before);
   await btn("Edit").click();
   await page.getByLabel("Expertise").fill("Identify duplicate invoices.");
   await btn("Save agent").click();
@@ -374,6 +366,17 @@ test("P21D · review a shared edit, respect local edits in another tab and resto
     end.projects.find((p) => p.repo === "org/analytics").workflow,
     4,
   );
+  // A choice in the table is saved at once, also where workflows change.
+  await page
+    .getByLabel("Runtime of Test agent", { exact: true })
+    .selectOption("codex");
+  await page
+    .getByRole("heading", { name: "Test agent · v4", exact: true })
+    .waitFor();
+  assert.equal(await modal.count(), 0);
+  const now = await snapshot();
+  assert.equal(JSON.parse(now.agents[0].body).provider, "codex");
+  assert.equal(now.projects.find((p) => p.repo === repo).workflow, 4);
   assert.deepEqual(errors, []);
 });
 

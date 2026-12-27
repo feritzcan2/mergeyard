@@ -25,6 +25,7 @@ const { execFileSync, spawnSync } = require("node:child_process");
 const { readFileSync } = require("node:fs");
 const args = process.argv.slice(2);
 if (args[0] === "--version") return console.log("0.0.0 (test)");
+if (args[0] === "auth") return console.log('{"loggedIn":true}');
 const after = (name) => args[args.indexOf(name) + 1];
 const ask = async (body) => {
   const res = await fetch(process.env.ANTHROPIC_BASE_URL + "/turn", {

@@ -1,5 +1,5 @@
 import type { ReactNode } from "react";
-import { agentsOf, offeredModels, type Computer } from "./Computers";
+import { agentsOf, offeredModels, signedOut, type Computer } from "./Computers";
 import {
   agentProviders,
   efforts,
@@ -75,6 +75,12 @@ export function AgentRuntime({
   const told = (computers ?? []).filter(agentsOf);
   const missing = (id: AgentProvider) =>
     told.length > 0 && told.every((c) => !agentsOf(c)!.includes(id));
+  const lacks = (id: AgentProvider) => {
+    if (missing(id)) return " · Not installed";
+    const there = told.filter((c) => agentsOf(c)!.includes(id));
+    const closed = there.length > 0 && there.every((c) => signedOut(c, id));
+    return closed ? " · Not signed in" : "";
+  };
   const change = (next: Partial<AgentModel>) =>
     save({ provider, model: saved.model, effort: saved.effort, ...next });
   const same = "Default agent";
@@ -115,7 +121,7 @@ export function AgentRuntime({
         value={provider}
         options={Object.entries(agentProviders).map(([id, title]) => [
           id,
-          title + (missing(id as AgentProvider) ? " · Not installed" : ""),
+          title + lacks(id as AgentProvider),
         ])}
         disabled={disabled}
         choose={(id) => {

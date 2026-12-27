@@ -195,6 +195,9 @@ pub(super) fn check(db: Store, id: String, connection: u64) {
             super::LOOK.lock().unwrap().remove(&id);
             if let Ok(reply) = super::call(&id, connection, Op::Check, &mut |_| Ok(())).await {
                 let passed = reply.code == 0;
+                // A sign-in that is missing should show up soon.
+                let signed_out = reply.agents.iter().flatten().any(|a| a.signed_out);
+                let rounds = if signed_out { 2 } else { 5 };
                 record(&db, &id, connection, reply);
                 if passed {
                     // It asks again when work needs an agent that was missing,
@@ -204,7 +207,7 @@ pub(super) fn check(db: Store, id: String, connection: u64) {
                         if super::connection(&id) != Some(connection) {
                             return;
                         }
-                        if round >= 5 || super::LOOK.lock().unwrap().contains(&id) {
+                        if round >= rounds || super::LOOK.lock().unwrap().contains(&id) {
                             break;
                         }
                     }
@@ -214,6 +217,12 @@ pub(super) fn check(db: Store, id: String, connection: u64) {
             tokio::time::sleep(Duration::from_secs(pause)).await;
         }
     });
+}
+/// Asks again at once.
+pub(super) async fn look(db: &Store, id: &str, connection: u64) {
+    if let Ok(reply) = super::call(id, connection, Op::Check, &mut |_| Ok(())).await {
+        record(db, id, connection, reply);
+    }
 }
 /// Keeps the answer of a check, unless the computer has connected again.
 fn record(db: &Store, id: &str, connection: u64, reply: Reply) {

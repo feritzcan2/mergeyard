@@ -1,0 +1,38 @@
+/* The sign-in of an agent's program, inside a form or a row. */
+.signIn {
+  display: grid;
+  justify-items: start;
+  gap: 8px;
+  margin: 8px 0;
+  font-size: 13px;
+}
+.signIn p,
+.signIn ol {
+  margin: 0;
+  overflow-wrap: anywhere;
+}
+.signIn ol {
+  display: grid;
+  gap: 8px;
+  width: 100%;
+  box-sizing: border-box;
+  padding-left: 20px;
+}
+.signIn code {
+  font-size: 14px;
+  user-select: all;
+  -webkit-user-select: all;
+}
+.signIn .signInCode {
+  display: flex;
+  gap: 8px;
+  max-width: 480px;
+  margin-top: 6px;
+}
+.signIn .signInCode input {
+  flex: 1;
+  min-width: 0;
+}
+.signIn .signInNote {
+  color: var(--muted);
+}

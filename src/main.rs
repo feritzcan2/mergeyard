@@ -459,6 +459,11 @@ where
         .route("/computers/tools", post(computers::tools::serve))
         .route("/api/v1/computers/invite", post(computers::invite))
         .route("/api/v1/computers", post(computers::change))
+        .route("/api/v1/computers/sign-in", post(computers::sign_in::start))
+        .route(
+            "/api/v1/computers/sign-in/{id}",
+            get(computers::sign_in::state).post(computers::sign_in::answer),
+        )
         .route("/api/v1/projects/computer", post(computers::assign))
         .route("/api/v1/pair", post(login))
         .route("/api/v1/logout", post(logout))

@@ -1,11 +1,14 @@
 //! Claude Code. It prints what it does as lines of JSON.
-use super::{Progress, Watch, count, home, value};
+use super::{Ask, PATIENCE, Progress, Show, Watch, count, home, value};
 use crate::computers::{Line, Reply, Turn, local, place::Here, tools};
 use serde_json::Value;
 use std::{
     fs,
     path::{Path, PathBuf},
+    process::Stdio,
+    time::Duration,
 };
+use tokio::{process::Command, sync::mpsc};
 
 pub(super) const ID: &str = "claude";
 pub(super) const PROGRAM: &str = "claude";
@@ -137,6 +140,47 @@ fn total(result: &Value) -> u64 {
             ["inputTokens", "outputTokens", "cacheCreationInputTokens"].map(|key| count(m, key))
         })
         .sum()
+}
+/// Whether Claude Code says that nobody is signed in. An API key, a token or a
+/// cloud provider counts as a sign-in. An earlier version does not know the
+/// question and refuses `--json`, instead of taking the words as a prompt.
+pub(super) async fn no_sign_in(mut run: Command) -> bool {
+    run.args(["auth", "status", "--json"])
+        .env("DISABLE_AUTOUPDATER", "1")
+        .stdin(Stdio::null())
+        .kill_on_drop(true);
+    let answer = tokio::time::timeout(Duration::from_secs(20), run.output()).await;
+    // It ends with an error status when nobody is signed in.
+    matches!(answer, Ok(Ok(out)) if says_no(&out.stdout))
+}
+fn says_no(answer: &[u8]) -> bool {
+    serde_json::from_slice::<Value>(answer).is_ok_and(|v| v["loggedIn"] == false)
+}
+/// It prints the address of a page and waits for the code that the page shows.
+pub(super) async fn sign_in(
+    mut run: Command,
+    input: mpsc::UnboundedReceiver<Vec<u8>>,
+    show: Show<'_>,
+) -> Result<Reply, String> {
+    run.args(["auth", "login"])
+        .env("DISABLE_AUTOUPDATER", "1")
+        // The person can be at another device, so no window opens here.
+        .env("BROWSER", "true");
+    let mut shown = false;
+    let mut line = |line: &str| {
+        let url = line.split_whitespace().find(|w| w.starts_with("https://"));
+        match url {
+            Some(url) if !shown => {
+                shown = true;
+                show(Ask {
+                    url: url.into(),
+                    code: None,
+                })
+            }
+            _ => Ok(()),
+        }
+    };
+    local::feed(run, input, PATIENCE, &mut line).await
 }
 /// Whether the last report says that nobody is signed in.
 fn signed_out(result: &Value) -> bool {
@@ -365,6 +409,13 @@ mod tests {
         assert!(decoder.line("no JSON").is_empty());
     }
 
+    #[test]
+    fn only_a_clear_answer_counts_as_signed_out() {
+        assert!(says_no(br#"{"loggedIn":false,"authMethod":"none"}"#));
+        for other in [&br#"{"loggedIn":true}"#[..], b"{}", b"", b"error: unknown"] {
+            assert!(!says_no(other));
+        }
+    }
     #[test]
     fn only_a_refused_sign_in_asks_for_one() {
         let report = |failed: bool, status: Value, text: &str| {

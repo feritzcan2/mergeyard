@@ -9,6 +9,7 @@ mod group;
 mod local;
 mod place;
 mod server;
+pub mod sign_in;
 pub mod tools;
 pub use client::http;
 use serde::{Deserialize, Serialize};
@@ -122,6 +123,18 @@ pub enum Op {
     },
     Close {
         key: String,
+    },
+    /// The sign-in of an agent's program for this computer's user. The output
+    /// is what the person has to do, as one `agents::Ask`. The exit status says
+    /// whether it worked.
+    SignIn {
+        key: String,
+        agent: String,
+    },
+    /// The code that the person got, for the open sign-in with this key.
+    Answer {
+        key: String,
+        text: String,
     },
 }
 
@@ -339,6 +352,7 @@ async fn call(computer: &str, connection: u64, op: Op, line: Line<'_>) -> Result
                     .map(|a| agents::Installed {
                         id: clean(&a.id),
                         version: clean(&a.version),
+                        signed_out: a.signed_out,
                         models: a.models,
                     })
                     .collect()

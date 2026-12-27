@@ -8,7 +8,13 @@ import "./alone.css";
 import { RequestPage } from "./RequestPage";
 import { RunPage } from "./RunPage";
 import { SetupWizard } from "./SetupWizard";
-import { computerOf, Computers, isOnline, type Computer } from "./Computers";
+import {
+  computerOf,
+  Computers,
+  isOnline,
+  signedOut,
+  type Computer,
+} from "./Computers";
 import { type Connection, type ConnectionChecks } from "./ServerConnections";
 import { GitHub } from "./GitHub";
 import type { GitHubAccount } from "./GitHubAccounts";
@@ -34,7 +40,8 @@ import {
   rememberProject,
 } from "./ProjectSwitcher";
 import { Brand, Sidebar, Toolbar, Empty, type Update } from "./Shell";
-import { followDefault } from "./model";
+import { followDefault, providerOf, type AgentProvider } from "./model";
+import { AgentSignIn } from "./AgentSignIn";
 import type { Intake } from "./Requests";
 import {
   finderOf,
@@ -215,6 +222,18 @@ function Icon({ n }: { n: number }) {
     >
       <path d={paths[n]} />
     </svg>
+  );
+}
+/** The agent of Assistant can miss a sign-in on the computer of the project. */
+function assistantHelp(
+  computer: Computer | undefined,
+  provider: AgentProvider,
+) {
+  return (
+    computer &&
+    signedOut(computer, provider) && (
+      <AgentSignIn key={provider} computer={computer} provider={provider} />
+    )
   );
 }
 function App() {
@@ -1728,6 +1747,15 @@ function Workspace({
           )}
           alone={alone}
           leave={leaveSetup}
+          help={assistantHelp(
+            computerOf(
+              snapshot,
+              projects.find((p) => p.repo === assistantRepo)?.computer,
+            ),
+            providerOf(
+              snapshot.assistantAgent?.[0] ?? snapshot.defaultAgent?.[0],
+            ),
+          )}
           model={
             <AssistantAgent
               own={snapshot.assistantAgent?.[0]}

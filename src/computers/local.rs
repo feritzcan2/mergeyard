@@ -69,6 +69,8 @@ pub(super) async fn run(here: &Here, op: Op, line: Line<'_>) -> Result<Reply, St
                 .map_err(|_| "Cleanup stopped")??;
             Ok(Reply::default())
         }
+        Op::SignIn { key, agent } => agents::sign_in(key, &agent, line).await,
+        Op::Answer { key, text } => agents::answer(&key, &text),
     }
 }
 
@@ -258,6 +260,19 @@ fn short(path: &Path) -> String {
     .display()
     .to_string()
 }
+/// A program outside of any job, as in a new terminal.
+fn outside(file: &Path, values: &[(String, String)]) -> Command {
+    let mut command = Command::new(file);
+    command
+        .env_clear()
+        .envs(values.iter().map(|(k, v)| (k, v)))
+        .current_dir("/");
+    command
+}
+pub(super) async fn program(name: &str) -> Option<Command> {
+    let values = terminal().await;
+    find(&values, name).map(|file| outside(&file, &values))
+}
 /// Reads the environment again each time, so it sees what was installed in the
 /// meantime. The environment of the jobs is not its business.
 async fn check(here: &Here) -> Result<Reply, String> {
@@ -276,14 +291,7 @@ async fn check(here: &Here) -> Result<Reply, String> {
             }
             continue;
         };
-        let plain = || {
-            let mut command = Command::new(&file);
-            command
-                .env_clear()
-                .envs(values.iter().map(|(k, v)| (k, v)))
-                .current_dir("/");
-            command
-        };
+        let plain = || outside(&file, &values);
         let mut command = plain();
         command
             .arg("--version")
@@ -295,13 +303,7 @@ async fn check(here: &Here) -> Result<Reply, String> {
                 let version = text.lines().next().unwrap_or_default().to_owned();
                 found.push(version.clone());
                 if let Some(id) = agent {
-                    let models = agents::models(id, plain()).await;
-                    let id = id.to_owned();
-                    installed.push(agents::Installed {
-                        id,
-                        version,
-                        models,
-                    });
+                    installed.push(agents::look(id, version, plain()).await);
                 }
             }
             _ if agent.is_none() => missing.push(program),

@@ -6,6 +6,7 @@ import {
   type AgentProvider,
   type OfferedModel,
 } from "./model";
+import { AgentSignIn } from "./AgentSignIn";
 import "./rows.css";
 import "./computers.css";
 
@@ -42,11 +43,18 @@ const LOCAL = "local";
 export const isOnline = (snapshot: Snapshot, id: string) =>
   !!snapshot.server?.online.includes(id);
 const missing = (c: Computer) => c.info.startsWith("Install ");
-type Reported = { id: AgentProvider; models?: OfferedModel[] };
+type Reported = {
+  id: AgentProvider;
+  /** The program says that nobody is signed in. */
+  signedOut?: boolean;
+  models?: OfferedModel[];
+};
 const reported = (c: Computer): Reported[] | undefined =>
   c.agents ? JSON.parse(c.agents) : undefined;
 /** The agents of a computer, or nothing where it does not say. */
 export const agentsOf = (c: Computer) => reported(c)?.map((a) => a.id);
+export const signedOut = (c: Computer, provider: AgentProvider) =>
+  !!reported(c)?.some((a) => a.id === provider && a.signedOut);
 /** The models that a program offers on any of the computers. */
 export function offeredModels(provider: AgentProvider, computers?: Computer[]) {
   const found = new Map<string, OfferedModel>();
@@ -65,7 +73,9 @@ function AgentsThere({ computer }: { computer: Computer }) {
           ([id, name]) =>
             name +
             (there.includes(id as AgentProvider)
-              ? " installed"
+              ? signedOut(computer, id as AgentProvider)
+                ? " installed, not signed in"
+                : " installed"
               : " not installed"),
         )
         .join(" · ")}
@@ -82,13 +92,22 @@ export function AgentMissing({
 }) {
   const known = (computers ?? []).filter(agentsOf);
   const without = known.filter((c) => !agentsOf(c)!.includes(provider));
-  if (!without.length) return null;
+  const closed = known.filter((c) => signedOut(c, provider));
+  if (!without.length && !closed.length) return null;
   const name = agentProviders[provider];
+  const names = (all: Computer[]) => all.map((c) => c.name).join(", ");
   return (
-    <small role="status">
-      {name} was not found on {without.map((c) => c.name).join(", ")}. Work for
-      it waits there until it is installed.
-    </small>
+    <>
+      <small role="status">
+        {!!without.length &&
+          `${name} was not found on ${names(without)}. Work for it waits there until it is installed. `}
+        {!!closed.length &&
+          `${name} is not signed in on ${names(closed)}, so its work fails there.`}
+      </small>
+      {closed.map((c) => (
+        <AgentSignIn key={c.id} computer={c} provider={provider} />
+      ))}
+    </>
   );
 }
 /** Where the jobs of a project run. A single computer needs no choice. */
@@ -286,6 +305,15 @@ export function Computers({ snapshot, busy, send }: Props) {
                 </p>
                 {!!c.info && !missing(c) && <p>{c.info}</p>}
                 <AgentsThere computer={c} />
+                {online &&
+                  (agentsOf(c) ?? [])
+                    .filter((id) => signedOut(c, id))
+                    .map((id) => (
+                      <div key={id} className="signInRow">
+                        <p>{agentProviders[id]} is not signed in.</p>
+                        <AgentSignIn computer={c} provider={id} />
+                      </div>
+                    ))}
                 {projects.length > 0 && (
                   <p>Chosen for {projects.map((p) => p.repo).join(", ")}</p>
                 )}

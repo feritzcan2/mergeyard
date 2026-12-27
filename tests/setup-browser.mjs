@@ -168,6 +168,7 @@ test("Setup — the first visit starts in the wizard and ends with a connected c
     {
       id: "codex",
       version: "1",
+      signedOut: true,
       models: [
         model("gpt-9-sol", false, ["low", "medium"]),
         model("gpt-9-astra", true, ["low", "medium", "high"]),
@@ -186,6 +187,46 @@ test("Setup — the first visit starts in the wizard and ends with a connected c
     () => document.querySelector("select[name=model]")?.value === "gpt-9-astra",
   );
   assert.equal(await page.getByText("Codex chooses").count(), 0);
+  // It is installed there, but nobody signed in.
+  await page.getByText(/^Codex is not signed in on /).waitFor();
+  // The sign-in happens in this browser. The computer is played here.
+  const path = "**/api/v1/computers/sign-in";
+  const sent = [];
+  let state = { url: null, code: null, done: false, problem: null };
+  await page.route(path, (r) => r.fulfill({ json: { id: "one" } }));
+  await page.route(path + "/one", (r) => {
+    if (r.request().method() === "GET") return r.fulfill({ json: state });
+    sent.push(r.request().postDataJSON());
+    return r.fulfill({ status: 204 });
+  });
+  const signIn = page.getByRole("button", { name: /^Sign in to Codex on / });
+  const signing = page.getByRole("group", { name: /^Sign-in to Codex on / });
+  const link = signing.getByRole("link", { name: "Open the sign-in page" });
+  await signIn.click();
+  await signing.getByText(/^Opening the sign-in/).waitFor();
+  state = { ...state, url: "https://example.com/device", code: "ABCD-1234" };
+  await signing.getByText("ABCD-1234", { exact: true }).waitFor();
+  assert.equal(await link.getAttribute("href"), state.url);
+  await page.screenshot({ path: "target/sign-in-device.png" });
+  await signing.getByRole("button", { name: "Cancel sign-in" }).click();
+  await signIn.click();
+  state = { ...state, code: null };
+  const paste = signing.getByLabel("Paste the code that it shows");
+  await paste.fill("one#two");
+  await page.setViewportSize({ width: 390, height: 820 });
+  await page.screenshot({ path: "target/sign-in-paste-390.png" });
+  assert(await signing.evaluate((e) => e.scrollWidth <= e.clientWidth));
+  await page.setViewportSize({ width: 1280, height: 860 });
+  // Enter belongs to the code and not to the form around it.
+  await paste.press("Enter");
+  await signing.getByText(/^Checking the code/).waitFor();
+  assert.deepEqual(sent, [{}, { code: "one#two" }]);
+  state = { ...state, done: true, problem: "That code was not accepted." };
+  await page.getByText("That code was not accepted.").waitFor();
+  assert.equal(await signIn.textContent(), "Try again");
+  await page.unroute(path);
+  await page.unroute(path + "/one");
+  await page.screenshot({ path: "target/agent-signed-out.png" });
   assert.equal(
     await page.locator(".agentEdit").getByText("Default agent (").count(),
     0,

@@ -242,6 +242,7 @@ export function ProjectAssistant({
   begins,
   alone,
   leave,
+  help,
   name,
   model,
 }: {
@@ -252,6 +253,8 @@ export function ProjectAssistant({
   alone: boolean;
   /** Opens the rest of the app without a workflow. */
   leave: () => void;
+  /** What can be done here when the agent cannot work. */
+  help?: ReactNode;
   /** What people call the project. */
   name: string;
   /** Shows and changes what the messages run with. */
@@ -941,6 +944,7 @@ export function ProjectAssistant({
                 Let the agent begin
               </button>
             )}
+          {error && !pending && help}
           {/* Nobody is locked in when the agent cannot work here. */}
           {alone && error && !pending && (
             <button onClick={leave}>Continue without the agent</button>

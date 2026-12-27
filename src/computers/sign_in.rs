@@ -1,0 +1,151 @@
+//! Signs in an agent's program on a computer from MergeYard's page. The program
+//! there does its own sign-in and keeps the result. The browser can be on any
+//! device, so the computer needs none. Nothing of it is saved here.
+use super::{Op, agents, call, connection, server};
+use crate::{
+    App,
+    changes::{Problem, Result},
+};
+use axum::{
+    Json,
+    extract::{Path, State},
+    http::StatusCode,
+};
+use serde::Deserialize;
+use serde_json::{Value, json};
+use std::{
+    collections::HashMap,
+    sync::{LazyLock, Mutex},
+    time::Duration,
+};
+use tokio::task::AbortHandle;
+
+struct SignIn {
+    computer: String,
+    agent: String,
+    connection: u64,
+    /// What the person has to do, once the program has said it.
+    ask: Option<agents::Ask>,
+    /// Why it failed. Empty when the program is signed in.
+    end: Option<String>,
+    work: Option<AbortHandle>,
+}
+impl Drop for SignIn {
+    fn drop(&mut self) {
+        // The program on the computer ends with it.
+        if let Some(work) = &self.work {
+            work.abort();
+        }
+    }
+}
+static OPEN: LazyLock<Mutex<HashMap<String, SignIn>>> = LazyLock::new(Default::default);
+
+fn gone() -> Problem {
+    Problem::conflict("This sign-in is not open any more. Start it again.")
+}
+fn with(id: &str, change: impl FnOnce(&mut SignIn)) {
+    if let Some(open) = OPEN.lock().unwrap().get_mut(id) {
+        change(open);
+    }
+}
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct Start {
+    computer: String,
+    agent: String,
+}
+pub async fn start(State(app): State<App>, Json(input): Json<Start>) -> Result<Json<Value>> {
+    let Start { computer, agent } = input;
+    if !agents::PROGRAMS.iter().any(|(id, _)| *id == agent) {
+        return Err(Problem::invalid("Choose Claude Code or Codex."));
+    }
+    let connection = connection(&computer).ok_or_else(|| {
+        Problem::invalid("This computer is offline. Start MergeYard there and try again.")
+    })?;
+    let id = uuid::Uuid::new_v4().to_string();
+    let mut all = OPEN.lock().unwrap();
+    // Only the newest one counts, also when a page was closed in between.
+    all.retain(|_, s| s.computer != computer || s.agent != agent);
+    all.insert(
+        id.clone(),
+        SignIn {
+            computer: computer.clone(),
+            agent: agent.clone(),
+            connection,
+            ask: None,
+            end: None,
+            work: None,
+        },
+    );
+    let key = id.clone();
+    let work = tokio::spawn(async move {
+        let op = Op::SignIn {
+            key: key.clone(),
+            agent,
+        };
+        let mut line = |text: &str| {
+            let ask: agents::Ask = serde_json::from_str(text)
+                .map_err(|_| "The computer sent a sign-in that MergeYard cannot read.")?;
+            // It becomes a link on the page.
+            if !ask.url.starts_with("https://") {
+                return Err("The sign-in page has no HTTPS address.".into());
+            }
+            with(&key, |s| s.ask = Some(ask));
+            Ok(())
+        };
+        let end = match call(&computer, connection, op, &mut line).await {
+            Ok(reply) if reply.code == 0 => {
+                // The page shows at once that the program can work.
+                server::look(&app.db, &computer, connection).await;
+                String::new()
+            }
+            Ok(reply) => reply.out,
+            Err(reason) => reason,
+        };
+        with(&key, |s| s.end = Some(end));
+        // The page asks for the result.
+        tokio::time::sleep(Duration::from_secs(300)).await;
+        OPEN.lock().unwrap().remove(&key);
+    });
+    if let Some(open) = all.get_mut(&id) {
+        open.work = Some(work.abort_handle());
+    }
+    Ok(Json(json!({"id":id})))
+}
+pub async fn state(Path(id): Path<String>) -> Result<Json<Value>> {
+    let all = OPEN.lock().unwrap();
+    let open = all.get(&id).ok_or_else(gone)?;
+    Ok(Json(json!({
+        "url":open.ask.as_ref().map(|a| &a.url),
+        "code":open.ask.as_ref().and_then(|a| a.code.as_ref()),
+        "done":open.end.is_some(),
+        "problem":open.end.as_ref().filter(|e| !e.is_empty()),
+    })))
+}
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct Answer {
+    /// The code from the sign-in page. Without it the sign-in is cancelled.
+    code: Option<String>,
+}
+pub async fn answer(Path(id): Path<String>, Json(input): Json<Answer>) -> Result<StatusCode> {
+    let Some(code) = input.code else {
+        OPEN.lock().unwrap().remove(&id);
+        return Ok(StatusCode::NO_CONTENT);
+    };
+    let text = code.trim().to_owned();
+    if text.is_empty() || text.len() > 4096 || text.chars().any(|c| c.is_control()) {
+        return Err(Problem::invalid("Paste the code from the sign-in page."));
+    }
+    let (computer, connection) = {
+        let all = OPEN.lock().unwrap();
+        let open = all.get(&id).filter(|s| s.end.is_none()).ok_or_else(gone)?;
+        (open.computer.clone(), open.connection)
+    };
+    let op = Op::Answer { key: id, text };
+    call(&computer, connection, op, &mut |_| Ok(()))
+        .await
+        .map_err(|_| gone())?;
+    Ok(StatusCode::NO_CONTENT)
+}

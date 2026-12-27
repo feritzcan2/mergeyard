@@ -24,7 +24,7 @@ export type AgentProps = {
   /** Slack is connected. Its built-in agent exists only then. */
   slack?: boolean;
   busy: boolean;
-  /** `quick` saves at once what changes no workflow. */
+  /** `quick` saves at once, without a review. */
   send: (
     path: string,
     data: unknown,

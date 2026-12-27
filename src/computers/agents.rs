@@ -4,14 +4,16 @@
 mod claude;
 mod codex;
 
-use super::{Lack, Line, Op, Reply, Turn, place::Here};
+use super::{Lack, Line, Op, Reply, TIMEOUT, Turn, local, place::Here};
 use serde::{Deserialize, Serialize};
 use std::{
+    collections::HashMap,
     fs,
     path::{Path, PathBuf},
+    sync::{LazyLock, Mutex},
     time::Duration,
 };
-use tokio::process::Command;
+use tokio::{process::Command, sync::mpsc};
 
 /// What an agent reports while it works on one turn, one line for each.
 #[derive(Clone, Debug, PartialEq, Deserialize, Serialize)]
@@ -54,10 +56,15 @@ pub enum Progress {
 pub type Watch<'a> = &'a mut (dyn FnMut(Progress) -> Result<(), String> + Send);
 
 /// An agent that is installed on a computer, in the answer to `Check`.
-#[derive(Clone, Debug, Deserialize, Serialize)]
+#[derive(Clone, Debug, Default, Deserialize, Serialize)]
+#[serde(rename_all = "camelCase")]
 pub struct Installed {
     pub id: String,
     pub version: String,
+    /// The program itself says that nobody is signed in. Work still goes to it,
+    /// because a project can bring a sign-in of its own.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub signed_out: bool,
     /// Empty where the program does not list them.
     #[serde(default)]
     pub models: Vec<Model>,
@@ -72,17 +79,80 @@ pub struct Model {
     pub effort: String,
     pub efforts: Vec<String>,
 }
+/// Asks the program about its sign-in and its models. That uses no model.
 /// `run` is the program without arguments.
-pub(super) async fn models(agent: &str, run: Command) -> Vec<Model> {
-    match agent {
-        codex::ID => codex::models(run).await,
-        _ => Vec::new(),
+pub(super) async fn look(agent: &str, version: String, run: Command) -> Installed {
+    let (signed_out, models) = match agent {
+        claude::ID => (claude::no_sign_in(run).await, Vec::new()),
+        codex::ID => codex::look(run).await,
+        _ => Default::default(),
+    };
+    Installed {
+        id: agent.into(),
+        version,
+        signed_out,
+        models,
     }
 }
 
 /// The ID of each agent and its program.
 pub(super) const PROGRAMS: [(&str, &str); 2] =
     [(claude::ID, claude::PROGRAM), (codex::ID, codex::PROGRAM)];
+
+/// What a person does to sign in, on any device with a browser.
+#[derive(Clone, Debug, Deserialize, Serialize)]
+pub struct Ask {
+    pub url: String,
+    /// What to enter on that page. Without it the page shows a code, and the
+    /// program waits for that one.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub code: Option<String>,
+}
+/// Seconds for the person.
+const PATIENCE: u64 = 900;
+/// The open sign-ins that wait for a code.
+static WAITING: LazyLock<Mutex<HashMap<String, mpsc::UnboundedSender<Vec<u8>>>>> =
+    LazyLock::new(Default::default);
+struct Waiting(String);
+impl Drop for Waiting {
+    fn drop(&mut self) {
+        WAITING.lock().unwrap().remove(&self.0);
+    }
+}
+/// The program's own sign-in. It saves the result where it always does.
+pub(super) async fn sign_in(key: String, agent: &str, line: Line<'_>) -> Result<Reply, String> {
+    let program = PROGRAMS.iter().find(|(id, _)| *id == agent);
+    let (_, program) =
+        program.ok_or("MergeYard on this computer does not know this agent. Update it there.")?;
+    let run = local::program(program)
+        .await
+        .ok_or_else(|| format!("Cannot find {program}. Install it on this computer."))?;
+    let mut ask = |ask: Ask| line(&serde_json::json!(ask).to_string());
+    let mut reply = match agent {
+        codex::ID => codex::sign_in(run, &mut ask).await?,
+        _ => {
+            let (sender, input) = mpsc::unbounded_channel();
+            WAITING.lock().unwrap().insert(key.clone(), sender);
+            let _waiting = Waiting(key);
+            claude::sign_in(run, input, &mut ask).await?
+        }
+    };
+    if reply.code == TIMEOUT {
+        reply.out = "Nobody finished the sign-in in time. Start it again.".into();
+    } else if reply.code != 0 && reply.out.trim().is_empty() {
+        reply.out = "The program did not sign in and gave no reason.".into();
+    }
+    Ok(reply)
+}
+pub(super) fn answer(key: &str, text: &str) -> Result<Reply, String> {
+    let waiting = WAITING.lock().unwrap();
+    let sender = waiting.get(key).ok_or("This sign-in has ended.")?;
+    sender
+        .send(format!("{text}\n").into_bytes())
+        .map_err(|_| "This sign-in has ended.")?;
+    Ok(Reply::default())
+}
+type Show<'a> = &'a mut (dyn FnMut(Ask) -> Result<(), String> + Send);
 
 /// One turn of an agent with all of its own tools and the sign-in of this
 /// computer's user.
