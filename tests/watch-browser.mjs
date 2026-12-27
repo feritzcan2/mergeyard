@@ -92,9 +92,7 @@ test(
     await page.setViewportSize({ width: 390, height: 770 });
     const check = await button("Check GitHub").boundingBox();
     assert(check && check.x >= 0 && check.x + check.width <= 390);
-    await page.screenshot({ path: process.env.SHOT_DIR + "/narrow.png" });
     await page.setViewportSize({ width: 1090, height: 670 });
-    await page.screenshot({ path: process.env.SHOT_DIR + "/wide.png" });
     await button("Project settings").click();
     await page.reload();
     await choice.waitFor();

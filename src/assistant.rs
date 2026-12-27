@@ -646,7 +646,12 @@ pub fn workflow_change(
     };
     let saved = flow;
     let flow = &shown;
-    let previous = old.as_ref().map(|f| f.steps.as_slice()).unwrap_or_default();
+    // The first saved workflow already finds the steps of the channels.
+    let plain = (old.is_none() && filled && workflow::requests::linked(tx, repo)?)
+        .then(Flow::only_requests);
+    let previous = (old.as_ref().or(plain.as_ref()))
+        .map(|f| f.steps.as_slice())
+        .unwrap_or_default();
     let mut project = Project {
         repo: repo.into(),
         version: version + 1,
