@@ -840,6 +840,28 @@ test("Workflow map · separate triggers, live attempts and assistant-only change
   await opened.getByText("PR Reviewer").waitFor();
   await merged.getByText("Environment Verifier").waitFor();
   await page.screenshot({ path: "target/workflow-map.png" });
+  // What each agent is told about GitHub. Publication is off at first.
+  const told = () => opened.locator(".line-tools .hub").allTextContents();
+  assert.deepEqual(await told(), ["Posts nothing", "Dry run"]);
+  assert.match(
+    await opened.getByText("Dry run").getAttribute("title"),
+    /^Project publication is off\. The agent is told that this is a dry run/,
+  );
+  const publication = (on) =>
+    api.sql(
+      `UPDATE projects SET publish=${on} WHERE repo='${repo}';
+       INSERT INTO events(run) VALUES(NULL)`,
+    );
+  publication(1);
+  const draft = opened.getByText("Opens draft PR");
+  await draft.waitFor();
+  assert.match(
+    await draft.getAttribute("title"),
+    /open one draft pull request to the branch that the work started from/,
+  );
+  assert.deepEqual(await told(), ["Posts nothing", "Opens draft PR"]);
+  publication(0);
+  await opened.getByText("Dry run").waitFor();
   assert.equal(
     await page.getByRole("region", { name: "Assistant for " + repo }).count(),
     0,

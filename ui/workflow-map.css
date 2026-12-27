@@ -514,6 +514,15 @@
   color: #ffae72;
   background: rgba(255, 174, 114, 0.11);
 }
+/* What the agent is told to do on GitHub */
+.wfMap .line-tools > .hub {
+  color: var(--ok);
+  background: rgba(109, 187, 140, 0.11);
+}
+.wfMap .line-tools > .hub.off {
+  color: var(--dim);
+  background: rgba(162, 162, 168, 0.12);
+}
 
 /* Its numbers and state */
 .wfMap .line-counts {
