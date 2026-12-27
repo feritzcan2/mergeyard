@@ -1,5 +1,7 @@
 import type { Labels } from "./steps";
 import { ProjectDetail, ProjectList, runsOn } from "./Projects";
+import { Problems, type Problem } from "./Problems";
+import { NotifyButton, needsAnswer, useAttention } from "./attention";
 import { RunList } from "./RunList";
 import { subject } from "./RunChain";
 import { RequestPage } from "./RequestPage";
@@ -22,9 +24,8 @@ import { Agents, type AgentRow } from "./Agents";
 import { DefaultAgentBar, type DefaultAgent } from "./DefaultAgent";
 import { ProjectSwitcher } from "./ProjectSwitcher";
 import { Brand, Sidebar, Toolbar, Empty } from "./Shell";
-import { Requests, slackNames, type Intake } from "./Requests";
+import { Requests, type Intake } from "./Requests";
 import {
-  Candidates,
   finderOf,
   SlackSettings,
   SlackTabs,
@@ -33,7 +34,7 @@ import {
   type Search,
 } from "./Slack";
 import { marks, requestLane, requestText, stage } from "./RequestLane";
-import { pages as names, route } from "./routes";
+import { pages as names, route, titles } from "./routes";
 import { Workflow, type Profile } from "./Workflow";
 import { OpenPulls } from "./WorkflowTrial";
 import { useWorkspace } from "./workspace";
@@ -47,7 +48,7 @@ declare global {
     mergeyardReady?: Promise<void>;
   }
 }
-type BoundStep = {
+export type BoundStep = {
   stepType: string | null;
   labels?: Labels | null;
   push?: number | null;
@@ -92,17 +93,6 @@ export type Run = BoundStep & {
   title: string | null;
   result: string | null;
   sha: string | null;
-};
-type Problem = BoundStep & {
-  assignment: string | null;
-  setup: number | null;
-  automatic: number;
-  repo: string;
-  number: number;
-  code: string;
-  detail: string;
-  hits: number;
-  run: number;
 };
 type Device = {
   device: string;
@@ -183,7 +173,7 @@ const paths = [
   "M5 6h14v14H5zM12 2v4M9 10v3m6-3v3M2 9v8m20-8v8",
   "M2 12h5l3-8 4 16 3-8h5",
   "M10 3 8 21M16 3l-2 18M4 8.5h17M3 15.5h17",
-  "M12 3a9 9 0 1 0 0 18 9 9 0 0 0 0-18M15 10a3 3 0 1 1-6 0 3 3 0 1 1 6 0M6 18.5a7 7 0 0 1 12 0",
+  "M3 4h18v12H3zM8 20h8M12 16v4",
 ];
 function Icon({ n }: { n: number }) {
   return (
@@ -222,6 +212,8 @@ function Workspace({
 }) {
   const [invite, setInvite] = useState("");
   const [error, setError] = useState("");
+  // Good news and progress. It stays until it is closed.
+  const [told, tell] = useState("");
   const session = useWorkspace(expired, restart, setError);
   const {
     snapshot,
@@ -230,9 +222,12 @@ function Workspace({
     connected,
     online,
     refresh,
+    listed,
+    older,
     signOut,
     signal,
   } = session;
+  useAttention(snapshot);
   const { current, select: selectRun } = useSelectedRun(session, setError);
   const [requestId, setRequestId] = useState<number>();
   const request = snapshot?.requests?.find((r) => r.id === requestId);
@@ -435,6 +430,7 @@ function Workspace({
             ? missingLink
             : "",
       );
+      tell("");
       setPage(allowed ? r.page : 0);
       setAdding(allowed && !missing && !!r.setup);
       setOrigin(undefined);
@@ -586,6 +582,11 @@ function Workspace({
     open(true);
     setError("");
   }
+  function chooseRepo(name: string) {
+    // The number belongs to the pull request of another project.
+    if (repo) setNumber("");
+    setRepo(name);
+  }
   function retryStep(row: BoundStep) {
     if (!row.step || !row.version) return;
     start(row.repo, row.number > 0 ? String(row.number) : "", {
@@ -605,7 +606,7 @@ function Workspace({
   const asked = (snapshot?.requests ?? []).filter(
     (r) => !filter || r.repo === filter,
   );
-  const pending = admin ? list.filter((r) => r.state === "Trial ready") : [];
+  const unanswered = admin ? runs.filter(needsAnswer) : [];
   // A run has a page of its own. It remembers where it was opened from;
   // moving along a workflow chain keeps that first place.
   function remember() {
@@ -712,7 +713,7 @@ function Workspace({
       : undefined;
   const retryRequest = (id: number, revision: number, resend = false) =>
     send("slack/requests/" + id + "/retry", { revision, resend }, () => {});
-  const opened = names[origin?.page === 6 ? 9 : (origin?.page ?? 0)];
+  const opened = titles[origin?.page === 6 ? 9 : (origin?.page ?? 0)];
   // Problems and requests outside the chosen project stay one click away.
   // Server-wide problems belong to no project and are always listed.
   const inScope = (row: { repo: string }) =>
@@ -730,7 +731,8 @@ function Workspace({
       )
     );
   };
-  const shownProblems = problems.filter(inScope);
+  const waiting = problems.filter((p) => !p.dismissed);
+  const shownProblems = waiting.filter(inScope);
   function chooseProject(repo: string) {
     if (page === 4 && repo) return showFlow(repo);
     // Only these pages list work by project; others lead to its runs.
@@ -741,19 +743,33 @@ function Workspace({
     ? (projects.find((p) => p.repo === filter) ??
       (projects.length === 1 ? projects[0] : undefined))
     : undefined;
-  const launch = admin && projects.length > 0 && (
-    <button className="primary" onClick={() => start(filter)}>
-      <Icon n={3} />
-      Run trial
-    </button>
-  );
+  const dialog = task
+    ? task.step
+      ? "Ask about " + task.name
+      : "Ask an agent"
+    : testStep
+      ? "Try " + testStep.name
+      : "Try a review";
   const alerts = (
     <>
       {admin && snapshot.server?.degraded && (
         <div className="bar" role="alert">
           Background work is interrupted.
-          {page !== 1 && <button onClick={() => go(1)}>Open Problems</button>}
+          {page !== 1 && (
+            <button onClick={() => go(1)}>Show what stopped</button>
+          )}
           {page !== 8 && <button onClick={() => go(8)}>Check health</button>}
+        </div>
+      )}
+      {admin && snapshot.server?.draining && (
+        <div className="bar" role="status">
+          Finishing active jobs. Reopen MergeYard after shutdown.
+        </div>
+      )}
+      {told && (
+        <div className="bar" role="status">
+          {told}
+          <button onClick={() => tell("")}>Close</button>
         </div>
       )}
       {!show && note}
@@ -763,14 +779,14 @@ function Workspace({
     <div className="layout">
       {admin && modal}
       <Sidebar
-        pages={names}
+        pages={titles}
         visible={admin ? names.length : 3}
         page={page === 6 ? 9 : page}
         go={(n) => go(n === 9 && slackReady ? 6 : n)}
         icon={(i) => <Icon n={i >= 3 ? i + 4 : i} />}
         counts={{
-          0: admin ? runs.filter((r) => r.state === "Trial ready").length : 0,
-          1: problems.length,
+          0: unanswered.filter(inScope).length,
+          1: shownProblems.length,
         }}
         draft={!!draft}
         switcher={
@@ -855,22 +871,32 @@ function Workspace({
       )}
       <section className="body" hidden={!!current || !!request}>
         <Toolbar
-          title={settingUp ? "Project setup" : names[page === 6 ? 9 : page]}
+          title={settingUp ? "Project setup" : titles[page === 6 ? 9 : page]}
         >
           {page === 2 && admin && !settingUp && (
             <button onClick={addProject}>Add project</button>
           )}
-          {page !== 4 && admin && projects.length > 0 && !settingUp && (
-            <button
-              onClick={() => {
-                start(filter || projects[0].repo);
-                setTask({});
-              }}
-            >
-              Give an agent work
-            </button>
+          {page === 0 && admin && projects.length > 0 && !settingUp && (
+            <>
+              <button
+                title="Ask a question about a pull request. Nothing is published."
+                onClick={() => {
+                  start(filter || projects[0].repo);
+                  setTask({});
+                }}
+              >
+                Ask an agent
+              </button>
+              <button
+                className="primary"
+                title="Review a pull request without posting to GitHub"
+                onClick={() => start(filter)}
+              >
+                <Icon n={3} />
+                Try a review
+              </button>
+            </>
           )}
-          {page !== 4 && !settingUp && launch}
           {admin && (
             <button
               className="openAssistant"
@@ -923,213 +949,78 @@ function Workspace({
         )}
         {page === 0 && !settingUp && (
           <>
-            {runs.length > 0 && (
-              <div className="bar">
-                {pending.length ? (
-                  <button
-                    className="reviewPending"
-                    onClick={() => openRun(pending[pending.length - 1].id)}
-                  >
-                    Review {pending.length} first{" "}
-                    {pending.length === 1 ? "result" : "results"}
-                  </button>
-                ) : (
-                  <small>{list.length} recent runs</small>
-                )}
-              </div>
-            )}
-            {!list.length && !asked.length && (
+            {elsewhere(unanswered)}
+            {!list.length && !asked.length && runs.length < listed && (
               <Empty
                 icon={<Icon n={0} />}
                 title={filter ? "No runs for " + filter : "No runs yet"}
               >
                 {admin
-                  ? "Run a trial to review a pull request without posting to GitHub."
+                  ? "Try a review of a pull request. Nothing is posted to GitHub."
                   : "Runs will appear here when the team starts work."}
               </Empty>
             )}
-            <RunList
-              runs={list}
-              projects={projects}
-              current={current?.id}
-              open={openRun}
-              requests={asked}
-              links={snapshot.links}
-              names={snapshot.names}
-              problems={snapshot.problems}
-              openRequest={openRequest}
-            />
+            {(runs.length >= listed || list.length + asked.length > 0) && (
+              <RunList
+                key={filter}
+                runs={list}
+                projects={projects}
+                current={current?.id}
+                open={openRun}
+                requests={asked}
+                links={snapshot.links}
+                names={snapshot.names}
+                problems={snapshot.problems}
+                openRequest={openRequest}
+                admin={admin}
+                listed={listed}
+                full={runs.length >= listed}
+                older={
+                  older &&
+                  (() => {
+                    older().catch(() =>
+                      setError("Could not load older runs. Try again."),
+                    );
+                  })
+                }
+                tools={admin && <NotifyButton />}
+              />
+            )}
           </>
         )}
-        {page === 1 && elsewhere(problems)}
+        {page === 1 && elsewhere(waiting)}
         {page === 1 &&
           (shownProblems.length ? (
-            shownProblems.map((p) => (
-              <article key={p.repo + p.code}>
-                <div>
-                  <h3>
-                    {p.repo} · {p.code}
-                  </h3>
-                  <p>{p.detail}</p>
-                  <small>
-                    {p.number ? subject(p.number) + " · " : ""}
-                    {p.hits} occurrence
-                    {p.hits === 1 ? "" : "s"}
-                  </small>
-                  {p.run > 0 && (
-                    <button onClick={() => openRun(p.run, p.repo)}>
-                      Run #{p.run}
-                    </button>
-                  )}
-                </div>
-                {admin && p.code.startsWith("recipient-") && (
-                  <button onClick={() => go(2, p.repo)}>Open Projects</button>
-                )}
-                {!admin || p.code.startsWith("worker-") ? null : p.code ===
-                  "draft-access" ? (
-                  <button onClick={() => showFlow(p.repo)}>
-                    Open workflow
-                  </button>
-                ) : p.assignment ? (
-                  <button
-                    disabled={busy}
-                    onClick={() =>
-                      send(
-                        "runs/" + p.run + "/decision",
-                        { decision: "retry-assignment" },
-                        () => openRun(p.run, p.repo),
-                      )
-                    }
-                  >
-                    Retry task
-                  </button>
-                ) : p.code.startsWith("unlinked-") ? (
-                  <div className="buttons">
-                    {snapshot.searches
-                      ?.filter((s) => p.code === "unlinked-" + s.login)
-                      .map((s) => (
-                        <Candidates
-                          key={s.login}
-                          search={s}
-                          person={slackNames(snapshot.names).person}
-                          busy={busy || !snapshot.slack?.[0]?.team}
-                          choose={(member) =>
-                            send(
-                              "slack/contacts",
-                              {
-                                login: s.login,
-                                team: snapshot.slack![0].team,
-                                member,
-                              },
-                              () => {},
-                            )
-                          }
-                        />
-                      ))}
-                    <button onClick={() => go(9)}>Open Slack</button>
-                  </div>
-                ) : p.code.startsWith("notice-") ? (
-                  <div className="buttons">
-                    <button
-                      disabled={busy}
-                      onClick={() =>
-                        send(
-                          "runs/" + p.run + "/decision",
-                          { decision: "notice-lookup" },
-                          () => {},
-                        )
-                      }
-                    >
-                      Search Slack
-                    </button>
-                    {p.code.startsWith("notice-missing-") && (
-                      <button
-                        disabled={busy}
-                        onClick={() => {
-                          if (
-                            confirm(
-                              "Search again and resend if still missing? Slack history may omit deleted or delayed messages.",
-                            )
-                          )
-                            send(
-                              "runs/" + p.run + "/decision",
-                              { decision: "notice-resend" },
-                              () => {},
-                            );
-                        }}
-                      >
-                        Check and resend
-                      </button>
-                    )}
-                    {["notice-confirm", "notice-dismiss"].map((decision) => (
-                      <button
-                        key={decision}
-                        disabled={busy}
-                        onClick={() => {
-                          if (
-                            confirm(
-                              "Close this notification without sending another message?",
-                            )
-                          )
-                            send(
-                              "runs/" + p.run + "/decision",
-                              { decision },
-                              () => {},
-                            );
-                        }}
-                      >
-                        {decision === "notice-confirm"
-                          ? "Confirm delivered"
-                          : "Close without confirmation"}
-                      </button>
-                    ))}
-                  </div>
-                ) : p.code.startsWith("slack-request-") ? (
-                  <div className="buttons">
-                    <button onClick={() => go(9)}>Slack settings</button>
-                    <button onClick={() => go(6)}>Open Requests</button>
-                  </div>
-                ) : p.code.startsWith("slack-") ? (
-                  <button onClick={() => go(9)}>Open Slack</button>
-                ) : p.code === "computer" ? (
-                  <button onClick={() => go(10)}>Open Computers</button>
-                ) : p.step && !p.automatic ? (
-                  <button onClick={() => retryStep(p)}>Retry step trial</button>
-                ) : p.automatic ? (
-                  <>
-                    <button
-                      onClick={() => {
-                        if (
-                          confirm(
-                            "Check the PR first. Retry this automatic run with its publishing permissions?",
-                          )
-                        )
-                          send(
-                            "runs/" + p.run + "/decision",
-                            { decision: "resume" },
-                            () => {},
-                          );
-                      }}
-                    >
-                      Retry automatic run
-                    </button>
-                  </>
-                ) : (
-                  <button onClick={() => start(p.repo, String(p.number))}>
-                    <Icon n={6} />
-                    Retry trial
-                  </button>
-                )}
-              </article>
-            ))
+            <Problems
+              problems={shownProblems}
+              projects={projects}
+              requests={snapshot.requests}
+              names={snapshot.names}
+              searches={snapshot.searches}
+              team={snapshot.slack?.[0]?.team}
+              several={(snapshot.computers?.length ?? 0) > 1}
+              admin={admin}
+              busy={busy}
+              send={send}
+              openRun={openRun}
+              openRequest={openRequest}
+              retryRequest={retryRequest}
+              retryStep={retryStep}
+              start={start}
+              settings={(repo) => go(2, repo)}
+              computers={() => go(10)}
+              slack={() => go(9)}
+              health={() => go(8)}
+            />
           ) : (
             <Empty
               icon={<Icon n={1} />}
               title={
-                filter ? "No open problems for " + filter : "No open problems"
+                filter ? "Nothing needs you in " + filter : "Nothing needs you"
               }
             >
-              Blocked runs will appear here with a reason and a next step.
+              Work that stopped or waits for a setting appears here with its
+              reason and a next step.
             </Empty>
           ))}
         {page === 2 &&
@@ -1206,8 +1097,8 @@ function Workspace({
               <div>
                 {snapshot.server.degraded && (
                   <p role="status">
-                    Some workers or the database are unavailable. Check Problems
-                    and the server logs before restarting MergeYard.
+                    Some workers or the database are unavailable. Check Needs
+                    attention and the server logs before restarting MergeYard.
                   </p>
                 )}
                 <h3>Computers</h3>
@@ -1232,11 +1123,7 @@ function Workspace({
                       "Stop after active jobs finish? PR monitoring and Slack will pause until you restart the server. Queued work will resume then.",
                     )
                   )
-                    send("drain", {}, () =>
-                      setError(
-                        "Finishing active jobs. Reopen MergeYard after shutdown.",
-                      ),
-                    );
+                    send("drain", {}, () => {});
                 }}
               >
                 {snapshot.server.draining
@@ -1255,7 +1142,7 @@ function Workspace({
                 </p>
               </div>
               <button onClick={() => go(1)}>
-                Problems ({problems.length})
+                Needs attention ({shownProblems.length})
               </button>
             </article>
             <article>
@@ -1601,7 +1488,7 @@ function Workspace({
             setAssistantTarget(name);
             showFlow(name);
             setDiscuss(true);
-            setError(notice ?? "");
+            tell(notice ?? "");
           }}
           changed={setProposal}
           keep={setKeepAssistant}
@@ -1639,7 +1526,7 @@ function Workspace({
         <div className="center modal">
           <form
             role="dialog"
-            aria-label={task ? "Agent task" : "Run trial"}
+            aria-label={dialog}
             onSubmit={(e) => {
               e.preventDefault();
               send(
@@ -1668,21 +1555,14 @@ function Workspace({
               );
             }}
           >
-            <h1>
-              {task
-                ? task.step
-                  ? "Ask about " + task.name
-                  : "Give an agent work"
-                : testStep
-                  ? "Try " + testStep.name
-                  : "Run trial"}
-            </h1>
+            <h1>{dialog}</h1>
+            <span className="publishes">Publishes nothing</span>
             {task ? (
               <>
                 <p>
                   {task.step
                     ? "Claude Code receives the saved step settings, including any commands. Remove secrets before sharing. Only you can apply changes."
-                    : "Claude Code works in its own copy of the pull request’s code on the project’s computer. It can run commands there. Its changes are thrown away and nothing is published."}
+                    : "Claude Code works in its own copy of the pull request’s code on the project’s computer. It can run commands there. Its changes are thrown away."}
                 </p>
                 <label>
                   Question
@@ -1693,7 +1573,7 @@ function Workspace({
                   <select
                     value={repo}
                     disabled={!!task.step}
-                    onChange={(e) => setRepo(e.target.value)}
+                    onChange={(e) => chooseRepo(e.target.value)}
                   >
                     {projects.map((p) => (
                       <option key={p.repo}>{p.repo}</option>
@@ -1710,12 +1590,12 @@ function Workspace({
                     : testStep.approve
                       ? "Run the step’s command on the pull request’s code, on the project’s computer. It can use everything that a job can reach there. Only use code you trust."
                       : "Check the selected PR using the saved step settings."}{" "}
-                This trial stops here and publishes nothing.
+                The workflow does not go on from here.
               </p>
             ) : (
               <p>
                 Claude Code reviews its own copy of the pull request’s code on
-                the project’s computer. No comments will be published.
+                the project’s computer. The result appears only here.
               </p>
             )}
             {!task && (
@@ -1726,7 +1606,7 @@ function Workspace({
                   autoFocus
                   required
                   value={repo}
-                  onChange={(e) => setRepo(e.target.value)}
+                  onChange={(e) => chooseRepo(e.target.value)}
                 >
                   <option value="">Choose a project</option>
                   {projects.map((p) => (
@@ -1735,9 +1615,14 @@ function Workspace({
                 </select>
               </label>
             )}
-            {testStep && (
+            {repo && !task?.step && (
               <div className="wfTrial">
-                <OpenPulls repo={repo} busy={busy} choose={setNumber} />
+                <OpenPulls
+                  repo={repo}
+                  busy={busy}
+                  chosen={number}
+                  choose={setNumber}
+                />
               </div>
             )}
             {!task?.step && (
@@ -1759,11 +1644,7 @@ function Workspace({
                 Cancel
               </button>
               <button disabled={busy} className="primary">
-                {task
-                  ? "Start task"
-                  : testStep
-                    ? "Start trial"
-                    : "Start review"}
+                {task ? "Ask" : "Start trial"}
               </button>
             </div>
           </form>

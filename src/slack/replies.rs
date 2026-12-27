@@ -447,6 +447,7 @@ pub(super) fn retry_in(
     }
     if tx.execute("UPDATE requests SET prompt=CASE WHEN state='Blocked' THEN (SELECT prompt FROM slack_links l WHERE l.team=requests.team AND l.channel=requests.channel) ELSE prompt END,
         state=CASE WHEN state='Blocked' THEN 'Received' WHEN ?1 THEN 'Resend' ELSE 'Sending' END WHERE id=?2 AND revision=?3 AND (state='Missing' OR (NOT ?1 AND state IN ('Blocked','Uncertain'))) AND EXISTS(SELECT 1 FROM slack_links l JOIN responders s USING(team,channel) WHERE l.team=requests.team AND l.channel=requests.channel AND l.enabled AND requests.id>s.after_id)",params![resend,id,revision])?!=1{return Ok(false)}
+    requests::solved(tx, id)?;
     tx.execute(
         "INSERT INTO request_retries(request,revision,device,resend) VALUES(?,?,?,?)",
         params![id, revision, device, resend],

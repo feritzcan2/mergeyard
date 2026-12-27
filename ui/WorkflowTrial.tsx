@@ -70,10 +70,13 @@ type OpenPull = { number: number; title: string; reason: string };
 export function OpenPulls({
   repo,
   busy,
+  chosen,
   choose,
 }: {
   repo: string;
   busy: boolean;
+  /** The number in the field below the list. */
+  chosen: string;
   choose: (number: string) => void;
 }) {
   const [list, setList] = useState<OpenPull[]>();
@@ -125,6 +128,7 @@ export function OpenPulls({
             <button
               type="button"
               key={p.number}
+              aria-pressed={chosen === String(p.number)}
               disabled={busy || !!p.reason}
               onClick={() => choose(String(p.number))}
             >
@@ -216,6 +220,7 @@ function TrialDialog({
       }}
     >
       <h2>Run workflow</h2>
+      <span className="publishes real">Real run</span>
       <p>
         {repo} · Saved v{version} · Pull request trigger
       </p>
@@ -247,6 +252,7 @@ function TrialDialog({
           <OpenPulls
             repo={repo}
             busy={busy}
+            chosen={pr}
             choose={(number) => {
               setPr(number);
               confirm(false);
@@ -300,8 +306,8 @@ function TrialDialog({
             </section>
           )}
           <p className="wtNote">
-            This is a real run, the same as for a new commit. Coding agents push
-            and open draft PRs, reviews are posted on the pull request and Slack
+            This is the same as a run for a new commit. Coding agents push and
+            open draft PRs, reviews are posted on the pull request and Slack
             messages are sent.
           </p>
           <label className="wtConsent">

@@ -17,7 +17,9 @@ export function assistantData(payload) {
 
 export async function assistantServer(t, github, fallback, env = {}) {
   const requests = [],
-    other = [];
+    other = [],
+    // The open pull requests that the scan of automation finds.
+    pulls = [];
   const responses = new Map();
   const provider = createServer(async (req, res) => {
     if (req.url !== "/v1/messages") {
@@ -31,10 +33,10 @@ export async function assistantServer(t, github, fallback, env = {}) {
           }),
         );
       if (github && req.url.startsWith("/repos/")) return github(req, res);
-      // Automation starts with a project's first workflow. Its scan finds no
-      // pull requests here, and is not a request of Assistant.
+      // Automation starts with a project's first workflow. Its scan is not a
+      // request of Assistant.
       if (/^\/repos\/[^/]+\/[^/]+\/pulls\?state=/.test(req.url))
-        return res.end("[]");
+        return res.end(JSON.stringify(pulls));
       other.push(req.method + " " + req.url);
       return res.writeHead(404).end();
     }
@@ -125,6 +127,7 @@ export async function assistantServer(t, github, fallback, env = {}) {
     requests,
     responses,
     other,
+    pulls,
     call,
     login,
     cookie,

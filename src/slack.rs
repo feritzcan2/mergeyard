@@ -318,6 +318,7 @@ fn ingest(db: &Store, team: &str, bot: &str, payload: &Value) -> Db<()> {
         "UPDATE requests SET revision=revision+1,state='Received' WHERE id=?",
         [request],
     )?;
+    crate::workflow::requests::solved(&tx, request)?;
     tx.execute("INSERT INTO events(run) VALUES(NULL)", [])?;
     tx.commit()
 }

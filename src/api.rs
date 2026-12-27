@@ -46,14 +46,34 @@ fn read(
         .ok_or(StatusCode::UNAUTHORIZED)
 }
 
-pub async fn snapshot(State(app): State<App>, req: Request) -> Result<Json<Value>, StatusCode> {
-    read(&app, &req, |db, viewer| view::dashboard(db, viewer, None)).map(Json)
+/// How many runs the page lists. It keeps to one size between two snapshots.
+fn newest() -> usize {
+    view::WINDOW
+}
+#[derive(serde::Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct Size {
+    #[serde(default = "newest")]
+    runs: usize,
+}
+
+pub async fn snapshot(
+    State(app): State<App>,
+    Query(q): Query<Size>,
+    req: Request,
+) -> Result<Json<Value>, StatusCode> {
+    read(&app, &req, |db, viewer| {
+        view::dashboard(db, viewer, None, q.runs)
+    })
+    .map(Json)
 }
 
 #[derive(serde::Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct Since {
     since: i64,
+    #[serde(default = "newest")]
+    runs: usize,
 }
 
 pub async fn updates(
@@ -62,7 +82,7 @@ pub async fn updates(
     req: Request,
 ) -> Result<Json<Value>, StatusCode> {
     read(&app, &req, |db, viewer| {
-        view::dashboard(db, viewer, Some(q.since))
+        view::dashboard(db, viewer, Some(q.since), q.runs)
     })
     .map(Json)
 }

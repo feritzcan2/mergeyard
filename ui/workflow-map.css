@@ -120,7 +120,7 @@
 }
 /* Text to read stays in view while the board moves. */
 .wfMap .line-detail,
-.wfMap .wfEarlier {
+.wfMap .wfRemoved {
   position: sticky;
   left: 0;
   box-sizing: border-box;
@@ -803,16 +803,16 @@
 .wfMap .line-end.negative::before {
   border-color: #a76a65;
 }
-.wfMap .wfEarlier {
+.wfMap .wfRemoved {
   padding: 9px var(--gutter);
   background: var(--ground);
   border-bottom: 1px solid var(--edge);
 }
-.wfMap .wfEarlier summary {
+.wfMap .wfRemoved summary {
   color: var(--waiting);
   cursor: pointer;
 }
-.wfMap .wfEarlier button {
+.wfMap .wfRemoved button {
   display: block;
   text-align: left;
   white-space: normal;
@@ -822,7 +822,7 @@
   color: var(--blue);
   font-weight: 400;
 }
-.wfMap .wfEarlier button:hover {
+.wfMap .wfRemoved button:hover {
   text-decoration: underline;
 }
 .wfMap .line-card {

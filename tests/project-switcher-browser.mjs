@@ -71,7 +71,7 @@ test("browser — the sidebar switches the project across pages", async (t) => {
   assert.match(page.url(), /projects\/org%2Fledger\/workflow$/);
   await page.goBack();
   await label("org/payments").waitFor();
-  await nav(/^Problems/).click();
+  await nav(/^Needs attention/).click();
   await page.getByRole("button", { name: "Show all projects" }).click();
   await page.getByText("Ledger failed").waitFor();
 

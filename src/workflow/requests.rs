@@ -292,7 +292,7 @@ pub(crate) fn reopen(tx: &Transaction<'_>, id: i64) -> rusqlite::Result<bool> {
     }
     Ok(open)
 }
-fn solved(tx: &Transaction<'_>, id: i64) -> rusqlite::Result<()> {
+pub(crate) fn solved(tx: &Transaction<'_>, id: i64) -> rusqlite::Result<()> {
     tx.execute(
         "DELETE FROM problems WHERE code=?",
         [format!("slack-request-{id}")],

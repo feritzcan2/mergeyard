@@ -1,8 +1,9 @@
 import { canTry } from "./WorkflowTrial";
 import { answerOf } from "./steps";
-import { useMemo, useRef, type ReactNode } from "react";
+import { useMemo, useRef, useState, type ReactNode } from "react";
 import type { Run, Snapshot } from "./app";
 import { Activity } from "./Activity";
+import { EarlierResults, prints } from "./EarlierResults";
 import { Markdown } from "./Markdown";
 import { Branch, RunBrief, useBrief } from "./RunBrief";
 import {
@@ -14,7 +15,7 @@ import {
   subject,
   type First,
 } from "./RunChain";
-import { Facts, RunFrame, Started } from "./RunFrame";
+import { Facts, OnGitHub, RunFrame, Started } from "./RunFrame";
 import { TrialReview } from "./TrialReview";
 
 type Props = {
@@ -53,6 +54,49 @@ const unfinished = [
   "Waiting",
   "Awaiting approval",
 ];
+
+/** The answer to an approval step. */
+function Approval({
+  busy,
+  answer,
+}: {
+  busy: boolean;
+  answer: (yes: boolean, always?: boolean) => void;
+}) {
+  const [always, setAlways] = useState(false);
+  return (
+    <section className="runDecide" aria-label="Approval">
+      <h2>Your answer is needed</h2>
+      <p>The workflow continues with the answer you give.</p>
+      <label>
+        <input
+          type="checkbox"
+          checked={always}
+          onChange={(e) => setAlways(e.target.checked)}
+        />
+        Always approve this step
+      </label>
+      {always && (
+        <p>
+          Every later run goes on without asking anyone, until the question
+          changes. Change it back in Projects.
+        </p>
+      )}
+      <div>
+        <button
+          className="primary"
+          disabled={busy}
+          onClick={() => answer(true, always)}
+        >
+          Approve
+        </button>
+        <button disabled={busy} onClick={() => answer(false)}>
+          Decline
+        </button>
+      </div>
+    </section>
+  );
+}
 
 /** One run on a page of its own: status and commands first, then what the
  *  agent was given and what it produced, wide. The decision, the workflow
@@ -97,7 +141,8 @@ export function RunPage({
     run.title ||
     (run.setup === null ? "PR review" : run.setup ? "Setup" : "Unit tests");
   const target = run.number > 0 ? "#" + run.number : subject(run.number);
-  const log = run.setup !== null || run.stepType === "command";
+  const log = prints(run);
+  const asked = run.stepType === "approval";
   // A model wrote these, usually as Markdown.
   const written =
     !log &&
@@ -158,7 +203,9 @@ export function RunPage({
             ? "Cancel trial"
             : run.stepType === "write" && run.state === "Preparing"
               ? "Stop agent"
-              : "Cancel"}
+              : asked
+                ? "Stop this run"
+                : "Cancel"}
         </button>
       );
     if (run.assignment)
@@ -173,7 +220,7 @@ export function RunPage({
             );
           }}
         >
-          Retry task
+          Try again
         </button>
       ) : null;
     // Commands without a step belong to an earlier version.
@@ -185,18 +232,32 @@ export function RunPage({
     if (!run.number) return null;
     return (
       <button onClick={() => start(run.repo, String(run.number))}>
-        Run review trial
+        Try again
       </button>
     );
   }
   const commands = [rerun()].filter(Boolean);
 
+  const link = (to: string, text: ReactNode) => (
+    <OnGitHub repo={run.repo} to={to}>
+      {text}
+    </OnGitHub>
+  );
   const facts: [string, ReactNode][] = [["Project", run.repo]];
-  if (run.number)
-    facts.push([run.number > 0 ? "Pull request" : "Request", target]);
+  if (run.number > 0)
+    facts.push(["Pull request", link("/pull/" + run.number, target)]);
+  else if (run.number)
+    facts.push([
+      "Request",
+      first?.open ? <button onClick={first.open}>{target}</button> : target,
+    ]);
   if (brief && (brief.startedFrom || brief.branch))
     facts.push(["Branch", <Branch brief={brief} />]);
-  if (run.sha) facts.push(["Commit", <code>{run.sha.slice(0, 8)}</code>]);
+  if (run.sha)
+    facts.push([
+      "Commit",
+      link("/commit/" + run.sha, <code>{run.sha.slice(0, 8)}</code>),
+    ]);
   if (run.merged) facts.push(["Merged into", run.merged]);
   if (agent) facts.push(["Agent", agent]);
   facts.push(["Started", <Started created={run.created} />]);
@@ -218,12 +279,6 @@ export function RunPage({
         " · No publication" +
         (run.manualOwner ? "" : " · Started on another device"),
     ]);
-  const github = "https://github.com/" + run.repo;
-  const link = (to: string, text: ReactNode) => (
-    <a href={github + to} target="_blank" rel="noreferrer">
-      {text}
-    </a>
-  );
   if (run.pull)
     facts.push(["Draft PR", link("/pull/" + run.pull, "#" + run.pull)]);
   if (run.pushed)
@@ -280,7 +335,8 @@ export function RunPage({
           <h1>{heading}</h1>
           <p className="runSub">
             <span>
-              {run.repo} {target}
+              {run.repo}{" "}
+              {run.number > 0 ? link("/pull/" + run.number, target) : target}
               {run.title && run.title !== heading && " · " + run.title}
             </span>
             {brief && (brief.startedFrom || brief.branch) && (
@@ -324,10 +380,10 @@ export function RunPage({
         )}
         <section
           className={"runOutput" + (log ? " log" : "")}
-          aria-label={log ? "Output" : "Result"}
+          aria-label={asked ? "Question" : log ? "Output" : "Result"}
         >
           <div className="runTop">
-            <h3>{log ? "Output" : "Result"}</h3>
+            <h3>{asked ? "Question" : log ? "Output" : "Result"}</h3>
             {lines > 60 && (
               <button
                 onClick={() => output.current?.scrollIntoView({ block: "end" })}
@@ -357,6 +413,14 @@ export function RunPage({
             )}
           </div>
         </section>
+        {admin && asked && (
+          <EarlierResults
+            key={"earlier" + run.id}
+            run={run}
+            runs={runs}
+            open={open}
+          />
+        )}
         {run.step && run.version !== null && run.data && (
           <section className="runData" aria-label="Outputs">
             <h3>Outputs</h3>
@@ -396,26 +460,7 @@ export function RunPage({
             />
           )}
           {approval && (
-            <section className="runDecide" aria-label="Approval">
-              <h2>Your answer is needed</h2>
-              <p>The workflow continues with the answer you give.</p>
-              <p>
-                <b>Always approve</b> also approves this step in every later run
-                without asking, until its question changes. Change it back in
-                Projects.
-              </p>
-              <div>
-                <button disabled={busy} onClick={() => answer(true)}>
-                  Approve
-                </button>
-                <button disabled={busy} onClick={() => answer(false)}>
-                  Decline
-                </button>
-                <button disabled={busy} onClick={() => answer(true, true)}>
-                  Always approve
-                </button>
-              </div>
-            </section>
+            <Approval key={"answer" + run.id} busy={busy} answer={answer} />
           )}
           <RunChain
             runs={runs.includes(run) ? runs : [...runs, run]}

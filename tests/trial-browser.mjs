@@ -85,7 +85,7 @@ test("Workflow page · try one step or run the whole workflow on an open PR", as
   assert.equal(await button("Try this step").count(), 0);
   await card(/^Step 2: Fix/).click();
   await button("Try this step").click();
-  const step = page.getByRole("dialog", { name: "Run trial" });
+  const step = page.getByRole("dialog", { name: "Try Fix" });
   await step.getByText("Try Fix").waitFor();
   await step.getByRole("button", { name: /#7 Billing change/ }).click();
   assert.equal(await step.getByLabel("Pull request number").inputValue(), "7");
@@ -113,7 +113,7 @@ test("Workflow page · try one step or run the whole workflow on an open PR", as
   await api.call("policy", { repo, watch: true });
   await page.reload();
   await button("Run workflow").click();
-  await whole.getByText(/This is a real run/).waitFor();
+  await whole.getByText("Real run").waitFor();
   await whole.getByRole("button", { name: /#7 Billing change/ }).click();
   await whole.getByRole("checkbox").check();
   await page.screenshot({ path: "target/workflow-run.png" });

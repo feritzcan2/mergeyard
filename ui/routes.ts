@@ -11,6 +11,10 @@ export const pages = [
   "Slack",
   "Computers",
 ] as const;
+/** The names that people read. An address keeps its own, so links stay valid. */
+export const titles: readonly string[] = pages.map((name) =>
+  name === "Problems" ? "Needs attention" : name,
+);
 const aliases = new Map([
   ["work", 0],
   ["add-project", 2],

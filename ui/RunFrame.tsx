@@ -23,6 +23,27 @@ export function Started({ created }: { created: number }) {
   );
 }
 
+/** A link to a page of the repository on GitHub. */
+export function OnGitHub({
+  repo,
+  to,
+  children,
+}: {
+  repo: string;
+  to: string;
+  children: ReactNode;
+}) {
+  return (
+    <a
+      href={"https://github.com/" + repo + to}
+      target="_blank"
+      rel="noreferrer"
+    >
+      {children}
+    </a>
+  );
+}
+
 export function Facts({ facts }: { facts: [string, ReactNode][] }) {
   return (
     <div className="runFacts">

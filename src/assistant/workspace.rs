@@ -50,7 +50,7 @@ fn health(tx: &Transaction<'_>) -> Result<String> {
     let mut health = tx.query_row(
         "SELECT printf('Projects %d · Problems %d'||char(10)||'Queued %d · Blocked %d · Running jobs %d',
                 (SELECT count(*) FROM projects),
-                (SELECT count(*) FROM problems),
+                (SELECT count(*) FROM open_problems WHERE NOT dismissed),
                 (SELECT count(*) FROM runs WHERE state='Queued'),
                 (SELECT count(*) FROM runs WHERE state='Blocked'),
                 (SELECT count(*) FROM leases))",
@@ -87,7 +87,7 @@ pub(super) fn summary(tx: &Transaction<'_>, repo: &str, view: View) -> Result<St
         ),
         View::Problems => query(
             "SELECT coalesce(repo,'Server')||' · '||code||' · '||substr(coalesce(detail,''),1,180)
-                FROM problems WHERE ?1 IS NULL OR repo=?1 ORDER BY rowid DESC LIMIT 31",
+                FROM open_problems WHERE (?1 IS NULL OR repo=?1) AND NOT dismissed ORDER BY standing DESC,since DESC,code LIMIT 31",
             "No outstanding problems.",
         ),
         View::Requests => query(

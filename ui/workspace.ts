@@ -2,6 +2,10 @@ import { useEffect, useRef, useState } from "react";
 import type { Snapshot } from "./app";
 import { watch } from "./live";
 
+/** The server lists this many of the newest runs, and at most `WIDEST`. */
+const WINDOW = 200;
+const WIDEST = 1000;
+
 type Update = Pick<Snapshot, "cursor" | "me"> &
   Partial<Snapshot> & { reset?: true; runIds?: number[] };
 
@@ -41,6 +45,8 @@ export function useWorkspace(
   const latest = useRef<Snapshot>(undefined);
   const queue = useRef({ pending: false, last: Promise.resolve() });
   const channel = useRef<BroadcastChannel>(undefined);
+  // An update fits only the snapshot of its own size.
+  const size = useRef({ listed: WINDOW, wanted: WINDOW });
 
   function reset(signedOut = false) {
     if (session.signal.aborted) return;
@@ -70,17 +76,22 @@ export function useWorkspace(
     queue.current.pending = false;
     if (session.signal.aborted) return;
     const base = latest.current;
+    const runs = size.current.wanted;
+    const more = runs === WINDOW ? "" : "runs=" + runs;
     let next: Snapshot | undefined;
-    if (base) {
-      const change = await get<Update>("updates?since=" + base.cursor);
+    if (base && runs === size.current.listed) {
+      const change = await get<Update>(
+        "updates?since=" + base.cursor + (more && "&" + more),
+      );
       if (!change || session.signal.aborted) return;
       if (!sameAccess(base.me, change.me)) return reset();
       next = merge(base, change);
     }
-    next ??= await get<Snapshot>("snapshot");
+    next ??= await get<Snapshot>("snapshot" + (more && "?" + more));
     if (!next || session.signal.aborted) return;
     if (base && !sameAccess(base.me, next.me)) return reset();
     latest.current = next;
+    size.current.listed = runs;
     setSnapshot(next);
     setSigned(true);
   }
@@ -93,6 +104,10 @@ export function useWorkspace(
       work.last = work.last.catch(() => {}).then(load);
     }
     return work.last;
+  }
+  function older() {
+    size.current.wanted = Math.min(size.current.listed + WINDOW, WIDEST);
+    return refresh();
   }
 
   useEffect(() => {
@@ -122,6 +137,10 @@ export function useWorkspace(
     connected,
     online,
     refresh,
+    /** How many runs the list can hold now. Fewer means that it has them all. */
+    listed: size.current.listed,
+    /** Lists older runs too. Missing once the server lists no more. */
+    older: size.current.listed < WIDEST ? older : undefined,
     signal: session.signal,
     signOut,
     reset,

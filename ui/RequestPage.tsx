@@ -17,7 +17,7 @@ import {
   subject,
   type ChainRun,
 } from "./RunChain";
-import { Facts, RunFrame, Started } from "./RunFrame";
+import { Facts, OnGitHub, RunFrame, Started } from "./RunFrame";
 import "./request-page.css";
 
 type Conversation = {
@@ -121,7 +121,13 @@ export function RequestPage({
     ]);
   if (decided?.actor)
     facts.push([decided.decision ?? "Decision", name.person(decided.actor)]);
-  if (r.pull) facts.push(["Draft PR", "#" + r.pull]);
+  if (r.pull)
+    facts.push([
+      "Draft PR",
+      <OnGitHub repo={r.repo} to={"/pull/" + r.pull}>
+        #{r.pull}
+      </OnGitHub>,
+    ]);
   return (
     <RunFrame
       id={r.id}

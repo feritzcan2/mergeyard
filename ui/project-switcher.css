@@ -100,15 +100,10 @@ aside .projectMenu [aria-checked="true"] {
   text-align: center;
 }
 @media (max-width: 620px) {
-  /* The strip scrolls sideways; the scope stays in reach. */
   .projectSwitcher {
-    position: sticky;
-    left: -8px;
-    z-index: 1;
     padding: 0 4px;
-    background: var(--sidebar);
   }
   aside .projectTrigger {
-    max-width: 36vw;
+    max-width: 48vw;
   }
 }

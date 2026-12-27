@@ -353,6 +353,7 @@ impl Store {
                 DROP TABLE single_merge_watch;
                 COMMIT;")?;
         }
+        crate::problems::install(&db)?;
         crate::slack::notify::uncertain(&db, None)?;
         Self::with_readers(db)
     }
@@ -558,7 +559,7 @@ impl Store {
     }
     #[cfg(test)]
     pub(crate) fn snapshot(&self, viewer_repo: Option<&str>) -> Result<serde_json::Value> {
-        self.read(|db| crate::api::view::dashboard(db, viewer_repo, None))
+        self.read(|db| crate::api::view::dashboard(db, viewer_repo, None, crate::api::view::WINDOW))
     }
 }
 

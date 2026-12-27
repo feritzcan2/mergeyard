@@ -12,6 +12,7 @@ mod github;
 mod integrations;
 mod maintenance;
 mod platform;
+mod problems;
 mod projects;
 mod publication;
 mod published;
@@ -340,6 +341,7 @@ where
             "/api/v1/projects/{owner}/{project}/assistant/activity",
             get(assistant::activity),
         )
+        .route("/api/v1/problems/dismiss", post(problems::dismiss))
         .route("/api/v1/policy", post(api::policy))
         .route("/api/v1/projects/scan", post(publication::scan))
         .route("/api/v1/library/preview", post(changes::preview))

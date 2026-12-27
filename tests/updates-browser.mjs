@@ -47,6 +47,7 @@ async function setup(t) {
     INSERT INTO bindings(run,workflow,parent,step,answer)
       VALUES(1,1,NULL,'first',1),(2,1,1,'second',1);
     INSERT INTO problems(repo,code,detail,run) VALUES('org/one','old','Inspect previous run',2);
+    UPDATE runs SET state='Blocked',number=9 WHERE id<3;
     COMMIT;
   `);
   const browser = await chromium.launch();
@@ -154,7 +155,7 @@ test("the list and the page of a run say how long it worked, and count on while 
 test("historical links and in-app navigation read one exact run outside the recent list", async (t) => {
   const { tab, origin, sql, snapshots, urls } = await setup(t);
   const page = await tab("problems");
-  await button(page, "Run #2").click();
+  await button(page, "PR #9 · Review 2").click();
   await heading(page, 2).waitFor();
   assert.ok(page.url().endsWith("#/runs/local/2?project=org%2Fone"));
   assert.ok(urls.includes("/api/v1/runs/2?repo=org%2Fone"));

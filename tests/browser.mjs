@@ -52,7 +52,7 @@ test("browser — pair, trial, access problem and successful retry", async (t) =
     .getByRole("heading", { name: "Set up your first project" })
     .waitFor();
   assert.equal(
-    await page.getByRole("button", { name: "Run trial" }).count(),
+    await page.getByRole("button", { name: "Try a review" }).count(),
     0,
   );
   await page.evaluate(() =>
@@ -62,16 +62,16 @@ test("browser — pair, trial, access problem and successful retry", async (t) =
       body: JSON.stringify({ repo: "org/repo" }),
     }),
   );
-  await page.getByRole("button", { name: "Run trial" }).first().click();
+  await page.getByRole("button", { name: "Try a review" }).first().click();
   await page.getByLabel("GitHub repository").selectOption("org/repo");
   await page.getByLabel("Pull request number").fill("808");
-  await page.getByText("Start review").click();
+  await page.getByRole("button", { name: "Start trial" }).click();
   await page.getByText("Blocked").first().waitFor();
-  await page.getByRole("button", { name: /Problems/ }).click();
+  await page.getByRole("button", { name: /Needs attention/ }).click();
   await page.getByText(/API Error: 401/).waitFor();
   fail = false;
-  await page.getByText("Retry trial").click();
-  await page.getByText("Start review").click();
+  await page.getByRole("button", { name: "Try again" }).click();
+  await page.getByRole("button", { name: "Start trial" }).click();
   await page.getByText("Review passed.").waitFor();
   await page.screenshot({ path: "target/review.png" });
   await page.getByRole("button", { name: "Projects", exact: true }).click();
@@ -108,7 +108,7 @@ test("browser — pair, trial, access problem and successful retry", async (t) =
     0,
   );
   for (const [group, pages] of [
-    ["Workspace", ["Runs", "Problems", "Workflow", "Projects"]],
+    ["Workspace", ["Runs", "Needs attention", "Workflow", "Projects"]],
     ["Integrations", ["GitHub", "Slack"]],
     ["Administration", ["Agents", "Members", "Computers", "Health"]],
   ]) {
@@ -122,10 +122,18 @@ test("browser — pair, trial, access problem and successful retry", async (t) =
     );
   }
   await page.getByRole("button", { name: "Projects", exact: true }).click();
-  await page.getByText("Give an agent work").click();
+  // Work starts on the page that lists it.
+  assert.equal(
+    await page
+      .getByRole("button", { name: /Ask an agent|Try a review/ })
+      .count(),
+    0,
+  );
+  await page.locator("aside").getByRole("button", { name: /^Runs/ }).click();
+  await page.getByRole("button", { name: "Ask an agent" }).click();
   await page.getByLabel("Question").fill("Explain timeout handling");
   await page.getByLabel("Pull request number").fill("808");
-  await page.getByText("Start task").click();
+  await page.getByRole("button", { name: "Ask", exact: true }).click();
   await page.getByText("Review passed.").waitFor();
   await page.getByRole("button", { name: "Back to Runs" }).click();
   // A channel linked earlier, whose workspace is no longer connected.
@@ -151,7 +159,7 @@ test("browser — pair, trial, access problem and successful retry", async (t) =
     ),
     204,
   );
-  await page.getByRole("button", { name: /Problems/ }).click();
+  await page.getByRole("button", { name: /Needs attention/ }).click();
   await page.getByText(/Slack requests are offline/).waitFor();
   await page.getByText("Open Slack").click();
   await page.getByRole("heading", { name: "C200 org/repo" }).waitFor();
@@ -175,16 +183,14 @@ test("browser — pair, trial, access problem and successful retry", async (t) =
   await viewer.getByText("Review passed.").waitFor();
   assert.equal(
     await viewer
-      .getByText(
-        /Step helper|Manual PR task|Give an agent work|Explain timeout/,
-      )
+      .getByText(/Step helper|Manual PR task|Ask an agent|Explain timeout/)
       .count(),
     0,
   );
   assert.equal(
     await viewer
       .getByRole("button", {
-        name: /Requests|Members|Run trial|Cancel|Run again|Run review trial/,
+        name: /Requests|Members|Try a review|Cancel|Try again|Notify me/,
       })
       .count(),
     0,
@@ -228,7 +234,15 @@ test("P21 — review three held results together and navigate only their own cha
   page.on("pageerror", (err) => errors.push(err.message));
   page.setDefaultTimeout(7500);
   await page.goto(origin);
-  await page.getByRole("button", { name: "Review 3 first results" }).click();
+  await page
+    .locator("aside")
+    .getByRole("button", { name: /^Runs\s*3$/ })
+    .waitFor();
+  await page.waitForFunction(() => /^\(\d+\) MergeYard$/.test(document.title));
+  // The one that waits longest comes first.
+  const waiting = page.getByRole("region", { name: "Waiting for your answer" });
+  assert.equal(await waiting.locator(".runRow").count(), 3);
+  await waiting.locator(".runRow").first().click();
   await page.getByText("First result · No").waitFor();
   const optIn = page.getByRole("checkbox", { name: /Also accept 2/ });
   assert.equal(await optIn.isChecked(), false);
@@ -251,6 +265,8 @@ test("P21 — review three held results together and navigate only their own cha
     (s) => s.runs.filter((r) => r.state === "Done").length === 3,
   );
   const approved = complete.runs.find((r) => r.number === 31 && r.parent);
+  // Every step says what the whole chain works on.
+  assert.equal(approved.title, "Handle invoice 31");
   assert.equal(calls.length, 3);
   assert.equal(await chain.getByRole("button").count(), 2);
   assert.match(page.url(), new RegExp("local/" + approved.id + "$"));
@@ -419,7 +435,7 @@ test("P22D · design, refine, approve and inspect a workflow through the scoped 
   assert.equal(
     await page
       .getByRole("button", {
-        name: /^Add step|^Add saved step|^Save workflow|^Remove step|^Try this step|^Run trial/,
+        name: /^Add step|^Add saved step|^Save workflow|^Remove step|^Try this step|^Try a review/,
       })
       .count(),
     0,
@@ -622,12 +638,19 @@ test("P22D · design, refine, approve and inspect a workflow through the scoped 
       .locator(".wf")
       .evaluate((e) => e.clientWidth >= e.scrollWidth - 1),
   );
+  // The pages are behind one button, and every one of them is in reach there.
+  const menu = page.locator("aside").getByRole("button", { name: /^Menu/ });
+  assert.equal(await page.locator("aside nav button:visible").count(), 0);
+  await menu.click();
+  assert.equal(await page.locator("aside nav button:visible").count(), 10);
   assert(
-    await page.locator("aside [aria-current=page]").evaluate((e) => {
-      const rect = e.getBoundingClientRect();
-      return rect.left >= 0 && rect.right <= innerWidth;
-    }),
+    await page
+      .locator("aside")
+      .evaluate((e) => e.scrollWidth <= e.clientWidth + 1),
   );
+  await page.screenshot({ path: "target/menu-390.png" });
+  await page.keyboard.press("Escape");
+  assert.equal(await page.locator("aside nav button:visible").count(), 0);
   await page.screenshot({ path: "target/workflow-390.png" });
   await button("Discuss this step").click();
   assert(await field.evaluate((e) => document.activeElement === e));
@@ -1010,12 +1033,23 @@ test("Workflow map · separate triggers, live attempts and assistant-only change
   await opened.getByText("No → Fix it ×2, then End").waitFor();
   await opened.getByText("No · End", { exact: true }).waitFor();
 
+  // A change of the workflow leaves its work on the cards.
+  const edited = JSON.parse((await api.snapshot()).projects[0].graph);
+  edited.steps.find((s) => s.id === "fix").instructions = "Fix the defect.";
+  await api.call("workflows", { repo, version: 1, flow: edited });
+  await page.getByText("v2 · Automation off").waitFor();
+  await opened.getByText("7 passed").waitFor();
+  await opened.getByRole("link", { name: "PR #88 · Attempt 2" }).waitFor();
+  await merged.getByText("5 passed").waitFor();
+  await info.getByRole("button", { name: /^Run #\d+ · v1 · / }).waitFor();
+  assert.equal(await canvas.locator(".wfRemoved").count(), 0);
+
   // Both entry points share a step. An ordinary join and a retry each
   // point back to a card that was already drawn.
   api.sql("UPDATE runs SET state='Trial ready' WHERE number=91");
   await api.call("workflows", {
     repo,
-    version: 1,
+    version: 2,
     flow: {
       entry: "gate",
       merged: { entry: "timer", branch: "qa" },
@@ -1046,9 +1080,10 @@ test("Workflow map · separate triggers, live attempts and assistant-only change
       ],
     },
   });
-  await page.getByText("v2 · Automation off").waitFor();
-  const prior = canvas.locator(".wfEarlier");
-  await prior.getByText("2 active runs from earlier workflow versions").click();
+  await page.getByText("v3 · Automation off").waitFor();
+  // Work at a step without a card is still listed.
+  const prior = canvas.locator(".wfRemoved");
+  await prior.getByText(/^\d active runs at steps that were removed/).click();
   await prior
     .getByRole("button", { name: /PR #91.*Needs your review/ })
     .waitFor();

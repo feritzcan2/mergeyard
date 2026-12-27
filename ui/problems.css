@@ -1,0 +1,61 @@
+/* Needs attention: one row for each thing that waits for a person. */
+.problems article {
+  position: relative;
+  gap: 8px 16px;
+}
+.problems article:has(h3 button):hover {
+  background: var(--hover);
+}
+.problems h3 {
+  line-height: 20px;
+}
+.problems h3 button {
+  display: inline;
+  min-height: 0;
+  padding: 0;
+  border: 0;
+  background: none;
+  font-weight: inherit;
+  text-align: left;
+  white-space: normal;
+}
+/* The whole row opens the run. Its commands stay above that. */
+.problems h3 button::after {
+  content: "";
+  position: absolute;
+  inset: 0;
+}
+.problems p {
+  margin: 2px 0 0;
+  max-width: 90ch;
+}
+.problems p b {
+  font-weight: 500;
+  color: var(--text);
+}
+.problems pre {
+  display: -webkit-box;
+  max-width: 110ch;
+  margin: 3px 0 0;
+  overflow: hidden;
+  -webkit-box-orient: vertical;
+  -webkit-line-clamp: 3;
+}
+.problems small {
+  display: block;
+  margin-top: 5px;
+}
+.problems article > .buttons {
+  position: relative;
+  z-index: 1;
+  flex: none;
+}
+.problems .quiet {
+  border-color: transparent;
+  background: none;
+  color: var(--muted);
+}
+.problems .quiet:hover {
+  background: var(--hover);
+  color: var(--text);
+}

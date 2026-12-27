@@ -33,8 +33,10 @@ fn rows(db: &Connection, sql: &str, args: impl rusqlite::Params) -> Result<Value
 
 // List membership needs only indexed IDs, never the large row projections.
 // Pending administrative reviews stay pinned even outside the newest 200.
-const WINDOW: usize = 200;
-fn window(db: &Connection, viewer: Option<&str>) -> Result<Vec<i64>> {
+pub(crate) const WINDOW: usize = 200;
+/// A page can ask for older runs, up to this many in total.
+const WIDEST: usize = 1000;
+fn window(db: &Connection, viewer: Option<&str>, size: usize) -> Result<Vec<i64>> {
     if let Some(repo) = viewer {
         return db
             .prepare(
@@ -42,18 +44,18 @@ fn window(db: &Connection, viewer: Option<&str>) -> Result<Vec<i64>> {
                 AND NOT EXISTS(SELECT 1 FROM assignments WHERE run=id)
              ORDER BY id DESC LIMIT ?2",
             )?
-            .query_map(params![repo, WINDOW], |r| r.get(0))?
+            .query_map(params![repo, size], |r| r.get(0))?
             .collect();
     }
     let mut ids = db
         .prepare("SELECT id FROM runs ORDER BY id DESC LIMIT ?")?
-        .query_map([WINDOW], |r| r.get(0))?
+        .query_map([size], |r| r.get(0))?
         .collect::<Result<Vec<i64>>>()?;
-    if ids.len() == WINDOW {
+    if ids.len() == size {
         let mut pinned = db.prepare(
             "SELECT id FROM runs WHERE id<? AND state IN ('Trial ready','Awaiting approval') ORDER BY id DESC",
         )?;
-        for id in pinned.query_map([ids[WINDOW - 1]], |r| r.get::<_, i64>(0))? {
+        for id in pinned.query_map([ids[size - 1]], |r| r.get::<_, i64>(0))? {
             ids.push(id?);
         }
     }
@@ -74,7 +76,9 @@ pub(crate) fn dashboard(
     db: &Connection,
     viewer: Option<&str>,
     since: Option<i64>,
+    size: usize,
 ) -> Result<Value> {
+    let size = size.clamp(WINDOW, WIDEST);
     let cursor = db.query_row("SELECT coalesce(max(seq),0) FROM events", [], |r| {
         r.get::<_, i64>(0)
     })?;
@@ -139,13 +143,13 @@ pub(crate) fn dashboard(
         result["problems"] = rows(db, PROBLEMS, [viewer])?;
     }
     if since.is_none() || !changes.runs.is_empty() {
-        let ids = window(db, viewer)?;
+        let ids = window(db, viewer, size)?;
         let selected = if since.is_some() {
             result["runIds"] = json!(ids);
             // Removing a row (or turning it into an assignment) may bring an
             // unchanged older row into the window. Include that boundary too.
-            let end = WINDOW.min(ids.len());
-            let start = WINDOW.saturating_sub(changes.removed).min(end);
+            let end = size.min(ids.len());
+            let start = size.saturating_sub(changes.removed).min(end);
             ids.into_iter()
                 .enumerate()
                 .filter_map(|(i, id)| {
@@ -232,14 +236,14 @@ const PROJECTS: &str = "SELECT repo,enabled,seeded,error,
     FROM projects LEFT JOIN policies USING(repo)
     WHERE ?1 IS NULL OR repo=?1 ORDER BY repo";
 const PROBLEMS: &str = "SELECT p.*,(SELECT kind FROM assignments WHERE run=r.id) AS assignment,
-    r.number,i.label,i.step,i.workflow AS version,
+    r.number,r.title,EXISTS(SELECT 1 FROM resumable_runs WHERE run=r.id) AS resumable,i.label,i.step,i.workflow AS version,
     i.type AS stepType,i.push,CASE WHEN EXISTS(SELECT 1 FROM asks WHERE run=r.id)
         OR (SELECT type FROM step_info WHERE run_id=r.id) <>'command' THEN NULL ELSE (SELECT setup FROM commands WHERE run=r.id) END AS setup,
     EXISTS(SELECT 1 FROM automatic WHERE run=r.id) AS automatic
-    FROM problems p LEFT JOIN runs r ON r.id=p.run LEFT JOIN step_info i ON i.run_id=p.run
+    FROM open_problems p LEFT JOIN runs r ON r.id=p.run LEFT JOIN step_info i ON i.run_id=p.run
     WHERE ?1 IS NULL OR (p.repo=?1 AND (p.run IS NULL OR r.repo=?1)
         AND NOT EXISTS(SELECT 1 FROM assignments WHERE run=p.run))
-    ORDER BY p.run DESC";
+    ORDER BY p.standing DESC,p.since DESC,p.code";
 const RUNS: &str = "SELECT id,repo,number,title,sha,state,result,created,updated,
     (SELECT data FROM step_outputs WHERE run=id AND ?1 IS NULL) AS data,
     (SELECT root FROM manual_chains WHERE run=id AND ?1 IS NULL) AS manualChain,

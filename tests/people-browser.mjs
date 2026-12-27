@@ -24,7 +24,9 @@ test("browser — watch the agent look for an author, choose the person, change 
 
   // The step says who finds people, and that the agent is looking right now.
   await page.goto(origin + "/#/projects/org%2Frepo/workflow");
-  const card = page.getByRole("button", { name: /^Step 1: Tell the author/ });
+  const card = page.locator(".line-card").filter({
+    has: page.getByRole("button", { name: /^Step 1: Tell the author/ }),
+  });
   await card.getByText("Agent finds new people").waitFor();
   let answer;
   const gate = new Promise((open) => (answer = open));

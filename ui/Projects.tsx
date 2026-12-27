@@ -78,13 +78,15 @@ export function ProjectList({
             <th>Project</th>
             <th>Automation</th>
             {admin && <th>Computer</th>}
-            <th>Problems</th>
+            <th>Needs attention</th>
           </tr>
         </thead>
         <tbody>
           {projects.map((p) => {
             const at = place(snapshot, p);
-            const issues = problems.filter((x) => x.repo === p.repo).length;
+            const issues = problems.filter(
+              (x) => x.repo === p.repo && !x.dismissed,
+            ).length;
             return (
               <tr key={p.repo}>
                 <th scope="row">
@@ -195,7 +197,9 @@ export function ProjectDetail({
   showFlow: (repo: string) => void;
   showComputers: () => void;
 }) {
-  const problems = snapshot.problems.filter((x) => x.repo === p.repo).length;
+  const problems = snapshot.problems.filter(
+    (x) => x.repo === p.repo && !x.dismissed,
+  ).length;
   const computers = snapshot.computers ?? [];
   const at = place(snapshot, p);
   return (
@@ -214,7 +218,7 @@ export function ProjectDetail({
         </span>
         {problems > 0 && (
           <button className="bad" onClick={showProblems}>
-            {problems === 1 ? "1 open problem" : problems + " open problems"}
+            {problems + (problems === 1 ? " needs" : " need") + " attention"}
           </button>
         )}
         <button onClick={showRuns}>View runs</button>

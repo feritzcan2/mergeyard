@@ -4,9 +4,10 @@ use std::{
     os::unix::net::UnixStream,
     path::PathBuf,
     process::Command,
+    sync::atomic::{AtomicI64, Ordering},
     time::Duration,
 };
-use tauri::{Url, WebviewUrl, WebviewWindowBuilder};
+use tauri::{Url, UserAttentionType, WebviewUrl, WebviewWindowBuilder};
 
 fn connect() -> io::Result<(Url, String, bool)> {
     let home = PathBuf::from(env::var_os("HOME").ok_or(io::ErrorKind::NotFound)?);
@@ -82,6 +83,14 @@ fn connect() -> io::Result<(Url, String, bool)> {
     }
     Err(io::ErrorKind::TimedOut.into())
 }
+/// The page counts what waits for a person in its title, as in "(3) MergeYard".
+fn waiting(title: &str) -> i64 {
+    title
+        .strip_prefix('(')
+        .and_then(|rest| rest.split_once(')'))
+        .and_then(|(count, _)| count.parse().ok())
+        .unwrap_or(0)
+}
 fn main() {
     tauri::Builder::default().setup(|app| {
         let (url,_,update) = match connect(){
@@ -95,6 +104,7 @@ fn main() {
         };
         let origin = url.origin();
         let allowed = origin.clone();
+        let last = AtomicI64::new(0);
         WebviewWindowBuilder::new(app,"main",WebviewUrl::External(url))
           .title(if update {"MergeYard — Update pending. Stop the server in Health, then reopen the app."} else {"MergeYard"}).inner_size(1600.,1000.).min_inner_size(720.,500.).prevent_overflow().center()
           .on_navigation(move |next|{
@@ -108,6 +118,14 @@ fn main() {
              }
              inside
           })
+          .on_document_title_changed(move |view,title|{
+             let count=waiting(&title);
+             let _=view.set_badge_count((count>0).then_some(count));
+             // Something new bounces the icon once while the window is not in front.
+             if count>last.swap(count,Ordering::Relaxed) && !view.is_focused().unwrap_or(true) {
+               let _=view.request_user_attention(Some(UserAttentionType::Informational));
+             }
+          })
           .initialization_script("window.mergeyardReady = new Promise(resolve => window.finishPair = resolve)")
           .on_page_load(move |view,payload|{
              if payload.url().origin()!=origin || !matches!(payload.event(),tauri::webview::PageLoadEvent::Finished){return}
@@ -120,4 +138,14 @@ fn main() {
           }).build()?;
         Ok(())
     }).run(tauri::generate_context!()).expect("MergeYard");
+}
+
+#[cfg(test)]
+mod tests {
+    #[test]
+    fn the_icon_counts_what_the_title_counts() {
+        assert_eq!(super::waiting("(3) MergeYard"), 3);
+        assert_eq!(super::waiting("MergeYard"), 0);
+        assert_eq!(super::waiting("(x) MergeYard"), 0);
+    }
 }
