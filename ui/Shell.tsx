@@ -51,7 +51,7 @@ export function Sidebar({
   connected: boolean;
   /** The server's version, and the one that it installs next. */
   build?: string;
-  update?: string | null;
+  update?: Update | null;
   signOut: () => void;
 }) {
   // On a narrow screen the pages are behind a button.
@@ -136,7 +136,7 @@ export function Sidebar({
           {ofServer.filter(shows).map(item)}
         </nav>
       )}
-      <UpdateNote build={build} update={update} />
+      <UpdateNote build={build} update={update} draft={draft} />
       <footer>
         <span>
           <i className={connected ? "Done" : ""} />
@@ -148,21 +148,33 @@ export function Sidebar({
   );
 }
 
-/** Says that an update waits. After it, the page still has the earlier code and
- *  loads again by itself, but not while someone is writing. */
+export type Update = { build: string; state: "waiting" | "manual" | "failed" };
+const news = {
+  waiting: ["Update available", "Installs as soon as nothing is running."],
+  manual: ["Update available", "Run its ./install.sh on the server."],
+  failed: ["Update failed", "The server stays on its earlier version."],
+};
+
+/** Says that there is an update. After it, the page still has the earlier code
+ *  and loads again by itself, but not if someone would lose a text. */
 function UpdateNote({
   build,
   update,
+  draft,
 }: {
   build?: string;
-  update?: string | null;
+  update?: Update | null;
+  draft: boolean;
 }) {
   const loaded = useRef(build);
   loaded.current ??= build;
   const old = !!build && build !== loaded.current;
   useEffect(() => {
-    if (old && !document.activeElement?.matches("input, textarea, select"))
-      location.reload();
+    const writing =
+      draft ||
+      document.activeElement?.matches("input, textarea, select") ||
+      [...document.querySelectorAll("textarea")].some((t) => t.value.trim());
+    if (old && !writing) location.reload();
   }, [old]);
   if (old)
     return (
@@ -172,10 +184,11 @@ function UpdateNote({
       </div>
     );
   if (!update) return null;
+  const [title, text] = news[update.state];
   return (
-    <div className="updateNote" role="status" title={update}>
-      <b>Update available</b>
-      <span>Installs as soon as no job is running.</span>
+    <div className="updateNote" role="status" title={update.build}>
+      <b>{title}</b>
+      <span>{text}</span>
     </div>
   );
 }

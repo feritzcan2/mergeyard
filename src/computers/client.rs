@@ -183,7 +183,7 @@ fn name() -> String {
 }
 /// Reaches the server also where it has a certificate of the company's own
 /// authority, which only this computer's system knows.
-pub(super) fn http() -> reqwest::Client {
+pub fn http() -> reqwest::Client {
     rustls_native_certs::load_native_certs()
         .certs
         .iter()

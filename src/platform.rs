@@ -228,6 +228,11 @@ pub async fn disk_monitor() {
     }
 }
 static FREE_MIB: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(u64::MAX);
+/// Measured now, not at the last regular look.
+pub fn free_now() -> Option<u64> {
+    let disk = rustix::fs::statvfs(home()).ok()?;
+    Some(disk.f_bavail.saturating_mul(disk.f_frsize) / (1 << 20))
+}
 pub fn free_mib() -> Option<u64> {
     let value = FREE_MIB.load(std::sync::atomic::Ordering::Relaxed);
     (value != u64::MAX).then_some(value)

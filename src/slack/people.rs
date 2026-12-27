@@ -709,12 +709,15 @@ pub(crate) async fn work(db: Store) {
                 Err(_) => return,
             }
         }
-        while working.len() < 3 {
+        while working.len() < 3
+            && let Some(turn) = crate::update::enter()
+        {
             match next(&db, &busy, &tried) {
                 Ok(Some(s)) => {
                     busy.insert(s.account);
                     let (db, client) = (db.clone(), client.clone());
                     working.spawn(async move {
+                        let _turn = turn;
                         let end = search(&db, &client, &s).await;
                         let end = end.unwrap_or_else(|reason| End::Failed(sentence(&reason)));
                         let absent = matches!(end, End::Wait(_));

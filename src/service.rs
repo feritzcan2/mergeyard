@@ -35,6 +35,19 @@ fn systemctl(args: &[&str]) -> bool {
         .status()
         .is_ok_and(|status| status.success())
 }
+/// The process that systemd watches for this service.
+pub fn main_process(unit: &str) -> Option<u32> {
+    let out = Command::new("systemctl")
+        .args(["--user", "show", unit, "-p", "MainPID", "--value"])
+        .output()
+        .ok()?;
+    String::from_utf8_lossy(&out.stdout).trim().parse().ok()
+}
+/// The installed definition of a service.
+pub fn unit(unit: &str) -> Option<Vec<u8>> {
+    let home = PathBuf::from(env::var_os("HOME")?);
+    std::fs::read(home.join(".config/systemd/user").join(unit)).ok()
+}
 /// Starts it now and with every start of the computer or sign-in of its user.
 pub fn enable(unit: &str) -> bool {
     systemctl(&["enable", "--now", unit])

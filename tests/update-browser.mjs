@@ -40,7 +40,7 @@ test("The sidebar shows an update, and the page renews itself unless someone wri
   await page.getByText("Sign out").waitFor();
   assert.equal(await page.getByText("Update available").count(), 0);
 
-  await change({ build: "one", update: "two" });
+  await change({ build: "one", update: { build: "two", state: "waiting" } });
   await page.getByText("Update available").waitFor();
   if (process.env.SHOT) await page.screenshot({ path: process.env.SHOT });
 

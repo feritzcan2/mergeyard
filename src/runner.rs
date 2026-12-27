@@ -660,7 +660,7 @@ pub async fn work(db: Store) {
             if running.is_empty() {
                 return;
             }
-        } else {
+        } else if let Some(_admitted) = crate::update::enter() {
             while let Ok(Some(task)) = db.reserve(computers::online, |id, agent| {
                 computers::can(id, agent.id())
             }) {

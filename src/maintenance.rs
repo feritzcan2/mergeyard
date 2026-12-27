@@ -1,7 +1,7 @@
 //! Offline maintenance. Never run Store::init or its recovery jobs on a backup.
 use crate::platform;
 use rusqlite::{Connection, OpenFlags};
-use std::{io, path::Path};
+use std::{io, os::unix::fs::OpenOptionsExt, path::Path};
 
 const BACKUP_ID: i32 = i32::from_be_bytes(*b"MYRD");
 
@@ -79,6 +79,30 @@ pub fn snapshot(file: &Path, restore: bool) -> io::Result<()> {
         println!("Private database backup saved. Connection files are excluded.");
     }
     Ok(())
+}
+
+/// An exact copy of the running server's database, in one file.
+pub fn duplicate(db: &crate::store::Store, to: &Path) -> io::Result<()> {
+    std::fs::OpenOptions::new()
+        .create_new(true)
+        .write(true)
+        .mode(0o600)
+        .open(to)?;
+    let copied = (|| {
+        db.0.lock().unwrap().backup(rusqlite::MAIN_DB, to, None)?;
+        let copy = Connection::open(to)?;
+        copy.execute_batch("PRAGMA journal_mode=DELETE; PRAGMA synchronous=FULL;")?;
+        copy.close().map_err(|(_, e)| e)
+    })();
+    copied.map_err(io::Error::other)?;
+    intact(to)?;
+    std::fs::File::open(to)?.sync_all()?;
+    std::fs::File::open(to.parent().ok_or(io::ErrorKind::NotFound)?)?.sync_all()
+}
+/// Whether this is a complete database of a server.
+pub fn intact(file: &Path) -> io::Result<()> {
+    let open = |flags| Connection::open_with_flags(file, flags).and_then(|db| verify(&db, false));
+    open(OpenFlags::SQLITE_OPEN_READ_WRITE).map_err(io::Error::other)
 }
 
 fn copy(source: &Connection, tmp: &Path, restore: bool) -> rusqlite::Result<()> {

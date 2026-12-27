@@ -42,7 +42,7 @@ Another proxy has to do the same: keep the host name with its port, set `X-Forwa
 
 Jobs run on the server itself, with [all rights of the user](computers.md#agents-have-full-access) who installed it. Install it as a separate user if that is too much. Git and Claude Code must be installed there, and that user signs in once with `claude`.
 
-You can also [connect other computers](computers.md). With more than one, choose the computer in each project's settings. If jobs should run only on connected computers, install with `--no-local`.
+You can also [connect other computers](computers.md). With more than one, choose the computer in each project's settings. If jobs should run only on connected computers, install with `--no-local`. A server that was installed before keeps what it did, and `--local` lets it run jobs as well.
 
 ## Try it without a domain
 
@@ -64,8 +64,10 @@ The installer never interrupts work. If the server or a connected computer is st
 ./install.sh --auto-update
 ```
 
-The server then looks for a new [release](https://github.com/feritzcan2/mergeyard/releases) every five minutes. The sidebar shows it at once. It is installed at the first moment when no job is running, no agent is answering and nobody has changed anything on the page for five minutes. Queued work continues after it. If the new version does not start, the earlier one comes back with its data, and that release is not tried again. `journalctl --user -u mergeyard-update` shows what happened.
+On a server that is already installed, this changes only the setting. Version 0.1.0-1 cannot update itself yet: install a newer one once with `./install.sh`, and restart the server. The server then looks for a new [release](https://github.com/feritzcan2/mergeyard/releases) every five minutes, and the sidebar shows it at once. It is installed at the first moment when no job is running, no agent is answering and nobody has changed anything on the page for five minutes. Queued work continues after it.
 
-Whoever can publish a release can then run programs on this machine, so it is off until you choose it. `--no-auto-update` turns it off again. To take releases from your own server, set `MERGEYARD_RELEASES` in the settings to the address of a folder with the archive and its `SHA256SUMS`. Connected computers do not update themselves yet. Update them as well when a release changes how they work with the server.
+Before that, the new version opens a copy of the database. If it cannot, nothing happens to the server. If the new version does not start, the earlier one comes back with its data, and that release is not tried again. Once the new version accepts work, it stays, because it may have sent messages that the earlier data does not know. `journalctl --user -u mergeyard` shows what happened. The database from before the last update is `~/.local/share/mergeyard/update/before.db`. A release that changes the service itself has to be installed with its `./install.sh`, and the sidebar says so.
+
+Whoever can publish a release can run programs on this machine, so automatic updates are off until you choose them. `./install.sh --no-auto-update` turns them off again, at once, and keeps the installed version. To take releases from your own server, set `MERGEYARD_RELEASES` in the settings to the address of a folder with the archive and its `SHA256SUMS`. Connected computers do not update themselves yet. Update them as well when a release changes how they work with the server.
 
 If something does not start, see `journalctl --user -u mergeyard` or `-u mergeyard-connect`.

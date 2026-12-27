@@ -2,18 +2,26 @@
 Description=MergeYard
 
 [Service]
+# After an update: puts the earlier version back if the new one did not start.
+ExecStartPre=/bin/sh -c '[ ! -L %h/.local/lib/mergeyard/keeper ] || exec %h/.local/lib/mergeyard/keeper recover-update'
 ExecStart=%h/.local/bin/mergeyard serve
 Environment=MERGEYARD_PORT=8480
 # MERGEYARD_ORIGIN and MERGEYARD_LOCAL. install.sh writes them.
 EnvironmentFile=-%h/.config/mergeyard/server.env
 Restart=on-failure
+# Slow enough that systemd never gives up, for example while the disk is full.
+RestartSec=3
+# The earlier version checks and puts back a database of any size.
+TimeoutStartSec=30min
 KillMode=mixed
 # Active jobs finish first. An agent can work for 12 hours.
 KillSignal=SIGUSR1
 TimeoutStopSec=13h
 # The computer shuts down or its user signs out. Nothing would wait that long.
 ExecStop=-/bin/sh -c 'if [ "$(systemctl --user is-system-running)" = stopping ]; then kill -TERM $MAINPID; fi'
-SuccessExitStatus=143
+# 75: an update is in place.
+RestartForceExitStatus=75
+SuccessExitStatus=143 75
 # A build that needs too much memory must not end the other jobs.
 OOMPolicy=continue
 # No UMask here. Jobs would inherit it, and the data folder is private anyway.

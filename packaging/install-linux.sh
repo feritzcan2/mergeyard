@@ -15,9 +15,10 @@ Usage: ./install.sh [--desktop | --server [ADDRESS] [--no-local] | --computer]
   --server ADDRESS    The same behind HTTPS, as https://mergeyard.example.com.
   --no-local          Jobs run only on the computers that you connect.
   --computer          Only run jobs for a MergeYard server elsewhere.
-  --auto-update       With any of the first two: the server looks for a new
-                      release every five minutes and installs it when no job
-                      is running. --no-auto-update turns that off.
+  --auto-update       The server looks for a new release every five minutes and
+                      installs it when no job is running. --no-auto-update
+                      turns that off. On an installed server, either one alone
+                      changes only this setting.
 
 Without an option it updates what is installed. The first time it is --desktop.
 TEXT
@@ -33,8 +34,9 @@ here=''
 updates=''
 for word; do
   case "$role $word" in
-    *' --auto-update') updates=1 ;;
-    *' --no-auto-update') updates=0 ;;
+    'computer --auto-update' | 'computer --no-auto-update') usage >&2; exit 2 ;;
+    *' --auto-update') [[ -z $updates && $word == --auto-update ]] || { usage >&2; exit 2; }; updates=1 ;;
+    *' --no-auto-update') [[ -z $updates && $word == --no-auto-update ]] || { usage >&2; exit 2; }; updates=0 ;;
     ' --desktop' | ' --server' | ' --computer') role=${word#--} ;;
     'server --local') here=1 ;;
     'server --no-local') here=0 ;;
@@ -45,6 +47,10 @@ for word; do
 done
 if [[ -n $address && ! $address =~ ^https://[a-z0-9.-]+(:[0-9]+)?$ ]]; then
   fail 'Give the address as https://mergeyard.example.com, in small letters and without a path.'
+fi
+
+if [[ $role == computer && -n $updates ]]; then
+  fail 'Automatic updates are only for a server so far.'
 fi
 
 cd "$(dirname "$0")"
@@ -88,6 +94,34 @@ systemctl --user show-environment >/dev/null ||
   fail 'The systemd services of this user are not available. Sign in to this computer directly or over SSH, and start again.'
 
 mkdir -p "$bin" "$builds" "$units"
+# An automatic update and this installer exclude each other. The keeper exists
+# for as long as an update has not ended.
+exec 9>>"$builds/install.lock"
+if ! flock --wait 60 9 || [[ -L $builds/keeper ]]; then
+  fail 'An update is being finished. Try again in a minute.'
+fi
+fresh=1
+if [[ -e $HOME/.local/share/mergeyard/mergeyard.db || -e $settings/server.env ]]; then fresh=''; fi
+# Changes one setting of the server and keeps the others.
+set_value() {
+  local file="$settings/server.env" tmp
+  mkdir -p "$settings"
+  tmp=$(mktemp "$settings/.server.XXXXXX")
+  # grep answers 1 if no other setting is left.
+  if [[ -e $file ]]; then grep -v "^$1=" "$file" >"$tmp" || (($? == 1)); fi
+  if [[ -n $2 ]]; then echo "$1=$2" >>"$tmp"; fi
+  mv -fT "$tmp" "$file"
+}
+# Only the setting. The installed version stays, which can be newer than this one.
+if [[ -z $role && -n $updates && -e $bin/mergeyard && -e $units/mergeyard.service ]]; then
+  set_value MERGEYARD_AUTO_UPDATE "$updates"
+  if ((updates)); then echo 'Automatic updates are on.'; else echo 'Automatic updates are off.'; fi
+  installed=$("$bin/mergeyard" version)
+  if [[ $installed != "$build" ]]; then
+    echo "MergeYard $installed stays installed. To install $build, run ./install.sh without options."
+  fi
+  exit 0
+fi
 put() {
   local tmp
   tmp=$(mktemp "$(dirname "$3")/.mergeyard.XXXXXX")
@@ -102,7 +136,6 @@ fi
 link=$(mktemp -u "$bin/.mergeyard.XXXXXX")
 ln -s "$builds/$build/mergeyard" "$link"
 mv -fT "$link" "$bin/mergeyard"
-put 755 update.sh "$builds/update.sh"
 put 644 mergeyard.service "$units/mergeyard.service"
 put 644 mergeyard-connect.service "$units/mergeyard-connect.service"
 systemctl --user daemon-reload
@@ -123,15 +156,6 @@ for old in "$builds"/*/; do
   fi
 done
 
-# Changes one setting of the server and keeps the others.
-set_value() {
-  local file="$settings/server.env" tmp
-  mkdir -p "$settings"
-  tmp=$(mktemp "$settings/.server.XXXXXX")
-  if [[ -e $file ]]; then grep -v "^$1=" "$file" >"$tmp" || true; fi
-  if [[ -n $2 ]]; then echo "$1=$2" >>"$tmp"; fi
-  mv -fT "$tmp" "$file"
-}
 active() { systemctl --user is-active --quiet "$1"; }
 case "$role" in
   desktop)
@@ -140,10 +164,9 @@ case "$role" in
     ;;
   server)
     if [[ -n $address ]]; then set_value MERGEYARD_ORIGIN "$address"; fi
-    # A server that is set up again keeps its choice.
-    if [[ -n $here ]] || ! grep -qs '^MERGEYARD_LOCAL=' "$settings/server.env"; then
-      set_value MERGEYARD_LOCAL "${here:-1}"
-    fi
+    # Only a new server runs jobs without being asked. The others keep their choice.
+    if [[ -z $here && -n $fresh ]]; then here=1; fi
+    if [[ -n $here ]]; then set_value MERGEYARD_LOCAL "$here"; fi
     ;;
 esac
 if [[ -n $updates ]]; then set_value MERGEYARD_AUTO_UPDATE "$updates"; fi
@@ -156,6 +179,9 @@ if [[ $role == desktop || -e $share/applications/mergeyard.desktop ]]; then
   put 644 mergeyard.svg "$share/icons/hicolor/scalable/apps/mergeyard.svg"
   update-desktop-database "$share/applications" 2>/dev/null || true
 fi
+
+# What starts from here on must not keep the lock.
+exec 9>&-
 
 echo "Installed MergeYard $build."
 if [[ :$PATH: != *":$bin:"* ]]; then
@@ -184,7 +210,7 @@ systemctl --user enable --quiet mergeyard.service
 systemctl --user restart mergeyard.service
 ready=''
 for _ in {1..100}; do
-  if "$bin/mergeyard" pair >/dev/null 2>&1; then
+  if timeout 5 "$bin/mergeyard" pair >/dev/null 2>&1; then
     ready=1
     break
   fi

@@ -45,9 +45,14 @@ static DRAIN: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new
 fn draining() -> bool {
     DRAIN.load(std::sync::atomic::Ordering::Acquire)
 }
+/// Someone stops the server.
 async fn drain() -> StatusCode {
-    DRAIN.store(true, std::sync::atomic::Ordering::Release);
+    update::stop();
+    drain_now();
     StatusCode::NO_CONTENT
+}
+fn drain_now() {
+    DRAIN.store(true, std::sync::atomic::Ordering::Release);
 }
 type Tickets = Arc<Mutex<HashMap<String, Ticket>>>;
 #[derive(Clone)]
@@ -95,7 +100,7 @@ async fn gate(State(app): State<App>, mut req: Request, next: Next) -> Response 
     if draining()
         && req.method() != "GET"
         // A job that is still running has to be able to finish its work.
-        && !matches!(path, "/api/v1/pair" | "/api/v1/logout" | "/computers/credential" | "/computers/tools")
+        && !matches!(path, "/api/v1/pair" | "/api/v1/logout" | "/api/v1/drain" | "/computers/credential" | "/computers/tools")
         && !(path.starts_with("/api/v1/runs/") && path.ends_with("/cancel"))
     {
         return StatusCode::SERVICE_UNAVAILABLE.into_response();
@@ -141,10 +146,17 @@ async fn gate(State(app): State<App>, mut req: Request, next: Next) -> Response 
         }
         req.extensions_mut().insert(user);
     }
-    if req.method() != "GET" && req.uri().path().starts_with("/api/") {
-        update::action();
+    let path = req.uri().path();
+    let changes = req.method() != "GET" && path.starts_with("/api/") && path != "/api/v1/drain";
+    let busy = if changes { update::act() } else { None };
+    if changes && busy.is_none() {
+        return StatusCode::SERVICE_UNAVAILABLE.into_response();
     }
     let mut res = next.run(req).await;
+    if busy.is_some() {
+        update::acted();
+    }
+    drop(busy);
     let h = res.headers_mut();
     h.insert("cache-control", HeaderValue::from_static("no-store"));
     // The pictures of GitHub accounts are the only thing from another site.
@@ -222,6 +234,8 @@ async fn command() -> std::io::Result<()> {
         [cmd, file] if cmd == "backup" || cmd == "restore" => {
             return maintenance::snapshot(std::path::Path::new(file), cmd == "restore");
         }
+        [cmd] if cmd == "recover-update" => return update::recover(),
+        [cmd] if cmd == "try-database" => return update::rehearse(),
         [cmd] if cmd == "serve" => {}
         _ => {
             return Err(std::io::Error::other(
@@ -237,6 +251,7 @@ where
     F: Future<Output = ()> + Send + 'static,
 {
     let _lock = platform::prepare()?;
+    update::check_start()?;
     let socket = platform::socket("control.sock")?;
     let listener = platform::listen().await?;
     let local = format!("http://{}", listener.local_addr()?);
@@ -251,6 +266,7 @@ where
     }
     let db = store::Store::open().map_err(std::io::Error::other)?;
     let mut workers = supervisor::Workers::new(db.clone())?;
+    let last = db.clone();
     let app = App {
         health: workers.health.clone(),
         origin: origin.clone(),
@@ -288,6 +304,8 @@ where
         computers::prepare(&platform::home(), &app.origin)?;
     }
     computers::offer_local(&app.db, local_work, personal).map_err(std::io::Error::other)?;
+    // Everything is ready. From here on the server works and changes things.
+    update::accept()?;
     workers.once("runner", run);
     // Both delivery loops persist their sending markers before external
     // writes and reconcile unresolved deliveries on the next pass.
@@ -452,5 +470,10 @@ where
     let router = router.into_make_service_with_connect_info::<SocketAddr>();
     axum::serve(listener, router)
         .with_graceful_shutdown(workers.monitor())
-        .await
+        .await?;
+    if update::finish(&last) {
+        // The lock ends with the process, after everything is on the disk.
+        std::process::exit(update::RESTART.into());
+    }
+    Ok(())
 }

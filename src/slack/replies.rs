@@ -542,7 +542,9 @@ pub(super) async fn work(db: &Store, team: &str, user: &str, bot: &str) {
         if refresh(db, &client, team, bot).await.is_err() {
             eprintln!("Cannot record Slack button update")
         }
-        while working.len() < 4 {
+        while working.len() < 4
+            && let Some(turn) = crate::update::enter()
+        {
             match next(db, team, &busy) {
                 Ok(Some(request)) => {
                     let id = request.id;
@@ -553,6 +555,7 @@ pub(super) async fn work(db: &Store, team: &str, user: &str, bot: &str) {
                         if deliver(&db, &client, request, &user, &bot).await.is_err() {
                             eprintln!("Cannot persist Slack request response")
                         }
+                        drop(turn);
                         // Do not ask an absent computer again at once.
                         tokio::time::sleep(Duration::from_millis(500)).await;
                         id

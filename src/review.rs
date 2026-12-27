@@ -243,6 +243,10 @@ pub async fn work(db: Store) {
         .build()
         .unwrap();
     while !crate::draining() {
+        let Some(admitted) = crate::update::enter() else {
+            tokio::time::sleep(Duration::from_millis(350)).await;
+            continue;
+        };
         match db.claim() {
             Ok(Some(job)) => {
                 claimed(&db, &job, process(&client, &db, &job)).await;
@@ -251,6 +255,7 @@ pub async fn work(db: Store) {
                 if other.is_err() {
                     eprintln!("Unable to claim queued work")
                 }
+                drop(admitted);
                 tokio::time::sleep(Duration::from_millis(350)).await
             }
         }

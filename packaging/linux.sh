@@ -12,7 +12,8 @@ case "$profile" in release | debug) ;; *) echo 'Expected release or debug.' >&2;
 glibc=2.35
 
 version=$(awk -F '"' '/^version = /{print $2; exit}' Cargo.toml)
-MERGEYARD_BUILD="$version-$(git rev-parse --short HEAD)-$(date -u +%Y%m%d%H%M%S)"
+# The install test gives a name, for a release of another time.
+MERGEYARD_BUILD=${MERGEYARD_BUILD:-"$version-$(git rev-parse --short HEAD)-$(date -u +%Y%m%d%H%M%S)"}
 export MERGEYARD_BUILD
 target="$arch-unknown-linux-gnu"
 flags=(--locked)
@@ -44,7 +45,6 @@ name="mergeyard-linux-$arch"
 mkdir "$stage/$name"
 install -m 755 "$binary" "$stage/$name/mergeyard"
 install -m 755 packaging/install-linux.sh "$stage/$name/install.sh"
-install -m 755 packaging/update.sh "$stage/$name/update.sh"
 install -m 644 packaging/mergeyard.service packaging/mergeyard-connect.service \
   packaging/mergeyard.desktop "$stage/$name/"
 install -m 644 docs/brand/mergeyard-icon.svg "$stage/$name/mergeyard.svg"

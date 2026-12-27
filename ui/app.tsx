@@ -33,7 +33,7 @@ import {
   ProjectSwitcher,
   rememberProject,
 } from "./ProjectSwitcher";
-import { Brand, Sidebar, Toolbar, Empty } from "./Shell";
+import { Brand, Sidebar, Toolbar, Empty, type Update } from "./Shell";
 import { followDefault } from "./model";
 import type { Intake } from "./Requests";
 import {
@@ -135,8 +135,9 @@ export type Snapshot = Intake & {
     arch: string;
     version: string;
     build: string;
-    /** The version that is installed as soon as no job is running. */
-    update: string | null;
+    /** A newer version: it waits for a moment without work, needs the
+     *  installer, or did not work here. */
+    update: Update | null;
     draining: boolean;
     degraded: boolean;
     /** The connected computers. */

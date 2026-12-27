@@ -10,12 +10,13 @@ mod local;
 mod place;
 mod server;
 pub mod tools;
+pub use client::http;
 use serde::{Deserialize, Serialize};
 use std::{
     collections::{HashMap, HashSet},
     sync::{
         LazyLock, Mutex,
-        atomic::{AtomicU64, AtomicUsize, Ordering},
+        atomic::{AtomicU64, Ordering},
     },
     time::Duration,
 };
@@ -304,27 +305,10 @@ impl Drop for Call<'_> {
         }
     }
 }
-static WORKING: AtomicUsize = AtomicUsize::new(0);
-/// How many operations run now, for jobs and conversations.
-pub fn working() -> usize {
-    WORKING.load(Ordering::Acquire)
-}
-struct Working;
-impl Working {
-    fn new() -> Self {
-        WORKING.fetch_add(1, Ordering::AcqRel);
-        Self
-    }
-}
-impl Drop for Working {
-    fn drop(&mut self) {
-        WORKING.fetch_sub(1, Ordering::AcqRel);
-    }
-}
 /// Runs one operation. A job knows its GitHub token and can print it, so what
 /// comes back is free of tokens before anyone keeps or shows it.
 async fn call(computer: &str, connection: u64, op: Op, line: Line<'_>) -> Result<Reply, String> {
-    let _working = Working::new();
+    let _busy = (!matches!(op, Op::Check)).then(crate::update::busy);
     let mut saved = crate::connections::secrets();
     if let Op::Agent { turn, .. } | Op::Claude { turn, .. } = &op {
         saved.push(turn.tools.clone());

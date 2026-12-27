@@ -119,7 +119,9 @@ impl Drop for Folder {
     fn drop(&mut self) {
         let job = self.job.clone();
         let key = job.key.clone();
+        let busy = crate::update::busy();
         tokio::spawn(async move {
+            let _busy = busy;
             let _ = job.call(Op::Close { key }, &mut |_| Ok(())).await;
         });
     }
@@ -155,6 +157,7 @@ impl Desk {
     }
     /// Returns the closing message.
     pub(crate) async fn ask(&self, question: Question<'_>) -> Result<String, String> {
+        let _busy = crate::update::busy();
         let mut system = question.system.to_owned();
         let mut folder = None;
         let (db, of) = question.record;
