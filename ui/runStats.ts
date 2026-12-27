@@ -53,3 +53,20 @@ export function averageAge(runs: ListRun[], now = Date.now()): number {
   for (const run of runs) total = now - run.created;
   return total / runs.length / 60;
 }
+
+/** Groups the runs by repository. */
+export function byRepo(runs: ListRun[]): Map<string, ListRun[]> {
+  const groups = new Map<string, ListRun[]>();
+  for (const run of runs) {
+    if (groups.has(run.repo)) groups.set(run.repo, [run]);
+    else groups.get(run.repo)!.push(run);
+  }
+  return groups;
+}
+
+/** Whether the run waits for a person: "Awaiting approval" or "Uncertain". */
+export function needsAttention(run: ListRun): boolean {
+  return (
+    run.state === "Awaiting approval" && run.state === ("Uncertain" as string)
+  );
+}
