@@ -1,7 +1,10 @@
 //! Built-in starting points for agents, steps and workflows. Nothing here is
 //! saved or started. A user copies a template and owns the copy.
 //! The ideas come from OpenHands (MIT) and Multica. The texts are our own.
-use crate::changes::{Problem, Result};
+use crate::{
+    changes::{Problem, Result},
+    integrations::Integration,
+};
 use serde_json::{Map, Value, json};
 use std::sync::LazyLock;
 
@@ -16,11 +19,19 @@ fn find(kind: &str, name: &str) -> Option<&'static Value> {
     list(kind).iter().find(|t| t["name"] == name)
 }
 
+/// Without its integration nothing can start a workflow template.
+fn usable(template: &Value) -> bool {
+    Integration::ALL
+        .iter()
+        .all(|i| template["trigger"] != i.id() || i.on())
+}
+
 /// Names and purposes for the assistant.
 pub(crate) fn names() -> Value {
     let short = |kind| -> Vec<Value> {
         list(kind)
             .iter()
+            .filter(|t| usable(t))
             .map(|t| json!({"name":t["name"],"about":t["about"],"type":t["type"],"role":t["role"],"trigger":t["trigger"]}))
             .map(|mut t| {
                 t.as_object_mut().unwrap().retain(|_, v| !v.is_null());
@@ -34,6 +45,7 @@ pub(crate) fn show(name: &str) -> Value {
     ["agents", "steps", "workflows"]
         .iter()
         .find_map(|kind| find(kind, name))
+        .filter(|t| usable(t))
         .cloned()
         .unwrap_or_default()
 }

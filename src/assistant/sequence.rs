@@ -6,6 +6,7 @@ use super::{
     project::Operation,
     protected,
 };
+use crate::integrations::Integration;
 use serde_json::{Value, json};
 use std::{collections::HashMap, time::Instant};
 
@@ -170,12 +171,14 @@ pub(super) async fn first(
         if let Intent::Project {
             operation: Operation::Slack(edit),
         } = action
-            && let Err(question) = edit.resolve(app, actor, &repo).await?
         {
-            // One open question stops the whole plan. The next message
-            // continues the conversation with the answer.
-            *reply = format!("{question}\n\nNo changes were made.");
-            return Ok(None);
+            Integration::Slack.require()?;
+            if let Err(question) = edit.resolve(app, actor, &repo).await? {
+                // One open question stops the whole plan. The next message
+                // continues the conversation with the answer.
+                *reply = format!("{question}\n\nNo changes were made.");
+                return Ok(None);
+            }
         }
     }
     actions.sort_by_key(|a| (!matches!(a, Intent::CreateProject { .. }), order(a)));

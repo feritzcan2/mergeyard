@@ -45,7 +45,7 @@ fn shape(flow: &Flow) -> Result<()> {
         || !flow.slack.is_empty()
     {
         return Err(Problem::invalid(
-            "A subflow needs 1–32 steps, one local entry and no merge or Slack triggers.",
+            "A subflow needs 1–32 steps, one local entry and no merge or request triggers.",
         ));
     }
     if flow.steps.iter().any(|s| s.subflow.is_some()) {

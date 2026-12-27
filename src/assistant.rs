@@ -12,7 +12,7 @@ pub(crate) mod project;
 use crate::{
     Access, App,
     changes::{self, Change, Impact, Problem, Project, Result},
-    connections,
+    connections, integrations,
     workflow::{self, Flow, StepKind},
 };
 use axum::{
@@ -606,11 +606,13 @@ pub fn workflow_change(
         .map(workflow::decode)
         .transpose()
         .map_err(|_| Problem::conflict("Cannot load this workflow."))?;
+    let (_, known) = intent::saved_workflow(tx, repo)?;
     if workflow::save_in(tx, repo, version, flow)? != 1 {
         return Err(Problem::conflict(
             "Check this workflow's version, linked steps, agents and project permissions.",
         ));
     }
+    integrations::check(flow, known.as_ref())?;
     if old.as_ref().is_some_and(|old| json!(old) == json!(flow)) {
         return Err(Problem::invalid(
             "This workflow already has those settings.",
@@ -619,6 +621,7 @@ pub fn workflow_change(
     // Every linked channel starts with the same two steps. They are not
     // saved while nothing follows them, so compare both sides with them.
     let slack = |f: &Flow| !f.slack.is_empty();
+    let linked = workflow::requests::linked(tx, repo)?;
     let filled = slack(flow) || old.as_ref().is_some_and(slack);
     let old = old.map(|f| if filled { f.with_requests() } else { f });
     let shown = if filled {
@@ -629,8 +632,7 @@ pub fn workflow_change(
     let saved = flow;
     let flow = &shown;
     // The first saved workflow already finds the steps of the channels.
-    let plain = (old.is_none() && filled && workflow::requests::linked(tx, repo)?)
-        .then(Flow::only_requests);
+    let plain = (old.is_none() && filled && linked).then(Flow::only_requests);
     let previous = (old.as_ref().or(plain.as_ref()))
         .map(|f| f.steps.as_slice())
         .unwrap_or_default();
@@ -779,6 +781,11 @@ pub fn workflow_change(
         impact.warnings.push(format!(
             "“{name}” starts once the definition of a Slack request is approved. Automation must be on for this project."
         ));
+    }
+    if slack(flow) && !linked {
+        impact.warnings.push(
+            "No Slack channel is linked to this project, so nobody can start a request yet.".into(),
+        );
     }
     let gated = |f: &Flow| slack(f) && f.request_gate().is_some();
     if slack(flow) && !gated(flow) && old.as_ref().is_none_or(gated) {

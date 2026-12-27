@@ -4,7 +4,8 @@ mod plan;
 use crate::{
     Access, App, agents,
     assistant::{self, Scope},
-    workflow::{ProfileEdit, library},
+    integrations,
+    workflow::{ProfileEdit, library, subflows},
 };
 use axum::{
     Extension, Json,
@@ -149,7 +150,7 @@ pub enum Change {
     Agent(agents::Edit),
     SavedStep(Box<ProfileEdit>),
     #[serde(skip_deserializing)]
-    Subflow(Box<crate::workflow::subflows::Edit>),
+    Subflow(Box<subflows::Edit>),
     Workflow {
         version: i64,
         flow: crate::workflow::Flow,
@@ -221,9 +222,11 @@ impl Change {
                 if scope.is_none() {
                     return Err(Problem::forbidden());
                 }
+                let before = subflows::definition(tx, &edit.name).ok();
                 edit.write(tx, impact)?;
                 use crate::workflow::StepKind;
                 if let Some(flow) = &edit.flow {
+                    integrations::check(flow, before.as_ref().map(|(_, flow)| flow))?;
                     if flow.steps.iter().any(|s| {
                         s.publish
                             || matches!(

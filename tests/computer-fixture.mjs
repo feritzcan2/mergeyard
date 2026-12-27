@@ -69,6 +69,7 @@ export async function computer(t, api) {
       return (await res.json()).result;
     };
     const { tools } = await send("tools/list", {});
+    state.tools = tools;
     assert(tools.some((tool) => tool.name === name));
     const reply = await send("tools/call", { name, arguments: input });
     return { text: reply.content[0].text, failed: reply.isError };

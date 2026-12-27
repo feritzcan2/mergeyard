@@ -212,7 +212,8 @@ test("P25 · activating publication lets the agent post without a new gate and g
 });
 
 test("P25 · approved routing never bypasses coding, commands, test execution or notifications", async (t) => {
-  const api = await fixture(t);
+  // A step that sends a message can only be planned with Slack.
+  const api = await fixture(t, { MERGEYARD_SLACK_BOT_TOKEN: "xoxb-good" });
   const route = (id, yes, no) =>
     step(id, "condition", {
       condition: {
@@ -260,7 +261,9 @@ test("P25 · approved routing never bypasses coding, commands, test execution or
   assert.equal(api.sql("SELECT count(*) FROM first_trials"), "4");
   for (const table of ["notices", "published"])
     assert.equal(api.sql("SELECT count(*) FROM " + table), "0");
-  assert.deepEqual(api.other, []);
+  // The app signs in to Slack and does nothing else there.
+  const sent = api.other.filter((call) => call !== "POST /api/auth.test");
+  assert.deepEqual(sent, []);
 });
 
 test("P25 · a shared agent update cannot transfer approval to a propagated version", async (t) => {

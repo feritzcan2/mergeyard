@@ -4,7 +4,12 @@ use super::{
     Answer, App, Flow, INSTRUCTIONS, Message, Problem, Result, Scope, WORKSPACE, changes, intent,
     workflow,
 };
-use crate::{computers::Tools, runner::desk::Question, slack::brief};
+use crate::{
+    computers::Tools,
+    integrations::{self, Integration},
+    runner::desk::Question,
+    slack::brief,
+};
 use rusqlite::{OptionalExtension, Transaction, params};
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
@@ -367,6 +372,8 @@ impl Turn<'_> {
         secrets: &[String],
     ) -> Result<super::Outcome> {
         let super::Rehearsal { scope, input, .. } = *rehearsal;
+        // Whoever changes a connection during the turn ends it.
+        let on = Integration::connected();
         let (version, saved, mut data) = self.checked(scope, input, |tx, history| {
             let (version, saved) = intent::saved_workflow(tx, &scope.repo)?;
             let mut data = json!({
@@ -379,7 +386,9 @@ impl Turn<'_> {
                 if let Some(flow) = saved.as_ref() {
                     data["workflow"] = flow_data(tx, flow, false)?;
                 }
-                data["slack"] = brief::channels(tx, &scope.repo, false)?;
+                for i in &on {
+                    data[i.id()] = i.data(tx, &scope.repo)?;
+                }
             }
             if let Some(flow) = draft {
                 data["draft"] = flow_data(tx, flow, false)?;
@@ -399,12 +408,21 @@ impl Turn<'_> {
         })?;
         let mut partial_workflow = false;
         let mut read_diagnostics = false;
-        for key in ["workflow", "draft", "selectedStep", "selectedRun", "slack"] {
-            if let Some(item) = data.get_mut(key) {
-                let (value, cut) = bounded(item.take(), 10_000, secrets);
-                partial_workflow |= cut && !matches!(key, "selectedRun" | "slack");
-                *item = value;
-            }
+        let mut bound = |key, limit| {
+            let Some(item) = data.get_mut(key) else {
+                return false;
+            };
+            let (value, cut) = bounded(item.take(), limit, secrets);
+            *item = value;
+            cut
+        };
+        for key in ["workflow", "draft", "selectedStep"] {
+            partial_workflow |= bound(key, 10_000);
+        }
+        bound("selectedRun", 10_000);
+        // Together they get the room of one record.
+        for i in &on {
+            bound(i.id(), 10_000 / on.len());
         }
         let history = &mut data["history"];
         scrub(history, secrets);
@@ -430,11 +448,14 @@ impl Turn<'_> {
                 &scope.repo
             })
             .map_err(Problem::conflict)?;
-        let mut tools = Tools::open(serde_json::from_str(TOOLS).expect("valid tools"));
+        let (schema, views) = tools(&on);
+        let mut tools = Tools::open(schema);
+        let system = INSTRUCTIONS.trim_end().to_owned()
+            + &integrations::instructions(&on, draft.or(saved.as_ref()));
         let work = desk.ask(Question {
             repo: &scope.repo,
             code: scope.repo != WORKSPACE,
-            system: INSTRUCTIONS,
+            system: &system,
             prompt: format!("{}\n\n{block}", input.message),
             seconds: TIME,
             tools: tools.token(),
@@ -466,6 +487,9 @@ impl Turn<'_> {
             // Nothing can come of this turn once its settings changed.
             self.checked(scope, input, |_, _| Ok(()))?;
             let result = match call.name.as_str() {
+                "read" if !views.contains(&call.input["view"]) => {
+                    Ok(Err(format!("There is no view {}.", call.input["view"])))
+                }
                 "read" => {
                     if call.input["view"] == "slack" {
                         // Names the channels that can be linked. Without an
@@ -545,8 +569,23 @@ impl Turn<'_> {
 
 /// How long Assistant may work on one message.
 const TIME: u64 = 1500;
-const TOOLS: &str = include_str!("tools.json");
 const PARTIAL: &str = "You only received part of the workflow or draft because it is too long. Do not replace the whole workflow. Edit specific steps instead.";
+/// The tools of a turn and the views that its tool read has.
+fn tools(on: &[Integration]) -> (Value, Vec<Value>) {
+    let mut tools: Value = serde_json::from_str(include_str!("tools.json")).expect("valid tools");
+    let views = tools
+        .pointer_mut("/0/inputSchema/properties/view/enum")
+        .and_then(Value::as_array_mut)
+        .expect("valid tools");
+    for view in on.iter().flat_map(|i| i.views()) {
+        // Several integrations can share one view, such as the requests.
+        if !views.iter().any(|v| v == view) {
+            views.push(json!(view));
+        }
+    }
+    let views = views.clone();
+    (tools, views)
+}
 fn replaces(actions: &Value) -> bool {
     actions
         .as_array()
@@ -625,7 +664,7 @@ fn run(tx: &Transaction<'_>, repo: &str, id: i64, detailed: bool) -> Result<Valu
                 let number = r.get::<_, i64>(0)?;
                 let mut value = json!({
                     "id":id, "number":(number >= 0).then_some(number),
-                    "slackRequest":(number < 0).then_some(-number), "state":r.get::<_,String>(1)?,
+                    "request":(number < 0).then_some(-number), "state":r.get::<_,String>(1)?,
                     "workflow":r.get::<_,Option<i64>>(2)?, "step":r.get::<_,Option<String>>(3)?,
                     "answer":r.get::<_,Option<bool>>(4)?
                 });
@@ -760,7 +799,7 @@ impl Source<'_, '_> {
             Read::Templates {} => Ok(crate::templates::names()),
             Read::Template { name } => Ok(crate::templates::show(name)),
             Read::Runs { offset } if project => list(
-                "SELECT json_object('id',r.id,'number',iif(r.number<0,NULL,r.number),'slackRequest',iif(r.number<0,-r.number,NULL),'state',r.state,'workflow',b.workflow,'step',b.step)
+                "SELECT json_object('id',r.id,'number',iif(r.number<0,NULL,r.number),'request',iif(r.number<0,-r.number,NULL),'state',r.state,'workflow',b.workflow,'step',b.step)
                    FROM runs r LEFT JOIN bindings b ON b.run=r.id WHERE r.repo=?1 ORDER BY r.id DESC LIMIT 21 OFFSET ?2", *offset),
             Read::Run { id } if project => {
                 let id = id.or(self.input.run).filter(|id| *id > 0).ok_or_else(invalid)?;

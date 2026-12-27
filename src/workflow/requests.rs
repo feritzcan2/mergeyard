@@ -427,9 +427,9 @@ enum Missing {
 /// The branch to start from and its present commit.
 pub(crate) async fn commit(repo: &str, branch: Option<String>) -> Result<(String, String), String> {
     find(repo, branch).await.map_err(|missing| match missing {
-        Missing::Client => "Cannot start a GitHub client.".into(),
-        Missing::Repository => format!("MergeYard cannot read {repo} on GitHub. Give it access to this repository under Integrations → GitHub, then choose Start work in Requests."),
-        Missing::Branch { name, default } => format!("The request was approved, but GitHub did not show the branch “{name}”. The default branch is “{default}”. Ask Assistant to change where the work starts, then choose Start work in Requests."),
+        Missing::Client => "MergeYard cannot start a GitHub client. Restart it.".into(),
+        Missing::Repository => format!("MergeYard cannot read {repo} on GitHub. Give it access to this repository under Integrations → GitHub."),
+        Missing::Branch { name, default } => format!("The request was approved, but GitHub did not show the branch “{name}”. The default branch is “{default}”. Ask Assistant to change where the work starts."),
     })
 }
 /// Tells Assistant about a start that does not exist, before anyone approves
@@ -576,7 +576,10 @@ async fn start(db: &Store, id: i64, repo: &str, yes: bool) -> rusqlite::Result<(
     };
     let source = match commit(repo, plan.branch).await {
         Ok(source) => source,
-        Err(reason) => return settle("Blocked", Some(&reason)),
+        Err(reason) => {
+            let detail = format!("{reason} Then choose Start work in Requests.");
+            return settle("Blocked", Some(&detail));
+        }
     };
     let created = || -> rusqlite::Result<Result<(), &'static str>> {
         let mut conn = db.0.lock().unwrap();

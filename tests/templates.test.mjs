@@ -65,7 +65,8 @@ test("templates — a new installation saves nothing, and the assistant copies a
   for (const kind of ["agents", "steps", "workflows"])
     assert.deepEqual(
       names[kind].map((x) => x.name),
-      catalog[kind].map((x) => x.name),
+      // Slack is not connected here, so nothing can start its template.
+      catalog[kind].filter((x) => x.trigger !== "slack").map((x) => x.name),
     );
   assert.equal(names.steps[0].role, "Code reviewer");
   assert.equal(names.steps[0].instructions, undefined);

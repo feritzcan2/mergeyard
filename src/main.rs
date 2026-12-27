@@ -9,6 +9,7 @@ mod checks;
 mod computers;
 mod connections;
 mod github;
+mod integrations;
 mod maintenance;
 mod platform;
 mod projects;

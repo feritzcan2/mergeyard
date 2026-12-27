@@ -438,15 +438,13 @@ async fn connect(db: &Store, app: &str, bot: &str) -> Result<(), ()> {
         }
     }
 }
+/// The app's token and the bot's. Slack is connected with both.
+pub(crate) fn tokens() -> Option<(String, String)> {
+    setting("MERGEYARD_SLACK_APP_TOKEN").zip(setting("MERGEYARD_SLACK_BOT_TOKEN"))
+}
 pub async fn work(db: Store) {
-    let keys = || {
-        (
-            setting("MERGEYARD_SLACK_APP_TOKEN"),
-            setting("MERGEYARD_SLACK_BOT_TOKEN"),
-        )
-    };
     while !crate::draining() {
-        let (Some(app), Some(bot)) = keys() else {
+        let Some((app, bot)) = tokens() else {
             let _ = status(&db, "Not connected", "");
             tokio::time::sleep(Duration::from_secs(3)).await;
             continue;
@@ -454,8 +452,7 @@ pub async fn work(db: Store) {
         let changed = async {
             loop {
                 tokio::time::sleep(Duration::from_secs(2)).await;
-                let (a, b) = keys();
-                if a.as_deref() != Some(&app) || b.as_deref() != Some(&bot) {
+                if tokens().is_none_or(|(a, b)| a != app || b != bot) {
                     break;
                 }
             }
