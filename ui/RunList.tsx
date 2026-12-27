@@ -1,7 +1,8 @@
 import { useMemo } from "react";
-import { requestText, stage, type Request } from "./RequestLane";
+import { marks, requestText, stage, type Request } from "./RequestLane";
 import { plain, slackNames, type Intake } from "./Requests";
 import { Mark, mark, outcome, subject } from "./RunChain";
+import type { Labels } from "./steps";
 import "./run-list.css";
 
 export type ListRun = {
@@ -15,7 +16,8 @@ export type ListRun = {
   created: number;
   assignment: string | null;
   label: string | null;
-  agent: string | null;
+  stepType: string | null;
+  labels?: Labels | null;
   setup: number | null;
   automatic: number;
   step: string | null;
@@ -34,13 +36,6 @@ type Props = {
   problems: { repo: string; code: string }[];
   openRequest: (id: number) => void;
 };
-const marks = {
-  ok: "yes",
-  live: "live",
-  waiting: "held",
-  bad: "no",
-  "": "idle",
-} as const;
 
 const two = (n: number) => String(n).padStart(2, "0");
 const dayKey = (d: Date) =>
@@ -144,13 +139,11 @@ export function RunList({
             const work =
               r.assignment ||
               r.label ||
-              (r.agent === "prepare"
-                ? "Prepare environment"
-                : r.setup === null
-                  ? "PR review"
-                  : r.setup
-                    ? "Setup"
-                    : "Unit tests");
+              (r.setup === null
+                ? "PR review"
+                : r.setup
+                  ? "Setup"
+                  : "Unit tests");
             const kind = r.assignment
               ? "Read"
               : r.setup !== null

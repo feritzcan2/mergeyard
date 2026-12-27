@@ -1,3 +1,4 @@
+import { answers } from "./steps";
 import { mergeTriggers, WorkflowMap } from "./WorkflowMap";
 import { describeAgentModel } from "./model";
 import type { Impact } from "./LibraryImpact";
@@ -14,7 +15,6 @@ import {
 type Operation =
   | { type: "automation"; watch: boolean; publish: boolean }
   | { type: "developers" }
-  | { type: "prepareEnvironment"; note: string }
   | { type: "assignment"; number: number; question: string }
   | { type: "stepTrial"; number: number; step: string }
   | { type: "slackChannel" | "removeSlackChannel"; name: string }
@@ -66,16 +66,21 @@ function destinations(steps: Step[], subflow: boolean) {
           : subflow
             ? "Exit to caller"
             : "End";
-    if (step.agent === "notify" && !join) return "Ends here";
-    if (["wait", "define", "notify"].includes(step.agent))
+    if (step.type === "notify" && !join) return "Ends here";
+    if (["wait", "define", "notify"].includes(step.type))
       return "Next → " + next(step.yes);
     if (!step.yes && !step.no)
       return join
         ? "Join at " + name(join)
         : subflow
-          ? "Return Yes or No to the calling workflow"
+          ? "Return " +
+            answers(step).yes +
+            " or " +
+            answers(step).no +
+            " to the calling workflow"
           : "Ends here";
-    return "Yes → " + next(step.yes) + " · No → " + next(step.no);
+    const { yes, no } = answers(step);
+    return yes + " → " + next(step.yes) + " · " + no + " → " + next(step.no);
   }
   return { name, routes };
 }
@@ -143,13 +148,6 @@ function ProjectAction({
     case "slackRecipient":
     case "retryRequest":
       return <b>{slackLabel(op)}</b>;
-    case "prepareEnvironment":
-      return (
-        <>
-          <b>Prepare the environment with Claude Code</b>
-          {op.note && <p>{op.note}</p>}
-        </>
-      );
     case "assignment":
       return (
         <>
@@ -244,19 +242,21 @@ export function AssistantSummary({
         </p>
       )}
       {s.instructions && <pre>{s.instructions}</pre>}
-      {s.criteria && <p>Yes when · {s.criteria}</p>}
-      {(s.startFrom ||
-        (s.agent === "write" && serves(flow, s.id).requests)) && (
+      {s.criteria && (
+        <p>
+          {answers(s).yes} when · {s.criteria}
+        </p>
+      )}
+      {(s.startFrom || (s.type === "write" && serves(flow, s.id).requests)) && (
         <p>Starts from · {startOf(s, serves(flow, s.id))}</p>
       )}
-      {s.agent === "write" && (
+      {s.type === "write" && (
         <p>
           {s.pushToBranch
             ? "Pushes to the pull request’s own branch"
             : "Pushes a new branch and opens a draft PR"}
         </p>
       )}
-      {s.project && <p>Test project · {s.project}</p>}
       {s.delayMinutes && (
         <p>
           Wait {s.delayMinutes} {s.delayMinutes === 1 ? "minute" : "minutes"}
@@ -265,8 +265,6 @@ export function AssistantSummary({
       {s.check && (
         <p>
           Every {s.check.interval} min for up to {s.check.timeout} min
-          {s.agent === "newrelic" &&
-            " · Account " + s.check.account + " (" + s.check.region + ")"}
         </p>
       )}
       {s.inputs?.length ? (
@@ -289,7 +287,8 @@ export function AssistantSummary({
       )}
       {s.retry && (
         <p>
-          On No, retry via {name(s.retry.target)} up to {s.retry.limit}×
+          On {answers(s).no}, retry via {name(s.retry.target)} up to{" "}
+          {s.retry.limit}×
         </p>
       )}
       <small>{routes(s)}</small>

@@ -22,7 +22,7 @@ impl Step {
         self.identity.as_ref().map(|a| a.config.model.clone())
     }
     pub fn has_required_actor(&self) -> bool {
-        matches!(self.agent, StepKind::Read | StepKind::Write) == self.actor.is_some()
+        matches!(self.kind, StepKind::Read | StepKind::Write) == self.actor.is_some()
     }
     pub(super) fn resolve(&mut self, tx: &Transaction<'_>, saving: bool) -> rusqlite::Result<bool> {
         if let Some(origin) = self.origin.as_mut().filter(|o| o.linked) {
@@ -42,23 +42,24 @@ impl Step {
             let mut source: Step =
                 serde_json::from_str(&body).map_err(|_| rusqlite::Error::InvalidQuery)?;
             source.modernize();
-            if self.agent != source.agent {
+            if self.kind != source.kind {
                 return Ok(false);
             }
             origin.version = version;
             self.actor = source.actor;
             self.instructions = source.instructions;
             self.criteria = source.criteria;
+            self.labels = source.labels;
             self.time_limit = source.time_limit;
             self.token_limit = source.token_limit;
             self.start = source.start;
             self.outputs = source.outputs;
-            // Source files and build targets belong to the repository.
+            // Source files belong to the repository.
             self.exclusive = source.exclusive;
         }
         self.identity = None;
         if let Some(id) = &self.actor {
-            if !matches!(self.agent, StepKind::Read | StepKind::Write) {
+            if !matches!(self.kind, StepKind::Read | StepKind::Write) {
                 return Ok(false);
             }
             let row = tx
@@ -79,7 +80,7 @@ impl Step {
             };
             let config: Agent =
                 serde_json::from_str(&body).map_err(|_| rusqlite::Error::InvalidQuery)?;
-            if self.agent == StepKind::Write && config.provider == crate::agents::Provider::Codex {
+            if self.kind == StepKind::Write && config.provider == crate::agents::Provider::Codex {
                 return Ok(false);
             }
             self.identity = Some(Identity {

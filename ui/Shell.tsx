@@ -26,10 +26,9 @@ export function Sidebar({
   draft = false,
   groups = [
     { label: "Workspace", items: [0, 1, 4, 2] },
-    { label: "Integrations", items: [11, 9] },
-    { label: "Administration", items: [7, 3, 10, 5, 8] },
+    { label: "Integrations", items: [5, 9] },
+    { label: "Administration", items: [7, 3, 10, 8] },
   ],
-  work = [],
   switcher,
   connected,
   signOut,
@@ -42,8 +41,6 @@ export function Sidebar({
   counts?: Record<number, number>;
   draft?: boolean;
   groups?: { label: string; items: number[] }[];
-  /** Work in progress that has no step on the workflow map. */
-  work?: { id: number; label: string; title: string; open: () => void }[];
   switcher?: ReactNode;
   connected: boolean;
   signOut: () => void;
@@ -104,18 +101,6 @@ export function Sidebar({
                 </button>
               );
             })}
-            {place === 0 &&
-              work.map((item) => (
-                <button
-                  key={"work" + item.id}
-                  className="liveWork"
-                  title={item.title}
-                  onClick={item.open}
-                >
-                  <i aria-hidden="true" />
-                  {item.label}
-                </button>
-              ))}
           </nav>
         );
       })}

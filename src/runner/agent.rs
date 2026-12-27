@@ -15,8 +15,6 @@ use std::time::Duration;
 
 pub(super) mod claude;
 
-/// How long an agent may work on a project's check.
-pub(super) const PREPARE: Duration = Duration::from_secs(5400);
 /// How long an agent may work on a question.
 pub(super) const ASK: Duration = Duration::from_secs(5400);
 /// How often an agent may correct a result that the application cannot read.
@@ -149,7 +147,7 @@ pub(super) async fn ask(db: &Store, task: &Task, source: Source) -> Outcome {
     };
     db.clear_activity(Record::Run(id))?;
     db.progress(id, &format!("Copying the source to {}", task.name))?;
-    task.open(&task.key, &source, "").await?;
+    task.open(&source).await?;
     let system = format!("{}\nTask: {question}", include_str!("ask.txt"));
     let mut talk = Talk::new(
         db,
@@ -183,7 +181,7 @@ fn duty(
     (access, email): (Access, String),
 ) -> rusqlite::Result<Duty> {
     let id = task.job.id;
-    let duty = match (&step.agent, access) {
+    let duty = match (&step.kind, access) {
         (StepKind::Write, Access::Publish) => {
             db.reserve_place(&task.job, step.push, pr, &source.commit, &email)?
         }
@@ -244,7 +242,7 @@ pub(super) async fn work(
     pr: &Value,
 ) -> Outcome {
     let id = task.job.id;
-    let writes = step.agent == StepKind::Write;
+    let writes = step.kind == StepKind::Write;
     if step
         .identity
         .as_ref()
@@ -266,7 +264,7 @@ pub(super) async fn work(
     if let Some((branch, _)) = db.start(id).map_err(|_| Store::STATUS_ERROR)? {
         about["startedFrom"] = json!(branch);
     }
-    let access = task.open(&task.key, &source, "").await?;
+    let access = task.open(&source).await?;
     let duty = duty(db, task, step, &source, pr, access).map_err(|_| Store::STATUS_ERROR)?;
     let mut context = step.context(about, evidence, request.is_some());
     if let Some(work) = db.work(id).map_err(|_| Store::STATUS_ERROR)? {

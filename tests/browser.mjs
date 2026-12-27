@@ -110,10 +110,7 @@ test("browser — pair, trial, access problem and successful retry", async (t) =
   for (const [group, pages] of [
     ["Workspace", ["Runs", "Problems", "Workflow", "Projects"]],
     ["Integrations", ["GitHub", "Slack"]],
-    [
-      "Administration",
-      ["Agents", "Members", "Computers", "Connections", "Health"],
-    ],
+    ["Administration", ["Agents", "Members", "Computers", "Health"]],
   ]) {
     const actual = await page
       .getByRole("navigation", { name: group })
@@ -446,14 +443,15 @@ test("P22D · design, refine, approve and inspect a workflow through the scoped 
     merged: { entry: "deployed", branch: "dev" },
     steps: [
       {
-        agent: "dotnet",
+        type: "command",
+        instructions: "npm test",
         id: "verify",
         name: "Verify invoices",
         no: "review",
         retry: { target: "fix", limit: 2 },
       },
       {
-        agent: "read",
+        type: "read",
         id: "review",
         actor: "@only",
         name: "Check failures",
@@ -462,7 +460,7 @@ test("P22D · design, refine, approve and inspect a workflow through the scoped 
         inputs: ["verify"],
       },
       {
-        agent: "write",
+        type: "write",
         id: "fix",
         actor: "Payments",
         name: "Repair invoice",
@@ -471,7 +469,7 @@ test("P22D · design, refine, approve and inspect a workflow through the scoped 
         inputs: ["verify"],
       },
       {
-        agent: "deployment",
+        type: "deployment",
         id: "deployed",
         name: "Live in staging",
         instructions: "Staging",
@@ -479,11 +477,11 @@ test("P22D · design, refine, approve and inspect a workflow through the scoped 
         yes: "traffic",
       },
       {
-        agent: "newrelic",
+        type: "deployment",
         id: "traffic",
         name: "Check traffic",
-        instructions: "SELECT count(*) FROM Transaction",
-        check: { account: 314, region: "EU", interval: 5, timeout: 80 },
+        instructions: "Production",
+        check: { interval: 5, timeout: 80 },
       },
     ],
   };
@@ -503,7 +501,7 @@ test("P22D · design, refine, approve and inspect a workflow through the scoped 
     kind: "addStep",
     after: "Check traffic",
     branch: "yes",
-    step: { agent: "wait", id: "pause", name: "Settle", delayMinutes: 3 },
+    step: { type: "wait", id: "pause", name: "Settle", delayMinutes: 3 },
   });
   await send("Wait three minutes after Check traffic");
   responses.set("change it", 503);
@@ -565,7 +563,7 @@ test("P22D · design, refine, approve and inspect a workflow through the scoped 
     /Look for concurrency issues/,
   );
   await pick(5);
-  await page.getByText(/Account 314 · EU/).waitFor();
+  await page.getByText("every 5 min, for up to 80 min").waitFor();
   await pick(6);
   await page.getByText("5 minutes", { exact: true }).waitFor();
   await button("Discuss this step").click();
@@ -678,7 +676,7 @@ test("P22D · keep suggestions across navigation, cancel late responses and reco
     kind: "workflow",
     flow: {
       entry: "timer",
-      steps: [{ id: "timer", agent: "wait", name: "Pause", delayMinutes: 4 }],
+      steps: [{ id: "timer", type: "wait", name: "Pause", delayMinutes: 4 }],
     },
   };
   suggest("Add a timer", proposal);
@@ -937,7 +935,7 @@ test("Workflow map · separate triggers, live attempts and assistant-only change
       merged: { entry: "timer", branch: "qa" },
       steps: [
         {
-          agent: "approval",
+          type: "approval",
           id: "gate",
           name: "Ready?",
           instructions: "Proceed?",
@@ -945,17 +943,19 @@ test("Workflow map · separate triggers, live attempts and assistant-only change
           no: "timer",
         },
         {
-          agent: "wait",
+          type: "wait",
           id: "timer",
           name: "Pause",
           delayMinutes: 4,
           yes: "checks",
         },
         {
-          agent: "dotnet",
+          type: "command",
+          instructions: "npm test",
           id: "checks",
           name: "Verify",
           retry: { target: "timer", limit: 3 },
+          labels: { yes: "Passed", no: "Failed" },
         },
       ],
     },
@@ -974,7 +974,26 @@ test("Workflow map · separate triggers, live attempts and assistant-only change
   );
   const qa = canvas.getByRole("region", { name: "Merged to qa" });
   assert.equal(await qa.locator(".line-card").count(), 2);
-  await qa.getByText("No → Pause ×3, then End").waitFor();
+  await qa.getByText("Failed → Pause ×3, then End").waitFor();
+  await qa.getByText("Passed · End", { exact: true }).waitFor();
+  await qa.getByText("npm test", { exact: true }).waitFor();
+  await opened.getByText("Approved", { exact: true }).waitFor();
+  // A longer word gets the room it needs and never covers a card.
+  for (const lane of [opened, qa])
+    for (const word of await lane.locator(".line-word").all()) {
+      const box = await word.boundingBox();
+      const next = await word
+        .locator(
+          "xpath=following-sibling::ul[1]//*[contains(@class,'line-main')]",
+        )
+        .first()
+        .boundingBox();
+      assert(box.x + box.width + 15 <= next.x);
+      assert(await word.evaluate((e) => e.scrollWidth <= e.clientWidth));
+    }
+  await page.setViewportSize({ width: 1280, height: 900 });
+  await page.screenshot({ path: "target/workflow-answers.png" });
+  await page.setViewportSize({ width: 390, height: 720 });
   await qa.getByRole("button", { name: "Go to Pause" }).click();
   const pause = qa.getByRole("button", { name: "Step 2: Pause" });
   assert(await pause.evaluate((e) => document.activeElement === e));

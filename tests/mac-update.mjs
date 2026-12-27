@@ -177,7 +177,6 @@ test(
       TMPDIR: join(home, "tmp"),
       MERGEYARD_HOME: data,
       MERGEYARD_FIXTURE_URL: "http://127.0.0.1:" + fixture.address().port,
-      MERGEYARD_NEW_RELIC_KEY: "local-fixture",
       MERGEYARD_GITHUB_TOKEN: "local-fixture",
     };
     const open = async (first, original = database) => {

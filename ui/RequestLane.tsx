@@ -37,7 +37,7 @@ export function settledAt(graph: Graph, id: string): Settled | undefined {
   if (graph.slack === id) return "define";
   const next = graph.steps.find((s) => s.id === graph.slack)?.yes;
   const step = next === id && graph.steps.find((s) => s.id === id);
-  return step && step.agent === "approval" ? "gate" : undefined;
+  return step && step.type === "approval" ? "gate" : undefined;
 }
 
 /** The step a request stands at, and what it waits for there. */
@@ -64,6 +64,13 @@ export function stage(r: Request, link?: Link): [Settled, string, Tone] {
         : ["define", "recorded", ""];
   }
 }
+export const marks = {
+  ok: "yes",
+  live: "live",
+  waiting: "held",
+  bad: "no",
+  "": "idle",
+} as const;
 /** The state in words. A received request is with the agent, or it waits. */
 export function requestText(
   r: Request,

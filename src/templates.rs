@@ -21,7 +21,7 @@ pub(crate) fn names() -> Value {
     let short = |kind| -> Vec<Value> {
         list(kind)
             .iter()
-            .map(|t| json!({"name":t["name"],"about":t["about"],"agent":t["agent"],"role":t["role"],"trigger":t["trigger"]}))
+            .map(|t| json!({"name":t["name"],"about":t["about"],"type":t["type"],"role":t["role"],"trigger":t["trigger"]}))
             .map(|mut t| {
                 t.as_object_mut().unwrap().retain(|_, v| !v.is_null());
                 t
@@ -51,7 +51,7 @@ pub(crate) fn fill(kind: &str, fields: &mut Map<String, Value>) -> Result<()> {
                 "There is no template {name} for {kind}. Read the templates for the exact names."
             ))
         })?;
-    for key in ["expertise", "agent", "instructions", "criteria"] {
+    for key in ["expertise", "type", "instructions", "criteria"] {
         if let Some(value) = source.get(key) {
             fields.entry(key).or_insert_with(|| value.clone());
         }
@@ -101,7 +101,7 @@ mod tests {
         }
         for t in list("steps") {
             assert!(find("agents", text(&t["role"])).is_some());
-            assert!(["read", "write"].contains(&text(&t["agent"])));
+            assert!(["read", "write"].contains(&text(&t["type"])));
         }
     }
 
@@ -144,7 +144,7 @@ mod tests {
         let fields = fields.as_object_mut().unwrap();
         filled("steps", fields);
         assert_eq!(fields["criteria"], "Mine");
-        assert_eq!(fields["agent"], "read");
+        assert_eq!(fields["type"], "read");
         assert!(!fields.contains_key("template"));
         let mut wrong = Map::from_iter([("template".to_owned(), json!("Code reviewer"))]);
         assert!(fill("steps", &mut wrong).is_err());

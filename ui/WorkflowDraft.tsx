@@ -9,6 +9,7 @@ import {
   type Graph,
   type Step,
 } from "./Workflow";
+import { answers } from "./steps";
 import { WorkflowMap, mergeTriggers } from "./WorkflowMap";
 import "./workflow-draft.css";
 
@@ -56,7 +57,7 @@ export function WorkflowDraft({ flow, version, repo, discuss }: Props) {
     if (fork?.branches)
       rows.push(["After all", fork.branches.map(name).join(", ")]);
     else if (from.length) rows.push(["Comes from", from.join(", ")]);
-    if (step.agent === "parallel") return rows;
+    if (step.type === "parallel") return rows;
     if (
       join &&
       !step.retry &&
@@ -67,15 +68,15 @@ export function WorkflowDraft({ flow, version, repo, discuss }: Props) {
       return rows;
     }
     if (
-      step.agent === "wait" ||
-      step.agent === "define" ||
-      step.agent === "notify"
+      step.type === "wait" ||
+      step.type === "define" ||
+      step.type === "notify"
     )
       rows.push(["Next", destination(step.yes)]);
     else {
-      rows.push(["Yes", destination(step.yes)]);
+      rows.push([answers(step).yes, destination(step.yes)]);
       rows.push([
-        "No",
+        answers(step).no,
         step.retry
           ? name(step.retry.target) +
             ", up to " +
@@ -90,14 +91,17 @@ export function WorkflowDraft({ flow, version, repo, discuss }: Props) {
   }
 
   function facts(step: Step) {
-    const ai = step.agent === "read" || step.agent === "write";
-    const code = step.agent === "command" || step.agent === "newrelic";
+    const ai = step.type === "read" || step.type === "write";
+    const code = step.type === "command";
     const text = step.instructions?.trim();
     const reach = serves(flow, step.id);
     const rows: [string, ReactNode][] = [
       ["Step type", kindOf(step, reach)],
       ...stepFacts(step, flow.steps),
-      ["Yes when", step.condition && <p>{rulesText(step, flow.steps)}</p>],
+      [
+        answers(step).yes + " when",
+        step.condition && <p>{rulesText(step, flow.steps)}</p>,
+      ],
       [
         "Agent",
         ai &&
@@ -107,10 +111,10 @@ export function WorkflowDraft({ flow, version, repo, discuss }: Props) {
               describeAgentModel(step.identity.config)
             : "No agent chosen"),
       ],
-      ["Starts from", step.agent === "write" && startOf(step, reach)],
+      ["Starts from", step.type === "write" && startOf(step, reach)],
       [
         "Limits",
-        step.agent === "write" &&
+        step.type === "write" &&
           (step.timeLimit ?? 180) +
             " minutes" +
             (step.tokenLimit
@@ -118,42 +122,28 @@ export function WorkflowDraft({ flow, version, repo, discuss }: Props) {
               : ""),
       ],
       [
-        step.agent === "command"
+        step.type === "command"
           ? "Command"
-          : step.agent === "newrelic"
-            ? "Query"
-            : step.agent === "deployment"
-              ? "Environment"
-              : step.agent === "approval"
-                ? "Question"
-                : step.agent === "notify"
-                  ? "Message"
-                  : "Task",
-        text === "@check" ? (
-          <p>The project’s saved check</p>
-        ) : (
-          text && (code ? <pre>{text}</pre> : <p>{text}</p>)
-        ),
+          : step.type === "deployment"
+            ? "Environment"
+            : step.type === "approval"
+              ? "Question"
+              : step.type === "notify"
+                ? "Message"
+                : "Task",
+        text && (code ? <pre>{text}</pre> : <p>{text}</p>),
       ],
-      ["Yes when", ai && step.criteria?.trim() && <p>{step.criteria}</p>],
       [
-        "Test project",
-        step.agent === "dotnet" && (step.project || "Repository default"),
+        answers(step).yes + " when",
+        ai && step.criteria?.trim() && <p>{step.criteria}</p>,
       ],
-      ["Wait", step.agent === "wait" && (step.delayMinutes ?? 0) + " minutes"],
+      ["Wait", step.type === "wait" && (step.delayMinutes ?? 0) + " minutes"],
       [
         "Check",
         step.check &&
-          (step.agent === "newrelic"
-            ? "Account " +
-              step.check.account +
-              " · " +
-              step.check.region +
-              " · "
-            : "") +
-            "every " +
+          "every " +
             step.check.interval +
-            " min, No after " +
+            " min, for up to " +
             step.check.timeout +
             " min",
       ],

@@ -1,3 +1,4 @@
+import { kinds } from "./steps";
 import { useState, useRef, useEffect } from "react";
 import { LibraryImpact, type Impact } from "./LibraryImpact";
 import {
@@ -314,26 +315,12 @@ export function Definition({
   if (s)
     return (
       <>
-        <b>
-          {s.agent === "dotnet"
-            ? ".NET tests"
-            : s.agent === "command"
-              ? "Command"
-              : s.agent === "write"
-                ? "Coding agent"
-                : "AI review"}
-        </b>
+        <b>{kinds[s.type]}</b>
         {s.actor && (
           <p>Agent · {agents.find((a) => a.id === s.actor)?.name || s.actor}</p>
         )}
         <pre>{s.instructions}</pre>
         {s.criteria && <p>Success criteria · {s.criteria}</p>}
-        {s.project && (
-          <small>
-            Default for new steps · {s.project}. Linked projects keep their own
-            paths.
-          </small>
-        )}
         {s.exclusive && <small>Runs alone on its computer</small>}
       </>
     );
@@ -413,7 +400,7 @@ export function SavedSteps({
                   {templates.steps.map((t) => (
                     <option key={t.name} value={t.name}>
                       {t.name}
-                      {t.agent === "write" ? " · changes code" : ""}
+                      {t.type === "write" ? " · changes code" : ""}
                     </option>
                   ))}
                 </select>
@@ -432,7 +419,7 @@ export function SavedSteps({
               </label>
             </>
           )}
-          {["read", "write"].includes(source.agent) && (
+          {["read", "write"].includes(source.type) && (
             <label>
               Shared agent
               <select name="actor" required defaultValue={source.actor ?? ""}>
@@ -448,24 +435,22 @@ export function SavedSteps({
               </select>
             </label>
           )}
-          {source.agent !== "dotnet" && (
-            <label>
-              {source.agent === "command" ? "Command" : "Shared task"}
-              <textarea
-                name="instructions"
-                defaultValue={source.instructions}
-                rows={4}
-                required={source.agent !== "read"}
-              />
-            </label>
-          )}
-          {["read", "write"].includes(source.agent) && (
+          <label>
+            {source.type === "command" ? "Command" : "Shared task"}
+            <textarea
+              name="instructions"
+              defaultValue={source.instructions}
+              rows={4}
+              required={source.type !== "read"}
+            />
+          </label>
+          {["read", "write"].includes(source.type) && (
             <label>
               Success criteria
               <textarea name="criteria" defaultValue={source.criteria} />
             </label>
           )}
-          {["dotnet", "command"].includes(source.agent) && (
+          {source.type === "command" && (
             <label>
               <input
                 type="checkbox"
@@ -506,9 +491,7 @@ export function SavedSteps({
                     actor.version +
                     " · " +
                     describeAgentModel(config(actor))
-                  : step.agent === "dotnet"
-                    ? ".NET tests"
-                    : "Command"}
+                  : "Command"}
               </small>
               <pre>{step.instructions}</pre>
             </div>

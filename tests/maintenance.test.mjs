@@ -77,7 +77,7 @@ PRAGMA wal_autocheckpoint=0;
 BEGIN;
 UPDATE projects SET publish=1;
 INSERT INTO policies(repo,enabled,seeded) VALUES('org/private',1,1);
-INSERT INTO workflows VALUES('org/private',1,'{"entry":"a","merged":{"entry":"a","branch":"dev"},"steps":[{"id":"a","name":"Pause","agent":"wait","delayMinutes":3}]}');
+INSERT INTO workflows VALUES('org/private',1,'{"entry":"a","merged":{"entry":"a","branch":"dev"},"steps":[{"id":"a","name":"Pause","type":"wait","delayMinutes":3}]}');
 INSERT INTO runs(id,repo,number,request,state,result) VALUES
  (1,'org/private',2,'test-a','Done','prior result'),
  (2,'org/private',3,'test-b','Queued',NULL),

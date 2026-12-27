@@ -25,7 +25,7 @@ async function project(api, steps) {
     flow: {
       entry: steps[0].id,
       steps: steps.map((s) =>
-        ["read", "write"].includes(s.agent) ? { ...s, actor } : s,
+        ["read", "write"].includes(s.type) ? { ...s, actor } : s,
       ),
     },
   });
@@ -53,7 +53,7 @@ const trial = (api, step, number = 7) =>
 /** The branch that the server gave this step. */
 const place = (turn) => turn.system.match(/HEAD:refs\/heads\/(\S+)/)[1];
 const limits = (api, token) => api.app.tokens.get(token)?.permissions;
-const fix = { id: "fix", name: "Fix", agent: "write", instructions: "Fix it" };
+const fix = { id: "fix", name: "Fix", type: "write", instructions: "Fix it" };
 
 test("a coding step pushes with the credential of its job", async (t) => {
   let out;
@@ -160,12 +160,12 @@ test("each job gets the access that its step needs", async (t) => {
     {
       id: "review",
       name: "Review",
-      agent: "read",
+      type: "read",
       instructions: "Look closely",
       yes: "check",
       no: "fix",
     },
-    { id: "check", name: "Check", agent: "command", instructions: "env" },
+    { id: "check", name: "Check", type: "command", instructions: "env" },
     fix,
   ]);
   api.github.open("feature");
@@ -199,7 +199,7 @@ test("without a credential the computer uses its own sign-in", async (t) => {
     {
       id: "check",
       name: "Check",
-      agent: "command",
+      type: "command",
       instructions:
         'cat note.txt; echo "own=$GITHUB_TOKEN"; git config user.name; ls ..',
     },
@@ -211,6 +211,25 @@ test("without a credential the computer uses its own sign-in", async (t) => {
   assert.doesNotMatch(run.result, /github\.json/);
 });
 
+test("the computer fetches with its own sign-in what the given token cannot read", async (t) => {
+  // GitHub's Git does not accept this token.
+  const env = { MERGEYARD_GITHUB_TOKEN: "outdated" };
+  const api = await agents(t, { settings: { app: false }, env });
+  api.github.open("feature");
+  await project(api, [
+    {
+      id: "check",
+      name: "Check",
+      type: "command",
+      instructions: "cat note.txt; ls ..",
+    },
+  ]);
+  await trial(api, "check");
+  const run = await api.ended(1);
+  assert.equal(run.state, "Done", run.result);
+  assert.match(run.result, /^new\n[^]*github\.json/);
+});
+
 test("only the job's own repository uses the credential of the job", async (t) => {
   const api = await agents(t, {});
   api.github.open("feature");
@@ -218,7 +237,7 @@ test("only the job's own repository uses the credential of the job", async (t) =
     {
       id: "check",
       name: "Check",
-      agent: "command",
+      type: "command",
       instructions: [
         `url=$(git ls-remote --get-url ${REMOTE})`,
         "ask() { printf 'url=%s\\n\\n' \"$1\" | git credential fill 2>/dev/null | sed -n 's/^password=//p' || true; }",

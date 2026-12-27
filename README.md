@@ -36,7 +36,7 @@ MergeYard does not run agents or tests on the server. A computer that you connec
 It needs:
 
 - The `mergeyard` program from the same release as the server. Linux or macOS.
-- Git. It needs no GitHub sign-in of its own once [GitHub is connected](#github-app) in MergeYard, because every job then brings its own access. Without that connection, jobs use the computer user's Git sign-in, for example from `gh auth login` and `gh auth setup-git`, and publish nothing.
+- Git. It needs no GitHub sign-in of its own once [GitHub is connected](#github-app) in MergeYard, because every job then brings its own access. Where that access cannot read the repository, or without a connection, Git fetches with its own sign-in on that computer, for example from `gh auth login` and `gh auth setup-git`. Without a connection, jobs publish nothing.
 - Optionally the GitHub CLI `gh`. Agents use it to open pull requests and to post reviews. Without it they call GitHub's API directly.
 - Claude Code, signed in once with `claude`. MergeYard uses this sign-in as it is and never reads or copies it. A personal subscription is meant for one person's own use. If the work serves a team, sign in with an API key of your organization, and check Anthropic's current terms.
 - Whatever the projects need to build and test, for example Node, .NET or Docker.
@@ -69,9 +69,9 @@ If a computer goes offline, its running jobs stop as interrupted and new ones wa
 
 A project with one connected computer uses it automatically. With several, choose one in the project's settings.
 
-### The project's check
+### Tests
 
-Ask Assistant to prepare the project, or choose **Prepare environment** in the project's settings under **Build and tests**. Claude Code then finds out on the default branch how the project is built and tested, and writes one script. MergeYard keeps it only after it worked in a fresh copy. A command step with the script `@check` runs it.
+An agent finds out by itself how a project is built and tested, from the project's own documentation and build files. A test step is optional. Add one after the coding step if an exact command should decide how the workflow goes on, for example `npm ci && { npm test || exit 10; }`. It runs on the commit that the agent pushed.
 
 ## First project
 
@@ -85,11 +85,11 @@ Then set up the rest:
 
 1. Connect GitHub under **Integrations → GitHub** if the wizard has not done it. See [GitHub App](#github-app). **Save and check** asks the service before replacing a saved value. Local credential files are readable by the service account. Set up Slack under **Integrations → Slack**. It creates the Slack app with its permissions, then links channels and people by name. Once Slack is connected, the page has two tabs, **Requests** and **Configuration**. Use a separate Slack app for each installation.
 
-   The channel's agent is a Claude Code on the project's computer. With **Give the agent this project’s code** it also gets a copy of the default branch. Everyone who can ask in the channel can then make it work with that computer's rights.
+   The channel's agent is a Claude Code on the project's computer. With **Give the agent this project’s code** it also gets a copy of the default branch. Everyone who can ask in the channel can then make it work with that computer's rights. **Runs** lists every request. Open it to read the thread and each step that the agent took for an answer.
 
    A linked channel adds a path to the project's **Workflow** map. **Define** is the channel agent, which settles the request with the people in the thread. **Approve** asks the channel's approvers under the definition. Every step type of the other paths can follow or go between them. Add them by asking Assistant, for example "after the approval an agent writes the code, runs the tests and opens a draft PR". Without automation, a request ends with its approval.
 
-   This work belongs to the request and not to a pull request. It starts at the current commit of the default branch, or of the branch that the coding step names, and keeps that commit until the end. The coding step opens a draft PR to that branch, and later steps work on the commit it pushed. If the branch moves on in the meantime, conflicts appear in the draft PR. Automation, publication and the review of first results apply as on the other paths. The thread shows when the work starts, waits, stops or opens a PR. If the work could not start or was stopped, choose **Start work** under **Slack → Requests**. MergeYard's own draft PRs do not start the pull request path.
+   This work belongs to the request and not to a pull request. It starts at the current commit of the default branch, or of the branch that the coding step names, and keeps that commit until the end. The coding step opens a draft PR to that branch, and later steps work on the commit it pushed. If the branch moves on in the meantime, conflicts appear in the draft PR. Automation, publication and the review of first results apply as on the other paths. The thread shows when the work starts, waits, stops or opens a PR. If the work could not start or was stopped, choose **Start work** under **Slack → Requests**. If it could not start, you can also mention the app in the thread. The agent then answers again, and the work follows from that answer. MergeYard's own draft PRs do not start the pull request path.
 
 2. Open the project's Workflow. Describe the trigger, steps and Yes/No destinations in Assistant. Select **Discuss this step** to focus a request. You can refine an unsaved workflow over several messages. Assistant is a Claude Code on the project's computer that can also read MergeYard and propose changes. Names, the selected step and pending suggestions are resolved locally. Keep credentials out of messages.
    A coding step opens a draft PR to the pull request's branch, or pushes to that branch itself if you ask for it. Later coding steps of the same run continue on the same branch and PR. MergeYard reads the result from GitHub, and the next steps run on the pushed commit. The run page links to it. If an agent forgot to push or to open the PR, it is reminded once. Coding steps cannot run in parallel branches.
@@ -110,7 +110,7 @@ Private organizations should connect GitHub with an app instead of personal acce
 
 The app asks for write access to Contents and Pull requests, and read access to Deployments and Metadata. It has no webhook. For each repository MergeYard requests separate tokens for reading, reviewing and writing code. They last an hour and reach only that repository. A job on a connected computer receives the one for its step. The app's private key never leaves the server. Commits, draft PRs and reviews appear under the app's name. To let agents change files in `.github/workflows`, give the app write access to Workflows on GitHub and accept the new permission in its installation.
 
-Where the app is not installed, MergeYard uses the saved tokens. If the app is installed but suspended or rejected, work on that repository stops. It does not continue with a token. The private key is stored in an owner-only file and is not part of backups. **Remove GitHub App** deletes the key from this installation. Delete the app itself on GitHub.
+Where the app is not installed, MergeYard uses the saved tokens. The saved read token then goes to the connected computers, so give it no more access than reading needs. If the app is installed but suspended or rejected, work on that repository stops. It does not continue with a token. The private key is stored in an owner-only file and is not part of backups. **Remove GitHub App** deletes the key from this installation. Delete the app itself on GitHub.
 
 ## Offline maintenance
 

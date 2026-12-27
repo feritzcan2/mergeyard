@@ -21,7 +21,7 @@ test("browser — follow a coding agent and open what it published", async (t) =
     INSERT INTO runs(id,repo,number,request,sha,state,result) VALUES(1,'org/repo',7,'agent','${"a".repeat(40)}','Preparing','Agent · command 2');
     COMMIT;`);
   sql(`BEGIN;
-    INSERT INTO workflows VALUES('org/repo',1,'${JSON.stringify({ entry: "work", steps: [{ id: "work", agent: "write", name: "Fix prices", instructions: "Fix" }] })}');
+    INSERT INTO workflows VALUES('org/repo',1,'${JSON.stringify({ entry: "work", steps: [{ id: "work", type: "write", name: "Fix prices", instructions: "Fix" }] })}');
     INSERT INTO bindings(run,workflow,step) VALUES(1,1,'work');
     INSERT INTO agent_activity(run,kind,title,body,ok,finished) VALUES
       (1,'note','I will look at the tests first.','',1,unixepoch()),

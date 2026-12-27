@@ -2,7 +2,6 @@ import { useState } from "react";
 import type { Snapshot } from "./app";
 import { Automation } from "./Automation";
 import { computerOf, isOnline } from "./Computers";
-import { Environment } from "./Environment";
 import { Field, Settings } from "./Field";
 import "./projects.css";
 
@@ -157,7 +156,6 @@ function SkippedAuthors({
 export function ProjectDetail({
   project: p,
   snapshot,
-  openRun,
   busy,
   send,
   back,
@@ -168,7 +166,6 @@ export function ProjectDetail({
 }: {
   project: Project;
   snapshot: Snapshot;
-  openRun: (id: number) => void;
   busy: boolean;
   send: Send;
   back?: () => void;
@@ -248,13 +245,6 @@ export function ProjectDetail({
           {computers.length ? "Open Computers" : "Connect computer"}
         </button>
       </Settings>
-      <Environment
-        runs={snapshot.runs}
-        openRun={openRun}
-        project={p}
-        busy={busy}
-        send={send}
-      />
     </div>
   );
 }

@@ -213,7 +213,7 @@ pub fn filter(
                         fields.remove("data");
                         fields.remove("manualChain");
                         fields.remove("canPublish");
-                        if matches!(row["agent"].as_str(), Some("notify" | "approval")) {
+                        if matches!(row["stepType"].as_str(), Some("notify" | "approval")) {
                             row["result"] = Value::Null;
                         }
                     }

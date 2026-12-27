@@ -165,8 +165,6 @@ export function WorkflowTemplates({ project, graph, agents, library }: Props) {
         </label>
       ))}
       <small>
-        {picked.steps.some((s) => s.instructions === "@check") &&
-          "Run checks uses the project’s saved check. Prepare it under Tools and tests in Projects. "}
         Saving starts nothing. Automation stays off until you turn it on. Ask
         Assistant to change any step later.
       </small>

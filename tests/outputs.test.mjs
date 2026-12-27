@@ -19,7 +19,7 @@ const rule = (key, value, op = "equals") => ({
 });
 const read = (actor, id, fields) => ({
   id,
-  agent: "read",
+  type: "read",
   actor,
   name: id,
   ...fields,
@@ -27,7 +27,7 @@ const read = (actor, id, fields) => ({
 const check = (rules, fields) => ({
   id: "route",
   name: "Route",
-  agent: "condition",
+  type: "condition",
   condition: { mode: "all", rules },
   ...fields,
 });
@@ -119,8 +119,8 @@ test("P25 · held data survives restart, typed checks and selected inputs use th
   ).json();
   assert.equal(brief.system, api.calls[2].system);
   assert.deepEqual(
-    brief.inputs.map(({ name, ...sent }) => [name, sent]),
-    [["summary", input[0]]],
+    brief.inputs.map(({ name, stepType, ...sent }) => [name, stepType, sent]),
+    [["summary", "read", input[0]]],
   );
   assert.deepEqual([brief.branch, brief.target], ["feature/invoices", "main"]);
   // A run from before the branches were kept asks GitHub once and keeps them.
@@ -221,7 +221,7 @@ test("P25 · a saved output schema follows links and invalidates dependent trial
     kind: "savedStep",
     name: "Metrics",
     mode: "create",
-    fields: { agent: "read", actor, outputs },
+    fields: { type: "read", actor, outputs },
   };
   await api.apply(await propose(shared));
   const consume = read(actor, "review", { inputs: ["summary"] });
@@ -320,7 +320,7 @@ test("P25B · reject credential names on new workflows, saved steps and subflows
     kind: "savedStep",
     name: "Metrics",
     mode: "create",
-    fields: { agent: "read", actor, outputs: { token: "number" } },
+    fields: { type: "read", actor, outputs: { token: "number" } },
   });
   assert.match(
     (await api.ask(repo, "Save a step", 400)).error,
@@ -377,7 +377,7 @@ test("P25B · archived output names still redact on a pinned trial and linked de
   const start = {
     id: "start",
     name: "Start",
-    agent: "approval",
+    type: "approval",
     instructions: "Continue?",
     yes: "summary",
   };
@@ -396,7 +396,7 @@ test("P25B · archived output names still redact on a pinned trial and linked de
   api.sql(`
     UPDATE workflows SET body=replace(body, '"tag"', '"token"');
     INSERT INTO profiles SELECT 'Legacy',1,json_object(
-      'id','profile','name','Legacy','agent','read','actor',id,
+      'id','profile','name','Legacy','type','read','actor',id,
       'outputs',json('{"token":"string"}')) FROM agents;
     INSERT INTO subflows SELECT 'Legacy checks',1,body FROM workflows;
   `);

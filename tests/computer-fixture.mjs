@@ -27,7 +27,8 @@ export async function computer(t, api) {
     checks: () => state.ops.filter((o) => o.op === "check").length,
     // What a script returns, and what the coding agent changed.
     shell: () => ({ code: 0, out: "ok" }),
-    script: () => "npm test || exit 10",
+    // What Claude Code reports while it works, as lines of its output.
+    events: () => [],
     disconnect: () => socket?.terminate(),
   };
 
@@ -132,10 +133,10 @@ export async function computer(t, api) {
         return { code: 0, out: "{}" };
       case "shell":
         return await state.shell(input.script, key, stop);
-      case "script":
-        return { code: 0, out: state.script() };
       case "claude": {
         const result = { type: "result", subtype: "success", is_error: false };
+        for (const event of state.events(input.turn, key))
+          line(JSON.stringify(event));
         try {
           result.result = await claude(input.turn, stop);
         } catch (e) {

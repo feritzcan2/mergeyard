@@ -62,7 +62,6 @@ export async function agents(
   { agent, settings = {}, env = {}, tokens = {} },
 ) {
   const dir = mkdtempSync(join(tmpdir(), "mergeyard-agent-"));
-  t.after(() => rmSync(dir, { recursive: true, force: true }));
   const origin = join(dir, "origin.git");
   const seed = join(dir, "seed");
   execFileSync("git", ["init", "-q", "--bare", "-b", "main", origin]);
@@ -386,6 +385,8 @@ esac
       await exit;
     }
   });
+  // These hooks run in order. Everything that uses the folder has ended now.
+  t.after(() => rmSync(dir, { recursive: true, force: true, maxRetries: 9 }));
   await wait("connection", async () => {
     const { computers } = await get("snapshot");
     return computers.some((c) => /git version/.test(c.info));

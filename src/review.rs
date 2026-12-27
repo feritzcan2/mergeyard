@@ -76,15 +76,12 @@ async fn review(client: &Client, db: &Store, job: &Job) -> Result<Decision, Issu
     let pull = crate::github::Pull::new(client, &job.repo, job.number);
     let step = db.step(job.id).map_err(|_| STORAGE)?;
     let manual = crate::workflow::manual::check_worker(db, job.id)?;
-    let check_step = step.as_ref().filter(|s| {
-        matches!(
-            s.agent,
-            crate::workflow::StepKind::Deployment | crate::workflow::StepKind::Newrelic
-        )
-    });
+    let check_step = step
+        .as_ref()
+        .filter(|s| s.kind == crate::workflow::StepKind::Deployment);
     let timer = step
         .as_ref()
-        .is_some_and(|s| s.agent == crate::workflow::StepKind::Wait);
+        .is_some_and(|s| s.kind == crate::workflow::StepKind::Wait);
     // A Slack request has no pull request. Its stored subject stands in.
     let request = db.request_subject(job).map_err(|_| STORAGE)?;
     let fetch = async |checking: bool| match &request {
@@ -151,7 +148,7 @@ async fn review(client: &Client, db: &Store, job: &Job) -> Result<Decision, Issu
         return Ok(("Wait completed.".into(), true).into());
     }
     if let Some(s) = &step
-        && s.agent == crate::workflow::StepKind::Notify
+        && s.kind == crate::workflow::StepKind::Notify
     {
         return crate::slack::notify::deliver(client, db, job, &pr, &s.instructions)
             .await
@@ -159,7 +156,7 @@ async fn review(client: &Client, db: &Store, job: &Job) -> Result<Decision, Issu
     }
     if let Some(s) = check_step {
         let config = s.check.as_ref().ok_or(STORAGE)?;
-        let result = crate::checks::evaluate(client, job, s, config, sha).await?;
+        let result = crate::checks::evaluate(client, job, s, sha).await?;
         let current = fetch(true).await?;
         if crate::checks::target(&current, branch.as_deref()) != Some((sha, base.as_str()))
             || (branch.is_none() && current["state"] != "open")
@@ -220,7 +217,7 @@ async fn process(client: &Client, db: &Store, job: &Job) {
         Ok(decision) => db.complete(job, Ok(decision)),
         Err(("waiting", _)) => return,
         Err(("transient", detail)) => {
-            let interval = db.step(job.id).ok().flatten().and_then(|s| match s.agent {
+            let interval = db.step(job.id).ok().flatten().and_then(|s| match s.kind {
                 crate::workflow::StepKind::Wait => Some(5),
                 _ => s.check.map(|c| c.interval),
             });

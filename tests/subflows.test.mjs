@@ -17,14 +17,14 @@ function definition(mode, branch, gate = "gate") {
         {
           id: "settle",
           name: "Settle",
-          agent: "wait",
+          type: "wait",
           delayMinutes: 2,
           yes: gate,
         },
         {
           id: gate,
           name: "Release branch?",
-          agent: "condition",
+          type: "condition",
           condition: {
             mode: "all",
             rules: [{ field: "base", op: "equals", value: branch }],
@@ -39,7 +39,7 @@ function workflow(id, consume = false) {
   const approval = (id) => ({
     id,
     name: id,
-    agent: "approval",
+    type: "approval",
     instructions: "Proceed?",
   });
   return {
@@ -52,7 +52,7 @@ function workflow(id, consume = false) {
           ? {
               id: "accept",
               name: "Confirm result",
-              agent: "condition",
+              type: "condition",
               condition: {
                 mode: "all",
                 rules: [

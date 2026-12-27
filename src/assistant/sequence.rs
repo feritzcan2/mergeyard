@@ -31,7 +31,6 @@ impl Proposal {
                 } => "Start monitoring".into(),
                 Operation::Automation { .. } => "Change automation".into(),
                 Operation::Developers { .. } => "Developer exclusions".into(),
-                Operation::PrepareEnvironment { .. } => "Prepare environment".into(),
                 Operation::StepTrial { number, .. } => format!("Step trial · PR #{number}"),
                 Operation::Assignment { number, .. } => format!("Read-only task · PR #{number}"),
                 Operation::CancelRun { id } => format!("Cancel run #{id}"),

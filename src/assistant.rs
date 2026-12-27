@@ -661,10 +661,8 @@ pub fn workflow_change(
         }
         // Classify the resolved graph. A saved step has the same authority
         // as a directly supplied step after its shared fields are loaded.
-        match s.agent {
-            StepKind::Command | StepKind::Dotnet => {
-                impact.separate("Changes a step that executes repository code.")
-            }
+        match s.kind {
+            StepKind::Command => impact.separate("Changes a step that executes repository code."),
             StepKind::Notify => impact.separate("Changes a step that can send Slack messages."),
             StepKind::Write if s.push => impact
                 .separate("Changes a step that writes code and pushes it to the pull request."),
@@ -702,20 +700,17 @@ pub fn workflow_change(
         if s.retry.is_some() && json!(before.and_then(|p| p.retry.as_ref())) != json!(s.retry) {
             warn("Includes an automatic retry. Check the target and retry limit.")
         }
-        let changed_kind = before.is_none_or(|p| p.agent != s.agent);
+        let changed_kind = before.is_none_or(|p| p.kind != s.kind);
         let changed_content = changed_kind
-            || before.is_some_and(|p| {
-                p.instructions != s.instructions
-                    || p.project != s.project
-                    || p.exclusive != s.exclusive
-            });
-        match s.agent {
+            || before
+                .is_some_and(|p| p.instructions != s.instructions || p.exclusive != s.exclusive);
+        match s.kind {
             StepKind::Condition
                 if before.is_some_and(|p| json!(p.condition) != json!(s.condition)) =>
             {
                 warn("Changes which requests take the Yes and No paths.")
             }
-            StepKind::Command | StepKind::Dotnet if changed_content => warn(
+            StepKind::Command if changed_content => warn(
                 "Runs repository code with network and package access after first result approval.",
             ),
             StepKind::Notify if changed_content => {
@@ -850,14 +845,14 @@ pub fn workflow_change(
         }
         for gate in previous.iter().filter(|s| {
             matches!(
-                s.agent,
+                s.kind,
                 StepKind::Approval | StepKind::Wait | StepKind::Condition | StepKind::Parallel
             )
         }) {
             if !flow
                 .steps
                 .iter()
-                .any(|s| s.id == gate.id && s.agent == gate.agent)
+                .any(|s| s.id == gate.id && s.kind == gate.kind)
                 || flow.steps.iter().any(|s| {
                     s.id != gate.id
                         && previous.iter().any(|p| p.id == s.id)

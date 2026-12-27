@@ -268,7 +268,7 @@ pub async fn deliver(
         Some(_) => return Err(ACCOUNT),
         None => uuid::Uuid::new_v4().to_string(),
     };
-    let payload = json!({"channel":channel,"text":format!("MergeYard · PR #{}",job.number),"unfurl_links":false,"unfurl_media":false,"blocks":[{"type":"section","block_id":marker,"text":{"type":"plain_text","text":message,"emoji":false}}]});
+    let payload = json!({"channel":channel,"text":format!("MergeYard · PR #{}",job.number),"unfurl_links":false,"unfurl_media":false,"blocks":[marked(&marker, &message)]});
     if setting("MERGEYARD_SLACK_BOT_TOKEN").as_ref() != Some(&token) {
         return Err(ACCOUNT);
     }

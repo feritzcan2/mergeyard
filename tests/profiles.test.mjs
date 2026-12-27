@@ -25,7 +25,7 @@ test("P08 — agent library drops routing and publication, version checks protec
   const step = {
     id: "read",
     actor,
-    agent: "read",
+    type: "read",
     name: "Review",
     instructions: "First",
     yes: "next",
@@ -38,7 +38,7 @@ test("P08 — agent library drops routing and publication, version checks protec
   const config = JSON.parse(first.profiles[0].body);
   assert.equal(config.publish, false);
   assert.equal(config.yes, null);
-  await put(1, { ...step, agent: "proposal" }, 400);
+  await put(1, { ...step, type: "proposal" }, 400);
   await put(1, { ...step, instructions: "Second" });
   await put(1, null, 409);
   await put(2, null, 409);

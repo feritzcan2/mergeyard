@@ -29,7 +29,7 @@ pub(crate) const TABLES: &str = "CREATE TABLE IF NOT EXISTS published(run INTEGE
        FROM proposals p LEFT JOIN step_info i ON i.run_id=p.run WHERE p.repo IS NOT NULL AND p.number IS NOT NULL AND p.sha IS NOT NULL AND p.branch IS NOT NULL AND p.target IS NOT NULL;
      UPDATE runs SET state='Superseded',updated=unixepoch(),result='MergeYard was updated. A coding step now publishes its own work. Start this workflow again.'
        WHERE state IN ('Queued','Preparing','Reviewing','Publishing','Awaiting approval','Waiting','Trial ready','Blocked','Interrupted')
-         AND (EXISTS(SELECT 1 FROM drafts WHERE run=runs.id) OR EXISTS(SELECT 1 FROM step_info WHERE run_id=runs.id AND agent='proposal'));
+         AND (EXISTS(SELECT 1 FROM drafts WHERE run=runs.id) OR EXISTS(SELECT 1 FROM step_info WHERE run_id=runs.id AND type='proposal'));
      DELETE FROM problems WHERE code='draft-access' OR code LIKE 'publication-%' OR code LIKE 'proposal-%';";
 
 /// What an agent does on GitHub besides reading. Nothing else decides it: the
@@ -543,7 +543,7 @@ mod tests {
              INSERT INTO proposals(run,repo,number,sha,branch,target,stage,tip,remote) VALUES
                (20,'org/a',5,'old','mergeyard/old-draft','main','Done','t20',50),
                (21,'org/a',6,'old','mergeyard/old-push','feature','Done','t21',6);
-             INSERT INTO workflows VALUES('org/a',9,'{\"steps\":[{\"id\":\"p\",\"agent\":\"proposal\",\"pushToBranch\":true}]}');
+             INSERT INTO workflows VALUES('org/a',9,'{\"steps\":[{\"id\":\"p\",\"type\":\"proposal\",\"pushToBranch\":true}]}');
              INSERT INTO bindings(run,workflow,step) VALUES(21,9,'p');
              INSERT INTO drafts VALUES(22,'[]');",
         )

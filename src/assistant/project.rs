@@ -27,10 +27,6 @@ pub enum Operation {
         #[serde(default)]
         clear: bool,
     },
-    PrepareEnvironment {
-        #[serde(default)]
-        note: String,
-    },
     StepTrial {
         #[serde(default)]
         number: u32,
@@ -289,21 +285,6 @@ impl Operation {
                     return Err(missing());
                 }
                 Some(revision + 1)
-            }
-            Self::PrepareEnvironment { note } => {
-                impact.separate("Runs Claude Code on the project's computer.");
-                let version = tx
-                    .query_row(
-                        "SELECT version FROM environments WHERE repo=?",
-                        [repo],
-                        |r| r.get::<_, i64>(0),
-                    )
-                    .optional()?
-                    .unwrap_or(0);
-                impact.dependencies.push(format!("environment/{version}"));
-                impact.warnings.push("Claude Code builds and tests the default branch on the project's computer, with that user's account and Claude sign-in, and saves the test script that worked. Your repository stays unchanged.".into());
-                let id = Store::prepare_in(tx, repo, note)?;
-                return Ok((format!("run:{id}"), None));
             }
             Self::StepTrial { number, step } => {
                 impact.separate("Runs a workflow step on a pull request.");

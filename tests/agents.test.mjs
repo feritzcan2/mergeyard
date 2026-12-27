@@ -96,7 +96,6 @@ test("P21B — shared edits atomically refresh two current graphs and preserve t
   });
   const api = await server(t, {
     MERGEYARD_FIXTURE_URL: "http://127.0.0.1:" + mock.address().port,
-    MERGEYARD_NEW_RELIC_KEY: "fixture",
   });
   const cookie = (await api.post("/api/v1/pair", { code: api.code })).headers
     .get("set-cookie")
@@ -125,7 +124,7 @@ test("P21B — shared edits atomically refresh two current graphs and preserve t
   const [{ id }] = (await snapshot()).agents;
   const step = {
     id: "check",
-    agent: "read",
+    type: "read",
     actor: id,
     name: "Review",
     instructions: "First task",
@@ -139,7 +138,7 @@ test("P21B — shared edits atomically refresh two current graphs and preserve t
         ? { ...step, id: "next", instructions: "Performance" }
         : {
             id: "next",
-            agent: "write",
+            type: "write",
             name: "Draft",
             actor: id,
             instructions: "Fix",
@@ -242,8 +241,8 @@ test("P21B — local targets stay local when shared settings change", async (t) 
   const step = {
     name: "Build",
     id: "build",
-    agent: "dotnet",
-    project: "example.csproj",
+    type: "command",
+    instructions: "npm run build",
   };
   await send("profiles", { name: "Build", version: 0, step });
   for (const repo of ["org/first", "org/second"]) {
@@ -256,7 +255,7 @@ test("P21B — local targets stay local when shared settings change", async (t) 
         steps: [
           {
             ...step,
-            project: repo + ".csproj",
+            name: repo,
             origin: { name: "Build", version: 1, linked: true },
           },
         ],
@@ -267,7 +266,7 @@ test("P21B — local targets stay local when shared settings change", async (t) 
     await approveDefinition(api, cookie, "savedStep", {
       name: "Build",
       version: 1,
-      step: { ...step, project: "new.csproj", exclusive: true },
+      step: { ...step, instructions: "npm run all", exclusive: true },
     }),
     204,
   );
@@ -277,7 +276,8 @@ test("P21B — local targets stay local when shared settings change", async (t) 
   assert.equal(s.projects.length, 2);
   for (const p of s.projects) {
     const [local] = JSON.parse(p.graph).steps;
-    assert.equal(local.project, p.repo + ".csproj");
+    assert.equal(local.name, p.repo);
+    assert.equal(local.instructions, "npm run all");
     assert(local.exclusive);
     assert.equal(local.origin.version, 2);
   }
@@ -315,7 +315,7 @@ test("a coding step needs an agent and sensible limits, but no permission of its
             {
               id: "w",
               name: "Build it",
-              agent: "write",
+              type: "write",
               instructions: "Do the work",
               ...step,
             },
@@ -341,7 +341,7 @@ test("a coding step needs an agent and sensible limits, but no permission of its
 
 test("P21C — one agent supplies four task prompts, credentials never appear in preview", async (t) => {
   const api = await server(t, {
-    MERGEYARD_NEW_RELIC_KEY: "fixture-private-value",
+    MERGEYARD_SLACK_APP_TOKEN: "fixture-private-value",
   });
   const cookie = (await api.post("/api/v1/pair", { code: api.code })).headers
     .get("set-cookie")
@@ -377,7 +377,7 @@ test("P21C — one agent supplies four task prompts, credentials never appear in
     instructions,
     criteria: "Criteria " + i,
     actor,
-    agent: writes ? "write" : "read",
+    type: writes ? "write" : "read",
     yes: i < 3 ? "work" + (i + 1) : null,
   }));
   const flow = { entry: "work0", steps };
@@ -408,7 +408,7 @@ test("P21C — one agent supplies four task prompts, credentials never appear in
           step.criteria,
       ),
     );
-    const writes = step.agent === "write";
+    const writes = step.type === "write";
     assert.equal(/open one draft pull request/.test(view.system), writes);
     if (writes) assert(JSON.parse(view.content).pullRequest);
     else assert.match(view.content, /PR diff/);

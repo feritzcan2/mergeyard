@@ -2,6 +2,7 @@ mod readers;
 use crate::{platform, workflow::outputs::Decision};
 use rusqlite::{Connection, OptionalExtension, params};
 use serde::Deserialize;
+use serde_json::Value;
 use std::sync::{Arc, Mutex};
 type Result<T> = rusqlite::Result<T>;
 #[derive(Clone)]
@@ -42,6 +43,74 @@ impl Job {
         }
     }
 }
+/// Earlier versions stored the type of a step as "agent" and had a step type
+/// for .NET tests with a project file.
+fn upgrade_step(step: &mut Value) -> bool {
+    let Some(fields) = step.as_object_mut() else {
+        return false;
+    };
+    let kind = fields.remove("agent");
+    let project = fields.remove("project");
+    let changed = kind.is_some() || project.is_some();
+    if let Some(kind) = kind {
+        fields.insert("type".into(), kind);
+    }
+    if fields.get("type").is_some_and(|kind| kind == "dotnet") {
+        // The path was checked when it was saved and contains no quote.
+        let target = match project.as_ref().and_then(Value::as_str) {
+            Some(path) if !path.is_empty() => format!(" '{path}'"),
+            _ => String::new(),
+        };
+        fields.insert("type".into(), "command".into());
+        fields.insert(
+            "instructions".into(),
+            format!("dotnet build{target} || exit 1\ndotnet test{target} --no-build || exit 10")
+                .into(),
+        );
+        // A shared step would replace the project file of this one.
+        fields.remove("origin");
+        return true;
+    }
+    changed
+}
+fn upgrade_steps(db: &Connection) -> Result<()> {
+    let tx = db.unchecked_transaction()?;
+    // It would replace the previous version of each saved step. It is created
+    // again with the other triggers.
+    tx.execute_batch("DROP TRIGGER IF EXISTS remember_step")?;
+    for table in ["workflows", "subflows", "profiles", "library_previous"] {
+        if !tx.query_row(
+            "SELECT EXISTS(SELECT 1 FROM sqlite_master WHERE type='table' AND name=?)",
+            [table],
+            |r| r.get::<_, bool>(0),
+        )? {
+            continue;
+        }
+        let rows = tx
+            .prepare(&format!(
+                "SELECT rowid,body FROM {table} WHERE body IS NOT NULL"
+            ))?
+            .query_map([], |r| Ok((r.get::<_, i64>(0)?, r.get::<_, String>(1)?)))?
+            .collect::<Result<Vec<_>>>()?;
+        for (row, body) in rows {
+            // An unreadable definition stays as it is and is reported where it is used.
+            let Ok(mut body) = serde_json::from_str::<Value>(&body) else {
+                continue;
+            };
+            let changed = match body.get_mut("steps").and_then(Value::as_array_mut) {
+                Some(steps) => steps.iter_mut().fold(false, |any, s| upgrade_step(s) | any),
+                None => upgrade_step(&mut body),
+            };
+            if changed {
+                tx.execute(
+                    &format!("UPDATE {table} SET body=? WHERE rowid=?"),
+                    params![body.to_string(), row],
+                )?;
+            }
+        }
+    }
+    tx.commit()
+}
 impl Store {
     pub fn open() -> Result<Self> {
         let db = Connection::open(platform::home().join("mergeyard.db"))?;
@@ -55,6 +124,7 @@ impl Store {
         if application != 0 || version > 1 {
             return Err(rusqlite::Error::InvalidQuery);
         }
+        upgrade_steps(&db)?;
         db.execute_batch("PRAGMA journal_mode=WAL; PRAGMA synchronous=FULL; PRAGMA foreign_keys=ON;
           CREATE TABLE IF NOT EXISTS projects(repo TEXT PRIMARY KEY, publish INTEGER NOT NULL DEFAULT 0);
           CREATE TABLE IF NOT EXISTS runs(id INTEGER PRIMARY KEY, repo TEXT NOT NULL REFERENCES projects, number INTEGER NOT NULL, request TEXT UNIQUE NOT NULL, sha TEXT, title TEXT, state TEXT NOT NULL, result TEXT, created INTEGER NOT NULL DEFAULT(unixepoch()), updated INTEGER NOT NULL DEFAULT(unixepoch()));
@@ -164,7 +234,7 @@ impl Store {
           CREATE TABLE IF NOT EXISTS connection_log(device TEXT,key TEXT,removed INTEGER,created INTEGER DEFAULT(unixepoch()));
           CREATE TABLE IF NOT EXISTS senders(run INTEGER PRIMARY KEY REFERENCES runs,actor INTEGER NOT NULL);
           DROP VIEW IF EXISTS step_info;
-          CREATE VIEW step_info AS SELECT b.run AS run_id,b.workflow,b.step,json_extract(j.value,'$.agent') AS agent,json_extract(j.value,'$.name') AS label,coalesce(json_extract(j.value,'$.pushToBranch'),0) AS push FROM bindings b JOIN runs r ON r.id=b.run JOIN workflows w ON w.repo=r.repo AND w.version=b.workflow JOIN json_each(w.body,'$.steps') j ON json_extract(j.value,'$.id')=b.step;
+          CREATE VIEW step_info AS SELECT b.run AS run_id,b.workflow,b.step,json_extract(j.value,'$.type') AS type,json_extract(j.value,'$.name') AS label,coalesce(json_extract(j.value,'$.pushToBranch'),0) AS push,json_extract(j.value,'$.labels') AS labels FROM bindings b JOIN runs r ON r.id=b.run JOIN workflows w ON w.repo=r.repo AND w.version=b.workflow JOIN json_each(w.body,'$.steps') j ON json_extract(j.value,'$.id')=b.step;
           CREATE TABLE IF NOT EXISTS events(seq INTEGER PRIMARY KEY AUTOINCREMENT,run INTEGER,created INTEGER NOT NULL DEFAULT(unixepoch()));
           CREATE TRIGGER IF NOT EXISTS added AFTER INSERT ON runs BEGIN INSERT INTO events(run) VALUES(new.id); END;
           CREATE TRIGGER IF NOT EXISTS changed AFTER UPDATE ON runs BEGIN INSERT INTO events(run) VALUES(new.id); END;
@@ -180,7 +250,7 @@ impl Store {
            WHERE state IN ('Queued','Preparing','Reviewing') AND id IN(SELECT run FROM manual_chains);
           UPDATE runs SET state='Waiting' WHERE state IN ('Preparing','Reviewing') AND id IN(SELECT run FROM checks);
           UPDATE runs SET state='Queued' WHERE state IN ('Preparing','Reviewing') AND id IN (SELECT run FROM automatic)
-            AND id NOT IN (SELECT run FROM commands WHERE run NOT IN (SELECT run_id FROM step_info WHERE agent='read'));
+            AND id NOT IN (SELECT run FROM commands WHERE run NOT IN (SELECT run_id FROM step_info WHERE type='read'));
            UPDATE runs SET state='Interrupted',result='The server restarted during the work. Start it again.' WHERE state IN ('Preparing','Reviewing');")?;
         db.execute_batch(
             "BEGIN IMMEDIATE;
@@ -189,7 +259,7 @@ impl Store {
           -- Earlier versions previewed commands without network access. Such a
           -- result must not decide a workflow, so run those commands again.
           UPDATE runs SET state='Queued',result=NULL WHERE state='Trial ready'
-            AND id IN(SELECT run_id FROM step_info WHERE agent='command')
+            AND id IN(SELECT run_id FROM step_info WHERE type='command')
             AND NOT EXISTS(SELECT 1 FROM runner_metrics WHERE name='online-commands');
           INSERT OR IGNORE INTO runner_metrics VALUES('online-commands');
           COMMIT;",
@@ -202,8 +272,14 @@ impl Store {
         )? {
             db.execute_batch(include_str!("runner/migrate.sql"))?;
         }
-        db.execute_batch(crate::runner::environment::TABLES)?;
         db.execute_batch(crate::runner::TABLES)?;
+        if db.query_row(
+            "SELECT EXISTS(SELECT 1 FROM sqlite_master WHERE name='environments')",
+            [],
+            |r| r.get::<_, bool>(0),
+        )? {
+            db.execute_batch(include_str!("runner/checks.sql"))?;
+        }
         db.execute_batch(crate::computers::TABLES)?;
         db.execute_batch(crate::published::TABLES)?;
         db.execute_batch(crate::agents::TABLES)?;
@@ -428,5 +504,47 @@ impl Store {
     #[cfg(test)]
     pub(crate) fn snapshot(&self, viewer_repo: Option<&str>) -> Result<serde_json::Value> {
         self.read(|db| crate::api::view::dashboard(db, viewer_repo, None))
+    }
+}
+
+#[cfg(test)]
+mod step_type_tests {
+    use super::*;
+    #[test]
+    fn stored_steps_are_upgraded_once_and_keep_everything_else() {
+        let db = Connection::open_in_memory().unwrap();
+        let step = r#"{"id":"a","agent":"read","name":"The \"agent\":\"read\" step","publish":true,"outputs":{"agent":"string"}}"#;
+        let flow = format!(
+            r#"{{"entry":"a","steps":[{step},{{"id":"b","agent":"wait","delayMinutes":3}},{{"id":"c","agent":"dotnet","project":"src/a.csproj","instructions":"","origin":{{"linked":true,"name":"T","version":1}}}}]}}"#
+        );
+        db.execute_batch(
+            "CREATE TABLE workflows(body TEXT); CREATE TABLE subflows(body TEXT);
+             CREATE TABLE profiles(body TEXT); CREATE TABLE library_previous(body TEXT);
+             INSERT INTO subflows VALUES(NULL),('unreadable');
+             INSERT INTO library_previous VALUES('{\"model\":\"m\"}');",
+        )
+        .unwrap();
+        db.execute("INSERT INTO workflows VALUES(?)", [&flow])
+            .unwrap();
+        db.execute("INSERT INTO profiles VALUES(?)", [step])
+            .unwrap();
+        // The second start finds nothing to do.
+        for _ in 0..2 {
+            upgrade_steps(&db).unwrap();
+            let body = |table: &str| -> serde_json::Value {
+                let text: String = db
+                    .query_row(&format!("SELECT body FROM {table}"), [], |r| r.get(0))
+                    .unwrap();
+                serde_json::from_str(&text).unwrap()
+            };
+            let named = serde_json::json!({"id":"a","type":"read","name":"The \"agent\":\"read\" step",
+                "publish":true,"outputs":{"agent":"string"}});
+            assert_eq!(body("profiles"), named);
+            assert_eq!(
+                body("workflows"),
+                serde_json::json!({"entry":"a","steps":[named,{"id":"b","type":"wait","delayMinutes":3},{"id":"c","type":"command","instructions":"dotnet build 'src/a.csproj' || exit 1\ndotnet test 'src/a.csproj' --no-build || exit 10"}]})
+            );
+            assert_eq!(body("library_previous"), serde_json::json!({"model":"m"}));
+        }
     }
 }

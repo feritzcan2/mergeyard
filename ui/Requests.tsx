@@ -1,5 +1,5 @@
 import { count } from "./ServerConnections";
-import { requestText } from "./RequestLane";
+import { requestText, type Request } from "./RequestLane";
 import { stateText } from "./RunChain";
 import { Empty } from "./Shell";
 
@@ -77,8 +77,65 @@ type Props = Intake & {
     state: string;
   }[];
   openRun: (id: number) => void;
+  openRequest: (id: number) => void;
 };
 const over = ["Superseded", "Cancelled", "Done", "Skipped"];
+/** The steps after the definition, and why they do not go on. */
+export function requestWork<
+  T extends { repo: string; number: number; state: string },
+>(r: Request, runs: T[], problems: Props["problems"]) {
+  const own = runs.filter((x) => x.repo === r.repo && x.number === -r.id);
+  const last = own.at(0);
+  const stopped =
+    !!last &&
+    !r.pull &&
+    ["Superseded", "Cancelled"].includes(last.state) &&
+    own.every((x) => over.includes(x.state));
+  return {
+    last,
+    problem: problems.find(
+      (p) => p.repo === r.repo && p.code === "slack-request-" + r.id,
+    ),
+    held: r.work === "Blocked" || (r.work === "Started" && stopped),
+  };
+}
+/** What an administrator can do about a request that does not go on. */
+export function RequestActions({
+  request: r,
+  held,
+  busy,
+  retry,
+}: Pick<Props, "busy" | "retry"> & { request: Request; held: boolean }) {
+  return (
+    <>
+      {r.state === "Missing" && (
+        <button
+          disabled={busy}
+          onClick={() => {
+            if (
+              confirm(
+                "Check Slack before resending. Even a complete history search can miss a deleted or delayed reply. Send again if still missing?",
+              )
+            )
+              retry(r.id, r.revision, true);
+          }}
+        >
+          Authorize resend
+        </button>
+      )}
+      {["Blocked", "Uncertain", "Missing"].includes(r.state) && (
+        <button disabled={busy} onClick={() => retry(r.id, r.revision)}>
+          {r.state === "Blocked" ? "Retry agent" : "Check delivery"}
+        </button>
+      )}
+      {held && (
+        <button disabled={busy} onClick={() => retry(r.id, r.revision)}>
+          Start work
+        </button>
+      )}
+    </>
+  );
+}
 export function Requests({
   slack,
   links = [],
@@ -90,6 +147,7 @@ export function Requests({
   retry,
   runs,
   openRun,
+  openRequest,
 }: Props) {
   const name = slackNames(names);
   const open = [
@@ -125,19 +183,9 @@ export function Requests({
         </Empty>
       )}
       {requests.map((r) => {
-        const own = runs.filter((x) => x.repo === r.repo && x.number === -r.id);
-        const last = own.at(0);
-        const stopped =
-          !!last &&
-          !r.pull &&
-          ["Superseded", "Cancelled"].includes(last.state) &&
-          own.every((x) => over.includes(x.state));
-        const problem = problems.find(
-          (p) => p.repo === r.repo && p.code === "slack-request-" + r.id,
-        );
-        const held = r.work === "Blocked" || (r.work === "Started" && stopped);
+        const { last, held, problem } = requestWork(r, runs, problems);
         return (
-          <article key={r.id} id={"request-" + r.id} tabIndex={-1}>
+          <article key={r.id}>
             <div>
               <small>
                 {r.repo} · {name.channel(r.channel)} · {name.person(r.author)}
@@ -176,31 +224,8 @@ export function Requests({
               {problem && <p>{problem.detail}</p>}
             </div>
             <span>{requestText(r, links, problems)}</span>
-            {r.state === "Missing" && (
-              <button
-                disabled={busy}
-                onClick={() => {
-                  if (
-                    confirm(
-                      "Check Slack before resending. Even a complete history search can miss a deleted or delayed reply. Send again if still missing?",
-                    )
-                  )
-                    retry(r.id, r.revision, true);
-                }}
-              >
-                Authorize resend
-              </button>
-            )}
-            {["Blocked", "Uncertain", "Missing"].includes(r.state) && (
-              <button disabled={busy} onClick={() => retry(r.id, r.revision)}>
-                {r.state === "Blocked" ? "Retry agent" : "Check delivery"}
-              </button>
-            )}
-            {held && (
-              <button disabled={busy} onClick={() => retry(r.id, r.revision)}>
-                Start work
-              </button>
-            )}
+            <button onClick={() => openRequest(r.id)}>Open</button>
+            <RequestActions request={r} held={held} busy={busy} retry={retry} />
           </article>
         );
       })}

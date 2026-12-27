@@ -60,7 +60,7 @@ test("Assistant builds review, fix, test and push after correcting a refused pla
             {
               id: "review",
               name: "Review",
-              agent: "read",
+              type: "read",
               actor: "PR Reviewer",
               instructions: "Review the PR",
               yes: null,
@@ -69,7 +69,7 @@ test("Assistant builds review, fix, test and push after correcting a refused pla
             {
               id: "fix",
               name: "Fix",
-              agent: "write",
+              type: "write",
               actor: "PR Fixer",
               instructions: "Fix the findings",
               pushToBranch: true,
@@ -78,21 +78,20 @@ test("Assistant builds review, fix, test and push after correcting a refused pla
             {
               id: "test",
               name: "Test",
-              agent: "command",
+              type: "command",
               instructions: "cargo test || exit 10",
               retry: { target: "fix", limit: 2 },
             },
           ],
         },
       },
-      { kind: "project", operation: { type: "prepareEnvironment" } },
     ],
   });
   const answers = [plan({ rights: "all" }), plan({})];
   api.responses.set("Build it", () => answers.shift());
   const { preview } = await api.ask(repo, "Build it");
   assert.equal(api.requests.length, 2);
-  assert.match(api.requests[1].messages[1].content, /Edit 1 of 4.*rights/);
+  assert.match(api.requests[1].messages[1].content, /Edit 1 of 3.*rights/);
   let last = preview;
   while (last) {
     const response = await api.post(
@@ -110,7 +109,6 @@ test("Assistant builds review, fix, test and push after correcting a refused pla
     ["claude", "claude", null],
   );
   assert.equal(steps[1].pushToBranch, true);
-  assert.equal(api.sql("SELECT count(*) FROM preparations"), "1");
 });
 
 test("The default agent fills in what an agent and Assistant do not choose", async (t) => {

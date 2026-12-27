@@ -219,7 +219,7 @@ fn instantiate(mut flow: Flow, link: &Link) -> Result<Vec<Step>> {
             ));
         }
         let terminal = internal.contains(&step.id)
-            || matches!(step.agent, StepKind::Parallel | StepKind::Notify);
+            || matches!(step.kind, StepKind::Parallel | StepKind::Notify);
         for id in step.branches.iter_mut().chain(&mut step.join) {
             *id = rename(id);
         }
@@ -231,7 +231,7 @@ fn instantiate(mut flow: Flow, link: &Link) -> Result<Vec<Step>> {
         }
         if let Some(target) = &mut step.no {
             *target = rename(target);
-        } else if !terminal && step.agent != StepKind::Wait {
+        } else if !terminal && step.kind != StepKind::Wait {
             step.no.clone_from(&link.no);
             used_no = true;
         }
@@ -247,7 +247,7 @@ fn instantiate(mut flow: Flow, link: &Link) -> Result<Vec<Step>> {
             *source = rename(source);
         }
         if entry {
-            if !link.inputs.is_empty() && !matches!(step.agent, StepKind::Read | StepKind::Write) {
+            if !link.inputs.is_empty() && !matches!(step.kind, StepKind::Read | StepKind::Write) {
                 return Err(Problem::invalid(
                     "Only a subflow with an AI entry step can accept previous results.",
                 ));
@@ -508,7 +508,7 @@ mod tests {
             CREATE TABLE IF NOT EXISTS subflows(name TEXT PRIMARY KEY, version INTEGER NOT NULL, body TEXT);
             INSERT INTO projects(repo) VALUES('org/a'),('org/b');
             INSERT INTO agents VALUES('acct','Initial agent',1,'{"model":"fixture","expertise":"Inspect","draftPaths":[]}');
-            INSERT INTO profiles VALUES('Classify',1,'{"id":"profile","name":"Classify","agent":"read","actor":"acct","instructions":"Initial task","outputs":{"x":"number"}}');
+            INSERT INTO profiles VALUES('Classify',1,'{"id":"profile","name":"Classify","type":"read","actor":"acct","instructions":"Initial task","outputs":{"x":"number"}}');
         "#).unwrap();
         db
     }
@@ -516,13 +516,13 @@ mod tests {
     fn template() -> Flow {
         // Put the entry last so expansion cannot depend on the serialized order.
         serde_json::from_value(json!({"entry":"start","steps":[
-            {"id":"details","name":"Detail","actor":"acct","agent":"read","inputs":["start"],"yes":"gate","no":"gate"},
-            {"id":"gate","name":"Gate","agent":"condition","retry":{"target":"details","limit":1},
+            {"id":"details","name":"Detail","actor":"acct","type":"read","inputs":["start"],"yes":"gate","no":"gate"},
+            {"id":"gate","name":"Gate","type":"condition","retry":{"target":"details","limit":1},
              "condition":{"mode":"all","rules":[
                 {"field":"output","step":"start","key":"x","op":"gt","value":2},
                 {"field":"outcome","step":"details","op":"equals","value":"yes"}
              ]}},
-            {"id":"start","name":"Measure","agent":"read","actor":"acct","outputs":{"x":"number"},
+            {"id":"start","name":"Measure","type":"read","actor":"acct","outputs":{"x":"number"},
              "origin":{"linked":true,"name":"Classify","version":1},"yes":"details"}
         ]})).unwrap()
     }
@@ -544,9 +544,9 @@ mod tests {
 
     fn caller(db: &Connection, dependent: bool) -> Flow {
         let mut flow: Flow = serde_json::from_value(json!({"entry":"seed","steps":[
-            {"id":"seed","name":"Seed","agent":"read","actor":"acct","yes":"call"},
-            {"id":"good","name":"Continue","agent":"read","actor":"acct"},
-            {"id":"bad","name":"Stop","agent":"approval","instructions":"Inspect?"}
+            {"id":"seed","name":"Seed","type":"read","actor":"acct","yes":"call"},
+            {"id":"good","name":"Continue","type":"read","actor":"acct"},
+            {"id":"bad","name":"Stop","type":"approval","instructions":"Inspect?"}
         ]}))
         .unwrap();
         if dependent {
@@ -656,7 +656,7 @@ mod tests {
         tx.commit().unwrap();
         // Removing the details member leaves A valid but breaks B's selected input.
         let shorter: Flow = serde_json::from_value(json!({"entry":"only","steps":[
-            {"name":"Only","id":"only","agent":"read","actor":"acct"}
+            {"name":"Only","id":"only","type":"read","actor":"acct"}
         ]}))
         .unwrap();
         fail(edit(&mut db, 1, Some(shorter)), StatusCode::CONFLICT);
@@ -667,7 +667,7 @@ mod tests {
 
         let mut longer = template();
         longer.steps.last_mut().unwrap().yes = Some("pause".into());
-        longer.steps.push(serde_json::from_value(json!({"id":"pause","name":"Brief wait","agent":"wait","delayMinutes":1,"yes":"details"})).unwrap());
+        longer.steps.push(serde_json::from_value(json!({"id":"pause","name":"Brief wait","type":"wait","delayMinutes":1,"yes":"details"})).unwrap());
         let impact = ok(edit(&mut db, 1, Some(longer)));
         assert_eq!(impact.projects.len(), 2);
         for repo in ["org/a", "org/b"] {
@@ -761,7 +761,7 @@ mod tests {
         ok(edit(&mut db, 0, Some(flow.clone())));
         assert_eq!(ok(definition(&db, "Check")).0, 3);
         fail(edit(&mut db, 1, Some(flow)), StatusCode::CONFLICT);
-        let timer = serde_json::from_value(json!({"entry":"pause","steps":[{"id":"pause","agent":"wait","name":"Pause","delayMinutes":1}]})).unwrap();
+        let timer = serde_json::from_value(json!({"entry":"pause","steps":[{"id":"pause","type":"wait","name":"Pause","delayMinutes":1}]})).unwrap();
         ok(edit(&mut db, 3, Some(timer)));
         fail(
             expand(&db, "Check", "c", None, Some("outside".into()), vec![]),
@@ -778,7 +778,7 @@ mod tests {
         let store = db();
         let mut db = store.0.lock().unwrap();
         let read: Flow = serde_json::from_value(json!({"entry":"review","steps":[
-            {"id":"review","name":"Review","agent":"read","actor":"acct"}
+            {"id":"review","name":"Review","type":"read","actor":"acct"}
         ]}))
         .unwrap();
         ok(edit(&mut db, 0, Some(read.clone())));

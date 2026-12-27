@@ -30,7 +30,7 @@ test("P08 — stored keys survive restart but never enter snapshots, trial uses 
   t.after(() => mock.close());
   let api = await server(t, {
     MERGEYARD_FIXTURE_URL: "http://127.0.0.1:" + mock.address().port,
-    MERGEYARD_NEW_RELIC_KEY: "from-environment",
+    MERGEYARD_SLACK_APP_TOKEN: "from-environment",
   });
   const cookie = (await api.post("/api/v1/pair", { code: api.code })).headers
     .get("set-cookie")
@@ -40,7 +40,7 @@ test("P08 — stored keys survive restart but never enter snapshots, trial uses 
       (await api.post("/api/v1/connections", { key, value }, cookie)).status,
       status,
     );
-  await set("MERGEYARD_NEW_RELIC_KEY", "change", 409);
+  await set("MERGEYARD_SLACK_APP_TOKEN", "change", 409);
   await set("MERGEYARD_ANTHROPIC_KEY", "change", 400);
   await set("MERGEYARD_FIXTURE_URL", "x", 400);
   await set("../outside", "x", 400);
@@ -72,7 +72,7 @@ test("P08 — stored keys survive restart but never enter snapshots, trial uses 
     [
       "MERGEYARD_GITHUB_TOKEN",
       "MERGEYARD_GITHUB_WRITE_TOKEN",
-      "MERGEYARD_NEW_RELIC_KEY",
+      "MERGEYARD_SLACK_APP_TOKEN",
     ],
   );
   assert.deepEqual(
@@ -80,7 +80,7 @@ test("P08 — stored keys survive restart but never enter snapshots, trial uses 
       .filter((c) => !c.configured)
       .map((c) => c.key)
       .sort(),
-    ["MERGEYARD_SLACK_APP_TOKEN", "MERGEYARD_SLACK_BOT_TOKEN"],
+    ["MERGEYARD_SLACK_BOT_TOKEN"],
   );
   assert.equal(
     (
@@ -138,13 +138,12 @@ test("Connections — a value is tried before it replaces the saved one, and its
   const READ = "MERGEYARD_GITHUB_TOKEN",
     WRITE = "MERGEYARD_GITHUB_WRITE_TOKEN",
     APP = "MERGEYARD_SLACK_APP_TOKEN",
-    BOT = "MERGEYARD_SLACK_BOT_TOKEN",
-    RELIC = "MERGEYARD_NEW_RELIC_KEY";
+    BOT = "MERGEYARD_SLACK_BOT_TOKEN";
 
   await check("other", {}, 400);
   await check("anthropic", {}, 400);
   await check("github", {}, 400);
-  await check("github", { [RELIC]: "good-key" }, 400);
+  await check("github", { [BOT]: "good-bot" }, 400);
   await check("github", { [READ]: "has space" }, 400);
   await check("slack", { [APP]: "good-app" }, 400);
   assert.deepEqual(mock.calls, []);
@@ -188,13 +187,6 @@ test("Connections — a value is tried before it replaces the saved one, and its
   await check("slack", { [APP]: "good-app", [BOT]: "good-bot" });
   assert.equal((await checks()).slack.detail, "Tokens accepted for Acme");
 
-  assert.equal(
-    (await check("newrelic", { [RELIC]: "bad-relic" })).state,
-    "rejected",
-  );
-  await check("newrelic", { [RELIC]: "good-relic" });
-  assert.match((await checks()).newrelic.detail, /2 accounts/);
-
   // Saved credentials that stop working are reported and kept.
   mock.revoked = true;
   await check("github");
@@ -212,6 +204,6 @@ test("Connections — a value is tried before it replaces the saved one, and its
   for (const call of mock.calls)
     assert.match(
       call,
-      /^(GET \/(user|repos\/)|POST \/(graphql|api\/(auth\.test|apps\.connections\.open))$)/,
+      /^(GET \/(user|repos\/)|POST \/api\/(auth\.test|apps\.connections\.open)$)/,
     );
 });

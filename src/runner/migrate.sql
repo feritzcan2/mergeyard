@@ -10,7 +10,7 @@ INSERT INTO asks SELECT id FROM runs WHERE state IN ('Queued','Blocked','Interru
     AND id NOT IN (SELECT run FROM bindings) AND id NOT IN (SELECT run FROM commands);
 INSERT INTO commands SELECT run,0 FROM asks;
 INSERT OR IGNORE INTO commands SELECT run_id,0 FROM step_info JOIN runs ON id=run_id
-    WHERE agent='read' AND state IN ('Queued','Blocked','Interrupted');
+    WHERE type='read' AND state IN ('Queued','Blocked','Interrupted');
 DELETE FROM problems WHERE code IN ('runner-docker','runner-host','runner-capacity','runner-quarantine','subscription-claude','subscription-codex');
 -- Reviews no longer use an account of this Mac. Its owner agreed to one
 -- workflow and account only, so automation starts again by hand.

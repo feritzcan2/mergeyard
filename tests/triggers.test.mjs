@@ -7,7 +7,7 @@ const repo = "org/releases";
 const decide = (id) => ({
   id,
   name: id,
-  agent: "approval",
+  type: "approval",
   instructions: "Continue?",
 });
 const merge = (branch, entry) => ({ branch, entry });
@@ -142,7 +142,7 @@ test("P24B · append and remove a single merge trigger, keep the old branch, rej
   const outcome = {
     id: "decide",
     name: "result",
-    agent: "condition",
+    type: "condition",
     condition: {
       mode: "any",
       rules: [{ field: "outcome", step: "yes", op: "equals", value: "yes" }],
@@ -165,7 +165,7 @@ test("P24B · append and remove a single merge trigger, keep the old branch, rej
       merged: [flow.merged, merge("beta", "dm")],
       steps: [
         step,
-        { agent: "notify", id: "dm", name: "Message", instructions: "Ready" },
+        { type: "notify", id: "dm", name: "Message", instructions: "Ready" },
       ],
     },
   ])

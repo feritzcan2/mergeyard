@@ -17,7 +17,7 @@ const branches = ["security", "performance", "quality"];
 const read = (id) => ({
   id,
   name: id,
-  agent: "read",
+  type: "read",
   actor: agent.name,
   instructions: "Review " + id,
 });
@@ -38,7 +38,7 @@ const subflow = {
       {
         id: "fork",
         name: "Reviews",
-        agent: "parallel",
+        type: "parallel",
         branches,
         join: "summary",
       },
@@ -53,7 +53,7 @@ const subflow = {
       {
         id: "high",
         name: "High risk?",
-        agent: "condition",
+        type: "condition",
         condition: { mode: "all", rules: [rule] },
       },
     ],
@@ -68,7 +68,7 @@ const workflow = {
       {
         id: "human",
         name: "Owner",
-        agent: "approval",
+        type: "approval",
         instructions: "Continue?",
       },
     ],
@@ -198,7 +198,7 @@ test("P25 · one Assistant message resolves a shared parallel risk check and its
     check__high: condition,
     human,
   } = steps;
-  assert.equal(fork.agent, "parallel");
+  assert.equal(fork.type, "parallel");
   assert.deepEqual(fork.branches, ids);
   assert.equal(fork.join, summary.id);
   for (const source of saved.steps) {
@@ -214,7 +214,7 @@ test("P25 · one Assistant message resolves a shared parallel risk check and its
     assert.equal(step.publish, false);
     assert.equal(source.subflow, undefined);
     if (!branches.includes(source.id) && step !== summary) continue;
-    assert.equal(step.agent, "read");
+    assert.equal(step.type, "read");
     assert.equal(step.actor, actor.id);
     assert.equal(step.instructions, read(source.id).instructions);
     assert.deepEqual(step.identity, {
@@ -233,14 +233,14 @@ test("P25 · one Assistant message resolves a shared parallel risk check and its
   assert.deepEqual(summary.outputs, { risk: "number" });
   assert.equal(summary.yes, condition.id);
   assert.equal(summary.no, condition.id);
-  assert.equal(condition.agent, "condition");
+  assert.equal(condition.type, "condition");
   assert.deepEqual(condition.condition, {
     mode: "all",
     rules: [{ ...rule, step: summary.id, negate: false }],
   });
   assert.equal(condition.yes, human.id);
   assert.equal(condition.no, null);
-  assert.equal(human.agent, "approval");
+  assert.equal(human.type, "approval");
   assert.equal(human.subflow, undefined);
 });
 

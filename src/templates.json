@@ -42,7 +42,7 @@
       "name": "Code review",
       "about": "Reviews a change for defects.",
       "source": "OpenHands/extensions skills/code-review and plugins/pr-review",
-      "agent": "read",
+      "type": "read",
       "role": "Code reviewer",
       "instructions": "Review this change and decide whether it is safe to merge.\n\n1. Work out what the change is meant to do, and read the project's own rules for contributors and agents.\n2. Follow the changed data and control flow through its callers and consumers. Look for lost fields, duplicate work, stale state and missing cleanup.\n3. Check that existing behavior, stored data and public interfaces keep working.\n4. Check that the tests reach the changed behavior. Ask for a test only if you can name the behavior that is unproven.\n\nList the findings with the most serious first. End the report with the risk of this change, low, medium or high, and the reason in one sentence. If it is high, name what a person should look at. High risk alone is not a finding.",
       "criteria": "The change does what it is meant to do, and no proven defect in correctness, compatibility, security or cleanup remains."
@@ -51,7 +51,7 @@
       "name": "QA check",
       "about": "Runs the software and tries the change.",
       "source": "OpenHands/extensions skills/qa-changes",
-      "agent": "read",
+      "type": "read",
       "role": "QA tester",
       "instructions": "Check by using the software that this change does what it is meant to do.\n\n1. State the goal of the change in one sentence, and how a person reaches the changed behavior.\n2. Set up and start the project as its documentation describes.\n3. Try the changed behavior from start to finish, then one unusual case and one nearby behavior that must stay the same.\n4. For a bug fix, compare the result without the change to the result with it.\n\nIf the change has no behavior to try, such as text or a pure refactoring, check that the affected part still builds or renders and say so.\n\nFor each check, report the exact action, the result and what it shows. List separately what you could not check and why.",
       "criteria": "The changed behavior was really tried and works as intended, and nothing nearby broke. If the main behavior could not be tried, the answer is false."
@@ -60,7 +60,7 @@
       "name": "Security review",
       "about": "Looks for ways to misuse the change.",
       "source": "OpenHands/extensions skills/security",
-      "agent": "read",
+      "type": "read",
       "role": "Security reviewer",
       "instructions": "Review this change for security problems that it adds or makes worse.\n\nFind the entry points that the change touches and follow untrusted input to the place where it is used. Check permission, data exposure, secrets, sessions and unsafe defaults along the way. Compare with how the project protects similar code.\n\nFor each finding, describe who can use it, how, and what they gain. Mention an older problem only if this change makes it reachable, and mark it as older.",
       "criteria": "The change adds no realistic way to bypass permission, run or inject code, or expose data or secrets."
@@ -69,7 +69,7 @@
       "name": "Dependency review",
       "about": "Checks new and updated packages.",
       "source": "OpenHands/extensions skills/code-review, supply chain checklist",
-      "agent": "read",
+      "type": "read",
       "role": "Security reviewer",
       "instructions": "Review the dependencies that this change adds, updates, downgrades or replaces. Include lock files, build plugins, container images and pipeline actions. If there are none, say so and answer true.\n\nFor each one, check in the package registry and the source repository:\n- The exact version exists, is not withdrawn or deprecated, and has a matching release or tag.\n- When it was published. Treat a third-party version younger than seven days as a finding. Packages of the project's own organization are exempt from this waiting time.\n- For a new package, that it is the intended one and not a similar name, that it is maintained, and whether it runs install scripts or native code.\n- Known vulnerabilities in the selected version. Use the project's own audit tool if it is available.\n- Breaking changes between the old and new version that affect code in this project.\n\nCheck that the lock file matches the manifest. Name each package, both versions and what you found. State what you could not look up.",
       "criteria": "Every changed dependency is the intended package, is at least seven days old or from the project's own organization, has no known vulnerability that affects this project, and works with the existing code."
@@ -78,7 +78,7 @@
       "name": "Documentation check",
       "about": "Finds docs that a change made wrong.",
       "source": "multica-ai/multica Documentation check template",
-      "agent": "read",
+      "type": "read",
       "role": "Documentation writer",
       "instructions": "Check whether the documentation still matches the code after this change.\n\nLook for new or changed features, APIs, commands, options, defaults and setup steps. For each one, search the README, the guides, the references and the instructions for coding agents. Internal changes that no reader would notice need no documentation.\n\nFor each gap, name the document and the section, what is wrong or missing, and suggest the text to add or replace.",
       "criteria": "Everything that a user, operator or contributor needs to know about this change is documented, and no existing text became wrong."
@@ -87,7 +87,7 @@
       "name": "Check the fix",
       "about": "Checks that earlier findings are solved.",
       "source": "multica-ai/multica docs tutorial, second review pass",
-      "agent": "read",
+      "type": "read",
       "role": "Code reviewer",
       "instructions": "A coding agent changed the code to solve findings from an earlier review. Its result is in the previous step results.\n\nGo through the earlier findings one by one. For each, check the current code and say whether it is solved, still open or was wrong in the first place. Then review only the new changes for defects that they add. Do not raise new points about code that the fix did not touch.",
       "criteria": "Every valid earlier finding is solved, and the fix adds no new defect."
@@ -96,7 +96,7 @@
       "name": "Delivery brief",
       "about": "Prepares a short brief for the decision.",
       "source": "multica-ai/multica docs tutorial, delivery-brief skill",
-      "agent": "read",
+      "type": "read",
       "role": "Delivery lead",
       "instructions": "Write a brief for the person who decides about this change. Use the results of the previous steps and look at the change where they leave a question open.\n\n1. Outcome: one sentence that says whether the change is ready and why.\n2. What changed: two to four sentences in plain language.\n3. Checks: each check with its result, and what was not checked.\n4. For you to decide: a numbered list of the points that need human judgment. Write “None” if there are none.\n\nKeep the brief under 300 words.",
       "criteria": "The previous results contain no unsolved problem that should stop this change. Open points for human judgment do not make the answer false."
@@ -105,25 +105,25 @@
       "name": "Implement the request",
       "about": "Builds what was asked for, with tests.",
       "source": "multica-ai/multica docs tutorial, Engineer role and tdd skill",
-      "agent": "write",
+      "type": "write",
       "role": "Software engineer",
-      "instructions": "Implement the requested change completely.\n\n1. Read the request and turn it into a short list of results that can be checked.\n2. Look at how the project solves similar things, and choose the smallest design that fits.\n3. Write a failing test for the new behavior if the project has tests, then the code that makes it pass. Cover the failure cases that a user can reach.\n4. Update documentation that the change makes wrong.\n\nIf the request is too unclear to build, change nothing and list what is missing.",
+      "instructions": "Implement the requested change completely.\n\n1. Read the request and turn it into a short list of results that can be checked.\n2. Look at how the project solves similar things, and choose the smallest design that fits.\n3. Write a failing test for the new behavior if the project has tests, then the code that makes it pass. Cover the failure cases that a user can reach.\n4. Update documentation that the change makes wrong.\n5. Before you finish, build the project and run the tests that this change can affect. Report each command with its result, and say what you could not run.\n\nIf the request is too unclear to build, change nothing and list what is missing.",
       "criteria": "Every result in the request is implemented and covered by a check that passed, and nothing unrelated changed."
     },
     {
       "name": "Fix the findings",
       "about": "Solves problems that a step reported.",
       "source": "OpenHands/extensions skills/iterate",
-      "agent": "write",
+      "type": "write",
       "role": "Software engineer",
-      "instructions": "Solve the problems that the previous step reported.\n\nCheck each finding against the current code before you change anything. Fix the cause of every finding that is right, with the smallest change that restores the intended behavior. Add a test for a fixed defect if the project has tests. If a finding is wrong or needs a product decision, leave the code as it is and explain why.\n\nA failed check needs a diagnosis first. If it fails for a reason outside this change, say so and do not hide it with a workaround.\n\nIn the summary, list every finding with what you did about it.",
+      "instructions": "Solve the problems that the previous step reported.\n\nCheck each finding against the current code before you change anything. Fix the cause of every finding that is right, with the smallest change that restores the intended behavior. Add a test for a fixed defect if the project has tests. If a finding is wrong or needs a product decision, leave the code as it is and explain why.\n\nA failed check needs a diagnosis first. If it fails for a reason outside this change, say so and do not hide it with a workaround.\n\nBefore you finish, build the project and run the tests that this change can affect. Report each command with its result, and say what you could not run.\n\nIn the summary, list every finding with what you did about it.",
       "criteria": "Every finding is either fixed and checked, or answered with a reason based on the code."
     },
     {
       "name": "Simplify the change",
       "about": "Makes new code smaller and clearer.",
       "source": "OpenHands/extensions skills/code-simplifier",
-      "agent": "write",
+      "type": "write",
       "role": "Software engineer",
       "instructions": "Simplify the code that this change adds or edits, without changing what it does.\n\n- Reuse: replace new code that repeats an existing function, constant or pattern of the project. Extract shared code only if it removes real repetition.\n- Clarity: flatten deep nesting, use names that say what a thing is, and remove dead code, needless checks and wrappers with a single use.\n- Efficiency: remove repeated work, queries inside loops and resources that are never released, where the amount of data makes it matter.\n\nReadable code is better than fewer lines. Leave code outside this change alone. Run the related tests before and after your edits. If nothing is worth changing, change nothing and say so.",
       "criteria": "The code is easier to read or does less work, its behavior is the same and the related tests pass."
@@ -132,7 +132,7 @@
       "name": "Clean up comments",
       "about": "Removes comments that say nothing new.",
       "source": "OpenHands/extensions skills/comment-cleanup",
-      "agent": "write",
+      "type": "write",
       "role": "Software engineer",
       "instructions": "Clean up the comments in the files that this change touches. Change comments only, never code or formatting.\n\n- Delete comments that repeat what the next lines already say.\n- Delete stories about earlier versions, past changes and pull requests. Keep a fact that is still true and useful.\n- Shorten long comments to the reason that a reader needs.\n\nAlways keep documentation comments, license headers, comments that tools read, reasons, warnings, units, links to known problems, and TODO notes with an owner or a next step. Leave commented-out code and generated files alone. If you are not sure, keep the comment.\n\nBefore you finish, read the whole diff and undo every change outside a comment.",
       "criteria": "Only comments changed, and every remaining comment tells the reader something that the code does not."
@@ -141,7 +141,7 @@
       "name": "Update the documentation",
       "about": "Brings docs in line with a change.",
       "source": "OpenHands/extensions plugins/onboarding, setup-agents-md",
-      "agent": "write",
+      "type": "write",
       "role": "Documentation writer",
       "instructions": "Update the project's documentation so that it matches this change.\n\nEdit the existing README, guides, references and instructions for coding agents where the change makes them wrong or incomplete. Add a new document only if no existing one fits. Take commands, paths and options from the repository, and run a command before you document it if that is safe.\n\nDo not rewrite text that is still right, and do not change code. If nothing needs an update, change nothing and say so.",
       "criteria": "The documentation describes the changed behavior correctly, every command and path in the new text exists, and no code changed."
@@ -182,7 +182,7 @@
     },
     {
       "name": "Review and fix",
-      "about": "An agent fixes what the review finds and opens a draft PR. A second look and your checks follow.",
+      "about": "An agent fixes and tests what the review finds and opens a draft PR. A second look follows.",
       "source": "OpenHands/extensions skills/iterate",
       "trigger": "pull",
       "steps": [
@@ -203,17 +203,6 @@
           "name": "Check the fix",
           "template": "Check the fix",
           "inputs": ["review", "fix"],
-          "yes": "check",
-          "retry": {
-            "target": "fix",
-            "limit": 1
-          }
-        },
-        {
-          "id": "check",
-          "name": "Run checks",
-          "agent": "command",
-          "instructions": "@check",
           "retry": {
             "target": "fix",
             "limit": 1
@@ -230,7 +219,7 @@
         {
           "id": "checks",
           "name": "Check in parallel",
-          "agent": "parallel",
+          "type": "parallel",
           "branches": ["review", "security", "qa"],
           "join": "brief"
         },
@@ -260,7 +249,7 @@
         {
           "id": "decide",
           "name": "Sign off",
-          "agent": "approval",
+          "type": "approval",
           "instructions": "Is this change ready to merge? Read the delivery brief first."
         }
       ]
@@ -280,7 +269,7 @@
     },
     {
       "name": "Build Slack requests",
-      "about": "An agent builds an approved request and opens a draft PR. A review and your checks follow.",
+      "about": "An agent builds and tests a request and opens a draft PR. A review follows.",
       "source": "multica-ai/multica docs tutorial, squad",
       "trigger": "slack",
       "steps": [
@@ -295,20 +284,9 @@
           "name": "Code review",
           "template": "Code review",
           "inputs": ["build"],
-          "yes": "check",
           "retry": {
             "target": "build",
             "limit": 2
-          }
-        },
-        {
-          "id": "check",
-          "name": "Run checks",
-          "agent": "command",
-          "instructions": "@check",
-          "retry": {
-            "target": "build",
-            "limit": 1
           }
         }
       ]

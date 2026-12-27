@@ -506,11 +506,14 @@ impl Turn<'_> {
                 }
                 "propose" => {
                     let actions = call.input["actions"].clone();
-                    match answer(String::new(), &actions) {
-                        Err(reason) => Ok(Err(reason)),
-                        Ok(_) if partial_workflow && replaces(&actions) => Ok(Err(PARTIAL.into())),
+                    let wrong = crate::workflow::requests::wrong_start(&scope.repo, &actions).await;
+                    match (answer(String::new(), &actions), wrong) {
+                        (Err(reason), _) | (Ok(_), Some(reason)) => Ok(Err(reason)),
+                        (Ok(_), _) if partial_workflow && replaces(&actions) => {
+                            Ok(Err(PARTIAL.into()))
+                        }
                         // The rehearsal leaves nothing behind.
-                        Ok(plan) => rehearsal.run(plan, read_diagnostics).await.map(|outcome| {
+                        (Ok(plan), _) => rehearsal.run(plan, read_diagnostics).await.map(|outcome| {
                             proposed = actions;
                             Ok(if outcome.plan.is_some() || outcome.local_display {
                                 "Accepted. The operator sees this plan next to your last message and decides. Nothing is changed yet.".to_owned()
@@ -581,7 +584,7 @@ fn step_data(tx: &Transaction<'_>, step: &workflow::Step, detailed: bool) -> Res
             || matches!(
                 key.as_str(),
                 "id" | "name"
-                    | "agent"
+                    | "type"
                     | "yes"
                     | "no"
                     | "retry"
@@ -591,6 +594,7 @@ fn step_data(tx: &Transaction<'_>, step: &workflow::Step, detailed: bool) -> Res
                     | "saved"
                     | "subflow"
                     | "outputs"
+                    | "labels"
             )
     });
     Ok(value)
@@ -698,17 +702,6 @@ impl Source<'_, '_> {
                         }))
                     })?;
                 status["version"] = json!(self.version);
-                // Null means that no agent has prepared this project yet.
-                status["environment"] = tx
-                    .query_row(
-                        "SELECT test FROM environments WHERE repo=?",
-                        [repo],
-                        |r| {
-                            Ok(json!({"check":r.get::<_, String>(0)?}))
-                        },
-                    )
-                    .optional()?
-                    .unwrap_or_default();
                 status["computers"] = json!(crate::computers::connected().len());
                 Ok(status)
             }
@@ -756,7 +749,7 @@ impl Source<'_, '_> {
                 Ok(json!({"name":name,"version":version,"flow":flow_data(tx,&flow,true)?}))
             }
             Read::SavedSteps { offset } => list(
-                "SELECT json_object('name',name,'version',version,'agent',json_extract(body,'$.agent'))
+                "SELECT json_object('name',name,'version',version,'type',json_extract(body,'$.type'))
                    FROM profiles WHERE body IS NOT NULL ORDER BY name LIMIT 21 OFFSET ?2", *offset),
             Read::SavedStep { name } => {
                 let Some((version, body)) = definition("SELECT version,body FROM profiles WHERE name=? AND body IS NOT NULL", name)?

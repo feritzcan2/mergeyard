@@ -11,7 +11,7 @@ impl Flow {
     // Removing a required source must cut every route to the consumer,
     // including the second trigger and bounded retry edges.
     pub(crate) fn bypasses(&self, source: &str, target: &str) -> bool {
-        if self.steps.iter().any(|s| s.agent == StepKind::Parallel) {
+        if self.steps.iter().any(|s| s.kind == StepKind::Parallel) {
             return self.parallel_bypasses(source, target);
         }
         self.reachable(self.entries(), Some(source))
@@ -23,7 +23,7 @@ impl Flow {
                 return true;
             }
             let mut seen = HashSet::new();
-            matches!(s.agent, StepKind::Read | StepKind::Write)
+            matches!(s.kind, StepKind::Read | StepKind::Write)
                 && s.inputs.len() <= 8
                 && s.inputs.iter().all(|id| {
                     id != &s.id
@@ -182,7 +182,7 @@ impl Store {
     pub fn inputs(&self, id: i64, step: &Step) -> rusqlite::Result<Vec<Value>> {
         let mut sources = step.inputs.clone();
         // A coding agent always learns why the previous step answered No.
-        if step.agent == super::StepKind::Write {
+        if step.kind == super::StepKind::Write {
             let failed = self.read(|db| {
                 db.query_row(
                     "SELECT p.step FROM bindings b JOIN bindings p ON p.run=b.parent
@@ -247,9 +247,8 @@ mod tests {
          INSERT INTO runs(id,repo,number,request,state,sha) VALUES (1,'org/a',3,'first','Done','abc'), (2,'org/a',3,'next','Preparing','abc');
          INSERT INTO bindings VALUES(1,1,NULL,'a',0),(2,1,1,'b',NULL);
          INSERT INTO automatic VALUES(2,'base',1,0);").unwrap();
-        let step =
-            serde_json::from_str(r#"{"id":"b","agent":"read","name":"read","inputs":["a"]}"#)
-                .unwrap();
+        let step = serde_json::from_str(r#"{"id":"b","type":"read","name":"read","inputs":["a"]}"#)
+            .unwrap();
         let outputs = db.inputs(2, &step).unwrap();
         assert_eq!(outputs[0]["text"], "");
         assert_eq!(outputs[0]["answer"], false);
@@ -275,7 +274,7 @@ mod tests {
         db.0.lock().unwrap().execute_batch(r#"
             INSERT INTO projects(repo) VALUES('org/a');
             INSERT INTO workflows(repo,version,body) VALUES('org/a',1,
-                '{"entry":"a","steps":[{"id":"a","agent":"read","name":"Measure","outputs":{"x":"number"}},{"id":"b","agent":"read","name":"Use","inputs":["a"]}]}');
+                '{"entry":"a","steps":[{"id":"a","type":"read","name":"Measure","outputs":{"x":"number"}},{"id":"b","type":"read","name":"Use","inputs":["a"]}]}');
             INSERT INTO runs(id,repo,number,request,state,sha) VALUES
                 (1,'org/a',3,'earlier','Done','abc'), (2,'org/a',3,'latest','Done','abc'),
                 (3,'org/a',3,'next','Preparing','abc');

@@ -120,7 +120,6 @@ impl Desk {
             key: folder.key.clone(),
             repo: repo.into(),
             commit,
-            test: String::new(),
             pass: pass.map(Box::new),
         };
         let reply = computers::call(&self.computer, op, &mut |_| Ok(())).await?;

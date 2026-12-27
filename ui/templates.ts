@@ -5,7 +5,7 @@ type Template = { name: string; about: string };
 export type AgentTemplate = Template & { expertise: string };
 /** `role` names the agent template that suits the step. */
 export type StepTemplate = Template & {
-  agent: "read" | "write";
+  type: "read" | "write";
   role: string;
   instructions: string;
   criteria: string;
@@ -28,14 +28,13 @@ export function copyStep(own: FlowStep, actor?: string): Step {
   const { template, ...fields } = own;
   const source = stepTemplate(template);
   return {
-    agent: "read",
+    type: "read",
     instructions: "",
-    project: "",
     publish: false,
     yes: null,
     no: null,
     ...(source && {
-      agent: source.agent,
+      type: source.type,
       instructions: source.instructions,
       criteria: source.criteria,
       actor,

@@ -1,7 +1,7 @@
 import { useEffect, useRef, useState } from "react";
 import "./activity.css";
 
-type Entry = {
+export type Entry = {
   id: number;
   kind: "command" | "note" | "tool";
   title: string;
@@ -20,8 +20,6 @@ function took(entry: Entry) {
 export function Activity({ id, active }: { id: number; active: boolean }) {
   const [entries, setEntries] = useState<Entry[]>([]);
   const [error, setError] = useState(false);
-  const list = useRef<HTMLOListElement>(null);
-  const follow = useRef(true);
   useEffect(() => {
     const controller = new AbortController();
     let timer: number | undefined;
@@ -46,16 +44,32 @@ export function Activity({ id, active }: { id: number; active: boolean }) {
       clearTimeout(timer);
     };
   }, [id, active]);
-  useEffect(() => {
-    if (active && follow.current && list.current)
-      list.current.scrollTop = list.current.scrollHeight;
-  }, [entries, active]);
   if (error && !entries.length)
     return <p role="alert">Could not load the agent's activity.</p>;
   if (!entries.length) return null;
   return (
-    <section className="agentActivity" aria-label="Agent activity">
+    <section aria-label="Agent activity">
       <h4>Agent activity</h4>
+      <Steps entries={entries} active={active} />
+    </section>
+  );
+}
+/** The list stays at its end while the agent works, until someone scrolls. */
+export function Steps({
+  entries,
+  active,
+}: {
+  entries: Entry[];
+  active: boolean;
+}) {
+  const list = useRef<HTMLOListElement>(null);
+  const follow = useRef(true);
+  useEffect(() => {
+    if (active && follow.current && list.current)
+      list.current.scrollTop = list.current.scrollHeight;
+  }, [entries, active]);
+  return (
+    <div className="agentActivity">
       <ol
         ref={list}
         tabIndex={0}
@@ -90,6 +104,6 @@ export function Activity({ id, active }: { id: number; active: boolean }) {
           ),
         )}
       </ol>
-    </section>
+    </div>
   );
 }

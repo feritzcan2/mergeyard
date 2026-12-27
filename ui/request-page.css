@@ -1,0 +1,71 @@
+/* The page of a Slack request. The frame comes from run-page.css. */
+.runMain .rqThread .rqTurn + .rqTurn {
+  margin-top: 20px;
+  padding-top: 20px;
+  border-top: 1px solid var(--line);
+}
+.rqTurn > * + * {
+  margin-top: 12px;
+}
+.runMain .rqThread p {
+  margin: 0;
+}
+.rqThread .rqWho {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: baseline;
+  gap: 2px 8px;
+  font-size: 12px;
+  color: var(--muted);
+}
+.rqThread .rqWho b {
+  font-size: 13px;
+  font-weight: 600;
+  color: var(--text);
+}
+.rqThread .rqWho time {
+  font-size: inherit;
+  color: inherit;
+}
+.runMain .rqThread .rqText {
+  max-width: 78ch;
+  margin-top: 4px;
+  font-size: 14px;
+  line-height: 1.65;
+  color: var(--text);
+  white-space: pre-wrap;
+  overflow-wrap: anywhere;
+}
+/* A rule down the side marks what the agent wrote. */
+.rqThread .rqSaid.agent {
+  padding-left: 12px;
+  border-left: 2px solid var(--accent);
+}
+.runMain .rqThread .rqNote {
+  display: flex;
+  align-items: center;
+  gap: 7px;
+  font-size: 12px;
+  color: var(--muted);
+}
+.runMain .rqThread .rqSaid > .rqNote {
+  margin-top: 6px;
+}
+.runMain .rqThread .rqProblem {
+  max-width: 78ch;
+  margin-top: 14px;
+  color: var(--warn);
+}
+.rqThread .rqSteps > summary {
+  width: fit-content;
+  margin: 0 0 0 -6px;
+  padding: 2px 6px;
+  font-size: 12px;
+  color: var(--muted);
+}
+.rqThread .rqSteps > summary:hover {
+  color: var(--text);
+}
+.rqThread .rqSteps .agentActivity {
+  margin-top: 4px;
+}

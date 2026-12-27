@@ -27,7 +27,7 @@ export async function makeWorkflowExample(api) {
         {
           id: "review",
           name: "Is the code good?",
-          agent: "read",
+          type: "read",
           actor: "PR Reviewer",
           instructions: "Check the patch for incorrect behavior.",
           retry: { target: "fix", limit: 2 },
@@ -35,7 +35,7 @@ export async function makeWorkflowExample(api) {
         {
           id: "fix",
           name: "Fix it",
-          agent: "write",
+          type: "write",
           actor: "Code Fixer",
           inputs: ["review"],
           instructions: "Address the reported defect.",
@@ -44,7 +44,7 @@ export async function makeWorkflowExample(api) {
         {
           id: "deployed",
           name: "Check deployment risks",
-          agent: "read",
+          type: "read",
           actor: "Environment Verifier",
           instructions: "Look for risks in the merged change.",
         },

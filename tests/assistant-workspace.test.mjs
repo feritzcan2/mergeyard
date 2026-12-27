@@ -23,7 +23,7 @@ const workflow = {
       {
         id: "check",
         name: "Order changes",
-        agent: "read",
+        type: "read",
         actor: "Auditor",
         instructions: "Check rounding.",
       },
@@ -53,7 +53,7 @@ test("P24D · reject a disconnected workflow before offering the first approval 
   broken.flow.steps.push({
     id: "extra",
     name: "Unreachable",
-    agent: "approval",
+    type: "approval",
     instructions: "OK?",
   });
   const claim =
@@ -396,13 +396,16 @@ test("P24C · only the originating administrator recovers a pending sequence and
     return (await res.json()).continuations ?? [];
   };
   const msg =
-    "add acme/orders then create Auditor, prepare the checks, start reviews and publish";
+    "add acme/orders then create Auditor, ask about PR #19, start reviews and publish";
   api.responses.set(msg, {
     reply: "Review.",
     actions: [
       create,
       agent,
-      { kind: "project", operation: { type: "prepareEnvironment" } },
+      {
+        kind: "project",
+        operation: { type: "assignment", number: 19, question: "Is it safe?" },
+      },
       workflow,
       {
         kind: "project",
@@ -415,7 +418,7 @@ test("P24C · only the originating administrator recovers a pending sequence and
   const { next, createdProject } = await api.apply(preview, 200);
   assert.equal(createdProject, repo);
   assert.equal(next.repo, repo);
-  assert.equal(next.change.operation.type, "prepareEnvironment");
+  assert.equal(next.change.operation.type, "assignment");
   assert.ok(next.groups[0].reason);
   assert.deepEqual(next.groups, preview.groups.slice(1));
   assert.equal(
@@ -442,10 +445,10 @@ test("P24C · only the originating administrator recovers a pending sequence and
   assert.equal(api.requests.length, 1);
 });
 
-test("P24D · rehearsed preparation and trial never reach workers or the live event stream, even after discard", async (t) => {
+test("P24D · a rehearsed task and trial never reach workers or the live event stream, even after discard", async (t) => {
   const api = await assistantServer(t, (_, res) => res.end("[]"));
   const message =
-    "Create acme/orders and Auditor, review orders, prepare its check and try Order changes on PR #19.";
+    "Create acme/orders and Auditor, review orders, ask about PR #19 and try Order changes on PR #19.";
   const before = await api.snapshot();
   const stream = await fetch(api.origin + "/api/v1/events", {
     headers: { cookie: api.cookie },
@@ -461,7 +464,10 @@ test("P24D · rehearsed preparation and trial never reach workers or the live ev
       create,
       agent,
       workflow,
-      { kind: "project", operation: { type: "prepareEnvironment" } },
+      {
+        kind: "project",
+        operation: { type: "assignment", number: 19, question: "Is it safe?" },
+      },
       {
         kind: "project",
         operation: { type: "stepTrial", step: "Order changes", number: 19 },
@@ -470,11 +476,11 @@ test("P24D · rehearsed preparation and trial never reach workers or the live ev
   });
   const { preview } = await ask(api, message);
   assert.deepEqual(preview.later, [
-    "Prepare environment",
+    "Read-only task · PR #19",
     "Step trial · PR #19",
   ]);
   assert.equal(preview.total, 3);
-  assert.match(preview.groups[1].reason, /computer/i);
+  assert.match(preview.groups[1].reason, /task/i);
   assert.match(preview.groups[2].reason, /step/i);
   await api.call("changes/discard", { repo: workspace, id: preview.id });
   assert.equal(
@@ -506,7 +512,7 @@ test("P25 · a workflow that writes code is reviewed separately from its agent",
     kind: "workflow",
     flow: {
       entry: "check",
-      steps: [{ ...workflow.flow.steps[0], agent: "write" }],
+      steps: [{ ...workflow.flow.steps[0], type: "write" }],
     },
   };
   api.responses.set(message, {

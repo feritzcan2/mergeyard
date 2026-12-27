@@ -1,6 +1,6 @@
 //! The computers that do the work. A person connects their own computer. It
 //! opens the connection itself, so it needs no reachable address. The server
-//! keeps the queue, GitHub access and every decision.
+//! keeps the queue and every decision, and hands each job a GitHub token.
 pub mod access;
 mod client;
 pub mod folder;
@@ -67,7 +67,6 @@ pub enum Op {
         key: String,
         repo: String,
         commit: String,
-        test: String,
         /// Without it Git uses the sign-in of the computer's user.
         #[serde(default, skip_serializing_if = "Option::is_none")]
         pass: Option<Box<Pass>>,
@@ -80,10 +79,6 @@ pub enum Op {
     Claude {
         key: String,
         turn: Turn,
-    },
-    /// The project's check as the agent left it.
-    Script {
-        key: String,
     },
     Close {
         key: String,

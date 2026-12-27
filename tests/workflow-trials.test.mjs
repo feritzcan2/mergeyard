@@ -7,13 +7,13 @@ const repo = "org/billing";
 const gate = {
   id: "gate",
   name: "Human check",
-  agent: "approval",
+  type: "approval",
   instructions: "Continue?",
 };
 const read = (id, actor, fields = {}) => ({
   id,
   name: id,
-  agent: "read",
+  type: "read",
   actor,
   instructions: "Look for bugs.",
   ...fields,
@@ -85,10 +85,10 @@ test("Workflow trials reject publishing, coding, commands, notifications and tim
   let version = 0;
   for (const invalid of [
     read("bad", actor, { publish: true }),
-    read("bad", actor, { agent: "write" }),
-    { id: "bad", name: "bad", agent: "command", instructions: "echo test" },
-    { id: "bad", name: "bad", agent: "notify", instructions: "Notify me." },
-    { id: "bad", name: "bad", agent: "wait", delayMinutes: 2 },
+    read("bad", actor, { type: "write" }),
+    { id: "bad", name: "bad", type: "command", instructions: "echo test" },
+    { id: "bad", name: "bad", type: "notify", instructions: "Notify me." },
+    { id: "bad", name: "bad", type: "wait", delayMinutes: 2 },
   ]) {
     await save(api, [{ ...gate, no: "bad" }, invalid], version++);
     assert.match(
@@ -112,7 +112,7 @@ test("Approval-only trials pin the target, survive idempotent retries and cancel
       {
         id: "after",
         name: "After merge",
-        agent: "command",
+        type: "command",
         instructions: "echo test",
       },
     ],
@@ -222,7 +222,7 @@ for (const risk of ["high", "low"])
       {
         id: "reviews",
         name: "Reviews",
-        agent: "parallel",
+        type: "parallel",
         branches,
         join: "summary",
       },
@@ -238,7 +238,7 @@ for (const risk of ["high", "low"])
       {
         id: "route",
         name: "Escalate risk",
-        agent: "condition",
+        type: "condition",
         condition: {
           mode: "all",
           rules: [

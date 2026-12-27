@@ -13,7 +13,7 @@ const prior = (step, value) => ({ ...rule("outcome", value), step });
 const check = (id, rules, settings = {}) => ({
   id,
   name: id,
-  agent: "condition",
+  type: "condition",
   condition: { mode: "all", rules },
   ...settings,
 });
@@ -218,14 +218,14 @@ test("P24B · Assistant resolves named decisions, merges branches and preserves 
   const hold = {
     id: "hold",
     name: "Later",
-    agent: "wait",
+    type: "wait",
     delayMinutes: 20,
     yes: "review",
   };
   const review = {
     id: "review",
     name: "Release?",
-    agent: "approval",
+    type: "approval",
     instructions: "Approve?",
   };
   api.suggest("branch", {

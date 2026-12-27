@@ -9,14 +9,14 @@ const flow = {
     {
       id: "review",
       name: "PR review",
-      agent: "read",
+      type: "read",
       instructions: "Review the PR",
       no: "fix",
     },
     {
       id: "fix",
       name: "Fix findings",
-      agent: "write",
+      type: "write",
       instructions: "Fix the findings",
       inputs: ["review"],
       pushToBranch: true,
@@ -25,7 +25,7 @@ const flow = {
     {
       id: "test",
       name: "Test",
-      agent: "command",
+      type: "command",
       instructions: "npm test || exit 10",
       retry: { target: "fix", limit: 2 },
     },
@@ -34,7 +34,7 @@ const flow = {
 const check = {
   id: "check",
   name: "Review the fix",
-  agent: "read",
+  type: "read",
   actor: "@only",
   instructions: "Are all findings fixed?",
 };
@@ -42,7 +42,7 @@ const check = {
 const second = {
   id: "more",
   name: "Polish",
-  agent: "write",
+  type: "write",
   actor: "@only",
   instructions: "Polish the fix",
 };
@@ -61,7 +61,7 @@ async function fixture(t) {
   });
   const [{ id }] = (await api.snapshot()).agents;
   const steps = flow.steps.map((s) =>
-    ["read", "write"].includes(s.agent) ? { ...s, actor: id } : s,
+    ["read", "write"].includes(s.type) ? { ...s, actor: id } : s,
   );
   await api.call("workflows", { repo, version: 0, flow: { ...flow, steps } });
   return api;
@@ -137,7 +137,7 @@ test("Assistant · an inserted step can bring its own No route", async (t) => {
     add("Fix findings", {
       id: "ask",
       name: "Looks right?",
-      agent: "approval",
+      type: "approval",
       instructions: "Test this fix?",
       no: "Tell us",
     }),
@@ -146,7 +146,7 @@ test("Assistant · an inserted step can bring its own No route", async (t) => {
       step: {
         id: "tell",
         name: "Tell us",
-        agent: "read",
+        type: "read",
         actor: "@only",
         instructions: "Summarize why the fix was refused.",
       },

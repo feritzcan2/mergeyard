@@ -81,7 +81,7 @@ export async function firstTrial(t, beforeResponse, changes = {}) {
   });
   let api = await server(t, {
     MERGEYARD_FIXTURE_URL: "http://127.0.0.1:" + mock.address().port,
-    MERGEYARD_NEW_RELIC_KEY: "fixture-private-value",
+    MERGEYARD_SLACK_APP_TOKEN: "fixture-private-value",
     MERGEYARD_GITHUB_WRITE_TOKEN: "publisher",
     MERGEYARD_GITHUB_TOKEN: "reader",
   });
@@ -108,7 +108,7 @@ export async function firstTrial(t, beforeResponse, changes = {}) {
   const step = {
     id: "policy",
     name: "Check invoices",
-    agent: "read",
+    type: "read",
     actor,
     instructions: "No hard-coded secrets",
     publish: true,
@@ -117,7 +117,7 @@ export async function firstTrial(t, beforeResponse, changes = {}) {
   const gate = {
     id: "gate",
     name: "Manual check",
-    agent: "approval",
+    type: "approval",
     instructions: "Resolve this issue?",
   };
   const flow = { entry: step.id, steps: [step, gate] };

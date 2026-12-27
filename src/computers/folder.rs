@@ -21,7 +21,6 @@ use tokio::{
 };
 
 const MAX_LINE: usize = 8 * 1024 * 1024;
-const MAX_SCRIPT: u64 = 64 * 1024;
 const TAIL: usize = 64 * 1024;
 /// The exit status of an operation that this computer cannot do.
 pub const REFUSED: i32 = 3;
@@ -100,11 +99,10 @@ pub async fn run(op: Op, line: Line<'_>) -> Result<Reply, String> {
             key,
             repo,
             commit,
-            test,
             pass,
         } => {
             let job = folder(&key)?;
-            match open(&job, &repo, &commit, &test, pass).await {
+            match open(&job, &repo, &commit, pass).await {
                 Ok(()) => Ok(Reply::default()),
                 Err(reason) => Ok(Reply {
                     code: REFUSED,
@@ -118,7 +116,6 @@ pub async fn run(op: Op, line: Line<'_>) -> Result<Reply, String> {
             seconds,
         } => shell(&folder(&key)?, &script, seconds, line).await,
         Op::Claude { key, turn } => claude(&folder(&key)?, turn, line).await,
-        Op::Script { key } => Ok(script(&folder(&key)?)),
         Op::Close { key } => {
             let job = folder(&key)?;
             forget(&job).await;
@@ -228,7 +225,8 @@ fn search(values: &[(String, String)]) -> &str {
         .map(|(_, value)| value.as_str())
         .unwrap_or("/usr/local/bin:/usr/bin:/bin")
 }
-async fn command(program: &str, job: &Path) -> Command {
+/// A program with the environment of this computer's user.
+async fn plain(program: &str, job: &Path) -> Command {
     let values = environment().await;
     let program = installed(program).await.unwrap_or_else(|| program.into());
     let mut command = Command::new(program);
@@ -241,6 +239,13 @@ async fn command(program: &str, job: &Path) -> Command {
         .env("GIT_PAGER", "cat")
         .env("PAGER", "cat")
         .current_dir(job.join("source"));
+    command
+}
+
+/// The same with the job's access to GitHub.
+async fn command(program: &str, job: &Path) -> Command {
+    let mut command = plain(program, job).await;
+    let values = environment().await;
     super::access::apply(&mut command, job, values, search(values)).await;
     command
 }
@@ -469,29 +474,18 @@ async fn claude(job: &Path, turn: super::Turn, line: Line<'_>) -> Result<Reply, 
     follow(run, turn.prompt.as_bytes(), turn.seconds, line).await
 }
 
-fn script(job: &Path) -> Reply {
-    let refused = |out: &str| Reply {
-        code: REFUSED,
-        out: out.into(),
-    };
-    let path = job.join("environment/test.sh");
-    if path.metadata().is_ok_and(|m| m.len() > MAX_SCRIPT) {
-        return refused("test.sh is larger than 64 KiB.");
-    }
-    match fs::read(&path).map(String::from_utf8) {
-        Ok(Ok(text)) => Reply {
-            code: 0,
-            out: text.trim().to_owned(),
-        },
-        Ok(Err(_)) => refused("test.sh is not UTF-8 text."),
-        Err(_) => Reply::default(),
-    }
-}
-
-/// Git with the user's own settings and the job's GitHub access. Without that
-/// it uses the user's sign-in. It never asks a question.
+/// Git with the user's own settings and the job's GitHub access. It never asks
+/// a question.
 async fn user_git(job: &Path, args: &[&str]) -> Result<Reply, String> {
-    let mut run = command("git", job).await;
+    git_as(job, true, args).await
+}
+/// Without the job's access Git uses the sign-in of this computer.
+async fn git_as(job: &Path, given: bool, args: &[&str]) -> Result<Reply, String> {
+    let mut run = if given {
+        command("git", job).await
+    } else {
+        plain("git", job).await
+    };
     run.current_dir(job)
         .args([
             "-c",
@@ -537,36 +531,34 @@ async fn checkout(job: &Path, repo: &str, commit: &str) -> Result<(), String> {
     }
     let object = format!("{commit}^{{commit}}");
     let known = ["--git-dir", cache, "cat-file", "-e", &object];
-    let fetched = user_git(
-        job,
-        &[
-            "--git-dir",
-            cache,
-            "fetch",
-            "-q",
-            "--prune",
-            "--no-tags",
-            &url,
-            "+refs/heads/*:refs/heads/*",
-        ],
-    )
-    .await?;
+    let branches = [
+        "--git-dir",
+        cache,
+        "fetch",
+        "-q",
+        "--prune",
+        "--no-tags",
+        &url,
+        "+refs/heads/*:refs/heads/*",
+    ];
+    let mut given = super::access::given(job);
+    let mut fetched = git_as(job, given, &branches).await?;
+    // The person's own access may reach what the job's does not.
+    if fetched.code != 0 && given {
+        given = false;
+        fetched = git_as(job, given, &branches).await?;
+    }
     // A merged or replaced commit is no longer on a branch.
     if fetched.code == 0 && user_git(job, &known).await?.code != 0 {
         let args = ["--git-dir", cache, "fetch", "-q", "--no-tags", &url, commit];
-        user_git(job, &args).await?;
+        git_as(job, given, &args).await?;
     }
     if user_git(job, &known).await?.code != 0 {
         if fetched.code == 0 {
             return Err(format!("GitHub no longer has commit {commit}."));
         }
-        let advice = if super::access::given(job) {
-            "Check the GitHub connection of the server and the network of this computer."
-        } else {
-            "Run “gh auth login” there with an account that has access, or check its network."
-        };
         return Err(format!(
-            "Git on this computer cannot read {repo}. {advice} {}",
+            "Git on this computer cannot read {repo}. Give MergeYard access under Integrations → GitHub, run “gh auth login” there with an account that has access, or check its network. {}",
             fetched.out.trim()
         ));
     }
@@ -598,21 +590,17 @@ async fn open(
     job: &Path,
     repo: &str,
     commit: &str,
-    test: &str,
     pass: Option<Box<super::Pass>>,
 ) -> Result<(), String> {
     let failed = |_| "Cannot create the job folder. Check the free disk space.".to_owned();
     if job.exists() {
         return Err("The job folder already exists.".into());
     }
-    for name in ["source", "tmp", "environment"] {
+    for name in ["source", "tmp"] {
         private(&job.join(name)).map_err(failed)?;
     }
     if commit.is_empty() {
         return Ok(());
-    }
-    if !test.is_empty() {
-        fs::write(job.join("environment/test.sh"), format!("{test}\n")).map_err(failed)?;
     }
     if let Some(pass) = pass {
         super::access::keep(job, repo, *pass)

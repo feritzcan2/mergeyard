@@ -5,7 +5,7 @@ import { DefaultAgentFields, readModel } from "./DefaultAgent";
 import { describeAgentModel } from "./model";
 import { repositorySlug } from "./repository";
 import { githubService } from "./GitHub";
-import { ConnectionRow, serverServices } from "./ServerConnections";
+import { ConnectionRow } from "./ServerConnections";
 import "./setup-wizard.css";
 
 type Repository = { repo: string; private: boolean };

@@ -28,7 +28,7 @@ const bash = (command) =>
 const mine = (name, input) => tool("mcp__mergeyard__" + name, input);
 
 test(
-  "prepare, review, fix, test and push a pull request, ask Assistant and answer in Slack",
+  "review, fix and push a pull request, ask Assistant and answer in Slack",
   { timeout: 170000, skip: !installed && "Claude Code is not installed" },
   async (t) => {
     const dir = mkdtempSync(join(tmpdir(), "mergeyard-flow-"));
@@ -56,21 +56,9 @@ test(
     let opened = false;
     const failures = [];
     const seen = [];
-    const check = "grep -vq -- - price.txt || exit 10";
     // Each kind of agent is known by its instructions. The number of its
     // earlier answers in the conversation says what comes next.
     const agents = [
-      [
-        "prepare",
-        /how one project is built and tested/,
-        [
-          () =>
-            bash(
-              `mkdir -p "$MERGEYARD_JOB/environment" && echo '${check}' > "$MERGEYARD_JOB/environment/test.sh"`,
-            ),
-          () => "The script checks the price.",
-        ],
-      ],
       [
         "review",
         /You review a change alone/,
@@ -293,12 +281,6 @@ test(
     await wait("connection", (s) => s.server.online.length === 1);
 
     await post("projects/setup", { name: "Repo", repo: "org/repo" });
-    await post("projects/environment", { repo: "org/repo" });
-    const prepared = await wait("prepare", (s) =>
-      s.runs.find((r) => ["Done", "Blocked"].includes(r.state)),
-    );
-    assert.equal(prepared.state, "Done", prepared.result);
-    assert.match(prepared.result, /project's check passes/);
 
     await post("agents", {
       version: 0,
@@ -311,10 +293,10 @@ test(
     });
     const actor = (await snapshot()).agents[0].id;
     const steps = [
-      { id: "review", agent: "read", name: "Review", actor, no: "fix" },
+      { id: "review", type: "read", name: "Review", actor, no: "fix" },
       {
         id: "fix",
-        agent: "write",
+        type: "write",
         name: "Correct",
         actor,
         instructions: "Correct the finding",
@@ -322,12 +304,12 @@ test(
         pushToBranch: true,
         yes: "again",
       },
-      { id: "again", agent: "read", name: "Check", actor, yes: "test" },
+      { id: "again", type: "read", name: "Check", actor, yes: "test" },
       {
         id: "test",
-        agent: "command",
+        type: "command",
         name: "Test",
-        instructions: "@check",
+        instructions: "grep -qx 12 price.txt || exit 10",
       },
     ];
     await post("workflows", {
@@ -406,7 +388,7 @@ test(
     });
     await wait("answer", () => mock.posted.length === 1);
     assert.equal(
-      mock.posted[0].blocks[0].text.text,
+      mock.posted[0].blocks[0].elements[0].elements[0].text,
       "The price is 10 today. What should it be?",
     );
     // Nothing is left on the computer but the shared copy of the repository.

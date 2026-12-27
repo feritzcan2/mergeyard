@@ -26,11 +26,11 @@ type Check = {
   checked: number;
 };
 export type ConnectionChecks = Partial<
-  Record<"app" | "read" | "publish" | "slack" | "newrelic", Check>
+  Record<"app" | "read" | "publish" | "slack", Check>
 >;
 type Change = { key: string; value: string | null };
 export type Service = {
-  id: "github" | "slack" | "newrelic";
+  id: "github" | "slack";
   name: string;
   use: string;
   note?: ReactNode;
@@ -41,14 +41,6 @@ export type Service = {
   app?: GitHubAppInfo | null;
   installed?: boolean;
 };
-type Props = {
-  connections: Connection[];
-  checks: ConnectionChecks;
-  refresh: () => Promise<unknown>;
-  signedOut: () => void;
-};
-
-const NEW_RELIC = "MERGEYARD_NEW_RELIC_KEY";
 export const count = (n: number, noun: string) =>
   n + " " + noun + (n === 1 ? "" : "s");
 
@@ -66,78 +58,6 @@ export function checked(check?: Check): Status {
   };
 }
 
-/** The services without a page of their own under Integrations. */
-export function serverServices(
-  connections: Connection[],
-  checks: ConnectionChecks,
-): Service[] {
-  const find = (key: string) => connections.find((c) => c.key === key);
-  const has = (key: string) => !!find(key)?.configured;
-  return [
-    {
-      id: "newrelic",
-      name: "New Relic",
-      use: "Optional. Checks production data in workflows.",
-      fields: [
-        {
-          key: NEW_RELIC,
-          label: "User API key",
-          hint: "Use a dedicated user with read-only access. The account and region are set in each workflow check.",
-          source: "https://one.newrelic.com/api-keys",
-          required: true,
-        },
-      ],
-      removals: [
-        {
-          label: "Disconnect",
-          keys: [NEW_RELIC],
-          impact: "Workflow steps that query New Relic will be blocked.",
-        },
-      ],
-      status: [
-        has(NEW_RELIC) ? checked(checks.newrelic) : { text: "Not connected" },
-      ],
-    },
-  ];
-}
-
-export function ServerConnections({
-  connections,
-  checks,
-  refresh,
-  signedOut,
-}: Props) {
-  const title = useId();
-  const [open, setOpen] = useState<string>();
-  const find = (key: string) => connections.find((c) => c.key === key);
-  const services = serverServices(connections, checks);
-
-  return (
-    <section className="subs conns" aria-labelledby={title}>
-      <div className="subsHead">
-        <h2 id={title}>Server connections</h2>
-        <p>
-          Used by all projects on this server. Credentials are stored in
-          owner-only files here and are never shown again.
-        </p>
-      </div>
-      <ul role="list">
-        {services.map((service) => (
-          <ConnectionRow
-            key={service.name}
-            service={service}
-            find={find}
-            open={open === service.name}
-            toggle={(show) => setOpen(show ? service.name : undefined)}
-            refresh={refresh}
-            signedOut={signedOut}
-          />
-        ))}
-      </ul>
-    </section>
-  );
-}
-
 export function ConnectionRow({
   service,
   find,
@@ -151,7 +71,7 @@ export function ConnectionRow({
   find: (key: string) => Connection | undefined;
   open: boolean;
   toggle: (open: boolean) => void;
-  refresh: Props["refresh"];
+  refresh: () => Promise<unknown>;
   signedOut: () => void;
   autoFocus?: boolean;
 }) {

@@ -38,7 +38,6 @@ test("P03 P06 — same trial is listed once, no GitHub write, retries clear the 
   t.after(() => mock.close());
   const { origin, code, post } = await server(t, {
     MERGEYARD_FIXTURE_URL: "http://127.0.0.1:" + mock.address().port,
-    MERGEYARD_NEW_RELIC_KEY: "test",
   });
   const cookie = (await post("/api/v1/pair", { code })).headers
     .get("set-cookie")

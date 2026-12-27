@@ -6,14 +6,14 @@ import { agents } from "./agent-fixture.mjs";
 const fix = (more) => ({
   id: "fix",
   name: "Fix",
-  agent: "write",
+  type: "write",
   instructions: "Fix it",
   ...more,
 });
 const check = (instructions = "git rev-parse HEAD; cat price.txt") => ({
   id: "check",
   name: "Check",
-  agent: "command",
+  type: "command",
   instructions,
 });
 const answer = (answer) => ({ say: JSON.stringify({ answer, report: "Ok" }) });
@@ -51,7 +51,7 @@ async function start(t, steps, options, publication = true) {
     flow: {
       entry: steps[0].id,
       steps: steps.map((s) =>
-        ["read", "write"].includes(s.agent) ? { ...s, actor } : s,
+        ["read", "write"].includes(s.type) ? { ...s, actor } : s,
       ),
     },
   });
@@ -94,7 +94,7 @@ test("an agent opens a draft PR, and the next steps work on its commit", async (
       {
         id: "review",
         name: "Review",
-        agent: "read",
+        type: "read",
         publish: true,
         yes: "more",
       },
@@ -270,7 +270,7 @@ test("a review step posts its review on the pull request, and only where it may"
   const systems = [];
   const api = await start(
     t,
-    [{ id: "review", name: "Review", agent: "read", publish: true }],
+    [{ id: "review", name: "Review", type: "read", publish: true }],
     {
       agent: (turn) => {
         if (turn.out !== undefined) return answer(false);

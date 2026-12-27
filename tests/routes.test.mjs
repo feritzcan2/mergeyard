@@ -6,7 +6,6 @@ test("P08 — old screen links, malformed and ambiguous run IDs", () => {
     team: "Agents",
     "team/agents": "Agents",
     "team/members": "Members",
-    tools: "Connections",
     "team/runtimes": "Computers",
     accounts: "Computers",
     github: "GitHub",
@@ -23,4 +22,7 @@ test("P08 — old screen links, malformed and ambiguous run IDs", () => {
   for (const id of ["42", "proj/check/42", "local/no", "%Z", "local/0"])
     assert.equal(route("#/runs/" + id).unresolved, true);
   assert.equal(route("#/runs/local/42").run, 42);
+  assert.equal(route("#/runs/slack/6").request, 6);
+  assert.equal(route("#/runs/slack/6").run, undefined);
+  assert.equal(route("#/runs/slack/x").unresolved, true);
 });

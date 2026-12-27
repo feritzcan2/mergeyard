@@ -227,11 +227,8 @@ impl Change {
                     if flow.steps.iter().any(|s| {
                         s.publish
                             || matches!(
-                                s.agent,
-                                StepKind::Command
-                                    | StepKind::Dotnet
-                                    | StepKind::Notify
-                                    | StepKind::Write
+                                s.kind,
+                                StepKind::Command | StepKind::Notify | StepKind::Write
                             )
                     }) {
                         impact.separate(
@@ -247,8 +244,8 @@ impl Change {
                 edit.write(tx, impact)?;
                 if let Some(step) = &edit.step {
                     use crate::workflow::StepKind;
-                    match step.agent {
-                        StepKind::Command | StepKind::Dotnet => {
+                    match step.kind {
+                        StepKind::Command => {
                             impact.separate("Defines a shared step that runs repository code.")
                         }
                         StepKind::Write => impact

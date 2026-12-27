@@ -18,14 +18,12 @@ const READ: &str = "MERGEYARD_GITHUB_TOKEN";
 const WRITE: &str = "MERGEYARD_GITHUB_WRITE_TOKEN";
 const SLACK_APP: &str = "MERGEYARD_SLACK_APP_TOKEN";
 const SLACK_BOT: &str = "MERGEYARD_SLACK_BOT_TOKEN";
-const NEW_RELIC: &str = "MERGEYARD_NEW_RELIC_KEY";
 // Each result belongs to the exact values that were tried.
-const PARTS: [(&str, &str, &[&str]); 5] = [
+const PARTS: [(&str, &str, &[&str]); 4] = [
     ("github", "app", &[APP]),
     ("github", "read", &[READ]),
     ("github", "publish", &[WRITE]),
     ("slack", "slack", &[SLACK_APP, SLACK_BOT]),
-    ("newrelic", "newrelic", &[NEW_RELIC]),
 ];
 
 const NOT_INSTALLED: &str = "Not installed yet";
@@ -160,7 +158,6 @@ pub async fn check(
             ("read", [Some(token)]) => github_read(&client, token, projects()?).await,
             ("publish", [Some(token)]) => github_publish(&client, token).await,
             ("slack", [Some(app), Some(bot)]) => slack(&client, app, bot).await,
-            ("newrelic", [Some(key)]) => new_relic(&client, key).await,
             _ => continue,
         };
         results.push((*part, values, answer));
@@ -414,51 +411,4 @@ async fn slack(client: &Client, app: &str, bot: &str) -> Probe<Passed> {
             ),
         }
     })
-}
-
-async fn new_relic(client: &Client, key: &str) -> Probe<Passed> {
-    // A key belongs to one region and does not say which.
-    let region = |name: &'static str, host: &'static str| async move {
-        let answer = ask(
-            "New Relic",
-            client
-                .post(format!("{}/graphql", endpoint(host)))
-                .header("API-Key", key)
-                .json(&json!({"query":"{ actor { accounts { id } } }"})),
-        )
-        .await;
-        (name, answer)
-    };
-    let (us, eu, jp) = tokio::join!(
-        region("US", "https://api.newrelic.com"),
-        region("EU", "https://api.eu.newrelic.com"),
-        region("JP", "https://api.jp.newrelic.com"),
-    );
-    let mut down = None;
-    for (name, answer) in [us, eu, jp] {
-        match answer {
-            Ok((200, v)) => {
-                if let Some(accounts) = v["data"]["actor"]["accounts"].as_array() {
-                    if accounts.is_empty() {
-                        return Ok(Passed {
-                            state: "warning",
-                            detail: format!("Connected · {name} region · No accounts available"),
-                        });
-                    }
-                    let n = accounts.len();
-                    return Ok(connected(format!(
-                        "Connected · {name} region · {n} account{}",
-                        if n == 1 { "" } else { "s" }
-                    )));
-                }
-            }
-            Ok(_) => {}
-            Err(e) => down = Some(e),
-        }
-    }
-    Err(down.unwrap_or_else(|| {
-        Fail::Rejected(
-            "New Relic rejected the key. Use a user API key, which starts with NRAK-.".into(),
-        )
-    }))
 }

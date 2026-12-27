@@ -1,14 +1,12 @@
+import type { Labels } from "./steps";
 import { ProjectDetail, ProjectList } from "./Projects";
 import { RunList } from "./RunList";
 import { subject } from "./RunChain";
+import { RequestPage } from "./RequestPage";
 import { RunPage } from "./RunPage";
 import { SetupWizard } from "./SetupWizard";
 import { computerOf, Computers, isOnline, type Computer } from "./Computers";
-import {
-  ServerConnections,
-  type Connection,
-  type ConnectionChecks,
-} from "./ServerConnections";
+import { type Connection, type ConnectionChecks } from "./ServerConnections";
 import { GitHub } from "./GitHub";
 import type { GitHubAppInfo } from "./GitHubApp";
 import { WorkflowDraft } from "./WorkflowDraft";
@@ -25,9 +23,9 @@ import { ProjectSwitcher } from "./ProjectSwitcher";
 import { Brand, Sidebar, Toolbar, Empty } from "./Shell";
 import { Requests, type Intake } from "./Requests";
 import { SlackSettings, SlackTabs } from "./Slack";
-import { requestLane } from "./RequestLane";
+import { marks, requestLane, requestText, stage } from "./RequestLane";
 import { pages as names, route } from "./routes";
-import { Workflow, type Profile, type Graph } from "./Workflow";
+import { Workflow, type Profile } from "./Workflow";
 import { useWorkspace } from "./workspace";
 import { missingLink, useSelectedRun } from "./selectedRun";
 import { useEffect, useState, useRef } from "react";
@@ -39,7 +37,8 @@ declare global {
   }
 }
 type BoundStep = {
-  agent: string | null;
+  stepType: string | null;
+  labels?: Labels | null;
   push?: number | null;
   label: string | null;
   step: string | null;
@@ -135,8 +134,6 @@ export type Snapshot = Intake & {
     revision: number;
     workflow: number;
     graph: string | null;
-    /** JSON, only for administrators. */
-    environment?: string | null;
     excluded?: string;
     publish: number;
     error: string | null;
@@ -156,13 +153,12 @@ const paths = [
   "M4 6v5h5M4 11a8 8 0 1 1 1 6",
   "M16 21v-2a4 4 0 0 0-4-4H6a4 4 0 0 0-4 4v2M13 7a4 4 0 1 1-8 0 4 4 0 1 1 8 0M22 21v-2a4 4 0 0 0-3-4M16 3a4 4 0 0 1 0 8",
   "M3 3h7v6H3zM14 15h7v6h-7zM6 9v9h8M10 6h8v9",
-  "M9 15l6-6M6 12l-2 2a4 4 0 0 0 6 6l3-3M18 12l2-2a4 4 0 0 0-6-6l-3 3",
+  "M9 19c-5 1.5-5-2.5-7-3m14 6v-3.87a3.37 3.37 0 0 0-.94-2.61c3.14-.35 6.44-1.54 6.44-7A5.44 5.44 0 0 0 20 4.77 5.07 5.07 0 0 0 19.91 1S18.73.65 16 2.48a13.38 13.38 0 0 0-7 0C6.27.65 5.09 1 5.09 1A5.07 5.07 0 0 0 5 4.77a5.44 5.44 0 0 0-1.5 3.78c0 5.42 3.3 6.61 6.44 7A3.37 3.37 0 0 0 9 18.13V22",
   "M4 3h16v13H9l-5 5zM8 8h8M8 12h5",
   "M5 6h14v14H5zM12 2v4M9 10v3m6-3v3M2 9v8m20-8v8",
   "M2 12h5l3-8 4 16 3-8h5",
   "M10 3 8 21M16 3l-2 18M4 8.5h17M3 15.5h17",
   "M12 3a9 9 0 1 0 0 18 9 9 0 0 0 0-18M15 10a3 3 0 1 1-6 0 3 3 0 1 1 6 0M6 18.5a7 7 0 0 1 12 0",
-  "M9 19c-5 1.5-5-2.5-7-3m14 6v-3.87a3.37 3.37 0 0 0-.94-2.61c3.14-.35 6.44-1.54 6.44-7A5.44 5.44 0 0 0 20 4.77 5.07 5.07 0 0 0 19.91 1S18.73.65 16 2.48a13.38 13.38 0 0 0-7 0C6.27.65 5.09 1 5.09 1A5.07 5.07 0 0 0 5 4.77a5.44 5.44 0 0 0-1.5 3.78c0 5.42 3.3 6.61 6.44 7A3.37 3.37 0 0 0 9 18.13V22",
 ];
 function Icon({ n }: { n: number }) {
   return (
@@ -212,7 +208,14 @@ function Workspace({
     signOut,
     signal,
   } = session;
-  const { current, select } = useSelectedRun(session, setError);
+  const { current, select: selectRun } = useSelectedRun(session, setError);
+  const [requestId, setRequestId] = useState<number>();
+  const request = snapshot?.requests?.find((r) => r.id === requestId);
+  // One of the two is open at a time.
+  const select = (id?: number, repo?: string) => {
+    setRequestId(undefined);
+    selectRun(id, repo);
+  };
   const [page, setPage] = useState(0);
   const [testStep, setTestStep] = useState<{
     step: string;
@@ -394,7 +397,10 @@ function Workspace({
       const project =
         r.repo && snapshot.projects.find((p) => p.repo === r.repo)?.repo;
       const workspace = r.page === 4 && r.repo === WORKSPACE;
-      const missing = r.unresolved || (!!r.repo && !project && !workspace);
+      const missing =
+        r.unresolved ||
+        (!!r.repo && !project && !workspace) ||
+        (!!r.request && !snapshot.requests?.some((q) => q.id === r.request));
       setError(
         !allowed
           ? "Administrator access required."
@@ -406,6 +412,7 @@ function Workspace({
       setAdding(allowed && !missing && !!r.setup);
       setOrigin(undefined);
       select(!missing && allowed ? r.run : undefined, r.repo);
+      setRequestId(missing ? undefined : r.request);
       setFilter(
         allowed && r.page === 4 && !workspace
           ? (r.repo ?? snapshot.projects[0]?.repo ?? "")
@@ -543,22 +550,6 @@ function Workspace({
       setAssistantTarget(filter);
     setDiscuss(true);
   }
-  function prepare(repo: string) {
-    void send("projects/environment", { repo }, () => {});
-  }
-  function command(repo: string, number: number) {
-    if (
-      !confirm(
-        "Run the .NET build and tests of this pull request on the project’s computer? Its code runs with that user’s rights. Only use code you trust.",
-      )
-    )
-      return;
-    send(
-      "commands",
-      { repo, number, key: crypto.randomUUID(), approve: true },
-      ({ id }) => showRun(id, repo),
-    );
-  }
   function start(project = "", pr = "", step?: typeof testStep) {
     setTestStep(step);
     setTask(undefined);
@@ -574,14 +565,13 @@ function Workspace({
       step: row.step,
       version: row.version,
       name: row.label || row.step,
-      read: row.agent === "read",
-      write: row.agent === "write",
+      read: row.stepType === "read",
+      write: row.stepType === "write",
       approve:
-        row.agent === "read" ||
-        row.agent === "write" ||
-        row.agent === "command" ||
-        row.agent === "dotnet",
-      custom: row.agent === "command",
+        row.stepType === "read" ||
+        row.stepType === "write" ||
+        row.stepType === "command",
+      custom: row.stepType === "command",
     });
   }
   const list = runs.filter((r) => !filter || r.repo === filter);
@@ -591,20 +581,30 @@ function Workspace({
   const pending = admin ? list.filter((r) => r.state === "Trial ready") : [];
   // A run has a page of its own. It remembers where it was opened from;
   // moving along a workflow chain keeps that first place.
+  function remember() {
+    if (current || request) return;
+    setOrigin({ page, filter });
+    opener.current = {
+      el:
+        document.activeElement instanceof HTMLElement
+          ? document.activeElement
+          : null,
+      y: window.scrollY,
+    };
+  }
+  function openRequest(id: number) {
+    remember();
+    history.pushState(null, "", "#/runs/slack/" + id);
+    setPage(0);
+    setError("");
+    select(undefined);
+    setRequestId(id);
+  }
   function openRun(id: number, expectedRepo?: string) {
     const project = expectedRepo
       ? "?project=" + encodeURIComponent(expectedRepo)
       : "";
-    if (!current) {
-      setOrigin({ page, filter });
-      opener.current = {
-        el:
-          document.activeElement instanceof HTMLElement
-            ? document.activeElement
-            : null,
-        y: window.scrollY,
-      };
-    }
+    remember();
     history.pushState(null, "", "#/runs/local/" + id + project);
     if (expectedRepo) setFilter(expectedRepo);
     setPage(0);
@@ -663,6 +663,26 @@ function Workspace({
       await refresh().catch(() => online(false));
     }
   }
+  // The channel's agent does the first step of a Slack request.
+  const defineStep = (repo: string) => {
+    try {
+      const graph = JSON.parse(
+        projects.find((p) => p.repo === repo)?.graph ?? "{}",
+      );
+      const step = graph.steps?.find(
+        (s: { id?: string }) => s?.id === graph.slack,
+      );
+      if (step?.name) return String(step.name);
+    } catch {}
+    return "Define";
+  };
+  const asks =
+    current && current.number < 0
+      ? snapshot.requests?.find((r) => r.id === -current.number)
+      : undefined;
+  const retryRequest = (id: number, revision: number, resend = false) =>
+    send("slack/requests/" + id + "/retry", { revision, resend }, () => {});
+  const opened = names[origin?.page === 6 ? 9 : (origin?.page ?? 0)];
   // Problems and requests outside the chosen project stay one click away.
   // Server-wide problems belong to no project and are always listed.
   const inScope = (row: { repo: string }) =>
@@ -723,14 +743,6 @@ function Workspace({
           1: problems.length,
         }}
         draft={!!draft}
-        work={(snapshot?.runs ?? [])
-          .filter((r) => r.agent === "prepare" && r.state === "Preparing")
-          .map((r) => ({
-            id: r.id,
-            label: "Preparing environment",
-            title: "Claude Code is working in " + r.repo,
-            open: () => openRun(r.id),
-          }))}
         switcher={
           projects.length > 0 && (
             <ProjectSwitcher
@@ -754,10 +766,26 @@ function Workspace({
           projects={projects}
           admin={admin}
           busy={busy}
-          from={names[origin?.page === 6 ? 9 : (origin?.page ?? 0)]}
+          from={opened}
           back={closeRun}
           alerts={alerts}
           open={openRun}
+          first={
+            asks && {
+              request: asks.id,
+              label: defineStep(asks.repo),
+              state: requestText(asks, snapshot.links ?? [], problems),
+              mark: marks[
+                stage(
+                  asks,
+                  snapshot.links?.find(
+                    (l) => l.team === asks.team && l.channel === asks.channel,
+                  ),
+                )[2]
+              ],
+              open: () => openRequest(asks.id),
+            }
+          }
           discuss={
             admin
               ? () => {
@@ -773,15 +801,29 @@ function Workspace({
               : undefined
           }
           send={send}
-          command={command}
-          prepare={prepare}
           start={start}
           retryStep={retryStep}
           accept={acceptResults}
           fail={setError}
         />
       )}
-      <section className="body" hidden={!!current}>
+      {request && (
+        <RequestPage
+          request={request}
+          links={snapshot.links}
+          names={snapshot.names}
+          problems={problems}
+          runs={runs}
+          step={defineStep(request.repo)}
+          busy={busy}
+          from={opened}
+          back={closeRun}
+          alerts={alerts}
+          openRun={openRun}
+          retry={retryRequest}
+        />
+      )}
+      <section className="body" hidden={!!current || !!request}>
         <Toolbar
           title={settingUp ? "Project setup" : names[page === 6 ? 9 : page]}
         >
@@ -824,7 +866,7 @@ function Workspace({
             </button>
           )}
         </Toolbar>
-        {!current && alerts}
+        {!current && !request && alerts}
         {settingUp && (
           <SetupWizard
             key={filter || "new"}
@@ -885,12 +927,7 @@ function Workspace({
               links={snapshot.links}
               names={snapshot.names}
               problems={snapshot.problems}
-              openRequest={(id) => {
-                go(6);
-                requestAnimationFrame(() =>
-                  document.getElementById("request-" + id)?.focus(),
-                );
-              }}
+              openRequest={openRequest}
             />
           </>
         )}
@@ -904,9 +941,6 @@ function Workspace({
                     {p.repo} · {p.code}
                   </h3>
                   <p>{p.detail}</p>
-                  {admin && p.code.startsWith("newrelic-") && (
-                    <button onClick={() => go(5)}>Open Connections</button>
-                  )}
                   <small>
                     {p.number ? subject(p.number) + " · " : ""}
                     {p.hits} occurrence
@@ -1008,12 +1042,6 @@ function Workspace({
                   <button onClick={() => go(10)}>Open Computers</button>
                 ) : p.step && !p.automatic ? (
                   <button onClick={() => retryStep(p)}>Retry step trial</button>
-                ) : p.agent === "prepare" ? (
-                  <button onClick={() => prepare(p.repo)}>Prepare again</button>
-                ) : p.setup !== null && !p.automatic ? (
-                  <button onClick={() => command(p.repo, p.number)}>
-                    Retry tests
-                  </button>
                 ) : p.automatic ? (
                   <>
                     <button
@@ -1055,7 +1083,6 @@ function Workspace({
           !settingUp &&
           (openProject ? (
             <ProjectDetail
-              openRun={openRun}
               key={openProject.repo}
               project={openProject}
               snapshot={snapshot}
@@ -1195,7 +1222,7 @@ function Workspace({
                   Configured credentials do not confirm service availability.
                 </small>
               </div>
-              <button onClick={() => go(5)}>View connections</button>
+              <button onClick={() => go(9)}>Open Slack</button>
             </article>
           </>
         )}
@@ -1216,13 +1243,8 @@ function Workspace({
                   settings={() => go(9)}
                   runs={runs}
                   openRun={openRun}
-                  retry={(id, revision, resend = false) =>
-                    send(
-                      "slack/requests/" + id + "/retry",
-                      { revision, resend },
-                      () => {},
-                    )
-                  }
+                  openRequest={openRequest}
+                  retry={retryRequest}
                 />
               </>
             ) : (
@@ -1243,14 +1265,6 @@ function Workspace({
           </SlackTabs>
         )}
         {page === 5 && admin && (
-          <ServerConnections
-            connections={snapshot.connections ?? []}
-            checks={snapshot.connectionChecks ?? {}}
-            refresh={refresh}
-            signedOut={signOut}
-          />
-        )}
-        {page === 11 && admin && (
           <GitHub
             connections={snapshot.connections ?? []}
             checks={snapshot.connectionChecks ?? {}}

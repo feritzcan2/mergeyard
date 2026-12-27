@@ -28,8 +28,6 @@ pub enum StepKind {
     Parallel,
     Notify,
     Deployment,
-    Newrelic,
-    Dotnet,
     Write,
     Command,
     Approval,
@@ -83,13 +81,12 @@ pub struct Step {
     pub delay: Option<u32>,
     pub id: String,
     pub name: String,
-    pub agent: StepKind,
+    #[serde(rename = "type")]
+    pub kind: StepKind,
     #[serde(default)]
     pub instructions: String,
     #[serde(default, skip_serializing_if = "String::is_empty")]
     pub criteria: String,
-    #[serde(default)]
-    pub project: String,
     /// The one file that a step of an earlier version could change.
     #[serde(default, skip_serializing_if = "String::is_empty")]
     path: String,
@@ -122,10 +119,30 @@ pub struct Step {
         skip_serializing_if = "std::ops::Not::not"
     )]
     pub push: bool,
+    /// Words the app shows for this step's Yes and No.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub labels: Option<Labels>,
     pub yes: Option<String>,
     pub no: Option<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub retry: Option<Retry>,
+}
+#[derive(Clone, Deserialize, Serialize, Debug)]
+#[serde(deny_unknown_fields)]
+pub struct Labels {
+    pub(crate) yes: String,
+    pub(crate) no: String,
+}
+impl Labels {
+    fn valid(&self) -> bool {
+        let word = |s: &str| {
+            !s.is_empty()
+                && s.trim() == s
+                && s.chars().count() <= 24
+                && !s.chars().any(char::is_control)
+        };
+        word(&self.yes) && word(&self.no) && self.yes != self.no
+    }
 }
 #[derive(Clone, Deserialize, Serialize, Debug)]
 #[serde(deny_unknown_fields)]
@@ -258,7 +275,7 @@ impl Flow {
                     .all(|b| b.is_ascii_alphanumeric() || b"._/-".contains(&b))
                 || self.steps.iter().any(|s| {
                     merged.contains(s.id.as_str())
-                        && (s.agent == StepKind::Notify || s.publish || s.push)
+                        && (s.kind == StepKind::Notify || s.publish || s.push)
                 })
             {
                 return Err(Problem::invalid(
@@ -296,6 +313,14 @@ impl Flow {
                     s.name
                 )));
             }
+            if s.labels.as_ref().is_some_and(|l| {
+                !matches!(s.kind, StepKind::Read | StepKind::Command) || !l.valid()
+            }) {
+                return Err(Problem::invalid(format!(
+                    "Only read and command steps can name their answers. In “{}” use two different labels of 1–24 characters.",
+                    s.name
+                )));
+            }
             let valid = valid_id(&s.id)
                 && !s.name.trim().is_empty()
                 && s.name.len() <= 100
@@ -306,19 +331,19 @@ impl Flow {
                 && !s.instructions.contains('\0')
                 && s.criteria.len() <= 2000
                 && !s.criteria.contains('\0')
-                && (s.criteria.is_empty() || matches!(s.agent, StepKind::Read | StepKind::Write))
-                && (s.agent == StepKind::Wait || s.delay.is_none())
-                && (s.agent == StepKind::Write
+                && (s.criteria.is_empty() || matches!(s.kind, StepKind::Read | StepKind::Write))
+                && (s.kind == StepKind::Wait || s.delay.is_none())
+                && (s.kind == StepKind::Write
                     || (s.time_limit.is_none() && s.token_limit.is_none() && s.start.is_empty()))
                 && (s.start.is_empty() || valid_start(&s.start))
-                && (!s.push || (s.agent == StepKind::Write && s.start.is_empty()))
+                && (!s.push || (s.kind == StepKind::Write && s.start.is_empty()))
                 && s.path.is_empty()
                 && s.time_limit.is_none_or(|n| (5..=720).contains(&n))
                 && s.token_limit
                     .is_none_or(|n| (50_000..=100_000_000).contains(&n))
-                && (s.agent == StepKind::Condition || s.condition.is_none())
-                && (s.agent == StepKind::Parallel || (s.branches.is_empty() && s.join.is_none()))
-                && match s.agent {
+                && (s.kind == StepKind::Condition || s.condition.is_none())
+                && (s.kind == StepKind::Parallel || (s.branches.is_empty() && s.join.is_none()))
+                && match s.kind {
                     StepKind::Parallel => {
                         s.yes.is_none()
                             && s.no.is_none()
@@ -328,14 +353,12 @@ impl Flow {
                             && s.origin.is_none()
                             && !s.publish
                             && !s.exclusive
-                            && s.project.is_empty()
                             && s.check.is_none()
                             && s.instructions.is_empty()
                     }
                     StepKind::Condition => {
                         !s.publish
                             && !s.exclusive
-                            && s.project.is_empty()
                             && s.check.is_none()
                             && s.instructions.is_empty()
                             && s.condition.as_ref().is_some_and(|c| c.valid(self, s))
@@ -343,7 +366,6 @@ impl Flow {
                     StepKind::Define => {
                         !s.publish
                             && !s.exclusive
-                            && s.project.is_empty()
                             && s.check.is_none()
                             && s.instructions.is_empty()
                             && s.no.is_none()
@@ -352,7 +374,6 @@ impl Flow {
                     StepKind::Wait => {
                         matches!(s.delay, Some(1..=10080))
                             && !s.publish
-                            && s.project.is_empty()
                             && s.check.is_none()
                             && s.instructions.is_empty()
                             && !s.exclusive
@@ -361,52 +382,42 @@ impl Flow {
                     }
                     StepKind::Notify => {
                         !s.publish
-                            && s.project.is_empty()
                             && !s.instructions.trim().is_empty()
                             && s.instructions.len() <= 2000
                             && s.yes.is_none()
                             && s.no.is_none()
                             && s.retry.is_none()
                     }
-                    StepKind::Deployment | StepKind::Newrelic => {
-                        !s.publish
-                            && s.project.is_empty()
-                            && s.check.as_ref().is_some_and(|c| c.valid(s))
+                    StepKind::Deployment => {
+                        !s.publish && s.check.as_ref().is_some_and(|c| c.valid(s))
                     }
-                    StepKind::Write => {
-                        !s.publish && s.project.is_empty() && !s.instructions.trim().is_empty()
-                    }
-                    StepKind::Read => s.project.is_empty(),
+                    StepKind::Write => !s.publish && !s.instructions.trim().is_empty(),
+                    StepKind::Read => true,
                     StepKind::Command => {
+                        if s.instructions.trim() == "@check" {
+                            return Err(Problem::invalid(format!("“{}”: {NO_CHECK}", s.name)));
+                        }
                         !s.publish
-                            && s.project.is_empty()
                             && !s.instructions.trim().is_empty()
                             && !s.instructions.contains('\0')
                     }
                     StepKind::Proposal => false,
-                    StepKind::Approval => {
-                        !s.publish && s.project.is_empty() && !s.instructions.trim().is_empty()
-                    }
-                    StepKind::Dotnet => {
-                        !s.publish
-                            && s.instructions.is_empty()
-                            && (s.project.is_empty() || valid_target(&s.project))
-                    }
+                    StepKind::Approval => !s.publish && !s.instructions.trim().is_empty(),
                 };
             if !valid {
-                return Err(Problem::invalid(if s.agent == StepKind::Condition {
+                return Err(Problem::invalid(if s.kind == StepKind::Condition {
                     format!(
                         "Check the rules in “{}”. Use 1–16 rules and only results available on every incoming path.",
                         s.name
                     )
-                } else if s.agent == StepKind::Proposal {
+                } else if s.kind == StepKind::Proposal {
                     format!("A coding step publishes its own work. Remove “{}”.", s.name)
                 } else if s.push && !s.start.is_empty() {
                     format!(
                         "“{}” starts from another branch, so it cannot push to the pull request. Let it open a draft PR instead.",
                         s.name
                     )
-                } else if s.agent == StepKind::Define {
+                } else if s.kind == StepKind::Define {
                     format!(
                         "“{}” takes its instructions, model and code access from the Slack channel. Give it only a name and the step that follows.",
                         s.name
@@ -441,7 +452,7 @@ impl Flow {
     // one path therefore work on one branch.
     fn validate_starts(&self) -> Result<(), Problem> {
         let layout = self.parallel_layout()?;
-        for step in self.steps.iter().filter(|s| s.agent == StepKind::Write) {
+        for step in self.steps.iter().filter(|s| s.kind == StepKind::Write) {
             if layout.get(step.id.as_str()).is_some_and(|s| s.is_some()) {
                 return Err(Problem::invalid(format!(
                     "Move “{}” out of the parallel branch. A coding step pushes its work, and the steps after it go on from there.",
@@ -452,13 +463,13 @@ impl Flow {
                 let Some(next) = self.find(next) else {
                     continue;
                 };
-                if next.agent == StepKind::Write && next.start != step.start {
+                if next.kind == StepKind::Write && next.start != step.start {
                     return Err(Problem::invalid(format!(
                         "“{}” and “{}” are on the same path. Let them start from the same branch.",
                         step.name, next.name
                     )));
                 }
-                if next.agent == StepKind::Write && next.push != step.push {
+                if next.kind == StepKind::Write && next.push != step.push {
                     return Err(Problem::invalid(format!(
                         "“{}” and “{}” are on the same path. Let both push to the pull request, or both to a draft PR.",
                         step.name, next.name
@@ -524,7 +535,7 @@ impl Flow {
         let old: Vec<(String, bool)> = self
             .steps
             .iter()
-            .filter(|s| s.agent == StepKind::Proposal)
+            .filter(|s| s.kind == StepKind::Proposal)
             .map(|s| (s.id.clone(), s.push))
             .collect();
         if old.iter().any(|(_, push)| *push) {
@@ -533,7 +544,7 @@ impl Flow {
                 .iter()
                 .map(|s| {
                     let after = self.reachable(s.routes(), None);
-                    s.agent == StepKind::Write
+                    s.kind == StepKind::Write
                         && old
                             .iter()
                             .any(|(id, push)| *push && after.contains(id.as_str()))
@@ -543,7 +554,7 @@ impl Flow {
                 step.push |= push;
             }
         }
-        self.steps.retain(|s| s.agent != StepKind::Proposal);
+        self.steps.retain(|s| s.kind != StepKind::Proposal);
         for step in &mut self.steps {
             for route in [&mut step.yes, &mut step.no] {
                 if route
@@ -559,7 +570,7 @@ impl Flow {
 }
 impl Step {
     pub(crate) fn modernize(&mut self) {
-        if self.agent == StepKind::Write && !self.path.is_empty() {
+        if self.kind == StepKind::Write && !self.path.is_empty() {
             self.instructions
                 .push_str(&format!("\n\nChange only the file {}.", self.path));
         }
@@ -580,6 +591,7 @@ impl Step {
 }
 /// The pull request's target branch, whatever its name is.
 pub(crate) const TARGET: &str = "@target";
+pub(crate) const NO_CHECK: &str = "MergeYard keeps no project check any more. Write the test command into this step, or remove the step. Agents test their own changes.";
 fn valid_start(s: &str) -> bool {
     s == TARGET
         || (s.len() <= 200
@@ -590,14 +602,6 @@ fn valid_start(s: &str) -> bool {
             && !s.contains("//")
             && s.bytes()
                 .all(|b| b.is_ascii_alphanumeric() || b"._/-".contains(&b)))
-}
-pub fn valid_target(s: &str) -> bool {
-    s.len() <= 512
-        && s.ends_with(".csproj")
-        && !s.starts_with(['/', '-'])
-        && !s.contains("..")
-        && s.bytes()
-            .all(|c| c.is_ascii_alphanumeric() || b"/._-".contains(&c))
 }
 pub async fn save(
     State(app): State<App>,
@@ -683,7 +687,7 @@ pub(crate) fn decode(body: String) -> rusqlite::Result<Flow> {
 }
 /// Whether a saved graph still has what `modernize` replaces.
 pub(crate) fn outdated(body: &str) -> bool {
-    body.contains(r#""agent":"proposal""#)
+    body.contains(r#""type":"proposal""#)
         || body.replace(r#""path":"""#, "").contains(r#""path":""#)
 }
 
@@ -718,14 +722,14 @@ fn bind(
         params![id, parent],
     )?;
     if let Some(c) = &step.check
-        && matches!(step.agent, StepKind::Deployment | StepKind::Newrelic)
+        && step.kind == StepKind::Deployment
     {
         tx.execute(
             "INSERT INTO checks(run,due,deadline) VALUES(?,unixepoch(),unixepoch()+?*60)",
             params![id, c.timeout],
         )?;
     }
-    if step.agent == StepKind::Wait {
+    if step.kind == StepKind::Wait {
         let minutes = step.delay.ok_or(rusqlite::Error::InvalidQuery)?;
         // The timer is due once. A transient failure checking the commit
         // after wake-up has a separate, bounded day to recover.
@@ -735,22 +739,22 @@ fn bind(
         )?;
         tx.execute("UPDATE runs SET state='Waiting',result='Waiting until '||(SELECT datetime(due,'unixepoch') FROM checks WHERE run=?1)||' UTC.' WHERE id=?1",[id])?;
     }
-    if step.agent == StepKind::Parallel {
+    if step.kind == StepKind::Parallel {
         return parallel::start(tx, id, version, step, flow);
     }
-    if step.agent == StepKind::Write && crate::published::full(tx, id, step.push)? {
+    if step.kind == StepKind::Write && crate::published::full(tx, id, step.push)? {
         return Ok(());
     }
     trials::register(tx, id, step, flow)?;
-    if step.agent == StepKind::Approval {
+    if step.kind == StepKind::Approval {
         tx.execute(
             "UPDATE runs SET state='Awaiting approval',result=? WHERE id=?",
             params![step.instructions, id],
         )?;
     }
     if matches!(
-        step.agent,
-        StepKind::Dotnet | StepKind::Command | StepKind::Write | StepKind::Read
+        step.kind,
+        StepKind::Command | StepKind::Write | StepKind::Read
     ) {
         tx.execute("INSERT INTO commands(run,setup) VALUES(?,0)", [id])?;
     }
@@ -1052,11 +1056,11 @@ impl Store {
             return Ok(None);
         };
         if matches!(
-            step.agent,
+            step.kind,
             StepKind::Approval | StepKind::Wait | StepKind::Parallel | StepKind::Define
         ) || matches!(
-            step.agent,
-            StepKind::Dotnet | StepKind::Command | StepKind::Write | StepKind::Read
+            step.kind,
+            StepKind::Command | StepKind::Write | StepKind::Read
         ) && !data.approve
         {
             return Ok(None);
@@ -1109,10 +1113,8 @@ impl ProfileEdit {
                     "Detach this step's subflow before saving it as an individual step.",
                 ));
             }
-            if !matches!(
-                s.agent,
-                StepKind::Read | StepKind::Write | StepKind::Dotnet | StepKind::Command
-            ) || s.check.is_some()
+            if !matches!(s.kind, StepKind::Read | StepKind::Write | StepKind::Command)
+                || s.check.is_some()
             {
                 return Err(Problem::invalid(
                     "Check the saved step name, type, agent and instructions.",
@@ -1185,7 +1187,7 @@ impl ProfileEdit {
                 };
                 impact.dependencies.push(format!("{id}/{version}"));
             }
-            if step.agent == StepKind::Command && self.version > 0 {
+            if step.kind == StepKind::Command && self.version > 0 {
                 impact.warnings.push("The script runs PR code with network and package access after its first result is approved.".into());
             }
         } else {
@@ -1226,10 +1228,10 @@ mod tests {
     fn a_workflow_that_published_with_its_last_step_goes_on_without_it() {
         let old = |push: bool| {
             json!([
-                {"id":"review","name":"Review","agent":"read","actor":"a","yes":null,"no":"fix"},
-                {"id":"fix","name":"Fix","agent":"write","actor":"a","path":"src/a.rs","instructions":"Fix it","yes":"test","no":null},
-                {"id":"test","name":"Test","agent":"command","instructions":"test","yes":"publish","no":null,"retry":{"target":"fix","limit":1}},
-                {"id":"publish","name":"Publish","agent":"proposal","pushToBranch":push,"yes":null,"no":null}])
+                {"id":"review","name":"Review","type":"read","actor":"a","yes":null,"no":"fix"},
+                {"id":"fix","name":"Fix","type":"write","actor":"a","path":"src/a.rs","instructions":"Fix it","yes":"test","no":null},
+                {"id":"test","name":"Test","type":"command","instructions":"test","yes":"publish","no":null,"retry":{"target":"fix","limit":1}},
+                {"id":"publish","name":"Publish","type":"proposal","pushToBranch":push,"yes":null,"no":null}])
         };
         for push in [true, false] {
             let flow = flow(old(push));
@@ -1251,10 +1253,10 @@ mod tests {
     fn coding_steps_of_one_path_publish_in_one_place() {
         let steps = |second: Value| {
             json!([
-                {"id":"review","name":"Review","agent":"write","actor":"a","instructions":"Do it","pushToBranch":true,"yes":"more","no":null},
+                {"id":"review","name":"Review","type":"write","actor":"a","instructions":"Do it","pushToBranch":true,"yes":"more","no":null},
                 second])
         };
-        let more = json!({"id":"more","name":"More","agent":"write","actor":"a","instructions":"Go on","pushToBranch":true,"yes":null,"no":null});
+        let more = json!({"id":"more","name":"More","type":"write","actor":"a","instructions":"Go on","pushToBranch":true,"yes":null,"no":null});
         assert_eq!(problem(steps(more.clone())), "");
         let mut other = more.clone();
         other["pushToBranch"] = json!(false);
@@ -1267,10 +1269,10 @@ mod tests {
     #[test]
     fn a_coding_step_stays_out_of_parallel_branches() {
         let text = problem(json!([
-            {"id":"review","name":"Fork","agent":"parallel","branches":["left","right"],"join":"end"},
-            {"id":"left","name":"Left","agent":"write","actor":"a","instructions":"Edit","yes":null,"no":null},
-            {"id":"right","name":"Right","agent":"read","actor":"a","yes":null,"no":null},
-            {"id":"end","name":"End","agent":"command","instructions":"test"}]));
+            {"id":"review","name":"Fork","type":"parallel","branches":["left","right"],"join":"end"},
+            {"id":"left","name":"Left","type":"write","actor":"a","instructions":"Edit","yes":null,"no":null},
+            {"id":"right","name":"Right","type":"read","actor":"a","yes":null,"no":null},
+            {"id":"end","name":"End","type":"command","instructions":"test"}]));
         assert!(text.contains("out of the parallel branch"), "{text}");
     }
 }

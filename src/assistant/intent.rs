@@ -135,14 +135,7 @@ fn new_step(tx: &Transaction<'_>, mut fields: Map<String, Value>) -> Result<Step
             || fields.keys().any(|key| {
                 !matches!(
                     key.as_str(),
-                    "id" | "name"
-                        | "path"
-                        | "project"
-                        | "yes"
-                        | "no"
-                        | "inputs"
-                        | "retry"
-                        | "publish"
+                    "id" | "name" | "path" | "yes" | "no" | "inputs" | "retry" | "publish"
                 )
             })
         {
@@ -341,7 +334,7 @@ fn describe(tx: &Transaction<'_>, repo: &str, view: View, draft: Option<&Flow>) 
     let rows=match view{
         View::Agents|View::SavedSteps=>{
             let sql=if matches!(view,View::Agents){"SELECT name,version,coalesce(json_extract(body,'$.provider'),'server') || ' · ' || json_extract(body,'$.model') FROM agents ORDER BY name"}
-            else{"SELECT name,version,json_extract(body,'$.agent') FROM profiles WHERE body IS NOT NULL ORDER BY name"};
+            else{"SELECT name,version,json_extract(body,'$.type') FROM profiles WHERE body IS NOT NULL ORDER BY name"};
             tx.prepare(sql)?.query_map([],|r|Ok(format!("{} · v{} · {}",r.get::<_,String>(0)?,r.get::<_,i64>(1)?,r.get::<_,String>(2)?)))?.collect::<rusqlite::Result<Vec<_>>>()?
         }
         View::Workflow if repo!=super::WORKSPACE || draft.is_some()=>{
@@ -355,7 +348,7 @@ fn describe(tx: &Transaction<'_>, repo: &str, view: View, draft: Option<&Flow>) 
             for m in &flow.merged{lines.push(format!("Merge to {} → {}",m.branch,label(&m.entry)));}
             for s in &flow.steps {
                 let route=|id:&Option<String>|id.as_ref().and_then(|id|flow.steps.iter().find(|step|step.id==*id)).map(|step|step.name.as_str()).unwrap_or("End");
-                lines.push(format!("{} · {:?}\n  Yes → {} · No → {}",s.name,s.agent,route(&s.yes),route(&s.no)));
+                lines.push(format!("{} · {:?}\n  Yes → {} · No → {}",s.name,s.kind,route(&s.yes),route(&s.no)));
             }
             lines
         }
@@ -401,7 +394,7 @@ fn resolve_actor(tx: &Transaction<'_>, step: &mut Step) -> Result<()> {
     if step.identity.is_some() {
         return Err(invalid());
     }
-    if matches!(step.agent, StepKind::Read | StepKind::Write)
+    if matches!(step.kind, StepKind::Read | StepKind::Write)
         && (step.actor.is_none() || step.actor.as_deref() == Some("@only"))
     {
         let agents = tx
@@ -826,10 +819,11 @@ impl Intent {
                 let step = &mut flow.steps[i];
                 if step.has_origin()
                     && [
-                        "agent",
+                        "type",
                         "actor",
                         "instructions",
                         "criteria",
+                        "labels",
                         "outputs",
                         "exclusive",
                         "timeLimit",
@@ -947,16 +941,16 @@ impl Intent {
                     f.keys().any(|k| {
                         !matches!(
                             k.as_str(),
-                            "agent"
+                            "type"
                                 | "actor"
                                 | "instructions"
                                 | "criteria"
+                                | "labels"
                                 | "outputs"
                                 | "exclusive"
                                 | "timeLimit"
                                 | "tokenLimit"
                                 | "startFrom"
-                                | "project"
                                 | "path"
                         )
                     })

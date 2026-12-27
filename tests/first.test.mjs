@@ -50,7 +50,23 @@ test("P06 P21 — promote the exact held No once, after crash, with no second mo
   // The agent posts its review itself, before anyone accepts the result.
   assert.match(calls[0].system, /Post your report as one review on pull/);
   assert.equal(calls.length, 1);
-  const renamed = { ...step, name: "Renamed", no: null, yes: gate.id };
+  // Neither a name nor answer labels change what was accepted.
+  const labels = { yes: "Safe", no: "Unsafe" };
+  const renamed = { ...step, name: "Renamed", labels, no: null, yes: gate.id };
+  for (const steps of [
+    [{ ...renamed, labels: { yes: "Same", no: "Same" } }, gate],
+    [{ ...renamed, labels: { yes: " ", no: "No" } }, gate],
+    [{ ...renamed, labels: { yes: "x".repeat(25), no: "No" } }, gate],
+    [renamed, { ...gate, labels }],
+  ])
+    assert.equal(
+      await post("workflows", {
+        repo,
+        version: 1,
+        flow: { entry: step.id, steps },
+      }),
+      400,
+    );
   assert.equal(
     await post("workflows", {
       repo,
@@ -63,6 +79,7 @@ test("P06 P21 — promote the exact held No once, after crash, with no second mo
   await wait(
     (s) => s.runs[0]?.sha === commit("label") && s.runs[0].state === "Done",
   );
+  assert.deepEqual((await snapshot()).runs[0].labels, labels);
   assert.equal(calls.length, 2);
   assert.equal(
     await updateAgent({

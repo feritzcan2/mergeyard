@@ -19,7 +19,7 @@ impl Flow {
     // another trigger, a sibling, or a retry outside the fork is ambiguous.
     pub(super) fn parallel_layout(&self) -> Result<Layout<'_>, Problem> {
         let mut layout = Layout::new();
-        if !self.steps.iter().any(|s| s.agent == StepKind::Parallel) {
+        if !self.steps.iter().any(|s| s.kind == StepKind::Parallel) {
             return Ok(layout);
         }
         let mut pending = self.entries().map(|id| (id, None)).collect::<Vec<_>>();
@@ -36,13 +36,13 @@ impl Flow {
                 }
                 continue;
             }
-            if scope.is_some() && (step.publish || step.agent == StepKind::Notify) {
+            if scope.is_some() && (step.publish || step.kind == StepKind::Notify) {
                 return Err(Problem::invalid(format!(
                     "Move reviews on GitHub and notifications after the join of “{}”.",
                     step.name
                 )));
             }
-            if step.agent != StepKind::Parallel {
+            if step.kind != StepKind::Parallel {
                 for next in step.routes() {
                     if scope.is_none_or(|s| s.join != next) {
                         pending.push((next, scope));
@@ -90,7 +90,7 @@ impl Flow {
         };
         if self
             .find(source)
-            .is_none_or(|s| s.agent == StepKind::Parallel)
+            .is_none_or(|s| s.kind == StepKind::Parallel)
         {
             return true; // A fork has no business decision or result to select.
         }
@@ -107,14 +107,14 @@ impl Flow {
             let Some(step) = self.find(id) else {
                 return true;
             };
-            if step.agent == StepKind::Parallel {
+            if step.kind == StepKind::Parallel {
                 pending.extend(step.branches.iter().map(String::as_str));
                 continue;
             }
             let scope = layout.get(id).copied().flatten();
             if let Some(s) = scope
                 && (step.yes.is_none()
-                    || (step.agent != StepKind::Wait && step.no.is_none())
+                    || (step.kind != StepKind::Wait && step.no.is_none())
                     || step.ordinary_routes().any(|next| next == s.join))
                 && completed.insert(s.branch)
                 && self.find(s.fork).is_some_and(|fork| {

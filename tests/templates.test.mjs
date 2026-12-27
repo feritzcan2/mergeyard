@@ -103,7 +103,7 @@ test("templates — any agent can take a coding template, but not an agent's own
   });
   api.suggest("Fix it", flow("Fix the findings"));
   const { preview } = await api.ask(repo, "Fix it");
-  assert.equal(preview.change.flow.steps[0].agent, "write");
+  assert.equal(preview.change.flow.steps[0].type, "write");
   api.suggest("Wrong name", flow("Code reviewer"));
   await api.ask(repo, "Wrong name", 400);
   assert.equal((await api.snapshot()).projects[0].workflow, 0);

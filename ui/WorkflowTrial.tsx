@@ -12,18 +12,16 @@ type Props = {
   started: (id: number) => void;
 };
 
-const unsupported: Record<Step["agent"], string> = {
+const unsupported: Record<Step["type"], string> = {
   read: "",
   condition: "",
   parallel: "",
   approval: "",
   command: "runs a command",
-  dotnet: "runs .NET tests",
   write: "changes code",
   notify: "sends a Slack message",
   wait: "uses a timer",
   deployment: "checks an external deployment",
-  newrelic: "queries New Relic",
   define: "starts from a Slack request",
 };
 
@@ -43,9 +41,9 @@ export function trialPlan(graph: Graph) {
     }
     const reason = step.publish
       ? "can publish a review"
-      : (unsupported[step.agent] ?? "is unavailable for trials");
+      : (unsupported[step.type] ?? "is unavailable for trials");
     if (reason) problems.push("“" + step.name + "” " + reason + ".");
-    else if (step.agent === "read") {
+    else if (step.type === "read") {
       if (!step.actor || !step.identity)
         problems.push("“" + step.name + "” needs a saved agent.");
       else reviews.push(step);
