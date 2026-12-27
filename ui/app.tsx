@@ -22,7 +22,12 @@ import { Agents, type AgentRow } from "./Agents";
 import { DefaultAgentBar, type DefaultAgent } from "./DefaultAgent";
 import { ProjectSwitcher } from "./ProjectSwitcher";
 import { Brand, Sidebar, Toolbar, Empty } from "./Shell";
-import { Requests, slackNames, type Intake } from "./Requests";
+import {
+  Requests,
+  slackNames,
+  type Intake,
+  type RequestsView,
+} from "./Requests";
 import {
   Candidates,
   finderOf,
@@ -271,6 +276,10 @@ function Workspace({
   const [proposal, setProposal] = useState<AssistantPlan>();
   const [compare, setCompare] = useState(false);
   const returnTo = useRef<HTMLElement | null>(null);
+  const [requestsView, setRequestsView] = useState<RequestsView>({
+    filter: "All",
+    open: [],
+  });
   // The page a run was opened from, and its place on that page.
   const [origin, setOrigin] = useState<{ page: number; filter: string }>();
   const opener = useRef<{ el: HTMLElement | null; y: number }>(undefined);
@@ -646,7 +655,16 @@ function Workspace({
     history.replaceState(null, "", "#/runs/local/" + id);
     select(id, project);
   }
+  function showInRequests(r: { id: number; repo: string }, scope = filter) {
+    setRequestsView((v) => ({ ...v, focus: r.id }));
+    opener.current = undefined;
+    setOrigin(undefined);
+    go(6, scope === r.repo ? scope : "");
+  }
   function closeRun() {
+    // Requests was closed meanwhile. Its card takes the place of the opener.
+    const card = request ?? asks;
+    if (origin?.page === 6 && card) return showInRequests(card, origin.filter);
     const place = opener.current;
     opener.current = undefined;
     setOrigin(undefined);
@@ -848,6 +866,11 @@ function Workspace({
           busy={busy}
           from={opened}
           back={closeRun}
+          showInRequests={
+            admin && origin?.page !== 6
+              ? () => showInRequests(request)
+              : undefined
+          }
           alerts={alerts}
           openRun={openRun}
           retry={retryRequest}
@@ -1296,6 +1319,8 @@ function Workspace({
                   busy={busy}
                   settings={() => go(9)}
                   runs={runs}
+                  view={requestsView}
+                  setView={setRequestsView}
                   openRun={openRun}
                   openRequest={openRequest}
                   retry={retryRequest}

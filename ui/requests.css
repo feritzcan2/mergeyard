@@ -1,0 +1,128 @@
+/* The list of Slack requests: a filter, three groups and compact cards. */
+.rqFilter {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 6px;
+  padding: 10px var(--gutter);
+  border-bottom: 1px solid var(--line);
+}
+.rqFilter button[aria-pressed="true"] {
+  border-color: var(--accent);
+  background: var(--selected);
+}
+.rqFilter span,
+.rqGroup > h3 span {
+  font-weight: 400;
+  font-variant-numeric: tabular-nums;
+  color: var(--muted);
+}
+.rqNone {
+  margin: 0;
+  padding: 32px var(--gutter);
+  text-align: center;
+}
+.rqGroup > h3 {
+  display: flex;
+  gap: 6px;
+  padding: 14px var(--gutter) 8px;
+  border-bottom: 1px solid var(--line);
+}
+.rqCard {
+  gap: 8px 16px;
+  padding-block: 12px;
+  /* The toolbar and the tabs stay in front of the list. */
+  scroll-margin-top: calc(var(--toolbar) + 48px);
+}
+.rqCard:focus {
+  outline: 2px solid var(--accent);
+  outline-offset: -2px;
+}
+.rqCard h4 {
+  margin: 0;
+  font-size: 13px;
+  font-weight: 550;
+}
+.rqCard:not(.open) h4 {
+  display: -webkit-box;
+  overflow: hidden;
+  -webkit-box-orient: vertical;
+  -webkit-line-clamp: 2;
+}
+.rqCard .rqStatus {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  max-width: none;
+  margin: 6px 0 0;
+}
+/* The mark carries the colour. The words stay in the colour of the text. */
+.rqStatus > b {
+  flex: none;
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  padding: 1px 8px 1px 5px;
+  border: 1px solid var(--line);
+  border-radius: 999px;
+  font-size: 12px;
+  font-weight: 500;
+  color: var(--text);
+}
+.rqStatus > b.held {
+  border-color: #c9a052;
+}
+.rqStatus > b.no {
+  border-color: #e5695f;
+}
+.rqStatus > b.live {
+  border-color: var(--accent);
+}
+.rqStatus > b.yes {
+  border-color: #57ab5a;
+}
+.rqStatus > span {
+  min-width: 0;
+  overflow: hidden;
+  white-space: nowrap;
+  text-overflow: ellipsis;
+}
+.rqCard .rqIssue {
+  margin: 6px 0 0;
+  color: var(--warn);
+}
+.rqCard > .buttons {
+  flex-wrap: wrap;
+}
+.rqCard > .buttons button {
+  max-width: 100%;
+  white-space: normal;
+}
+.rqCard button[aria-expanded="true"] {
+  border-color: var(--accent);
+  background: var(--selected);
+}
+.rqCard > .rqDetails {
+  flex: 1 0 100%;
+  padding-top: 8px;
+  border-top: 1px solid var(--line);
+}
+.rqDetails p,
+.rqDetails h5 {
+  margin: 0 0 8px;
+}
+.rqDetails h5 {
+  margin-bottom: 2px;
+  font-size: 12px;
+  font-weight: 500;
+}
+.rqDetails button {
+  max-width: 100%;
+  white-space: normal;
+}
+@media (max-width: 620px) {
+  .rqCard > div:not(.buttons),
+  .rqCard > .buttons {
+    flex: 1 0 100%;
+    max-width: 100%;
+  }
+}
