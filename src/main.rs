@@ -20,6 +20,7 @@ mod runner;
 mod slack;
 mod store;
 mod subscriptions;
+mod supervisor;
 mod workflow;
 use axum::{
     Json, Router,
@@ -188,7 +189,7 @@ async fn main() -> std::io::Result<()> {
     serve(runner::work).await
 }
 
-async fn serve<F>(run: impl FnOnce(store::Store) -> F) -> std::io::Result<()>
+async fn serve<F>(run: impl FnOnce(store::Store) -> F + Send + 'static) -> std::io::Result<()>
 where
     F: Future<Output = ()> + Send + 'static,
 {
@@ -223,23 +224,36 @@ where
     tokio::spawn(platform::pair(socket, origin, move || {
         issue(&tickets, false)
     }));
-    tokio::spawn(platform::disk_monitor());
-    let mut workers = tokio::task::JoinSet::new();
-    if cfg!(target_os = "macos") && local == app.origin {
-        workers.spawn(subscriptions::maintain(app.db.clone()));
+    platform::listen_for_drain()?;
+    let mut workers = supervisor::Workers::new(app.db.clone())?;
+    workers.restartable("disk", |_| async {
+        tokio::select! {
+            _ = platform::disk_monitor() => (),
+            _ = supervisor::wait_for_drain() => (),
+        }
+    });
+    let personal = cfg!(target_os = "macos") && local == app.origin;
+    if personal {
+        // Cleanup has a per-account failure budget local to this task.
+        workers.once("local-maintenance", subscriptions::maintain);
     }
-    workers.spawn(run(app.db.clone()));
-    workers.spawn(slack::work(app.db.clone()));
-    workers.spawn(publication::work(app.db.clone()));
+    // Reconciliation can stop live VMs. It runs only at service startup.
+    workers.once("runner", run);
+    // Both delivery loops persist their sending markers before external
+    // writes and reconcile unresolved deliveries on the next pass.
+    workers.restartable("slack", slack::work);
+    workers.restartable("publication", publication::work);
     // Bound each pool independently. A full personal review must not
     // consume any server slots (or serialize the third parallel branch).
-    for _ in 0..3 {
-        workers.spawn(review::work(app.db.clone(), false));
-        if cfg!(target_os = "macos") && local == app.origin {
-            workers.spawn(review::work(app.db.clone(), true));
+    for slot in 1..=3 {
+        workers.restartable(format!("review-{slot}"), |db| review::work(db, false));
+        if personal {
+            workers.restartable(format!("personal-review-{slot}"), |db| {
+                review::work(db, true)
+            });
         }
     }
-    platform::listen_for_drain()?;
+    let health = workers.health.clone();
     let router = Router::new()
         .merge(subscriptions::routes(local == app.origin))
         .route("/api/v1/drain", post(drain))
@@ -330,12 +344,7 @@ where
             "/",
             get(|| async { Html(include_str!("../ui/index.html")) }),
         )
-        .route(
-            "/health",
-            get(|| async {
-                Json(json!({"service":"mergeyard","version":env!("CARGO_PKG_VERSION")}))
-            }),
-        )
+        .route("/health", get(move || async move { health.response() }))
         .route("/api/v1/pair", post(login))
         .route("/api/v1/logout", post(logout))
         .route("/api/v1/me", get(access::me))
@@ -344,15 +353,6 @@ where
         .layer(middleware::from_fn_with_state(app.clone(), gate))
         .with_state(app);
     axum::serve(listener, router)
-        .with_graceful_shutdown(async move {
-            while !draining() {
-                tokio::time::sleep(std::time::Duration::from_millis(100)).await;
-            }
-            while let Some(done) = workers.join_next().await {
-                if let Err(err) = done {
-                    eprintln!("Worker stopped unexpectedly: {err}");
-                }
-            }
-        })
+        .with_graceful_shutdown(workers.monitor())
         .await
 }

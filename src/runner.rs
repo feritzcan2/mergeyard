@@ -3,6 +3,7 @@ use crate::{
     review::{GITHUB, endpoint, read, setting},
     store::{Job, Store, Trial},
 };
+use futures_util::FutureExt;
 use reqwest::Client;
 use rusqlite::{OptionalExtension, params};
 use serde::Deserialize;
@@ -438,6 +439,10 @@ impl Store {
             params![if ok { "Stopped" } else { "Failed" }, vm],
         )?;
         if !ok {
+            // A panicked slot may still have its reservation. Never replay it.
+            tx.execute("UPDATE runs SET state='Interrupted',result='Runner stopped unexpectedly. Check the runner and retry.',updated=unixepoch()
+                WHERE state IN ('Preparing','Reviewing') AND id IN (
+                  SELECT run FROM reservations JOIN runs ON id=run JOIN runners USING(repo) WHERE vm=?)", [vm])?;
             // A setup queued before the crash must never release quarantine.
             tx.execute("UPDATE runs SET state='Blocked',result='Runner is quarantined. Rebuild it before submitting a new job.',updated=unixepoch() WHERE state='Queued' AND repo=(SELECT repo FROM runners WHERE vm=?) AND id IN(SELECT run FROM commands)", [vm])?;
             tx.execute("INSERT INTO problems(repo,code,detail) SELECT repo,'runner-quarantine','Runner shutdown or cleanup could not be verified. Rebuild the runner in Projects.' FROM runners WHERE vm=? ON CONFLICT(repo,code) DO UPDATE SET hits=hits+1",[vm])?;
@@ -738,10 +743,13 @@ async fn run_slot<M: Machine>(db: Store, task: Task) -> bool {
     };
     db.complete(&task.job, value).is_ok() && clean && saved
 }
-async fn machine<M: Machine>(db: Store, vm: String) {
+async fn machine<M: Machine>(db: Store, vm: String) -> rusqlite::Result<()> {
     let host_slots = M::capacity();
+    if crate::draining() || halted() {
+        return Ok(());
+    }
     let Ok(Some(first)) = db.reserve(&vm, M::LIMITS, host_slots) else {
-        return;
+        return Ok(());
     };
     let mut jobs = tokio::task::JoinSet::new();
     let mut clean = true;
@@ -766,6 +774,7 @@ async fn machine<M: Machine>(db: Store, vm: String) {
         }
         if clean
             && !crate::draining()
+            && !halted()
             && matches!(M::health(), Health::Ready)
             && let Ok(Some(task)) = db.reserve(&vm, M::LIMITS, host_slots)
         {
@@ -778,29 +787,72 @@ async fn machine<M: Machine>(db: Store, vm: String) {
         }
     }
     let stopped = M::stop(&vm).await;
-    let _ = db.stopped(&vm, stopped && clean);
+    db.stopped(&vm, stopped && clean)
 }
-async fn reconcile<M: Machine>(db: &Store) {
-    for vm in db.machines(true).unwrap_or_default() {
+async fn reconcile<M: Machine>(db: &Store) -> rusqlite::Result<()> {
+    for vm in db.machines(true)? {
         let privileged=db.0.lock().unwrap().query_row("SELECT EXISTS(SELECT 1 FROM reservations JOIN runs ON run=id JOIN runners USING(repo) WHERE vm=? AND exclusive AND (run IN (SELECT run FROM docker_jobs) OR run IN (SELECT run FROM commands WHERE setup)))",[&vm],|r|r.get::<_,bool>(0)).unwrap_or(true);
         let stopped = M::stop(&vm).await;
-        let _ = db.stopped(&vm, stopped && !privileged);
+        db.stopped(&vm, stopped && !privileged)?;
     }
+    Ok(())
 }
 pub async fn work(db: Store) {
     schedule::<Active>(db).await
 }
+
+// Like drain, a scheduler failure stops admissions for the rest of the
+// process. Already running VM owners still need to finish and stop their VMs.
+static HALTED: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
+pub fn halted() -> bool {
+    HALTED.load(std::sync::atomic::Ordering::Acquire)
+}
+type MachineHandle = tokio::task::JoinHandle<rusqlite::Result<()>>;
+type Machines = std::collections::HashMap<String, MachineHandle>;
+
+async fn join_machine<M: Machine>(
+    db: &Store,
+    vm: &str,
+    handle: MachineHandle,
+) -> rusqlite::Result<()> {
+    if !matches!(handle.await, Ok(Ok(()))) {
+        // Losing the VM owner is never evidence of a clean shutdown.
+        M::stop(vm).await;
+        if !db.0.is_poisoned() {
+            db.stopped(vm, false)?;
+        }
+    }
+    Ok(())
+}
+
 async fn schedule<M: Machine>(db: Store) {
-    reconcile::<M>(&db).await;
-    let capacity = M::capacity();
-    let mut running = std::collections::HashMap::<String, tokio::task::JoinHandle<()>>::new();
-    loop {
-        running.retain(|_, handle| !handle.is_finished());
-        if crate::draining() {
-            for handle in running.into_values() {
-                let _ = handle.await;
+    let mut running = Machines::new();
+    let dispatch = std::panic::AssertUnwindSafe(dispatch::<M>(&db, &mut running));
+    let result = dispatch.catch_unwind().await;
+    if !matches!(result, Ok(Ok(()))) {
+        HALTED.store(true, std::sync::atomic::Ordering::Release);
+        if !running.is_empty() {
+            let _ = crate::supervisor::report(&db, "runner", 1, None);
+            for (vm, handle) in running {
+                let _ = join_machine::<M>(&db, &vm, handle).await;
             }
-            return;
+        }
+        if let Err(panic) = result {
+            std::panic::resume_unwind(panic);
+        }
+    }
+}
+
+async fn dispatch<M: Machine>(db: &Store, running: &mut Machines) -> rusqlite::Result<()> {
+    reconcile::<M>(db).await?;
+    let capacity = M::capacity();
+    loop {
+        let drain = crate::draining();
+        for (vm, handle) in running.extract_if(|_, handle| drain || handle.is_finished()) {
+            join_machine::<M>(db, &vm, handle).await?;
+        }
+        if drain {
+            return Ok(());
         }
         let health = M::health();
         let issue = if let Health::Wait(reason) = health {
@@ -969,7 +1021,10 @@ mod machine_tests {
         fn health() -> Health {
             Health::Ready
         }
-        async fn start(_: &str) -> Result<(), String> {
+        async fn start(name: &str) -> Result<(), String> {
+            if name == "panic" {
+                panic!("VM startup panic");
+            }
             Ok(())
         }
         async fn stop(name: &str) -> bool {
@@ -1011,9 +1066,37 @@ mod machine_tests {
         db
     }
     #[tokio::test]
+    async fn manager_quarantines_a_panicked_machine_instead_of_dispatching_again() {
+        let db = queue("panic", true);
+        db.0.lock()
+            .unwrap()
+            .execute_batch(
+                "
+            INSERT INTO runs(repo,number,request,state) VALUES('a/b',0,'next','Queued');
+            INSERT INTO commands VALUES(2,1);
+        ",
+            )
+            .unwrap();
+        let scheduler = tokio::spawn(schedule::<Fake>(db.clone()));
+        tokio::time::timeout(Duration::from_secs(3), async {
+            while db.snapshot(None).unwrap()["projects"][0]["runner"] != "Failed" {
+                tokio::time::sleep(Duration::from_millis(20)).await;
+            }
+        })
+        .await
+        .unwrap();
+        let snap = db.snapshot(None).unwrap();
+        assert_eq!(snap["runs"][1]["state"], "Interrupted");
+        assert_eq!(snap["runs"][0]["state"], "Blocked");
+        assert_eq!(snap["problems"][0]["code"], "runner-quarantine");
+        assert!(db.machines(false).unwrap().is_empty());
+        scheduler.abort();
+    }
+
+    #[tokio::test]
     async fn manager_runs_setup_and_reconciles_crashes() {
         let db = queue("clean", true);
-        machine::<Fake>(db.clone(), "clean".into()).await;
+        machine::<Fake>(db.clone(), "clean".into()).await.unwrap();
         assert_eq!(db.snapshot(None).unwrap()["runs"][0]["state"], "Done");
         for (name, setup, expected) in [
             ("clean", false, "Stopped"),
@@ -1023,7 +1106,7 @@ mod machine_tests {
             let db = queue(name, setup);
             let task = db.reserve(name, Fake::LIMITS, 1).unwrap().unwrap();
             assert_eq!(task.budget.memory, 3072);
-            reconcile::<Fake>(&db).await;
+            reconcile::<Fake>(&db).await.unwrap();
             assert_eq!(
                 db.snapshot(None).unwrap()["projects"][0]["runner"],
                 expected
@@ -1037,7 +1120,7 @@ mod machine_tests {
             .unwrap()
             .execute("INSERT INTO docker_jobs VALUES(1)", [])
             .unwrap();
-        machine::<Fake>(db.clone(), "denied".into()).await;
+        machine::<Fake>(db.clone(), "denied".into()).await.unwrap();
         let snap = db.snapshot(None).unwrap();
         assert_eq!(snap["runs"][0]["state"], "Blocked");
         assert_eq!(snap["runs"][0]["result"], "Workspace check failed");
@@ -1117,7 +1200,7 @@ mod machine_tests {
                     tokio::task::yield_now().await
                 }
                 assert!(db.cancel(1).unwrap());
-                job.await.unwrap();
+                job.await.unwrap().unwrap();
             })
             .await
             .unwrap();
