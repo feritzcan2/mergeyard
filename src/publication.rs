@@ -2,10 +2,15 @@ use crate::{
     review::{GITHUB, endpoint, read, setting},
     store::Store,
 };
+use futures_util::{StreamExt, stream::FuturesUnordered};
 use reqwest::Client;
 use rusqlite::{OptionalExtension, params};
 use serde_json::{Value, json};
-use std::time::Duration;
+use std::{
+    collections::{HashMap, HashSet, VecDeque},
+    time::Duration,
+};
+use tokio::time::{Instant, MissedTickBehavior};
 type Result<T> = rusqlite::Result<T>;
 #[derive(serde::Deserialize)]
 pub struct Policy {
@@ -24,6 +29,11 @@ struct Effect {
     text: String,
     marker: String,
     state: String,
+}
+struct Project {
+    repo: String,
+    poll_version: Option<i64>,
+    publication_run: Option<i64>,
 }
 
 impl Store {
@@ -132,16 +142,45 @@ impl Store {
         tx.execute("INSERT INTO events(run) VALUES(?)", [id])?;
         Ok(true)
     }
-    fn watched(&self) -> Result<Vec<(String, i64)>> {
+    // Load only IDs. One turn can deliver the oldest pending review or
+    // draft, then poll. Recovery must also work with monitoring disabled.
+    fn publication_projects(&self) -> Result<Vec<Project>> {
         let db = self.0.lock().unwrap();
-        db.prepare("SELECT repo,version FROM policies WHERE enabled AND EXISTS(SELECT 1 FROM workflows WHERE repo=policies.repo)")?
-            .query_map([], |r| Ok((r.get(0)?, r.get(1)?)))?
-            .collect()
+        db.prepare(
+            "SELECT repo,max(version),min(run) FROM (
+            SELECT repo,version,NULL AS run FROM policies
+              WHERE enabled AND EXISTS(SELECT 1 FROM workflows WHERE repo=policies.repo)
+            UNION ALL SELECT r.repo,NULL,e.run FROM effects e JOIN runs r ON r.id=e.run JOIN automatic USING(run)
+              WHERE e.state IN ('Pending','Sending','Recheck')
+            UNION ALL SELECT repo,NULL,run FROM proposals JOIN automatic USING(run) JOIN drafts USING(run)
+              WHERE stage IN ('Pending','Ref','Pull','Lookup','Retry')
+          ) GROUP BY repo ORDER BY repo",
+        )?
+        .query_map([], |r| {
+            Ok(Project {
+                repo: r.get(0)?,
+                poll_version: r.get(1)?,
+                publication_run: r.get(2)?,
+            })
+        })?
+        .collect()
     }
-    fn merge_windows(&self, repo: &str) -> Result<Vec<Window>> {
+    fn merge_windows(&self, repo: &str, version: i64) -> Result<Option<Vec<Window>>> {
         let db = self.0.lock().unwrap();
-        db.prepare("SELECT branch,strftime('%Y-%m-%dT%H:%M:%SZ',since,'unixepoch') FROM merge_watch WHERE repo=? ORDER BY branch")?
-           .query_map([repo],|r|Ok((r.get(0)?,r.get(1)?)))?.collect()
+        if !db.query_row(
+            "SELECT EXISTS(SELECT 1 FROM policies WHERE repo=? AND enabled AND version=?)",
+            params![repo, version],
+            |r| r.get::<_, bool>(0),
+        )? {
+            return Ok(None);
+        }
+        db.prepare(
+            "SELECT branch,strftime('%Y-%m-%dT%H:%M:%SZ',since,'unixepoch')
+             FROM merge_watch WHERE repo=? ORDER BY branch",
+        )?
+        .query_map([repo], |r| Ok((r.get(0)?, r.get(1)?)))?
+        .collect::<Result<_>>()
+        .map(Some)
     }
     fn observe(&self, repo: &str, version: i64, poll: Poll) -> Result<()> {
         let mut db = self.0.lock().unwrap();
@@ -275,9 +314,19 @@ impl Store {
         }
         tx.commit()
     }
-    fn pending(&self) -> Result<Vec<Effect>> {
+    fn review_effect(&self, run: i64) -> Result<Option<Effect>> {
         let db = self.0.lock().unwrap();
-        db.prepare("SELECT run,repo,number,sha,base,result,marker,e.state,(SELECT actor FROM senders WHERE run=e.run) FROM effects e JOIN runs r ON r.id=run JOIN automatic USING(run) WHERE e.state IN ('Pending','Sending','Recheck') ORDER BY run")?.query_map([],|r|Ok(Effect{sender:r.get(8)?,run:r.get(0)?,repo:r.get(1)?,number:r.get(2)?,sha:r.get(3)?,base:r.get(4)?,text:r.get(5)?,marker:r.get(6)?,state:r.get(7)?}))?.collect()
+        db.query_row(
+            "SELECT run,repo,number,sha,base,result,marker,e.state,(SELECT actor FROM senders WHERE run=e.run)
+              FROM effects e JOIN runs r ON r.id=run JOIN automatic USING(run)
+              WHERE e.run=? AND e.state IN ('Pending','Sending','Recheck')",
+            [run],
+            |r| Ok(Effect {
+                run:r.get(0)?, repo:r.get(1)?, number:r.get(2)?, sha:r.get(3)?,
+                base:r.get(4)?, text:r.get(5)?, marker:r.get(6)?, state:r.get(7)?,
+                sender:r.get(8)?,
+            }),
+        ).optional()
     }
     fn sending(&self, id: i64, actor: u64) -> Result<bool> {
         let mut db = self.0.lock().unwrap();
@@ -369,6 +418,9 @@ async fn publish(client: &Client, db: &Store, e: Effect) -> Result<()> {
     let mut latest = None;
     for delay in [0, 1, 3] {
         tokio::time::sleep(Duration::from_secs(delay)).await;
+        if crate::draining() {
+            return Ok(());
+        }
         latest = read(
             client
                 .get(format!("{url}/pulls/{}", e.number))
@@ -384,6 +436,9 @@ async fn publish(client: &Client, db: &Store, e: Effect) -> Result<()> {
     let Some(pr) = latest else {
         return db.settle(e.run, "Failed", None);
     };
+    if crate::draining() {
+        return Ok(());
+    }
     if pr["state"] != "open"
         || pr["draft"] == true
         || pr["head"]["sha"] != e.sha
@@ -422,10 +477,13 @@ struct Poll {
     closed: Vec<(Window, Option<Vec<Value>>)>,
 }
 async fn poll(client: &Client, repo: &str, windows: Vec<Window>) -> Poll {
-    let open = pages(client, repo, None).await;
+    // Up to 20 pages per branch. Bound the full scan while keeping complete
+    // windows. An incomplete read must never advance its own cursor.
+    let deadline = Instant::now() + Duration::from_secs(120);
+    let open = pages(client, repo, None, deadline).await;
     let mut closed = vec![];
     for window in windows {
-        let changes = pages(client, repo, Some(&window)).await;
+        let changes = pages(client, repo, Some(&window), deadline).await;
         closed.push((window, changes));
     }
     Poll { open, closed }
@@ -434,9 +492,13 @@ async fn pages(
     client: &Client,
     repo: &str,
     window: Option<&(String, String)>,
+    deadline: Instant,
 ) -> Option<Vec<Value>> {
     let mut list = vec![];
     for page in 1..=20 {
+        if crate::draining() || Instant::now() >= deadline {
+            return None;
+        }
         let state = if window.is_some() { "closed" } else { "open" };
         let mut req = client.get(format!(
             "{}/repos/{repo}/pulls?state={state}&per_page=100&page={page}",
@@ -452,7 +514,10 @@ async fn pages(
         if let Some(token) = setting("MERGEYARD_GITHUB_TOKEN") {
             req = req.bearer_auth(token)
         }
-        let page = read(req, GITHUB).await.ok()?;
+        let page = tokio::time::timeout_at(deadline, read(req, GITHUB))
+            .await
+            .ok()?
+            .ok()?;
         let items = page.as_array()?;
         list.extend_from_slice(items);
         if items.len() < 100
@@ -468,6 +533,42 @@ async fn pages(
     }
     None
 }
+async fn deliver(db: &Store, client: &Client, run: i64) -> Result<()> {
+    if let Some(effect) = db.review_effect(run)? {
+        publish(client, db, effect).await
+    } else {
+        crate::proposal::work(db, client, run).await
+    }
+}
+
+async fn run_project(
+    db: &Store,
+    client: &Client,
+    project: Project,
+) -> (String, Option<(i64, Instant)>) {
+    let repo = project.repo;
+    if !crate::draining()
+        && let Some(run) = project.publication_run
+        && deliver(db, client, run).await.is_err()
+    {
+        eprintln!("Cannot record publication for {repo}");
+    }
+    if !crate::draining()
+        && let Some(version) = project.poll_version
+        && let Ok(Some(windows)) = db.merge_windows(&repo, version)
+    {
+        let started = Instant::now();
+        let result = poll(client, &repo, windows).await;
+        if !crate::draining() && db.observe(&repo, version, result).is_err() {
+            eprintln!("Could not record pull request sync for {repo}");
+        }
+        return (repo, Some((version, started)));
+    }
+    (repo, None)
+}
+
+const PROJECT_LIMIT: usize = 4;
+
 pub async fn work(db: Store) {
     let client = Client::builder()
         .user_agent("MergeYard")
@@ -475,52 +576,55 @@ pub async fn work(db: Store) {
         .timeout(Duration::from_secs(30))
         .build()
         .unwrap();
-    let mut next = std::collections::HashMap::new();
+    let period = Duration::from_secs(
+        if cfg!(debug_assertions) && setting("MERGEYARD_FIXTURE_URL").is_some() {
+            1
+        } else {
+            120
+        },
+    );
+    let mut next = HashMap::new();
+    let mut scheduled = HashSet::new();
+    let mut ready = VecDeque::new();
+    let mut running = FuturesUnordered::new();
+    let mut scan = tokio::time::interval(Duration::from_millis(500));
+    scan.set_missed_tick_behavior(MissedTickBehavior::Skip);
     loop {
-        if crate::draining() {
-            return;
+        // A project owns one place from enqueue through completion. Returning
+        // projects go to the tail, and a slow peer never holds a batch open.
+        while !crate::draining()
+            && running.len() < PROJECT_LIMIT
+            && let Some(project) = ready.pop_front()
+        {
+            running.push(run_project(&db, &client, project));
         }
-        if crate::proposal::work(&db, &client).await.is_err() {
-            eprintln!("Cannot record draft PR status");
-        }
-        if let Ok(items) = db.pending() {
-            for e in items {
-                if crate::draining() {
-                    return;
-                }
-                if publish(&client, &db, e).await.is_err() {
-                    eprintln!("Cannot record publication")
+        tokio::select! {
+            Some((repo, poll)) = running.next(), if !running.is_empty() => {
+                scheduled.remove(&repo);
+                if let Some((version, started)) = poll {
+                    next.insert(repo, (version, started + period));
                 }
             }
-        }
-        if let Ok(repos) = db.watched() {
-            for (repo, version) in repos {
-                if crate::draining() {
-                    return;
-                }
-                let now = std::time::Instant::now();
-                if next
-                    .get(&repo)
-                    .is_some_and(|(v, t)| *v == version && *t > now)
-                {
-                    continue;
-                }
-                let Ok(window) = db.merge_windows(&repo) else {
+            _ = scan.tick(), if !crate::draining() => {
+                let Ok(projects) = db.publication_projects() else {
+                    eprintln!("Cannot read GitHub work");
                     continue;
                 };
-                let results = poll(&client, &repo, window).await;
-                let delay = if cfg!(debug_assertions) && setting("MERGEYARD_FIXTURE_URL").is_some()
-                {
-                    1
-                } else {
-                    120
-                };
-                next.insert(repo.clone(), (version, now + Duration::from_secs(delay)));
-                if db.observe(&repo, version, results).is_err() {
-                    eprintln!("Could not record pull request sync")
+                let now = Instant::now();
+                for mut project in projects {
+                    if next.get(&project.repo)
+                        .is_some_and(|&(v, due)| Some(v) == project.poll_version && due > now)
+                    {
+                        project.poll_version = None;
+                    }
+                    if (project.poll_version.is_some() || project.publication_run.is_some())
+                        && scheduled.insert(project.repo.clone()) {
+                        ready.push_back(project);
+                    }
                 }
             }
+            // Stop admitting work on drain and wait for any active sends.
+            else => return,
         }
-        tokio::time::sleep(Duration::from_millis(500)).await
     }
 }

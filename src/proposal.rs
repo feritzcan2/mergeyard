@@ -1,5 +1,5 @@
 // Draft PRs use an exclusively named, create-only ref. Neither the source
-// branch nor an existing ref is ever updated. Only the single publisher posts.
+// branch nor an existing ref is ever updated. One publisher per project posts.
 use crate::{
     edits::{Edit, fingerprint, source_path},
     review::{GITHUB, endpoint, read, setting},
@@ -316,13 +316,17 @@ impl Proposal<'_> {
             .ok_or("A different PR already uses the reserved branch.")
     }
 }
-pub async fn work(db: &Store, client: &Client) -> Db<()> {
-    let next=db.0.lock().unwrap().query_row("SELECT p.run,p.repo,p.number,p.sha,a.base,p.branch,p.target,p.stage,p.tip,d.body,p.digest FROM proposals p JOIN automatic a USING(run) JOIN drafts d USING(run) WHERE stage IN ('Pending','Ref','Pull','Lookup','Retry') ORDER BY run LIMIT 1",[],|r|{
+pub async fn work(db: &Store, client: &Client, run: i64) -> Db<()> {
+    let next=db.0.lock().unwrap().query_row("SELECT p.run,p.repo,p.number,p.sha,a.base,p.branch,p.target,p.stage,p.tip,d.body,p.digest FROM proposals p JOIN automatic a USING(run) JOIN drafts d USING(run) WHERE p.run=? AND stage IN ('Pending','Ref','Pull','Lookup','Retry')",[run],|r|{
         let repo:String=r.get(1)?;
         Ok(Proposal{db,client,id:r.get(0)?,url:format!("{}/repos/{repo}",endpoint("https://api.github.com")),repo,number:r.get(2)?,sha:r.get(3)?,base:r.get(4)?,branch:r.get(5)?,target:r.get(6)?,stage:r.get(7)?,tip:r.get(8)?,draft:r.get(9)?,digest:r.get(10)?,token:setting("MERGEYARD_GITHUB_WRITE_TOKEN").unwrap_or_default()})
     }).optional()?;
     let Some(p) = next else { return Ok(()) };
-    let outcome = p.deliver().await;
+    // A long series of object reads should not occupy a worker indefinitely.
+    // Treat a timeout like any other ambiguous delivery, never a blind retry.
+    let outcome = tokio::time::timeout(std::time::Duration::from_secs(120), p.deliver())
+        .await
+        .unwrap_or(Err("Draft PR delivery timed out."));
     let mut conn = db.0.lock().unwrap();
     let tx = conn.transaction()?;
     let (stage, state, detail, remote) = match outcome {
