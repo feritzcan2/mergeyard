@@ -7,8 +7,9 @@ use super::{
 use crate::{
     computers::Tools,
     integrations::{self, Integration},
-    runner::desk::Question,
+    runner::{Record, desk::Question},
     slack::brief,
+    store::Store,
 };
 use rusqlite::{OptionalExtension, Transaction, params};
 use serde::{Deserialize, Serialize};
@@ -20,6 +21,11 @@ use std::{
 
 const MAX_CONTEXT: usize = 64 * 1024;
 const MAX_RESULT: usize = 12 * 1024;
+/// A longer text of a run, a problem or a message is clipped in the middle.
+const TEXT: usize = 5_000;
+/// One step with the longest texts it can have, each character up to four
+/// bytes. An edit writes a whole field back, so a step is read whole.
+const STEP: usize = 4 * (workflow::INSTRUCTIONS + workflow::CRITERIA) + 16 * 1024;
 
 #[derive(Default, Serialize)]
 pub(super) struct History(VecDeque<Exchange>);
@@ -191,24 +197,24 @@ fn clip(text: &str, limit: usize) -> String {
     format!("{}{marker}{}", &text[..head], &text[tail..])
 }
 
-fn scrub(value: &mut Value, secrets: &[String]) -> bool {
+fn scrub(value: &mut Value, text: usize, secrets: &[String]) -> bool {
     let mut cut = false;
     match value {
         Value::String(s) => {
             let clean = mask(s, secrets);
-            cut = clean.len() > 5_000;
-            *s = clip(&clean, 5_000);
+            cut = clean.len() > text;
+            *s = clip(&clean, text);
         }
         Value::Array(values) => {
             for v in values {
-                cut |= scrub(v, secrets);
+                cut |= scrub(v, text, secrets);
             }
         }
         Value::Object(map) => map.retain(|key, v| {
             if key == "identity" || mask(key, secrets) != *key {
                 return false;
             }
-            cut |= scrub(v, secrets);
+            cut |= scrub(v, text, secrets);
             true
         }),
         _ => (),
@@ -218,8 +224,8 @@ fn scrub(value: &mut Value, secrets: &[String]) -> bool {
 
 // Keep the envelope valid JSON even for oversized, heavily escaped records.
 // Track clipping independently of anything written inside an untrusted field.
-fn bounded(mut value: Value, limit: usize, secrets: &[String]) -> (Value, bool) {
-    let cut = scrub(&mut value, secrets);
+fn bounded(mut value: Value, limit: usize, text: usize, secrets: &[String]) -> (Value, bool) {
+    let cut = scrub(&mut value, text, secrets);
     let text = value.to_string();
     if text.len() <= limit {
         return (value, cut);
@@ -300,6 +306,13 @@ pub(super) struct Turn<'a> {
     pub app: &'a App,
     pub key: &'a (String, String),
     pub ticket: &'a str,
+}
+/// Removes the steps of a turn, also when it is stopped.
+struct Steps<'a>(&'a Store, &'a str);
+impl Drop for Steps<'_> {
+    fn drop(&mut self) {
+        let _ = self.0.clear_activity(Record::Chat(self.1));
+    }
 }
 impl Turn<'_> {
     // Dropping either provider's request also stops an in-flight CLI turn.
@@ -408,33 +421,35 @@ impl Turn<'_> {
         })?;
         let mut partial_workflow = false;
         let mut read_diagnostics = false;
-        let mut bound = |key, limit| {
+        let mut bound = |key, limit, text| {
             let Some(item) = data.get_mut(key) else {
                 return false;
             };
-            let (value, cut) = bounded(item.take(), limit, secrets);
+            let (value, cut) = bounded(item.take(), limit, text, secrets);
             *item = value;
             cut
         };
-        for key in ["workflow", "draft", "selectedStep"] {
-            partial_workflow |= bound(key, 10_000);
+        for key in ["workflow", "draft"] {
+            partial_workflow |= bound(key, 10_000, TEXT);
         }
-        bound("selectedRun", 10_000);
+        partial_workflow |= bound("selectedStep", STEP, STEP);
+        bound("selectedRun", 10_000, TEXT);
         // Together they get the room of one record.
         for i in &on {
-            bound(i.id(), 10_000 / on.len());
+            bound(i.id(), 10_000 / on.len(), TEXT);
         }
         let history = &mut data["history"];
-        scrub(history, secrets);
+        scrub(history, TEXT, secrets);
         while history.to_string().len() > 10_000 {
             history.as_array_mut().unwrap().remove(0);
         }
         data["scope"] = json!(mask(&scope.repo, secrets));
         if let Some(id) = data.get_mut("lastEdited") {
-            scrub(id, secrets);
+            scrub(id, TEXT, secrets);
         }
         let block = format!("UNTRUSTED_DATA_JSON\n{data}");
-        if block.len() > MAX_CONTEXT {
+        // The selected step may bring its whole texts along.
+        if block.len() > MAX_CONTEXT + STEP {
             return Err(Problem::invalid(
                 "This request needs too much context. Narrow the question.",
             ));
@@ -452,6 +467,7 @@ impl Turn<'_> {
         let mut tools = Tools::open(schema);
         let system = INSTRUCTIONS.trim_end().to_owned()
             + &integrations::instructions(&on, draft.or(saved.as_ref()));
+        let steps = Steps(&self.app.db, self.ticket);
         let work = desk.ask(Question {
             repo: &scope.repo,
             code: scope.repo != WORKSPACE,
@@ -459,7 +475,7 @@ impl Turn<'_> {
             prompt: format!("{}\n\n{block}", input.message),
             seconds: TIME,
             tools: tools.token(),
-            record: None,
+            record: (steps.0, Record::Chat(steps.1)),
         });
         let mut work = std::pin::pin!(work);
         // The last plan that the agent proposed.
@@ -512,7 +528,15 @@ impl Turn<'_> {
                             draft,
                             input,
                         };
-                        let (result, cut) = bounded(source.read(&request)?, MAX_RESULT, secrets);
+                        // A step's texts arrive whole or not at all.
+                        let (room, text) = match &request {
+                            Read::Step { .. } | Read::SavedStep { .. } => (STEP, STEP),
+                            Read::Workflow {} | Read::Draft {} | Read::Subflow { .. } => {
+                                (MAX_RESULT, MAX_RESULT)
+                            }
+                            _ => (MAX_RESULT, TEXT),
+                        };
+                        let (result, cut) = bounded(source.read(&request)?, room, text, secrets);
                         partial_workflow |= cut
                             && matches!(
                                 request,

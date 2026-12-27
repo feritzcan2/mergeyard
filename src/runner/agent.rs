@@ -40,13 +40,15 @@ pub(super) fn cut(text: &str, max: usize) -> String {
 }
 /// The work whose steps are recorded.
 #[derive(Clone, Copy)]
-pub(crate) enum Record {
+pub(crate) enum Record<'a> {
     Run(i64),
     /// The answer to one message of a Slack request.
     Request {
         id: i64,
         revision: i64,
     },
+    /// One turn of Assistant, kept only while it works.
+    Chat(&'a str),
 }
 impl Store {
     /// A retry starts over. Keep the log bounded to recent work.
@@ -61,6 +63,7 @@ impl Store {
                 "DELETE FROM request_steps WHERE request=?1 AND revision=?2 OR request<?1-500",
                 [id, revision],
             ),
+            Record::Chat(turn) => db.execute("DELETE FROM assistant_steps WHERE turn=?", [turn]),
         }
         .map_err(|_| "Cannot record the agent's work")?;
         Ok(())
@@ -77,6 +80,10 @@ impl Store {
                 "INSERT INTO request_steps(request,revision,kind,title) VALUES(?,?,?,?)",
                 params![id, revision, kind, title],
             ),
+            Record::Chat(turn) => db.execute(
+                "INSERT INTO assistant_steps(turn,kind,title) VALUES(?,?,?)",
+                params![turn, kind, title],
+            ),
         }
         .map_err(|_| "Cannot record the agent's work")?;
         Ok(db.last_insert_rowid())
@@ -85,6 +92,7 @@ impl Store {
         let table = match of {
             Record::Run(_) => "agent_activity",
             Record::Request { .. } => "request_steps",
+            Record::Chat(_) => "assistant_steps",
         };
         self.0
             .lock()

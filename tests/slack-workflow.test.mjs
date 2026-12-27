@@ -386,6 +386,15 @@ test("Steps after an approved request run for it, and its thread shows every tur
   assert.equal(sent.slackRequest.title, "Export the *invoices* of a month");
   assert.equal(sent.slackRequest.definition, "Export ＠team invoices as CSV.");
   assert.equal(sent.slackRequest.startedFrom, "main");
+  // The start named the default branch. The workflow page shows that name
+  // for steps that start there.
+  assert.deepEqual(
+    (await snap()).projects.map((p) => [p.repo, p.branch]),
+    [
+      ["org/other", null],
+      ["org/repo", "main"],
+    ],
+  );
 
   // A later approval is asked in the thread. Only approvers can answer.
   const question = await posted("Start with this size?");

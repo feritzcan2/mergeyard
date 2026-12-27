@@ -16,7 +16,7 @@ use std::{
 /// Records what Claude Code reports while it works.
 pub(in crate::runner) struct Log<'a> {
     db: &'a Store,
-    of: Record,
+    of: Record<'a>,
     /// The folder it works in, as Claude Code reports it first. Empty for the
     /// root folder.
     home: Option<String>,
@@ -27,7 +27,7 @@ pub(in crate::runner) struct Log<'a> {
     result: Option<Value>,
 }
 impl<'a> Log<'a> {
-    pub fn new(db: &'a Store, of: Record) -> Self {
+    pub fn new(db: &'a Store, of: Record<'a>) -> Self {
         Self {
             db,
             of,
@@ -112,6 +112,7 @@ impl<'a> Log<'a> {
                 "url",
                 "description",
                 "path",
+                "view",
             ]
             .iter()
             .find_map(|key| input[*key].as_str())

@@ -36,12 +36,6 @@ impl Flow {
                 }
                 continue;
             }
-            if scope.is_some() && (step.publish || step.kind == StepKind::Notify) {
-                return Err(Problem::invalid(format!(
-                    "Move reviews on GitHub and notifications after the join of “{}”.",
-                    step.name
-                )));
-            }
             if step.kind != StepKind::Parallel {
                 for next in step.routes() {
                     if scope.is_none_or(|s| s.join != next) {
@@ -114,7 +108,8 @@ impl Flow {
             let scope = layout.get(id).copied().flatten();
             if let Some(s) = scope
                 && (step.yes.is_none()
-                    || (step.kind != StepKind::Wait && step.no.is_none())
+                    || (!matches!(step.kind, StepKind::Wait | StepKind::Notify)
+                        && step.no.is_none())
                     || step.ordinary_routes().any(|next| next == s.join))
                 && completed.insert(s.branch)
                 && self.find(s.fork).is_some_and(|fork| {
@@ -184,7 +179,8 @@ fn arrive(
     group: &Step,
     join: &str,
 ) -> rusqlite::Result<()> {
-    // Trial previews, errors and in-flight work never count as decisions.
+    // Trial previews, errors and in-flight work never count as decisions. A
+    // message that was skipped has no answer, and its branch is over anyway.
     let count: usize = tx.query_row(
         "SELECT count(*) FROM parallel_branches p
          JOIN runs f ON f.id=p.fork JOIN bindings fb ON fb.run=f.id LEFT JOIN automatic fa ON fa.run=f.id LEFT JOIN manual_chains fm ON fm.run=f.id
@@ -193,7 +189,7 @@ fn arrive(
           AND t.repo=f.repo AND t.number=f.number AND t.sha=f.sha AND (
               (ta.base=fa.base AND fm.run IS NULL AND tm.run IS NULL)
               OR (ta.run IS NULL AND fa.run IS NULL AND fm.root=tm.root AND fm.device=tm.device AND fm.base=tm.base))
-          AND t.state='Done' AND tb.answer IS NOT NULL",
+          AND ((t.state='Done' AND tb.answer IS NOT NULL) OR t.state='Skipped')",
         params![fork, version],
         |r| r.get(0),
     )?;

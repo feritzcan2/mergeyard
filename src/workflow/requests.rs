@@ -574,6 +574,8 @@ async fn start(db: &Store, id: i64, repo: &str, yes: bool) -> rusqlite::Result<(
         Ok(Ok(None)) => return settle("Ended", None),
         Ok(Ok(Some(plan))) => plan,
     };
+    // Without a branch of its own, the work starts on the default branch.
+    let default = plan.branch.is_none();
     let source = match commit(repo, plan.branch).await {
         Ok(source) => source,
         Err(reason) => {
@@ -597,6 +599,9 @@ async fn start(db: &Store, id: i64, repo: &str, yes: bool) -> rusqlite::Result<(
             return Ok(Ok(()));
         }
         begin(&tx, id, repo, yes, plan.policy, &source)?;
+        if default {
+            crate::publication::default_branch(&tx, repo, &source.0)?;
+        }
         tx.commit()?;
         Ok(Ok(()))
     };

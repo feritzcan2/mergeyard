@@ -266,8 +266,8 @@ test("P01/P02 — user-defined routes, pinned run and explicit answers", async (
     "a",
     400,
   );
-  await edit(4, [loop[0], { ...loop[1], publish: true }, c], "a", 400);
-  await edit(4, loop);
+  // A review inside the loop is due again each time the loop comes round.
+  await edit(4, [loop[0], { ...loop[1], publish: true }, c]);
   await send("policy", { watch: true });
   await wait((s) => s.projects[0].seeded);
   const startingCall = calls.length;

@@ -948,6 +948,17 @@ test("Workflow map · separate triggers, live attempts and assistant-only change
   await opened.getByRole("button", { name: "Step 2: Fix it" }).click();
   const info = page.getByRole("group", { name: "Step 2 details" });
   await info.getByText("Address the reported defect.").first().waitFor();
+  // Neither branch is set. The details still say which ones they are: the
+  // branch of a pull request differs with each pull request.
+  const fact = (label) =>
+    info
+      .locator("dt", { hasText: label })
+      .locator("xpath=following-sibling::dd[1]");
+  assert.equal(await fact("Starts from").textContent(), "The PR's own branch");
+  assert.equal(
+    await fact("Pushes to").textContent(),
+    "A new branch, with a draft PR into the PR's own branch",
+  );
   await info.getByRole("button", { name: "Discuss this step" }).click();
   await page.getByText("Step · Fix it · v1").waitFor();
   await page.getByRole("button", { name: "Close assistant" }).click();

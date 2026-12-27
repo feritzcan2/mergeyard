@@ -329,15 +329,13 @@ impl Flow {
                     s.name
                 )));
             }
+            s.check_lengths()?;
             let valid = valid_id(&s.id)
                 && !s.name.trim().is_empty()
-                && s.name.len() <= 100
                 && s.origin.as_ref().is_none_or(|o| {
-                    o.version > 0 && o.name.len() <= 100 && !o.name.trim().is_empty()
+                    o.version > 0 && o.name.chars().count() <= 100 && !o.name.trim().is_empty()
                 })
-                && s.instructions.len() <= 4000
                 && !s.instructions.contains('\0')
-                && s.criteria.len() <= 2000
                 && !s.criteria.contains('\0')
                 && (s.criteria.is_empty() || matches!(s.kind, StepKind::Read | StepKind::Write))
                 && (s.kind == StepKind::Wait || s.delay.is_none())
@@ -388,11 +386,10 @@ impl Flow {
                             && s.no.is_none()
                             && s.retry.is_none()
                     }
+                    // The workflow goes on behind a message, sent or not.
                     StepKind::Notify => {
                         !s.publish
                             && !s.instructions.trim().is_empty()
-                            && s.instructions.len() <= 2000
-                            && s.yes.is_none()
                             && s.no.is_none()
                             && s.retry.is_none()
                     }
@@ -491,18 +488,6 @@ impl Flow {
         let mut bound = self.steps.len();
         let mut longest = (0, "");
         for step in &self.steps {
-            // A publication may be downstream of a retry but never on a cycle,
-            // even if returning requires traversing several different detours.
-            if step.publish
-                && self
-                    .reachable(step.routes(), None)
-                    .contains(step.id.as_str())
-            {
-                return Err(Problem::invalid(format!(
-                    "Publishing step “{}” cannot be repeated. Publish after the retry loop.",
-                    step.name
-                )));
-            }
             if let Some(rule) = &step.retry {
                 let mut branch = HashSet::new();
                 if !(1..=3).contains(&rule.limit)
@@ -576,7 +561,44 @@ impl Flow {
         }
     }
 }
+/// The longest task of an agent or question to a person, in characters.
+pub(crate) const INSTRUCTIONS: usize = 16_000;
+/// The longest success criteria of an agent's step, in characters.
+pub(crate) const CRITERIA: usize = 8_000;
+
 impl Step {
+    /// The limits of a step's texts, in characters. A letter outside ASCII
+    /// counts once, as the person who wrote it sees it.
+    pub(crate) fn check_lengths(&self) -> Result<(), Problem> {
+        let name = self.name.chars().count();
+        if name > 100 {
+            let start: String = self.name.chars().take(40).collect();
+            return Err(Problem::invalid(format!(
+                "Shorten the step name “{start}…” from {name} to at most 100 characters."
+            )));
+        }
+        // Slack takes a message of this length in one block. A script that
+        // needs more room belongs in a file of the repository.
+        let (text, limit) = match self.kind {
+            StepKind::Notify => ("message", 2000),
+            StepKind::Command => ("script", 4000),
+            StepKind::Approval => ("question", INSTRUCTIONS),
+            _ => ("instructions", INSTRUCTIONS),
+        };
+        for (text, value, limit) in [
+            (text, &self.instructions, limit),
+            ("success criteria", &self.criteria, CRITERIA),
+        ] {
+            let count = value.chars().count();
+            if count > limit {
+                return Err(Problem::invalid(format!(
+                    "Shorten the {text} of “{}” from {count} to at most {limit} characters.",
+                    self.name
+                )));
+            }
+        }
+        Ok(())
+    }
     pub(crate) fn modernize(&mut self) {
         if self.kind == StepKind::Write && !self.path.is_empty() {
             self.instructions
@@ -839,6 +861,14 @@ pub fn begin(tx: &Transaction<'_>, id: i64, repo: &str) -> rusqlite::Result<()> 
     )
 }
 pub fn advance(tx: &Transaction<'_>, job: &Job, yes: bool) -> rusqlite::Result<()> {
+    follow(tx, job, Some(yes))
+}
+/// Goes on behind a step that did nothing, such as a message that nobody
+/// could get. The step keeps no answer, and its path continues as after Yes.
+pub(crate) fn skip(tx: &Transaction<'_>, job: &Job) -> rusqlite::Result<()> {
+    follow(tx, job, None)
+}
+fn follow(tx: &Transaction<'_>, job: &Job, answer: Option<bool>) -> rusqlite::Result<()> {
     let Some((version, body, step)) = tx
         .query_row(
             "SELECT b.workflow,w.body,b.step FROM bindings b JOIN runs r ON r.id=b.run
@@ -852,11 +882,14 @@ pub fn advance(tx: &Transaction<'_>, job: &Job, yes: bool) -> rusqlite::Result<(
         )
         .optional()?
     else {
-        tx.execute("UPDATE bindings SET answer=? WHERE run=? AND answer IS NULL AND run NOT IN (SELECT run FROM automatic)",params![yes,job.id])?;
+        tx.execute("UPDATE bindings SET answer=? WHERE run=? AND answer IS NULL AND run NOT IN (SELECT run FROM automatic)",params![answer,job.id])?;
         return Ok(());
     };
     let flow = decode(body)?;
     let source = flow.find(&step).ok_or(rusqlite::Error::InvalidQuery)?;
+    let Some(yes) = answer else {
+        return parallel::route(tx, job.id, version, &flow, source.yes.as_deref());
+    };
     tx.execute(
         "UPDATE bindings SET answer=? WHERE run=?",
         params![yes, job.id],
@@ -1128,9 +1161,13 @@ pub async fn profile(
 }
 impl ProfileEdit {
     pub(crate) fn normalize(&mut self) -> changes::Result<()> {
+        if self.name.chars().count() > 100 {
+            return Err(Problem::invalid(
+                "Shorten the saved step name to at most 100 characters.",
+            ));
+        }
         if self.name.is_empty()
             || self.name.trim() != self.name
-            || self.name.len() > 100
             || self.name.chars().any(char::is_control)
             || !(0..i64::MAX).contains(&self.version)
         {
@@ -1167,6 +1204,7 @@ impl ProfileEdit {
             s.no = None;
             s.retry = None;
             s.publish = false;
+            s.check_lengths()?;
             let flow = Flow {
                 entry: s.id.clone(),
                 steps: vec![s],
@@ -1316,6 +1354,117 @@ mod tests {
         push["pushToBranch"] = json!(true);
         let text = problem(push);
         assert!(text.contains("“Fix” runs after the merge"), "{text}");
+    }
+
+    #[test]
+    fn a_review_inside_a_retry_loop_is_posted_again() {
+        assert_eq!(
+            problem(json!([
+                {"id":"review","name":"Review","type":"read","actor":"a","publish":true,"yes":null,"no":null,"retry":{"target":"fix","limit":2}},
+                {"id":"fix","name":"Fix","type":"write","actor":"a","pushToBranch":true,"instructions":"Fix it","yes":"review","no":null}])),
+            ""
+        );
+        // The loop itself stays bounded.
+        let text = problem(json!([
+            {"id":"review","name":"Review","type":"read","actor":"a","publish":true,"yes":null,"no":null,"retry":{"target":"fix","limit":4}},
+            {"id":"fix","name":"Fix","type":"write","actor":"a","pushToBranch":true,"instructions":"Fix it","yes":"review","no":null}]));
+        assert_ne!(text, "");
+    }
+
+    #[test]
+    fn a_message_can_be_followed_by_another_step() {
+        let after = |route: Value| {
+            let mut tell =
+                json!({"id":"tell","name":"Tell","type":"notify","instructions":"Checking now."});
+            for (key, value) in route.as_object().unwrap() {
+                tell[key] = value.clone();
+            }
+            problem(json!([
+                {"id":"review","name":"Review","type":"read","actor":"a","yes":"tell","no":"check"},
+                tell,
+                {"id":"check","name":"Check","type":"command","instructions":"test","yes":null,"no":null}]))
+        };
+        assert_eq!(after(json!({"yes":"check"})), "");
+        assert_eq!(after(json!({})), "");
+        // A message has no answer, so there is no other way on.
+        assert_ne!(after(json!({"yes":"check","no":"check"})), "");
+        assert_ne!(
+            after(json!({"yes":"check","retry":{"target":"review","limit":1}})),
+            ""
+        );
+    }
+
+    #[test]
+    fn a_message_is_never_a_result_for_a_later_step() {
+        let reads = |source: &str| {
+            problem(json!([
+                {"id":"review","name":"Review","type":"read","actor":"a","yes":"tell","no":null},
+                {"id":"tell","name":"Tell","type":"notify","instructions":"Checking now.","yes":"sum"},
+                {"id":"sum","name":"Sum","type":"read","actor":"a","inputs":[source],"yes":null,"no":null}]))
+        };
+        assert_eq!(reads("review"), "");
+        assert!(
+            reads("tell").contains("previous results"),
+            "{}",
+            reads("tell")
+        );
+    }
+
+    #[test]
+    fn reviews_and_messages_run_inside_parallel_branches() {
+        assert_eq!(
+            problem(json!([
+                {"id":"review","name":"Fork","type":"parallel","branches":["left","right"],"join":"end"},
+                {"id":"left","name":"Left","type":"read","actor":"a","publish":true,"yes":null,"no":null},
+                {"id":"right","name":"Right","type":"notify","instructions":"Started.","yes":"look"},
+                {"id":"look","name":"Look","type":"read","actor":"a","yes":"end","no":"end"},
+                {"id":"end","name":"End","type":"read","actor":"a","inputs":["look"],"yes":null,"no":null}])),
+            ""
+        );
+    }
+
+    #[test]
+    fn text_limits_count_characters_and_the_problem_names_them() {
+        let with = |kind: &str, name: String, text: String| {
+            problem(json!([
+                {"id":"review","name":name,"type":kind,"actor":"a","instructions":text,"yes":null,"no":null}]))
+        };
+        // A letter of two bytes is one character.
+        assert_eq!(with("read", "Review".into(), "ü".repeat(16_000)), "");
+        assert_eq!(
+            with("read", "Review".into(), "ü".repeat(16_001)),
+            "Shorten the instructions of “Review” from 16001 to at most 16000 characters."
+        );
+        assert_eq!(with("approval", "Ask".into(), "ü".repeat(16_000)), "");
+        // A long script belongs in the repository.
+        assert_eq!(with("command", "Test".into(), "ü".repeat(4000)), "");
+        assert_eq!(
+            with("command", "Test".into(), "ü".repeat(4001)),
+            "Shorten the script of “Test” from 4001 to at most 4000 characters."
+        );
+        let criteria = |text: String| {
+            problem(json!([
+                {"id":"review","name":"Review","type":"read","actor":"a","criteria":text,"yes":null,"no":null}]))
+        };
+        assert_eq!(criteria("ü".repeat(8000)), "");
+        assert_eq!(
+            criteria("ü".repeat(8001)),
+            "Shorten the success criteria of “Review” from 8001 to at most 8000 characters."
+        );
+        assert_eq!(with("read", "ü".repeat(100), "Look".into()), "");
+        assert!(
+            with("read", "ü".repeat(101), "Look".into())
+                .ends_with("from 101 to at most 100 characters."),
+        );
+        let tell = |text: String| {
+            problem(json!([
+                {"id":"review","name":"Tell","type":"notify","instructions":text}]))
+        };
+        assert_eq!(tell("ü".repeat(2000)), "");
+        assert_eq!(
+            tell("ü".repeat(2001)),
+            "Shorten the message of “Tell” from 2001 to at most 2000 characters."
+        );
     }
 
     #[test]

@@ -14,34 +14,50 @@ export type Entry = {
 function took(entry: Entry) {
   return span((entry.finished ?? Date.now() / 1000) - entry.created);
 }
-/** What a coding agent did. Follows the job while it is active. */
-export function Activity({ id, active }: { id: number; active: boolean }) {
+/** The recorded steps of an agent. Follows them while it is active. Without
+ * an address there are none. */
+export function useEntries(
+  url: string | undefined,
+  active: boolean,
+  pause = 2000,
+) {
   const [entries, setEntries] = useState<Entry[]>([]);
   const [error, setError] = useState(false);
   useEffect(() => {
+    if (!url) return setEntries([]);
     const controller = new AbortController();
     let timer: number | undefined;
-    async function load() {
+    async function load(address: string) {
       try {
-        const res = await fetch("/api/v1/runs/" + id + "/activity", {
+        const res = await fetch(address, {
           cache: "no-store",
           signal: controller.signal,
         });
         if (!res.ok) throw Error();
-        setEntries(await res.json());
+        const next: Entry[] = await res.json();
+        if (controller.signal.aborted) return;
+        setEntries(next);
         setError(false);
       } catch {
         if (controller.signal.aborted) return;
         setError(true);
       }
-      if (active) timer = window.setTimeout(load, 2000);
+      if (active) timer = window.setTimeout(() => load(address), pause);
     }
-    load();
+    load(url);
     return () => {
       controller.abort();
       clearTimeout(timer);
     };
-  }, [id, active]);
+  }, [url, active, pause]);
+  return { entries, error };
+}
+/** What a coding agent did. Follows the job while it is active. */
+export function Activity({ id, active }: { id: number; active: boolean }) {
+  const { entries, error } = useEntries(
+    "/api/v1/runs/" + id + "/activity",
+    active,
+  );
   if (error && !entries.length)
     return <p role="alert">Could not load the agent's activity.</p>;
   if (!entries.length) return null;

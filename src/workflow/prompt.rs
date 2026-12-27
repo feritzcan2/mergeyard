@@ -56,7 +56,7 @@ fn publishing(writes: bool, duty: Option<&Duty>) -> String {
                 )
             };
             format!(
-            "{GITHUB}\n- Post your report as one review {place}. Use the event COMMENT. Do not approve and do not request changes, because people decide that. Comments on single lines are welcome where they help.\n- Post it before your last message. If you posted a review {posted} before, do not post it again.\n- Do not push and do not change anything else on GitHub."
+            "{GITHUB}\n- Post your report as one review {place}. Use the event COMMENT. Do not approve and do not request changes, because people decide that. Comments on single lines are welcome where they help.\n- Post it before your last message. If this same report is already there as a review {posted}, do not post it again. A review that another step of the workflow posted is a different report, and yours is still due.\n- Do not push and do not change anything else on GitHub."
             )
         }
     };
@@ -177,8 +177,7 @@ pub async fn preview(
             .map_err(|_| StatusCode::INTERNAL_SERVER_ERROR)?
         || !step.valid_outputs()
         || !step.has_required_actor()
-        || step.instructions.len() > 4000
-        || step.criteria.len() > 2000
+        || step.check_lengths().is_err()
     {
         return Err(StatusCode::BAD_REQUEST);
     }

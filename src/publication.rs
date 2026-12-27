@@ -181,6 +181,15 @@ impl Store {
         {
             tx.execute("INSERT INTO events(run) VALUES(NULL)", [])?;
         }
+        let named = poll
+            .open
+            .iter()
+            .chain(poll.closed.iter().filter_map(|(_, items)| items.as_ref()))
+            .flatten()
+            .find_map(|pr| pr["base"]["repo"]["default_branch"].as_str());
+        if let Some(name) = named {
+            default_branch(&tx, repo, name)?;
+        }
         let opened = poll.open.is_some();
         if opened || !poll.closed.is_empty() {
             let prs = poll.open.unwrap_or_default();
@@ -307,6 +316,19 @@ impl Store {
         }
         tx.commit()
     }
+}
+/// Keeps the name of a repository's default branch for the workflow page.
+/// Nothing asks GitHub for it alone: every pull request carries it, and the
+/// start of a Slack request reads it.
+pub(crate) fn default_branch(db: &rusqlite::Connection, repo: &str, name: &str) -> Result<()> {
+    if !name.is_empty() {
+        db.execute(
+            "INSERT INTO default_branches(repo,name) VALUES(?1,?2)
+             ON CONFLICT(repo) DO UPDATE SET name=excluded.name WHERE name<>excluded.name",
+            params![repo, name],
+        )?;
+    }
+    Ok(())
 }
 type Window = (String, String);
 struct Poll {

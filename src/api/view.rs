@@ -211,6 +211,7 @@ const ADMIN: &[(&str, &str)] = &[
 
 const PROJECTS: &str = "SELECT repo,enabled,seeded,error,
     (SELECT name FROM project_names WHERE repo=projects.repo) AS name,
+    (SELECT name FROM default_branches WHERE repo=projects.repo) AS branch,
     coalesce((SELECT max(version) FROM workflows WHERE repo=projects.repo),0) AS workflow,
     (SELECT body FROM workflows WHERE repo=projects.repo ORDER BY version DESC LIMIT 1) AS graph,
     coalesce((SELECT max(revision) FROM scopes WHERE repo=projects.repo),1) AS revision,

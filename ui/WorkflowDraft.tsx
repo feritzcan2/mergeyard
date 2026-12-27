@@ -6,6 +6,7 @@ import {
   kindOf,
   serves,
   startOf,
+  pushesTo,
   type Graph,
   type Step,
 } from "./Workflow";
@@ -19,6 +20,8 @@ type Props = {
   repo: string;
   /** How and where the project’s jobs run. */
   place: string;
+  /** The repository's default branch, once GitHub named it. */
+  branch?: string | null;
   discuss: (id: string, name: string, trigger: string) => void;
 };
 
@@ -27,7 +30,14 @@ const noRun = () => {};
 
 // The workflow pending in the conversation, drawn with the saved workflow's
 // map. It has no runs: nothing here is applied or started.
-export function WorkflowDraft({ flow, version, repo, place, discuss }: Props) {
+export function WorkflowDraft({
+  flow,
+  version,
+  repo,
+  place,
+  branch,
+  discuss,
+}: Props) {
   const byId = new Map(flow.steps.map((step) => [step.id, step]));
   const name = (id: string) => byId.get(id)?.name ?? "Unavailable step · " + id;
   const count = flow.steps.length;
@@ -114,7 +124,8 @@ export function WorkflowDraft({ flow, version, repo, place, discuss }: Props) {
             : "No agent chosen"),
       ],
       ["Runs on", ai && place],
-      ["Starts from", step.type === "write" && startOf(step, reach)],
+      ["Starts from", step.type === "write" && startOf(step, reach, branch)],
+      ["Pushes to", step.type === "write" && pushesTo(step, reach, branch)],
       [
         "Limits",
         step.type === "write" &&

@@ -179,8 +179,12 @@ pub async fn deliver(
     let Some((contact, team, member)) = contact else {
         let mut conn = db.0.lock().unwrap();
         let tx = conn.transaction().map_err(|_| STORAGE)?;
-        if tx.execute("UPDATE runs SET state='Skipped',result='No Slack account linked for the PR author.' WHERE id=? AND state='Reviewing'",[job.id]).map_err(|_|STORAGE)?==1 && pr["user"]["type"]!="Bot"{
-          tx.execute("INSERT INTO problems(repo,code,detail,run) SELECT ?, 'unlinked-'||lower(author),'No notification sent. Link '||author||' in Slack settings for future notifications.',run FROM run_scope WHERE run=? ON CONFLICT(repo,code) DO UPDATE SET hits=hits+1,run=excluded.run",params![job.repo,job.id]).map_err(|_|STORAGE)?;
+        if tx.execute("UPDATE runs SET state='Skipped',result='No Slack account linked for the PR author.' WHERE id=? AND state='Reviewing'",[job.id]).map_err(|_|STORAGE)?==1 {
+            if pr["user"]["type"]!="Bot" {
+                tx.execute("INSERT INTO problems(repo,code,detail,run) SELECT ?, 'unlinked-'||lower(author),'No notification sent. Link '||author||' in Slack settings for future notifications.',run FROM run_scope WHERE run=? ON CONFLICT(repo,code) DO UPDATE SET hits=hits+1,run=excluded.run",params![job.repo,job.id]).map_err(|_|STORAGE)?;
+            }
+            // The workflow does not wait for a message that nobody gets.
+            crate::workflow::skip(&tx, job).map_err(|_| STORAGE)?;
         }
         tx.commit().map_err(|_| STORAGE)?;
         return Ok(("Skipped".into(), false));
@@ -278,7 +282,9 @@ pub async fn deliver(
         let mut conn = db.0.lock().unwrap();
         let tx = conn.transaction().map_err(|_| STORAGE)?;
         if tx.query_row("SELECT count(*) FROM notices n JOIN runs r ON r.id=n.run WHERE r.repo=? AND r.number=? AND r.id<>?",params![job.repo,job.number,job.id],|r|r.get::<_,u32>(0)).map_err(|_|STORAGE)?>=3{
-            tx.execute("UPDATE runs SET state='Skipped',result='PR notification limit reached.' WHERE id=? AND state='Reviewing'",[job.id]).map_err(|_|STORAGE)?;
+            if tx.execute("UPDATE runs SET state='Skipped',result='PR notification limit reached.' WHERE id=? AND state='Reviewing'",[job.id]).map_err(|_|STORAGE)?==1 {
+                crate::workflow::skip(&tx, job).map_err(|_| STORAGE)?;
+            }
             tx.commit().map_err(|_|STORAGE)?;
             return Ok(("Skipped".into(),false))
         }
@@ -335,7 +341,7 @@ pub async fn deliver(
     let result = response
         .ok()
         .filter(|v| v["ok"] == true && v["channel"] == channel && timestamp(field(v, "ts")));
-    finish(db, job.id, result.as_ref()).map_err(|_| STORAGE)?;
+    finish(db, job, result.as_ref()).map_err(|_| STORAGE)?;
     Ok(("Slack delivery recorded".into(), true))
 }
 /// The people of a Slack request read its thread, so the message goes there.
@@ -359,7 +365,8 @@ fn in_thread(db: &Store, job: &Job, request: i64, message: String) -> Db<(String
         true,
     ))
 }
-fn finish(db: &Store, id: i64, result: Option<&Value>) -> Db<()> {
+fn finish(db: &Store, job: &Job, result: Option<&Value>) -> Db<()> {
+    let id = job.id;
     let mut conn = db.0.lock().unwrap();
     let tx = conn.transaction()?;
     if let Some(v) = result {
@@ -367,12 +374,19 @@ fn finish(db: &Store, id: i64, result: Option<&Value>) -> Db<()> {
             "UPDATE notices SET channel=?,ts=? WHERE run=?",
             params![field(v, "channel"), field(v, "ts"), id],
         )?;
-        tx.execute("UPDATE runs SET state='Done',result='Slack notification delivered.',updated=unixepoch() WHERE id=? AND state='Sending'",[id])?;
-        tx.execute("UPDATE bindings SET answer=1 WHERE run=?", [id])?;
+        if tx.execute("UPDATE runs SET state='Done',result='Slack notification delivered.',updated=unixepoch() WHERE id=? AND state='Sending'",[id])? == 1 {
+            sent(&tx, job)?;
+        }
     } else {
         uncertain(&tx, Some(id))?;
     }
     tx.commit()
+}
+/// The message is out. The step behind it, if there is one, comes next.
+fn sent(tx: &rusqlite::Transaction<'_>, job: &Job) -> Db<()> {
+    crate::workflow::advance(tx, job, true)?;
+    tx.execute("UPDATE bindings SET answer=1 WHERE run=?", [job.id])?;
+    Ok(())
 }
 pub fn uncertain(tx: &rusqlite::Connection, id: Option<i64>) -> Db<()> {
     tx.execute("UPDATE runs SET state='Uncertain',result='Look up this message in the bot’s Slack history. MergeYard will not resend automatically.' WHERE state='Sending' AND (?1 IS NULL OR id=?1) AND id IN(SELECT run FROM notices WHERE ts IS NULL)",[id])?;
@@ -448,7 +462,14 @@ pub async fn lookup(db: &Store, id: i64, resend: bool) -> StatusCode {
         let decision = if let Some(ts) = found {
             tx.execute("UPDATE notices SET ts=? WHERE run=?", params![ts, id])?;
             tx.execute("UPDATE runs SET state='Done',result='Found the original Slack notification.' WHERE id=?",[id])?;
-            tx.execute("UPDATE bindings SET answer=1 WHERE run=?", [id])?;
+            let job = tx.query_row("SELECT number,repo FROM runs WHERE id=?", [id], |r| {
+                Ok(Job {
+                    id,
+                    number: r.get(0)?,
+                    repo: r.get(1)?,
+                })
+            })?;
+            sent(&tx, &job)?;
             "notice-found"
         } else if resend {
             if tx.execute("UPDATE runs SET state='Queued',result=NULL WHERE id=? AND EXISTS(SELECT 1 FROM automatic a JOIN policies p ON p.repo=runs.repo WHERE a.run=runs.id AND p.enabled AND p.version=a.version)",[id])?!=1{return Ok(false)}

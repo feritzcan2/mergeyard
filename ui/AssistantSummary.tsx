@@ -66,7 +66,7 @@ function destinations(steps: Step[], subflow: boolean) {
           : subflow
             ? "Exit to caller"
             : "End";
-    if (step.type === "notify" && !join) return "Ends here";
+    if (step.type === "notify" && !join && !step.yes) return "Ends here";
     if (["wait", "define", "notify"].includes(step.type))
       return "Next → " + next(step.yes);
     if (!step.yes && !step.no)

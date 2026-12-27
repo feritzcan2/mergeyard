@@ -177,17 +177,28 @@ pub async fn activity(
     State(app): State<App>,
     Path(id): Path<i64>,
 ) -> Result<Json<Value>, StatusCode> {
-    let read = || -> rusqlite::Result<Vec<Value>> {
-        let db = app.db.0.lock().unwrap();
-        db.prepare("SELECT id,kind,title,body,ok,created,finished FROM agent_activity WHERE run=? ORDER BY id DESC LIMIT 200")?
-            .query_map([id], |r| {
-                Ok(json!({"id":r.get::<_,i64>(0)?,"kind":r.get::<_,String>(1)?,"title":r.get::<_,String>(2)?,
-                    "body":r.get::<_,Option<String>>(3)?,"ok":r.get::<_,Option<bool>>(4)?,
-                    "created":r.get::<_,i64>(5)?,"finished":r.get::<_,Option<i64>>(6)?}))
-            })?
-            .collect()
-    };
-    let mut rows = read().map_err(|_| StatusCode::INTERNAL_SERVER_ERROR)?;
+    entries(
+        &app.db.0.lock().unwrap(),
+        "SELECT id,kind,title,body,ok,created,finished FROM agent_activity WHERE run=? ORDER BY id DESC LIMIT 200",
+        id,
+    )
+    .map(|rows| Json(json!(rows)))
+    .map_err(|_| StatusCode::INTERNAL_SERVER_ERROR)
+}
+/// The query returns the newest steps of an agent first.
+pub(crate) fn entries(
+    db: &rusqlite::Connection,
+    sql: &str,
+    of: impl rusqlite::ToSql,
+) -> rusqlite::Result<Vec<Value>> {
+    let mut rows = db
+        .prepare(sql)?
+        .query_map([of], |r| {
+            Ok(json!({"id":r.get::<_,i64>(0)?,"kind":r.get::<_,String>(1)?,"title":r.get::<_,String>(2)?,
+                "body":r.get::<_,Option<String>>(3)?,"ok":r.get::<_,Option<bool>>(4)?,
+                "created":r.get::<_,i64>(5)?,"finished":r.get::<_,Option<i64>>(6)?}))
+        })?
+        .collect::<rusqlite::Result<Vec<_>>>()?;
     rows.reverse();
-    Ok(Json(json!(rows)))
+    Ok(rows)
 }

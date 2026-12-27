@@ -159,7 +159,7 @@ test("P24B · incomplete path list blocks even a negation and cannot release No"
   assert.deepEqual([api.posts.length, api.calls.length], [0, 0]);
 });
 
-test("P24B · ordinary cycles, hidden merge writes, publications on retry paths and missing decisions are rejected", async (t) => {
+test("P24B · ordinary cycles and missing decisions are rejected, and a review may repeat on a retry path", async (t) => {
   const api = await firstTrial(t);
   const { gate, step, repo, post } = api;
   const a = check("a", [rule("author", "dev")], { yes: "gate" });
@@ -170,7 +170,6 @@ test("P24B · ordinary cycles, hidden merge writes, publications on retry paths 
   for (const flow of [
     graph([a, gateTo("a")]),
     graph([{ ...a, retry: { target: "gate", limit: 1 } }, gate]),
-    graph([{ ...a, yes: "policy" }, publish, { ...gate, retry }]),
     graph([{ ...a, yes: "b", no: "gate" }, b, { ...gate, yes: "b" }]),
     graph([
       { ...a, yes: "b", no: "gate" },
@@ -181,6 +180,17 @@ test("P24B · ordinary cycles, hidden merge writes, publications on retry paths 
     graph([check("a", [])]),
     graph([check("a", [rule("path", "")])]),
     graph([check("a", [rule("author", "dev")], { instructions: "arbitrary" })]),
+  ]) {
+    assert.equal(
+      await post("workflows", { repo, version: 1, flow }),
+      400,
+      JSON.stringify(flow),
+    );
+  }
+  assert.equal((await api.snapshot()).projects[0].workflow, 1);
+  // A publishing review can sit on a retry path, also behind a merge.
+  const repeated = [
+    graph([{ ...a, yes: "policy" }, publish, { ...gate, retry }]),
     {
       entry: "a",
       merged: { branch: "main", entry: "gate" },
@@ -196,14 +206,13 @@ test("P24B · ordinary cycles, hidden merge writes, publications on retry paths 
         { ...publish, yes: "later" },
       ],
     },
-  ]) {
+  ];
+  for (const [i, flow] of repeated.entries())
     assert.equal(
-      await post("workflows", { repo, version: 1, flow }),
-      400,
+      await post("workflows", { repo, version: i + 1, flow }),
+      204,
       JSON.stringify(flow),
     );
-  }
-  assert.equal((await api.snapshot()).projects[0].workflow, 1);
 });
 
 test("P24B · Assistant resolves named decisions, merges branches and preserves a valid draft on an invalid turn", async (t) => {

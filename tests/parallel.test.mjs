@@ -511,12 +511,7 @@ test("P25 · reject ambiguous parallel graphs, unsafe effects and evidence unava
     graph(start, a, b, { ...join, inputs: ["start"] }),
     graph(start, a, b, { ...join, yes: "start" }),
     graph(start, a, b, { ...join, retry: { target: "a", limit: 1 } }),
-    graph(start, a, b, {
-      ...join,
-      publish: true,
-      retry: { target: "start", limit: 1 },
-    }),
-    graph(start, read(api.actor, "a", { publish: true }), b, join),
+    // A message has no answer, so the join cannot read it as a result.
     graph(start, { ...a, type: "notify" }, b, join),
     graph(start, read(api.actor, "a", { type: "write" }), b, join),
     graph(
@@ -550,4 +545,29 @@ test("P25 · reject ambiguous parallel graphs, unsafe effects and evidence unava
     409,
   );
   assert.deepEqual((await api.snapshot()).runs, []);
+});
+
+test("A review on GitHub and a message fit inside a parallel branch and a retry loop", async (t) => {
+  const api = await firstTrial(t);
+  const start = fork("start", ["a", "b"], "join");
+  const a = human("a"),
+    b = human("b");
+  const tell = { ...a, type: "notify" };
+  const join = read(api.actor, "join", { inputs: ["b"] });
+  const valid = [
+    graph(start, read(api.actor, "a", { publish: true }), b, join),
+    graph(start, tell, b, join),
+    // What follows a message in its branch is a result the join can read.
+    graph(start, { ...tell, yes: "after" }, read(api.actor, "after"), b, {
+      ...join,
+      inputs: ["after", "b"],
+    }),
+    graph(start, a, b, {
+      ...join,
+      publish: true,
+      retry: { target: "start", limit: 1 },
+    }),
+  ];
+  for (const [i, flow] of valid.entries())
+    assert.equal(await save(api, flow, i + 1), 204, JSON.stringify(flow));
 });

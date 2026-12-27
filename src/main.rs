@@ -314,6 +314,7 @@ where
             get(assistant::pending).post(assistant::respond),
         )
         .route("/api/v1/assistant/stop", post(assistant::stop))
+        .route("/api/v1/assistant/activity", get(assistant::activity))
         .route(
             "/api/v1/projects/{owner}/{project}/assistant",
             get(assistant::pending).post(assistant::respond),
@@ -321,6 +322,10 @@ where
         .route(
             "/api/v1/projects/{owner}/{project}/assistant/stop",
             post(assistant::stop),
+        )
+        .route(
+            "/api/v1/projects/{owner}/{project}/assistant/activity",
+            get(assistant::activity),
         )
         .route("/api/v1/policy", post(api::policy))
         .route("/api/v1/projects/scan", post(publication::scan))

@@ -1,3 +1,4 @@
+import { Steps, useEntries } from "./Activity";
 import { Markdown } from "./Markdown";
 import { useEffect, useId, useRef, useState } from "react";
 import "./project-assistant.css";
@@ -177,6 +178,11 @@ export function ProjectAssistant({
     : "/api/v1/projects/" +
       repo.split("/").map(encodeURIComponent).join("/") +
       "/assistant";
+  const { entries: steps } = useEntries(
+    pending ? endpoint + "/activity" : undefined,
+    pending,
+    1000,
+  );
   const [restoring, restore] = useState(true);
   // Sending without the saved thread would replace that conversation.
   const [unknown, setUnknown] = useState(false);
@@ -203,6 +209,12 @@ export function ProjectAssistant({
   useEffect(() => {
     if (log.current) log.current.scrollTop = log.current.scrollHeight;
   }, [lines, pending, plan, error]);
+  // New steps must not pull someone away from an earlier message.
+  const follow = useRef(true);
+  useEffect(() => {
+    if (follow.current && log.current)
+      log.current.scrollTop = log.current.scrollHeight;
+  }, [steps]);
 
   function post(body: object) {
     return {
@@ -526,6 +538,11 @@ export function ProjectAssistant({
         role="log"
         aria-label="Conversation"
         tabIndex={0}
+        onScroll={(e) => {
+          const el = e.currentTarget;
+          follow.current =
+            el.scrollHeight - el.scrollTop - el.clientHeight < 24;
+        }}
       >
         {space &&
           continuations.map((item) => (
@@ -572,6 +589,16 @@ export function ProjectAssistant({
               )}
             </div>
           ),
+        )}
+        {pending && steps.length > 0 && (
+          <div
+            className="paSteps"
+            role="group"
+            aria-label="Assistant activity"
+            aria-live="off"
+          >
+            <Steps entries={steps} active />
+          </div>
         )}
         {pending && (
           <p className="paNote" role="status">

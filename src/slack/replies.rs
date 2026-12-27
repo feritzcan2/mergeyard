@@ -148,7 +148,7 @@ async fn compose(db: &Store, r: &Request, messages: Vec<Value>) -> Result<Reply,
         ),
         seconds: TIME,
         tools: tools.token(),
-        record: Some((db, record)),
+        record: (db, record),
     });
     let mut work = std::pin::pin!(work);
     let mut reply = None;

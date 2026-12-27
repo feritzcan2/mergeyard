@@ -107,6 +107,11 @@ impl Conversations {
         // Expiry is enforced on access. Also drop idle and expired histories
         // if nobody sends another message.
         let conversations = Self(Arc::default());
+        // No turn survives a restart.
+        let _ =
+            db.0.lock()
+                .unwrap()
+                .execute("DELETE FROM assistant_steps", []);
         let weak = Arc::downgrade(&conversations.0);
         tokio::spawn(async move {
             loop {
@@ -234,6 +239,28 @@ pub async fn pending(
     Path(route): Path<workspace::Route>,
 ) -> Result<Json<Value>> {
     current(&app, actor.device, route.scope()?, None)
+}
+/// What the agent has done so far for the message in progress.
+pub async fn activity(
+    State(app): State<App>,
+    Extension(actor): Extension<Access>,
+    Path(route): Path<workspace::Route>,
+) -> Result<Json<Value>> {
+    let key = (actor.device, route.scope()?);
+    let turn = app
+        .conversations
+        .lock()
+        .unwrap()
+        .get(&key)
+        .map(|t| t.latest.clone())
+        .unwrap_or_default();
+    let db = app.db.0.lock().unwrap();
+    changes::verify_admin(&db, &key.0)?;
+    Ok(Json(json!(crate::api::entries(
+        &db,
+        "SELECT id,kind,title,body,ok,created,finished FROM assistant_steps WHERE turn=? ORDER BY id DESC LIMIT 200",
+        turn,
+    )?)))
 }
 #[derive(Deserialize)]
 #[serde(untagged, deny_unknown_fields)]

@@ -505,6 +505,7 @@ export function WorkflowMap({
       const outputs = Object.keys(s.outputs ?? {}).join(", ");
       // These steps have one way on and no answer.
       const single = s.type === "wait" || s.type === "define";
+      // A message has no answer either. It may be the last step of its path.
       const terminal = single || s.type === "notify";
       const loops = source && retry && s.yes === source.id && !s.no && !s.retry;
       const returns =
@@ -516,7 +517,7 @@ export function WorkflowMap({
         !parallel &&
         !loops &&
         (s.yes || join) &&
-        (returns || single
+        (returns || terminal
           ? way("next", "", lead(s.yes, { join }))
           : way("yes", words.yes, lead(s.yes, { join })));
       const no =

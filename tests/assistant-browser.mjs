@@ -1311,3 +1311,47 @@ test("a reload brings the conversation back, and never sends without knowing whi
   await panel.getByText(/Describe when the workflow should start/).waitFor();
   assert.equal(await panel.getByText("Merhaba", { exact: true }).count(), 0);
 });
+
+test("the chat shows what Assistant does while it works", async (t) => {
+  const { page, panel, computer, responses } = await start(
+    t,
+    "projects/org%2Fpayments/workflow",
+    (a) => a.call("projects", { repo: "org/payments" }),
+  );
+  computer.events = () => [
+    {
+      type: "assistant",
+      message: {
+        content: [
+          { type: "text", text: "I check the history first." },
+          {
+            type: "tool_use",
+            id: "1",
+            name: "Bash",
+            input: { command: "git log --oneline -20" },
+          },
+        ],
+      },
+    },
+  ];
+  let release;
+  responses.set(
+    "What changed?",
+    () =>
+      new Promise((resolve) => {
+        release = () => resolve({ reply: "Only the price." });
+      }),
+  );
+  const field = panel.getByLabel("Message", { exact: true });
+  await field.fill("What changed?");
+  await field.press("Enter");
+  const steps = panel.getByRole("group", { name: "Assistant activity" });
+  await steps.getByText("I check the history first.").waitFor();
+  await steps.getByText("git log --oneline -20").waitFor();
+  await steps.getByText(/^Running/).waitFor();
+  await panel.getByText("Working…").waitFor();
+  if (process.env.SHOT) await page.screenshot({ path: process.env.SHOT });
+  release();
+  await panel.getByText("Only the price.").waitFor();
+  assert.equal(await steps.count(), 0);
+});

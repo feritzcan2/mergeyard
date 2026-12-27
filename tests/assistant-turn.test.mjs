@@ -460,3 +460,62 @@ test("P25 · an in-flight workflow revision cannot restore a discarded setup pla
   assert.equal(api.sql("select count(*) from workflows"), "0");
   assert.equal(api.sql("select count(*) from scopes where revision>1"), "0");
 });
+
+test("shows the steps of the turn in progress to its device only, and deletes them with it", async (t) => {
+  const api = await assistantServer(t);
+  await api.call("projects", { repo });
+  const steps = async (token = api.cookie, status = 200) => {
+    const res = await fetch(api.origin + "/api/v1/" + path + "/activity", {
+      headers: { cookie: token },
+    });
+    assert.equal(res.status, status);
+    return status === 200 ? res.json() : undefined;
+  };
+  const said = (type, part) => ({ type, message: { content: [part] } });
+  const use = (id, name, input) =>
+    said("assistant", { type: "tool_use", id, name, input });
+  api.computer.events = () => [
+    said("assistant", { type: "text", text: "I look at the workflow." }),
+    use("1", "Bash", { command: "git log -1" }),
+    said("user", { type: "tool_result", tool_use_id: "1", content: "abc" }),
+    use("2", "mcp__mergeyard__read", { view: "workflow" }),
+  ];
+  const turn = "a81532a5-06e0-41f3-987d-8a03ba194ccd";
+  for (const stopped of [false, true]) {
+    let release, seen;
+    const started = new Promise((resolve) => (seen = resolve));
+    const message = "What runs here? " + stopped;
+    api.responses.set(
+      message,
+      () =>
+        new Promise((resolve) => {
+          release = () => resolve({ reply: "Nothing." });
+          seen();
+        }),
+    );
+    assert.deepEqual(await steps(), []);
+    const answer = api.call(path, { message, turn }, stopped ? 409 : 200);
+    await started;
+    assert.deepEqual(
+      (await steps()).map((s) => [s.kind, s.title, s.body, s.ok]),
+      [
+        ["note", "I look at the workflow.", "", true],
+        ["command", "git log -1", "abc", true],
+        ["tool", "read workflow", null, null],
+      ],
+    );
+    assert.deepEqual(await steps(api.admin2), []);
+    if (stopped) await api.call(path + "/stop", { turn }, 200);
+    else release();
+    await answer;
+    release();
+    assert.deepEqual(await steps(), []);
+    assert.equal(api.sql("SELECT count(*) FROM assistant_steps"), "0");
+  }
+  const { code } = await api.call(
+    "devices/invite",
+    { name: "Viewer", repo },
+    200,
+  );
+  await steps(await api.login(code), 403);
+});

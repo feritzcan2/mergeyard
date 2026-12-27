@@ -130,6 +130,7 @@ impl Store {
           CREATE TABLE IF NOT EXISTS runs(id INTEGER PRIMARY KEY, repo TEXT NOT NULL REFERENCES projects, number INTEGER NOT NULL, request TEXT UNIQUE NOT NULL, sha TEXT, title TEXT, state TEXT NOT NULL, result TEXT, created INTEGER NOT NULL DEFAULT(unixepoch()), updated INTEGER NOT NULL DEFAULT(unixepoch()));
           CREATE INDEX IF NOT EXISTS run_state ON runs(state);
           CREATE TABLE IF NOT EXISTS project_names(repo TEXT PRIMARY KEY REFERENCES projects,name TEXT NOT NULL);
+          CREATE TABLE IF NOT EXISTS default_branches(repo TEXT PRIMARY KEY REFERENCES projects,name TEXT NOT NULL);
           CREATE TABLE IF NOT EXISTS github_sync(repo TEXT PRIMARY KEY,success INTEGER);
           CREATE TABLE IF NOT EXISTS agent_activity(id INTEGER PRIMARY KEY,run INTEGER NOT NULL REFERENCES runs,kind TEXT NOT NULL,title TEXT NOT NULL,body TEXT,ok INTEGER,created INTEGER NOT NULL DEFAULT(unixepoch()),finished INTEGER);
           CREATE INDEX IF NOT EXISTS agent_activity_run ON agent_activity(run);
@@ -228,6 +229,8 @@ impl Store {
           CREATE TABLE IF NOT EXISTS assistant_chats(thread TEXT PRIMARY KEY,owner TEXT NOT NULL,repo TEXT NOT NULL,session TEXT,updated INTEGER NOT NULL DEFAULT(unixepoch()),UNIQUE(owner,repo));
           CREATE TABLE IF NOT EXISTS assistant_messages(id INTEGER PRIMARY KEY,thread TEXT NOT NULL REFERENCES assistant_chats ON DELETE CASCADE,message TEXT NOT NULL,reply TEXT NOT NULL,shared TEXT,diagnostics INTEGER NOT NULL,created INTEGER NOT NULL DEFAULT(unixepoch()));
           CREATE INDEX IF NOT EXISTS assistant_message_thread ON assistant_messages(thread);
+          CREATE TABLE IF NOT EXISTS assistant_steps(id INTEGER PRIMARY KEY,turn TEXT NOT NULL,kind TEXT NOT NULL,title TEXT NOT NULL,body TEXT,ok INTEGER,created INTEGER NOT NULL DEFAULT(unixepoch()),finished INTEGER);
+          CREATE INDEX IF NOT EXISTS assistant_step_turn ON assistant_steps(turn);
           CREATE TRIGGER IF NOT EXISTS forget_chats AFTER UPDATE OF revoked ON devices WHEN NEW.revoked IS NOT NULL BEGIN
             DELETE FROM assistant_chats WHERE owner=coalesce((SELECT profile FROM desktop WHERE device=NEW.device),NEW.device);
           END;

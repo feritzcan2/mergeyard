@@ -25,8 +25,8 @@ pub(crate) struct Question<'a> {
     pub seconds: u64,
     /// See [`computers::Tools`].
     pub tools: String,
-    /// Where its steps are kept. Without this nobody sees them.
-    pub record: Option<(&'a Store, Record)>,
+    /// Where its steps are kept.
+    pub record: (&'a Store, Record<'a>),
 }
 impl Store {
     /// Without a project any connected computer will do.
@@ -173,11 +173,10 @@ impl Desk {
             },
         };
         let mut result = None;
-        let mut log = question.record.map(|(db, of)| claude::Log::new(db, of));
+        let (db, of) = question.record;
+        let mut log = claude::Log::new(db, of);
         let reply = computers::call(&self.computer, op, &mut |line| {
-            if let Some(log) = &mut log {
-                log.line(line)?;
-            }
+            log.line(line)?;
             if let Ok(event) = serde_json::from_str::<Value>(line)
                 && event["type"] == "result"
             {

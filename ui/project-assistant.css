@@ -116,6 +116,15 @@ aside nav .draftDot {
   margin: 0 0 14px;
   font-size: 12px;
 }
+.assistant .paSteps {
+  margin: 0 -6px 10px;
+}
+.assistant .paSteps .agentActivity ol {
+  max-height: min(36dvh, 280px);
+}
+.assistant .paSteps .agentActivity .acNote {
+  font-size: 12px;
+}
 .assistant .paLine {
   margin: 0 0 14px;
 }

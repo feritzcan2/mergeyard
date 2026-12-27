@@ -7,7 +7,7 @@ import "./workflow.css";
 import { outcome } from "./RunChain";
 import { WorkflowMap, mergeTriggers, type MapRun } from "./WorkflowMap";
 import { answers, kinds, type Labels } from "./steps";
-import { WorkflowTrial } from "./WorkflowTrial";
+import { canTry, WorkflowTrial } from "./WorkflowTrial";
 import { WorkflowTemplates, type Library } from "./WorkflowTemplates";
 export type Profile = {
   canUndo?: number;
@@ -100,10 +100,14 @@ type Props = {
     enabled: number | null;
     workflow: number;
     graph: string | null;
+    /** The repository's default branch, once GitHub named it. */
+    branch?: string | null;
   };
   runs: MapRun[];
   select: (id: number) => void;
   trialStarted?: (id: number) => void;
+  /** Asks for a pull request and tries one saved step on it. */
+  tryStep: (step: Step) => void;
   onDiscuss: (step?: Step, trigger?: string) => void;
   assistantOpen: boolean;
   settings: () => void;
@@ -111,7 +115,15 @@ type Props = {
   library: Library;
 };
 /** The triggers whose runs can reach a step. */
-export type Serves = { pulls: boolean; requests: boolean; gate?: boolean };
+export type Serves = {
+  pulls: boolean;
+  requests: boolean;
+  gate?: boolean;
+  /** Whether an opened or updated pull request reaches it. */
+  opened?: boolean;
+  /** The branches whose merges reach it. */
+  merged?: string[];
+};
 export function serves(graph: Graph, id: string): Serves {
   const byId = new Map(graph.steps.map((s) => [s.id, s]));
   function reaches(starts: (string | undefined)[]) {
@@ -133,12 +145,20 @@ export function serves(graph: Graph, id: string): Serves {
     return seen.has(id);
   }
   const requests = reaches([graph.slack]);
+  const opened = reaches([graph.entry]);
+  const merged = [
+    ...new Set(
+      mergeTriggers(graph)
+        .filter((m) => reaches([m.entry]))
+        .map((m) => m.branch),
+    ),
+  ];
   return {
     requests,
+    opened,
+    merged,
     gate: settledAt(graph, id) === "gate",
-    pulls:
-      !requests ||
-      reaches([graph.entry, ...mergeTriggers(graph).map((m) => m.entry)]),
+    pulls: !requests || opened || merged.length > 0,
   };
 }
 export const kindOf = (
@@ -157,16 +177,62 @@ export const kindOf = (
               ? " · DM or request thread"
               : " · Request thread")
         : kinds[step.type];
+/**
+ * The branch a coding step works on, for each kind of work that reaches it.
+ * It has a name where the workflow or GitHub tells one. The branch of a pull
+ * request differs with each pull request.
+ */
+function branches(
+  step: Step,
+  { pulls, requests, opened = pulls, merged = [] }: Serves,
+  main?: string | null,
+): [label: string, branch: string][] {
+  if (step.startFrom && step.startFrom !== "@target")
+    return [["", step.startFrom]];
+  const lanes: [string, string][] = [];
+  if (opened || !(requests || merged.length))
+    lanes.push([
+      "",
+      step.startFrom ? "the PR's target branch" : "the PR's own branch",
+    ]);
+  // A merge leaves the work on the branch that was merged into.
+  if (merged.length) lanes.push(["After a merge", merged.join(" or ")]);
+  if (requests)
+    lanes.push([
+      "For a Slack request",
+      main ? main + " (default branch)" : "the repository's default branch",
+    ]);
+  return lanes;
+}
+const sentence = (text: string) => text.replace(/^the /, "The ");
 /** Where a coding agent's copy of the code comes from. */
 export function startOf(
   step: Step,
-  { pulls, requests }: Serves = { pulls: true, requests: false },
+  reach: Serves = { pulls: true, requests: false },
+  /** The repository's default branch, once GitHub named it. */
+  main?: string | null,
 ) {
-  if (step.startFrom && step.startFrom !== "@target") return step.startFrom;
-  const own = step.startFrom ? "The PR's target branch" : "The PR's own branch";
-  const main = "The repository's default branch";
-  if (!pulls) return main;
-  return requests ? own + ". For a Slack request: the default branch" : own;
+  const lanes = branches(step, reach, main);
+  return lanes.length === 1
+    ? sentence(lanes[0][1])
+    : lanes
+        .map(([label, branch]) =>
+          label ? label + ": " + branch : sentence(branch),
+        )
+        .join(". ");
+}
+/** Where a coding agent's commits go. Work returns to the branch it began on. */
+export function pushesTo(
+  step: Step,
+  reach: Serves = { pulls: true, requests: false },
+  main?: string | null,
+) {
+  if (step.pushToBranch && !reach.requests) return "The PR's own branch";
+  const lanes = branches(step, reach, main);
+  return (
+    "A new branch, with a draft PR into " +
+    (lanes.length === 1 ? lanes[0][1] : "the branch that it started from")
+  );
 }
 export function rulesText(step: Step, steps: Step[]) {
   if (!step.condition) return "";
@@ -255,6 +321,7 @@ export function Workflow({
   runs,
   select,
   trialStarted,
+  tryStep,
   settings,
   onDiscuss,
   assistantOpen,
@@ -376,7 +443,8 @@ export function Workflow({
               : "Not chosen"),
       ],
       ["Runs on", ai && place],
-      ["Starts from", step.type === "write" && startOf(step, reach)],
+      ["Starts from", step.type === "write" && startOf(step, reach, p.branch)],
+      ["Pushes to", step.type === "write" && pushesTo(step, reach, p.branch)],
       [
         "Limits",
         step.type === "write" &&
@@ -478,6 +546,9 @@ export function Workflow({
             >
               Run #{run.id} · {outcome(run)}
             </button>
+          )}
+          {!problem && canTry(step.type) && serves(graph, step.id).pulls && (
+            <button onClick={() => tryStep(step)}>Try this step</button>
           )}
           <button onClick={() => onDiscuss(step, trigger)}>
             Discuss this step

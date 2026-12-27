@@ -26,6 +26,7 @@ import { SlackSettings, SlackTabs } from "./Slack";
 import { marks, requestLane, requestText, stage } from "./RequestLane";
 import { pages as names, route } from "./routes";
 import { Workflow, type Profile } from "./Workflow";
+import { OpenPulls } from "./WorkflowTrial";
 import { useWorkspace } from "./workspace";
 import { missingLink, useSelectedRun } from "./selectedRun";
 import { useEffect, useState, useRef } from "react";
@@ -145,6 +146,8 @@ export type Snapshot = Intake & {
     seeded: number;
     /** The chosen computer, only for administrators. */
     computer?: string | null;
+    /** The repository's default branch, once GitHub named it. */
+    branch?: string | null;
   }[];
   problems: Problem[];
 };
@@ -1340,6 +1343,11 @@ function Workspace({
                     version={draft.version}
                     repo={proposal?.target ?? assistantRepo}
                     place={runsOn(snapshot, proposal?.target ?? assistantRepo)}
+                    branch={
+                      snapshot.projects.find(
+                        (p) => p.repo === (proposal?.target ?? assistantRepo),
+                      )?.branch
+                    }
                     discuss={(step, name, trigger) => {
                       setFocus({
                         repo: assistantRepo,
@@ -1367,6 +1375,16 @@ function Workspace({
                     openRun(id);
                     void refresh().catch(() => online(false));
                   }}
+                  tryStep={(step) =>
+                    retryStep({
+                      repo: workflowProject.repo,
+                      number: 0,
+                      version: workflowProject.workflow,
+                      step: step.id,
+                      stepType: step.type,
+                      label: step.name,
+                    })
+                  }
                   settings={() => go(2, workflowProject.repo)}
                   library={{
                     fallback: snapshot.defaultAgent?.[0],
@@ -1659,6 +1677,11 @@ function Workspace({
                   ))}
                 </select>
               </label>
+            )}
+            {testStep && (
+              <div className="wfTrial">
+                <OpenPulls repo={repo} busy={busy} choose={setNumber} />
+              </div>
             )}
             {!task?.step && (
               <label>

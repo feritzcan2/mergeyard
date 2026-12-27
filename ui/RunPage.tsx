@@ -1,3 +1,4 @@
+import { canTry } from "./WorkflowTrial";
 import { answerOf } from "./steps";
 import { useMemo, useRef, type ReactNode } from "react";
 import type { Run, Snapshot } from "./app";
@@ -175,9 +176,7 @@ export function RunPage({
     // Commands without a step belong to an earlier version.
     if (run.manualChain || (!run.step && run.setup !== null)) return null;
     if (run.step)
-      return run.stepType !== "approval" &&
-        run.stepType !== "wait" &&
-        run.stepType !== "parallel" ? (
+      return canTry(run.stepType) ? (
         <button onClick={() => retryStep(run)}>Try this step</button>
       ) : null;
     if (!run.number) return null;

@@ -331,6 +331,9 @@ test(
         s.runs.some((r) => r.step === "test" && r.state === "Done") && s.runs
       );
     });
+    // The pull request named the repository's default branch. The workflow
+    // page shows it for work that starts there.
+    await wait("default branch", (s) => s.projects[0].branch === "main");
     const tip = git("rev-parse", "feature");
     const by = (step) => done.find((r) => r.step === step);
     assert.equal(by("again").result, "The price is right");

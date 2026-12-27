@@ -20,13 +20,18 @@ pub struct Request {
     key: String,
 }
 
+/// Jobs of a trial get a credential that can only read, so a coding step or a
+/// review that would publish is a dry run. A Slack message is only a preview.
 fn supported(step: &Step) -> bool {
-    !step.publish
-        && match step.kind {
-            StepKind::Read => step.actor.is_some() && step.identity.is_some(),
-            StepKind::Approval | StepKind::Condition | StepKind::Parallel => true,
-            _ => false,
-        }
+    match step.kind {
+        StepKind::Read | StepKind::Write => step.actor.is_some() && step.identity.is_some(),
+        StepKind::Command
+        | StepKind::Notify
+        | StepKind::Approval
+        | StepKind::Condition
+        | StepKind::Parallel => true,
+        _ => false,
+    }
 }
 
 fn changed() -> Problem {
@@ -64,7 +69,7 @@ fn authorize(flow: &Flow) -> changes::Result<()> {
     {
         if !supported(step) {
             return Err(Problem::invalid(format!(
-                "“{}” cannot run in a workflow trial. Use only AI reviews with an agent, parallel branches, conditions and human approvals, with publication off.",
+                "“{}” cannot run in a workflow trial. Use only agents, commands, messages, parallel branches, conditions and human approvals.",
                 step.name
             )));
         }

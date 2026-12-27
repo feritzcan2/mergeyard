@@ -549,7 +549,14 @@ test("Workflow — the steps behind an approved request are proposed, drawn and 
   assert.equal(await page.getByText("No workflow yet").count(), 0);
   await card("Write code").click();
   const details = page.getByRole("group", { name: /^Step \d+ details$/ });
-  await details.getByText("The repository's default branch").waitFor();
+  await details
+    .getByText("The repository's default branch", { exact: true })
+    .waitFor();
+  await details
+    .getByText(
+      "A new branch, with a draft PR into the repository's default branch",
+    )
+    .waitFor();
   await page.screenshot({ path: "target/slack-path.png" });
   await card("Write code").click();
 
@@ -653,6 +660,14 @@ test("Workflow — the steps behind an approved request are proposed, drawn and 
   await page.goto(api.origin + "/#/projects/org%2Frepo/workflow");
   await card("Write code").getByText("1 blocked").waitFor();
   assert.equal(await lane.getByText("Automation is off").count(), 0);
+  // The start of the request named the default branch. The step now says
+  // which branch it starts from and where its draft PR goes.
+  await card("Write code").click();
+  await details.getByText("main (default branch)", { exact: true }).waitFor();
+  await details
+    .getByText("A new branch, with a draft PR into main (default branch)")
+    .waitFor();
+  await card("Write code").click();
   await page.setViewportSize({ width: 390, height: 820 });
   assert(
     await page.evaluate(

@@ -775,3 +775,29 @@ test("P25A · short answers can clarify a question, and never approve a pending 
     await api.call("changes/discard", { repo, id: preview.id });
   }
 });
+
+test("A step with long texts reaches the Assistant whole, selected or read by name", async (t) => {
+  const api = await fixture(t);
+  // Nine thousand letters of two bytes each: more than any other text gets.
+  const text = "ü".repeat(9000);
+  await api.call("workflows", {
+    repo,
+    version: 0,
+    flow: { entry: step.id, steps: [{ ...step, instructions: text }] },
+  });
+  rounds(api, "long", read({ view: "step", name: step.name }), {
+    reply: "Edit",
+    action: { kind: "step", name: step.name, fields: { name: "Checked" } },
+  });
+  const { preview } = await api.call(
+    path,
+    { message: "long", focus: { step: step.id, version: 1 } },
+    200,
+  );
+  const [first, second] = api.requests.slice(-2).map(assistantData);
+  assert.equal(first.selectedStep.instructions, text);
+  assert.equal(second.results[0].data.instructions, text);
+  // The edit of another field keeps the text as it was.
+  assert.equal(preview.change.flow.steps[0].name, "Checked");
+  assert.equal(preview.change.flow.steps[0].instructions, text);
+});

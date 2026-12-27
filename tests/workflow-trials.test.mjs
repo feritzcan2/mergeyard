@@ -79,16 +79,18 @@ async function fixture(t, reply) {
   await api.call("projects", { repo });
   return { ...api, pr, reads };
 }
-test("Workflow trials reject publishing, coding, commands, notifications and timers before fetching a PR or saving a run", async (t) => {
+test("Workflow trials reject timers and deployment checks before fetching a PR or saving a run", async (t) => {
   const api = await fixture(t);
-  const actor = await addAgent(api, api.cookie);
   let version = 0;
   for (const invalid of [
-    read("bad", actor, { publish: true }),
-    read("bad", actor, { type: "write" }),
-    { id: "bad", name: "bad", type: "command", instructions: "echo test" },
-    { id: "bad", name: "bad", type: "notify", instructions: "Notify me." },
     { id: "bad", name: "bad", type: "wait", delayMinutes: 2 },
+    {
+      id: "bad",
+      name: "bad",
+      type: "deployment",
+      instructions: "production",
+      check: { interval: 1, timeout: 5 },
+    },
   ]) {
     await save(api, [{ ...gate, no: "bad" }, invalid], version++);
     assert.match(
@@ -367,5 +369,62 @@ test("Revoking the initiating device cancels an outstanding decision and never t
   await answer(api, id, 409, api.admin2);
   await start(api, trial(), 401);
   assert.equal(count(api, "approvals"), 0);
+  dry(api);
+});
+
+test("A trial runs commands, coding steps, publishing reviews and messages without writing anywhere", async (t) => {
+  // The model says what it saw, so the instructions show the dry run.
+  const api = await fixture(t, (payload) =>
+    /Task: Correct/.test(payload.system)
+      ? "Corrected the price."
+      : { answer: true, report: "Reviewed" },
+  );
+  api.computer.shell = () => ({ code: 10, out: "Failed" });
+  const actor = await addAgent(api, api.cookie);
+  await save(api, [
+    {
+      id: "check",
+      name: "Check",
+      type: "command",
+      instructions: "exit 10",
+      no: "fix",
+    },
+    read("fix", actor, {
+      type: "write",
+      instructions: "Correct",
+      pushToBranch: true,
+      yes: "never",
+      no: "report",
+    }),
+    { ...gate, id: "never" },
+    read("report", actor, {
+      instructions: "Report",
+      publish: true,
+      yes: "tell",
+    }),
+    { id: "tell", name: "Tell", type: "notify", instructions: "All done." },
+  ]);
+  const { id } = await start(api, trial());
+  const rows = await until(async () => {
+    const { runs } = await api.snapshot();
+    const by = Object.fromEntries(runs.map((r) => [r.step, r]));
+    const bad = runs.find((r) => r.state === "Blocked");
+    assert(!bad, bad?.step + ": " + bad?.result);
+    return by.tell?.state === "Done" && by;
+  });
+  assert.equal(rows.check.answer, 0);
+  assert.equal(rows.fix.answer, 0);
+  assert.equal(rows.never, undefined);
+  assert.equal(rows.report.answer, 1);
+  assert(Object.values(rows).every((r) => r.manualChain === id));
+  const result = (step) =>
+    api.sql("SELECT result FROM runs WHERE id=" + rows[step].id);
+  assert.match(result("fix"), /dry run without write access/);
+  assert.match(result("tell"), /Preview only\. No Slack message sent/);
+  const system = (task) =>
+    api.requests.find((r) => r.system.includes("Task: " + task)).system;
+  assert.match(system("Correct"), /This is a dry run/);
+  assert.match(system("Report"), /Do not write to GitHub/);
+  assert.equal(count(api, "notices"), 0);
   dry(api);
 });

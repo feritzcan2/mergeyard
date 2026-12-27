@@ -11,6 +11,13 @@ impl Flow {
     // Removing a required source must cut every route to the consumer,
     // including the second trigger and bounded retry edges.
     pub(crate) fn bypasses(&self, source: &str, target: &str) -> bool {
+        // A message may be skipped, and then it leaves nothing to read.
+        if self
+            .find(source)
+            .is_some_and(|s| s.kind == StepKind::Notify)
+        {
+            return true;
+        }
         if self.steps.iter().any(|s| s.kind == StepKind::Parallel) {
             return self.parallel_bypasses(source, target);
         }

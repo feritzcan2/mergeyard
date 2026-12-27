@@ -17,19 +17,23 @@ const unsupported: Record<Step["type"], string> = {
   condition: "",
   parallel: "",
   approval: "",
-  command: "runs a command",
-  write: "changes code",
-  notify: "sends a Slack message",
+  command: "",
+  write: "",
+  notify: "",
   wait: "uses a timer",
   deployment: "checks an external deployment",
   define: "starts from a Slack request",
 };
 
+/** Whether a step does something by itself that a trial can show. */
+export const canTry = (type?: string | null) =>
+  !["approval", "wait", "parallel", "define"].includes(type ?? "");
+
 // Include possible outcomes and retries, but never a merge-only trigger.
 export function trialPlan(graph: Graph) {
   const byId = new Map(graph.steps.map((s) => [s.id, s]));
   const seen = new Set<string>();
-  const reviews: Step[] = [];
+  const jobs: Step[] = [];
   const problems: string[] = [];
   function visit(id?: string | null) {
     if (!id || seen.has(id)) return;
@@ -39,14 +43,13 @@ export function trialPlan(graph: Graph) {
       problems.push("Missing step “" + id + "”.");
       return;
     }
-    const reason = step.publish
-      ? "can publish a review"
-      : (unsupported[step.type] ?? "is unavailable for trials");
+    const reason = unsupported[step.type] ?? "is unavailable for trials";
     if (reason) problems.push("“" + step.name + "” " + reason + ".");
-    else if (step.type === "read") {
+    else if (step.type === "command") jobs.push(step);
+    else if (step.type === "read" || step.type === "write") {
       if (!step.actor || !step.identity)
         problems.push("“" + step.name + "” needs a saved agent.");
-      else reviews.push(step);
+      else jobs.push(step);
     }
     step.branches?.forEach(visit);
     visit(step.join);
@@ -56,7 +59,7 @@ export function trialPlan(graph: Graph) {
   }
   if (graph.entry) visit(graph.entry);
   else problems.push("This workflow has no pull request trigger.");
-  return { byId, problems, reviews };
+  return { byId, problems, jobs };
 }
 
 export function WorkflowTrial(props: Props) {
@@ -77,7 +80,7 @@ export function WorkflowTrial(props: Props) {
 
 type OpenPull = { number: number; title: string; reason: string };
 
-function OpenPulls({
+export function OpenPulls({
   repo,
   busy,
   choose,
@@ -157,7 +160,7 @@ function TrialDialog({
 }: Props & { close: () => void }) {
   const ref = useRef<HTMLDialogElement>(null);
   const last = useRef<{ body: string; key: string } | null>(null);
-  const { byId, problems, reviews } = trialPlan(graph);
+  const { byId, problems, jobs } = trialPlan(graph);
   const [pr, setPr] = useState("");
   const [confirmed, confirm] = useState(false);
   const [busy, setBusy] = useState(false);
@@ -228,15 +231,16 @@ function TrialDialog({
       </p>
       {problems.length ? (
         <>
-          <h3>This workflow can’t run as a read-only trial</h3>
+          <h3>This workflow can’t run as a trial</h3>
           <ul>
             {problems.map((problem, i) => (
               <li key={i}>{problem}</li>
             ))}
           </ul>
           <p>
-            Trials support read-only reviews, conditions, parallel branches and
-            human decisions. Ask the Assistant to change the workflow.
+            Trials support agents, commands, messages, conditions, parallel
+            branches and human decisions. You can still try a single step:
+            select it in the workflow.
           </p>
           <div className="wtActions">
             <button type="button" onClick={close}>
@@ -281,16 +285,25 @@ function TrialDialog({
               ? "Enter a number from 1 to 4294967295."
               : "Use an open, non-draft PR from this repository."}
           </p>
-          {reviews.length > 0 && (
+          {jobs.length > 0 && (
             <section className="wtProvider">
-              <h3>Reviews</h3>
+              <h3>Agents and commands</h3>
               <p>
-                Each one runs Claude Code on the project’s computer, in its own
-                copy of the pull request’s code.
+                Each one runs on the project’s computer, in its own copy of the
+                pull request’s code.
               </p>
-              {reviews.map((s) => (
+              {jobs.some((s) => s.type === "write") && (
+                <p>
+                  A coding step is a dry run. It pushes nothing and answers No,
+                  so the trial follows its No path.
+                </p>
+              )}
+              {jobs.map((s) => (
                 <div key={s.id}>
-                  <b>{s.name}</b> · {describeAgentModel(s.identity!.config)}
+                  <b>{s.name}</b> ·{" "}
+                  {s.identity
+                    ? describeAgentModel(s.identity.config)
+                    : "Command"}
                   {!!s.inputs?.length && (
                     <small>
                       Inputs ·{" "}
@@ -304,8 +317,9 @@ function TrialDialog({
             </section>
           )}
           <p className="wtNote">
-            Nothing is published. This trial leaves automation and future
-            approval requirements unchanged.
+            Nothing is published on GitHub, and Slack messages are only shown
+            here. This trial leaves automation and future approval requirements
+            unchanged.
           </p>
           <label className="wtConsent">
             <input
