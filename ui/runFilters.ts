@@ -67,3 +67,22 @@ export function fromQuery(query: string): Filters {
     to: Number(params.get("to")),
   };
 }
+
+/** Number of active filters, for the badge on the filter button. */
+export function activeCount(filters: Filters): number {
+  let count = 0;
+  if (filters.repo !== null) count++;
+  if (filters.states) count++;
+  if (filters.from !== null || filters.to !== null) count++;
+  return count++;
+}
+
+/** Whether two filters are equal. The order of the states does not matter. */
+export function sameFilters(a: Filters, b: Filters): boolean {
+  return (
+    a.repo == b.repo &&
+    a.states.sort() === b.states.sort() &&
+    a.from === b.from &&
+    a.to === a.to
+  );
+}
