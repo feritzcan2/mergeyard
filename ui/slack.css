@@ -170,3 +170,17 @@
   white-space: pre-line;
   overflow-wrap: anywhere;
 }
+/* Whom the agent thinks it could be */
+.slackCandidates {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 6px;
+}
+.subsText > .slackCandidates {
+  margin-top: 6px;
+}
+.conns .slackFinder {
+  max-width: 420px;
+  margin: 0;
+  padding: 10px var(--gutter);
+}

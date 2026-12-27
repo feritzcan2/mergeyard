@@ -199,11 +199,10 @@ pub(super) fn promote(
         && job.request().is_none()
         && !tx.query_row(
             "SELECT EXISTS(SELECT 1 FROM trial_recipients t JOIN contacts c ON c.id=t.contact
-              JOIN run_scope s ON s.run=t.run WHERE t.run=?1 AND c.repo=?2
-              AND c.login=lower(s.author) AND c.login=lower(?3) AND c.account=?4)",
+              JOIN run_scope s ON s.run=t.run WHERE t.run=?1
+              AND lower(s.author)=lower(?2) AND c.account=?3)",
             params![
                 job.id,
-                job.repo,
                 pr["user"]["login"].as_str(),
                 pr["user"]["id"].as_i64()
             ],

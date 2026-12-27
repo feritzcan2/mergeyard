@@ -270,7 +270,7 @@ export function RunPage({
         <div className="runHead">
           <p className="runState">
             <Mark kind={mark(run)} />
-            {stateText(run.state)}
+            {stateText(run.state, run.stepType)}
             {run.answer !== null && (
               <span className="runAnswer">
                 Answer: {answerOf(run, run.answer)}
@@ -374,7 +374,10 @@ export function RunPage({
           <Activity
             key={"activity" + run.id}
             id={run.id}
-            active={["Preparing", "Reviewing"].includes(run.state)}
+            active={
+              ["Preparing", "Reviewing"].includes(run.state) ||
+              (run.state === "Waiting" && run.stepType === "notify")
+            }
           />
         )}
       </div>

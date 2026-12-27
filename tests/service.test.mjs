@@ -94,6 +94,8 @@ test("P08 — project scope, viewer denial and revocation of a live stream", asy
     "agents",
     "profiles",
     "slack/contacts",
+    "slack/finder",
+    "slack/searches/again",
     "slack/links",
     "slack/links/remove",
     "workflows",

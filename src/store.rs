@@ -170,7 +170,6 @@ impl Store {
           CREATE TABLE IF NOT EXISTS reviewed_flows(
             repo TEXT NOT NULL, version INTEGER NOT NULL, PRIMARY KEY(repo,version),
             FOREIGN KEY(repo,version) REFERENCES workflows(repo,version));
-          CREATE TABLE IF NOT EXISTS contacts(id INTEGER PRIMARY KEY AUTOINCREMENT,repo TEXT NOT NULL REFERENCES projects,account INTEGER NOT NULL,login TEXT NOT NULL,team TEXT NOT NULL,member TEXT NOT NULL,UNIQUE(repo,account),UNIQUE(repo,login),UNIQUE(repo,team,member));
           CREATE TABLE IF NOT EXISTS notices(run INTEGER PRIMARY KEY,team TEXT NOT NULL,member TEXT NOT NULL,marker TEXT UNIQUE,channel TEXT,ts TEXT,bot TEXT,missing INTEGER DEFAULT 0);
           CREATE TABLE IF NOT EXISTS slack_status(id INTEGER PRIMARY KEY,state TEXT,team TEXT);
           CREATE TABLE IF NOT EXISTS slack_code(team TEXT,channel TEXT,PRIMARY KEY(team,channel));
@@ -337,7 +336,8 @@ impl Store {
         }
         db.execute_batch(crate::published::TABLES)?;
         db.execute_batch(crate::agents::TABLES)?;
-        crate::agents::supply(&db)?;
+        crate::agents::supply(&db, &crate::integrations::Integration::connected())?;
+        crate::slack::people::install(&db)?;
         crate::api::updates::install(&db)?;
         // Older MergeYard installations tracked just one branch per repository.
         // Preserve the exact cursor, without rereading history on first startup.

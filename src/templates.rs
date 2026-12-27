@@ -20,21 +20,31 @@ fn find(kind: &str, name: &str) -> Option<&'static Value> {
     list(kind).iter().find(|t| t["name"] == name)
 }
 
-/// Name and expertise of every built-in agent.
-pub(crate) fn agents() -> impl Iterator<Item = (&'static str, &'static str)> {
-    list("agents").iter().map(|t| {
-        (
-            t["name"].as_str().unwrap(),
-            t["expertise"].as_str().unwrap(),
-        )
+pub(crate) struct BuiltIn {
+    pub name: &'static str,
+    pub expertise: &'static str,
+    /// It exists only while this one is connected.
+    pub integration: Option<Integration>,
+    /// What MergeYard itself asks it to do. See `agents::Task`.
+    pub task: Option<&'static str>,
+}
+pub(crate) fn agents() -> impl Iterator<Item = BuiltIn> {
+    list("agents").iter().map(|t| BuiltIn {
+        name: t["name"].as_str().unwrap(),
+        expertise: t["expertise"].as_str().unwrap(),
+        integration: Integration::ALL
+            .into_iter()
+            .find(|i| t["integration"] == i.id()),
+        task: t["task"].as_str(),
     })
 }
 
-/// Without its integration nothing can start a workflow template.
+/// Without its integration nothing can start a workflow template, and a
+/// built-in agent has nothing to do.
 fn usable(template: &Value) -> bool {
     Integration::ALL
         .iter()
-        .all(|i| template["trigger"] != i.id() || i.on())
+        .all(|i| (template["trigger"] != i.id() && template["integration"] != i.id()) || i.on())
 }
 
 /// Names and purposes for the assistant.

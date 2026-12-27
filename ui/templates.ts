@@ -2,7 +2,11 @@ import data from "../src/templates.json";
 import type { Step } from "./Workflow";
 
 type Template = { name: string; about: string };
-export type AgentTemplate = Template & { expertise: string };
+export type AgentTemplate = Template & {
+  expertise: string;
+  /** The service without which it has nothing to do. */
+  integration?: "slack";
+};
 /** `role` names the agent template that suits the step. */
 export type StepTemplate = Template & {
   type: "read" | "write";

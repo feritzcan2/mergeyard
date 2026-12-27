@@ -179,8 +179,13 @@ const ADMIN: &[(&str, &str)] = &[
     ),
     (
         "contacts",
-        "SELECT repo,login,team,member FROM contacts ORDER BY repo,login",
+        "SELECT login,team,member,run,proof,reason FROM contacts ORDER BY login",
     ),
+    (
+        "searches",
+        "SELECT login,state,run,detail,candidates AS data FROM searches ORDER BY login",
+    ),
+    ("helpers", "SELECT task,agent FROM helpers"),
     ("slack", "SELECT state,team FROM slack_status"),
     ("names", "SELECT id,name FROM slack_names"),
     (

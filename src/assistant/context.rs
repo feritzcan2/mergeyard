@@ -457,11 +457,14 @@ impl Turn<'_> {
         let desk = self
             .app
             .db
-            .desk(if scope.repo == WORKSPACE {
-                ""
-            } else {
-                &scope.repo
-            })
+            .desk(
+                if scope.repo == WORKSPACE {
+                    ""
+                } else {
+                    &scope.repo
+                },
+                None,
+            )
             .map_err(Problem::conflict)?;
         let (schema, views) = tools(&on, scope.repo != WORKSPACE);
         let mut tools = Tools::open(schema);

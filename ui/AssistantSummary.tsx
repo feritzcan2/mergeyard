@@ -19,6 +19,7 @@ type Operation =
   | { type: "stepTrial"; number: number; step: string }
   | { type: "slackChannel" | "removeSlackChannel"; name: string }
   | { type: "slackRecipient"; github: string }
+  | { type: "slackFinder"; agent: string }
   | { type: "retryRequest"; id: number }
   | { type: "cancelRun" | "retryRun"; id: number };
 
@@ -93,6 +94,8 @@ export function slackLabel(op: Operation) {
       return "Remove Slack channel · " + op.name;
     case "slackRecipient":
       return "Slack recipient · " + op.github;
+    case "slackFinder":
+      return "Who finds people in Slack";
     case "retryRequest":
       return "Retry Slack request #" + op.id;
   }
@@ -146,6 +149,7 @@ function ProjectAction({
     case "slackChannel":
     case "removeSlackChannel":
     case "slackRecipient":
+    case "slackFinder":
     case "retryRequest":
       return <b>{slackLabel(op)}</b>;
     case "assignment":
