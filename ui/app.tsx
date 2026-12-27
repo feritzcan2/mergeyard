@@ -4,6 +4,7 @@ import { MutedSteps, Problems, type Problem } from "./Problems";
 import { NotifyButton, useAttention, waitsFor } from "./attention";
 import { RunList } from "./RunList";
 import { live, subject } from "./RunChain";
+import "./alone.css";
 import { RequestPage } from "./RequestPage";
 import { RunPage } from "./RunPage";
 import { SetupWizard } from "./SetupWizard";
@@ -20,15 +21,20 @@ import {
   type AssistantPlan,
   type Selection,
 } from "./ProjectAssistant";
-import { useLibrary, SavedSteps, workflowDraft } from "./Shared";
+import { useLibrary, SavedSteps, workflowDraft, workflowItem } from "./Shared";
 import { Agents, type AgentRow } from "./Agents";
-import { DefaultAgentBar, type DefaultAgent } from "./DefaultAgent";
+import {
+  AssistantAgent,
+  DefaultAgentBar,
+  type DefaultAgent,
+} from "./DefaultAgent";
 import {
   lastProject,
   ProjectSwitcher,
   rememberProject,
 } from "./ProjectSwitcher";
 import { Brand, Sidebar, Toolbar, Empty } from "./Shell";
+import { followDefault } from "./model";
 import type { Intake } from "./Requests";
 import {
   finderOf,
@@ -46,12 +52,12 @@ import {
   runHash,
   titles,
 } from "./routes";
-import { Workflow, type Profile } from "./Workflow";
+import { Workflow, type Profile, type Step } from "./Workflow";
 import { OpenPulls } from "./WorkflowTrial";
 import { ownLinux, signIn } from "./signIn";
 import { useWorkspace } from "./workspace";
 import { missingLink, useSelectedRun } from "./selectedRun";
-import { useEffect, useState, useRef } from "react";
+import { useEffect, useState, useMemo, useRef } from "react";
 import { createRoot } from "react-dom/client";
 import { hints } from "./hints";
 import "./app.css";
@@ -118,6 +124,7 @@ export type Snapshot = Intake & {
   agents?: AgentRow[];
   /** Empty until someone has chosen one. */
   defaultAgent?: DefaultAgent[];
+  assistantAgent?: DefaultAgent[];
   profiles?: Profile[];
   server?: {
     sync: Record<string, number>;
@@ -127,6 +134,9 @@ export type Snapshot = Intake & {
     os: string;
     arch: string;
     version: string;
+    build: string;
+    /** The version that is installed as soon as no job is running. */
+    update: string | null;
     draining: boolean;
     degraded: boolean;
     /** The connected computers. */
@@ -160,6 +170,8 @@ export type Snapshot = Intake & {
     excluded?: string;
     error: string | null;
     seeded: number;
+    /** The agent sets up its first workflow with a person. */
+    introducing?: number;
     /** Whether first results go on without a review. */
     alwaysAccept: number;
     /** The IDs of the approval steps that nobody is asked about, as JSON. */
@@ -279,12 +291,19 @@ function Workspace({
   const [slackOnly, setSlackOnly] = useState(false);
   const [code, setCode] = useState("");
   const [discuss, setDiscuss] = useState(false);
+  // Whoever starts a test from here follows it on the workflow map.
+  const [stay, setStay] = useState(false);
+  // Someone went on into the whole app. Its menu does not go away again.
+  const [entered, enter] = useState(false);
   const [keepAssistant, setKeepAssistant] = useState(false);
   const [assistantTarget, setAssistantTarget] = useState(WORKSPACE);
-  const [focus, setFocus] = useState<Selection>();
+  const [chosen, setFocus] = useState<Selection>();
+  // The run whose page is open is what a question there is about, until
+  // someone takes it off the line.
+  const [cleared, setCleared] = useState<number>();
+  const followed = useRef(WORKSPACE);
   const [proposal, setProposal] = useState<AssistantPlan>();
   const [compare, setCompare] = useState(false);
-  const returnTo = useRef<HTMLElement | null>(null);
   const [origin, setOrigin] = useState<Origin>();
   // The place on that page, to continue there afterwards.
   const opener = useRef<{ page: number; el: Element | null; y: number }>(
@@ -308,23 +327,110 @@ function Workspace({
     if (!signed || snapshot?.me.role !== "admin") {
       setAssistantTarget(WORKSPACE);
       setFocus(undefined);
+      followed.current = WORKSPACE;
       setDiscuss(false);
       return;
     }
     if (workflowProject) {
       setAssistantTarget(workflowProject.repo);
-      if (
-        !workflowProject.workflow &&
-        window.matchMedia("(min-width: 901px)").matches
-      )
-        setDiscuss(true);
+      if (workflowProject.introducing) setDiscuss(true);
     }
   }, [workflowProject?.repo, signed, snapshot?.me.device]);
   useEffect(() => {
     setFocus((last) => (last?.repo === assistantRepo ? last : undefined));
-    returnTo.current = null;
     setProposal(undefined);
   }, [assistantRepo, snapshot?.me.device]);
+  // The line follows the project of the page. A choice of someone stays until
+  // they go to another project, and so does everything that is not finished:
+  // another scope ends the conversation of this one.
+  const here = current?.repo ?? request?.repo ?? (filter || WORKSPACE);
+  useEffect(() => {
+    if (snapshot?.me.role !== "admin" || followed.current === here) return;
+    if (discuss || proposal || keepAssistant) return;
+    followed.current = here;
+    setAssistantTarget(here);
+  }, [snapshot?.me.role, here, discuss, proposal, keepAssistant]);
+  /** Problems of the server itself belong to no project. */
+  const ownerOf = (repo: string) =>
+    snapshot?.projects.some((p) => p.repo === repo) ? repo : WORKSPACE;
+  const viewed = useMemo<Selection | undefined>(
+    () =>
+      current && !proposal && cleared !== current.id
+        ? {
+            repo: current.repo,
+            run: current.id,
+            name: current.label || subject(current.number) || current.state,
+            seen: true,
+          }
+        : undefined,
+    [
+      current?.repo,
+      current?.id,
+      current?.label,
+      current?.number,
+      current?.state,
+      proposal,
+      cleared,
+    ],
+  );
+  // A choice counts where it was made and on the page that it opened.
+  const picked = !chosen
+    ? undefined
+    : "problem" in chosen
+      ? snapshot?.problems.find(
+          (p) =>
+            p.code === chosen.problem &&
+            !p.dismissed &&
+            ownerOf(p.repo) === chosen.repo,
+        )
+      : undefined;
+  const holds =
+    !!chosen &&
+    (current
+      ? ("run" in chosen && chosen.run === current.id) ||
+        (!!picked && picked.run === current.id)
+      : "problem" in chosen
+        ? !!picked && (request ? picked.request === request.id : page === 1)
+        : !("agent" in chosen) ||
+          (page === 7 &&
+            !!snapshot?.agents?.some((a) => a.name === chosen.agent)));
+  const focus = holds ? chosen : current ? viewed : undefined;
+  useEffect(() => {
+    if (page !== 4)
+      setFocus((last) => (last?.seen && "step" in last ? undefined : last));
+  }, [page]);
+  function pickStep(version: number, step?: Step, trigger?: string) {
+    setFocus((last) =>
+      step
+        ? {
+            repo: assistantRepo,
+            step: step.id,
+            version,
+            name: step.name,
+            trigger,
+            seen: true,
+          }
+        : last?.seen && "step" in last
+          ? undefined
+          : last,
+    );
+  }
+  function pickProblem(problem: Problem | undefined, name: string) {
+    if (!problem) return setFocus(undefined);
+    const repo = ownerOf(problem.repo);
+    // What is not finished in another scope would end with a change of scope.
+    if (repo !== assistantRepo && keepAssistant) return;
+    setAssistantTarget(repo);
+    setCleared(undefined);
+    setFocus({
+      repo,
+      problem: problem.code,
+      of: problem.run,
+      request: problem.request,
+      name,
+      seen: true,
+    });
+  }
   const draft =
     proposal?.repo === assistantRepo &&
     (page !== 4 || workflowProject || (!filter && assistantRepo === WORKSPACE))
@@ -334,7 +440,7 @@ function Workspace({
     setCompare(false);
     if (draft)
       setFocus((previous) => {
-        if (!previous || "run" in previous) return previous;
+        if (!previous || !("step" in previous)) return previous;
         const step = draft.flow.steps.find((s) => s.id === previous.step);
         return step
           ? {
@@ -346,7 +452,7 @@ function Workspace({
           : undefined;
       });
   }, [draft]);
-  const { shared, modal, reviewAssistant } = useLibrary(
+  const { shared, modal, content, reviewAssistant } = useLibrary(
     send,
     busy,
     error,
@@ -442,12 +548,23 @@ function Workspace({
     const apply = () => {
       const snapshot = latest.current;
       if (!snapshot) return;
-      // MergeYard opens with the project that was chosen last.
+      // MergeYard opens with the workflow of the project that was chosen last.
+      // Whoever only watches has no such page and starts with its runs.
       const last = lastProject(snapshot.projects);
+      const admin = snapshot.me.role === "admin";
+      // The setup of the first project goes on where it was left.
+      const unfinished =
+        admin &&
+        snapshot.projects.length === 1 &&
+        snapshot.projects[0].introducing;
       if (last && !location.hash.replace(/^#\/?/, ""))
-        history.replaceState(history.state, "", pageHash(0, last));
+        history.replaceState(
+          history.state,
+          "",
+          pageHash(unfinished ? 2 : admin ? 4 : 0, last),
+        );
       const r = route(location.hash);
-      const allowed = snapshot.me.role === "admin" || r.page < 2;
+      const allowed = admin || r.page < 2;
       const project =
         r.repo && snapshot.projects.find((p) => p.repo === r.repo)?.repo;
       const workspace = r.page === 4 && r.repo === WORKSPACE;
@@ -562,7 +679,7 @@ function Workspace({
     );
   const { runs, projects, problems } = snapshot;
   const admin = snapshot.me.role === "admin";
-  function showFlow(project: string) {
+  function showFlow(project: string, replace = false) {
     if (late.current) return;
     const workspace = project === WORKSPACE;
     opener.current = undefined;
@@ -571,7 +688,7 @@ function Workspace({
     setInvite("");
     select(undefined);
     setPage(4);
-    history.pushState(
+    history[replace ? "replaceState" : "pushState"](
       null,
       "",
       workspace
@@ -616,6 +733,34 @@ function Workspace({
   const settingUp =
     admin && (page === 2 || (!projects.length && (page === 0 || page === 6)));
   const addProject = () => go(2, "");
+  // Until the first project has a workflow, the window shows only its setup and
+  // the conversation with the agent. The menu comes with the workflow, or as
+  // soon as someone wants to go on without them.
+  const first = projects.length === 1 ? projects[0] : undefined;
+  const alone =
+    admin &&
+    !entered &&
+    !current &&
+    !request &&
+    (first
+      ? !!first.introducing && (settingUp || !!workflowProject)
+      : !projects.length && settingUp);
+  const talking = alone && !!workflowProject && !draft;
+  // The line to write in is on every page, once there is more than the setup.
+  const docked = page === 4 || !alone;
+  function leaveSetup() {
+    enter(true);
+    setDiscuss(false);
+    if (first)
+      void fetch("/api/v1/projects/leave-introduction", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ repo: first.repo }),
+        signal,
+      })
+        .then(refresh)
+        .catch(() => signal.aborted || online(false));
+  }
   function chooseScope(target: string) {
     setError("");
     setAssistantTarget(target);
@@ -625,17 +770,8 @@ function Workspace({
     }
     setDiscuss(true);
   }
-  function toggleAssistant(button: HTMLButtonElement) {
-    if (discuss) {
-      setDiscuss(false);
-      return;
-    }
-    returnTo.current = button;
-    if (!workflowProject && filter && (page === 0 || page === 1))
-      setAssistantTarget(filter);
-    setDiscuss(true);
-  }
-  function start(project = "", pr = "", step?: typeof testStep) {
+  function start(project = "", pr = "", step?: typeof testStep, here = false) {
+    setStay(here);
     setTestStep(step);
     setTask(undefined);
     setRepo(project);
@@ -649,20 +785,25 @@ function Workspace({
     if (repo) setNumber("");
     setRepo(name);
   }
-  function retryStep(row: BoundStep) {
+  function retryStep(row: BoundStep, here = false) {
     if (!row.step || !row.version) return;
-    start(row.repo, row.number > 0 ? String(row.number) : "", {
-      step: row.step,
-      version: row.version,
-      name: row.label || row.step,
-      read: row.stepType === "read",
-      write: row.stepType === "write",
-      approve:
-        row.stepType === "read" ||
-        row.stepType === "write" ||
-        row.stepType === "command",
-      custom: row.stepType === "command",
-    });
+    start(
+      row.repo,
+      row.number > 0 ? String(row.number) : "",
+      {
+        step: row.step,
+        version: row.version,
+        name: row.label || row.step,
+        read: row.stepType === "read",
+        write: row.stepType === "write",
+        approve:
+          row.stepType === "read" ||
+          row.stepType === "write" ||
+          row.stepType === "command",
+        custom: row.stepType === "command",
+      },
+      here,
+    );
   }
   const list = runs.filter((r) => !filter || r.repo === filter);
   const asked = (snapshot?.requests ?? []).filter(
@@ -794,6 +935,7 @@ function Workspace({
       )
     );
   };
+  followDefault(snapshot.defaultAgent?.[0]);
   const waiting = waitsFor(snapshot);
   const shownProblems = waiting.problems.filter(inScope);
   const attention = waiting.answers.filter(inScope).length;
@@ -850,40 +992,66 @@ function Workspace({
     </>
   );
   return (
-    <div className="layout">
+    <div
+      className={
+        "layout" + (alone ? " alone" : "") + (talking ? " talking" : "")
+      }
+    >
       {admin && modal}
-      <Sidebar
-        pages={titles}
-        shows={(n) => (admin ? n !== 6 || !!projects.length : n < 2)}
-        page={page}
-        go={go}
-        icon={(i) => <Icon n={i >= 3 ? i + 3 : i} />}
-        counts={{ 1: needed }}
-        work={[
-          [
-            list.filter((r) => live.includes(r.state)).length +
-              asked.filter(
-                (r) =>
-                  requestText(r, snapshot.links ?? [], problems) === "Working",
-              ).length,
-            "active",
-          ],
-          [list.filter((r) => r.state === "Queued").length, "queued"],
-        ]}
-        draft={!!draft}
-        switcher={
-          projects.length > 0 && (
-            <ProjectSwitcher
-              projects={projects.map((p) => glance(snapshot, p))}
-              value={openProject?.repo ?? filter}
-              choose={chooseProject}
-              add={admin ? addProject : undefined}
-            />
-          )
-        }
-        connected={connected}
-        signOut={() => send("logout", {}, signOut)}
-      />
+      {alone ? (
+        <div className="aloneTop">
+          <div className="aloneBar">
+            <Brand />
+            {!workflowProject && (
+              <button
+                onClick={() => {
+                  leaveSetup();
+                  if (first) go(6, first.repo);
+                }}
+              >
+                Skip for now
+              </button>
+            )}
+          </div>
+          {talking && alerts}
+        </div>
+      ) : (
+        <Sidebar
+          pages={titles}
+          shows={(n) => (admin ? n !== 6 || !!projects.length : n < 2)}
+          page={page}
+          go={go}
+          icon={(i) => <Icon n={i >= 3 ? i + 3 : i} />}
+          counts={{ 1: needed }}
+          work={[
+            [
+              list.filter((r) => live.includes(r.state)).length +
+                asked.filter(
+                  (r) =>
+                    requestText(r, snapshot.links ?? [], problems) ===
+                    "Working",
+                ).length,
+              "active",
+            ],
+            [list.filter((r) => r.state === "Queued").length, "queued"],
+          ]}
+          draft={!!draft}
+          switcher={
+            projects.length > 0 && (
+              <ProjectSwitcher
+                projects={projects.map((p) => glance(snapshot, p))}
+                value={openProject?.repo ?? filter}
+                choose={chooseProject}
+                add={admin ? addProject : undefined}
+              />
+            )
+          }
+          connected={connected}
+          build={snapshot.server?.build}
+          update={snapshot.server?.update}
+          signOut={() => send("logout", {}, signOut)}
+        />
+      )}
       {current && (
         <RunPage
           run={current}
@@ -948,65 +1116,43 @@ function Workspace({
           retry={retryRequest}
         />
       )}
-      <section className="body" hidden={!!current || !!request}>
-        <Toolbar
-          scope={
-            !settingUp && [0, 1, 4, 6].includes(page)
-              ? openProject
-                ? openProject.name || openProject.repo.split("/").pop()
-                : projects.length && page !== 4
-                  ? "All projects"
-                  : undefined
-              : undefined
-          }
-          title={settingUp ? "Project setup" : titles[page]}
-        >
-          {page === 0 && admin && projects.length > 0 && !settingUp && (
-            <>
-              <button
-                title="Ask a question about a pull request. Nothing is published."
-                onClick={() => {
-                  start(filter || projects[0].repo);
-                  setTask({});
-                }}
-              >
-                Ask an agent
-              </button>
-              <button
-                className="primary"
-                title="Review a pull request without posting to GitHub"
-                onClick={() => start(filter)}
-              >
-                <Icon n={2} />
-                Test a review
-              </button>
-            </>
-          )}
-          {admin && (
-            <button
-              className="openAssistant"
-              aria-label="Assistant"
-              title="Assistant"
-              aria-expanded={discuss}
-              onClick={(event) => toggleAssistant(event.currentTarget)}
-            >
-              <svg
-                width="15"
-                height="15"
-                viewBox="0 0 16 16"
-                aria-hidden="true"
-                fill="none"
-                stroke="currentColor"
-                strokeWidth="1.25"
-                strokeLinejoin="round"
-              >
-                <path d="M3 2.5h10a1.5 1.5 0 0 1 1.5 1.5v6a1.5 1.5 0 0 1-1.5 1.5H7l-4 3v-3A1.5 1.5 0 0 1 1.5 10V4A1.5 1.5 0 0 1 3 2.5Z" />
-                <path d="M4.6 6h6.8M4.6 8.3h4.2" />
-              </svg>
-              <span>Assistant</span>
-            </button>
-          )}
-        </Toolbar>
+      <section className="body" hidden={!!current || !!request || talking}>
+        {!alone && (
+          <Toolbar
+            scope={
+              !settingUp && [0, 1, 4, 6].includes(page)
+                ? openProject
+                  ? openProject.name || openProject.repo.split("/").pop()
+                  : projects.length && page !== 4
+                    ? "All projects"
+                    : undefined
+                : undefined
+            }
+            title={settingUp ? "Project setup" : titles[page]}
+          >
+            {page === 0 && admin && projects.length > 0 && !settingUp && (
+              <>
+                <button
+                  title="Ask a question about a pull request. Nothing is published."
+                  onClick={() => {
+                    start(filter || projects[0].repo);
+                    setTask({});
+                  }}
+                >
+                  Ask an agent
+                </button>
+                <button
+                  className="primary"
+                  title="Review a pull request without posting to GitHub"
+                  onClick={() => start(filter)}
+                >
+                  <Icon n={2} />
+                  Test a review
+                </button>
+              </>
+            )}
+          </Toolbar>
+        )}
         {!current && !request && alerts}
         {settingUp && (
           <SetupWizard
@@ -1025,8 +1171,11 @@ function Workspace({
               setFilter(repo);
             }}
             cancel={projects.length ? () => go(0) : undefined}
-            open={(repo) => go(6, repo)}
-            showFlow={showFlow}
+            open={(repo) => {
+              if (alone) leaveSetup();
+              go(6, repo);
+            }}
+            showFlow={(repo) => showFlow(repo, true)}
           />
         )}
         {page === 0 && !settingUp && (
@@ -1096,6 +1245,8 @@ function Workspace({
               computers={() => go(10)}
               slack={() => go(9)}
               health={() => go(8)}
+              chosen={focus?.repo === assistantRepo ? picked : undefined}
+              choose={admin ? pickProblem : undefined}
             />
           </>
         )}
@@ -1134,17 +1285,31 @@ function Workspace({
           <>
             <DefaultAgentBar
               saved={snapshot.defaultAgent?.[0]}
+              computers={snapshot.computers}
               busy={busy}
               send={send}
             />
             <Agents
-              fallback={snapshot.defaultAgent?.[0] ?? { model: "default" }}
+              fallback={snapshot.defaultAgent?.[0]}
+              computers={snapshot.computers}
               agents={snapshot.agents ?? []}
               slack={slackReady}
               runs={runs}
               projects={projects}
               busy={busy}
               send={shared}
+              chosen={
+                focus && "agent" in focus && focus.repo === assistantRepo
+                  ? focus.agent
+                  : undefined
+              }
+              choose={(name) =>
+                setFocus(
+                  name
+                    ? { repo: assistantRepo, agent: name, name, seen: true }
+                    : undefined,
+                )
+              }
             />
             <div className="bar">
               Saved steps<button onClick={() => go(4)}>Open workflow</button>
@@ -1291,11 +1456,6 @@ function Workspace({
                     ? "Choose it at the top of the menu, or ask Assistant to draft a new project and workflow."
                     : "Ask Assistant to draft a project and workflow, or add a project yourself."}
                 </p>
-                {!discuss && (
-                  <button onClick={() => setDiscuss(true)}>
-                    Open assistant
-                  </button>
-                )}
                 {!projects.length && (
                   <button onClick={addProject}>Add project</button>
                 )}
@@ -1303,38 +1463,33 @@ function Workspace({
             )}
             {draft && (
               <>
-                {(workflowProject || !discuss) && (
+                {workflowProject && !alone && (
                   <div className="wfCompare">
-                    {workflowProject && (
-                      <div role="group" aria-label="Compare workflow">
-                        <button
-                          aria-pressed={!compare}
-                          onClick={() => setCompare(false)}
-                        >
-                          Draft
-                        </button>
-                        <button
-                          aria-pressed={compare}
-                          onClick={() => setCompare(true)}
-                        >
-                          Saved{" "}
-                          {workflowProject.workflow
-                            ? "v" + workflowProject.workflow
-                            : ""}
-                        </button>
-                      </div>
-                    )}
-                    {!discuss && (
-                      <button onClick={() => setDiscuss(true)}>
-                        Continue conversation
+                    <div role="group" aria-label="Compare workflow">
+                      <button
+                        aria-pressed={!compare}
+                        onClick={() => setCompare(false)}
+                      >
+                        Draft
                       </button>
-                    )}
+                      <button
+                        aria-pressed={compare}
+                        onClick={() => setCompare(true)}
+                      >
+                        Saved{" "}
+                        {workflowProject.workflow
+                          ? "v" + workflowProject.workflow
+                          : ""}
+                      </button>
+                    </div>
                   </div>
                 )}
                 {(!workflowProject || !compare) && (
                   <WorkflowDraft
                     flow={draft.flow}
                     version={draft.version}
+                    changes={workflowItem(proposal)?.impact.projects[0]?.steps}
+                    saved={workflowProject?.graph}
                     repo={proposal?.target ?? assistantRepo}
                     place={runsOn(snapshot, proposal?.target ?? assistantRepo)}
                     branch={
@@ -1343,22 +1498,24 @@ function Workspace({
                       )?.branch
                     }
                     finder={finderOf(snapshot.helpers, snapshot.agents)?.name}
-                    discuss={(step, name, trigger) => {
+                    picked={(step, trigger) =>
+                      pickStep(draft.version, step, trigger)
+                    }
+                    discuss={(step, name, trigger) =>
                       setFocus({
                         repo: assistantRepo,
                         step,
                         name,
                         version: draft.version,
                         trigger,
-                      });
-                      setDiscuss(true);
-                    }}
+                      })
+                    }
                   />
                 )}
               </>
             )}
             {workflowProject && (
-              <div hidden={!!draft && !compare}>
+              <div className="wfFill" hidden={!!draft && !compare}>
                 <Workflow
                   key={workflowProject.repo}
                   project={workflowProject}
@@ -1371,23 +1528,37 @@ function Workspace({
                     openRun(id);
                     void refresh().catch(() => online(false));
                   }}
-                  tryStep={(step) =>
-                    retryStep({
-                      repo: workflowProject.repo,
-                      number: 0,
-                      version: workflowProject.workflow,
-                      step: step.id,
-                      stepType: step.type,
-                      label: step.name,
-                    })
+                  tryStep={(step, here) =>
+                    retryStep(
+                      {
+                        repo: workflowProject.repo,
+                        number: 0,
+                        version: workflowProject.workflow,
+                        step: step.id,
+                        stepType: step.type,
+                        label: step.name,
+                      },
+                      here,
+                    )
                   }
                   settings={() => go(6, workflowProject.repo)}
                   library={{
                     fallback: snapshot.defaultAgent?.[0],
+                    computers: snapshot.computers,
                     busy,
                     send: shared,
                   }}
                   assistantOpen={discuss}
+                  picked={(step, trigger) => {
+                    // The Assistant works on the draft, which may lack it.
+                    if (draft?.flow.steps.every((s) => s.id !== step?.id))
+                      step = undefined;
+                    pickStep(
+                      draft?.version ?? workflowProject.workflow,
+                      step,
+                      trigger,
+                    );
+                  }}
                   onDiscuss={(step, trigger) => {
                     if (
                       draft &&
@@ -1400,10 +1571,6 @@ function Workspace({
                       return;
                     }
                     setCompare(false);
-                    returnTo.current =
-                      document.activeElement instanceof HTMLElement
-                        ? document.activeElement
-                        : null;
                     select(undefined);
                     setFocus(
                       step
@@ -1416,12 +1583,9 @@ function Workspace({
                           }
                         : undefined,
                     );
-                    setDiscuss(true);
-                    requestAnimationFrame(() =>
-                      document
-                        .querySelector<HTMLTextAreaElement>(".paForm textarea")
-                        ?.focus(),
-                    );
+                    // A step is discussed on the line below the map, where its
+                    // details stay in view.
+                    if (!step) setDiscuss(true);
                   }}
                   lane={requestLane({
                     repo: workflowProject.repo,
@@ -1531,7 +1695,7 @@ function Workspace({
           </>
         )}
       </section>
-      {admin && (workflowProject || discuss || proposal || keepAssistant) && (
+      {admin && (docked || discuss || proposal || keepAssistant) && (
         <ProjectAssistant
           key={snapshot.me.device + "-" + assistantRepo}
           repo={assistantRepo}
@@ -1550,29 +1714,53 @@ function Workspace({
             if (page !== 4 || route(location.hash).repo !== assistantRepo)
               showFlow(assistantRepo);
             setCompare(false);
-            if (openMap && window.matchMedia("(max-width: 900px)").matches)
-              setDiscuss(false);
+            // The conversation would cover it.
+            if (openMap) setDiscuss(false);
           }}
-          hidden={!discuss}
+          open={discuss || talking}
+          docked={docked}
+          onMapPage={page === 4 && !current && !request}
+          talking={talking}
+          show={() => setDiscuss(true)}
+          begins={projects.some(
+            (p) => p.repo === assistantRepo && p.introducing,
+          )}
+          alone={alone}
+          leave={leaveSetup}
+          model={
+            <AssistantAgent
+              own={snapshot.assistantAgent?.[0]}
+              fallback={snapshot.defaultAgent?.[0]}
+              computers={snapshot.computers}
+              busy={busy}
+              send={send}
+            />
+          }
+          name={
+            projects.find((p) => p.repo === assistantRepo)?.name ||
+            assistantRepo.split("/").pop()!
+          }
           focus={focus?.repo === assistantRepo ? focus : undefined}
-          clear={() => setFocus(undefined)}
-          expired={signOut}
-          close={() => {
-            setDiscuss(false);
-            requestAnimationFrame(() =>
-              (
-                returnTo.current ??
-                document.querySelector<HTMLElement>(
-                  ".wfHead button:last-child, .wfBlank button",
-                )
-              )?.focus({ preventScroll: true }),
-            );
+          clear={() => {
+            setFocus(undefined);
+            setCleared(current?.id);
           }}
+          expired={signOut}
+          close={() => setDiscuss(false)}
+          content={content}
           preview={(preview, done, cancel, conflict) => {
             setError("");
             reviewAssistant(preview, done, cancel, conflict);
           }}
-          applied={() => setFocus(undefined)}
+          applied={() => {
+            setFocus(undefined);
+            const saved = proposal?.groups?.[0]?.items ?? [proposal];
+            if (!alone || !saved.some((i) => i?.change.kind === "workflow"))
+              return;
+            // The first workflow is saved, and the whole app opens around it.
+            enter(true);
+            setDiscuss(false);
+          }}
         />
       )}
       {admin && show && (
@@ -1603,7 +1791,7 @@ function Workspace({
                     },
                 ({ id }) => {
                   open(false);
-                  showRun(id, repo.trim());
+                  if (!stay) showRun(id, repo.trim());
                 },
               );
             }}
@@ -1614,8 +1802,8 @@ function Workspace({
               <>
                 <p>
                   {task.step
-                    ? "Claude Code receives the saved step settings, including any commands. Remove secrets before sharing. Only you can apply changes."
-                    : "Claude Code works in its own copy of the pull request’s code on the project’s computer. It can run commands there. Its changes are thrown away."}
+                    ? "The agent receives the saved step settings, including any commands. Remove secrets before sharing. Only you can apply changes."
+                    : "The agent works in its own copy of the pull request’s code on the project’s computer. It can run commands there. Its changes are thrown away."}
                 </p>
                 <label>
                   Question
@@ -1647,8 +1835,8 @@ function Workspace({
               </p>
             ) : (
               <p>
-                Claude Code reviews its own copy of the pull request’s code on
-                the project’s computer. The result appears only here.
+                The agent reviews its own copy of the pull request’s code on the
+                project’s computer. The result appears only here.
               </p>
             )}
             {!task && (

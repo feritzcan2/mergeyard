@@ -12,7 +12,7 @@ pub(crate) mod project;
 use crate::{
     Access, App,
     changes::{self, Change, Impact, Problem, Project, Result},
-    connections, integrations,
+    connections, integrations, projects,
     workflow::{self, Flow, StepKind},
 };
 use axum::{
@@ -30,14 +30,26 @@ use std::{
 
 pub(crate) const SESSION_DURATION: Duration = Duration::from_secs(1800);
 const INSTRUCTIONS: &str = include_str!("assistant/instructions.txt");
+/// Added to them in the first conversation of a project.
+const INTRODUCTION: &str = include_str!("assistant/introduction.txt");
+/// Stands in for the message of a person when the agent begins.
+const OPENING: &str = include_str!("assistant/opening.txt");
 
 #[derive(Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct Message {
+    #[serde(default)]
     message: String,
+    /// The agent begins the first conversation of a project, without a message.
+    /// This is the language of the person's browser, such as en-US.
+    start: Option<String>,
     thread: Option<String>,
     focus: Option<Focus>,
     run: Option<i64>,
+    /// The code of an open problem. Its run can be selected along with it.
+    problem: Option<String>,
+    /// The name of a shared agent.
+    agent: Option<String>,
     prior: Option<String>,
     turn: Option<String>,
 }
@@ -82,6 +94,8 @@ pub struct Conversation {
     latest: String,
     client_turn: Option<String>,
     history: context::History,
+    /// Short answers that the agent offers to its last question.
+    offers: Vec<String>,
 }
 impl Conversation {
     fn new(thread: String, expires: Instant) -> Self {
@@ -91,6 +105,7 @@ impl Conversation {
             latest: String::new(),
             client_turn: None,
             history: Default::default(),
+            offers: vec![],
         }
     }
 }
@@ -346,6 +361,9 @@ fn current(app: &App, device: String, repo: String, stop: Option<Stop>) -> Resul
         .map(changes::Pending::response);
     response["thread"] = json!(thread.thread);
     response["preview"] = json!(preview);
+    if !thread.offers.is_empty() {
+        response["offers"] = json!(thread.offers);
+    }
     let secrets = connections::secrets();
     response["history"] = json!(chat::shown(&tx, &thread.thread, &secrets)?);
     Ok(Json(response))
@@ -359,6 +377,8 @@ struct Rehearsal<'a> {
     scope: &'a Scope,
     input: &'a Message,
     prior: Option<&'a (Flow, bool)>,
+    /// The first conversation of a project, which the agent leads.
+    introducing: bool,
 }
 struct Outcome {
     scope: Scope,
@@ -366,11 +386,16 @@ struct Outcome {
     plan: Option<changes::Plan>,
     local_display: bool,
     read_diagnostics: bool,
+    offers: Vec<String>,
 }
 impl Rehearsal<'_> {
     async fn run(&self, answer: Answer, read_diagnostics: bool) -> Result<Outcome> {
         let Answer { mut reply, actions } = answer;
         let local_display = matches!(actions.as_slice(), [intent::Intent::Inspect { .. }]);
+        // The operator gets to know the agent there, so its own words stay.
+        // Elsewhere the server says itself what a plan or its absence means.
+        let words = (self.introducing && !reply.is_empty()).then(|| reply.clone());
+        let quiet = actions.is_empty();
         let mut scope = self.scope.clone();
         scope.read_diagnostics |= read_diagnostics;
         let draft = sequence::Draft {
@@ -388,12 +413,16 @@ impl Rehearsal<'_> {
             &mut reply,
         )
         .await?;
+        if let Some(words) = words.filter(|_| quiet || plan.is_some()) {
+            reply = words;
+        }
         Ok(Outcome {
             scope,
             reply,
             plan,
             local_display,
             read_diagnostics,
+            offers: vec![],
         })
     }
 }
@@ -402,12 +431,35 @@ pub async fn respond(
     State(app): State<App>,
     Extension(actor): Extension<Access>,
     Path(route): Path<workspace::Route>,
-    Json(input): Json<Message>,
+    Json(mut input): Json<Message>,
 ) -> Result<Json<Value>> {
     let repo = route.scope()?;
+    if let Some(language) = &input.start
+        && (!input.message.is_empty()
+            || input.focus.is_some()
+            || input.run.is_some()
+            || input.problem.is_some()
+            || input.agent.is_some()
+            || input.prior.is_some()
+            || language.is_empty()
+            || language.len() > 35
+            || !language
+                .bytes()
+                .all(|c| c.is_ascii_alphanumeric() || c == b'-'))
+    {
+        return Err(Problem::invalid("The agent cannot begin like this."));
+    }
     if (repo == WORKSPACE
         && ((input.focus.is_some() && input.prior.is_none()) || input.run.is_some()))
-        || (input.run.is_some() && input.focus.is_some())
+        || [
+            input.focus.is_some(),
+            input.agent.is_some(),
+            input.run.is_some() || input.problem.is_some(),
+        ]
+        .into_iter()
+        .filter(|selected| *selected)
+        .count()
+            > 1
     {
         return Err(Problem::invalid("Choose one step or run in a project."));
     }
@@ -415,7 +467,7 @@ pub async fn respond(
         .turn
         .as_ref()
         .is_some_and(|id| uuid::Uuid::parse_str(id).is_err())
-        || input.message.trim().is_empty()
+        || (input.start.is_none() && input.message.trim().is_empty())
         || input.message.chars().count() > 4000
     {
         return Err(Problem::invalid(
@@ -430,11 +482,17 @@ pub async fn respond(
             "Remove credentials and hidden control characters from the message.",
         ));
     }
-    let mut scope = {
+    let (mut scope, introducing) = {
         let mut db = app.db.0.lock().unwrap();
         let tx = db.transaction()?;
         changes::verify_admin(&tx, &actor.device)?;
         let mut scope = Scope::capture(&tx, &repo)?;
+        let introducing = projects::introducing(&tx, &repo)?;
+        if input.start.is_some() && (!introducing || chat::begun(&tx, &actor.device, &repo)?) {
+            return Err(Problem::conflict(
+                "The first conversation of this project has already begun.",
+            ));
+        }
         if let Some(id) = input.run {
             scope.selected_run = Some(project::select_run(&tx, &repo, id)?);
         }
@@ -450,8 +508,13 @@ pub async fn respond(
                 ));
             }
         }
-        scope
+        (scope, introducing)
     };
+    // The conversation keeps what the person wrote, which is nothing here.
+    let said = input.message.clone();
+    if let Some(language) = &input.start {
+        input.message = OPENING.trim_end().replace("{language}", language);
+    }
     let key = (actor.device.clone(), repo.clone());
     let ticket = uuid::Uuid::new_v4().to_string();
     let prior = {
@@ -517,8 +580,14 @@ pub async fn respond(
         thread.client_turn.clone_from(&input.turn);
         // A conversational acknowledgement can never authorize a change.
         if confirm {
-            let mut response = json!({"thread":thread.thread,"reply":"Use Review change and confirm there. A chat message cannot approve a change."});
-            if let Some(p) = pending.get(&k).filter(|p| p.current(&scope, now)) {
+            let current = pending.get(&k).filter(|p| p.current(&scope, now));
+            let place = if current.is_some_and(changes::Pending::saves_workflow) {
+                "Look through the map and use Save workflow."
+            } else {
+                "Use Review change and confirm there."
+            };
+            let mut response = json!({"thread":thread.thread,"reply":format!("{place} A chat message cannot approve a change.")});
+            if let Some(p) = current {
                 response["preview"] = p.response();
             }
             return Ok(Json(response));
@@ -552,6 +621,7 @@ pub async fn respond(
         scope: &scope,
         input: &input,
         prior: prior.as_ref(),
+        introducing,
     };
     let Outcome {
         scope,
@@ -559,6 +629,7 @@ pub async fn respond(
         plan: suggestion,
         local_display,
         read_diagnostics,
+        offers,
     } = tokio::select! {
         biased;
         problem = turn.stopped() => return Err(problem),
@@ -571,7 +642,14 @@ pub async fn respond(
         .ok_or_else(|| Problem::conflict("Another conversation replaced this request."))?;
     changes::verify_admin(&app.db.0.lock().unwrap(), &actor.device)?;
     let reply = context::mask(&reply, &secrets);
+    thread.offers = offers
+        .iter()
+        .map(|text| context::mask(text, &secrets))
+        .collect();
     let mut response = json!({"thread":thread.thread,"reply":reply});
+    if !thread.offers.is_empty() {
+        response["offers"] = json!(thread.offers);
+    }
     if let Some(change) = suggestion {
         turn.check_prior(&scope, input.prior.as_deref())?;
         response["preview"] =
@@ -594,7 +672,7 @@ pub async fn respond(
         &key,
         &thread.thread,
         &chat::Exchange {
-            message: &input.message,
+            message: &said,
             reply: &reply,
             shared,
             diagnostics: read_diagnostics,
@@ -602,7 +680,7 @@ pub async fn respond(
     )?;
     thread
         .history
-        .push(&input.message, shared.unwrap_or(&reply), read_diagnostics);
+        .push(&said, shared.unwrap_or(&reply), read_diagnostics);
     thread.expires = Instant::now() + SESSION_DURATION;
     Ok(Json(response))
 }
@@ -765,9 +843,9 @@ pub fn workflow_change(
                     }) =>
             {
                 warn(if s.push {
-                    "Runs Claude Code with all of its tools on the project's computer. It pushes its commits to the pull request by itself, before later steps check them. One pull request receives at most 3 fixes."
+                    "Runs a coding agent with all of its tools on the project's computer. It pushes its commits to the pull request by itself, before later steps check them. One pull request receives at most 3 fixes."
                 } else {
-                    "Runs Claude Code with all of its tools on the project's computer. It pushes a branch and opens a draft PR by itself, before later steps check the change."
+                    "Runs a coding agent with all of its tools on the project's computer. It pushes a branch and opens a draft PR by itself, before later steps check the change."
                 });
                 // For a request this is the default branch, where it starts anyway.
                 let usual = asked && !reviews && s.start == workflow::TARGET;

@@ -252,6 +252,13 @@
 .wfMap .line-subflow {
   color: #c8a7ff;
 }
+/* What a draft changes in the saved workflow */
+.wfMap .line-mark {
+  display: block;
+  font-size: 12px;
+  font-weight: 600;
+  color: var(--waiting);
+}
 .wfMap .line-outputs {
   color: var(--dim);
   overflow: hidden;
@@ -400,6 +407,60 @@
 }
 .wfMap .line-card.live {
   border-color: #61759d;
+}
+/* A light goes round a card while work goes on there. On the first test of a new
+   workflow it flares once when the result is there. */
+@property --wf-turn {
+  syntax: "<angle>";
+  inherits: false;
+  initial-value: 0deg;
+}
+.wfMap .line-lead .line-card.shines {
+  border-color: transparent;
+  background:
+    linear-gradient(var(--card-bg), var(--card-bg)) padding-box,
+    conic-gradient(
+        from var(--wf-turn),
+        #3a4766 0 45%,
+        #7b9ddd 62%,
+        #c9a6ff 76%,
+        #ffd9a0 86%,
+        #fff 90%,
+        #3a4766 100%
+      )
+      border-box;
+  animation:
+    wfMap-turn 2.4s linear infinite,
+    wfMap-glow 2.4s ease-in-out infinite;
+}
+.wfMap .line-card.shone {
+  animation: wfMap-flare 1.4s ease-out;
+}
+@keyframes wfMap-turn {
+  to {
+    --wf-turn: 360deg;
+  }
+}
+@keyframes wfMap-glow {
+  0%,
+  100% {
+    box-shadow: 0 0 14px rgba(123, 157, 221, 0.22);
+  }
+  50% {
+    box-shadow: 0 0 30px rgba(170, 150, 255, 0.45);
+  }
+}
+@keyframes wfMap-flare {
+  0% {
+    border-color: #fff;
+    box-shadow: 0 0 46px rgba(201, 166, 255, 0.75);
+  }
+}
+@media (prefers-reduced-motion: reduce) {
+  .wfMap .line-card.shines,
+  .wfMap .line-card.shone {
+    animation: none;
+  }
 }
 .wfMap .line-card.asks {
   border-color: var(--waiting);
@@ -589,6 +650,26 @@
   text-decoration-color: var(--edge-strong);
   text-underline-offset: 3px;
 }
+.wfMap .line-test {
+  height: auto;
+  min-height: 0;
+  padding: 0;
+  border: 0;
+  background: none;
+  color: inherit;
+  font: inherit;
+  text-align: left;
+  white-space: normal;
+  cursor: pointer;
+}
+.wfMap .line-test:hover {
+  text-decoration: underline;
+  text-underline-offset: 3px;
+}
+.wfMap .line-test:focus-visible {
+  outline: 2px solid var(--blue);
+  outline-offset: 2px;
+}
 .wfMap .line-live a:hover {
   text-decoration-color: currentColor;
 }
@@ -727,8 +808,78 @@
 .wfMap .line-main > span.line-exit {
   color: var(--dim);
 }
-.wf .wfMap {
+/* The map, and beside it the details of the selected step */
+.wfStage {
   flex: 1 0 auto;
+  display: flex;
+  min-width: 0;
+}
+.wfStage > .wfMap {
+  flex: 1;
+}
+.wfStage .line-card {
+  scroll-margin: 16px;
+}
+/* Its text does not make the map taller. It scrolls by itself. */
+.wfSide {
+  position: relative;
+  flex: none;
+  width: clamp(320px, 30%, 420px);
+  contain: size;
+  background: var(--sidebar);
+  border-left: 1px solid var(--line);
+}
+.wfSideIn {
+  position: sticky;
+  top: var(--toolbar);
+  max-height: min(100%, 100cqh - var(--toolbar));
+  overflow-y: auto;
+}
+.wfSide .wfSideClose {
+  position: sticky;
+  z-index: 1;
+  top: 8px;
+  float: right;
+  width: 28px;
+  margin: 8px 8px 0 0;
+  padding: 0;
+  color: var(--muted);
+  background: var(--sidebar);
+  border-color: transparent;
+}
+.wfSide .wfSideClose:hover {
+  color: var(--text);
+  background: var(--pressed);
+}
+.wfStage .wfSide :is(.wfDetail, .wfdStep) {
+  margin: 0;
+  padding: 14px 16px 18px;
+  background: none;
+  border: 0;
+}
+.wfStage .wfSide :is(.wfDetail, .wfdStep) > h3 {
+  margin-bottom: 12px;
+  font-size: 15px;
+  overflow-wrap: anywhere;
+}
+@media (max-width: 900px) {
+  .wfStage {
+    flex-direction: column;
+  }
+  .wfStage > .wfMap {
+    flex: 1 0 auto;
+  }
+  .wfSide {
+    width: auto;
+    padding-bottom: var(--covered);
+    contain: none;
+    border-top: 1px solid var(--line);
+    border-left: 0;
+  }
+  .wfSideIn {
+    position: static;
+    max-height: none;
+  }
 }
 .wfMap .wfDetail {
   background: var(--card-bg);

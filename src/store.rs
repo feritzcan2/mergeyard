@@ -326,6 +326,14 @@ impl Store {
                 COMMIT;",
             )?;
         }
+        // Nor which agents it has.
+        if !db.query_row(
+            "SELECT EXISTS(SELECT 1 FROM pragma_table_info('computers') WHERE name='agents')",
+            [],
+            |r| r.get::<_, bool>(0),
+        )? {
+            db.execute_batch("ALTER TABLE computers ADD COLUMN agents TEXT")?;
+        }
         // Earlier versions sent every reply as plain words.
         if !db.query_row(
             "SELECT EXISTS(SELECT 1 FROM pragma_table_info('replies') WHERE name='blocks')",
@@ -336,7 +344,9 @@ impl Store {
         }
         db.execute_batch(crate::published::TABLES)?;
         db.execute_batch(crate::agents::TABLES)?;
+        db.execute_batch(crate::projects::TABLES)?;
         crate::agents::supply(&db, &crate::integrations::Integration::connected())?;
+        crate::agents::settle(&db)?;
         crate::slack::people::install(&db)?;
         crate::api::updates::install(&db)?;
         // Older MergeYard installations tracked just one branch per repository.

@@ -174,7 +174,11 @@ pub(crate) fn dashboard(
 const ADMIN: &[(&str, &str)] = &[
     (
         "defaultAgent",
-        "SELECT json_extract(body,'$.model') AS model,json_extract(body,'$.effort') AS effort FROM default_agent",
+        "SELECT coalesce(json_extract(body,'$.provider'),'claude') AS provider,json_extract(body,'$.model') AS model,json_extract(body,'$.effort') AS effort FROM default_agent",
+    ),
+    (
+        "assistantAgent",
+        "SELECT coalesce(json_extract(body,'$.provider'),'claude') AS provider,json_extract(body,'$.model') AS model,json_extract(body,'$.effort') AS effort FROM assistant_agent",
     ),
     (
         "agents",
@@ -217,7 +221,7 @@ const ADMIN: &[(&str, &str)] = &[
     ),
     (
         "computers",
-        "SELECT id,name,slots,seen,info,way,folder,(SELECT count(*) FROM leases WHERE computer=id) AS jobs
+        "SELECT id,name,slots,seen,info,way,folder,agents,(SELECT count(*) FROM leases WHERE computer=id) AS jobs
          FROM computers WHERE pending=0 AND revoked IS NULL ORDER BY name",
     ),
 ];
@@ -230,6 +234,8 @@ const PROJECTS: &str = "SELECT repo,enabled,seeded,error,
         AND json_extract(s.value,'$.id')=a.step AND json_extract(s.value,'$.type')='approval'
         AND coalesce(json_extract(s.value,'$.instructions'),'')=a.question)) AS alwaysApprove,
     (SELECT name FROM project_names WHERE repo=projects.repo) AS name,
+    EXISTS(SELECT 1 FROM introductions WHERE repo=projects.repo)
+        AND NOT EXISTS(SELECT 1 FROM workflows WHERE repo=projects.repo) AS introducing,
     (SELECT name FROM default_branches WHERE repo=projects.repo) AS branch,
     coalesce((SELECT max(version) FROM workflows WHERE repo=projects.repo),0) AS workflow,
     (SELECT body FROM workflows WHERE repo=projects.repo ORDER BY version DESC LIMIT 1) AS graph,
@@ -316,6 +322,8 @@ fn server(db: &Connection) -> Result<Value> {
         "blocked": blocked,
         "uncertain": uncertain,
         "version": env!("CARGO_PKG_VERSION"),
+        "build": crate::platform::BUILD,
+        "update": crate::update::ready(),
         "os": std::env::consts::OS,
         "arch": std::env::consts::ARCH,
         "online": crate::computers::connected(),

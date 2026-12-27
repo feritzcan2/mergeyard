@@ -20,9 +20,11 @@
   --gutter: 20px;
   --toolbar: 52px;
   color-scheme: dark;
+  scrollbar-color: #3f4046 transparent;
 }
-
+/* Where the system always shows scrollbars, they stay in the background. */
 * {
+  scrollbar-width: thin;
   box-sizing: border-box;
 }
 body {
@@ -270,13 +272,17 @@ i {
 
 /* Window frame */
 .layout {
-  display: flex;
+  display: grid;
+  grid-template: minmax(0, 1fr) auto / auto minmax(0, 1fr);
   height: 100vh;
   height: 100dvh;
   overflow: hidden;
 }
+.layout > aside {
+  grid-row: 1 / -1;
+}
 .body {
-  flex: 1;
+  grid-area: 1 / 2;
   min-width: 0;
   overflow-y: auto;
 }
@@ -724,11 +730,15 @@ form {
     --gutter: 12px;
   }
   .layout {
-    display: block;
+    display: flex;
+    flex-direction: column;
     height: auto;
+    min-height: 100vh;
+    min-height: 100dvh;
     overflow: visible;
   }
   .body {
+    flex: 1 0 auto;
     overflow: visible;
   }
   aside {

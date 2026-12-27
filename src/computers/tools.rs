@@ -1,4 +1,4 @@
-//! MergeYard's own functions as extra tools of a Claude Code conversation. The
+//! MergeYard's own functions as extra tools of an agent's conversation. The
 //! computer reaches them over the server's address with a token that lives as
 //! long as the conversation. Protocol: MCP over HTTP, without a stream.
 use axum::{

@@ -70,5 +70,27 @@
         }
       }
     }
+  },
+  {
+    "name": "offer",
+    "description": "Offers short answers to the question in your last message. The operator can press one instead of writing. A later call replaces the earlier answers.",
+    "inputSchema": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "answers"
+      ],
+      "properties": {
+        "answers": {
+          "type": "array",
+          "maxItems": 4,
+          "items": {
+            "type": "string",
+            "maxLength": 80
+          },
+          "description": "Each one is a complete answer in the operator's language, such as \"Yes, review every pull request\"."
+        }
+      }
+    }
   }
 ]

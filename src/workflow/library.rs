@@ -80,9 +80,6 @@ impl Step {
             };
             let config: Agent =
                 serde_json::from_str(&body).map_err(|_| rusqlite::Error::InvalidQuery)?;
-            if self.kind == StepKind::Write && config.provider == crate::agents::Provider::Codex {
-                return Ok(false);
-            }
             self.identity = Some(Identity {
                 name,
                 version,

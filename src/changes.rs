@@ -306,6 +306,12 @@ impl Pending {
     pub(crate) fn belongs(&self, id: &str, scope: &Scope, now: Instant) -> bool {
         self.id == id && self.current(scope, now)
     }
+    /// Whether the next approval is given on the map of a workflow.
+    pub(crate) fn saves_workflow(&self) -> bool {
+        (self.plan.groups.front()).is_some_and(|group| {
+            (group.items.iter()).any(|item| matches!(item.change, Change::Workflow { .. }))
+        })
+    }
     pub(crate) fn current(&self, scope: &Scope, now: Instant) -> bool {
         self.expires > now
             && self

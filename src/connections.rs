@@ -91,6 +91,7 @@ pub(crate) fn store(
     if managed(key) {
         // An integration can bring an agent, and take it along.
         crate::agents::supply(db, &crate::integrations::Integration::connected())
+            .and_then(|()| crate::agents::settle(db))
             .map_err(std::io::Error::other)?;
     }
     Ok(())

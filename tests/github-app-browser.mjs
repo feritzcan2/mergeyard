@@ -32,6 +32,7 @@ test("GitHub App — created in another tab, noticed on return, usable in the pr
   await page.goto(api.origin);
   await page.getByLabel("Pairing code").fill(api.code);
   await button("Connect").click();
+  await button("Skip for now").click();
   await button("GitHub").click();
   const organization = page.getByLabel("GitHub organization (optional)");
   // Nothing is open before a way is chosen, and the choice keeps the focus.

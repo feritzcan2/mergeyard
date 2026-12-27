@@ -10,7 +10,7 @@ use std::{
     time::Duration,
 };
 
-const SERVER: &str = "mergeyard.service";
+pub const SERVER: &str = "mergeyard.service";
 pub const COMPUTER: &str = "mergeyard-connect.service";
 
 pub fn installed(unit: &str) -> bool {

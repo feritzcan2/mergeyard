@@ -28,11 +28,12 @@ pub(crate) fn install(db: &Connection) -> Result<()> {
     for (topic, tables, key) in [
         (
             "projects",
-            "projects project_names default_branches policies workflows scopes project_computers always_accept always_approve",
+            "projects project_names default_branches policies workflows scopes project_computers always_accept always_approve introductions",
             "",
         ),
         ("agents", "agents", ""),
         ("defaultAgent", "default_agent", ""),
+        ("assistantAgent", "assistant_agent", ""),
         ("profiles", "profiles", ""),
         ("contacts", "contacts", ""),
         ("searches", "searches", ""),

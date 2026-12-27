@@ -98,7 +98,7 @@ test("browser — Needs attention says what stopped, why and what to do", async 
   );
   assert.deepEqual(
     await row("Slack is not connected").getByRole("button").allTextContents(),
-    ["Open Slack"],
+    ["Slack is not connected", "Open Slack"],
   );
   assert.deepEqual(await row("octo").getByRole("button").allTextContents(), [
     "It is Ada",

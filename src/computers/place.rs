@@ -1,6 +1,6 @@
 //! Where the jobs of this computer run. Everything that starts a job here comes
 //! through `run`, so this is the one place that knows more than one way.
-use super::{Line, Op, Reply, local};
+use super::{Line, Op, Reply, group, local};
 use std::{
     env, fs,
     future::poll_fn,
@@ -8,6 +8,7 @@ use std::{
     path::{Path, PathBuf},
     sync::OnceLock,
     task::Poll,
+    time::Duration,
 };
 use tokio::signal::unix::{SignalKind, signal};
 
@@ -19,6 +20,12 @@ pub(super) struct Here {
     pub jobs: PathBuf,
     /// How a job reaches the server.
     pub server: String,
+}
+impl Here {
+    /// What is left of the jobs of earlier connections.
+    fn old(&self) -> PathBuf {
+        self.jobs.with_extension("old")
+    }
 }
 static HERE: OnceLock<Here> = OnceLock::new();
 
@@ -47,6 +54,7 @@ pub fn prepare(owner: &Path, server: &str) -> io::Result<()> {
     });
     super::access::remember();
     let _ = fs::remove_dir_all(&here.jobs);
+    let _ = fs::remove_dir_all(here.old());
     let mut signals = Vec::new();
     for kind in [
         SignalKind::interrupt(),
@@ -64,7 +72,7 @@ pub fn prepare(owner: &Path, server: &str) -> io::Result<()> {
             }
         })
         .await;
-        local::stop();
+        group::stop();
         let _ = fs::remove_dir_all(&here.jobs);
         std::process::exit(143);
     });
@@ -72,10 +80,34 @@ pub fn prepare(owner: &Path, server: &str) -> io::Result<()> {
 }
 
 /// Removes what is left of the jobs of a connection that has ended.
-pub async fn clear() {
-    if let Some(here) = HERE.get() {
-        let _ = tokio::task::spawn_blocking(|| local::remove(&here.jobs)).await;
+/// The next connection does not wait for the task that this returns.
+pub async fn clear() -> Option<tokio::task::JoinHandle<()>> {
+    let here = HERE.get()?;
+    group::settled().await;
+    let old = here.old().join(uuid::Uuid::new_v4().to_string());
+    if !here.jobs.exists() {
+        return None;
     }
+    let mut jobs = Vec::new();
+    for job in fs::read_dir(&here.jobs).into_iter().flatten().flatten() {
+        let history = super::agents::history(&job.path()).await;
+        jobs.push((old.join(job.file_name()), history));
+    }
+    // From here on nothing of these jobs is in the way of new ones.
+    let moved = local::private(&here.old()).and_then(|()| fs::rename(&here.jobs, &old));
+    if moved.is_err() {
+        let _ = tokio::task::spawn_blocking(|| local::remove(&here.jobs)).await;
+        return None;
+    }
+    Some(tokio::spawn(async move {
+        let all = async {
+            for (job, history) in jobs {
+                super::agents::forget(&job, history).await;
+            }
+        };
+        let _ = tokio::time::timeout(Duration::from_secs(300), all).await;
+        let _ = tokio::task::spawn_blocking(move || local::remove(&old)).await;
+    }))
 }
 
 /// Runs one operation of a job. Another way to run a job is another arm here.

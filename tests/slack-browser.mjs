@@ -30,6 +30,7 @@ test("Slack — set up the app, choose channels and people by name, remove them 
   await page.goto(api.origin);
   await page.getByLabel("Pairing code").fill(api.code);
   await button("Connect").click();
+  await page.getByRole("button", { name: "Skip for now" }).click();
   await page.getByRole("navigation", { name: "Server" }).waitFor();
   await page.evaluate(() =>
     fetch("/api/v1/projects", {
@@ -176,6 +177,7 @@ test("Workflow — Slack requests start a path of the map and are followed there
   await page.goto(api.origin);
   await page.getByLabel("Pairing code").fill(api.code);
   await page.getByRole("button", { name: "Connect", exact: true }).click();
+  await page.getByRole("button", { name: "Skip for now" }).click();
   await page.getByRole("navigation", { name: "Server" }).waitFor();
   const cookie = (await page.context().cookies())
     .map((c) => c.name + "=" + c.value)
@@ -270,7 +272,7 @@ test("Workflow — Slack requests start a path of the map and are followed there
   // Open details leave the canvas its room, and it takes what the page has left.
   const canvas = async () => (await lane.boundingBox()).height;
   assert((await canvas()) >= 320);
-  await page.setViewportSize({ width: 1280, height: 1300 });
+  await page.setViewportSize({ width: 1280, height: 1400 });
   assert((await canvas()) >= 600);
   await page.screenshot({ path: "target/request-lane-tall.png" });
   await page.setViewportSize({ width: 1280, height: 900 });
@@ -278,7 +280,6 @@ test("Workflow — Slack requests start a path of the map and are followed there
   await page.screenshot({ path: "target/request-lane-details.png" });
 
   // The step changes by asking for it. The map shows the result at once.
-  await page.getByRole("button", { name: "Assistant", exact: true }).click();
   await details.getByRole("button", { name: "Discuss this step" }).click();
   mock.plan = () => ({
     reply: "Here is a suggestion.",
@@ -306,7 +307,6 @@ test("Workflow — Slack requests start a path of the map and are followed there
   await review.waitFor({ state: "detached" });
   await details.getByText("a copy of the default branch").waitFor();
   await details.getByText("Ada Lovelace, Alan").waitFor();
-  await page.getByRole("button", { name: "Assistant", exact: true }).click();
   await page.setViewportSize({ width: 390, height: 820 });
   assert(
     await page.evaluate(
@@ -487,20 +487,10 @@ test("Workflow — the steps behind an approved request are proposed, drawn and 
   await draft.getByRole("button", { name: /: Test$/ }).waitFor();
   await draft.getByText("Slack request", { exact: true }).waitFor();
   await page.screenshot({ path: "target/slack-path-draft.png" });
-  const review = page.getByRole("dialog");
-  const accept = async () => {
-    await review.getByLabel("I understand the change").check();
-    await review.getByRole("button", { name: "Apply changes" }).click();
-    await review.waitFor({ state: "detached" });
-  };
-  await button("Review change").click();
-  await review.getByText("Slack request · Define").waitFor();
-  await review.getByText("Ask for approval · In Slack").waitFor();
-  await review.getByText(/^Starts from · The repository/).waitFor();
-  await review.getByText(/^“Write code” starts once the definition/).waitFor();
-  await page.screenshot({ path: "target/slack-path-review.png" });
-  await accept();
-  await button("Assistant").click();
+  const notes = page.getByRole("group", { name: "Before you save" });
+  await notes.getByText(/^“Write code” starts once the definition/).waitFor();
+  await button("Save workflow").click();
+  await draft.waitFor({ state: "hidden" });
 
   // The saved path has the same cards. Nothing can start yet.
   await card("Test").waitFor();
@@ -665,6 +655,7 @@ test("Needs attention — a Slack request without a computer waits and says what
   await page.goto(api.origin);
   await page.getByLabel("Pairing code").fill(api.code);
   await page.getByRole("button", { name: "Connect", exact: true }).click();
+  await page.getByRole("button", { name: "Skip for now" }).click();
   await page.getByRole("navigation", { name: "Server" }).waitFor();
   const cookie = (await page.context().cookies())
     .map((c) => c.name + "=" + c.value)

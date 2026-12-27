@@ -343,7 +343,7 @@ impl Operation {
                 if *number == 0 || !task.valid() {
                     return Err(invalid());
                 }
-                impact.warnings.push(format!("Claude Code answers this question about PR #{number} on the project's computer. It changes nothing on GitHub."));
+                impact.warnings.push(format!("An agent answers this question about PR #{number} on the project's computer. It changes nothing on GitHub."));
                 let id = Store::assign_in(tx, &task)?.ok_or_else(missing)?;
                 return Ok((format!("run:{id}"), None));
             }

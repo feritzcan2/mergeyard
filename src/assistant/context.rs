@@ -1,8 +1,8 @@
 //! Provider-independent application reads. There is deliberately no generic
 //! resource, repository, SQL, file, URL, command or credential argument.
 use super::{
-    Answer, App, Flow, INSTRUCTIONS, Message, Problem, Result, Scope, WORKSPACE, changes, intent,
-    workflow,
+    Answer, App, Flow, INSTRUCTIONS, INTRODUCTION, Message, Problem, Result, Scope, WORKSPACE,
+    changes, intent, workflow,
 };
 use crate::{
     computers::Tools,
@@ -421,10 +421,25 @@ impl Turn<'_> {
             if let Some(id) = input.run {
                 data["selectedRun"] = run(tx, &scope.repo, id, false)?;
             }
+            if let Some(code) = &input.problem {
+                data["selectedProblem"] = problem(tx, &scope.repo, code)?;
+            }
+            if let Some(name) = &input.agent {
+                data["selectedAgent"] = tx
+                    .query_row(
+                        "SELECT version,body FROM agents WHERE name=?",
+                        [name],
+                        |r| Ok((r.get(0)?, r.get::<_, String>(1)?)),
+                    )
+                    .optional()?
+                    .map(|(version, body)| agent_data(name, version, &body))
+                    .transpose()?
+                    .ok_or_else(|| Problem::conflict("The selected agent no longer exists."))?;
+            }
             Ok((version, saved, data))
         })?;
         let mut partial_workflow = false;
-        let mut read_diagnostics = false;
+        let mut read_diagnostics = input.problem.is_some();
         let mut bound = |key, limit, text| {
             let Some(item) = data.get_mut(key) else {
                 return false;
@@ -438,6 +453,8 @@ impl Turn<'_> {
         }
         partial_workflow |= bound("selectedStep", STEP, STEP);
         bound("selectedRun", 10_000, TEXT);
+        bound("selectedProblem", 10_000, TEXT);
+        bound("selectedAgent", STEP, STEP);
         // Together they get the room of one record.
         for i in &on {
             bound(i.id(), 10_000 / on.len(), TEXT);
@@ -461,19 +478,20 @@ impl Turn<'_> {
         let desk = self
             .app
             .db
-            .desk(
-                if scope.repo == WORKSPACE {
-                    ""
-                } else {
-                    &scope.repo
-                },
-                None,
-            )
+            .assistant_desk(if scope.repo == WORKSPACE {
+                ""
+            } else {
+                &scope.repo
+            })
             .map_err(Problem::conflict)?;
         let (schema, views) = tools(&on, scope.repo != WORKSPACE);
         let mut tools = Tools::open(schema);
-        let system = INSTRUCTIONS.trim_end().to_owned()
+        let mut system = INSTRUCTIONS.trim_end().to_owned()
             + &integrations::instructions(&on, draft.or(saved.as_ref()));
+        if rehearsal.introducing {
+            system.push_str("\n\n");
+            system.push_str(INTRODUCTION.trim_end());
+        }
         let steps = Steps(&self.app.db, self.ticket);
         let work = desk.ask(Question {
             repo: &scope.repo,
@@ -485,8 +503,9 @@ impl Turn<'_> {
             record: (steps.0, Record::Chat(steps.1)),
         });
         let mut work = std::pin::pin!(work);
-        // The last plan that the agent proposed.
+        // The last plan that the agent proposed, and the last answers it offered.
         let mut proposed = json!([]);
+        let mut offered = vec![];
         let answer = |reply: String, actions: &Value| -> std::result::Result<Answer, String> {
             let actions = actions.as_array().ok_or("actions must be a list.")?;
             let actions = actions
@@ -581,6 +600,10 @@ impl Turn<'_> {
                         }),
                     }
                 }
+                "offer" => Ok(offers(&call.input).map(|answers| {
+                    offered = answers;
+                    "The operator sees these answers below your last message.".to_owned()
+                })),
                 other => Ok(Err(format!("There is no tool {other}."))),
             };
             // The agent can correct a refused call.
@@ -592,13 +615,34 @@ impl Turn<'_> {
         if reply.is_empty() {
             reply = "Please review this suggestion.".into();
         }
-        rehearsal
+        let mut outcome = rehearsal
             .run(
                 answer(reply, &proposed).map_err(Problem::invalid)?,
                 read_diagnostics,
             )
-            .await
+            .await?;
+        outcome.offers = offered;
+        Ok(outcome)
     }
+}
+/// Each answer becomes a button, and the message of whoever presses it.
+fn offers(input: &Value) -> std::result::Result<Vec<String>, String> {
+    let answers = input["answers"]
+        .as_array()
+        .filter(|list| list.len() <= 4)
+        .ok_or("answers must be a list of up to 4 texts.")?;
+    answers
+        .iter()
+        .map(|text| {
+            text.as_str()
+                .map(str::trim)
+                .filter(|s| {
+                    !s.is_empty() && s.chars().count() <= 80 && !s.chars().any(char::is_control)
+                })
+                .map(str::to_owned)
+                .ok_or_else(|| "Each answer is one line of 1 to 80 characters.".to_owned())
+        })
+        .collect()
 }
 
 /// How long Assistant may work on one message.
@@ -725,6 +769,29 @@ fn run(tx: &Transaction<'_>, repo: &str, id: i64, detailed: bool) -> Result<Valu
     Ok(record)
 }
 
+fn agent_data(name: &str, version: i64, body: &str) -> Result<Value> {
+    let agent: crate::agents::Agent = serde_json::from_str(body).map_err(|_| invalid())?;
+    Ok(json!({"name":name,"version":version,"fields":agent}))
+}
+
+/// One entry of the list of what needs a person. Those of the server belong to
+/// no project.
+fn problem(tx: &Transaction<'_>, repo: &str, code: &str) -> Result<Value> {
+    let owner = if repo == WORKSPACE { "MergeYard" } else { repo };
+    tx.query_row(
+        "SELECT detail,run,request,hits FROM open_problems WHERE repo=? AND code=? AND NOT dismissed",
+        params![owner, code],
+        |r| {
+            Ok(json!({
+                "code":code, "detail":r.get::<_,Option<String>>(0)?, "run":r.get::<_,Option<i64>>(1)?,
+                "request":r.get::<_,Option<i64>>(2)?, "hits":r.get::<_,i64>(3)?,
+            }))
+        },
+    )
+    .optional()?
+    .ok_or_else(|| Problem::conflict("The selected problem is no longer open."))
+}
+
 /// The part of a long result that starts at `offset`, and where the next one
 /// starts. It is masked as a whole first, so a cut cannot reveal a credential.
 fn part(record: &mut Value, offset: Option<u32>, secrets: &[String]) {
@@ -842,8 +909,7 @@ impl Source<'_, '_> {
             Read::Agent { name } => {
                 let Some((version, body)) = definition("SELECT version,body FROM agents WHERE name=?", name)?
                     else { return Ok(Value::Null); };
-                let agent: crate::agents::Agent = serde_json::from_str(&body).map_err(|_| invalid())?;
-                Ok(json!({"name":name,"version":version,"fields":agent}))
+                agent_data(name, version, &body)
             }
             Read::Subflows { offset } => list(
                 "SELECT json_object('name',name,'version',version,'stepCount',json_array_length(body,'$.steps')) FROM subflows WHERE body IS NOT NULL ORDER BY name LIMIT 21 OFFSET ?2", *offset),

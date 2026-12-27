@@ -2,7 +2,8 @@
 //! The server fetches the source, keeps the queue and decides what a result
 //! means. The computer only gets the source and works on it.
 use crate::{
-    computers::{self, Op},
+    agents::{Provider, Runtime},
+    computers::{self, Lack, Op},
     github::Access,
     published,
     review::{GITHUB, endpoint},
@@ -40,17 +41,31 @@ struct Task {
     name: String,
     /// Names the job on its computer.
     key: String,
+    /// Its folder, once that was asked for.
+    place: std::sync::OnceLock<computers::Job>,
     step: Option<crate::workflow::Step>,
     /// A question of the operator, without a workflow step.
     asked: bool,
     /// What the job may do on GitHub.
     access: Access,
+    /// The agent that works on it. None for a script.
+    runtime: Option<Runtime>,
     /// It can ask for new GitHub tokens until the job ends.
     grants: std::sync::Mutex<Vec<computers::access::Grant>>,
 }
 impl Task {
+    fn runtime(&self) -> Result<&Runtime, String> {
+        self.runtime
+            .as_ref()
+            .ok_or_else(|| "This job has no agent.".into())
+    }
+    fn place(&self) -> Result<&computers::Job, String> {
+        self.place
+            .get()
+            .ok_or_else(|| "The job has no folder yet.".into())
+    }
     async fn call(&self, op: Op, line: computers::Line<'_>) -> Result<computers::Reply, String> {
-        computers::call(&self.computer, op, line).await
+        self.place()?.call(op, line).await
     }
     /// An operation without output lines. A refusal becomes an error.
     async fn ask(&self, op: Op) -> Result<String, String> {
@@ -79,6 +94,9 @@ impl Task {
             commit: source.commit.clone(),
             pass,
         };
+        // Everything after this happens on the same connection.
+        let place = computers::Job::new(&self.computer, self.key.clone())?;
+        let _ = self.place.set(place);
         self.ask(op).await?;
         Ok(granted)
     }
@@ -115,10 +133,17 @@ impl Task {
         Ok((reply.code, agent::cut(&out, OUTPUT)))
     }
     /// Best effort. An unreachable computer removes what is left when it starts.
-    async fn close(&self, key: String) {
+    async fn close(&self) {
+        let key = self.key.clone();
         let done = self.ask(Op::Close { key });
         let _ = tokio::time::timeout(Duration::from_secs(120), done).await;
     }
+}
+/// What a job does, and the agent for it.
+struct Work {
+    step: Option<crate::workflow::Step>,
+    asked: bool,
+    runtime: Option<Runtime>,
 }
 /// The code a job works on.
 struct Source {
@@ -129,7 +154,7 @@ struct Source {
 }
 
 impl Store {
-    /// Let Claude Code answer a question about a pull request or a step.
+    /// Let an agent answer a question about a pull request or a step.
     pub(crate) fn ask_in(tx: &rusqlite::Transaction<'_>, run: i64) -> rusqlite::Result<()> {
         tx.execute("INSERT INTO commands(run,setup) VALUES(?,0)", [run])?;
         tx.execute("INSERT INTO asks VALUES(?)", [run])?;
@@ -163,7 +188,11 @@ impl Store {
     }
     /// Give the oldest job that can start a place on its computer, and tell the
     /// others what they wait for.
-    fn reserve(&self, online: impl Fn(&str) -> bool) -> rusqlite::Result<Option<Task>> {
+    fn reserve(
+        &self,
+        online: impl Fn(&str) -> bool,
+        can: impl Fn(&str, Provider) -> Result<(), Lack>,
+    ) -> rusqlite::Result<Option<Task>> {
         let mut db = self.0.lock().unwrap();
         let tx = db.transaction()?;
         let mut used = tx
@@ -209,15 +238,25 @@ impl Store {
                 ),
                 Some((id, name, slots)) => {
                     let used = used.entry(id.clone()).or_default();
-                    if *used < slots {
-                        if next.is_none() {
-                            next = Some((job, id, name));
-                            continue;
-                        }
+                    if *used >= slots {
+                        (format!("Waiting for a free place on {name}."), false)
+                    } else if next.is_some() {
                         // It gets its turn in the next round.
                         continue;
+                    } else {
+                        let work = Self::work_in(&tx, job.id)?;
+                        let agent = work.runtime.as_ref().map(|r| r.provider);
+                        match agent.map_or(Ok(()), |agent| can(&id, agent)) {
+                            Ok(()) => {
+                                next = Some((job, id, name, work));
+                                continue;
+                            }
+                            Err(lack) => {
+                                let title = agent.map_or("", Provider::title);
+                                (lack.reason(title, &name), lack != Lack::Unknown)
+                            }
+                        }
                     }
-                    (format!("Waiting for a free place on {name}."), false)
                 }
             };
             if result.as_ref() != Some(&reason) {
@@ -242,7 +281,7 @@ impl Store {
             "DELETE FROM problems WHERE code='computer' AND repo NOT IN (SELECT value FROM json_each(?))",
             [serde_json::json!(missing.keys().collect::<Vec<_>>()).to_string()],
         )?;
-        let task = if let Some((job, computer, name)) = next {
+        let task = if let Some((job, computer, name, work)) = next {
             tx.execute(
                 "INSERT OR REPLACE INTO leases VALUES(?,?)",
                 params![job.id, computer],
@@ -251,16 +290,16 @@ impl Store {
                 "UPDATE runs SET state='Preparing',result=?,updated=unixepoch() WHERE id=?",
                 params![format!("Starting on {name}"), job.id],
             )?;
-            let step = Self::step_in(&tx, job.id)?;
-            let asked = tx.query_row(
-                "SELECT EXISTS(SELECT 1 FROM asks WHERE run=?)",
-                [job.id],
-                |r| r.get(0),
-            )?;
+            let Work {
+                step,
+                asked,
+                runtime,
+            } = work;
             let job_id = job.id;
             let suffix = &uuid::Uuid::new_v4().simple().to_string()[..8];
             Some(Task {
                 key: format!("{}-{suffix}", job.id),
+                place: Default::default(),
                 job,
                 computer,
                 name,
@@ -268,6 +307,7 @@ impl Store {
                 grants: Default::default(),
                 step,
                 asked,
+                runtime,
             })
         } else {
             None
@@ -279,6 +319,26 @@ impl Store {
             tx.commit()?;
         }
         Ok(task)
+    }
+    fn work_in(tx: &rusqlite::Transaction<'_>, run: i64) -> rusqlite::Result<Work> {
+        let step = Self::step_in(tx, run)?;
+        let asked = tx.query_row(
+            "SELECT EXISTS(SELECT 1 FROM asks WHERE run=?)",
+            [run],
+            |r| r.get(0),
+        )?;
+        let runtime = match &step {
+            _ if asked => Some(Self::runtime_in(tx, None)?),
+            Some(s) if matches!(s.kind, StepKind::Write | StepKind::Read) => Some(
+                Self::runtime_in(tx, s.identity.as_ref().map(|a| &a.config))?,
+            ),
+            _ => None,
+        };
+        Ok(Work {
+            step,
+            asked,
+            runtime,
+        })
     }
     /// Only the steps of a workflow that automation started write to GitHub: a
     /// coding step, and a review that posts its report. Trials and questions
@@ -576,7 +636,7 @@ async fn run_job(db: Store, task: Task) {
     if saved.is_err() {
         eprintln!("Failed to persist run {id}");
     }
-    task.close(task.key.clone()).await;
+    task.close().await;
     let _ = db.release(id);
 }
 pub async fn work(db: Store) {
@@ -601,7 +661,9 @@ pub async fn work(db: Store) {
                 return;
             }
         } else {
-            while let Ok(Some(task)) = db.reserve(computers::online) {
+            while let Ok(Some(task)) = db.reserve(computers::online, |id, agent| {
+                computers::can(id, agent.id())
+            }) {
                 let run = task.job.id;
                 jobs.insert(running.spawn(run_job(db.clone(), task)).id(), run);
             }
@@ -658,13 +720,16 @@ mod tests {
     fn a_full_computer_makes_later_jobs_wait() {
         let db = project("('one','Desk',x'01',0,0,2)");
         for id in [1, 2] {
-            let task = db.reserve(|_| true).unwrap().unwrap();
+            let task = db.reserve(|_| true, |_, _| Ok(())).unwrap().unwrap();
             assert_eq!((task.job.id, task.computer.as_str()), (id, "one"));
         }
-        assert!(db.reserve(|_| true).unwrap().is_none());
+        assert!(db.reserve(|_| true, |_, _| Ok(())).unwrap().is_none());
         assert_eq!(result(&db, 3), "Waiting for a free place on Desk.");
         db.release(1).unwrap();
-        assert_eq!(db.reserve(|_| true).unwrap().unwrap().job.id, 3);
+        assert_eq!(
+            db.reserve(|_| true, |_, _| Ok(())).unwrap().unwrap().job.id,
+            3
+        );
     }
     #[test]
     fn a_missing_computer_blocks_only_its_own_projects() {
@@ -673,29 +738,73 @@ mod tests {
             .unwrap()
             .execute("INSERT INTO project_computers VALUES('a/c','two')", [])
             .unwrap();
-        let task = db.reserve(|id| id == "two").unwrap().unwrap();
+        let task = db
+            .reserve(|id| id == "two", |_, _| Ok(()))
+            .unwrap()
+            .unwrap();
         assert_eq!((task.job.id, task.name.as_str()), (3, "Rack"));
-        assert!(db.reserve(|_| true).unwrap().is_none());
+        assert!(db.reserve(|_| true, |_, _| Ok(())).unwrap().is_none());
         assert_eq!(
             result(&db, 1),
             "Choose a computer for this project in its Settings."
         );
         let cursor = db.cursor().unwrap();
-        assert!(db.reserve(|_| true).unwrap().is_none());
+        assert!(db.reserve(|_| true, |_, _| Ok(())).unwrap().is_none());
         assert_eq!(db.cursor().unwrap(), cursor);
         db.0.lock()
             .unwrap()
             .execute("INSERT INTO project_computers VALUES('a/b','one')", [])
             .unwrap();
-        assert!(db.reserve(|_| false).unwrap().is_none());
+        assert!(db.reserve(|_| false, |_, _| Ok(())).unwrap().is_none());
         assert!(result(&db, 1).starts_with("Waiting for Desk."));
-        assert_eq!(db.reserve(|_| true).unwrap().unwrap().job.id, 1);
-        db.reserve(|_| true).unwrap();
+        assert_eq!(
+            db.reserve(|_| true, |_, _| Ok(())).unwrap().unwrap().job.id,
+            1
+        );
+        db.reserve(|_| true, |_, _| Ok(())).unwrap();
         let left: i64 =
             db.0.lock()
                 .unwrap()
                 .query_row("SELECT count(*) FROM problems", [], |r| r.get(0))
                 .unwrap();
         assert_eq!(left, 0);
+    }
+    #[test]
+    fn work_waits_for_its_agent_and_a_script_needs_none() {
+        let db = project("('one','Desk',x'01',0,0,2)");
+        db.0.lock()
+            .unwrap()
+            .execute_batch(
+                r#"INSERT INTO asks VALUES(1);
+                INSERT INTO default_agent VALUES(1,'{"provider":"codex","model":"gpt"}');"#,
+            )
+            .unwrap();
+        let only = |lack| {
+            move |_: &str, agent| {
+                if agent == Provider::Claude {
+                    Ok(())
+                } else {
+                    Err(lack)
+                }
+            }
+        };
+        let problems = || {
+            db.0.lock()
+                .unwrap()
+                .query_row("SELECT count(*) FROM problems", [], |r| r.get::<_, i64>(0))
+                .unwrap()
+        };
+        // The later job is a script, so it goes first.
+        let task = db.reserve(|_| true, only(Lack::Missing)).unwrap().unwrap();
+        assert_eq!((task.job.id, task.runtime), (2, None));
+        assert!(result(&db, 1).starts_with("Codex is not installed on Desk."));
+        assert_eq!(problems(), 1);
+        db.release(2).unwrap();
+        db.reserve(|_| true, only(Lack::Unknown)).unwrap().unwrap();
+        assert_eq!(problems(), 0);
+        let task = db.reserve(|_| true, |_, _| Ok(())).unwrap().unwrap();
+        let runtime = task.runtime.unwrap();
+        assert_eq!((task.job.id, runtime.model.as_str()), (1, "gpt"));
+        assert_eq!(runtime.provider, Provider::Codex);
     }
 }

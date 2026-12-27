@@ -125,7 +125,10 @@ async function exercise({
     await press(save, dialog);
     await wait("application", () => !one("dialog[open]"));
   };
-  await press("Assistant");
+  await press("Skip for now");
+  await wait("conversation", () =>
+    one('.assistant button[aria-label="Conversation"]'),
+  ).then((button) => button.click());
   await wait(
     "Workspace",
     () => one('[aria-label="Assistant scope"]')?.value === "@workspace",
@@ -163,13 +166,13 @@ async function exercise({
         document.querySelectorAll(".paPlan .separateApprovals > div").length ===
           remaining,
     );
-    if (remaining < 1)
-      assert(
-        one(".paReason")?.textContent,
-        "Missing reason for a separate approval",
-      );
     if (remaining) await inspect("Review plan", "Save 2 changes");
-    else await inspect();
+    else {
+      await wait("notes about saving", () =>
+        one(".paNotes")?.textContent.includes("Automation starts"),
+      );
+      await press("Save workflow", one(".assistant"));
+    }
   }
   await wait("saved workflow", () =>
     one(".wfHead")?.textContent.includes("v1"),
@@ -345,7 +348,7 @@ async function verify(t, webview) {
     assert.equal(result.state, "Done", result.result);
     const call = api.requests.at(-1);
     assert.ok(call.system.includes("Expertise: " + role + "\nTask: " + task));
-    assert.equal(call.model, "default");
+    assert.equal(call.model, "opus");
   }
   assert.equal(api.requests.length, 5);
   assert.equal((await api.snapshot()).runs.length, 2);

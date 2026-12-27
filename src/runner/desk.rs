@@ -1,14 +1,13 @@
 //! A conversation outside the job queue, for Assistant and Slack. It is the
-//! same Claude Code as in a job, on the same computer, with MergeYard's own
+//! same agent as in a job, on the same computer, with MergeYard's own
 //! functions as extra tools.
-use super::{Record, agent::claude};
+use super::{Record, agent::talk::Log};
 use crate::{
     agents::{Agent, Runtime},
-    computers::{self, Op, Turn},
+    computers::{self, Op, Turn, agents},
     store::Store,
 };
 use rusqlite::{OptionalExtension, params};
-use serde_json::Value;
 
 /// The computer that answers for a project.
 pub(crate) struct Desk {
@@ -29,10 +28,17 @@ pub(crate) struct Question<'a> {
     pub record: (&'a Store, Record<'a>),
 }
 impl Store {
-    /// Without a project any connected computer will do.
     /// Without an agent of its own, a conversation uses the default agent.
     pub(crate) fn desk(&self, repo: &str, agent: Option<&Agent>) -> Result<Desk, String> {
         let runtime = self.runtime(agent).map_err(|_| Store::STATUS_ERROR)?;
+        self.desk_with(repo, runtime)
+    }
+    pub(crate) fn assistant_desk(&self, repo: &str) -> Result<Desk, String> {
+        let runtime = self.assistant_runtime().map_err(|_| Store::STATUS_ERROR)?;
+        self.desk_with(repo, runtime)
+    }
+    /// Without a project any connected computer will do.
+    fn desk_with(&self, repo: &str, runtime: Runtime) -> Result<Desk, String> {
         let db = self.0.lock().unwrap();
         let known = db
             .prepare(
@@ -67,10 +73,26 @@ impl Store {
                 "No computer is connected. Connect one under Computers.".into()
             });
         };
-        known
-            .into_iter()
-            .find(|d| computers::online(&d.computer))
-            .ok_or_else(|| format!("{first} is not connected. Start MergeYard on that computer."))
+        let agent = runtime.provider;
+        let mut reason = format!("{first} is not connected. Start MergeYard on that computer.");
+        let mut online = false;
+        let mut pending = None;
+        for desk in known {
+            if !computers::online(&desk.computer) {
+                continue;
+            }
+            match computers::can(&desk.computer, agent.id()) {
+                Ok(()) => return Ok(desk),
+                // It has just connected and says it before the work begins.
+                Err(computers::Lack::Unknown) => {
+                    pending.get_or_insert(desk);
+                }
+                Err(lack) if !online => reason = lack.reason(agent.title(), &desk.name),
+                Err(_) => {}
+            }
+            online = true;
+        }
+        pending.ok_or(reason)
     }
     /// Shows why a conversation waits. Returns whether that is new.
     pub(crate) fn waits(&self, repo: &str, code: &str, reason: &str) -> rusqlite::Result<()> {
@@ -89,17 +111,16 @@ impl Store {
 
 /// Removes the folder, also when the conversation is stopped.
 struct Folder {
-    computer: String,
-    key: String,
+    job: computers::Job,
     /// The conversation can read the project on GitHub while it is open.
     _grant: Option<computers::access::Grant>,
 }
 impl Drop for Folder {
     fn drop(&mut self) {
-        let computer = std::mem::take(&mut self.computer);
-        let key = std::mem::take(&mut self.key);
+        let job = self.job.clone();
+        let key = job.key.clone();
         tokio::spawn(async move {
-            let _ = computers::call(&computer, Op::Close { key }, &mut |_| Ok(())).await;
+            let _ = job.call(Op::Close { key }, &mut |_| Ok(())).await;
         });
     }
 }
@@ -114,16 +135,18 @@ impl Desk {
         };
         let folder = Folder {
             _grant: grant,
-            computer: self.computer.clone(),
-            key: format!("chat-{}", &uuid::Uuid::new_v4().simple().to_string()[..12]),
+            job: computers::Job::new(
+                &self.computer,
+                format!("chat-{}", &uuid::Uuid::new_v4().simple().to_string()[..12]),
+            )?,
         };
         let op = Op::Open {
-            key: folder.key.clone(),
+            key: folder.job.key.clone(),
             repo: repo.into(),
             commit,
             pass: pass.map(Box::new),
         };
-        let reply = computers::call(&self.computer, op, &mut |_| Ok(())).await?;
+        let reply = folder.job.call(op, &mut |_| Ok(())).await?;
         if reply.code == 0 {
             Ok(folder)
         } else {
@@ -136,7 +159,7 @@ impl Desk {
         let mut folder = None;
         let (db, of) = question.record;
         if question.code {
-            // The first sign of work, long before Claude Code reports any.
+            // The first sign of work, long before the agent reports any.
             let title = format!("Get the latest code on {}", self.name);
             let row = db.log_start(of, "tool", &title)?;
             let opened = match crate::workflow::requests::commit(question.repo, None).await {
@@ -165,35 +188,27 @@ impl Desk {
             Some(folder) => folder,
             None => self.open("", String::new()).await?,
         };
-        let op = Op::Claude {
-            key: folder.key.clone(),
-            turn: Turn {
-                model: self.runtime.model.clone(),
-                effort: self.runtime.effort,
-                system,
-                prompt: question.prompt,
-                session: uuid::Uuid::new_v4().to_string(),
-                resume: false,
-                seconds: question.seconds,
-                partial: false,
-                tools: question.tools,
-            },
+        let turn = Turn {
+            model: self.runtime.model.clone(),
+            effort: self.runtime.effort,
+            system,
+            prompt: question.prompt,
+            session: uuid::Uuid::new_v4().to_string(),
+            resume: false,
+            seconds: question.seconds,
+            partial: false,
+            tools: question.tools,
         };
-        let mut result = None;
-        let mut log = claude::Log::new(db, of);
-        let reply = computers::call(&self.computer, op, &mut |line| {
-            log.line(line)?;
-            if let Ok(event) = serde_json::from_str::<Value>(line)
-                && event["type"] == "result"
-            {
-                result = Some(event);
-            }
-            Ok(())
-        })
-        .await?;
-        if result.is_none() && reply.code == computers::TIMEOUT {
-            return Err("Claude Code did not finish in time. Ask for a smaller step.".into());
+        let agent = self.runtime.provider;
+        let mut log = Log::new(db, of);
+        let reply =
+            agents::talk(&folder.job, agent.id(), turn, &mut |event| log.event(event)).await?;
+        if log.late(&reply) {
+            return Err(format!(
+                "{} did not finish in time. Ask for a smaller step.",
+                agent.title()
+            ));
         }
-        claude::closing(result.as_ref(), &reply, &self.name)
+        log.closing(&reply, agent.title(), &self.name)
     }
 }

@@ -1,6 +1,8 @@
 import {
   Fragment,
+  useEffect,
   useId,
+  useRef,
   useState,
   type CSSProperties,
   type PointerEvent,
@@ -8,7 +10,13 @@ import {
 } from "react";
 import type { Graph, Step } from "./Workflow";
 import { settledAt, type Lane } from "./RequestLane";
-import { executions, stateText, subject, type RunLink } from "./RunChain";
+import {
+  executions,
+  outcome,
+  stateText,
+  subject,
+  type RunLink,
+} from "./RunChain";
 import {
   answers,
   codeText,
@@ -21,6 +29,7 @@ import {
   type Labels,
 } from "./steps";
 import { describeAgentModel } from "./model";
+import { ProviderMark } from "./ProviderMark";
 import "./workflow-map.css";
 
 export function mergeTriggers(graph: Graph) {
@@ -33,6 +42,8 @@ export type MapRun = RunLink & {
   automatic: number;
   label?: string | null;
   state: string;
+  manualChain?: number | null;
+  assignment?: string | null;
 };
 type Props = {
   graph: Graph;
@@ -46,9 +57,15 @@ type Props = {
     trigger: string,
     join?: string,
   ) => ReactNode;
+  /** Hears which step is selected. */
+  picked?: (step?: Step, trigger?: string) => void;
+  /** How a draft differs from the saved workflow at this step. */
+  mark?: (step: Step) => string;
   selectRun: (id: number) => void;
   /** The linked Slack channels. A draft shows the path without them. */
   lane?: Lane;
+  /** The step whose first test this person follows. */
+  spotlight?: string;
   /** Why approved requests cannot continue to the next steps now. */
   held?: string;
   /** The agent that finds authors in Slack who are not linked yet. */
@@ -152,21 +169,7 @@ function Owner({
             role="img"
             aria-label={describeAgentModel(s.identity.config)}
           >
-            {s.identity.config.provider === "codex" ? (
-              <Icon name="command" />
-            ) : s.identity.config.provider === "claude" ? (
-              <svg
-                viewBox="0 0 24 24"
-                aria-hidden="true"
-                stroke="#d87e58"
-                strokeWidth="2.45"
-                strokeLinecap="round"
-              >
-                <path d="M2.5 10 21 15M4 6l15 12M9 3l6 18m0-18L9 21M20 6 3.5 17M21 10 3 14" />
-              </svg>
-            ) : (
-              <Icon name="box" />
-            )}
+            <ProviderMark provider={s.identity.config.provider} />
           </i>
         )}
       </span>
@@ -228,6 +231,7 @@ function Owner({
 
 const running = (r: MapRun) =>
   ["Preparing", "Reviewing", "Sending"].includes(r.state);
+export const pending = (r: MapRun) => running(r) || r.state === "Queued";
 const asks = (r: MapRun) =>
   r.state === "Trial ready" || r.state === "Awaiting approval";
 const blocked = (r: MapRun) =>
@@ -382,6 +386,37 @@ function recent(runs: MapRun[], version: number, trigger: Trigger) {
   }
   return byStep;
 }
+/** The last work that a person started on a step. It is no change that went
+ *  through the workflow, so the counts leave it out. */
+export const byHand = (runs: MapRun[], version: number, step: string) =>
+  runs.find(
+    (r) =>
+      !r.automatic &&
+      !r.assignment &&
+      r.step === step &&
+      (r.version === version || pending(r)),
+  );
+function ByHand({ run: r, open }: { run: MapRun; open: (id: number) => void }) {
+  return (
+    <span className="line-live">
+      {running(r) && <i className="live-dot" />}
+      <button
+        type="button"
+        className="line-test"
+        // The card behind it stays as it is.
+        onClick={(e) => {
+          e.stopPropagation();
+          open(r.id);
+        }}
+      >
+        {(r.manualChain ? "Run by hand" : "Test") +
+          (r.number ? " · " + subject(r.number) : "") +
+          " · " +
+          outcome(r)}
+      </button>
+    </span>
+  );
+}
 type Trigger = { branch?: string; slack?: boolean };
 type Path = "yes" | "no" | "next" | "start" | "join";
 /** Both ways of a step leave the same room, enough for the longer word. */
@@ -465,17 +500,45 @@ export function WorkflowMap({
   runs,
   denied,
   detail,
+  picked: tell,
+  mark,
   selectRun,
   lane: channels,
   held,
   finder,
   branch: main,
+  spotlight,
 }: Props) {
   const mapId = useId();
-  const [selection, select] = useState<{ entry: string; id: string }>();
+  const [selection, select] = useState<{
+    entry: string;
+    id: string;
+    trigger: string;
+  }>();
   const byId = new Map(graph.steps.map((step) => [step.id, step]));
   const drawn: { trigger: Trigger; steps: Set<string> }[] = [];
+  const side = useRef<HTMLElement>(null);
+  /** The details of the selected step, beside the map. */
+  let details: ReactNode;
+  // The map gets narrower, or the details come below it in a narrow window.
+  // Neither the card nor its details may be out of view then.
+  useEffect(() => {
+    if (!selection || !side.current) return;
+    const { entry, id } = selection;
+    const near = { block: "nearest", inline: "nearest" } as const;
+    document
+      .getElementById(mapId + "-card-" + entry + "-" + id)
+      ?.parentElement?.scrollIntoView(near);
+    const heading = side.current.querySelector("h3");
+    if (heading && heading.getBoundingClientRect().bottom > innerHeight)
+      heading.scrollIntoView(near);
+  }, [selection, mapId]);
+  // A saved change of the workflow leaves the step selected, in its new version.
+  useEffect(() => {
+    tell?.(selection && byId.get(selection.id), selection?.trigger);
+  }, [selection, version]);
 
+  const all = runs;
   function group(entry: string, trigger: Trigger = {}) {
     const { branch, slack } = trigger;
     const lane = slack
@@ -488,7 +551,8 @@ export function WorkflowMap({
     const activity = recent(runs, version, trigger);
     const seen = new Set<string>();
     let selectedJoin: string | undefined;
-    const choose = (id: string) => select({ entry: lane, id });
+    const choose = (id: string) =>
+      select({ entry: lane, id, trigger: startedBy });
     const cardId = (id: string) => mapId + "-card-" + lane + "-" + id;
     function follow(id: string) {
       choose(id);
@@ -506,6 +570,11 @@ export function WorkflowMap({
         : branch
           ? "Merged to " + branch
           : "Pull request opened";
+    const startedBy = slack
+      ? "Slack request"
+      : branch
+        ? "Merged into " + branch
+        : label;
     const end = subflow ? "Exit" : "End";
     // Expand a shared destination once per trigger. Further edges are links,
     // including the return from a retry, so the graph stays bounded.
@@ -568,7 +637,10 @@ export function WorkflowMap({
       const has = (tone: string) =>
         !!settled?.counts.some(([, , t]) => t === tone);
       const problem = settled?.problem || denied(s);
-      const active = runs.some(running) || has("live");
+      const manual = byHand(all, version, s.id);
+      const first = spotlight === s.id ? manual : undefined;
+      const active =
+        runs.some(running) || has("live") || (!!manual && running(manual));
       const state =
         problem || runs.some(blocked) || has("bad")
           ? "error"
@@ -626,7 +698,18 @@ export function WorkflowMap({
             {/* The whole card takes the click. Its title is the button for the
                 keyboard, because a button cannot hold the links to the PRs. */}
             <div
-              className={"line-card " + state + (selected ? " selected" : "")}
+              className={
+                "line-card " +
+                state +
+                (selected ? " selected" : "") +
+                // A light goes round every card where work goes on. The first
+                // test has it from the start, and flares with its result.
+                (active || (first && pending(first))
+                  ? " shines"
+                  : first && first.answer !== null
+                    ? " shone"
+                    : "")
+              }
               onClick={() => (selected ? select(undefined) : choose(s.id))}
             >
               <button
@@ -644,6 +727,7 @@ export function WorkflowMap({
                 id={mapId + "-info-" + lane + "-" + s.id}
               >
                 {recap}
+                {mark?.(s) && <span className="line-mark">{mark(s)}</span>}
                 {s.subflow && (
                   <span className="line-subflow">
                     {s.id === s.subflow.instance
@@ -702,6 +786,7 @@ export function WorkflowMap({
                   retries={(s.retry && activity.get(s.retry.target)) || []}
                   problem={settled?.problem ? "" : problem}
                 />
+                {manual && <ByHand run={manual} open={selectRun} />}
                 {settled?.problem && (
                   <span className="line-issue">{settled.problem}</span>
                 )}
@@ -765,6 +850,11 @@ export function WorkflowMap({
       ? (channels?.requests ?? 0)
       : new Set(rows.map((r) => r.number)).size;
     const unit = slack ? "request" : "change";
+    const about =
+      picked &&
+      seen.has(picked.id) &&
+      detail(picked, activity.get(picked.id)?.[0], startedBy, selectedJoin);
+    if (about && !subflow) details = about;
     return (
       <details key={lane} className="workflow-group" open>
         <summary>
@@ -818,18 +908,10 @@ export function WorkflowMap({
             </ul>
           </div>
         </div>
-        {picked && seen.has(picked.id) && (
+        {/* The dialog of a subflow has no room beside its map. */}
+        {subflow && about && (
           <div className="line-detail" data-map-detail>
-            {detail(
-              picked,
-              activity.get(picked.id)?.[0],
-              slack
-                ? "Slack request"
-                : branch
-                  ? "Merged into " + branch
-                  : label,
-              selectedJoin,
-            )}
+            {about}
           </div>
         )}
       </details>
@@ -858,7 +940,14 @@ export function WorkflowMap({
           r.step && steps.has(r.step) && starts(r, trigger),
       ),
   );
-  return (
+  function close() {
+    const { entry, id } = selection!;
+    select(undefined);
+    document
+      .getElementById(mapId + "-card-" + entry + "-" + id)
+      ?.focus({ preventScroll: true });
+  }
+  const map = (
     <div className="wfMap" onPointerDown={pan}>
       {removed.length > 0 && (
         <details className="wfRemoved">
@@ -875,6 +964,45 @@ export function WorkflowMap({
         </details>
       )}
       {lanes}
+    </div>
+  );
+  if (subflow) return map;
+  return (
+    <div className="wfStage">
+      {map}
+      {details && (
+        <section
+          ref={side}
+          className="wfSide"
+          aria-label="Selected step"
+          onKeyDown={(e) => {
+            if (e.key !== "Escape" || e.defaultPrevented) return;
+            e.preventDefault();
+            close();
+          }}
+        >
+          <div className="wfSideIn">
+            <button
+              type="button"
+              className="wfSideClose"
+              aria-label="Close details"
+              onClick={close}
+            >
+              <svg
+                aria-hidden="true"
+                viewBox="0 0 24 24"
+                fill="none"
+                stroke="currentColor"
+                strokeWidth="1.7"
+                strokeLinecap="round"
+              >
+                <path d="M6 6l12 12M18 6L6 18" />
+              </svg>
+            </button>
+            {details}
+          </div>
+        </section>
+      )}
     </div>
   );
 }

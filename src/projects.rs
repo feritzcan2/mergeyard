@@ -90,6 +90,37 @@ pub async fn save(
     Ok(StatusCode::NO_CONTENT)
 }
 
+/// The projects from the setup wizard whose first conversation goes on. It
+/// ends with the first workflow, or earlier when a person leaves it.
+pub(crate) const TABLES: &str =
+    "CREATE TABLE IF NOT EXISTS introductions(repo TEXT PRIMARY KEY REFERENCES projects);";
+/// Whether the agent still introduces itself to the people of this project.
+pub(crate) fn introducing(db: &rusqlite::Connection, repo: &str) -> rusqlite::Result<bool> {
+    db.query_row(
+        "SELECT EXISTS(SELECT 1 FROM introductions WHERE repo=?1)
+            AND NOT EXISTS(SELECT 1 FROM workflows WHERE repo=?1)",
+        [repo],
+        |r| r.get(0),
+    )
+}
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct Leave {
+    repo: String,
+}
+/// A person goes on without the first conversation.
+pub async fn leave(
+    State(app): State<App>,
+    Json(input): Json<Leave>,
+) -> crate::changes::Result<StatusCode> {
+    app.db
+        .0
+        .lock()
+        .unwrap()
+        .execute("DELETE FROM introductions WHERE repo=?", [&input.repo])?;
+    Ok(StatusCode::NO_CONTENT)
+}
+
 /// A new project from the setup wizard.
 #[derive(Deserialize)]
 #[serde(deny_unknown_fields)]
@@ -129,6 +160,7 @@ impl Store {
             "INSERT INTO project_names(repo,name) VALUES(?,?)",
             params![input.repo, input.name.trim()],
         )?;
+        tx.execute("INSERT INTO introductions(repo) VALUES(?)", [&input.repo])?;
         tx.commit()?;
         Ok(())
     }

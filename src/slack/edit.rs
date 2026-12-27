@@ -610,9 +610,9 @@ impl Channel {
         }
         if next.respond && !old(|s| s.respond) {
             impact.warnings.push(format!(
-                "The agent replies in {name}, from the next request on. Everyone in the channel can read its replies. It is Claude Code on the project's computer and can use everything that a job can reach there. Only people who can ask reach it."
+                "The agent replies in {name}, from the next request on. Everyone in the channel can read its replies. It works on the project's computer and can use everything that a job can reach there. Only people who can ask reach it."
             ));
-            impact.separate("Lets Slack requests start Claude Code on the project's computer.");
+            impact.separate("Lets Slack requests start an agent on the project's computer.");
         }
         if next.code && !old(|s| s.code) {
             impact.separate("Lets the channel agent read this project’s code.");
@@ -875,7 +875,7 @@ impl Finder {
             if self.agent.is_empty() {
                 "In every project, authors without a linked Slack account get no messages."
             } else {
-                "In every project, this agent looks for the Slack account of an author who is not linked. It is Claude Code on the project's computer and uses the access to Slack that it has there."
+                "In every project, this agent looks for the Slack account of an author who is not linked. It works on the project's computer and uses the access to Slack that it has there."
             }
             .into(),
         );

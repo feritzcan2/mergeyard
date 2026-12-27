@@ -16,8 +16,11 @@
   position: relative;
   gap: 8px 16px;
 }
-.problems article:has(h3 a):hover {
+.problems article:not(.chosen):has(h3 :is(a, .pick)):hover {
   background: var(--hover);
+}
+.problems article.chosen {
+  background: var(--selected);
 }
 .problems h3 {
   line-height: 20px;
@@ -26,8 +29,20 @@
   color: inherit;
   text-decoration: none;
 }
-/* The whole row opens the run. Its commands stay above that. */
-.problems h3 a::after {
+.problems h3 .pick {
+  height: auto;
+  margin: 0;
+  padding: 0;
+  border: 0;
+  background: none;
+  font: inherit;
+  color: inherit;
+  text-align: left;
+  white-space: normal;
+}
+/* The whole row opens the run, or is chosen for the Assistant. Its commands
+   stay above that. */
+.problems h3 :is(a, .pick)::after {
   content: "";
   position: absolute;
   inset: 0;

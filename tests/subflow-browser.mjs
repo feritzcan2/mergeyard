@@ -96,7 +96,6 @@ test("Subflow review · inspecting the map never submits an approval", async (t)
   await page.goto(
     api.origin + "/#/projects/" + encodeURIComponent(repo) + "/workflow",
   );
-  await page.getByRole("button", { name: "Assistant", exact: true }).click();
   const field = page.getByLabel("Message", { exact: true });
   await field.fill(request);
   const received = page.waitForResponse(

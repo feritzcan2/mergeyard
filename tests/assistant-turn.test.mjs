@@ -55,7 +55,7 @@ test("P22C · select an existing step, insert and correct a draft in conversatio
     { message: "Evet, uygula!", focus, thread, prior: third.preview.id },
     200,
   );
-  assert.match(yes.reply, /Review change/);
+  assert.match(yes.reply, /Save workflow/);
   assert.deepEqual(yes.preview, third.preview);
   assert.equal((await snapshot()).projects[0].workflow, 1);
   assert.equal(sql("SELECT count(*) FROM assistant_changes"), "1");

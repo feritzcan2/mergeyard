@@ -1,4 +1,5 @@
-import { useEffect, useState, type ReactNode } from "react";
+import { useEffect, useRef, useState, type ReactNode } from "react";
+import "./update.css";
 
 export function Brand() {
   return (
@@ -13,7 +14,7 @@ export function Brand() {
 
 /** What the chosen project narrows down, and what the whole server shares.
  *  They list page indexes, so their order is independent of the router. */
-const ofProject = [0, 1, 4, 6];
+const ofProject = [4, 0, 1, 6];
 const ofServer = [7, 5, 9, 10, 3, 8];
 
 /**
@@ -32,6 +33,8 @@ export function Sidebar({
   draft = false,
   switcher,
   connected,
+  build,
+  update,
   signOut,
 }: {
   pages: readonly string[];
@@ -46,6 +49,9 @@ export function Sidebar({
   draft?: boolean;
   switcher?: ReactNode;
   connected: boolean;
+  /** The server's version, and the one that it installs next. */
+  build?: string;
+  update?: string | null;
   signOut: () => void;
 }) {
   // On a narrow screen the pages are behind a button.
@@ -130,6 +136,7 @@ export function Sidebar({
           {ofServer.filter(shows).map(item)}
         </nav>
       )}
+      <UpdateNote build={build} update={update} />
       <footer>
         <span>
           <i className={connected ? "Done" : ""} />
@@ -138,6 +145,38 @@ export function Sidebar({
         <button onClick={signOut}>Sign out</button>
       </footer>
     </aside>
+  );
+}
+
+/** Says that an update waits. After it, the page still has the earlier code and
+ *  loads again by itself, but not while someone is writing. */
+function UpdateNote({
+  build,
+  update,
+}: {
+  build?: string;
+  update?: string | null;
+}) {
+  const loaded = useRef(build);
+  loaded.current ??= build;
+  const old = !!build && build !== loaded.current;
+  useEffect(() => {
+    if (old && !document.activeElement?.matches("input, textarea, select"))
+      location.reload();
+  }, [old]);
+  if (old)
+    return (
+      <div className="updateNote" role="status">
+        <b>MergeYard was updated</b>
+        <button onClick={() => location.reload()}>Reload the page</button>
+      </div>
+    );
+  if (!update) return null;
+  return (
+    <div className="updateNote" role="status" title={update}>
+      <b>Update available</b>
+      <span>Installs as soon as no job is running.</span>
+    </div>
   );
 }
 

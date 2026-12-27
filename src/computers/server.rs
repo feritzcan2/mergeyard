@@ -1,6 +1,6 @@
 //! The server's side of a connected computer: pairing, its connection and the
 //! choice of a computer for a project.
-use super::{Event, LOCAL, NEXT, Op, Order, PEERS, Peer, Reply};
+use super::{Event, LOCAL, NEXT, Op, Order, PEERS, Peer, REPORTS, Reply, Report};
 use crate::{
     App,
     access::digest,
@@ -175,7 +175,10 @@ fn seen(db: &Store, id: &str) {
 }
 /// What an earlier connection said about its jobs may not be true any more.
 pub(super) fn unknown(db: &rusqlite::Connection, id: &str) -> rusqlite::Result<usize> {
-    db.execute("UPDATE computers SET way=NULL,folder=NULL WHERE id=?", [id])
+    db.execute(
+        "UPDATE computers SET way=NULL,folder=NULL,agents=NULL WHERE id=?",
+        [id],
+    )
 }
 /// Asks the computer about its programs, and how and where it runs jobs. While
 /// something is missing it asks again, as long as the connection lasts.
@@ -188,11 +191,24 @@ pub(super) fn check(db: Store, id: String, connection: u64) {
     };
     tokio::spawn(async move {
         while super::connection(&id) == Some(connection) {
-            if let Ok(reply) = super::call(&id, Op::Check, &mut |_| Ok(())).await {
+            // What is asked for from now on needs another look.
+            super::LOOK.lock().unwrap().remove(&id);
+            if let Ok(reply) = super::call(&id, connection, Op::Check, &mut |_| Ok(())).await {
                 let passed = reply.code == 0;
                 record(&db, &id, connection, reply);
                 if passed {
-                    return;
+                    // It asks again when work needs an agent that was missing,
+                    // and now and then for what someone installed or removed.
+                    for round in 1.. {
+                        tokio::time::sleep(Duration::from_secs(pause)).await;
+                        if super::connection(&id) != Some(connection) {
+                            return;
+                        }
+                        if round >= 5 || super::LOOK.lock().unwrap().contains(&id) {
+                            break;
+                        }
+                    }
+                    continue;
                 }
             }
             tokio::time::sleep(Duration::from_secs(pause)).await;
@@ -207,11 +223,18 @@ fn record(db: &Store, id: &str, connection: u64, reply: Reply) {
     if super::connection(id) != Some(connection) {
         return;
     }
+    let agents = reply.agents;
+    let listed = agents.as_ref().map(|all| json!(all).to_string());
+    let report = Report { connection, agents };
+    REPORTS.lock().unwrap().insert(id.into(), report);
     let changed = db.execute(
-        "UPDATE computers SET info=?1,way=?2,folder=?3 WHERE id=?4 AND (info,way,folder) IS NOT (?1,?2,?3)",
-        params![reply.out, way, folder, id],
+        "UPDATE computers SET info=?1,way=?2,folder=?3,agents=?5 WHERE id=?4 AND (info,way,folder,agents) IS NOT (?1,?2,?3,?5)",
+        params![reply.out, way, folder, id, listed],
     );
     if changed == Ok(1) {
+        if let Err(e) = crate::agents::settle(&db) {
+            eprintln!("Cannot save the models of the agents: {e}");
+        }
         let _ = db.execute("INSERT INTO events(run) VALUES(NULL)", []);
     }
 }

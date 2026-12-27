@@ -7,7 +7,7 @@ function inline(text: string): ReactNode[] {
     return part[0] === "`" ? (
       <code key={n}>{part.slice(1, -1)}</code>
     ) : (
-      <strong key={n}>{part.slice(2, -2)}</strong>
+      <strong key={n}>{inline(part.slice(2, -2))}</strong>
     );
   });
 }
@@ -34,7 +34,9 @@ export function Markdown({ text }: { text: string }) {
     } else if (/^#{1,6}\s/.test(line)) {
       blocks.push(
         <p key={key}>
-          <strong>{line.replace(/^#+\s+/, "").replaceAll("**", "")}</strong>
+          <strong>
+            {inline(line.replace(/^#+\s+/, "").replaceAll("**", ""))}
+          </strong>
         </p>,
       );
       i++;

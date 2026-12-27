@@ -63,7 +63,7 @@ test("Assistant links and changes a Slack channel by name, after a review", asyn
   );
   assert.equal(
     plan.groups[0].reason,
-    "Lets Slack requests start Claude Code on the project's computer.",
+    "Lets Slack requests start an agent on the project's computer.",
   );
   assert.deepEqual(fields(plan), {
     Requests: [null, "Accepted"],
@@ -78,7 +78,7 @@ test("Assistant links and changes a Slack channel by name, after a review", asyn
   });
   const warnings = plan.impact.warnings.join("\n");
   assert.match(warnings, /The app joins #billing/);
-  assert.match(warnings, /It is Claude Code on the/);
+  assert.match(warnings, /It works on the/);
   // Nothing happens in Slack or here before the approval.
   assert.deepEqual((await snap()).links, []);
   assert(!mock.calls.includes("conversations.join"));

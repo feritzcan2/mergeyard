@@ -108,7 +108,7 @@ test("browser — pair, trial, access problem and successful retry", async (t) =
     0,
   );
   for (const [group, pages] of [
-    ["Project", ["Runs", "Needs attention", "Workflow", "Settings"]],
+    ["Project", ["Workflow", "Runs", "Needs attention", "Settings"]],
     ["Server", ["Agents", "GitHub", "Slack", "Computers", "Members", "Health"]],
   ]) {
     const actual = await page
@@ -232,7 +232,7 @@ test("P21 — review three held results together and navigate only their own cha
   const errors = [];
   page.on("pageerror", (err) => errors.push(err.message));
   page.setDefaultTimeout(7500);
-  await page.goto(origin);
+  await page.goto(origin + "/#/runs");
   await page
     .locator("aside")
     .getByRole("button", { name: /^Needs attention\s*3$/ })
@@ -314,7 +314,6 @@ test("P21D · review a shared edit, respect local edits in another tab and resto
   }
   await page.goto(origin + "/#/agents");
   await other.goto(origin + "/#/workflow");
-  await other.getByRole("button", { name: "Assistant", exact: true }).click();
   const field = other.getByLabel("Message", { exact: true });
   await field.fill("Local work in progress");
   const btn = (name) => page.getByRole("button", { name, exact: true });
@@ -407,24 +406,35 @@ test("P22D · design, refine, approve and inspect a workflow through the scoped 
     assert.equal(result.status(), status, await result.text());
     await panel.getByText("Working…").waitFor({ state: "hidden" });
   };
-  const submit = async (warn = true) => {
-    await modal.waitFor();
-    assert.equal(await button("Apply changes").isDisabled(), warn);
-    const checkbox = modal.getByLabel("I understand the change");
-    assert.equal(await checkbox.count(), warn ? 1 : 0);
-    if (warn) {
-      await checkbox.check();
-      await checkbox.uncheck();
-      assert(await button("Apply changes").isDisabled());
-      await checkbox.check();
-    }
+  const press = async (name) => {
     const confirmation = page.waitForRequest(
       (r) => r.method() === "POST" && r.url().endsWith("/api/v1/changes/apply"),
     );
-    await button("Apply changes").click();
-    assert.equal((await confirmation).postDataJSON().acknowledge, warn);
+    await button(name).click();
+    assert.equal((await confirmation).postDataJSON().acknowledge, true);
+  };
+  // A change without a map has a dialog.
+  const submit = async () => {
+    await modal.waitFor();
+    assert(await button("Apply changes").isDisabled());
+    const checkbox = modal.getByLabel("I understand the change");
+    await checkbox.check();
+    await checkbox.uncheck();
+    assert(await button("Apply changes").isDisabled());
+    await checkbox.check();
+    await press("Apply changes");
     await modal.waitFor({ state: "hidden" });
     await review.waitFor({ state: "hidden" });
+  };
+  // A workflow is saved below its map.
+  const draft = page.getByRole("region", {
+    name: "Workflow draft for " + repo,
+  });
+  const notes = page.getByRole("group", { name: "Before you save" });
+  const save = async () => {
+    await press("Save workflow");
+    await draft.waitFor({ state: "hidden" });
+    assert.equal(await modal.count(), 0);
   };
   const snap = async () =>
     (await snapshot()).projects.find((p) => p.repo === repo);
@@ -509,12 +519,10 @@ test("P22D · design, refine, approve and inspect a workflow through the scoped 
     "I prepared the steps for review.",
   );
   await send("Check invoices on PRs and traffic after merges");
-  await review.click();
-  await modal.getByText("Proposed workflow v1").waitFor();
-  assert.equal(await modal.getByText(/Agent · Payments v1/).count(), 2);
+  await draft.waitFor();
+  assert.equal(await review.count(), 0);
+  assert.equal(await draft.getByText("Payments", { exact: true }).count(), 2);
   assert.equal((await snap()).workflow, 0);
-  await page.keyboard.press("Escape");
-  await modal.waitFor({ state: "hidden" });
   suggest("Wait three minutes after Check traffic", {
     kind: "addStep",
     after: "Check traffic",
@@ -525,7 +533,7 @@ test("P22D · design, refine, approve and inspect a workflow through the scoped 
   responses.set("change it", 503);
   await send("change it", 502);
   await panel.getByRole("alert").waitFor();
-  await review.waitFor();
+  await button("Save workflow").waitFor();
   assert.equal(await field.inputValue(), "change it");
   suggest("Actually make it five minutes", {
     kind: "revise",
@@ -535,30 +543,26 @@ test("P22D · design, refine, approve and inspect a workflow through the scoped 
   await send("Evet, uygula");
   await panel.getByText(/chat message cannot approve/).waitFor();
   assert.equal((await snap()).workflow, 0);
-  await review.click();
-  await modal.getByText("Wait 5 minutes", { exact: true }).waitFor();
+  await draft.getByText("Wait 5 min").waitFor();
+  await notes.getByText(/^The assistant drafted or reworded text/).waitFor();
+  await notes.getByText(/ notes about single steps$/).click();
+  await notes
+    .getByText(/^Repair invoice · Runs a coding agent/)
+    .waitFor({ state: "attached" });
   await page.screenshot({ path: "target/assistant-review.png" });
   await page.setViewportSize({ width: 390, height: 720 });
-  assert(await modal.evaluate((e) => e.clientWidth >= e.scrollWidth - 1));
-  await modal.getByText(/Creates workflow v1 with 6 steps/).waitFor();
-  const warnings = modal.getByRole("region", { name: "Warnings" });
+  // However long the notes are, the button to save stays in view beside them.
+  assert(await panel.evaluate((e) => e.clientWidth >= e.scrollWidth - 1));
   assert(
-    await warnings.evaluate((e) => {
-      const rect = e.getBoundingClientRect();
-      const label = e
-        .closest("form")
-        .querySelector("input[type=checkbox]")
-        .getBoundingClientRect();
+    await button("Save workflow").evaluate((e) => {
+      const r = e.getBoundingClientRect();
       return (
-        rect.height > 0 &&
-        rect.top > 0 &&
-        rect.bottom <= label.top &&
-        label.bottom < innerHeight
+        document.elementFromPoint(r.x + r.width / 2, r.y + r.height / 2) === e
       );
     }),
   );
   await page.screenshot({ path: "target/assistant-review-390.png" });
-  await submit();
+  await save();
   assert.equal((await snap()).workflow, 1);
   await page.setViewportSize({ width: 1280, height: 800 });
   await page.reload();
@@ -571,7 +575,17 @@ test("P22D · design, refine, approve and inspect a workflow through the scoped 
     page.getByRole("button", { name: new RegExp("^Step " + n + ":") }).click();
   await pick(1);
   await page.getByRole("group", { name: "Step 1 details" }).waitFor();
+  // The details stand beside the map, and the line to write in below both.
+  const box = (s) => page.locator(s).filter({ visible: true }).boundingBox();
+  const [map, side, body, line] = await Promise.all(
+    [".wfMap", ".wfSide", ".body", ".assistant"].map(box),
+  );
+  assert(side.x >= map.x + map.width - 1);
+  assert(line.y >= body.y + body.height - 1);
+  assert(Math.abs(line.y + line.height - 800) < 1);
   await page.screenshot({ path: "target/workflow.png" });
+  await button("Close details").click();
+  await page.locator(".wfSide").waitFor({ state: "detached" });
   await pick(3);
   await page.getByText("Repair only the failed check.").first().waitFor();
   await page.getByText("Preview prompt").click();
@@ -600,12 +614,14 @@ test("P22D · design, refine, approve and inspect a workflow through the scoped 
     fields: { delayMinutes: 9 },
   });
   await send("Make this a 9 minute wait");
-  await review.click();
-  await modal.getByText("Wait 9 minutes").waitFor();
-  await submit(false);
+  await draft.getByText("Wait 9 min").waitFor();
+  await draft.getByText("Changed", { exact: true }).waitFor();
+  assert.equal(await notes.locator("li").count(), 0);
+  await save();
   await page.getByText(/v2 · Automation off/).waitFor();
   await page.getByText("9 minutes", { exact: true }).waitFor();
-  assert.equal(await panel.getByText(/Step · Settle/).count(), 0);
+  // Its card stays selected, so it is still what a message is about.
+  await panel.getByText(/Step · Settle · v2/).waitFor();
   suggest("Exclude bob", {
     kind: "project",
     operation: { type: "developers", add: ["bob"] },
@@ -631,7 +647,8 @@ test("P22D · design, refine, approve and inspect a workflow through the scoped 
   );
   await page.screenshot({ path: "target/assistant-390.png" });
   await button("Close assistant").click();
-  await panel.waitFor({ state: "hidden" });
+  await panel.getByRole("log").waitFor({ state: "hidden" });
+  assert(await field.isVisible());
   assert(
     await page
       .locator(".wf")
@@ -655,6 +672,7 @@ test("P22D · design, refine, approve and inspect a workflow through the scoped 
   assert(await field.evaluate((e) => document.activeElement === e));
   await page.setViewportSize({ width: 1280, height: 800 });
   await field.fill("unsent private thought");
+  await button("Conversation").click();
   await page.getByLabel("Assistant scope").selectOption(other);
   const second = page.getByRole("region", { name: "Assistant for " + other });
   await second.waitFor();
@@ -697,8 +715,10 @@ test("P22D · keep suggestions across navigation, cancel late responses and reco
   page.setDefaultTimeout(7500);
   const btn = (name) => page.getByRole("button", { name, exact: true });
   const msg = page.getByLabel("Message", { exact: true });
-  const review = btn("Review change");
-  const modal = page.getByRole("dialog", { name: "Review assistant change" });
+  const review = btn("Save workflow");
+  const draft = page.getByRole("region", {
+    name: "Workflow draft for " + repo,
+  });
   const proposal = {
     kind: "workflow",
     flow: {
@@ -721,6 +741,7 @@ test("P22D · keep suggestions across navigation, cancel late responses and reco
   await review.waitFor();
   await page.reload();
   await review.waitFor();
+  await btn("Conversation").click();
   await page
     .getByText("Your previous suggestion is ready to review.")
     .waitFor();
@@ -744,17 +765,15 @@ test("P22D · keep suggestions across navigation, cancel late responses and reco
   await btn("Stop").click();
   await review.waitFor();
   release();
-  await review.click();
-  await modal.getByText("Wait 4 minutes").waitFor();
-  assert.equal(await modal.getByText("Wait 60 minutes").count(), 0);
+  await draft.getByText("Wait 4 min").waitFor();
+  assert.equal(await draft.getByText("Wait 60 min").count(), 0);
   await call(
     "projects",
     { repo, revision: 1, excluded: ["dev0"] },
     204,
     admin2,
   );
-  await btn("Apply changes").click();
-  await modal.waitFor({ state: "hidden" });
+  await review.click();
   await page
     .getByRole("alert")
     .filter({ hasText: /Settings changed/ })
@@ -804,8 +823,7 @@ test("P22D · keep suggestions across navigation, cancel late responses and reco
   await btn("Stop").click();
   await page.getByText(/finished before it could be stopped/).waitFor();
   resume();
-  await review.click();
-  await modal.getByText("Wait 6 minutes").waitFor();
+  await draft.getByText("Wait 6 min").waitFor();
   // Commit succeeds, but no HTTP reply reaches the browser.
   let saved;
   await page.route(
@@ -817,8 +835,7 @@ test("P22D · keep suggestions across navigation, cancel late responses and reco
     },
     { times: 1 },
   );
-  await btn("Apply changes").click();
-  await modal.waitFor({ state: "hidden" });
+  await review.click();
   await page
     .getByRole("alert")
     .filter({ hasText: /Could not confirm the change/ })
@@ -828,7 +845,7 @@ test("P22D · keep suggestions across navigation, cancel late responses and reco
   await msg.fill("Multi");
   await btn("Send").waitFor();
   await page.waitForFunction(
-    () => !document.querySelector(".paSend button")?.disabled,
+    () => !document.querySelector(".paBox button")?.disabled,
   );
   assert.equal(await review.count(), 0);
   assert.equal(
@@ -913,7 +930,7 @@ test("Workflow map · separate triggers, live attempts and assistant-only change
     /open one draft pull request/,
   );
   assert.equal(
-    await page.getByRole("region", { name: "Assistant for " + repo }).count(),
+    await page.getByRole("log", { name: "Conversation" }).count(),
     0,
   );
   assert.equal(await opened.locator(".line-card").count(), 2);
@@ -943,7 +960,20 @@ test("Workflow map · separate triggers, live attempts and assistant-only change
   await merged.getByText("6 changes").waitFor();
   await merged.getByText("5 passed").waitFor();
   await canvas.getByText("2 running", { exact: true }).waitFor();
-  assert.equal(await opened.getByText(/PR #14|PR #15/).count(), 0);
+  // A light goes round every card where work goes on, and round no other.
+  const lit = canvas.locator(".line-card.shines");
+  assert.deepEqual(
+    await canvas
+      .locator(".line-card:has(.live-dot)")
+      .evaluateAll((all) => all.map((e) => e.matches(".shines"))),
+    await lit.evaluateAll((all) => all.map(() => true)),
+  );
+  assert((await lit.count()) > 0);
+  await page.screenshot({ path: "target/workflow-lit.png" });
+  // A test started by hand is named as one and stays out of the counts.
+  assert.deepEqual(await opened.getByText(/PR #14|PR #15/).allTextContents(), [
+    "Test · PR #14 · Working",
+  ]);
   assert.equal(await opened.getByText("Run Commands").count(), 0);
   const event = await opened.locator(".line-event").boundingBox();
   const [first, second] = await Promise.all(
@@ -959,7 +989,7 @@ test("Workflow map · separate triggers, live attempts and assistant-only change
   assert(!(await opened.isVisible()));
   assert(await merged.isVisible());
   await toggle.click();
-  await page.setViewportSize({ width: 390, height: 720 });
+  await page.setViewportSize({ width: 390, height: 800 });
   await page.screenshot({ path: "target/workflow-map-390.png" });
   const narrow = await opened.locator(".line-card").first().boundingBox();
   assert(narrow.x + narrow.width <= 390);
@@ -1028,7 +1058,6 @@ test("Workflow map · separate triggers, live attempts and assistant-only change
   );
   await info.getByRole("button", { name: "Discuss this step" }).click();
   await page.getByText("Step · Fix it · v1").waitFor();
-  await page.getByRole("button", { name: "Close assistant" }).click();
   await opened.getByText("No → Fix it ×2, then End").waitFor();
   await opened.getByText("No · End", { exact: true }).waitFor();
 

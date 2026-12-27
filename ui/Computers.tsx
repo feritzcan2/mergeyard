@@ -1,5 +1,11 @@
 import { useEffect, useId, useState } from "react";
 import type { Snapshot } from "./app";
+import {
+  agentProviders,
+  knownModels,
+  type AgentProvider,
+  type OfferedModel,
+} from "./model";
 import "./rows.css";
 import "./computers.css";
 
@@ -13,6 +19,8 @@ export type Computer = {
   /** How and where it runs jobs, in its own words. Earlier programs do not say. */
   way: string | null;
   folder: string | null;
+  /** The agents that it can run, as JSON. Earlier programs do not say. */
+  agents: string | null;
   jobs: number;
 };
 type Send = (
@@ -34,6 +42,55 @@ const LOCAL = "local";
 export const isOnline = (snapshot: Snapshot, id: string) =>
   !!snapshot.server?.online.includes(id);
 const missing = (c: Computer) => c.info.startsWith("Install ");
+type Reported = { id: AgentProvider; models?: OfferedModel[] };
+const reported = (c: Computer): Reported[] | undefined =>
+  c.agents ? JSON.parse(c.agents) : undefined;
+/** The agents of a computer, or nothing where it does not say. */
+export const agentsOf = (c: Computer) => reported(c)?.map((a) => a.id);
+/** The models that a program offers on any of the computers. */
+export function offeredModels(provider: AgentProvider, computers?: Computer[]) {
+  const found = new Map<string, OfferedModel>();
+  for (const c of computers ?? [])
+    for (const m of reported(c)?.find((a) => a.id === provider)?.models ?? [])
+      if (!found.has(m.id)) found.set(m.id, m);
+  return found.size ? [...found.values()] : knownModels[provider];
+}
+function AgentsThere({ computer }: { computer: Computer }) {
+  const there = agentsOf(computer);
+  if (!there) return null;
+  return (
+    <p>
+      {Object.entries(agentProviders)
+        .map(
+          ([id, name]) =>
+            name +
+            (there.includes(id as AgentProvider)
+              ? " installed"
+              : " not installed"),
+        )
+        .join(" · ")}
+    </p>
+  );
+}
+/** Says where a chosen agent cannot run yet. */
+export function AgentMissing({
+  provider,
+  computers,
+}: {
+  provider: AgentProvider;
+  computers?: Computer[];
+}) {
+  const known = (computers ?? []).filter(agentsOf);
+  const without = known.filter((c) => !agentsOf(c)!.includes(provider));
+  if (!without.length) return null;
+  const name = agentProviders[provider];
+  return (
+    <small role="status">
+      {name} was not found on {without.map((c) => c.name).join(", ")}. Work for
+      it waits there until it is installed.
+    </small>
+  );
+}
 /** Where the jobs of a project run. A single computer needs no choice. */
 export function computerOf(snapshot: Snapshot, chosen?: string | null) {
   const all = snapshot.computers ?? [];
@@ -100,9 +157,9 @@ export function ConnectComputer({
         <>
           <ol>
             <li>
-              Install MergeYard, Git and Claude Code there, on Linux with{" "}
-              <code>./install.sh --computer</code>. Sign in with{" "}
-              <code>claude</code>.
+              Install MergeYard, Git and Claude Code or Codex there, on Linux
+              with <code>./install.sh --computer</code>. Sign in with{" "}
+              <code>claude</code> or <code>codex login</code>.
             </li>
             <li>
               <label htmlFor={id}>Run this command in its terminal</label>
@@ -228,6 +285,7 @@ export function Computers({ snapshot, busy, send }: Props) {
                         : "Ready"}
                 </p>
                 {!!c.info && !missing(c) && <p>{c.info}</p>}
+                <AgentsThere computer={c} />
                 {projects.length > 0 && (
                   <p>Chosen for {projects.map((p) => p.repo).join(", ")}</p>
                 )}

@@ -57,10 +57,56 @@ pid=$(systemctl --user show mergeyard -p MainPID --value)
 systemctl --user restart mergeyard && ./install.sh >/dev/null
 [[ ! -e $builds/older ]]
 
+step 'updates itself, and goes back when the new version does not start'
+now=$($my version)
+releases=~/releases
+# The same package as a release of another time, with the given program.
+release() {
+  rm -rf ~/next "$releases" && mkdir ~/next "$releases" && cp -r . ~/next/"$(basename "$PWD")"
+  cat >~/next/"$(basename "$PWD")"/mergeyard
+  (cd ~/next/mergeyard-linux-* && sha256sum -- $(ls | grep -v SHA256SUMS) >SHA256SUMS)
+  tar -C ~/next -czf "$releases/$(basename "$PWD").tar.gz" "$(basename "$PWD")"
+  (cd "$releases" && sha256sum -- *.tar.gz >SHA256SUMS)
+}
+(cd ~ && exec python3 -m http.server 8999 --bind 127.0.0.1 >/dev/null 2>&1) &
+web=$!
+later=${now%-*}-20990101000000
+LC_ALL=C sed "s/$now/$later/g" mergeyard | release
+# Nothing but the setting is there before the update.
+echo MERGEYARD_RELEASES=http://127.0.0.1:8999/releases >>~/.config/mergeyard/server.env
+./install.sh --auto-update >/dev/null
+systemctl --user restart mergeyard
+becomes() {
+  for _ in {1..60}; do
+    if [[ $($my version) == "$1" ]] && systemctl --user is-active --quiet mergeyard &&
+      ! systemctl --user is-active --quiet mergeyard-update; then return; fi
+    sleep 1
+  done
+  journalctl --user -u mergeyard -u mergeyard-update -n 40 --no-pager
+  return 1
+}
+becomes "$later"
+broken=${now%-*}-20990202000000
+printf '#!/bin/sh\n[ "$1" = version ] && echo %s || exit 1\n' "$broken" | release
+before=$(sqlite3 $data/mergeyard.db 'SELECT count(*) FROM agents' 2>/dev/null || true)
+systemctl --user restart mergeyard
+for _ in {1..90}; do [[ -e ~/.cache/mergeyard-update/failed ]] && break; sleep 1; done
+grep -qx "$broken" ~/.cache/mergeyard-update/failed
+becomes "$later" && $my pair >/dev/null
+[[ $(sqlite3 $data/mergeyard.db 'SELECT count(*) FROM agents' 2>/dev/null || true) == "$before" ]]
+kill $web
+./install.sh --no-auto-update >/dev/null
+systemctl --user restart mergeyard
+
 step 'changes to a server with an address'
 systemctl --user stop mergeyard
 ./install.sh --server https://mergeyard.test | grep '^Open https://mergeyard.test$' >/dev/null
 [[ ! -S $data/desktop.sock ]]
+runs_jobs() { grep -qx "MERGEYARD_LOCAL=$1" ~/.config/mergeyard/server.env; }
+sed -i /MERGEYARD_LOCAL/d ~/.config/mergeyard/server.env
+./install.sh --server >/dev/null && runs_jobs 1
+./install.sh --server --no-local >/dev/null && runs_jobs 0
+./install.sh --server >/dev/null && runs_jobs 0
 ask() { curl -s -o /dev/null -w '%{http_code}' "$@" http://127.0.0.1:8480/health; }
 [[ $(ask) == 403 ]]
 [[ $(ask -H 'host: mergeyard.test' -H 'x-forwarded-proto: https') == 200 ]]

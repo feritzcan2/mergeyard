@@ -100,27 +100,27 @@ test("Setup — the first visit starts in the wizard and ends with a connected c
   const chosen = (name) => page.locator(`select[name=${name}]`).inputValue();
   assert.equal(await chosen("model"), "opus");
   assert.equal(await chosen("effort"), "medium");
+  await page.getByText(/^Claude Code was not found on /).waitFor();
   assert.equal(await page.getByText("Claude Code chooses").count(), 0);
+  await page.locator("select[name=model]").selectOption("fable");
   await page.locator("select[name=effort]").selectOption("xhigh");
   await page.screenshot({ path: "target/setup-agent.png" });
   await page.setViewportSize({ width: 390, height: 820 });
   await fits();
   await page.setViewportSize({ width: 1280, height: 860 });
   await button("Save agent").click();
-  await heading("Payments is ready").waitFor();
-  await page.getByText("Claude Code · Opus · Extra high reasoning").waitFor();
-  await button("Change agent").click();
-  await page.locator("select[name=model]").selectOption("fable");
-  await button("Save agent").click();
-  await page.getByText("Claude Code · Fable · Extra high reasoning").waitFor();
-  await page.screenshot({ path: "target/setup-ready.png" });
-  // The next step is the workflow, with templates to start from.
-  await button("Create workflow").click();
-  await heading("No workflow yet").waitFor();
+  // The agent goes on from here. This computer has no Claude Code, so it says so.
+  await button("Let the agent begin").waitFor();
   assert.match(page.url(), /projects\/acme%2Fpayments\/workflow$/);
+  await page
+    .getByText(/^Claude Code is not installed on .* Install it there/)
+    .waitFor();
+  assert.equal(await button("Agents").count(), 0);
+  await page.screenshot({ path: "target/setup-begins.png" });
+  // The rest of the app is one press away, with templates to start from.
+  await button("Continue without the agent").click();
+  await heading("No workflow yet").waitFor();
   await page.screenshot({ path: "target/setup-workflow.png" });
-  await button("Close assistant").click();
-  await page.goBack();
   await button("Project settings").click();
   await heading("Payments").waitFor();
   await page.getByText("acme/payments", { exact: true }).first().waitFor();
@@ -129,8 +129,8 @@ test("Setup — the first visit starts in the wizard and ends with a connected c
   await button("Switch project: acme/payments").waitFor();
   await page.goto("about:blank");
   await page.goto(api.origin);
-  await heading("Payments / Runs").waitFor();
-  assert.match(page.url(), /#\/runs\?project=acme%2Fpayments$/);
+  await heading("Payments / Workflow").waitFor();
+  assert.match(page.url(), /#\/workflow\?project=acme%2Fpayments$/);
 
   // New agents follow it, and it can be changed later.
   await button("Agents").click();
@@ -148,7 +148,7 @@ test("Setup — the first visit starts in the wizard and ends with a connected c
   await page.getByLabel("Agent name").fill("Reviewer");
   await page.getByLabel("Expertise").fill("Review");
   await button("Create agent").click();
-  await page.getByText("Fable · Extra high", { exact: true }).waitFor();
+  await page.locator(".agentPick").getByText("Extra high").first().waitFor();
   await button("Change default").click();
   await page.locator("select[name=effort]").selectOption("low");
   await button("Save default").click();
@@ -157,11 +157,95 @@ test("Setup — the first visit starts in the wizard and ends with a connected c
     .first()
     .waitFor();
   await page.screenshot({ path: "target/agents-default.png" });
+  // Another program always gets a model of its own, with the levels it knows.
+  const model = (id, usual, efforts) => ({
+    id,
+    usual,
+    effort: "medium",
+    efforts,
+  });
+  const agents = JSON.stringify([
+    {
+      id: "codex",
+      version: "1",
+      models: [
+        model("gpt-9-sol", false, ["low", "medium"]),
+        model("gpt-9-astra", true, ["low", "medium", "high"]),
+      ],
+    },
+  ]);
+  await button("New agent").click();
+  await page.locator("select[name=provider]").selectOption("codex");
+  // The form is open while the computer tells its models.
+  api.sql(`UPDATE computers SET agents='${agents}'`);
+  await page.waitForFunction(
+    () => document.querySelector("select[name=model]")?.value === "gpt-9-astra",
+  );
+  assert.equal(await page.getByText("Codex chooses").count(), 0);
+  assert.equal(
+    await page.locator(".agentEdit").getByText("Default agent (").count(),
+    0,
+  );
+  await page.locator("select[name=effort]").selectOption("high");
+  await page.locator("select[name=model]").selectOption("gpt-9-sol");
+  assert.equal(await chosen("effort"), "medium");
+  assert.deepEqual(
+    await page.locator("select[name=effort] option").allTextContents(),
+    ["Low", "Medium"],
+  );
+  await page.getByLabel("Agent name").fill("Builder");
+  await page.getByLabel("Expertise").fill("Build");
+  await button("Create agent").click();
+  // Each part can be changed where it is shown.
+  const cell = (part, name = "Builder") =>
+    page.getByLabel(part + " of " + name, { exact: true });
+  const shows = async (part, text, name) => {
+    const own = page.locator(".agentPick").filter({ has: cell(part, name) });
+    const words = own.locator("> span").filter({ hasText: text });
+    await words.waitFor();
+    assert(await words.evaluate((e) => e.scrollWidth <= e.clientWidth));
+  };
+  await shows("Runtime", "Codex");
+  await shows("Model", "GPT-9 Sol");
+  await shows("Reasoning", "Medium");
+  await cell("Model").selectOption("gpt-9-astra");
+  await shows("Model", "GPT-9 Astra");
+  await cell("Reasoning").selectOption("high");
+  await shows("Reasoning", "High");
+  // This model does not know the level, so it gets its usual one.
+  await cell("Model").selectOption("gpt-9-sol");
+  await shows("Model", "GPT-9 Sol");
+  await shows("Reasoning", "Medium");
+  await page.screenshot({ path: "target/agents-codex.png" });
+  await page.setViewportSize({ width: 390, height: 820 });
+  await fits();
+  await page.screenshot({ path: "target/agents-codex-390.png" });
+  await page.setViewportSize({ width: 1280, height: 860 });
+  // Another program is a larger change, which is reviewed first.
+  const review = page.getByRole("dialog", { name: "Review library change" });
+  await cell("Runtime").selectOption("claude");
+  await review.waitFor();
+  await page.keyboard.press("Escape");
+  await review.waitFor({ state: "hidden" });
+  await shows("Runtime", "Codex");
+  await cell("Runtime").selectOption("claude");
+  await review.getByRole("checkbox").check();
+  await review.getByRole("button", { name: "Apply changes" }).click();
+  await shows("Runtime", "Claude Code");
+  await shows("Model", "Fable");
+  await shows("Reasoning", "Low");
+  await button("Build").click();
+  assert.equal(await page.getByLabel("Expertise").inputValue(), "Build");
+  await button("Cancel").click();
 
   // Its page says what is missing there and when it is gone.
   await button("Computers").click();
   const list = page.getByRole("region", { name: "Computers" });
-  await list.getByText("Install claude on this computer.").waitFor();
+  await list.getByText(/^Claude Code not installed · Codex /).waitFor();
+  // A login shell can find a Codex of this computer.
+  await list
+    .getByText(/^Install claude or codex on this computer\.$|codex-cli/)
+    .waitFor();
   assert.equal(
     api.sql("SELECT way,folder FROM computers"),
     "Local folder|~/.mergeyard/work",

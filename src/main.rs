@@ -23,6 +23,7 @@ mod slack;
 mod store;
 mod supervisor;
 mod templates;
+mod update;
 mod workflow;
 use axum::{
     Json, Router,
@@ -139,6 +140,9 @@ async fn gate(State(app): State<App>, mut req: Request, next: Next) -> Response 
             return StatusCode::FORBIDDEN.into_response();
         }
         req.extensions_mut().insert(user);
+    }
+    if req.method() != "GET" && req.uri().path().starts_with("/api/") {
+        update::action();
     }
     let mut res = next.run(req).await;
     let h = res.headers_mut();
@@ -294,6 +298,7 @@ where
     for slot in 1..=3 {
         workers.restartable(format!("review-{slot}"), review::work);
     }
+    workers.restartable("update", update::work);
     let health = workers.health.clone();
     let router = Router::new()
         .route("/api/v1/drain", post(drain))
@@ -354,6 +359,7 @@ where
         .route("/api/v1/workflows/preview", post(workflow::prompt::preview))
         .route("/api/v1/projects", post(projects::save))
         .route("/api/v1/projects/setup", post(projects::setup))
+        .route("/api/v1/projects/leave-introduction", post(projects::leave))
         .route("/api/v1/repositories", get(projects::repositories))
         .route(
             "/api/v1/assistant",
@@ -383,6 +389,7 @@ where
         .route("/api/v1/changes/discard", post(changes::discard))
         .route("/api/v1/agents", post(agents::save))
         .route("/api/v1/agents/default", post(agents::save_default))
+        .route("/api/v1/agents/assistant", post(agents::save_assistant))
         .route("/api/v1/profiles", post(workflow::profile))
         .route("/api/v1/assignments", post(assignments::create))
         .route("/api/v1/trials", post(api::trial))

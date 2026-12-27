@@ -1,24 +1,22 @@
 //! Runs a job in its own folder on this computer, with the rights of the user
 //! who connected it. The folder keeps jobs apart. It is not a security boundary.
-use super::{Line, Op, Place, REFUSED, Reply, TIMEOUT, clone, place::Here};
+use super::{Line, Op, Place, REFUSED, Reply, TIMEOUT, agents, clone, group, place::Here};
 use std::{
-    collections::BTreeSet,
     env, fs, io,
     os::unix::fs::{DirBuilderExt, PermissionsExt},
     path::{Path, PathBuf},
     process::Stdio,
-    sync::{Arc, Mutex},
+    sync::Arc,
     time::Duration,
 };
 use tokio::{
     io::{AsyncRead, AsyncReadExt, AsyncWriteExt},
     process::Command,
+    sync::mpsc,
 };
 
 const MAX_LINE: usize = 8 * 1024 * 1024;
 const TAIL: usize = 64 * 1024;
-
-static GROUPS: Mutex<BTreeSet<u32>> = Mutex::new(BTreeSet::new());
 
 fn folder(here: &Here, key: &str) -> Result<PathBuf, String> {
     if key.is_empty() || !key.bytes().all(|b| b.is_ascii_alphanumeric() || b == b'-') {
@@ -31,13 +29,6 @@ pub(super) fn private(path: &Path) -> io::Result<()> {
         .recursive(true)
         .mode(0o700)
         .create(path)
-}
-
-/// Jobs run in groups of their own and would outlive this program.
-pub(super) fn stop() {
-    for group in GROUPS.lock().unwrap().iter() {
-        end(*group);
-    }
 }
 
 pub(super) async fn run(here: &Here, op: Op, line: Line<'_>) -> Result<Reply, String> {
@@ -65,10 +56,14 @@ pub(super) async fn run(here: &Here, op: Op, line: Line<'_>) -> Result<Reply, St
             script,
             seconds,
         } => shell(&folder(here, &key)?, &script, seconds, line).await,
-        Op::Claude { key, turn } => claude(here, &folder(here, &key)?, turn, line).await,
+        Op::Agent { key, agent, turn } => {
+            agents::run(here, &folder(here, &key)?, &agent, turn, line).await
+        }
+        Op::Claude { key, turn } => agents::raw(here, &folder(here, &key)?, turn, line).await,
         Op::Close { key } => {
             let job = folder(here, &key)?;
-            forget(&job).await;
+            group::settled().await;
+            agents::forget(&job, agents::history(&job).await).await;
             tokio::task::spawn_blocking(move || remove(&job))
                 .await
                 .map_err(|_| "Cleanup stopped")??;
@@ -119,24 +114,6 @@ fn give(job: &Path, name: &str, text: &str) -> Result<Reply, String> {
     })
 }
 
-/// Claude Code keeps every conversation. The server has its own record, and the
-/// user's list of conversations should not fill up with jobs.
-async fn forget(job: &Path) {
-    let Ok(source) = job.join("source").canonicalize() else {
-        return;
-    };
-    let values = environment().await;
-    let value = |name: &str| values.iter().find(|(k, _)| k == name).map(|(_, v)| v);
-    let home = match value("CLAUDE_CONFIG_DIR") {
-        Some(dir) => PathBuf::from(dir),
-        None => PathBuf::from(value("HOME").map_or("", |v| v)).join(".claude"),
-    };
-    let name = source
-        .to_string_lossy()
-        .replace(|c: char| !c.is_ascii_alphanumeric(), "-");
-    let _ = fs::remove_dir_all(home.join("projects").join(name));
-}
-
 pub(super) fn remove(job: &Path) -> Result<(), String> {
     for _ in 0..5 {
         match fs::remove_dir_all(job) {
@@ -160,7 +137,7 @@ type Values = Arc<Vec<(String, String)>>;
 static VALUES: tokio::sync::Mutex<Option<Values>> = tokio::sync::Mutex::const_new(None);
 
 /// The environment of the jobs, read for the first one.
-async fn environment() -> Values {
+pub(super) async fn environment() -> Values {
     let mut kept = VALUES.lock().await;
     if let Some(values) = &*kept {
         return values.clone();
@@ -286,34 +263,56 @@ fn short(path: &Path) -> String {
 async fn check(here: &Here) -> Result<Reply, String> {
     let mut missing = Vec::new();
     let mut found = Vec::new();
+    let mut installed = Vec::new();
     let values = terminal().await;
     if find(&values, "bash").is_none() {
         missing.push("bash");
     }
-    for program in ["git", "claude"] {
+    let programs = agents::PROGRAMS.map(|(id, program)| (Some(id), program));
+    for (agent, program) in [(None, "git")].into_iter().chain(programs) {
         let Some(file) = find(&values, program) else {
-            missing.push(program);
+            if agent.is_none() {
+                missing.push(program);
+            }
             continue;
         };
-        let mut command = Command::new(file);
+        let plain = || {
+            let mut command = Command::new(&file);
+            command
+                .env_clear()
+                .envs(values.iter().map(|(k, v)| (k, v)))
+                .current_dir("/");
+            command
+        };
+        let mut command = plain();
         command
             .arg("--version")
-            .env_clear()
-            .envs(values.iter().map(|(k, v)| (k, v)))
-            .current_dir("/")
             .stdin(Stdio::null())
             .kill_on_drop(true);
         match tokio::time::timeout(Duration::from_secs(20), command.output()).await {
-            Ok(Ok(out)) if out.status.success() => found.push(
-                String::from_utf8_lossy(&out.stdout)
-                    .lines()
-                    .next()
-                    .unwrap_or_default()
-                    .to_owned(),
-            ),
-            _ => missing.push(program),
+            Ok(Ok(out)) if out.status.success() => {
+                let text = String::from_utf8_lossy(&out.stdout);
+                let version = text.lines().next().unwrap_or_default().to_owned();
+                found.push(version.clone());
+                if let Some(id) = agent {
+                    let models = agents::models(id, plain()).await;
+                    let id = id.to_owned();
+                    installed.push(agents::Installed {
+                        id,
+                        version,
+                        models,
+                    });
+                }
+            }
+            _ if agent.is_none() => missing.push(program),
+            _ => {}
         }
     }
+    // One agent is enough. Work for another one says what it waits for.
+    if installed.is_empty() {
+        missing.push("claude or codex");
+    }
+    let agents = Some(installed);
     let place = Some(Place {
         way: "Local folder".into(),
         folder: short(&here.base.join("work")),
@@ -323,6 +322,7 @@ async fn check(here: &Here) -> Result<Reply, String> {
             code: 0,
             out: found.join(", "),
             place,
+            agents,
             ..Reply::default()
         }
     } else {
@@ -330,36 +330,12 @@ async fn check(here: &Here) -> Result<Reply, String> {
             code: REFUSED,
             out: format!("Install {} on this computer.", missing.join(", ")),
             place,
+            agents,
             ..Reply::default()
         }
     })
 }
 
-/// Ends everything a job started, also when its future is dropped.
-struct Group(u32);
-impl Group {
-    fn new(id: u32) -> Self {
-        GROUPS.lock().unwrap().insert(id);
-        Self(id)
-    }
-}
-impl Drop for Group {
-    fn drop(&mut self) {
-        end(self.0);
-        GROUPS.lock().unwrap().remove(&self.0);
-    }
-}
-fn end(group: u32) {
-    use rustix::process::{Pid, Signal, kill_process_group};
-    let Some(id) = i32::try_from(group).ok().and_then(Pid::from_raw) else {
-        return;
-    };
-    match kill_process_group(id, Signal::KILL) {
-        // It ended by itself. macOS says the second while it is not collected.
-        Ok(()) | Err(rustix::io::Errno::SRCH | rustix::io::Errno::PERM) => {}
-        Err(e) => eprintln!("Cannot stop the processes of a job: {e}"),
-    }
-}
 async fn tail(mut pipe: impl AsyncRead + Unpin) -> String {
     let mut kept = Vec::new();
     let mut buffer = [0; 8192];
@@ -374,8 +350,13 @@ async fn tail(mut pipe: impl AsyncRead + Unpin) -> String {
     }
     String::from_utf8_lossy(&kept).into_owned()
 }
-/// Hands over each output line. Very long lines are skipped.
-async fn lines(mut pipe: impl AsyncRead + Unpin, line: Line<'_>) -> Result<(), String> {
+/// Hands over each output line. Very long lines are skipped, or end the work
+/// where every line counts.
+async fn lines(
+    mut pipe: impl AsyncRead + Unpin,
+    strict: bool,
+    line: Line<'_>,
+) -> Result<(), String> {
     let mut kept = Vec::new();
     let mut skip = false;
     let mut buffer = vec![0; 65536];
@@ -386,6 +367,9 @@ async fn lines(mut pipe: impl AsyncRead + Unpin, line: Line<'_>) -> Result<(), S
                 kept.extend_from_slice(part);
             }
             skip |= kept.len() > MAX_LINE;
+            if skip && strict {
+                return Err("The agent sent a message that is too long to read.".into());
+            }
             if part.ends_with(b"\n") {
                 if !skip {
                     line(String::from_utf8_lossy(&kept).trim_end())?;
@@ -404,45 +388,109 @@ async fn lines(mut pipe: impl AsyncRead + Unpin, line: Line<'_>) -> Result<(), S
 }
 /// The exit status and the end of stderr.
 pub(super) async fn follow(
-    mut command: Command,
+    command: Command,
     input: &[u8],
     seconds: u64,
     line: Line<'_>,
 ) -> Result<Reply, String> {
-    let mut child = command
+    let (sender, queue) = mpsc::unbounded_channel();
+    let _ = sender.send(input.to_vec());
+    drop(sender);
+    run_with(command, queue, seconds, false, line).await
+}
+/// The same for a program that gets more input while it runs. The input ends
+/// when nobody can send any more. A line that is too long is an error.
+pub(super) async fn feed(
+    command: Command,
+    input: mpsc::UnboundedReceiver<Vec<u8>>,
+    seconds: u64,
+    line: Line<'_>,
+) -> Result<Reply, String> {
+    run_with(command, input, seconds, true, line).await
+}
+async fn run_with(
+    mut command: Command,
+    mut input: mpsc::UnboundedReceiver<Vec<u8>>,
+    seconds: u64,
+    strict: bool,
+    line: Line<'_>,
+) -> Result<Reply, String> {
+    command
         .stdin(Stdio::piped())
         .stdout(Stdio::piped())
-        .stderr(Stdio::piped())
-        .process_group(0)
-        .kill_on_drop(true)
-        .spawn()
-        .map_err(|e| format!("Cannot start the program: {e}"))?;
-    let group = Group::new(child.id().ok_or("The program ended at once")?);
+        .stderr(Stdio::piped());
+    let (mut child, group) = group::Group::start(&mut command).map_err(|e| {
+        let run = command.as_std();
+        // A folder that is gone gives the same error as a missing program.
+        if e.kind() == std::io::ErrorKind::NotFound
+            && run.get_current_dir().is_none_or(Path::exists)
+        {
+            let program = run.get_program().to_string_lossy();
+            format!("Cannot find {program}. Install it on the computer that runs this work.")
+        } else {
+            format!("Cannot start the program: {e}")
+        }
+    })?;
     let mut stdin = child.stdin.take().unwrap();
     let out = child.stdout.take().unwrap();
     let mut err = tokio::spawn(tail(child.stderr.take().unwrap()));
     let work = async {
-        let write = async {
-            // The program may end without reading everything.
-            let _ = stdin.write_all(input).await;
-            drop(stdin);
-            Ok(())
-        };
-        let read = lines(out, line);
-        tokio::pin!(read);
-        let mut finished = false;
-        let status = tokio::select! {
-            both = async { tokio::try_join!(write, &mut read) } => { both?; finished = true; None }
-            status = child.wait() => Some(status),
-        };
-        if !finished {
-            // A service left in the background can hold the output open.
-            if let Ok(done) = tokio::time::timeout(Duration::from_secs(2), &mut read).await {
-                done?;
+        let group = &group;
+        let mut write = Box::pin(async move {
+            // A script may end without reading everything.
+            let mut read = true;
+            while let Some(part) = input.recv().await {
+                if stdin.write_all(&part).await.is_err() || stdin.flush().await.is_err() {
+                    read = false;
+                    break;
+                }
             }
+            if strict {
+                // It can end now, and its commands could outlive it.
+                group.note().await;
+            }
+            drop(stdin);
+            if strict && !read {
+                // Usually it is about to end and says why.
+                tokio::time::sleep(Duration::from_secs(5)).await;
+            }
+            read
+        });
+        let read = lines(out, strict, line);
+        tokio::pin!(read);
+        let mut written = false;
+        let status = loop {
+            tokio::select! {
+                read = &mut write, if !written => {
+                    if strict && !read {
+                        return Err("The agent does not read its messages any more.".to_owned());
+                    }
+                    written = true;
+                }
+                done = &mut read => {
+                    done?;
+                    // It says nothing more, so it needs no more input.
+                    break None;
+                }
+                status = child.wait() => {
+                    // A service left in the background can hold the output open.
+                    if let Ok(done) = tokio::time::timeout(Duration::from_secs(2), &mut read).await {
+                        done?;
+                    }
+                    break Some(status);
+                }
+            }
+        };
+        if status.is_none() && strict && !written {
+            group.note().await;
         }
+        drop(write);
         let status = match status {
             Some(status) => status,
+            // An agent that says nothing more has nothing left to do.
+            None if strict => tokio::time::timeout(Duration::from_secs(5), child.wait())
+                .await
+                .unwrap_or_else(|late| Err(late.into())),
             None => child.wait().await,
         };
         Ok::<_, String>(status.ok().and_then(|s| s.code()).unwrap_or(137))
@@ -451,7 +499,7 @@ pub(super) async fn follow(
         Ok(code) => code?,
         Err(_) => TIMEOUT,
     };
-    drop(group);
+    group.end().await;
     let out = match tokio::time::timeout(Duration::from_secs(2), &mut err).await {
         Ok(text) => text.unwrap_or_default(),
         Err(_) => {
@@ -476,93 +524,81 @@ async fn shell(job: &Path, script: &str, seconds: u64, line: Line<'_>) -> Result
     follow(run, b"", seconds, line).await
 }
 
-/// Whether a report at the end of a turn says that nobody is signed in. Every
-/// other line has no answer.
-fn signed_out(line: &str) -> Option<bool> {
-    if !line.contains(r#""result""#) {
-        return None;
-    }
-    serde_json::from_str::<serde_json::Value>(line)
-        .ok()
-        .filter(|event| event["type"] == "result")
-        .map(|event| super::signed_out(&event))
-}
-/// One turn of the installed Claude Code with all of its own tools and the
-/// sign-in of this computer's user.
-async fn claude(
-    here: &Here,
-    job: &Path,
-    turn: super::Turn,
-    line: Line<'_>,
-) -> Result<Reply, String> {
-    let system = job.join("instructions");
-    fs::write(&system, &turn.system).map_err(|_| "Cannot write the instructions")?;
-    let mut run = command("claude", job).await;
-    run.args([
-        "--print",
-        "--verbose",
-        "--output-format",
-        "stream-json",
-        "--permission-mode",
-        "bypassPermissions",
-        // Personal hooks and plugins could wait for a person.
-        "--setting-sources",
-        "project",
-        "--no-chrome",
-        "--append-system-prompt-file",
-    ])
-    .arg(&system)
-    .args([
-        if turn.resume {
-            "--resume"
-        } else {
-            "--session-id"
-        },
-        &turn.session,
-    ])
-    .env("DISABLE_AUTOUPDATER", "1")
-    .env("BASH_DEFAULT_TIMEOUT_MS", "900000")
-    .env("BASH_MAX_TIMEOUT_MS", "3600000")
-    .env("MERGEYARD_JOB", job);
-    if !turn.tools.is_empty() {
-        let file = job.join("tools.json");
-        fs::write(
-            &file,
-            super::tools::config(&here.server, &turn.tools).to_string(),
-        )
-        .map_err(|_| "Cannot write the settings")?;
-        run.arg("--mcp-config").arg(file);
-    }
-    // Tests replace the model with a server on this computer.
-    let url = crate::review::endpoint("");
-    if !url.is_empty() {
-        run.env("ANTHROPIC_BASE_URL", url)
-            .env("ANTHROPIC_AUTH_TOKEN", "fixture");
-    }
-    if turn.model != "default" {
-        run.args(["--model", &turn.model]);
-    }
-    if let Some(effort) = turn.effort {
-        run.args(["--effort", effort.name()]);
-    }
-    if turn.partial {
-        run.arg("--include-partial-messages");
-    }
-    let mut refused = false;
-    let mut watch = |text: &str| {
-        refused = signed_out(text).unwrap_or(refused);
-        line(text)
-    };
-    let mut reply = follow(run, turn.prompt.as_bytes(), turn.seconds, &mut watch).await?;
-    if refused {
-        reply.advice = "Run claude there and sign in.".into();
-    }
-    Ok(reply)
-}
-
 #[cfg(test)]
 mod tests {
-    use super::{give, signed_out};
+    use super::{feed, give};
+    use std::time::Duration;
+    use tokio::{process::Command, sync::mpsc};
+
+    fn shell(script: &str) -> Command {
+        let mut command = Command::new("/bin/bash");
+        command.args(["-c", script]);
+        command
+    }
+
+    #[tokio::test]
+    async fn a_program_can_close_its_output_before_it_ends() {
+        let (sender, input) = mpsc::unbounded_channel();
+        let run = shell("exec >&-; sleep 0.25; exit 7");
+        let reply = feed(run, input, 10, &mut |_| Ok(())).await.unwrap();
+        assert_eq!(reply.code, 7);
+        drop(sender);
+    }
+
+    #[tokio::test]
+    async fn a_program_that_reads_nothing_more_ends_the_work() {
+        let (sender, input) = mpsc::unbounded_channel();
+        sender.send(vec![b'a'; 1 << 20]).unwrap();
+        let run = shell("exec <&-; sleep 20");
+        let end = feed(run, input, 15, &mut |_| Ok(())).await;
+        assert!(end.unwrap_err().contains("does not read"));
+    }
+
+    #[tokio::test]
+    async fn a_program_that_only_stays_alive_ends_soon() {
+        let (sender, input) = mpsc::unbounded_channel();
+        sender.send(vec![b'a'; 1 << 20]).unwrap();
+        let run = shell("exec <&-; sleep 0.4; exec >&-; sleep 20");
+        let reply = feed(run, input, 15, &mut |_| Ok(())).await.unwrap();
+        assert_eq!(reply.code, 137);
+    }
+
+    #[tokio::test]
+    async fn a_message_that_is_too_long_ends_the_work() {
+        let (_sender, input) = mpsc::unbounded_channel();
+        let run = shell("head -c 9000000 /dev/zero | tr '\\0' a; sleep 20");
+        let end = feed(run, input, 15, &mut |_| Ok(())).await;
+        assert!(end.unwrap_err().contains("too long"));
+    }
+
+    #[tokio::test]
+    async fn a_command_in_a_group_of_its_own_ends_with_the_job() {
+        let (_sender, input) = mpsc::unbounded_channel();
+        // Job control gives the command its own group.
+        let run = shell("set -m; sleep 30 & echo $!; wait");
+        let mut pid = 0;
+        let stopped = feed(run, input, 10, &mut |line| {
+            pid = line.parse::<u32>().unwrap();
+            Err("Stop".into())
+        })
+        .await;
+        assert!(stopped.is_err());
+        let alive = || {
+            let ps = std::process::Command::new("ps")
+                .args(["-o", "stat=", "-p", &pid.to_string()])
+                .output()
+                .unwrap();
+            let state = String::from_utf8_lossy(&ps.stdout).trim().to_owned();
+            !state.is_empty() && !state.starts_with('Z')
+        };
+        for _ in 0..40 {
+            if !alive() {
+                break;
+            }
+            tokio::time::sleep(Duration::from_millis(50)).await;
+        }
+        assert!(!alive());
+    }
 
     #[test]
     fn a_given_text_stays_whole_and_outside_the_source() {
@@ -576,25 +612,5 @@ mod tests {
             assert!(give(&job, name, "").is_err(), "{name}");
         }
         std::fs::remove_dir_all(job).unwrap();
-    }
-
-    #[test]
-    fn only_a_refused_sign_in_asks_for_one() {
-        let report = |failed: bool, status: &str, text: &str| {
-            let subtype = if failed { "error" } else { "success" };
-            signed_out(&format!(
-                r#"{{"type":"result","subtype":"{subtype}","is_error":{failed},"api_error_status":{status},"result":"{text}"}}"#
-            ))
-        };
-        assert_eq!(report(true, "401", "Invalid key"), Some(true));
-        assert_eq!(report(true, "null", "Please run /login"), Some(true));
-        assert_eq!(report(true, "529", "Overloaded"), Some(false));
-        // A page of the project can have this name.
-        assert_eq!(report(false, "null", "I fixed /login"), Some(false));
-        assert_eq!(
-            signed_out(r#"{"type":"assistant","result":"/login"}"#),
-            None
-        );
-        assert_eq!(signed_out("no JSON"), None);
     }
 }

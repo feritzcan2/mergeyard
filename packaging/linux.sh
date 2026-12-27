@@ -44,6 +44,7 @@ name="mergeyard-linux-$arch"
 mkdir "$stage/$name"
 install -m 755 "$binary" "$stage/$name/mergeyard"
 install -m 755 packaging/install-linux.sh "$stage/$name/install.sh"
+install -m 755 packaging/update.sh "$stage/$name/update.sh"
 install -m 644 packaging/mergeyard.service packaging/mergeyard-connect.service \
   packaging/mergeyard.desktop "$stage/$name/"
 install -m 644 docs/brand/mergeyard-icon.svg "$stage/$name/mergeyard.svg"

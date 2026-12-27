@@ -2,18 +2,20 @@
 //! opens the connection itself, so it needs no reachable address. The server
 //! keeps the queue and every decision, and hands each job a GitHub token.
 pub mod access;
+pub mod agents;
 mod client;
 mod clone;
+mod group;
 mod local;
 mod place;
 mod server;
 pub mod tools;
 use serde::{Deserialize, Serialize};
 use std::{
-    collections::HashMap,
+    collections::{HashMap, HashSet},
     sync::{
         LazyLock, Mutex,
-        atomic::{AtomicU64, Ordering},
+        atomic::{AtomicU64, AtomicUsize, Ordering},
     },
     time::Duration,
 };
@@ -39,19 +41,23 @@ pub const LOCAL: &str = "local";
 static DESKTOP: AtomicU64 = AtomicU64::new(0);
 
 pub(crate) const TABLES: &str = "CREATE TABLE IF NOT EXISTS computers(id TEXT PRIMARY KEY,name TEXT NOT NULL,digest BLOB UNIQUE NOT NULL,
-        pending INTEGER NOT NULL,expires INTEGER NOT NULL,slots INTEGER NOT NULL DEFAULT 2,seen INTEGER,info TEXT NOT NULL DEFAULT '',revoked INTEGER,way TEXT,folder TEXT);
+        pending INTEGER NOT NULL,expires INTEGER NOT NULL,slots INTEGER NOT NULL DEFAULT 2,seen INTEGER,info TEXT NOT NULL DEFAULT '',revoked INTEGER,way TEXT,folder TEXT,agents TEXT);
      CREATE TABLE IF NOT EXISTS project_computers(repo TEXT PRIMARY KEY REFERENCES projects,computer TEXT NOT NULL REFERENCES computers);";
 
 #[derive(Clone, Debug, Default, Deserialize, Serialize)]
 pub struct Reply {
     pub code: i32,
     pub out: String,
-    /// What a person can do there about a failure of Claude Code.
+    /// What a person can do there about a failure of the agent.
     #[serde(default, skip_serializing_if = "String::is_empty")]
     pub advice: String,
     /// The answer to `Check`. Earlier programs leave it out.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub place: Option<Place>,
+    /// The agents that it can run, in the answer to `Check`. An earlier program
+    /// leaves it out. It can only run Claude Code, with `Op::Claude`.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub agents: Option<Vec<agents::Installed>>,
 }
 /// How and where a computer runs its jobs, in its own words. The server only
 /// keeps and shows them.
@@ -70,7 +76,7 @@ pub struct Turn {
     pub session: String,
     pub resume: bool,
     pub seconds: u64,
-    /// Report token use while the agent works.
+    /// Report token use while the agent works, where that has to be asked for.
     pub partial: bool,
     /// Opens MergeYard's own tools. Empty without them.
     pub tools: String,
@@ -101,6 +107,14 @@ pub enum Op {
         script: String,
         seconds: u64,
     },
+    /// One turn of an agent. The output is one `agents::Progress` in each line.
+    Agent {
+        key: String,
+        agent: String,
+        turn: Turn,
+    },
+    /// The same for Claude Code with its own output. Only earlier programs and
+    /// earlier servers use it.
     Claude {
         key: String,
         turn: Turn,
@@ -192,13 +206,88 @@ fn connection(computer: &str) -> Option<u64> {
     }
     PEERS.lock().unwrap().get(computer).map(|p| p.connection)
 }
-/// Whether the last report of Claude Code says that nobody is signed in.
-pub fn signed_out(result: &serde_json::Value) -> bool {
-    (result["is_error"] != false || result["subtype"] != "success")
-        && (matches!(result["api_error_status"].as_u64(), Some(401 | 403))
-            || result["result"]
-                .as_str()
-                .is_some_and(|text| text.contains("/login")))
+/// What a connection said about its agents.
+struct Report {
+    connection: u64,
+    /// None from an earlier program.
+    agents: Option<Vec<agents::Installed>>,
+}
+static REPORTS: LazyLock<Mutex<HashMap<String, Report>>> = LazyLock::new(Default::default);
+/// Computers that should look for new programs again.
+static LOOK: LazyLock<Mutex<HashSet<String>>> = LazyLock::new(Default::default);
+
+/// Why a computer cannot run an agent now.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub enum Lack {
+    /// It has just connected and did not say yet what it has.
+    Unknown,
+    /// Its program is older than the agent.
+    Outdated,
+    Missing,
+}
+impl Lack {
+    pub fn reason(self, agent: &str, computer: &str) -> String {
+        match self {
+            Self::Unknown => format!("{computer} did not say yet which agents it has."),
+            Self::Outdated => {
+                format!("MergeYard on {computer} is too old to run {agent}. Update it there.")
+            }
+            Self::Missing => {
+                format!("{agent} is not installed on {computer}. Install it there and sign in.")
+            }
+        }
+    }
+}
+/// How to give an agent its work.
+#[derive(Clone, Copy)]
+struct Route {
+    /// An earlier program knows only Claude Code, with `Op::Claude`.
+    earlier: bool,
+}
+fn route(computer: &str, agent: &str) -> Result<Route, Lack> {
+    let current = connection(computer);
+    let reports = REPORTS.lock().unwrap();
+    let report = reports
+        .get(computer)
+        .filter(|r| Some(r.connection) == current)
+        .ok_or(Lack::Unknown)?;
+    let route = |earlier| Route { earlier };
+    match &report.agents {
+        None if agent == crate::agents::Provider::Claude.id() => Ok(route(true)),
+        None => Err(Lack::Outdated),
+        Some(agents) if agents.iter().any(|a| a.id == agent) => Ok(route(false)),
+        Some(_) => {
+            LOOK.lock().unwrap().insert(computer.into());
+            Err(Lack::Missing)
+        }
+    }
+}
+/// Whether the current connection can run this agent.
+pub fn can(computer: &str, agent: &str) -> Result<(), Lack> {
+    route(computer, agent).map(|_| ())
+}
+/// One job on one connection of a computer. Another connection has no folder for
+/// it and can be another program, so the job ends with this one.
+#[derive(Clone, Debug)]
+pub struct Job {
+    computer: String,
+    pub key: String,
+    connection: u64,
+}
+impl Job {
+    pub fn new(computer: &str, key: String) -> Result<Self, String> {
+        Ok(Self {
+            computer: computer.into(),
+            key,
+            connection: connection(computer).ok_or(LOST)?,
+        })
+    }
+    fn here(&self) -> bool {
+        connection(&self.computer) == Some(self.connection)
+    }
+    pub async fn call(&self, op: Op, line: Line<'_>) -> Result<Reply, String> {
+        call(&self.computer, self.connection, op, line).await
+    }
 }
 
 /// Ends the work on the computer when the caller goes away.
@@ -215,14 +304,36 @@ impl Drop for Call<'_> {
         }
     }
 }
+static WORKING: AtomicUsize = AtomicUsize::new(0);
+/// How many operations run now, for jobs and conversations.
+pub fn working() -> usize {
+    WORKING.load(Ordering::Acquire)
+}
+struct Working;
+impl Working {
+    fn new() -> Self {
+        WORKING.fetch_add(1, Ordering::AcqRel);
+        Self
+    }
+}
+impl Drop for Working {
+    fn drop(&mut self) {
+        WORKING.fetch_sub(1, Ordering::AcqRel);
+    }
+}
 /// Runs one operation. A job knows its GitHub token and can print it, so what
 /// comes back is free of tokens before anyone keeps or shows it.
-pub async fn call(computer: &str, op: Op, line: Line<'_>) -> Result<Reply, String> {
-    let saved = crate::connections::secrets();
+async fn call(computer: &str, connection: u64, op: Op, line: Line<'_>) -> Result<Reply, String> {
+    let _working = Working::new();
+    let mut saved = crate::connections::secrets();
+    if let Op::Agent { turn, .. } | Op::Claude { turn, .. } = &op {
+        saved.push(turn.tools.clone());
+    }
     let clean = |text: &str| {
         // The job can get another token while it runs.
         let mut text = text.to_owned();
-        for secret in saved.iter().cloned().chain(crate::github::issued()) {
+        let known = crate::github::issued().into_iter().chain(access::keys());
+        for secret in saved.iter().cloned().chain(known) {
             if secret.len() >= 8 && text.contains(&secret) {
                 text = text.replace(&secret, "[redacted]");
             }
@@ -230,7 +341,7 @@ pub async fn call(computer: &str, op: Op, line: Line<'_>) -> Result<Reply, Strin
         text
     };
     let mut line = |text: &str| line(&clean(text));
-    match send(computer, op, &mut line).await {
+    match send(computer, connection, op, &mut line).await {
         Ok(reply) => Ok(Reply {
             code: reply.code,
             out: clean(&reply.out),
@@ -239,13 +350,22 @@ pub async fn call(computer: &str, op: Op, line: Line<'_>) -> Result<Reply, Strin
                 way: clean(&p.way),
                 folder: clean(&p.folder),
             }),
+            agents: reply.agents.map(|all| {
+                all.into_iter()
+                    .map(|a| agents::Installed {
+                        id: clean(&a.id),
+                        version: clean(&a.version),
+                        models: a.models,
+                    })
+                    .collect()
+            }),
         }),
         Err(reason) => Err(clean(&reason)),
     }
 }
-async fn send(computer: &str, op: Op, line: Line<'_>) -> Result<Reply, String> {
+async fn send(computer: &str, wanted: u64, op: Op, line: Line<'_>) -> Result<Reply, String> {
     if computer == LOCAL {
-        if !online(LOCAL) {
+        if connection(LOCAL) != Some(wanted) {
             return Err(LOST.into());
         }
         return place::run(op, line).await;
@@ -254,7 +374,11 @@ async fn send(computer: &str, op: Op, line: Line<'_>) -> Result<Reply, String> {
     let (events, mut inbox) = mpsc::unbounded_channel();
     {
         let mut peers = PEERS.lock().unwrap();
-        let peer = peers.get_mut(computer).ok_or(LOST)?;
+        // Another connection can be an earlier program that cannot read this.
+        let peer = peers
+            .get_mut(computer)
+            .filter(|peer| peer.connection == wanted)
+            .ok_or(LOST)?;
         peer.calls.insert(id, events);
         peer.orders
             .send(Order::Start { call: id, op })

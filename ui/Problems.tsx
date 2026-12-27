@@ -60,6 +60,9 @@ type Props = {
   computers: () => void;
   slack: () => void;
   health: () => void;
+  /** What the Assistant is asked about, and the way to choose it. */
+  chosen?: Problem;
+  choose?: (problem: Problem | undefined, name: string) => void;
 };
 
 /** The first line says what happened. The end of an output usually says why. */
@@ -131,6 +134,8 @@ function Row({
   computers,
   slack,
   health,
+  chosen,
+  choose,
 }: Props & { problem: Problem }) {
   const name = slackNames(names);
   const id = p.request ?? (p.number < 0 ? -p.number : undefined);
@@ -259,10 +264,34 @@ function Row({
     p.run ? "Run #" + p.run : "",
     p.hits > 1 ? p.hits + " times" : "",
   ].filter(Boolean);
+  const selected = chosen === p;
   return (
-    <article>
+    <article className={selected ? "chosen" : undefined}>
       <div>
-        <h3>{page ? <PageLink {...page}>{heading()}</PageLink> : heading()}</h3>
+        <h3>
+          {page ? (
+            <PageLink
+              {...page}
+              open={() => {
+                choose?.(p, heading());
+                page.open();
+              }}
+            >
+              {heading()}
+            </PageLink>
+          ) : choose ? (
+            <button
+              className="pick"
+              aria-pressed={selected}
+              title="Ask Assistant about this"
+              onClick={() => choose(selected ? undefined : p, heading())}
+            >
+              {heading()}
+            </button>
+          ) : (
+            heading()
+          )}
+        </h3>
         <p>
           {p.label && <b>{p.label}</b>}
           {p.label && what && " · "}

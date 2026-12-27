@@ -11,6 +11,7 @@ import {
   mkdirSync,
   mkdtempSync,
   readdirSync,
+  realpathSync,
   rmSync,
   writeFileSync,
 } from "node:fs";
@@ -436,6 +437,29 @@ test("a connected computer runs only allowed work and can be stopped", async (t)
   );
 });
 
+test("a computer keeps nothing of a job when its connection ends", async (t) => {
+  const api = await setup(t);
+  const computer = api.connect(api.origin, await api.invite(), "org/repo");
+  await api.start(1, "slow");
+  const job = await api.wait("start", () =>
+    api.folders().find((job) => existsSync(join(api.work, job, "pid"))),
+  );
+  // Claude Code keeps conversations by the folder that it runs in.
+  const source = realpathSync(join(api.work, job, "source"));
+  const history = join(
+    api.home,
+    ".claude/projects",
+    source.replace(/[^a-zA-Z0-9]/g, "-"),
+  );
+  mkdirSync(history, { recursive: true });
+  const exit = once(computer, "exit");
+  const [{ id }] = (await api.snapshot()).computers;
+  await api.json("computers", { id, remove: true });
+  await exit;
+  assert(!existsSync(history));
+  assert.deepEqual(api.folders(), []);
+});
+
 test("a computer says how and where it runs its jobs", async (t) => {
   const api = await setup(t);
   const program = api.connect(api.origin, await api.invite(), "org/repo");
@@ -472,13 +496,21 @@ for (const failedFirst of [false, true])
     api.connect(api.origin, await api.invite(), "org/repo");
     await api.wait(
       "missing program",
-      (_, s) => s.computers[0]?.info === "Install claude on this computer.",
+      (_, s) =>
+        s.computers[0]?.info === "Install claude or codex on this computer.",
     );
     if (failedFirst) {
+      // The job waits for it and says so.
       await api.start(1, "fix");
-      const run = await api.ended(1);
-      assert.equal(run.state, "Blocked");
-      assert.doesNotMatch(run.result, /\/login/);
+      await api.wait(
+        "reason",
+        (runs, s) =>
+          runs[0].state === "Queued" &&
+          /^Claude Code is not installed on .*Install it there/.test(
+            runs[0].result,
+          ) &&
+          s.problems.length === 1,
+      );
     }
     // It answers like a Claude Code without a sign-in.
     mkdirSync(tools);
@@ -495,8 +527,8 @@ for (const failedFirst of [false, true])
     );
     profile(tools + ":/usr/bin:/bin");
     await api.wait("check", (_, s) => /, 9\.9/.test(s.computers[0].info));
-    await api.start(2, "fix");
-    const run = await api.ended(2);
+    if (!failedFirst) await api.start(1, "fix");
+    const run = await api.ended(1);
     assert.equal(run.state, "Blocked");
     assert.match(
       run.result,
@@ -591,6 +623,7 @@ test("the server's own computer reports the same, also after an update", async (
   // Earlier versions have a table without the two columns.
   db("ALTER TABLE computers DROP COLUMN way");
   db("ALTER TABLE computers DROP COLUMN folder");
+  db("ALTER TABLE computers DROP COLUMN agents");
   await api.restart();
   assert.equal(await reported(), "Local folder|~/.mergeyard/work");
 });

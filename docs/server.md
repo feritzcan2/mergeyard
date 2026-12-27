@@ -40,7 +40,9 @@ Another proxy has to do the same: keep the host name with its port, set `X-Forwa
 
 ## Where jobs run
 
-Jobs run on [computers that you connect](computers.md). Add `--local` if they may also run on the server, with all rights of the user who installed it.
+Jobs run on the server itself, with [all rights of the user](computers.md#agents-have-full-access) who installed it. Install it as a separate user if that is too much. Git and Claude Code must be installed there, and that user signs in once with `claude`.
+
+You can also [connect other computers](computers.md). With more than one, choose the computer in each project's settings. If jobs should run only on connected computers, install with `--no-local`.
 
 ## Try it without a domain
 
@@ -48,12 +50,22 @@ To try a server without a domain, leave out the address. Run `ssh -N -L 8480:127
 
 ## Settings
 
-The settings are in `~/.config/mergeyard/server.env`: `MERGEYARD_ORIGIN` is the address, `MERGEYARD_LOCAL=1` lets jobs run on this machine, and `MERGEYARD_PORT` replaces port 8480. They apply after a restart of the service. The data is in `~/.local/share/mergeyard`.
+The settings are in `~/.config/mergeyard/server.env`: `MERGEYARD_ORIGIN` is the address, `MERGEYARD_LOCAL` is `1` if jobs run on this machine and `0` if not, and `MERGEYARD_PORT` replaces port 8480. They apply after a restart of the service. The data is in `~/.local/share/mergeyard`.
 
 ## Update
 
 Install the same version on the server and on every connected computer. Choose **Stop after active jobs** in Health first. Then run `./install.sh` from the new archive on each machine, without options. It keeps the role and the settings, and starts the server if it has stopped. Restart a connected computer with `systemctl --user restart mergeyard-connect`.
 
 The installer never interrupts work. If the server or a connected computer is still running, it continues with its own files, and the installer says how to change to the new version. `systemctl --user stop mergeyard` also waits for active jobs. When the server's machine shuts down, they stop at once and later start again from the beginning of their step.
+
+### Automatic updates
+
+```sh
+./install.sh --auto-update
+```
+
+The server then looks for a new [release](https://github.com/feritzcan2/mergeyard/releases) every five minutes. The sidebar shows it at once. It is installed at the first moment when no job is running, no agent is answering and nobody has changed anything on the page for five minutes. Queued work continues after it. If the new version does not start, the earlier one comes back with its data, and that release is not tried again. `journalctl --user -u mergeyard-update` shows what happened.
+
+Whoever can publish a release can then run programs on this machine, so it is off until you choose it. `--no-auto-update` turns it off again. To take releases from your own server, set `MERGEYARD_RELEASES` in the settings to the address of a folder with the archive and its `SHA256SUMS`. Connected computers do not update themselves yet. Update them as well when a release changes how they work with the server.
 
 If something does not start, see `journalctl --user -u mergeyard` or `-u mergeyard-connect`.

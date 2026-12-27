@@ -1,12 +1,8 @@
 import { useState } from "react";
 import { ModelFields, readModel, type DefaultAgent } from "./DefaultAgent";
-import {
-  agentProviders,
-  describeAgentModel,
-  efforts,
-  modelName,
-  type AgentModel,
-} from "./model";
+import { defaultAgent, type AgentModel } from "./model";
+import type { Computer } from "./Computers";
+import { AgentRuntime } from "./AgentRuntime";
 import { templates } from "./templates";
 import "./agents.css";
 
@@ -24,11 +20,15 @@ export type AgentProps = {
   agents: AgentRow[];
   /** The default agent. It fills in what an agent does not choose. */
   fallback?: DefaultAgent;
+  computers?: Computer[];
   /** Slack is connected. Its built-in agent exists only then. */
   slack?: boolean;
   busy: boolean;
   send: (path: string, data: unknown, done: () => void) => void;
   runs?: AgentRun[];
+  /** The agent that the Assistant is asked about, and the way to choose it. */
+  chosen?: string;
+  choose?: (name?: string) => void;
   projects?: { repo: string; workflow: number; graph: string | null }[];
 };
 type AgentRun = {
@@ -88,6 +88,7 @@ export function AgentEditor({
   agents,
   current,
   fallback,
+  computers,
   slack,
   busy,
   send,
@@ -110,12 +111,13 @@ export function AgentEditor({
   return (
     <form
       className="agentEdit"
+      // The row that opens it can be far below.
+      ref={(form) => form?.scrollIntoView({ block: "nearest" })}
       onSubmit={(e) => {
         e.preventDefault();
         const data = new FormData(e.currentTarget);
         const read = (key: string) => String(data.get(key) || "").trim();
         const agent: AgentConfig = {
-          provider: "claude",
           ...readModel(e.currentTarget),
           expertise: read("expertise"),
         };
@@ -165,7 +167,8 @@ export function AgentEditor({
       </label>
       <ModelFields
         saved={original}
-        inherit={fallback ?? { model: "default" }}
+        inherit={fallback ?? defaultAgent()}
+        computers={computers}
       />
       <label>
         Expertise
@@ -179,9 +182,8 @@ export function AgentEditor({
         />
       </label>
       <small>
-        Runs Claude Code with all its tools on the project’s computer, with that
-        user’s rights and Claude sign-in. What it may do on GitHub depends on
-        its step.
+        Works with all its tools on the project’s computer, with that user’s
+        rights and sign-in. What it may do on GitHub depends on its step.
       </small>
       <div className="buttons">
         <button className="primary" disabled={busy}>
@@ -216,21 +218,6 @@ function Bot() {
     </svg>
   );
 }
-function Burst() {
-  return (
-    <svg
-      className="agentBurst"
-      viewBox="0 0 24 24"
-      fill="none"
-      strokeWidth="2.45"
-      strokeLinecap="round"
-      aria-hidden="true"
-    >
-      <path d="M2.5 10 21 15M4 6l15 12M9 3l6 18m0-18L9 21M20 6 3.5 17M21 10 3 14" />
-    </svg>
-  );
-}
-
 export function Agents(props: AgentProps) {
   const [edit, set] = useState<AgentRow | "new" | null>(null);
   const count = props.agents.length;
@@ -260,6 +247,7 @@ export function Agents(props: AgentProps) {
           <span>Status</span>
           <span>Runtime</span>
           <span>Model</span>
+          <span>Reasoning</span>
           <span>Last active</span>
           <span className="agentRuns">Runs</span>
           <span />
@@ -272,44 +260,64 @@ export function Agents(props: AgentProps) {
         )}
         {props.agents.map((a) => {
           const c = config(a);
-          // What the agent will really use, with the default agent filled in.
-          const follows = !c.model || c.model === "default";
-          const used = {
-            ...c,
-            model: follows ? (props.fallback?.model ?? "default") : c.model,
-            effort: c.effort ?? props.fallback?.effort,
-          };
-          const model = describeAgentModel(used);
-          const shown =
-            [modelName(used.model), efforts[used.effort ?? ""]]
-              .filter(Boolean)
-              .join(" · ") || "—";
-          const runtime = agentProviders[c.provider ?? "claude"];
           const use = seen.get(a.name);
+          const chosen = props.chosen === a.name;
           return (
-            <li key={a.id}>
+            <li key={a.id} className={chosen ? "chosen" : undefined}>
               <div className="agentName">
                 <span className={tint(a.name)} aria-hidden="true">
                   <Bot />
                 </span>
                 <h3>
-                  {a.name}
+                  {props.choose ? (
+                    <button
+                      className="pick"
+                      aria-pressed={chosen}
+                      title="Ask Assistant about this agent"
+                      onClick={() =>
+                        props.choose?.(chosen ? undefined : a.name)
+                      }
+                    >
+                      {a.name}
+                    </button>
+                  ) : (
+                    a.name
+                  )}
                   <span> · v{a.version}</span>
                 </h3>
-                <p title={c.expertise}>{c.expertise}</p>
+                <button
+                  className="agentText"
+                  title={c.expertise}
+                  disabled={!!edit}
+                  onClick={() => set(a)}
+                >
+                  {c.expertise}
+                </button>
               </div>
               <span>
                 <b className={"agentStatus" + (use?.busy ? " on" : "")}>
                   {use?.busy ? "Working" : "Idle"}
                 </b>
               </span>
-              <span className="agentModel" title={model} aria-label={model}>
-                {c.provider !== "codex" && <Burst />}
-                {runtime}
-              </span>
-              <span title={follows ? "Follows the default agent" : c.model}>
-                {shown}
-              </span>
+              <AgentRuntime
+                name={a.name}
+                saved={c}
+                fallback={props.fallback ?? defaultAgent()}
+                computers={props.computers}
+                disabled={props.busy || !!edit}
+                save={(next) =>
+                  props.send(
+                    "agents",
+                    {
+                      id: a.id,
+                      name: a.name,
+                      version: a.version,
+                      agent: { ...next, expertise: c.expertise },
+                    },
+                    () => {},
+                  )
+                }
+              />
               <span>{use ? ago(use.last) : "—"}</span>
               <span className="agentRuns">{use?.runs ?? 0}</span>
               <div className="agentActions">

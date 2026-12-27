@@ -130,19 +130,6 @@
 .setup .subs + p {
   margin-top: 14px;
 }
-.setup dl {
-  display: grid;
-  grid-template-columns: auto 1fr;
-  gap: 6px 18px;
-  margin: 0 0 16px;
-}
-.setup dt {
-  color: var(--muted);
-}
-.setup dd {
-  margin: 0;
-  overflow-wrap: anywhere;
-}
 .setupButtons {
   display: flex;
   flex-wrap: wrap;
@@ -151,15 +138,6 @@
 }
 .setupButtons .primary {
   margin-left: auto;
-}
-@media (max-width: 480px) {
-  .setup dl {
-    grid-template-columns: 1fr;
-    gap: 2px;
-  }
-  .setup dd {
-    margin-bottom: 8px;
-  }
 }
 .setupRepos > button {
   justify-self: start;

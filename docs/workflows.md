@@ -22,27 +22,33 @@ Without a project, MergeYard opens the setup wizard. **Add project…** opens it
 - **Computer**: connect the computer that runs the project's work, or do it later.
 - **Agent**: choose the model and reasoning of the default agent. Every project shares it, so later projects do not ask again.
 
-Then the agent begins. It looks at the code, its checks and the open pull requests, asks a question or two and suggests a workflow. Press one of the answers it offers or write your own. The suggestion appears as a map and changes with what you say. No run starts before you apply it under **Review change**.
+Then the agent begins. It looks at the code, its checks and the open pull requests, asks a question or two and suggests a workflow. It covers pull requests and also merges to each main branch, with a check of the deployment where there is one. Press one of the answers it offers or write your own. The suggestion appears as a map and changes with what you say. No run starts before you select **Save workflow** below the map. The changes that the agent offers below it are optional.
 
-With the first project, the window shows only this conversation. The menu appears when the first workflow is saved, or earlier with **Set it up myself**, where you can also start from a template. After the first workflow is saved, MergeYard offers to test one of its steps on an open pull request. The test posts nothing to GitHub.
+With the first project, the window shows only this conversation. The menu appears when the first workflow is saved. If the agent cannot work, **Continue without the agent** opens the app without one, where you can start from a template. After the first workflow is saved, MergeYard offers to test one of its steps on an open pull request. The test posts nothing to GitHub.
 
-In the menu, the frame at the top holds the project you chose and the pages that show only this project: **Runs**, **Needs attention**, **Workflow** and **Settings**. MergeYard opens with the project you chose last. The list there also says how much needs attention in each project, and which ones run only what you start (**Manual**). **All projects** shows the runs and problems of every project together. **Workflow** and **Settings** then open for the project you chose last. Everything under **Server** is shared by all projects.
+In the menu, the frame at the top holds the project you chose and the pages that show only this project: **Workflow**, **Runs**, **Needs attention** and **Settings**. MergeYard opens with the workflow of the project you chose last. The list there also says how much needs attention in each project, and which ones run only what you start (**Manual**). **All projects** shows the runs and problems of every project together. **Workflow** and **Settings** then open for the project you chose last. Everything under **Server** is shared by all projects.
 
 ## Agents
 
 Agents, Assistant and Slack use the default agent. Change it under **Agents → Change default**, or give a single agent its own model and reasoning there. A change applies to the next conversation.
 
+MergeYard always shows the model and reasoning that an agent runs with. The models of Codex come from the connected computers. An agent that changes to Codex without a model gets the one that Codex uses there, and it stays with it until someone changes it. When the default agent changes to another program, agents that followed it keep the model that they had.
+
+Assistant can have its own choice too: open the model below its message field. It applies in every project from the next message on, and Slack and the agents keep theirs. **Use default agent** returns to the default.
+
 MergeYard comes with six shared agents: Code reviewer, QA tester, Security reviewer, Software engineer, Documentation writer and Delivery lead. They follow the default agent. Edit or remove them under **Agents** like your own. A removed one does not come back by itself, but **New agent** then offers it as a template.
 
 ## Design a workflow with Assistant
 
-Open the project's **Workflow** and describe the trigger, the steps and where Yes and No lead. Select **Discuss this step** to focus a request. You can refine an unsaved workflow over several messages. Then choose **Review change** to inspect and confirm the full proposal.
+Open the project's **Workflow** and describe the trigger, the steps and where Yes and No lead on the line below the map. The conversation opens above that line, and **Conversation** closes and opens it. The same line is on every other page. It follows the project of the page, and on the page of a run it asks about that run. An entry of **Needs attention**, a step of the map or an agent that you select is what your next message is about, until you take it off the line. Select a step to see its details beside the map, and **Discuss this step** to focus a request. You can refine an unsaved workflow over several messages. The proposal is drawn as a draft of the map. Select a step to read its full instructions. In a saved workflow, the cards say which steps are new or changed. What the map cannot show, such as automation that starts, is listed beside **Save workflow** below it.
 
-Assistant is a Claude Code on the project's computer that can also read MergeYard and propose changes. Names, the selected step and pending suggestions are resolved locally. Keep credentials out of messages.
+A change without a map, such as a new agent, a Slack channel or a project setting, opens under **Review change** instead.
+
+Assistant runs on the project's computer, with the default agent unless you chose another model below the message field. It can also read MergeYard and propose changes. Names, the selected step and pending suggestions are resolved locally. Keep credentials out of messages.
 
 Changes to a shared agent or a saved step reach every linked workflow. Running jobs keep their original definitions. A pending suggestion stays available on that device for 30 minutes of inactivity or until the service restarts.
 
-The conversation itself is saved for each device and scope, up to the last 100 exchanges, until 30 days pass without a new one. **New chat** deletes it. Each message starts a new Claude Code with up to six recent exchanges of the conversation. While it works, the chat shows its commands, tool calls and notes. They are deleted when the turn ends.
+The conversation itself is saved for each device and scope, up to the last 100 exchanges, until 30 days pass without a new one. **New chat** deletes it, and first stops an answer that is still in progress. Each message starts a new conversation of the agent with up to six recent exchanges of the conversation. While it works, the chat shows its commands, tool calls and notes. They are deleted when the turn ends.
 
 ## Steps that write code
 
@@ -100,13 +106,13 @@ Set up Slack under **Server → Slack**. It creates the Slack app with its permi
 
 ### Messages to the author of a pull request
 
-A Slack step of a pull request sends a direct message to the author. Nobody has to enter who that is. The first message to somebody waits while the agent **People finder** looks for them in Slack. It comes with the connection to Slack and is an ordinary agent, so you can change its model and instructions under **Agents**, or choose another one under **Slack → Notification recipients**. It runs on the project's computer and uses the access to Slack that Claude Code has there. Without such access it still has the list of members and their names.
+A Slack step of a pull request sends a direct message to the author. Nobody has to enter who that is. The first message to somebody waits while the agent **People finder** looks for them in Slack. It comes with the connection to Slack and is an ordinary agent, so you can change its model and instructions under **Agents**, or choose another one under **Slack → Notification recipients**. It runs on the project's computer and uses the access to Slack that its program has there. Without such access it still has the list of members and their names.
 
 It links a person only with proof: the same e-mail address, a Slack profile that names the GitHub user, or a full name that nobody else has. The link counts for every project. If the agent is not certain, no message is sent, the workflow goes on, and **Needs attention** offers the people it could be. The same person is searched again after a week, or when you choose **Look again** under **Notification recipients**. Unlink a wrong person there, and the agent does not choose them again.
 
 ### Requests in a channel
 
-A linked channel has an agent, a Claude Code on the project's computer. With **Give the agent this project’s code** it also gets a copy of the default branch. Everyone who can ask in the channel can then make it work with that computer's rights. **Runs** lists every request, and **From Slack** shows only them. Open one to read the thread and each step that the agent took for an answer.
+A linked channel has an agent, the default agent on the project's computer. With **Give the agent this project’s code** it also gets a copy of the default branch. Everyone who can ask in the channel can then make it work with that computer's rights. **Runs** lists every request, and **From Slack** shows only them. Open one to read the thread and each step that the agent took for an answer.
 
 The channel adds a path to the project's **Workflow** map. **Define** is the channel agent, which settles the request with the people in the thread. **Approve** asks the channel's approvers under the definition. Every step type of the other paths can follow or go between them. Add them by asking Assistant, for example "after the approval an agent writes the code, runs the tests and opens a draft PR". Without automation, a request ends with its approval.
 

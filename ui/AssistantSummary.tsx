@@ -1,5 +1,5 @@
 import { answers } from "./steps";
-import { mergeTriggers, WorkflowMap } from "./WorkflowMap";
+import { WorkflowMap } from "./WorkflowMap";
 import { describeAgentModel } from "./model";
 import type { Impact } from "./LibraryImpact";
 import type { SubflowChange } from "./Shared";
@@ -28,7 +28,7 @@ export type AssistantChange =
   | { kind: "project"; operation: Operation };
 
 // An omitted route inside a parallel branch returns to its innermost join.
-function destinations(steps: Step[], subflow: boolean) {
+function destinations(steps: Step[]) {
   const byId = new Map(steps.map((step) => [step.id, step]));
   const joins = new Map<string, string>();
   const name = (id?: string | null) =>
@@ -64,22 +64,18 @@ function destinations(steps: Step[], subflow: boolean) {
         ? "Join at " + name(join)
         : id
           ? name(id)
-          : subflow
-            ? "Exit to caller"
-            : "End";
+          : "Exit to caller";
     if (step.type === "notify" && !join && !step.yes) return "Ends here";
     if (["wait", "define", "notify"].includes(step.type))
       return "Next → " + next(step.yes);
     if (!step.yes && !step.no)
       return join
         ? "Join at " + name(join)
-        : subflow
-          ? "Return " +
+        : "Return " +
             answers(step).yes +
             " or " +
             answers(step).no +
-            " to the calling workflow"
-          : "Ends here";
+            " to the calling workflow";
     const { yes, no } = answers(step);
     return yes + " → " + next(step.yes) + " · " + no + " → " + next(step.no);
   }
@@ -196,7 +192,7 @@ export function AssistantSummary({
   impact,
   agentOf,
 }: {
-  change: AssistantChange | SubflowChange;
+  change: Extract<AssistantChange, { kind: "project" }> | SubflowChange;
   impact: Impact;
   agentOf: (id: string) => Step["identity"];
 }) {
@@ -221,7 +217,7 @@ export function AssistantSummary({
       ? { ...step, identity: agentOf(step.actor) }
       : step,
   );
-  const { name, routes } = destinations(steps, change.kind === "subflow");
+  const { name, routes } = destinations(steps);
   const summary = (s: Step, i: number) => (
     <div className="proposalStep" key={s.id}>
       <strong>
@@ -298,62 +294,41 @@ export function AssistantSummary({
       <small>{routes(s)}</small>
     </div>
   );
-  if (change.kind === "subflow") {
-    return (
-      <>
-        <p>
-          This shared subflow has no trigger of its own. A workflow calls it at
-          “{name(entry)}” and chooses where each exit leads.
-        </p>
-        {impact.projects.length > 0 && (
-          <p>
-            Linked workflows ·{" "}
-            {impact.projects.map((p) => p.repo + " v" + p.version).join(", ")}
-          </p>
-        )}
-        <WorkflowMap
-          subflow={change.name}
-          graph={{ entry, steps }}
-          version={change.version}
-          runs={[]}
-          denied={() => ""}
-          selectRun={() => {}}
-          detail={(step) => (
-            <div
-              key={step.id}
-              ref={revealStep}
-              className="wfDetail"
-              aria-label="Subflow step details"
-              role="group"
-            >
-              {summary(step, steps.indexOf(step))}
-            </div>
-          )}
-        />
-        <details open>
-          <summary>All step settings</summary>
-          {steps.map(summary)}
-        </details>
-      </>
-    );
-  }
-  const merges = mergeTriggers(change.flow);
   return (
     <>
-      <b>Proposed workflow v{change.version + 1}</b>
-      <Fields fields={impact.fields} />
-      {flow.slack && <p>Slack request · {name(flow.slack)}</p>}
-      <p>Pull request · {entry ? name(entry) : "Off"}</p>
-      {merges.length === 0 ? (
-        <p>After merge · Off</p>
-      ) : (
-        merges.map((m) => (
-          <p key={m.branch}>
-            After merge · {m.branch} → {name(m.entry)}
-          </p>
-        ))
+      <p>
+        This shared subflow has no trigger of its own. A workflow calls it at “
+        {name(entry)}” and chooses where each exit leads.
+      </p>
+      {impact.projects.length > 0 && (
+        <p>
+          Linked workflows ·{" "}
+          {impact.projects.map((p) => p.repo + " v" + p.version).join(", ")}
+        </p>
       )}
-      {steps.map(summary)}
+      <WorkflowMap
+        subflow={change.name}
+        graph={{ entry, steps }}
+        version={change.version}
+        runs={[]}
+        denied={() => ""}
+        selectRun={() => {}}
+        detail={(step) => (
+          <div
+            key={step.id}
+            ref={revealStep}
+            className="wfDetail"
+            aria-label="Subflow step details"
+            role="group"
+          >
+            {summary(step, steps.indexOf(step))}
+          </div>
+        )}
+      />
+      <details open>
+        <summary>All step settings</summary>
+        {steps.map(summary)}
+      </details>
     </>
   );
 }

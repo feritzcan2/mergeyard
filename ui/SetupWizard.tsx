@@ -2,7 +2,6 @@ import { useEffect, useId, useRef, useState } from "react";
 import type { Snapshot } from "./app";
 import { computerOf, ConnectComputer, isOnline } from "./Computers";
 import { DefaultAgentFields, readModel } from "./DefaultAgent";
-import { describeAgentModel } from "./model";
 import { repositorySlug } from "./repository";
 import { githubService } from "./GitHub";
 import { ConnectionRow } from "./ServerConnections";
@@ -22,9 +21,11 @@ type Send = (
   failed?: (reason: string) => void,
 ) => Promise<void>;
 
-const steps = ["Project", "Computer", "Agent"];
+// The conversation about the workflow follows on a page of its own.
+const steps = ["Project", "Computer", "Agent", "Workflow"];
 const GITHUB = "MERGEYARD_GITHUB_TOKEN";
-/** Adds a project: its name and repository, the computer it runs on, then its agent. */
+/** Adds a project: its name and repository, the computer it runs on, then its
+ *  agent. The agent goes on from there. */
 export function SetupWizard({
   snapshot,
   repo: saved,
@@ -59,7 +60,6 @@ export function SetupWizard({
   const [listed, setListed] = useState<Repository[]>([]);
   const [error, setError] = useState("");
   const [later, setLater] = useState(false);
-  const [change, setChange] = useState(false);
   const heading = useRef<HTMLHeadingElement>(null);
 
   const project = projects.find((p) => p.repo === saved);
@@ -68,18 +68,15 @@ export function SetupWizard({
   const ready = !!computer && isOnline(snapshot, computer.id);
   // Every project shares the default agent, so only the first setup asks.
   const agent = snapshot.defaultAgent?.[0];
-  const step = !saved
-    ? 0
-    : !ready && !later
-      ? 1
-      : !agent || change || !ready
-        ? 2
-        : 3;
+  const step = !saved ? 0 : !ready && !later ? 1 : !agent || !ready ? 2 : 3;
   const shown = useRef(step);
   useEffect(() => {
     if (shown.current === step) return;
     shown.current = step;
     heading.current?.focus();
+  }, [step]);
+  useEffect(() => {
+    if (step === 3 && saved) showFlow(saved);
   }, [step]);
   // An app that is not installed yet still needs its row on this page.
   const installed = snapshot.connectionChecks?.app?.state === "ok";
@@ -113,8 +110,6 @@ export function SetupWizard({
   const service = (
     <Service snapshot={snapshot} refresh={refresh} signedOut={signedOut} />
   );
-  const title = project?.name || saved || name.trim();
-
   return (
     <section className="setup" aria-label="Project setup">
       <ol className="setupSteps">
@@ -235,8 +230,7 @@ export function SetupWizard({
             Choose the default agent
           </h1>
           <p>
-            It does the work of this project with the Claude sign-in of its
-            computer.
+            It does the work of this project with the sign-in of its computer.
           </p>
           <form
             id={id}
@@ -247,7 +241,6 @@ export function SetupWizard({
                 "agents/default",
                 readModel(e.currentTarget),
                 () => {
-                  setChange(false);
                   if (!ready) open(saved);
                 },
                 undefined,
@@ -255,27 +248,8 @@ export function SetupWizard({
               );
             }}
           >
-            <DefaultAgentFields saved={agent} />
+            <DefaultAgentFields saved={agent} computers={snapshot.computers} />
           </form>
-        </>
-      )}
-
-      {step === 3 && computer && agent && (
-        <>
-          <h1 ref={heading} tabIndex={-1}>
-            {title} is ready
-          </h1>
-          <p>
-            {project?.workflow
-              ? "Its workflow says what happens with a pull request."
-              : "Next it needs a workflow, which says what happens with a pull request. Start from a template or describe it."}
-          </p>
-          <dl>
-            <dt>Computer</dt>
-            <dd>{computer.name}</dd>
-            <dt>Default agent</dt>
-            <dd>{describeAgentModel(agent)}</dd>
-          </dl>
         </>
       )}
 
@@ -291,27 +265,10 @@ export function SetupWizard({
             Do this later
           </button>
         )}
-        {step === 2 && change && (
-          <button disabled={busy} onClick={() => setChange(false)}>
-            Cancel
+        {(step === 0 || step === 2) && (
+          <button className="primary" form={id} disabled={busy}>
+            {step === 0 ? "Create project" : "Save agent"}
           </button>
-        )}
-        {step === 3 && (
-          <button onClick={() => setChange(true)}>Change agent</button>
-        )}
-        {step === 3 && saved && (
-          <button onClick={() => open(saved)}>Project settings</button>
-        )}
-        {step === 3 && saved ? (
-          <button className="primary" onClick={() => showFlow(saved)}>
-            {project?.workflow ? "Open workflow" : "Create workflow"}
-          </button>
-        ) : (
-          step !== 1 && (
-            <button className="primary" form={id} disabled={busy}>
-              {step === 0 ? "Create project" : "Save agent"}
-            </button>
-          )
         )}
       </div>
     </section>

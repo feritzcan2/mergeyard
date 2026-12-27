@@ -12,7 +12,13 @@ node --test tests/browser.mjs tests/*-browser.mjs tests/tabs.mjs
 pnpm build
 ```
 
-The browser tests use the installed Chrome. `tests/computers.test.mjs` and `tests/flow.test.mjs` run the installed Claude Code against a local model, without a sign-in. They are skipped where it is missing.
+The browser tests use the installed Chrome. `tests/computers.test.mjs` and `tests/flow.test.mjs` run the installed Claude Code against a local model, without a sign-in. `tests/codex.test.mjs` does the same with the installed Codex. They are skipped where it is missing.
+
+## Add another agent
+
+Each agent has one file in `src/computers/agents/`. It starts the program for one turn, continues its conversation in the next one, turns its output into the events of `Progress`, recognizes a missing sign-in and removes the conversation with the job. Where the program can list its models, it reports them too. Add it to `PROGRAMS`, `run`, `models` and `forget` in `src/computers/agents.rs`, to `Provider` and `fill` in `src/agents.rs`, and to `ui/model.ts` and `ui/ProviderMark.tsx`. The rest of the server does not change.
+
+A computer says in its answer to `Check` which agents it has. The server never sends an agent to a program that did not name it, and still gives an earlier program Claude Code with `Op::Claude`.
 
 ## Mac window test
 

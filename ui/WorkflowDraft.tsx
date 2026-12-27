@@ -1,4 +1,4 @@
-import type { ReactNode } from "react";
+import { useMemo, type ReactNode } from "react";
 import { describeAgentModel } from "./model";
 import {
   rulesText,
@@ -18,6 +18,10 @@ import "./workflow-draft.css";
 type Props = {
   flow: Graph;
   version: number;
+  /** What the draft changes, by the names of its steps. */
+  changes?: string[];
+  /** The workflow that the draft replaces. */
+  saved?: string | null;
   repo: string;
   /** How and where the project’s jobs run. */
   place: string;
@@ -26,6 +30,7 @@ type Props = {
   /** The agent that finds authors in Slack who are not linked yet. */
   finder?: string;
   discuss: (id: string, name: string, trigger: string) => void;
+  picked: (step?: Step, trigger?: string) => void;
 };
 
 const noProblem = () => "";
@@ -36,15 +41,32 @@ const noRun = () => {};
 export function WorkflowDraft({
   flow,
   version,
+  changes,
+  saved,
   repo,
   place,
   branch,
   finder,
   discuss,
+  picked,
 }: Props) {
   const byId = new Map(flow.steps.map((step) => [step.id, step]));
   const name = (id: string) => byId.get(id)?.name ?? "Unavailable step · " + id;
   const count = flow.steps.length;
+  const before = useMemo(
+    () =>
+      new Set(
+        saved ? (JSON.parse(saved) as Graph).steps.map((step) => step.id) : [],
+      ),
+    [saved],
+  );
+  // In a first workflow every step is new.
+  const mark = (step: Step) =>
+    version && changes?.includes(step.name)
+      ? before.has(step.id)
+        ? "Changed"
+        : "New"
+      : "";
 
   function links(step: Step, join?: string) {
     const end = join ? "Join at “" + name(join) + "”" : "Ends here";
@@ -127,7 +149,16 @@ export function WorkflowDraft({
               describeAgentModel(step.identity.config)
             : "No agent chosen"),
       ],
+      [
+        "Saved step",
+        step.origin &&
+          (step.origin.linked ? "Linked to " : "Copied from ") +
+            step.origin.name +
+            " · v" +
+            step.origin.version,
+      ],
       ["Runs on", ai && place],
+      ["Runs alone", step.exclusive && "On its computer"],
       [
         "Works on",
         (step.type === "read" || step.type === "define") &&
@@ -218,13 +249,12 @@ export function WorkflowDraft({
   return (
     <section className="wfDraft" aria-label={"Workflow draft for " + repo}>
       <div className="wfdNote" role="note">
-        <strong>Draft · not applied</strong>
+        <strong>Draft · not saved</strong>
         <span>
           {repo} · {count} {count === 1 ? "step" : "steps"}.{" "}
           {version
-            ? "Saved workflow v" + version + " is still the one in use."
-            : "This project has no saved workflow yet."}{" "}
-          No runs will start from this draft.
+            ? "Workflow v" + version + " stays in use until you save this one."
+            : "Nothing runs until you save it."}
         </span>
       </div>
       {count ? (
@@ -234,6 +264,8 @@ export function WorkflowDraft({
           runs={[]}
           denied={noProblem}
           detail={detail}
+          picked={picked}
+          mark={mark}
           selectRun={noRun}
           finder={finder}
           branch={branch}

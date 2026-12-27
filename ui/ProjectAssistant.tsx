@@ -1,11 +1,21 @@
 import { Steps, useEntries } from "./Activity";
 import { Markdown } from "./Markdown";
-import { useEffect, useId, useRef, useState } from "react";
+import {
+  useEffect,
+  useId,
+  useLayoutEffect,
+  useRef,
+  useState,
+  type ReactNode,
+} from "react";
 import "./project-assistant.css";
 import { slackLabel } from "./AssistantSummary";
+import { WorkflowNotes } from "./WorkflowNotes";
 
 import {
   SeparateApprovals,
+  approvalOf,
+  savedOnMap,
   subflowLabel,
   workflowDraft,
   type Applied,
@@ -14,8 +24,18 @@ import {
 } from "./Shared";
 export const WORKSPACE = "@workspace";
 export type AssistantPlan = Preview & { repo: string };
-export type Selection = { repo: string; name: string } & (
-  { step: string; version: number; trigger?: string } | { run: number }
+export type Selection = {
+  repo: string;
+  name: string;
+  /** It is only what the page shows. Nobody turned to the Assistant for it. */
+  seen?: boolean;
+} & (
+  | { step: string; version: number; trigger?: string }
+  | { run: number }
+  /** The code of an open problem, and the run or request it is about. */
+  | { problem: string; of: number | null; request: number | null }
+  /** The name of a shared agent. */
+  | { agent: string }
 );
 type Continuation = { repo: string; count: number };
 export type AssistantResult = {
@@ -23,7 +43,10 @@ export type AssistantResult = {
   reply: string;
   thread: string;
   preview?: AssistantPlan;
+  /** Without a message, the agent began by itself. */
   history?: { message: string; reply: string }[];
+  /** Short answers to the agent's last question. */
+  offers?: string[];
 };
 type Line = { from: "you" | "assistant" | "note"; text: string };
 
@@ -77,20 +100,39 @@ function describe({ change, impact }: ChangeDetail): string {
 }
 
 function summary(plan: AssistantPlan) {
-  const count = plan.groups?.[0]?.items.length ?? 1;
+  const count = approvalOf(plan).length;
   return count > 1 ? count + " changes" : describe(plan);
 }
 
-function PlanSummary({ plan }: { plan: AssistantPlan }) {
+type Content = (item: ChangeDetail, together: ChangeDetail[]) => ReactNode;
+
+function PlanSummary({
+  plan,
+  content,
+}: {
+  plan: AssistantPlan;
+  /** Beside its map a workflow is approved right here, with everything that is
+   *  saved together with it. */
+  content?: Content;
+}) {
   const groups = plan.groups ?? [];
-  const first = groups[0];
-  const items = first?.items ?? [plan];
+  const reason = groups[0]?.reason;
+  const items = approvalOf(plan);
   return (
     <>
       {items.length > 1 && <h3>Save {items.length} changes together</h3>}
-      {first?.reason && <strong className="paReason">{first.reason}</strong>}
+      {reason && !content && <strong className="paReason">{reason}</strong>}
       <ul>
         {items.map((item, index) => {
+          if (content && item.change.kind !== "workflow")
+            return (
+              <li key={index}>
+                <details>
+                  <summary>{describe(item)}</summary>
+                  {content(item, items)}
+                </details>
+              </li>
+            );
           if (
             (item.change.kind !== "workflow" &&
               item.change.kind !== "subflow") ||
@@ -106,13 +148,22 @@ function PlanSummary({ plan }: { plan: AssistantPlan }) {
                   : "Unsaved workflow"}{" "}
                 · {steps.length} {steps.length === 1 ? "step" : "steps"}
               </span>
-              <small>
-                {steps
-                  .slice(0, 4)
-                  .map((s) => s.name)
-                  .join(" · ")}
-                {steps.length > 4 && " · +" + (steps.length - 4)}
-              </small>
+              {content ? (
+                <WorkflowNotes
+                  flow={item.change.flow}
+                  version={item.change.version}
+                  impact={item.impact}
+                  reason={reason}
+                />
+              ) : (
+                <small>
+                  {steps
+                    .slice(0, 4)
+                    .map((s) => s.name)
+                    .join(" · ")}
+                  {steps.length > 4 && " · +" + (steps.length - 4)}
+                </small>
+              )}
             </li>
           );
         })}
@@ -122,15 +173,64 @@ function PlanSummary({ plan }: { plan: AssistantPlan }) {
   );
 }
 
-// Mount by device and scope. Reviews always go through the parent dialog.
+function AssistantIcon() {
+  return (
+    <svg
+      width="15"
+      height="15"
+      viewBox="0 0 16 16"
+      aria-hidden="true"
+      fill="none"
+      stroke="currentColor"
+      strokeWidth="1.25"
+      strokeLinejoin="round"
+    >
+      <path d="M3 2.5h10a1.5 1.5 0 0 1 1.5 1.5v6a1.5 1.5 0 0 1-1.5 1.5H7l-4 3v-3A1.5 1.5 0 0 1 1.5 10V4A1.5 1.5 0 0 1 3 2.5Z" />
+      <path d="M4.6 6h6.8M4.6 8.3h4.2" />
+    </svg>
+  );
+}
+
+// Mount by device and scope. A workflow is approved beside its map, everything
+// else in the dialog of the parent.
+const words = (focus: Selection) =>
+  "run" in focus
+    ? {
+        clear: "Clear run",
+        write: "Discuss run #" + focus.run + "…",
+        hint: "Ask about the recorded result, or request a retry or cancellation.",
+      }
+    : "problem" in focus
+      ? {
+          clear: "Clear problem",
+          write: "Ask why this happened or how to solve it…",
+          hint: "Ask why this needs attention and what solves it.",
+        }
+      : "agent" in focus
+        ? {
+            clear: "Clear agent",
+            write: "Discuss this agent…",
+            hint: "Ask what “" + focus.name + "” does, or describe a change.",
+          }
+        : {
+            clear: "Whole workflow",
+            write: "Discuss this step…",
+            hint: "Describe what “" + focus.name + "” should do differently.",
+          };
+
 export function ProjectAssistant({
   repo,
+  open,
+  docked,
+  onMapPage,
+  talking,
+  show,
   close,
   preview,
+  content,
   applied,
   focus,
   clear,
-  hidden,
   expired,
   changed,
   targets,
@@ -139,18 +239,44 @@ export function ProjectAssistant({
   onWorkflow,
   showDraft,
   keep,
+  begins,
+  alone,
+  leave,
+  name,
+  model,
 }: {
   repo: string;
+  /** The agent speaks first, as long as nothing was said here. */
+  begins: boolean;
+  /** Nothing else of the app is shown yet, so there is nothing to choose. */
+  alone: boolean;
+  /** Opens the rest of the app without a workflow. */
+  leave: () => void;
+  /** What people call the project. */
+  name: string;
+  /** Shows and changes what the messages run with. */
+  model: ReactNode;
+  /** The conversation is open, over the page. */
+  open: boolean;
+  /** The line to write in stays below the page while the conversation is
+   *  closed. */
+  docked: boolean;
+  /** The page is the workflow, which is what most messages there are about. */
+  onMapPage: boolean;
+  /** The conversation has the whole window, because there is no page yet. */
+  talking: boolean;
+  show: () => void;
   close: () => void;
   preview: (
     plan: Preview,
     applied: (status?: Applied | null) => void,
-    cancelled: () => void,
+    cancelled: (problem?: string) => void,
     conflict: (reason: string) => void,
   ) => void;
+  /** What a change saves, in full. */
+  content: Content;
   focus?: Selection;
   clear: () => void;
-  hidden: boolean;
   expired: () => void;
   changed: (plan?: AssistantPlan) => void;
   targets: string[];
@@ -177,7 +303,13 @@ export function ProjectAssistant({
     keep(needed);
   }, [needed, keep]);
   const [thread, setThread] = useState<string>();
+  const [offers, setOffers] = useState<string[]>([]);
+  // The agent began by itself. It does so once, and again only when asked to.
+  const [began, setBegan] = useState(false);
+  const [opening, setOpening] = useState(false);
+  const spoken = lines.some((line) => line.from !== "note");
   const draft = workflowDraft(plan);
+  const onMap = !!plan && savedOnMap(plan);
   const request = useRef<AbortController | undefined>(undefined);
   const space = repo === WORKSPACE;
   const endpoint = space
@@ -195,15 +327,54 @@ export function ProjectAssistant({
   const [unknown, setUnknown] = useState(false);
   const turn = useRef<string | undefined>(undefined);
   const message = useRef("");
+  const hidden = !open && !docked;
   const closed = useRef(hidden);
   closed.current = hidden;
   const mounted = useRef(true);
   const log = useRef<HTMLDivElement>(null);
-  const sent = useId();
   const field = useRef<HTMLTextAreaElement>(null);
+  const dock = useRef<HTMLElement>(null);
+  const toggle = useRef<HTMLButtonElement>(null);
+  const talk = useId();
+  const [tall, setTall] = useState(false);
+  // The line is there on every page. It takes the keyboard only when someone
+  // turns to it.
   useEffect(() => {
-    if (!hidden && !restoring) field.current?.focus();
-  }, [hidden, focus, restoring]);
+    if ((open || (focus && !focus.seen)) && !restoring) field.current?.focus();
+  }, [open, focus, restoring, opening]);
+  // The field grows with the message.
+  useLayoutEffect(() => {
+    const el = field.current;
+    if (!el) return;
+    el.style.height = "";
+    if (text && el.scrollHeight) el.style.height = el.scrollHeight + "px";
+  }, [text, hidden]);
+  // The top of the conversation stays in the window, however tall the plan and
+  // the message below it are.
+  useLayoutEffect(() => {
+    const el = dock.current;
+    if (!el || !open) return;
+    const measure = () =>
+      el.style.setProperty(
+        "--room",
+        Math.max(130, el.getBoundingClientRect().top - 68) + "px",
+      );
+    measure();
+    const observer = new ResizeObserver(measure);
+    observer.observe(el);
+    window.addEventListener("resize", measure);
+    return () => {
+      observer.disconnect();
+      window.removeEventListener("resize", measure);
+    };
+  }, [open]);
+  useEffect(() => {
+    if (!begins && opening) stop();
+    if (begins && open && !restoring && !unknown && !began && !spoken) {
+      setBegan(true);
+      if (!plan) void send("", true);
+    }
+  }, [begins, open, restoring, unknown]);
   useEffect(() => {
     mounted.current = true;
     void recover();
@@ -218,7 +389,7 @@ export function ProjectAssistant({
   }, []);
   useEffect(() => {
     if (log.current) log.current.scrollTop = log.current.scrollHeight;
-  }, [lines, pending, plan, error]);
+  }, [lines, pending, plan, error, open]);
   // New steps must not pull someone away from an earlier message.
   const follow = useRef(true);
   useEffect(() => {
@@ -254,13 +425,14 @@ export function ProjectAssistant({
       if (space) setContinuations(saved.continuations ?? []);
       const previous = saved.preview;
       setThread(saved.thread);
+      setOffers(saved.offers ?? []);
       setUnknown(false);
       // Keep local notes unless another conversation took over.
       const history = saved.history ?? [];
       if (history.length && saved.thread !== thread)
         setLines(
           history.flatMap(({ message, reply }): Line[] => [
-            { from: "you", text: message },
+            ...(message ? [{ from: "you", text: message } as const] : []),
             { from: "assistant", text: reply },
           ]),
         );
@@ -302,17 +474,22 @@ export function ProjectAssistant({
   function returnMessage() {
     setText((draft) => draft || message.current);
   }
-  async function send() {
-    const sending = text.trim();
-    if (!sending || restoring || unknown || pending || reviewing) return;
+  /** Sends a message, or lets the agent begin without one. */
+  async function send(sending = text.trim(), begin = false) {
+    if (!sending !== begin || restoring || unknown || pending || reviewing)
+      return;
     request.current?.abort();
     const controller = new AbortController();
     request.current = controller;
     message.current = sending;
-    setText("");
+    if (sending === text.trim()) setText("");
     setError("");
     setPending(true);
-    setLines((all) => [...all, { from: "you", text: sending }]);
+    setOpening(begin);
+    if (!begin) {
+      setLines((all) => [...all, { from: "you", text: sending }]);
+      show();
+    }
     turn.current = crypto.randomUUID();
     let conflict = false;
     let failure = "";
@@ -324,6 +501,7 @@ export function ProjectAssistant({
         headers: { "Content-Type": "application/json" },
         body: JSON.stringify({
           message: sending,
+          start: begin ? navigator.language || "en" : undefined,
           turn: turn.current,
           thread,
           prior: plan?.id,
@@ -331,7 +509,14 @@ export function ProjectAssistant({
             focus && "step" in focus
               ? { step: focus.step, version: focus.version }
               : undefined,
-          run: focus && "run" in focus ? focus.run : undefined,
+          run:
+            focus && "run" in focus
+              ? focus.run
+              : focus && "problem" in focus
+                ? (focus.of ?? undefined)
+                : undefined,
+          problem: focus && "problem" in focus ? focus.problem : undefined,
+          agent: focus && "agent" in focus ? focus.agent : undefined,
         }),
         signal: controller.signal,
       });
@@ -366,9 +551,10 @@ export function ProjectAssistant({
       return;
     request.current = undefined;
     setPending(false);
+    setOpening(false);
     turn.current = undefined;
     if (!result) {
-      setLines((all) => all.slice(0, -1));
+      if (!begin) setLines((all) => all.slice(0, -1));
       returnMessage();
       setError(failure);
       if (conflict) {
@@ -379,6 +565,7 @@ export function ProjectAssistant({
       return;
     }
     setThread(result.thread);
+    setOffers(result.offers ?? []);
     setLines((all) => [...all, { from: "assistant", text: result.reply }]);
     const next = result.preview;
     if (next && typeof next === "object") {
@@ -394,12 +581,13 @@ export function ProjectAssistant({
     request.current?.abort();
     request.current = undefined;
     setPending(false);
+    setOpening(false);
     const stopped = turn.current;
     turn.current = undefined;
     void recover(stopped);
   }
   async function reset(newChat: boolean) {
-    if (pending || reviewing || restoring) return;
+    if ((pending && !newChat) || reviewing || restoring) return;
     if (
       newChat &&
       plan &&
@@ -408,14 +596,38 @@ export function ProjectAssistant({
       )
     )
       return;
+    const running = turn.current;
+    turn.current = undefined;
+    request.current?.abort();
     const controller = new AbortController();
     request.current = controller;
+    setPending(false);
+    setOpening(false);
     restore(true);
     setError("");
-    const updates: [string, object][] = [];
-    if (plan) updates.push(["/api/v1/changes/discard", { repo, id: plan.id }]);
-    if (newChat && thread) updates.push([endpoint + "/stop", { thread }]);
     try {
+      let current = { thread, plan };
+      if (running) {
+        // The request may have begun the conversation or changed the plan.
+        const response = await fetch(endpoint + "/stop", {
+          ...post({ turn: running }),
+          signal: controller.signal,
+        });
+        if (!mounted.current || request.current !== controller) return;
+        if (response.status === 401) return expired();
+        if (!response.ok) throw Error();
+        const saved: Partial<AssistantResult> = await response.json();
+        if (!mounted.current || request.current !== controller) return;
+        current = { thread: saved.thread, plan: saved.preview ?? undefined };
+      }
+      const updates: [string, object][] = [];
+      if (current.plan)
+        updates.push([
+          "/api/v1/changes/discard",
+          { repo, id: current.plan.id },
+        ]);
+      if (newChat && current.thread)
+        updates.push([endpoint + "/stop", { thread: current.thread }]);
       for (const [url, body] of updates) {
         const response = await fetch(url, {
           ...post(body),
@@ -426,6 +638,7 @@ export function ProjectAssistant({
         if (!response.ok) throw Error();
       }
       setPlan(undefined);
+      setOffers([]);
       clear();
       if (newChat) {
         setThread(undefined);
@@ -445,7 +658,7 @@ export function ProjectAssistant({
           ? "Could not start a new chat. Check this conversation and try again."
           : "Could not discard the plan. Try again.",
       );
-      void recover();
+      void recover(running);
     } finally {
       if (mounted.current && request.current === controller) {
         request.current = undefined;
@@ -461,6 +674,7 @@ export function ProjectAssistant({
         if (!mounted.current) return;
         applied();
         setReviewing(false);
+        setOffers([]);
         if (
           space &&
           status?.createdProject &&
@@ -484,8 +698,10 @@ export function ProjectAssistant({
           { from: "note", text: summary(current) + " · Applied" },
         ]);
       },
-      () => {
-        if (mounted.current) setReviewing(false);
+      (problem = "") => {
+        if (!mounted.current) return;
+        setReviewing(false);
+        setError(problem);
       },
       (reason) => {
         if (!mounted.current) return;
@@ -496,143 +712,278 @@ export function ProjectAssistant({
       },
     );
   }
+  /** The line stays on the page, so the keyboard stays with it. */
+  function shut() {
+    close();
+    if (docked) toggle.current?.focus();
+  }
+  const said = lines.filter((line) => line.from !== "note").length;
+  // Both are in the conversation, or on the line while it is closed.
+  const working = pending && (
+    <p className="paNote" role="status">
+      Working…
+    </p>
+  );
+  const trouble = error && <p role="alert">{error}</p>;
   return (
     <section
+      ref={dock}
       hidden={hidden}
       className="assistant"
       aria-label={space ? "Workspace assistant" : "Assistant for " + repo}
+      onKeyDown={(event) => {
+        if (
+          event.key !== "Escape" ||
+          !open ||
+          talking ||
+          event.defaultPrevented ||
+          event.nativeEvent.isComposing
+        )
+          return;
+        event.preventDefault();
+        shut();
+      }}
     >
-      <div className="paHead">
-        <div>
-          <h2>Assistant</h2>
-          <select
-            aria-label="Assistant scope"
-            value={repo}
-            title={space ? "Workspace" : repo}
-            disabled={reviewing}
-            onChange={(event) => choose(event.target.value)}
-          >
-            <option value={WORKSPACE}>Workspace</option>
-            {targets.map((name) => (
-              <option key={name} value={name}>
-                {name}
-              </option>
-            ))}
-          </select>
-        </div>
-        <button
-          className="paNew"
-          disabled={
-            pending ||
-            reviewing ||
-            restoring ||
-            (!thread && !plan && !lines.length && !text && !focus)
-          }
-          onClick={() => reset(true)}
-        >
-          New chat
-        </button>
-        <button aria-label="Close assistant" onClick={close}>
-          <svg
-            aria-hidden="true"
-            viewBox="0 0 24 24"
-            fill="none"
-            stroke="currentColor"
-            strokeWidth="1.7"
-            strokeLinecap="round"
-          >
-            <path d="M6 6l12 12M18 6L6 18" />
-          </svg>
-        </button>
-      </div>
       <div
-        className="paLog"
-        ref={log}
-        role="log"
-        aria-label="Conversation"
-        tabIndex={0}
-        onScroll={(e) => {
-          const el = e.currentTarget;
-          follow.current =
-            el.scrollHeight - el.scrollTop - el.clientHeight < 24;
-        }}
+        id={talk}
+        className={"paTalk" + (tall ? " paTall" : "")}
+        hidden={!open}
       >
-        {space &&
-          continuations.map((item) => (
-            <div key={item.repo} className="paResume">
-              <small>
-                {item.count} {item.count === 1 ? "change" : "changes"} waiting
-                for review
-              </small>
-              <button
-                type="button"
-                disabled={pending || reviewing}
-                onClick={() => choose(item.repo)}
+        {!alone && (
+          <div className="paHead">
+            <h2>Assistant</h2>
+            <select
+              aria-label="Assistant scope"
+              value={repo}
+              title={space ? "Workspace" : repo}
+              disabled={reviewing}
+              onChange={(event) => choose(event.target.value)}
+            >
+              <option value={WORKSPACE}>Workspace</option>
+              {targets.map((name) => (
+                <option key={name} value={name}>
+                  {name}
+                </option>
+              ))}
+            </select>
+            <button
+              className="paNew"
+              disabled={
+                reviewing ||
+                restoring ||
+                (!pending &&
+                  !thread &&
+                  !plan &&
+                  !lines.length &&
+                  !text &&
+                  !focus)
+              }
+              title={pending ? "Stop and start a new chat" : undefined}
+              onClick={() => reset(true)}
+            >
+              <svg
+                aria-hidden="true"
+                viewBox="0 0 24 24"
+                fill="none"
+                stroke="currentColor"
+                strokeWidth="1.7"
+                strokeLinecap="round"
               >
-                Continue in {item.repo}
-              </button>
-            </div>
-          ))}
-        {thread && !lines.length && (
-          <p className="paNote">Continuing your recent chat in this scope.</p>
-        )}
-        {!lines.length && (
-          <p className="paHint">
-            {space
-              ? "Describe a project, its agents and when the workflow should run. Review the whole plan before saving."
-              : focus && "run" in focus
-                ? "Ask about the recorded result, or request a retry or cancellation."
-                : focus
-                  ? "Describe what “" + focus.name + "” should do differently."
-                  : "Describe when the workflow should start and what each step should do. You can refine a suggestion before applying it."}
-          </p>
-        )}
-        {lines.map((line, n) =>
-          line.from === "note" ? (
-            <p key={n} className="paNote">
-              {line.text}
-            </p>
-          ) : (
-            <div key={n} className={"paLine pa-" + line.from}>
-              <h3>{line.from === "you" ? "You" : "Assistant"}</h3>
-              {line.from === "you" ? (
-                <p>{line.text}</p>
-              ) : (
-                <Markdown text={line.text} />
-              )}
-            </div>
-          ),
-        )}
-        {pending && steps.length > 0 && (
-          <div
-            className="paSteps"
-            role="group"
-            aria-label="Assistant activity"
-            aria-live="off"
-          >
-            <Steps entries={steps} active />
+                <path d="M12 5v14M5 12h14" />
+              </svg>
+              New chat
+            </button>
+            <button
+              aria-label={tall ? "Shrink conversation" : "Enlarge conversation"}
+              title={tall ? "Shrink conversation" : "Enlarge conversation"}
+              onClick={() => setTall(!tall)}
+            >
+              <svg
+                aria-hidden="true"
+                viewBox="0 0 24 24"
+                fill="none"
+                stroke="currentColor"
+                strokeWidth="1.7"
+                strokeLinecap="round"
+                strokeLinejoin="round"
+              >
+                <path
+                  d={
+                    tall
+                      ? "M19 5l-6 6M13 6v5h5M5 19l6-6M6 13h5v5"
+                      : "M13 11l6-6M14 5h5v5M11 13l-6 6M5 14v5h5"
+                  }
+                />
+              </svg>
+            </button>
+            <button aria-label="Close assistant" onClick={shut}>
+              <svg
+                aria-hidden="true"
+                viewBox="0 0 24 24"
+                fill="none"
+                stroke="currentColor"
+                strokeWidth="1.7"
+                strokeLinecap="round"
+              >
+                <path d="M6 6l12 12M18 6L6 18" />
+              </svg>
+            </button>
           </div>
         )}
-        {pending && (
-          <p className="paNote" role="status">
-            Working…
-          </p>
-        )}
-        {plan && !pending && !restoring && (
-          <div className="paPlan" role="group" aria-label="Proposed plan">
-            <PlanSummary plan={plan} />
-            <button
-              className="primary"
-              disabled={reviewing}
-              onClick={() => review(plan)}
+        <div
+          className="paLog"
+          ref={log}
+          role="log"
+          aria-label="Conversation"
+          tabIndex={0}
+          onScroll={(e) => {
+            const el = e.currentTarget;
+            follow.current =
+              el.scrollHeight - el.scrollTop - el.clientHeight < 24;
+          }}
+        >
+          {space &&
+            continuations.map((item) => (
+              <div key={item.repo} className="paResume">
+                <small>
+                  {item.count} {item.count === 1 ? "change" : "changes"} waiting
+                  for review
+                </small>
+                <button
+                  type="button"
+                  disabled={pending || reviewing}
+                  onClick={() => choose(item.repo)}
+                >
+                  Continue in {item.repo}
+                </button>
+              </div>
+            ))}
+          {thread && !lines.length && !begins && (
+            <p className="paNote">Continuing your recent chat in this scope.</p>
+          )}
+          {opening && (
+            <div className="paOpening">
+              {alone && <h1>Getting to know {name}</h1>}
+              <p>
+                The agent looks at the code and the pull requests first. Then it
+                suggests how to begin.
+              </p>
+            </div>
+          )}
+          {!lines.length && !opening && (!begins || (began && !error)) && (
+            <p className="paHint">
+              {focus
+                ? words(focus).hint
+                : space
+                  ? "Describe a project, its agents and when the workflow should run. Review the whole plan before saving."
+                  : "Describe when the workflow should start and what each step should do. You can refine a suggestion before applying it."}
+            </p>
+          )}
+          {lines.map((line, n) =>
+            line.from === "note" ? (
+              <p key={n} className="paNote">
+                {line.text}
+              </p>
+            ) : (
+              <div key={n} className={"paLine pa-" + line.from}>
+                <h3>{line.from === "you" ? "You" : "Assistant"}</h3>
+                {line.from === "you" ? (
+                  <p>{line.text}</p>
+                ) : (
+                  <Markdown text={line.text} />
+                )}
+              </div>
+            ),
+          )}
+          {pending && steps.length > 0 && (
+            <div
+              className="paSteps"
+              role="group"
+              aria-label="Assistant activity"
+              aria-live="off"
             >
-              {(plan.groups?.[0]?.items.length ?? 1) > 1
-                ? "Review plan"
-                : "Review change"}
-            </button>
-            {draft && (
+              <Steps entries={steps} active />
+            </div>
+          )}
+          {open && working}
+          {offers.length > 0 &&
+            !pending &&
+            !restoring &&
+            lines.at(-1)?.from === "assistant" && (
+              <div
+                className="paOffers"
+                role="group"
+                aria-label={plan ? "Optional changes" : "Suggested answers"}
+              >
+                {/* The plan below is complete without them. */}
+                {plan && <p className="paNote">You can change it first:</p>}
+                {offers.map((offer) => (
+                  <button
+                    key={offer}
+                    disabled={reviewing || unknown}
+                    onClick={() => void send(offer)}
+                  >
+                    {offer}
+                  </button>
+                ))}
+              </div>
+            )}
+          {open && trouble}
+          {alone && opening && <button onClick={stop}>Stop</button>}
+          {begins &&
+            began &&
+            !spoken &&
+            !pending &&
+            !restoring &&
+            !unknown &&
+            !plan && (
+              <button onClick={() => void send("", true)}>
+                Let the agent begin
+              </button>
+            )}
+          {/* Nobody is locked in when the agent cannot work here. */}
+          {alone && error && !pending && (
+            <button onClick={leave}>Continue without the agent</button>
+          )}
+        </div>
+      </div>
+      {!open && (working || trouble) && (
+        <div className="paState">
+          {working}
+          {trouble}
+        </div>
+      )}
+      {plan && !pending && !restoring && (
+        <div className="paPlan" role="group" aria-label="Proposed plan">
+          <div className="paWhat">
+            {begins && (
+              <p className="paReady">
+                <b>Your workflow is ready.</b> Look through it on the map and
+                save it to start.
+              </p>
+            )}
+            <PlanSummary
+              plan={plan}
+              content={onMap && onWorkflow ? content : undefined}
+            />
+          </div>
+          <div className="paDecide">
+            {(!onMap || onWorkflow) && (
               <button
-                className={onWorkflow ? "paShowDraft" : undefined}
+                className="primary"
+                disabled={reviewing}
+                onClick={() => review(plan)}
+              >
+                {onMap
+                  ? "Save workflow"
+                  : approvalOf(plan).length > 1
+                    ? "Review plan"
+                    : "Review change"}
+              </button>
+            )}
+            {draft && (open || !onWorkflow) && (
+              <button
+                className={onMap && !onWorkflow ? "primary" : undefined}
                 disabled={reviewing}
                 onClick={() => showDraft(true)}
               >
@@ -643,105 +994,145 @@ export function ProjectAssistant({
               {(plan.groups?.length ?? 0) > 1 ? "Discard plan" : "Discard"}
             </button>
           </div>
-        )}
-        {error && <p role="alert">{error}</p>}
-      </div>
-      <form
-        className="paForm"
-        onSubmit={(e) => {
-          e.preventDefault();
-          send();
-        }}
-      >
-        {focus && (
-          <div className="paFocus" role="group" aria-label="Local context">
-            <small title={focus.name}>
-              {"run" in focus ? (
-                <>
-                  Run #{focus.run} · {focus.name}
-                </>
-              ) : (
-                <>
-                  Step · {focus.name} · {draft ? "Draft" : "v" + focus.version}
-                  {focus.trigger && <span>{focus.trigger}</span>}
-                </>
-              )}
-            </small>
-            <button
-              type="button"
-              disabled={pending || reviewing}
-              onClick={clear}
-            >
-              {"run" in focus ? "Clear run" : "Whole workflow"}
-            </button>
-          </div>
-        )}
-        <textarea
-          ref={field}
-          aria-label="Message"
-          disabled={restoring}
-          aria-describedby={sent}
-          placeholder={
-            focus && "run" in focus
-              ? "Discuss run #" + focus.run + "…"
-              : draft
-                ? "Refine the suggested workflow…"
-                : focus
-                  ? "Discuss this step…"
-                  : "Message"
-          }
-          rows={3}
-          maxLength={4000}
-          value={text}
-          onChange={(e) => setText(e.target.value)}
-          onKeyDown={(e) => {
-            if (
-              e.key === "Enter" &&
-              !text.includes("\n") &&
-              !e.shiftKey &&
-              !e.nativeEvent.isComposing
-            ) {
-              e.preventDefault();
-              send();
-            }
-          }}
-        />
-        <div className="paSend">
-          <details className="paContext">
-            <summary id={sent}>
-              Claude Code on the project’s computer receives your message,
-              recent chat and relevant app data. Omit secrets.
-            </summary>
-            <p>
-              MergeYard keeps the last 100 exchanges for this device and scope
-              until 30 days pass without a new one. Up to six recent exchanges
-              are shared. The assistant can read filtered details about your
-              project, workflow, draft, selected step or run, and request
-              related agents, saved steps, results and problems. New chat
-              deletes the conversation for this scope.
-            </p>
-          </details>
-          {pending ? (
-            <button
-              type="button"
-              // Stop takes the place of Send, so the second click of a double
-              // click on Send lands here.
-              onClick={(e) => {
-                if (e.detail < 2) stop();
-              }}
-            >
-              Stop
-            </button>
-          ) : (
-            <button
-              className="primary"
-              disabled={!text.trim() || reviewing || restoring || unknown}
-            >
-              Send
-            </button>
-          )}
         </div>
-      </form>
+      )}
+      {!(alone && opening) && (
+        <>
+          <form
+            className="paForm"
+            onSubmit={(e) => {
+              e.preventDefault();
+              void send();
+            }}
+          >
+            {focus && (
+              <div className="paFocus" role="group" aria-label="Local context">
+                <span className="paAbout">Asking about</span>
+                <small title={focus.name}>
+                  {"run" in focus ? (
+                    <>
+                      Run #{focus.run} · {focus.name}
+                    </>
+                  ) : "problem" in focus ? (
+                    focus.name
+                  ) : "agent" in focus ? (
+                    <>Agent · {focus.name}</>
+                  ) : (
+                    <>
+                      Step · {focus.name} ·{" "}
+                      {draft ? "Draft" : "v" + focus.version}
+                      {focus.trigger && <span>{focus.trigger}</span>}
+                    </>
+                  )}
+                </small>
+                <button
+                  type="button"
+                  aria-label={words(focus).clear}
+                  title={
+                    "step" in focus
+                      ? "Ask about the whole workflow instead"
+                      : words(focus).clear
+                  }
+                  disabled={pending || reviewing}
+                  onClick={() => {
+                    clear();
+                    field.current?.focus();
+                  }}
+                >
+                  <svg
+                    aria-hidden="true"
+                    viewBox="0 0 24 24"
+                    fill="none"
+                    stroke="currentColor"
+                    strokeWidth="2"
+                    strokeLinecap="round"
+                  >
+                    <path d="M6 6l12 12M18 6L6 18" />
+                  </svg>
+                </button>
+              </div>
+            )}
+            <div className="paRow">
+              {docked && !talking && (
+                <button
+                  ref={toggle}
+                  type="button"
+                  className="paToggle"
+                  aria-label="Conversation"
+                  aria-expanded={open}
+                  aria-controls={talk}
+                  onClick={() => (open ? shut() : show())}
+                >
+                  <AssistantIcon />
+                  <span>Conversation</span>
+                  {said > 0 && <small>{said}</small>}
+                </button>
+              )}
+              <div className="paBox">
+                <textarea
+                  ref={field}
+                  aria-label="Message"
+                  disabled={restoring}
+                  placeholder={
+                    focus && !("step" in focus)
+                      ? words(focus).write
+                      : draft
+                        ? "Refine the suggested workflow…"
+                        : focus
+                          ? words(focus).write
+                          : !docked || begins
+                            ? "Message"
+                            : !onMapPage
+                              ? space
+                                ? "Ask about your projects, or describe a change…"
+                                : "Ask about " +
+                                  name +
+                                  ", or describe a change…"
+                              : space
+                                ? "Describe a project and its workflow…"
+                                : "Tell Assistant what this workflow should do…"
+                  }
+                  rows={1}
+                  maxLength={4000}
+                  value={text}
+                  onChange={(e) => setText(e.target.value)}
+                  onKeyDown={(e) => {
+                    if (
+                      e.key === "Enter" &&
+                      !text.includes("\n") &&
+                      !e.shiftKey &&
+                      !e.nativeEvent.isComposing
+                    ) {
+                      e.preventDefault();
+                      void send();
+                    }
+                  }}
+                />
+                {pending ? (
+                  <button
+                    type="button"
+                    // Stop takes the place of Send, so the second click of a
+                    // double click on Send lands here.
+                    onClick={(e) => {
+                      if (e.detail < 2) stop();
+                    }}
+                  >
+                    Stop
+                  </button>
+                ) : (
+                  <button
+                    className="primary"
+                    disabled={!text.trim() || reviewing || restoring || unknown}
+                  >
+                    Send
+                  </button>
+                )}
+              </div>
+            </div>
+          </form>
+          {!alone && model}
+        </>
+      )}
     </section>
   );
 }

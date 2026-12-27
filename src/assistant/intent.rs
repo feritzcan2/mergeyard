@@ -335,9 +335,21 @@ pub(super) fn saved_workflow(tx: &Transaction<'_>, repo: &str) -> Result<(i64, O
 fn describe(tx: &Transaction<'_>, repo: &str, view: View, draft: Option<&Flow>) -> Result<String> {
     let rows=match view{
         View::Agents|View::SavedSteps=>{
-            let sql=if matches!(view,View::Agents){"SELECT name,version,coalesce(json_extract(body,'$.provider'),'server') || ' · ' || json_extract(body,'$.model') FROM agents ORDER BY name"}
+            let agents=matches!(view,View::Agents);
+            let sql=if agents{"SELECT name,version,body FROM agents ORDER BY name"}
             else{"SELECT name,version,json_extract(body,'$.type') FROM profiles WHERE body IS NOT NULL ORDER BY name"};
-            tx.prepare(sql)?.query_map([],|r|Ok(format!("{} · v{} · {}",r.get::<_,String>(0)?,r.get::<_,i64>(1)?,r.get::<_,String>(2)?)))?.collect::<rusqlite::Result<Vec<_>>>()?
+            let rows=tx.prepare(sql)?.query_map([],|r|Ok((r.get::<_,String>(0)?,r.get::<_,i64>(1)?,r.get::<_,String>(2)?)))?.collect::<rusqlite::Result<Vec<_>>>()?;
+            let mut lines=Vec::new();
+            for (name,version,what) in rows{
+                let what=if agents{
+                    let agent=serde_json::from_str(&what).map_err(|_| invalid())?;
+                    let used=crate::store::Store::runtime_in(tx,Some(&agent))?;
+                    let effort=used.effort.map_or(String::new(),|e|format!(" · {} reasoning",e.name()));
+                    format!("{} · {}{effort}",used.provider.title(),used.model)
+                }else{what};
+                lines.push(format!("{name} · v{version} · {what}"));
+            }
+            lines
         }
         View::Workflow if repo!=super::WORKSPACE || draft.is_some()=>{
             let (version,saved)=workflow(tx,repo)?;
@@ -870,7 +882,8 @@ impl Intent {
                 if let Some(fields) = &mut fields {
                     crate::templates::fill("agents", fields)?;
                 }
-                let has_model = fields.as_ref().is_some_and(|f| f.contains_key("model"));
+                let has = |key| fields.as_ref().is_some_and(|f| f.contains_key(key));
+                let (has_model, has_effort) = (has("model"), has("effort"));
                 let mut body = merge(&mode, old.as_ref().map(|r| r.2.as_str()), fields)?;
                 if let Some(data) = body.as_mut() {
                     let provider: agents::Provider = data
@@ -884,11 +897,22 @@ impl Intent {
                         .map(|r| serde_json::from_str::<agents::Agent>(&r.2))
                         .transpose()
                         .map_err(|_| invalid())?;
-                    // Never carry a model ID across providers.
-                    if !has_model && previous.is_none_or(|a| a.provider != provider) {
-                        data["model"] = json!("default");
+                    // Never carry a model or its effort across providers.
+                    if previous.is_none_or(|a| a.provider != provider) {
+                        if !has_model {
+                            data["model"] = json!("default");
+                        }
+                        if !has_effort && let Some(data) = data.as_object_mut() {
+                            data.remove("effort");
+                        }
                     }
                 }
+                // The review shows the model that the agent will have.
+                let body = body
+                    .map(|data| serde_json::from_value::<agents::Agent>(data).map_err(unreadable))
+                    .transpose()?
+                    .map(|agent| agent.settled(tx))
+                    .transpose()?;
                 let edit = json!({"id":old.as_ref().map(|r|&r.0),"name":rename.unwrap_or(name),"version":old.as_ref().map_or(0,|r|r.1),"remove":mode==Mode::Remove,"agent":body});
                 Change::Agent(serde_json::from_value::<agents::Edit>(edit).map_err(unreadable)?)
             }

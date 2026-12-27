@@ -1,13 +1,10 @@
 /* A workflow draft from the conversation, shown with the saved workflow's map. */
 .wfDraft {
+  flex: 1 0 auto;
   display: flex;
   flex-direction: column;
-  min-height: calc(100dvh - var(--toolbar) - 48px);
   container-type: inline-size;
   min-width: 0;
-}
-.wfDraft .wfMap {
-  flex: 1 0 auto;
 }
 .wfDraft .wfdNote {
   display: flex;
@@ -122,7 +119,7 @@
   margin-top: 12px;
 }
 
-/* Narrow: beside the Assistant, in a small window or on a phone */
+/* Narrow: in a small window or on a phone */
 @container (max-width: 460px) {
   .wfDraft .wfdStep dl > div {
     display: block;
@@ -158,9 +155,4 @@
 .wfCompare [aria-pressed="true"] {
   color: var(--text);
   background: var(--selected);
-}
-@media (min-width: 901px) {
-  .assistant .paShowDraft {
-    display: none;
-  }
 }

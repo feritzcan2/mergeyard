@@ -1,11 +1,17 @@
 import { config, type AgentRow } from "./Agents";
 import { startsWithWorkflow } from "./Automation";
 import { describeAgentModel, type AgentModel } from "./model";
-import { useMemo, useState, type ReactNode } from "react";
+import { useEffect, useMemo, useRef, useState, type ReactNode } from "react";
 import { settledAt, type Lane } from "./RequestLane";
 import "./workflow.css";
-import { outcome } from "./RunChain";
-import { WorkflowMap, mergeTriggers, type MapRun } from "./WorkflowMap";
+import { outcome, subject } from "./RunChain";
+import {
+  WorkflowMap,
+  mergeTriggers,
+  type MapRun,
+  byHand,
+  pending,
+} from "./WorkflowMap";
 import {
   answers,
   codeText,
@@ -115,9 +121,11 @@ type Props = {
   runs: MapRun[];
   select: (id: number) => void;
   trialStarted?: (id: number) => void;
-  /** Asks for a pull request and tests one saved step on it. */
-  tryStep: (step: Step) => void;
+  /** Asks for a pull request and tests one saved step on it. The person can
+   *  stay here to follow it on the map. */
+  tryStep: (step: Step, stay?: boolean) => void;
   onDiscuss: (step?: Step, trigger?: string) => void;
+  picked?: (step?: Step, trigger?: string) => void;
   assistantOpen: boolean;
   settings: () => void;
   lane?: Lane;
@@ -345,10 +353,19 @@ export function Workflow({
   tryStep,
   settings,
   onDiscuss,
+  picked,
   assistantOpen,
   lane,
   library,
 }: Props) {
+  // The first workflow was saved while this page was open. A test shows what it
+  // does, because automation skips the pull requests that are already there.
+  const before = useRef(p.workflow);
+  const [fresh, setFresh] = useState(false);
+  useEffect(() => {
+    if (!before.current && p.workflow) setFresh(true);
+    before.current = p.workflow;
+  }, [p.workflow]);
   const graph = useMemo<Graph>(() => {
     try {
       const parsed = p.graph ? JSON.parse(p.graph) : null;
@@ -382,7 +399,7 @@ export function Workflow({
               : "Posts nothing.",
           ];
         return [
-          "Runs Claude Code on the project’s computer in its own copy of the code. It can run commands there. Its file changes are thrown away.",
+          "Runs the agent on the project’s computer in its own copy of the code. It can run commands there. Its file changes are thrown away.",
           step.publish
             ? "Posts its review on the pull request itself."
             : "Cannot post PR comments.",
@@ -601,6 +618,12 @@ export function Workflow({
     );
   }
   const pulls = !!graph.entry || mergeTriggers(graph).length > 0;
+  const sample =
+    fresh &&
+    graph.steps.find(
+      (s) => s.type === "read" && serves(graph, s.id).opened && !denied(s),
+    );
+  const tested = sample ? byHand(runs, p.workflow, sample.id) : undefined;
   const gate = graph.steps.find((s) => settledAt(graph, s.id) === "gate");
   const define = graph.steps.find((s) => s.id === graph.slack);
   const follows = gate ? gate.yes || gate.no : define?.yes;
@@ -632,6 +655,46 @@ export function Workflow({
         )}
         <button onClick={settings}>Project settings</button>
       </div>
+      {sample && (
+        <div className="wfSample" role="group" aria-label="Try the workflow">
+          <div>
+            <h3>
+              {!tested
+                ? "Your workflow is saved. See what it does."
+                : pending(tested)
+                  ? "Your first agent is at work"
+                  : tested.answer === null
+                    ? "The test stopped without a result"
+                    : "Your first result is here: " + outcome(tested)}
+            </h3>
+            <p>
+              {!tested
+                ? `Test “${sample.name}” on a pull request that is already open. Nothing is posted to GitHub.`
+                : pending(tested)
+                  ? `“${sample.name}” looks at ${subject(tested.number)}. Follow it on the map, or watch each of its steps.`
+                  : tested.answer === null
+                    ? "Open it to see why. Then you can test the step again from there."
+                    : `“${sample.name}” has finished ${subject(tested.number)}. This was a test, so nothing was posted to GitHub.`}
+            </p>
+          </div>
+          {tested ? (
+            <button className="primary" onClick={() => select(tested.id)}>
+              {pending(tested)
+                ? "Watch it work"
+                : tested.answer === null
+                  ? "See what happened"
+                  : "Read the result"}
+            </button>
+          ) : (
+            <button className="primary" onClick={() => tryStep(sample, true)}>
+              Choose a pull request
+            </button>
+          )}
+          <button onClick={() => setFresh(false)}>
+            {tested ? "Close" : "Not now"}
+          </button>
+        </div>
+      )}
       {graph.steps.length > 0 && (
         <WorkflowMap
           graph={graph}
@@ -639,11 +702,13 @@ export function Workflow({
           runs={runs}
           denied={denied}
           detail={detail}
+          picked={picked}
           selectRun={select}
           lane={lane}
           held={follows && !p.enabled ? "Automation is off" : ""}
           finder={finder}
           branch={p.branch}
+          spotlight={sample ? sample.id : undefined}
         />
       )}
       {!p.workflow && (
@@ -756,7 +821,7 @@ function PromptPreview({ step, repo }: { step: Step; repo: string }) {
         <>
           <small>
             {describeAgentModel({
-              provider: step.identity?.config.provider,
+              ...step.identity?.config,
               model: preview.model,
             })}{" "}
             · System instructions

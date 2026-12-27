@@ -25,6 +25,7 @@ async function start(t, path, prepare, services = {}) {
   await page.goto(api.origin + "/#/" + path);
   const btn = (name) => page.getByRole("button", { name, exact: true });
   const panel = page.locator(".assistant");
+  const talk = panel.getByRole("log", { name: "Conversation" });
   const send = async (message) => {
     const field = panel.getByLabel("Message", { exact: true });
     const received = page.waitForResponse(
@@ -37,7 +38,7 @@ async function start(t, path, prepare, services = {}) {
     await panel.getByText("Working…").waitFor({ state: "hidden" });
     return await result.json();
   };
-  return { ...api, btn, page, panel, send };
+  return { ...api, btn, page, panel, talk, send };
 }
 
 test("P24A · inspect a proposed branch, discuss it and compare without any live run", async (t) => {
@@ -45,7 +46,7 @@ test("P24A · inspect a proposed branch, discuss it and compare without any live
   const api = await start(t, "projects/org%2Fpayments/workflow", (a) =>
     a.call("projects", { repo }),
   );
-  const { page, btn, panel, send, suggest, responses, snapshot } = api;
+  const { page, btn, panel, talk, send, suggest, responses, snapshot } = api;
   const initial =
     "Bir PR açılınca kararı bekle, sorun varsa 15 dakika bekleyip tekrar sor";
   suggest(
@@ -116,27 +117,25 @@ test("P24A · inspect a proposed branch, discuss it and compare without any live
   assert.equal((await snapshot()).projects[0].workflow, 0);
   await page.setViewportSize({ width: 390, height: 785 });
   await btn("View draft").click();
-  await panel.waitFor({ state: "hidden" });
+  await talk.waitFor({ state: "hidden" });
   await page.screenshot({ path: "target/draft-mobile.png" });
   assert(
     await page.evaluate(
       () => document.documentElement.scrollWidth <= innerWidth + 1,
     ),
   );
-  await btn("Continue conversation").click();
-  await btn("Review change").click();
-  const modal = page.getByRole("dialog", { name: "Review assistant change" });
-  await modal.getByRole("checkbox").check();
-  await btn("Apply changes").click();
-  await modal.waitFor({ state: "hidden" });
+  // The map is the review. No dialog repeats it.
+  assert.equal(await btn("Review change").count(), 0);
+  await btn("Save workflow").click();
   await draft.waitFor({ state: "hidden" });
+  assert.equal(await page.getByRole("dialog").count(), 0);
   const saved = await snapshot();
   assert.equal(saved.projects[0].workflow, 1);
   assert.equal(saved.runs.length, 0);
   assert.equal(JSON.parse(saved.projects[0].graph).steps.length, 3);
 });
 
-test("P24B · the map, review and saved workflow show the exact criteria and shared branches", async (t) => {
+test("P24B · the draft and the saved workflow show the exact criteria and shared branches", async (t) => {
   const repo = "org/checkout";
   const { page, btn, send, suggest, snapshot } = await start(
     t,
@@ -191,14 +190,8 @@ test("P24B · the map, review and saved workflow show the exact criteria and sha
   };
   await expectRules(draft);
   await page.screenshot({ path: "target/conditions-draft.png" });
-  await btn("Review change").click();
-  const modal = page.getByRole("dialog", { name: "Review assistant change" });
-  await expectRules(modal);
-  assert(await btn("Apply changes").isDisabled());
-  await modal.getByRole("checkbox").check();
   assert.equal((await snapshot()).projects[0].workflow, 0);
-  await btn("Apply changes").click();
-  await modal.waitFor({ state: "hidden" });
+  await btn("Save workflow").click();
   await draft.waitFor({ state: "hidden" });
   await btn("Step 1: Backend change?").click();
   await expectRules(page);
@@ -257,17 +250,8 @@ test("P24B · PR and two branch lanes keep selection and review destinations ind
     .getByText("Merged into master")
     .waitFor();
   await page.screenshot({ path: "target/trigger-lanes.png" });
-  await btn("Review change").click();
-  const modal = page.getByRole("dialog", { name: "Review assistant change" });
-  for (const branch of ["development", "master"])
-    await modal
-      .getByText("After merge · " + branch + " → Release verified?", {
-        exact: true,
-      })
-      .waitFor();
-  await modal.getByRole("checkbox").check();
-  await btn("Apply changes").click();
-  await modal.waitFor({ state: "hidden" });
+  await btn("Save workflow").click();
+  await btn("Save workflow").waitFor({ state: "hidden" });
   await page.reload();
   await page.setViewportSize({ width: 390, height: 825 });
   for (const branch of ["development", "master"]) await lane(branch).waitFor();
@@ -322,7 +306,7 @@ test("P25 · one approval saves the proposed agent, its workflow and monitoring"
     ],
   });
   const { preview } = await send(message);
-  const review = btn("Review plan");
+  const save = btn("Save workflow");
   await panel.getByText("Agent · API reviewer").waitFor();
   // The first workflow starts automation, so the plan has no start of its own.
   assert.equal(await panel.getByText("Automation on").count(), 0);
@@ -340,23 +324,17 @@ test("P25 · one approval saves the proposed agent, its workflow and monitoring"
   page.on("request", (r) => {
     if (r.url().endsWith("/changes/apply")) commits.push(r.postDataJSON());
   });
-  const modal = page.getByRole("dialog", { name: "Review assistant change" });
-  await review.click();
-  await modal.getByText(/Agent · API reviewer v1/).waitFor();
-  await modal.getByText("Assess backwards compatibility.").waitFor();
-  await modal
-    .locator(".impactFields")
-    .filter({ hasText: /^AutomationOn$/ })
-    .waitFor();
-  await modal.getByText(/Automation starts with this first workflow/).waitFor();
-  await modal.getByText(/Coding agents push and open pull requests/).waitFor();
+  // What is saved with the workflow, and what the map cannot show about it, is
+  // beside the button.
+  const plan = page.getByRole("group", { name: "Proposed plan" });
+  await plan.getByText("Save 2 changes together").waitFor();
+  await plan.getByText("Agent · API reviewer").click();
+  await plan.getByText("Assess backwards compatibility.").waitFor();
+  await plan.getByText(/Automation starts with this first workflow/).waitFor();
+  await plan.getByText(/Coding agents push and open pull requests/).waitFor();
   assert.equal((await snapshot()).projects[0].workflow, 0);
-  const save = btn("Save 2 changes");
-  assert(await save.isDisabled());
-  await modal.getByRole("checkbox").check();
   await save.click();
-  await modal.waitFor({ state: "hidden" });
-  await review.waitFor({ state: "hidden" });
+  await save.waitFor({ state: "hidden" });
   assert.deepEqual(commits, [{ id: preview.id, repo, acknowledge: true }]);
   const state = await snapshot();
   assert.equal(state.projects[0].workflow, 1);
@@ -390,12 +368,12 @@ test("P25 · refine the map of a new project from an empty workspace before crea
       },
     ],
   });
-  await btn("Assistant").click();
+  await btn("Skip for now").click();
+  await btn("Conversation").click();
   const scope = page.getByLabel("Assistant scope");
   await panel.waitFor();
   assert.equal(await scope.inputValue(), "@workspace");
   await send(request);
-  const dialog = page.getByRole("dialog", { name: "Review assistant change" });
   const map = page.getByRole("region", { name: "Workflow draft for " + repo });
   await map.waitFor();
   await page.reload();
@@ -421,13 +399,8 @@ test("P25 · refine the map of a new project from an empty workspace before crea
   await map.waitFor();
   await map.getByRole("button", { name: /^Step 1: Settle/ }).click();
   await map.getByText("5 minutes", { exact: true }).first().waitFor();
-  await btn("Review plan").click();
-  await dialog.getByText("Wait 5 minutes", { exact: true }).waitFor();
   assert.equal((await snapshot()).projects.length, 0);
-  assert(await btn("Save 2 changes").isDisabled());
-  await dialog.getByRole("checkbox").check();
-  await btn("Save 2 changes").click();
-  await dialog.waitFor({ state: "hidden" });
+  await btn("Save workflow").click();
   await map.waitFor({ state: "hidden" });
   await page.getByRole("region", { name: "Assistant for " + repo }).waitFor();
   assert.equal(await scope.inputValue(), repo);
@@ -475,7 +448,8 @@ test("Workflow draft · a project that does not exist yet shows where its agent 
       },
     ],
   });
-  await btn("Assistant").click();
+  await btn("Skip for now").click();
+  await btn("Conversation").click();
   await panel.waitFor();
   await send(request);
   const map = page.getByRole("region", {
@@ -492,7 +466,7 @@ test("Workflow draft · a project that does not exist yet shows where its agent 
 test("P24C · every screen opens the same scoped assistant, changing scope restores the correct pending draft even at 390px", async (t) => {
   const first = "org/ship",
     second = "org/inventory";
-  const { btn, panel, page, send, suggest, requests } = await start(
+  const { btn, panel, talk, page, send, suggest, requests } = await start(
     t,
     "projects",
     async (a) => {
@@ -501,7 +475,7 @@ test("P24C · every screen opens the same scoped assistant, changing scope resto
   );
   const sidebar = (name) =>
     page.locator("aside").getByRole("button", { name, exact: true });
-  await btn("Assistant").click();
+  await btn("Conversation").click();
   const scope = page.getByLabel("Assistant scope");
   await scope.selectOption(first);
   suggest("Start with a wait", {
@@ -533,7 +507,7 @@ test("P24C · every screen opens the same scoped assistant, changing scope resto
   await panel.getByText("Unsaved workflow · 1 step").waitFor();
   await page.screenshot({ path: "target/assistant-scope-390.png" });
   await btn("Show on Workflow").click();
-  await panel.waitFor({ state: "hidden" });
+  await talk.waitFor({ state: "hidden" });
   await page
     .getByRole("region", { name: "Workflow draft for " + first })
     .waitFor();
@@ -560,10 +534,6 @@ test("P25 · New chat clears a pending draft, step selection and short-term hist
       steps: [{ id: "settle", name: "Settle", type: "wait", delayMinutes: 2 }],
     },
   });
-  const note = panel.getByText(/recent chat and relevant app data/);
-  await note.click();
-  await panel.getByText(/New\s+chat deletes the conversation/).waitFor();
-  await note.click();
   const initial = await send(first);
   const draft = page.getByRole("region", {
     name: "Workflow draft for " + repo,
@@ -607,7 +577,7 @@ test("P25 · New chat clears a pending draft, step selection and short-term hist
 });
 
 test("P24C · closing or double-clicking does not stop a request, and Stop returns the message", async (t) => {
-  const { btn, page, panel, responses } = await start(
+  const { btn, page, panel, talk, responses } = await start(
     t,
     "runs",
     async () => {},
@@ -630,7 +600,8 @@ test("P24C · closing or double-clicking does not stop a request, and Stop retur
     if (r.url().endsWith("/assistant/stop")) stops.push(r.url());
   });
   const field = panel.getByLabel("Message", { exact: true });
-  await btn("Assistant").click();
+  await btn("Skip for now").click();
+  await btn("Conversation").click();
 
   const closed = hold("Closed early");
   await field.fill("Closed early");
@@ -638,11 +609,11 @@ test("P24C · closing or double-clicking does not stop a request, and Stop retur
   await closed.started;
   await btn("Stop").waitFor();
   await btn("Close assistant").click();
-  await panel.waitFor({ state: "hidden" });
+  await talk.waitFor({ state: "hidden" });
   await delay(300);
   assert.deepEqual(stops, []);
   closed.release();
-  await btn("Assistant").click();
+  await btn("Conversation").click();
   await panel.getByText("Answer to Closed early").waitFor();
   assert.deepEqual(stops, []);
 
@@ -655,6 +626,75 @@ test("P24C · closing or double-clicking does not stop a request, and Stop retur
   assert.equal(await field.inputValue(), "Stop this");
   assert.equal(stops.length, 1);
   stopped.release();
+});
+
+test("New chat stops a running answer, and Assistant has a model of its own", async (t) => {
+  const repo = "org/payments";
+  const { btn, page, panel, send, responses, snapshot } = await start(
+    t,
+    "projects/org%2Fpayments/workflow",
+    async (api) => {
+      await api.call("projects", { repo });
+      await api.call("agents/default", { model: "opus", effort: "high" });
+    },
+  );
+  const field = panel.getByLabel("Message", { exact: true });
+  let release;
+  const started = new Promise((seen) =>
+    responses.set("Take your time", () => {
+      seen();
+      return new Promise((resolve) => {
+        release = () => resolve({ reply: "Too late" });
+      });
+    }),
+  );
+  await field.fill("Take your time");
+  await field.press("Enter");
+  await started;
+  await btn("Stop").waitFor();
+  await btn("New chat").click();
+  await panel
+    .getByText("Take your time", { exact: true })
+    .waitFor({ state: "detached" });
+  await btn("Send").waitFor();
+  assert.equal(await field.inputValue(), "");
+  release();
+  responses.set("Hello", { reply: "Hi" });
+  await send("Hello");
+  await page.reload();
+  await btn("Conversation").click();
+  await panel.getByText("Hi", { exact: true }).waitFor();
+  assert.equal(await panel.getByText("Take your time").count(), 0);
+  assert.equal(await panel.getByText("Too late").count(), 0);
+
+  const model = panel.getByRole("button", { name: /^Assistant model: / });
+  const dialog = panel.getByRole("dialog", { name: "Assistant model" });
+  const shows = (text) => model.filter({ hasText: text }).waitFor();
+  await shows("Claude Code · Opus · High reasoning");
+  await model.click();
+  await page.keyboard.press("Escape");
+  await dialog.waitFor({ state: "detached" });
+  assert(await panel.getByRole("log").isVisible());
+  await model.click();
+  await dialog.locator('select[name="model"]').selectOption("haiku");
+  await page.screenshot({ path: "target/assistant-model.png" });
+  await dialog.getByRole("button", { name: "Save", exact: true }).click();
+  await shows("Claude Code · Haiku · High reasoning");
+  assert.equal((await snapshot()).defaultAgent[0].model, "opus");
+  await btn("New chat").click();
+  await page.reload();
+  await shows("Claude Code · Haiku · High reasoning");
+  await page.setViewportSize({ width: 390, height: 785 });
+  await model.click();
+  await page.screenshot({ path: "target/assistant-model-mobile.png" });
+  assert(
+    await page.evaluate(
+      () => document.documentElement.scrollWidth <= innerWidth + 1,
+    ),
+  );
+  await btn("Use default agent").click();
+  await shows("Claude Code · Opus · High reasoning");
+  assert.deepEqual((await snapshot()).assistantAgent, []);
 });
 
 test("P25 · losing the save response preserves a separate approval", async (t) => {
@@ -685,17 +725,15 @@ test("P25 · losing the save response preserves a separate approval", async (t) 
       },
     ],
   });
-  await btn("Assistant").click();
+  await btn("Skip for now").click();
+  await btn("Conversation").click();
   await send(message);
   await panel.getByText("Requires separate approval").waitFor();
-  await btn("Review plan").click();
-  const dialog = page.getByRole("dialog", { name: "Review assistant change" });
-  await dialog.getByText("Requires separate approval").waitFor();
   assert.match(
-    await dialog.locator(".separateApprovals").innerText(),
+    await panel.locator(".separateApprovals").innerText(),
     /separate task/i,
   );
-  await dialog.getByRole("checkbox").check();
+  const dialog = page.getByRole("dialog", { name: "Review assistant change" });
   await page.route(
     "**/api/v1/changes/apply",
     async (route) => {
@@ -705,7 +743,7 @@ test("P25 · losing the save response preserves a separate approval", async (t) 
     },
     { times: 1 },
   );
-  await btn("Save 2 changes").click();
+  await btn("Save workflow").click();
   await panel.getByText(/Could not confirm the change/).waitFor();
   await btn("Continue in " + repo).click();
   await panel.getByText("Read-only task · PR #7").waitFor();
@@ -727,6 +765,155 @@ test("P25 · losing the save response preserves a separate approval", async (t) 
   assert.equal(state.projects[0].workflow, 1);
   assert.equal(state.runs.length, 0);
   assert.equal(requests.length, 1);
+});
+
+test("the line of the Assistant is on every page and follows the project and the run", async (t) => {
+  const { btn, panel, talk, page, send, requests } = await start(
+    t,
+    "runs",
+    async (a) => {
+      for (const repo of ["org/a", "org/b"]) await a.call("projects", { repo });
+      a.sql(
+        "INSERT INTO runs(id,repo,number,request,state,result) VALUES (75,'org/b',88,'r-75','Waiting','Recorded timeout'),(76,'org/a',55,'r-76','Waiting','Other')",
+      );
+    },
+  );
+  const field = panel.getByLabel("Message", { exact: true });
+  const selected = panel.getByRole("group", { name: "Local context" });
+  const at = (name) => page.getByRole("region", { name, exact: true });
+  const visit = (hash) => page.evaluate((h) => (location.hash = h), hash);
+  for (const name of ["Members", "Computers", "Agents", "Health", "Runs"]) {
+    await visit("#/" + name.toLowerCase());
+    await page
+      .getByRole("heading", { name: new RegExp(name + "$") })
+      .first()
+      .waitFor();
+    await field.waitFor();
+    assert(!(await talk.isVisible()));
+    assert.equal(await selected.count(), 0);
+  }
+  await at("Workspace assistant").waitFor();
+  assert.equal(await btn("Assistant").count(), 0);
+
+  await visit("#/runs/local/75");
+  await at("Assistant for org/b").waitFor();
+  await selected.getByText("Run #75 · PR #88").waitFor();
+  // The page alone does not take the keyboard.
+  assert(!(await field.evaluate((e) => document.activeElement === e)));
+  await page.screenshot({ path: "target/assistant-line-run.png" });
+  await visit("#/runs/local/76");
+  await at("Assistant for org/a").waitFor();
+  await selected.getByText("Run #76 · PR #55").waitFor();
+  await send("Why does it wait?");
+  assert.equal(assistantData(requests.at(-1)).selectedRun.id, 76);
+  await btn("Clear run").click();
+  await selected.waitFor({ state: "detached" });
+  await btn("Close assistant").click();
+
+  // An unfinished message stays with its project.
+  await field.fill("Not sent yet");
+  await visit("#/runs/local/75");
+  await btn("Discuss this run").waitFor();
+  await delay(300);
+  assert(await at("Assistant for org/a").isVisible());
+  assert.equal(await field.inputValue(), "Not sent yet");
+  await field.fill("");
+  await at("Assistant for org/b").waitFor();
+});
+
+test("what someone selects on a page is what the Assistant is asked about", async (t) => {
+  const { btn, panel, page, send, call, requests, sql, snapshot } = await start(
+    t,
+    "problems",
+    async (a) => {
+      await a.call("projects", { repo: "org/a" });
+      const agent = { expertise: "Check invoices.", model: "default" };
+      await a.call("agents", { version: 0, name: "Auditor", agent });
+      a.sql(
+        "INSERT INTO runs(id,repo,number,request,state,result) VALUES (75,'org/a',88,'r-75','Blocked','Stopped');" +
+          "INSERT INTO problems(repo,code,detail,run) VALUES('org/a','runner-75','Disk is full',75);" +
+          "INSERT INTO problems(repo,code,detail) VALUES('org/a','slack-history-C1','Check the channel.'),('MergeYard','worker-x','It stopped.')",
+      );
+    },
+  );
+  const selected = panel.getByRole("group", { name: "Local context" });
+  const field = panel.getByLabel("Message", { exact: true });
+  const asked = () => assistantData(requests.at(-1));
+  const close = () => btn("Close assistant").click();
+  const visit = (hash) => page.evaluate((h) => (location.hash = h), hash);
+
+  // A problem without a page of its own is chosen in the list.
+  const history = btn("Slack messages may be missing in C1");
+  await history.click();
+  await selected.getByText(/Slack messages may be missing/).waitFor();
+  assert.equal(await history.getAttribute("aria-pressed"), "true");
+  assert(!(await field.evaluate((e) => document.activeElement === e)));
+  await page.screenshot({ path: "target/assistant-problem.png" });
+  await send("Why?");
+  assert.equal(asked().scope, "org/a");
+  assert.equal(asked().selectedProblem.detail, "Check the channel.");
+  await close();
+  await history.click();
+  await selected.waitFor({ state: "detached" });
+  await btn("Background work is interrupted").click();
+  await send("And this?");
+  assert.equal(asked().scope, "@workspace");
+  assert.equal(asked().selectedProblem.code, "worker-x");
+  await close();
+
+  // One with a run opens it and stays chosen there.
+  await page.getByRole("link", { name: "PR #88" }).click();
+  await btn("Discuss this run").waitFor();
+  await selected.getByText("PR #88", { exact: true }).waitFor();
+  await send("What now?");
+  assert.equal(asked().selectedProblem.detail, "Disk is full");
+  assert.equal(asked().selectedRun.id, 75);
+  await close();
+  sql("UPDATE runs SET state='Done' WHERE id=75");
+  await visit("#/problems");
+  await history.waitFor();
+  await selected.waitFor({ state: "detached" });
+
+  // An agent.
+  await visit("#/agents");
+  await btn("Auditor").click();
+  await selected.getByText("Agent · Auditor").waitFor();
+  await page.screenshot({ path: "target/assistant-agent.png" });
+  await send("What does it do?");
+  assert.equal(asked().selectedAgent.fields.expertise, "Check invoices.");
+  await close();
+  await visit("#/members");
+  await selected.waitFor({ state: "detached" });
+
+  // A step, which a saved change keeps selected in its new version.
+  const flow = {
+    entry: "one",
+    steps: [
+      { id: "one", name: "Settle", type: "wait", delayMinutes: 2, yes: "two" },
+      { id: "two", name: "Pause", type: "wait", delayMinutes: 3 },
+    ],
+  };
+  await call("workflows", { repo: "org/a", version: 0, flow });
+  await visit("#/projects/org%2Fa/workflow");
+  const step = (n) =>
+    page.getByRole("button", { name: new RegExp("^Step " + n + ":") });
+  await step(1).click();
+  await selected.getByText("Step · Settle · v1").waitFor();
+  await step(2).click();
+  await selected.getByText("Step · Pause · v1").waitFor();
+  flow.steps[1].delayMinutes = 5;
+  await call("workflows", { repo: "org/a", version: 1, flow });
+  await selected.getByText("Step · Pause · v2").waitFor();
+  await send("Why five minutes?");
+  assert.equal(asked().selectedStep.delayMinutes, 5);
+  await close();
+  await step(2).click();
+  await selected.waitFor({ state: "detached" });
+  await step(1).click();
+  await selected.waitFor();
+  await btn("Agents").click();
+  await selected.waitFor({ state: "detached" });
+  assert.equal((await snapshot()).projects[0].workflow, 2);
 });
 
 test("P24C · discuss an explicitly selected run and cancel it only through review", async (t) => {
@@ -926,8 +1113,8 @@ test("P24D · a clean workspace builds, revises and runs a conversation-defined 
       },
     ],
   });
-  const modal = page.getByRole("dialog", { name: "Review assistant change" });
-  await btn("Assistant").click();
+  await btn("Skip for now").click();
+  await btn("Conversation").click();
   await send(prompt);
   assert.equal((await snapshot()).projects.length, 0);
   const draft = page.getByRole("region", {
@@ -955,20 +1142,17 @@ test("P24D · a clean workspace builds, revises and runs a conversation-defined 
     .getByText("Check redundant calls and expensive queries.")
     .waitFor();
   await page.screenshot({ path: "target/assistant-live-draft.png" });
-  await btn("Review plan").click();
-  await modal
-    .getByText("Check redundant calls and expensive queries.")
-    .waitFor();
-  assert.equal(await modal.locator(".approvalItem").count(), 3);
-  assert.equal(await modal.locator(".proposalStep").count(), 6);
+  const plan = page.getByRole("group", { name: "Proposed plan" });
+  await plan.getByText("Save 3 changes together").waitFor();
+  assert.equal(
+    await plan.locator("ul:first-of-type > li > details").count(),
+    2,
+  );
   assert.equal((await snapshot()).projects.length, 0);
   assert.equal((await snapshot()).agents.length, 0);
   assert.equal((await snapshot()).runs.length, 0);
   assert.equal(api.sql("SELECT count(*) FROM policies WHERE enabled"), "0");
-  assert(await btn("Save 3 changes").isDisabled());
-  await modal.getByRole("checkbox").check();
-  await btn("Save 3 changes").click();
-  await modal.waitFor({ state: "hidden" });
+  await btn("Save workflow").click();
   await draft.waitFor({ state: "hidden" });
   const state = await snapshot();
   const saved = JSON.parse(state.projects[0].graph);
@@ -1154,7 +1338,6 @@ test("P24D · a clean workspace builds, revises and runs a conversation-defined 
   await btn("Back to Runs").click();
   await btn("Workflow").click();
   await page.setViewportSize({ width: 390, height: 780 });
-  if (!(await panel.isVisible())) await btn("Assistant").click();
   const change = "Güvenlik adımının ölçütünü değiştir.";
   suggest(change, {
     kind: "step",
@@ -1162,10 +1345,12 @@ test("P24D · a clean workspace builds, revises and runs a conversation-defined 
     fields: { criteria: "No unverified inputs." },
   });
   await send(change);
-  await btn("Review change").click();
-  await modal.waitFor();
-  await modal.getByRole("button", { name: "Cancel", exact: true }).click();
-  await modal.waitFor({ state: "hidden" });
+  // The card says what the draft changes. The other ones say nothing.
+  await draft
+    .locator(".line-card", { hasText: "Security review" })
+    .getByText("Changed", { exact: true })
+    .waitFor();
+  assert.equal(await draft.locator(".line-mark").count(), 1);
   await btn("Discard").click();
   await panel
     .getByText(/Discarded/)
@@ -1338,7 +1523,7 @@ test("P24D · a local link arriving before the live update opens only that run",
 });
 
 test("a reload brings the conversation back, and never sends without knowing which one", async (t) => {
-  const { panel, page, send, requests, btn, responses } = await start(
+  const { panel, talk, page, send, requests, btn, responses } = await start(
     t,
     "projects/org%2Fpayments/workflow",
     (api) => api.call("projects", { repo: "org/payments" }),
@@ -1346,6 +1531,10 @@ test("a reload brings the conversation back, and never sends without knowing whi
   responses.set("Merhaba", { reply: "Size nasıl **yardım** edeyim?" });
   const first = await send("Merhaba");
   await page.reload();
+  // The line is back at once. The conversation opens when someone wants it.
+  await panel.getByLabel("Message", { exact: true }).waitFor();
+  assert(!(await talk.isVisible()));
+  await btn("Conversation").click();
   await panel.getByText("Merhaba", { exact: true }).waitFor();
   await panel.locator("strong", { hasText: "yardım" }).waitFor();
   assert.equal((await send("Devam")).thread, first.thread);
@@ -1364,12 +1553,14 @@ test("a reload brings the conversation back, and never sends without knowing whi
   assert.equal(requests.length, 2);
   await page.unroute("**/assistant", get);
   await page.reload();
+  await btn("Conversation").click();
   await panel.getByText("Devam", { exact: true }).waitFor();
   await btn("New chat").click();
   await panel
     .getByText("Merhaba", { exact: true })
     .waitFor({ state: "detached" });
   await page.reload();
+  await btn("Conversation").click();
   await panel.getByText(/Describe when the workflow should start/).waitFor();
   assert.equal(await panel.getByText("Merhaba", { exact: true }).count(), 0);
 });

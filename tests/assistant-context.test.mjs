@@ -279,6 +279,31 @@ test("P25 · reads reject forged scopes, unsupported tools, and other projects",
   assert.equal(api.sql("SELECT count(*) FROM workflows"), "0");
 });
 
+test("a selection has to exist, and there is only one", async (t) => {
+  const api = await fixture(t);
+  const ask = (body, status, at = path) =>
+    api.call(at, { message: "Why?", ...body }, status);
+  const before = api.requests.length;
+  await ask({ problem: "gone" }, 409);
+  await ask({ agent: "Nobody" }, 409);
+  await ask({ agent: "Nobody", problem: "gone" }, 400);
+  await ask({ agent: "Nobody", run: 1 }, 400);
+  // The problem of a project is unknown in another scope.
+  api.sql(
+    "INSERT INTO problems(repo,code,detail) VALUES('" +
+      repo +
+      "','slack-history-C1','Check it.')",
+  );
+  await ask({ problem: "slack-history-C1" }, 409, "assistant");
+  assert.equal(api.requests.length, before);
+  api.suggest("Why?");
+  await ask({ problem: "slack-history-C1" }, 200);
+  assert.equal(
+    assistantData(api.requests.at(-1)).selectedProblem.detail,
+    "Check it.",
+  );
+});
+
 test("only the workspace offers the list of projects", async (t) => {
   const api = await fixture(t);
   const views = () =>

@@ -24,6 +24,7 @@ test("Templates — start an agent, a saved step and a workflow, edit them and s
   await page.goto(api.origin);
   await page.getByLabel("Pairing code").fill(api.code);
   await button("Connect").click();
+  await button("Skip for now").click();
   await button("Agents").waitFor();
   const post = (path, body) =>
     page.evaluate(
@@ -89,9 +90,9 @@ test("Templates — start an agent, a saved step and a workflow, edit them and s
   await page.screenshot({ path: "target/templates-workflows.png" });
   await page.getByRole("button", { name: /^Review and QA/ }).click();
   assert.equal(await button("Save workflow").isDisabled(), true);
-  await page
-    .getByLabel("Agent for Code review")
-    .selectOption({ label: "Our reviewer · Claude Code · Opus" });
+  await page.getByLabel("Agent for Code review").selectOption({
+    label: "Our reviewer · Claude Code · Opus · Medium reasoning",
+  });
   await page
     .getByLabel("Agent for QA check")
     .selectOption({ label: "New agent · QA tester…" });
@@ -140,9 +141,9 @@ test("Templates — start an agent, a saved step and a workflow, edit them and s
   await coder.selectOption({ label: "New agent · Software engineer…" });
   await page.locator("select[name=model]").selectOption("opus");
   await button("Create agent").click();
-  await page
-    .getByLabel("Agent for Code review")
-    .selectOption({ label: "Our reviewer · Claude Code · Opus" });
+  await page.getByLabel("Agent for Code review").selectOption({
+    label: "Our reviewer · Claude Code · Opus · Medium reasoning",
+  });
   await page.screenshot({ path: "target/templates-slack.png" });
   await button("Save workflow").click();
   await page

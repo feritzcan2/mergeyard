@@ -1,79 +1,83 @@
-/* Project Assistant: a right-hand panel beside the page body. Two-class
-   selectors so app.css element rules do not leak in. Tokens from app.css. */
+/* The Assistant: a line to write in below the page, and the conversation above
+   that line, over the page. Two-class selectors so app.css element rules do not
+   leak in. Tokens from app.css. */
+.layout {
+  /* How much of the page the open conversation covers at its bottom */
+  --covered: 0px;
+}
+.layout:not(.talking):has(> .assistant > .paTalk:not([hidden])) {
+  --covered: calc(min(340px, 42dvh) + 16px);
+}
 .assistant {
-  flex: none;
+  position: relative;
+  grid-area: 2 / 2;
+  z-index: 5;
+  min-width: 0;
+  padding: 10px var(--gutter) 8px;
+  background: var(--sidebar);
+  border-top: 1px solid var(--line);
+}
+.assistant[hidden] {
+  display: none;
+}
+
+/* What it covers can be scrolled clear of it. On the workflow the room is part
+   of the map, so its ground goes on. */
+.body {
+  padding-bottom: var(--covered);
+  scroll-padding-bottom: var(--covered);
+}
+.body:has(> .workflows) {
+  padding-bottom: 0;
+}
+.workflows .wfStage:last-child > .wfMap {
+  padding-bottom: var(--covered);
+}
+.workflows .wf > .wfTemplates:last-child {
+  padding-bottom: max(32px, var(--covered));
+}
+
+/* The conversation */
+.assistant .paTalk {
+  position: absolute;
+  left: var(--gutter);
+  bottom: calc(100% + 8px);
   display: flex;
   flex-direction: column;
-  width: min(380px, 40vw);
-  min-width: 0;
-  height: 100%;
-  max-height: 100vh;
-  max-height: 100dvh;
-  background: var(--sidebar, var(--bg));
-  border-left: 1px solid var(--line);
+  width: min(660px, 100% - 2 * var(--gutter));
+  max-height: min(340px, 42dvh, var(--room, 42dvh));
+  overflow: hidden;
+  background: var(--surface);
+  border: 1px solid #3a3b41;
+  border-radius: 10px;
+  box-shadow: 0 16px 48px rgba(0, 0, 0, 0.45);
+}
+.assistant .paTalk.paTall {
+  width: min(1000px, 100% - 2 * var(--gutter));
+  height: min(78dvh, var(--room, 78dvh));
+  max-height: none;
+}
+.assistant .paTalk[hidden] {
+  display: none;
 }
 .assistant .paHead {
   flex: none;
   display: flex;
   align-items: center;
-  gap: 8px;
-  height: var(--toolbar, 52px);
-  padding: 0 12px 0 16px;
+  gap: 6px;
+  padding: 7px 8px 7px 14px;
   border-bottom: 1px solid var(--line);
-}
-.assistant .paHead > div {
-  flex: 1;
-  min-width: 0;
 }
 .assistant .paHead h2 {
   margin: 0;
   font-size: 13px;
   line-height: 1.3;
 }
-.assistant .paHead > div {
-  display: flex;
-  align-items: center;
-  gap: 10px;
-}
 .assistant .paHead select {
+  flex: 0 1 220px;
   min-width: 0;
-  flex: 1;
-  width: 100%;
-  margin: 0;
+  margin: 0 auto 0 4px;
   text-overflow: ellipsis;
-}
-.body > header .openAssistant[aria-expanded="true"] {
-  border-color: var(--line);
-  background: var(--pressed);
-  color: var(--text);
-}
-.body > header .openAssistant svg {
-  flex: none;
-}
-aside nav .draftDot {
-  display: inline-block;
-  background: var(--accent);
-  width: 6px;
-  height: 6px;
-  margin-left: auto;
-  border-radius: 100%;
-}
-@media (max-width: 1090px) {
-  .body > header .openAssistant {
-    padding-inline: 6px;
-  }
-  .body > header .openAssistant span {
-    display: none;
-  }
-}
-@media (max-width: 620px) {
-  .body > header {
-    gap: 5px;
-  }
-  .body > header > button {
-    padding-inline: 7px;
-    min-width: 0;
-  }
 }
 .assistant .paHead button {
   flex: none;
@@ -86,18 +90,27 @@ aside nav .draftDot {
 }
 .assistant .paHead .paNew {
   width: auto;
-  padding: 0 6px;
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  padding: 0 9px 0 6px;
+  border-color: #3a3b41;
   font-size: 12px;
   color: var(--text);
 }
+.assistant .paHead .paNew svg {
+  width: 14px;
+  height: 14px;
+}
 .assistant .paHead button:hover {
-  background: var(--pressed, rgba(255, 255, 255, 0.09));
+  background: var(--pressed);
   color: var(--text);
 }
 .assistant .paLog {
-  flex: 1;
+  flex: 1 1 auto;
   min-height: 0;
   overflow-y: auto;
+  overscroll-behavior: contain;
   padding: 14px 16px;
 }
 .assistant .paLog:focus-visible {
@@ -108,6 +121,9 @@ aside nav .draftDot {
   white-space: pre-wrap;
   overflow-wrap: anywhere;
 }
+.assistant .paLog > :last-child {
+  margin-bottom: 0;
+}
 .assistant .paHint,
 .assistant .paNote {
   color: var(--muted);
@@ -116,11 +132,42 @@ aside nav .draftDot {
   margin: 0 0 14px;
   font-size: 12px;
 }
+.assistant .paOpening {
+  margin: 0 0 14px;
+}
+.assistant .paOpening h1 {
+  margin: 0 0 6px;
+}
+/* Pressing one sends it, so they look like something to press, not to read. */
+.assistant .paOffers {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 8px;
+  margin: 0 0 14px;
+}
+.assistant .paOffers .paNote {
+  flex-basis: 100%;
+  margin: 0;
+}
+.assistant .paOffers button {
+  height: auto;
+  max-width: 100%;
+  border-color: var(--accent);
+  background: none;
+  text-align: left;
+  white-space: normal;
+  overflow-wrap: anywhere;
+}
+.assistant .paOffers button:hover {
+  background: var(--selected);
+}
 .assistant .paSteps {
   margin: 0 -6px 10px;
 }
 .assistant .paSteps .agentActivity ol {
   max-height: min(36dvh, 280px);
+  /* It scrolls inside the conversation. A second bar beside that one confuses. */
+  scrollbar-width: none;
 }
 .assistant .paSteps .agentActivity .acNote {
   font-size: 12px;
@@ -142,105 +189,8 @@ aside nav .draftDot {
   border-left: 2px solid var(--line);
   color: var(--muted);
 }
-.assistant .paPlan button {
-  margin: 0;
-  padding-inline: 8px;
-}
 .assistant .paLog [role="alert"] {
   margin: 0 0 4px;
-}
-.assistant .paForm {
-  flex: none;
-  max-height: 65%;
-  overflow: auto;
-  display: block;
-  margin: 0;
-  padding: 10px 16px 12px;
-  border-top: 1px solid var(--line);
-}
-.assistant .paForm textarea {
-  display: block;
-  width: 100%;
-  min-height: 0;
-  margin: 0;
-  resize: none;
-  font-size: 13px;
-  color: var(--text);
-}
-.assistant .paSend {
-  display: flex;
-  align-items: flex-start;
-  gap: 12px;
-  margin-top: 8px;
-}
-.assistant .paContext {
-  flex: 1;
-  min-width: 0;
-}
-.assistant .paContext summary,
-.assistant .paContext p {
-  margin: 0;
-  font-size: 11px;
-  line-height: 1.4;
-}
-.assistant .paContext p {
-  margin-top: 6px;
-  font-size: 12px;
-}
-.assistant .paSend button {
-  flex: none;
-  width: auto;
-  margin: 0;
-}
-
-/* Overlay on narrow windows, full width on phones */
-@media (max-width: 900px) {
-  .assistant {
-    position: fixed;
-    right: 0;
-    inset-block: 0;
-    z-index: 5;
-    width: min(380px, 92vw);
-    height: auto;
-    box-shadow: -24px 0 48px rgba(0, 0, 0, 0.4);
-  }
-}
-@media (max-width: 620px) {
-  .assistant {
-    width: 100%;
-    border-left: 0;
-    box-shadow: none;
-  }
-}
-
-.assistant[hidden] {
-  display: none;
-}
-.assistant .paPlan,
-.assistant .paFocus {
-  display: flex;
-  flex-wrap: wrap;
-  align-items: center;
-  gap: 8px;
-  margin: 0 0 10px;
-}
-.assistant .paPlan {
-  border-block: 1px solid var(--line);
-  padding-block: 12px;
-  overflow-wrap: anywhere;
-}
-.assistant .paPlan ul {
-  width: 100%;
-  margin: 0;
-  padding: 0;
-  list-style: none;
-}
-.assistant .paPlan li + li {
-  margin-top: 4px;
-}
-.assistant .paPlan .paReason {
-  color: var(--warn);
-  font-size: 12px;
 }
 .assistant .paResume {
   display: grid;
@@ -255,38 +205,6 @@ aside nav .draftDot {
   white-space: normal;
   overflow-wrap: anywhere;
 }
-.assistant .paPlan small {
-  display: block;
-  overflow-wrap: anywhere;
-  width: 100%;
-}
-.assistant .paFocus {
-  flex-wrap: nowrap;
-  margin-bottom: 8px;
-}
-.assistant .paFocus small span {
-  display: block;
-  color: var(--muted);
-  overflow: hidden;
-  text-overflow: ellipsis;
-}
-.assistant .paFocus small {
-  flex: 1;
-  min-width: 80px;
-  overflow: hidden;
-  white-space: nowrap;
-  text-overflow: ellipsis;
-  color: var(--text);
-}
-.assistant .paFocus button {
-  font-size: 12px;
-}
-.assistant .paForm textarea {
-  line-height: 1.55;
-  padding: 8px;
-  background: var(--bg);
-}
-
 .assistant .paLog .markdown > * + * {
   margin-top: 10px;
 }
@@ -308,4 +226,312 @@ aside nav .draftDot {
 }
 .assistant .paLog .markdown pre {
   overflow-x: auto;
+}
+
+/* What goes on while the conversation is closed */
+.assistant .paState p {
+  margin: 0 0 8px;
+  font-size: 12px;
+}
+
+/* A plan that waits for a decision, open or not */
+.assistant .paPlan {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 8px 16px;
+  max-height: 34dvh;
+  margin: 0 0 10px;
+  padding: 0 0 10px;
+  overflow-y: auto;
+  overflow-wrap: anywhere;
+  border-bottom: 1px solid var(--line);
+}
+.assistant .paWhat {
+  flex: 1 1 260px;
+  min-width: 0;
+}
+.assistant .paWhat h3 {
+  margin: 0 0 2px;
+}
+.assistant .paPlan .paReady {
+  margin: 0 0 4px;
+}
+.assistant .paPlan .paReady b {
+  color: var(--text);
+}
+.assistant .paPlan .paReason {
+  color: var(--warn);
+  font-size: 12px;
+}
+.assistant .paPlan ul {
+  margin: 0;
+  padding: 0;
+  list-style: none;
+}
+.assistant .paPlan small {
+  display: block;
+  overflow-wrap: anywhere;
+}
+/* What saving a workflow does, as far as its map cannot show it */
+.assistant .paNotes {
+  display: grid;
+  gap: 4px;
+  max-width: 860px;
+  margin-top: 6px;
+  font-size: 12px;
+  line-height: 1.5;
+}
+.assistant .paNotes p {
+  margin: 0;
+  color: var(--muted);
+}
+.assistant .paNotes li {
+  padding-left: 10px;
+  border-left: 2px solid var(--warn);
+}
+.assistant .paNotes li + li {
+  margin-top: 4px;
+}
+.assistant .paWhat summary {
+  width: fit-content;
+  color: var(--muted);
+}
+.assistant .paWhat details > :not(summary) {
+  margin: 4px 0 0;
+}
+.assistant .paWhat pre {
+  white-space: pre-wrap;
+}
+.assistant .paDecide {
+  /* They stay in view while a long plan scrolls. */
+  position: sticky;
+  bottom: 0;
+  display: flex;
+  flex-wrap: wrap;
+  gap: 8px;
+  background: var(--sidebar);
+}
+.assistant .paDecide button {
+  margin: 0;
+}
+
+/* The line to write in */
+.assistant .paForm {
+  display: block;
+  margin: 0;
+}
+.assistant .paFocus {
+  display: flex;
+  align-items: center;
+  gap: 7px;
+  width: fit-content;
+  max-width: 100%;
+  box-sizing: border-box;
+  margin: 0 0 8px;
+  padding: 3px 4px 3px 10px;
+  background: var(--selected);
+  border: 1px solid var(--accent);
+  border-radius: 8px;
+}
+.assistant .paFocus .paAbout {
+  flex: none;
+  font-size: 12px;
+  color: var(--muted);
+}
+.assistant .paFocus small {
+  min-width: 0;
+  overflow: hidden;
+  white-space: nowrap;
+  text-overflow: ellipsis;
+  font-size: 13px;
+  font-weight: 600;
+  color: var(--text);
+}
+.assistant .paFocus small span {
+  margin-left: 8px;
+  font-weight: 400;
+  color: var(--muted);
+}
+.assistant .paFocus button {
+  flex: none;
+  display: grid;
+  place-items: center;
+  width: 24px;
+  height: 24px;
+  margin: 0;
+  padding: 0;
+  border-color: transparent;
+  background: none;
+  color: var(--muted);
+}
+.assistant .paFocus button:hover:enabled {
+  background: var(--pressed);
+  color: var(--text);
+}
+.assistant .paFocus button svg {
+  width: 14px;
+  height: 14px;
+}
+.assistant .paRow {
+  display: flex;
+  align-items: flex-end;
+  gap: 8px;
+}
+.assistant .paToggle {
+  flex: none;
+  height: 42px;
+  margin: 0;
+  padding: 0 12px;
+  border-radius: 10px;
+}
+.assistant .paToggle[aria-expanded="true"] {
+  background: var(--pressed);
+}
+.assistant .paToggle small {
+  font-variant-numeric: tabular-nums;
+}
+.assistant .paBox {
+  flex: 1;
+  display: flex;
+  align-items: flex-end;
+  gap: 6px;
+  min-width: 0;
+  padding: 4px;
+  background: var(--bg);
+  border: 1px solid #3a3b41;
+  border-radius: 10px;
+}
+.assistant .paBox:focus-within {
+  border-color: var(--accent);
+  box-shadow: 0 0 0 3px rgba(75, 142, 245, 0.28);
+}
+.assistant .paBox textarea {
+  flex: 1;
+  width: auto;
+  min-width: 0;
+  min-height: 32px;
+  max-height: 144px;
+  margin: 0;
+  padding: 6px 8px;
+  resize: none;
+  font-size: 13px;
+  line-height: 20px;
+  color: var(--text);
+  background: none;
+  border: 0;
+  box-shadow: none;
+}
+.assistant .paBox button {
+  flex: none;
+  width: auto;
+  height: 32px;
+  margin: 0;
+}
+/* What the message runs with */
+.assistant .paAgent {
+  position: relative;
+  width: fit-content;
+  max-width: 100%;
+  margin-top: 6px;
+}
+.assistant .paModel {
+  display: flex;
+  align-items: center;
+  gap: 3px;
+  max-width: 100%;
+  height: 22px;
+  margin: 0;
+  padding: 0 4px 0 6px;
+  border-color: transparent;
+  background: none;
+  font-size: 12px;
+  color: var(--text);
+}
+.assistant .paModel:hover,
+.assistant .paModel[aria-expanded="true"] {
+  background: var(--pressed);
+}
+.assistant .paModel span {
+  min-width: 0;
+  overflow: hidden;
+  white-space: nowrap;
+  text-overflow: ellipsis;
+}
+.assistant .paModel svg {
+  flex: none;
+  width: 14px;
+  height: 14px;
+  color: var(--muted);
+}
+.assistant .paModelEdit {
+  position: absolute;
+  z-index: 1;
+  left: 0;
+  bottom: calc(100% + 6px);
+  display: grid;
+  gap: 10px;
+  box-sizing: border-box;
+  width: min(300px, 100vw - 2 * var(--gutter));
+  max-height: 75dvh;
+  margin: 0;
+  padding: 14px;
+  overflow-y: auto;
+  background: var(--surface);
+  border: 1px solid #3a3b41;
+  border-radius: 10px;
+  box-shadow: 0 16px 48px rgba(0, 0, 0, 0.45);
+}
+.assistant .paModelEdit label {
+  display: grid;
+  gap: 4px;
+  min-width: 0;
+}
+.assistant .paModelEdit :is(input, select) {
+  width: 100%;
+  min-width: 0;
+  margin: 0;
+}
+.assistant .paModelEdit .buttons {
+  display: flex;
+  gap: 8px;
+  margin: 0;
+}
+.assistant .paModelEdit .buttons button {
+  margin: 0;
+}
+
+aside nav .draftDot {
+  display: inline-block;
+  background: var(--accent);
+  width: 6px;
+  height: 6px;
+  margin-left: auto;
+  border-radius: 100%;
+}
+@media (max-width: 620px) {
+  .body > header {
+    gap: 5px;
+  }
+  .body > header > button {
+    padding-inline: 7px;
+    min-width: 0;
+  }
+  /* The whole page scrolls here, and the line stays in the window. */
+  .assistant {
+    position: sticky;
+    bottom: 0;
+    padding-top: 8px;
+  }
+  .assistant .paTalk,
+  .assistant .paTalk.paTall {
+    left: 8px;
+    width: calc(100% - 16px);
+  }
+  .assistant .paToggle {
+    padding: 0 10px;
+  }
+  .assistant .paToggle span {
+    display: none;
+  }
 }

@@ -64,6 +64,10 @@ impl Drop for Grant {
         OPEN.lock().unwrap().remove(&self.key);
     }
 }
+/// The keys that can still get a token. Nobody may see them.
+pub(super) fn keys() -> Vec<String> {
+    OPEN.lock().unwrap().keys().cloned().collect()
+}
 /// None means that the server has no credential for this repository.
 pub(crate) async fn grant(repo: &str, wanted: Access) -> Result<Option<(Pass, Grant)>, String> {
     let Some((credential, access)) = github::lend(repo, wanted).await.map_err(|e| e.1)? else {
@@ -267,6 +271,45 @@ pub(super) async fn apply(
         .env("CLAUDE_ENV_FILE", job.join("github.sh"));
 }
 
+/// Codex starts a new shell for each command and has no script of its own for
+/// them. The shells read one themselves, so each command gets a current token.
+/// The user's own file comes first, and programs of the command see their
+/// usual settings.
+pub(super) fn refresh_in_shells(command: &mut Command, job: &Path) {
+    let script = job.join("github.sh");
+    if !script.exists() {
+        return;
+    }
+    let shells = job.join("shells");
+    let before = |name: &str| {
+        let set = command.as_std().get_envs().find(|(key, _)| *key == name);
+        set.and_then(|(_, value)| value).map(PathBuf::from)
+    };
+    let restore = |name: &str| match before(name) {
+        Some(value) => format!("export {name}={}\n", quoted(&value)),
+        None => format!("unset {name}\n"),
+    };
+    let usual = restore("ZDOTDIR") + &restore("BASH_ENV");
+    let ready = fs::create_dir_all(&shells)
+        .and_then(|()| {
+            let own =
+                r#"if [ -r "${ZDOTDIR:-$HOME}/.zshenv" ]; then . "${ZDOTDIR:-$HOME}/.zshenv"; fi"#;
+            let text = format!("{}{own}\n. {}\n", usual, quoted(&script));
+            fs::write(shells.join(".zshenv"), text)
+        })
+        .and_then(|()| {
+            let own = r#"if [ -n "${BASH_ENV:-}" ] && [ -r "$BASH_ENV" ]; then . "$BASH_ENV"; fi"#;
+            let text = format!("{}{own}\n. {}\n", usual, quoted(&script));
+            fs::write(shells.join("bash"), text)
+        });
+    // Without them the first token still works for as long as it lasts.
+    if ready.is_ok() {
+        command
+            .env("ZDOTDIR", &shells)
+            .env("BASH_ENV", shells.join("bash"));
+    }
+}
+
 /// `mergeyard credential`: a program of the job asks for the current token.
 /// Git adds `get` to the command, or tells whether the token worked.
 pub async fn print(style: Option<&str>) -> io::Result<()> {
@@ -285,4 +328,48 @@ pub async fn print(style: Option<&str>) -> io::Result<()> {
         println!("{token}");
     }
     Ok(())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[tokio::test]
+    async fn every_command_gets_a_new_token_and_keeps_the_users_own_file() {
+        let job = env::temp_dir().join(format!("mergeyard-shells-{}", uuid::Uuid::new_v4()));
+        let own = job.join("own");
+        fs::create_dir_all(&own).unwrap();
+        fs::write(own.join(".zshenv"), "export MINE=zsh\n").unwrap();
+        fs::write(own.join("bash"), "export MINE=bash\n").unwrap();
+        let token = job.join("token");
+        let script = format!("export GH_TOKEN=$(cat {})\n", quoted(&token));
+        fs::write(job.join("github.sh"), script).unwrap();
+        for shell in ["bash", "zsh"] {
+            let path = Path::new("/bin").join(shell);
+            if !path.exists() {
+                continue;
+            }
+            for now in ["first", "second"] {
+                fs::write(&token, now).unwrap();
+                let mut command = Command::new(&path);
+                command
+                    .env("ZDOTDIR", &own)
+                    .env("BASH_ENV", own.join("bash"))
+                    .env("GH_TOKEN", "old");
+                refresh_in_shells(&mut command, &job);
+                let out = command
+                    .args(["-c", "echo $GH_TOKEN $MINE $ZDOTDIR $BASH_ENV"])
+                    .output()
+                    .await
+                    .unwrap();
+                let expected = format!(
+                    "{now} {shell} {} {}\n",
+                    own.display(),
+                    own.join("bash").display()
+                );
+                assert_eq!(String::from_utf8_lossy(&out.stdout), expected);
+            }
+        }
+        fs::remove_dir_all(job).unwrap();
+    }
 }

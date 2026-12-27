@@ -190,9 +190,9 @@ export function requestLane({
               "Agent",
               each((l) =>
                 l.respond && l.code
-                  ? "Claude Code on the project’s computer, with its Slack thread and a copy of the default branch."
+                  ? "The default agent on the project’s computer, with its Slack thread and a copy of the default branch."
                   : l.respond
-                    ? "Claude Code on the project’s computer, with its Slack thread. Slack settings can also give it this project’s code."
+                    ? "The default agent on the project’s computer, with its Slack thread. Slack settings can also give it this project’s code."
                     : "Replies are off.",
               ),
             ],

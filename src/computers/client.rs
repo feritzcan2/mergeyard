@@ -1,7 +1,7 @@
 //! `mergeyard connect`: runs on a person's computer and works for one server.
 use super::{Event, Op, Order, place};
 use crate::service;
-use futures_util::{SinkExt, StreamExt};
+use futures_util::{FutureExt, SinkExt, StreamExt};
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
 use std::{
@@ -9,6 +9,7 @@ use std::{
     env, fs,
     io::{self, IsTerminal, Write},
     os::unix::fs::{DirBuilderExt, OpenOptionsExt},
+    panic::AssertUnwindSafe,
     path::PathBuf,
     time::Duration,
 };
@@ -149,12 +150,17 @@ pub async fn connect(args: &[String]) -> io::Result<()> {
         // Every job ends with its connection, and the server cannot remove
         // what is left of it any more.
         jobs.shutdown().await;
-        place::clear().await;
+        let cleanup = place::clear().await;
         match end {
             Ok(()) => wait = 1,
-            Err(Stop::Rejected) => give_up(
-                "The server no longer accepts this computer. Connect it again in Computers.",
-            ),
+            Err(Stop::Rejected) => {
+                if let Some(cleanup) = cleanup {
+                    let _ = timeout(Duration::from_secs(60), cleanup).await;
+                }
+                give_up(
+                    "The server no longer accepts this computer. Connect it again in Computers.",
+                )
+            }
             Err(Stop::Newer) => {
                 eprintln!(
                     "The server has another version of MergeYard. Install the same one on this computer."
@@ -230,6 +236,15 @@ async fn pair(server: &str, code: &str, projects: &[String]) -> io::Result<Conne
     })
 }
 
+/// An order whose operation this program does not know.
+#[derive(Deserialize)]
+struct Unread {
+    start: UnreadCall,
+}
+#[derive(Deserialize)]
+struct UnreadCall {
+    call: u64,
+}
 enum Stop {
     Rejected,
     /// The server says something that this program does not know.
@@ -269,7 +284,14 @@ async fn session(connection: &Connection, jobs: &mut tokio::task::JoinSet<()>) -
                 match message {
                     Message::Text(text) => match serde_json::from_str(&text) {
                         Ok(Order::Start { call, op }) => {
-                            let task = work(call, op, events.clone());
+                            let failed = events.clone();
+                            let work = AssertUnwindSafe(work(call, op, events.clone()));
+                            let task = async move {
+                                if work.catch_unwind().await.is_err() {
+                                    let reason = "The work stopped unexpectedly on this computer.".into();
+                                    let _ = failed.send(Event::Failed { call, reason });
+                                }
+                            };
                             calls.insert(call, jobs.spawn(task));
                         }
                         Ok(Order::Stop { call }) => {
@@ -277,7 +299,14 @@ async fn session(connection: &Connection, jobs: &mut tokio::task::JoinSet<()>) -
                                 task.abort();
                             }
                         }
-                        Err(_) => return Err(Stop::Newer),
+                        // A newer server. Only this one call is lost.
+                        Err(_) => match serde_json::from_str::<Unread>(&text) {
+                            Ok(Unread { start }) => {
+                                let reason = "MergeYard on this computer is too old for this work. Update it there.".into();
+                                let _ = events.send(Event::Failed { call: start.call, reason });
+                            }
+                            Err(_) => return Err(Stop::Newer),
+                        },
                     },
                     Message::Close(_) => return Ok(()),
                     _ => {}

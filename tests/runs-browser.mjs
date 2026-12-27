@@ -164,7 +164,7 @@ test("Runs — an administrator who looks away gets a notification of what is ne
     window.away = false;
     document.hasFocus = () => !window.away;
   });
-  await page.goto(origin);
+  await page.goto(origin + "/#/runs");
   await page.getByRole("button", { name: "Notify me" }).click();
   await page.getByRole("button", { name: "Notifications on" }).waitFor();
   const add = (id, number, title) =>

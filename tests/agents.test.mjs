@@ -23,7 +23,7 @@ test("P21A — identities keep stable IDs across edits and ignore the permission
       status,
     );
   const create = { name, agent, version: 0 };
-  await put({ ...create, agent: { ...agent, provider: "codex" } }, 400);
+  await put({ ...create, agent: { ...agent, provider: "other" } }, 422);
   assert.deepEqual(await list(), []);
   await put({ ...create, agent: { ...agent, publish: true } }, 422);
   const old = { draftPaths: ["src/"], fullRepository: false };

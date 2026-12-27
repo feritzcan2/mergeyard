@@ -1,12 +1,30 @@
 /* Workflow screen and the selected step inspector. */
-.body .workflows {
+/* The map fills the page down to the line of the Assistant. */
+.body:not([hidden]):has(> .workflows),
+.body .workflows,
+.workflows .wfFill:not([hidden]) {
+  display: flex;
+  flex-direction: column;
+}
+.body:has(> .workflows) > :not(.workflows) {
+  flex: none;
+}
+/* The details beside the map are as tall as the page. */
+@media (min-width: 901px) {
+  .body:has(> .workflows) {
+    container-type: size;
+  }
+}
+.body .workflows,
+.workflows .wfFill,
+.workflows .wf {
+  flex: 1 0 auto;
   min-width: 0;
 }
 .wf {
   container-type: inline-size;
   display: flex;
   flex-direction: column;
-  min-height: calc(100dvh - var(--toolbar));
 }
 .wf .wfHead {
   display: flex;
@@ -20,6 +38,23 @@
   flex: 1 1 160px;
   min-width: 0;
   margin-right: auto;
+}
+/* What to do with a workflow that was just saved */
+.wf .wfSample {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 8px;
+  padding: 14px var(--gutter);
+  border-bottom: 1px solid var(--line);
+  background: var(--selected);
+}
+.wf .wfSample > div {
+  flex: 1 1 260px;
+  min-width: 0;
+}
+.wf .wfSample p {
+  margin: 2px 0 0;
 }
 /* Empty */
 .wf .wfBlank {
@@ -120,7 +155,7 @@
   margin-top: 12px;
 }
 
-/* Narrow: beside the Assistant, in a small window or on a phone */
+/* Narrow: in a small window or on a phone */
 @container (max-width: 460px) {
   .wf .wfDetail dl > div {
     display: block;

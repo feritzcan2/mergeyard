@@ -5,16 +5,19 @@ umask 022
 
 usage() {
   cat <<'TEXT'
-Usage: ./install.sh [--desktop | --server [ADDRESS] [--local] | --computer]
+Usage: ./install.sh [--desktop | --server [ADDRESS] [--no-local] | --computer]
 
   --desktop           Use MergeYard on this computer. Adds it to the
                       applications menu, and jobs run here.
   --server            Run the server on this machine, also without a signed-in
-                      user. Jobs run on computers that you connect to it.
+                      user. Jobs run here, with the rights of this user, and
+                      on computers that you connect to it.
   --server ADDRESS    The same behind HTTPS, as https://mergeyard.example.com.
-  --local             Jobs may also run on the server itself, with the rights
-                      of this user.
+  --no-local          Jobs run only on the computers that you connect.
   --computer          Only run jobs for a MergeYard server elsewhere.
+  --auto-update       With any of the first two: the server looks for a new
+                      release every five minutes and installs it when no job
+                      is running. --no-auto-update turns that off.
 
 Without an option it updates what is installed. The first time it is --desktop.
 TEXT
@@ -27,10 +30,14 @@ fail() {
 role=''
 address=''
 here=''
+updates=''
 for word; do
   case "$role $word" in
+    *' --auto-update') updates=1 ;;
+    *' --no-auto-update') updates=0 ;;
     ' --desktop' | ' --server' | ' --computer') role=${word#--} ;;
     'server --local') here=1 ;;
+    'server --no-local') here=0 ;;
     'server http'*) address=$word ;;
     *' -h' | *' --help') usage; exit 0 ;;
     *) usage >&2; exit 2 ;;
@@ -95,6 +102,7 @@ fi
 link=$(mktemp -u "$bin/.mergeyard.XXXXXX")
 ln -s "$builds/$build/mergeyard" "$link"
 mv -fT "$link" "$bin/mergeyard"
+put 755 update.sh "$builds/update.sh"
 put 644 mergeyard.service "$units/mergeyard.service"
 put 644 mergeyard-connect.service "$units/mergeyard-connect.service"
 systemctl --user daemon-reload
@@ -132,9 +140,13 @@ case "$role" in
     ;;
   server)
     if [[ -n $address ]]; then set_value MERGEYARD_ORIGIN "$address"; fi
-    if [[ -n $here ]]; then set_value MERGEYARD_LOCAL 1; fi
+    # A server that is set up again keeps its choice.
+    if [[ -n $here ]] || ! grep -qs '^MERGEYARD_LOCAL=' "$settings/server.env"; then
+      set_value MERGEYARD_LOCAL "${here:-1}"
+    fi
     ;;
 esac
+if [[ -n $updates ]]; then set_value MERGEYARD_AUTO_UPDATE "$updates"; fi
 if [[ $role == desktop || -e $share/applications/mergeyard.desktop ]]; then
   mkdir -p "$share/applications" "$share/icons/hicolor/scalable/apps"
   menu=$(mktemp)

@@ -1,13 +1,13 @@
 # Connect a computer
 
-MergeYard does not run agents or tests on the server. A computer that you connect does. It can be a workstation or a machine that is always on.
+A server runs jobs itself unless it was installed with `--no-local`. More computers can share the work or take it over. Each can be a workstation or a machine that is always on.
 
 ## What it needs
 
 - The `mergeyard` program from the same release as the server. Linux or macOS.
 - Git. It needs no GitHub sign-in of its own once [GitHub is connected](github.md) in MergeYard, because every job then brings its own access. Where that access cannot read the repository, or without a connection, Git fetches with its own sign-in on that computer, for example from `gh auth login` and `gh auth setup-git`. Without a connection, jobs publish nothing.
 - Optionally the GitHub CLI `gh`. Agents use it to open pull requests and to post reviews. Without it they call GitHub's API directly.
-- Claude Code, signed in once with `claude`. MergeYard uses this sign-in as it is and never reads or copies it. A personal subscription is meant for one person's own use. If the work serves a team, sign in with an API key of your organization, and check Anthropic's current terms.
+- Claude Code, signed in once with `claude`, or Codex, signed in once with `codex login`. Work waits while the program that its agent runs with is missing. MergeYard uses this sign-in as it is and never reads or copies it. A personal subscription is meant for one person's own use. If the work serves a team, sign in with an API key of your organization, and check Anthropic's current terms.
 - Whatever the projects need to build and test, for example Node, .NET or Docker.
 
 ## Connect it
@@ -22,7 +22,7 @@ The code works once and for 15 minutes. On Linux the command starts a service th
 
 ## Agents have full access
 
-Every agent is an ordinary Claude Code without permission prompts. It works with your user account, can read your files, use your network and run any program, and so can the code of a pull request during a test. Only connect a computer and projects for which you accept that. A separate user account or a machine of its own limits the reach. MergeYard refuses pull requests from forks. Only the projects named on the computer can run there, whatever the server asks for.
+Every agent is an ordinary Claude Code or Codex without permission prompts. It works with your user account, can read your files, use your network and run any program, and so can the code of a pull request during a test. Only connect a computer and projects for which you accept that. A separate user account or a machine of its own limits the reach. MergeYard refuses pull requests from forks. Only the projects named on the computer can run there, whatever the server asks for.
 
 ## Jobs and their folders
 

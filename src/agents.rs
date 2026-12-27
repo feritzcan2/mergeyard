@@ -1,6 +1,7 @@
 use crate::{
     Access, App,
     changes::{self, Change, Impact, Problem},
+    computers::agents::{Installed, Model},
     integrations::Integration,
 };
 use axum::Extension;
@@ -9,7 +10,7 @@ use rusqlite::OptionalExtension;
 use rusqlite::params;
 use serde::{Deserialize, Serialize};
 
-/// Every agent is the Claude Code of the connected computer. Codex can follow.
+/// The program that does the work of an agent, installed on a computer.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Deserialize, Serialize)]
 #[serde(rename_all = "lowercase")]
 pub enum Provider {
@@ -20,6 +21,13 @@ pub enum Provider {
     Codex,
 }
 impl Provider {
+    /// Its name between the server and a computer.
+    pub fn id(self) -> &'static str {
+        match self {
+            Self::Claude => "claude",
+            Self::Codex => "codex",
+        }
+    }
     pub fn title(self) -> &'static str {
         match self {
             Self::Claude => "Claude Code",
@@ -28,7 +36,7 @@ impl Provider {
     }
 }
 
-/// How much the model thinks. Claude Code takes the same names.
+/// How much the model thinks. Every program takes the same names.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Deserialize, Serialize)]
 #[serde(rename_all = "lowercase")]
 pub enum Effort {
@@ -50,16 +58,42 @@ impl Effort {
     }
 }
 
-/// The model and effort of one conversation. The model "default" and no
-/// effort leave the choice to Claude Code.
-#[derive(Clone, Debug, Deserialize, Serialize)]
+/// The program, model and effort of one conversation. The model "default" and
+/// no effort are open. `fill` replaces them as soon as the program is known.
+#[derive(Clone, Debug, PartialEq, Deserialize, Serialize)]
 #[serde(deny_unknown_fields)]
 pub struct Runtime {
+    #[serde(default)]
+    pub provider: Provider,
     pub model: String,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub effort: Option<Effort>,
 }
+impl Runtime {
+    fn plain(provider: Provider) -> Self {
+        Self {
+            provider,
+            model: "default".into(),
+            effort: None,
+        }
+    }
+    /// A closer choice on top of this one, and this one for what it leaves
+    /// open. A model and its effort mean nothing to another program.
+    fn with(self, provider: Provider, model: &str, effort: Option<Effort>) -> Self {
+        let mut next = if provider == self.provider {
+            self
+        } else {
+            Self::plain(provider)
+        };
+        if model != "default" {
+            next.model = model.into();
+        }
+        next.effort = effort.or(next.effort);
+        next
+    }
+}
 pub(crate) const TABLES: &str = "CREATE TABLE IF NOT EXISTS default_agent(id INTEGER PRIMARY KEY CHECK(id=1),body TEXT NOT NULL);
+CREATE TABLE IF NOT EXISTS assistant_agent(id INTEGER PRIMARY KEY CHECK(id=1),body TEXT NOT NULL);
 CREATE TABLE IF NOT EXISTS supplied_agents(name TEXT PRIMARY KEY);
 CREATE TABLE IF NOT EXISTS helpers(task TEXT PRIMARY KEY,agent TEXT);";
 
@@ -83,7 +117,8 @@ pub(crate) fn supply(db: &rusqlite::Connection, on: &[Integration]) -> rusqlite:
         if new.integration.is_some_and(|i| !on.contains(&i)) {
             let id = tx
                 .query_row(
-                    "DELETE FROM agents WHERE name=?1 AND version=1 AND body=?2
+                    "DELETE FROM agents WHERE name=?1 AND version=1
+                       AND json_remove(body,'$.model','$.effort')=json_remove(?2,'$.model','$.effort')
                        AND NOT EXISTS(SELECT 1 FROM workflows w WHERE instr(w.body,agents.id))
                        AND NOT EXISTS(SELECT 1 FROM subflows s WHERE instr(s.body,agents.id))
                        AND NOT EXISTS(SELECT 1 FROM profiles p WHERE instr(p.body,agents.id))
@@ -169,33 +204,149 @@ impl Task {
     }
 }
 
+/// The models that the computers offer for a program, one list for each.
+fn offers(db: &rusqlite::Connection, provider: Provider) -> rusqlite::Result<Vec<Vec<Model>>> {
+    let mut rows = db.prepare(
+        "SELECT agents FROM computers WHERE agents IS NOT NULL AND revoked IS NULL ORDER BY seen DESC,id",
+    )?;
+    let rows = rows.query_map([], |r| r.get::<_, String>(0))?;
+    let mut all = Vec::new();
+    for text in rows {
+        let agents: Vec<Installed> = serde_json::from_str(&text?).unwrap_or_default();
+        let own = agents.into_iter().find(|a| a.id == provider.id());
+        all.extend(own.map(|a| a.models).filter(|m| !m.is_empty()));
+    }
+    Ok(all)
+}
+/// Names the model and the effort that are still open, so that everyone sees
+/// what an agent runs with. What no computer has told yet stays open.
+fn fill(db: &rusqlite::Connection, runtime: &mut Runtime) -> rusqlite::Result<()> {
+    if runtime.model != "default" && runtime.effort.is_some() {
+        return Ok(());
+    }
+    // Claude Code does not list its models. These names always exist there.
+    if runtime.provider == Provider::Claude {
+        if runtime.model == "default" {
+            runtime.model = "opus".into();
+        }
+        runtime.effort.get_or_insert(Effort::Medium);
+        return Ok(());
+    }
+    let offers = offers(db, runtime.provider)?;
+    let mut all = offers.iter().flatten();
+    if runtime.model == "default" {
+        let everywhere = |m: &&Model| offers.iter().all(|o| o.iter().any(|x| x.id == m.id));
+        let usual: Vec<_> = all.clone().filter(|m| m.usual).collect();
+        // The agent can run on every computer.
+        let model = usual.iter().copied().find(everywhere);
+        let Some(model) = model.or(usual.first().copied()) else {
+            return Ok(());
+        };
+        runtime.model = model.id.clone();
+    }
+    if runtime.effort.is_none()
+        && let Some(model) = all.find(|m| m.id == runtime.model)
+    {
+        let effort = serde_json::from_value(model.effort.clone().into());
+        runtime.effort = Some(effort.unwrap_or(Effort::Medium));
+    }
+    Ok(())
+}
+/// Writes down what agents and Assistant leave open for these programs. They
+/// stay the same agents, so their version does too.
+fn name(db: &rusqlite::Connection, which: impl Fn(Provider) -> bool) -> rusqlite::Result<()> {
+    let mut rows = db.prepare("SELECT id,body FROM agents")?;
+    let rows: Vec<(String, String)> = rows
+        .query_map([], |r| Ok((r.get(0)?, r.get(1)?)))?
+        .collect::<rusqlite::Result<_>>()?;
+    for (id, body) in rows {
+        let Ok(mut agent) = serde_json::from_str::<Agent>(&body) else {
+            continue;
+        };
+        if which(agent.provider) && agent.complete(db)? {
+            db.execute(
+                "UPDATE agents SET body=? WHERE id=?",
+                [serde_json::to_string(&agent).unwrap(), id],
+            )?;
+        }
+    }
+    if let Some((own, used)) = assistant(db)?
+        && which(own.provider)
+        && own != used
+    {
+        db.execute(
+            "UPDATE assistant_agent SET body=?",
+            [serde_json::to_string(&used).unwrap()],
+        )?;
+    }
+    Ok(())
+}
+/// Names every model that is still open and that a computer has told now.
+pub(crate) fn settle(db: &rusqlite::Connection) -> rusqlite::Result<()> {
+    let saved: Option<String> = db
+        .query_row("SELECT body FROM default_agent", [], |r| r.get(0))
+        .optional()?;
+    let default = crate::store::Store::runtime_in(db, None)?;
+    if saved
+        .is_some_and(|old| serde_json::from_str::<Runtime>(&old).is_ok_and(|old| old != default))
+    {
+        db.execute(
+            "UPDATE default_agent SET body=?",
+            [serde_json::to_string(&default).unwrap()],
+        )?;
+    }
+    // The others follow the default agent, which has both.
+    name(db, |provider| provider != default.provider)
+}
+
 impl crate::store::Store {
     /// What an agent chose itself, and the default agent for the rest. All
     /// work without an agent of its own uses the default agent.
     pub(crate) fn runtime(&self, own: Option<&Agent>) -> rusqlite::Result<Runtime> {
-        let saved = self
-            .0
-            .lock()
-            .unwrap()
+        Self::runtime_in(&self.0.lock().unwrap(), own)
+    }
+    pub(crate) fn runtime_in(
+        db: &rusqlite::Connection,
+        own: Option<&Agent>,
+    ) -> rusqlite::Result<Runtime> {
+        let saved = db
             .query_row("SELECT body FROM default_agent", [], |r| {
                 r.get::<_, String>(0)
             })
             .optional()?;
-        let mut runtime = match saved {
+        let mut default: Runtime = match saved {
             Some(body) => serde_json::from_str(&body).map_err(|_| rusqlite::Error::InvalidQuery)?,
-            None => Runtime {
-                model: "default".into(),
-                effort: None,
-            },
+            None => Runtime::plain(Provider::default()),
         };
+        fill(db, &mut default)?;
         if let Some(own) = own {
-            if own.model != "default" {
-                runtime.model = own.model.clone();
-            }
-            runtime.effort = own.effort.or(runtime.effort);
+            default = default.with(own.provider, &own.model, own.effort);
+            fill(db, &mut default)?;
         }
-        Ok(runtime)
+        Ok(default)
     }
+    /// What the operator chose for Assistant alone, on top of the default agent.
+    pub(crate) fn assistant_runtime(&self) -> rusqlite::Result<Runtime> {
+        let db = self.0.lock().unwrap();
+        match assistant(&db)? {
+            Some((_, used)) => Ok(used),
+            None => Self::runtime_in(&db, None),
+        }
+    }
+}
+/// The choice for Assistant as it is saved, and what it runs with.
+fn assistant(db: &rusqlite::Connection) -> rusqlite::Result<Option<(Runtime, Runtime)>> {
+    let saved: Option<String> = db
+        .query_row("SELECT body FROM assistant_agent", [], |r| r.get(0))
+        .optional()?;
+    let Some(body) = saved else {
+        return Ok(None);
+    };
+    let own: Runtime = serde_json::from_str(&body).map_err(|_| rusqlite::Error::InvalidQuery)?;
+    let mut used =
+        crate::store::Store::runtime_in(db, None)?.with(own.provider, &own.model, own.effort);
+    fill(db, &mut used)?;
+    Ok(Some((own, used)))
 }
 pub async fn save_default(
     State(app): State<App>,
@@ -204,10 +355,41 @@ pub async fn save_default(
     if !valid_model(&input.model) {
         return Err(Problem::invalid("Enter a valid model ID."));
     }
-    app.db.0.lock().unwrap().execute(
+    let mut db = app.db.0.lock().unwrap();
+    let tx = db.transaction()?;
+    // Agents that followed it cannot follow another program. They keep what
+    // they had.
+    let old = crate::store::Store::runtime_in(&tx, None)?.provider;
+    if old != input.provider {
+        name(&tx, |provider| provider == old)?;
+    }
+    tx.execute(
         "INSERT INTO default_agent VALUES(1,?) ON CONFLICT(id) DO UPDATE SET body=excluded.body",
         [serde_json::to_string(&input).unwrap()],
     )?;
+    settle(&tx)?;
+    tx.commit()?;
+    Ok(StatusCode::NO_CONTENT)
+}
+/// Without a choice of its own, Assistant follows the default agent.
+pub async fn save_assistant(
+    State(app): State<App>,
+    Json(input): Json<Option<Runtime>>,
+) -> changes::Result<StatusCode> {
+    let mut db = app.db.0.lock().unwrap();
+    let tx = db.transaction()?;
+    match input {
+        Some(own) if !valid_model(&own.model) => {
+            return Err(Problem::invalid("Enter a valid model ID."));
+        }
+        Some(own) => tx.execute(
+            "INSERT INTO assistant_agent VALUES(1,?) ON CONFLICT(id) DO UPDATE SET body=excluded.body",
+            [serde_json::to_string(&own).unwrap()],
+        )?,
+        None => tx.execute("DELETE FROM assistant_agent", [])?,
+    };
+    settle(&tx)?;
+    tx.commit()?;
     Ok(StatusCode::NO_CONTENT)
 }
 
@@ -217,7 +399,8 @@ pub async fn save_default(
 pub struct Agent {
     #[serde(default)]
     pub provider: Provider,
-    /// "default" follows the default agent, and so does a missing effort.
+    /// "default" follows the default agent, and so does a missing effort. An
+    /// agent of another program always names both.
     pub model: String,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub effort: Option<Effort>,
@@ -242,11 +425,35 @@ fn valid_model(model: &str) -> bool {
             .all(|b| b.is_ascii_alphanumeric() || b"._:-".contains(&b))
 }
 impl Agent {
+    /// Names the model and effort that it leaves open. Returns whether that
+    /// changed something.
+    fn complete(&mut self, db: &rusqlite::Connection) -> rusqlite::Result<bool> {
+        let used = crate::store::Store::runtime_in(db, Some(self))?;
+        let changed = self.model != used.model || self.effort != used.effort;
+        self.model = used.model;
+        self.effort = used.effort;
+        Ok(changed)
+    }
+    /// The same, unless it can follow the default agent.
+    pub(crate) fn settled(mut self, db: &rusqlite::Connection) -> rusqlite::Result<Self> {
+        if crate::store::Store::runtime_in(db, None)?.provider != self.provider {
+            self.complete(db)?;
+        }
+        Ok(self)
+    }
     fn valid(&self) -> bool {
         valid_model(&self.model)
             && !self.expertise.trim().is_empty()
             && self.expertise.len() <= 8000
             && !self.expertise.contains('\0')
+    }
+}
+
+/// In a warning about a change.
+fn follows(choice: &str) -> &str {
+    match choice {
+        "default" => "that of the default agent",
+        own => own,
     }
 }
 
@@ -271,13 +478,6 @@ pub async fn save(
 }
 impl Edit {
     pub(crate) fn check_fields(&self) -> changes::Result<()> {
-        if let Some(agent) = &self.agent
-            && agent.provider == Provider::Codex
-        {
-            return Err(Problem::invalid(
-                "Codex agents cannot run yet. Choose Claude Code.",
-            ));
-        }
         if self.name.is_empty()
             || self.name.len() > 100
             || self.name.trim() != self.name
@@ -300,10 +500,8 @@ impl Edit {
         tx: &rusqlite::Transaction<'_>,
         impact: &mut Impact,
     ) -> changes::Result<()> {
-        let body = self
-            .agent
-            .as_ref()
-            .map(|a| serde_json::to_string(a).unwrap());
+        let agent = self.agent.clone().map(|a| a.settled(tx)).transpose()?;
+        let body = agent.as_ref().map(|a| serde_json::to_string(a).unwrap());
         if self.version == 0 {
             // Assistant plans reserve one server-generated id for all references
             // to this new Agent. Direct edits still allocate it here.
@@ -337,7 +535,7 @@ impl Edit {
             };
             let old: Agent =
                 serde_json::from_str(&old).map_err(|_| rusqlite::Error::InvalidQuery)?;
-            if let Some(next) = &self.agent {
+            if let Some(next) = &agent {
                 if old.provider != next.provider {
                     impact.separate("Changes the Agent provider.");
                     impact.warnings.push(format!(
@@ -349,11 +547,12 @@ impl Edit {
                 if old.model != next.model {
                     impact.warnings.push(format!(
                         "Model changes from {} to {}.",
-                        old.model, next.model
+                        follows(&old.model),
+                        follows(&next.model)
                     ));
                 }
                 if old.effort != next.effort {
-                    let name = |e: Option<Effort>| e.map_or("default", Effort::name);
+                    let name = |e: Option<Effort>| follows(e.map_or("default", Effort::name));
                     impact.warnings.push(format!(
                         "Reasoning changes from {} to {}.",
                         name(old.effort),
@@ -465,7 +664,7 @@ mod tests {
             let r = db.runtime(own.as_ref()).unwrap();
             (r.model, r.effort)
         };
-        assert_eq!(used(None), ("default".into(), None));
+        assert_eq!(used(None), ("opus".into(), Some(Effort::Medium)));
         db.0.lock()
             .unwrap()
             .execute(
@@ -481,5 +680,34 @@ mod tests {
         assert_eq!(used(Some(model)), ("fable".into(), Some(Effort::High)));
         let effort = r#"{"model":"default","effort":"low","expertise":"x","draftPaths":[]}"#;
         assert_eq!(used(Some(effort)), ("opus".into(), Some(Effort::Low)));
+        // Another program knows neither the model nor its effort. A computer
+        // tells its own ones.
+        let codex = r#"{"provider":"codex","model":"default","expertise":"x"}"#;
+        assert_eq!(used(Some(codex)), ("default".into(), None));
+        let told = |name: &str, usual: &str| {
+            let model = |id: &str, effort: &str| serde_json::json!({"id":id,"usual":id==usual,"effort":effort,"efforts":[]});
+            let all = serde_json::json!([{"id":"codex","version":"1",
+                "models":[model("new", "low"), model("common", "ultra")]}]);
+            let sql = "INSERT INTO computers(id,name,digest,pending,expires,agents) VALUES(?1,?1,x'00',0,0,?2)";
+            db.0.lock()
+                .unwrap()
+                .execute(sql, [name, &all.to_string()])
+                .unwrap();
+        };
+        told("a", "new");
+        assert_eq!(used(Some(codex)), ("new".into(), Some(Effort::Low)));
+        let chosen = r#"{"provider":"codex","model":"common","expertise":"x"}"#;
+        // Nobody can choose this effort here.
+        assert_eq!(used(Some(chosen)), ("common".into(), Some(Effort::Medium)));
+        db.0.lock()
+            .unwrap()
+            .execute(
+                r#"UPDATE default_agent SET body='{"provider":"codex","model":"gpt","effort":"high"}'"#,
+                [],
+            )
+            .unwrap();
+        assert_eq!(used(Some(codex)), ("gpt".into(), Some(Effort::High)));
+        assert_eq!(used(Some(old)), ("opus".into(), Some(Effort::Medium)));
+        assert_eq!(db.runtime(None).unwrap().provider, Provider::Codex);
     }
 }

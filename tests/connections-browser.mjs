@@ -47,6 +47,7 @@ test("Connections — forms open in place and removals explain their effect", as
   const save = (name) =>
     row(name).getByRole("button", { name: "Save and check" }).click();
   // GitHub has a page of its own, which starts with the open form.
+  await button("Skip for now").click();
   await button("GitHub").click();
   mock.revoked = true;
   await page.getByRole("radio", { name: "Access tokens" }).check();

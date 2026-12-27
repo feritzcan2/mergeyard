@@ -53,7 +53,7 @@ test("browser — the sidebar switches the project across pages", async (t) => {
     );
   const title = (name) => page.getByRole("heading", { name, exact: true });
   await title("All projects / Needs attention").waitFor();
-  const all = ["Runs", "Needs attention", "Workflow", "Settings"];
+  const all = ["Workflow", "Runs", "Needs attention", "Settings"];
   assert.deepEqual(await pages(), all);
 
   // The list says what waits in each project and which one runs by hand only.
@@ -128,14 +128,14 @@ test("browser — the sidebar switches the project across pages", async (t) => {
     await page.goto(api.origin);
   };
   await reopen();
-  await title("ledger / Runs").waitFor();
+  await title("ledger / Workflow").waitFor();
   // A run from the list of all projects is no choice.
   await trigger.click();
   await option("All projects").click();
   await page.locator(".runRow", { hasText: "org/payments" }).click();
   await page.waitForURL(/#\/runs\/local\/2/);
   await reopen();
-  await title("ledger / Runs").waitFor();
+  await title("ledger / Workflow").waitFor();
   // Neither is a look at the wizard for another project.
   await trigger.click();
   await page.getByRole("menuitem", { name: "Add project…" }).click();
@@ -145,7 +145,7 @@ test("browser — the sidebar switches the project across pages", async (t) => {
   await trigger.click();
   await option("org/payments").click();
   await reopen();
-  await title("payments / Runs").waitFor();
+  await title("payments / Workflow").waitFor();
 
   // The choice follows navigation, reload and Back.
   await nav(/^Runs/).click();

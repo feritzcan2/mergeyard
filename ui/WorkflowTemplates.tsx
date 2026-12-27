@@ -11,7 +11,10 @@ import {
 import { kindOf, serves, type Graph } from "./Workflow";
 import "./workflow-templates.css";
 
-export type Library = Pick<AgentProps, "busy" | "send" | "fallback">;
+export type Library = Pick<
+  AgentProps,
+  "busy" | "send" | "fallback" | "computers"
+>;
 type Props = {
   project: { repo: string; enabled: number | null };
   graph: Graph;

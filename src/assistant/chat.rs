@@ -60,6 +60,18 @@ pub(super) fn save(
     Ok(())
 }
 
+/// Whether a saved conversation of this person is there to continue.
+pub(super) fn begun(db: &Connection, device: &str, repo: &str) -> rusqlite::Result<bool> {
+    db.query_row(
+        &format!(
+            "SELECT EXISTS(SELECT 1 FROM assistant_chats JOIN assistant_messages USING(thread)
+             WHERE owner={OWNER} AND repo=?2 AND updated>unixepoch()-?3)"
+        ),
+        params![device, repo, DAYS * 86400],
+        |r| r.get(0),
+    )
+}
+
 pub(super) fn load(db: &Connection, device: &str, repo: &str) -> Result<Option<Conversation>> {
     let thread: Option<String> = db
         .query_row(

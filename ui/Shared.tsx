@@ -45,14 +45,31 @@ export type Preview = ChangeDetail & {
   groups?: Approval[];
 };
 
+/** The changes that the next approval of a plan saves together. */
+export const approvalOf = (
+  preview: Preview,
+): (ChangeDetail & { title?: string })[] =>
+  preview.groups?.[0]?.items ?? [preview];
+
+const isWorkflow = (
+  item: ChangeDetail,
+): item is ChangeDetail & {
+  change: Extract<AssistantChange, { kind: "workflow" }>;
+} => item.change.kind === "workflow";
+
+/** A workflow is approved on its map. Everything else has a dialog. */
+export const savedOnMap = (preview: Preview) =>
+  approvalOf(preview).some(isWorkflow);
+
 // The scope owns the approval. The workflow can belong to a project that
 // doesn't exist yet and can depend on definitions in earlier groups.
-export function workflowDraft(preview?: Preview) {
-  for (const group of preview?.groups ?? [])
-    for (const item of group.items)
-      if (item.change.kind === "workflow") return item.change;
-  if (preview?.change.kind === "workflow") return preview.change;
+export function workflowItem(preview?: Preview) {
+  const items: ChangeDetail[] | undefined =
+    preview?.groups?.flatMap((group) => group.items) ?? (preview && [preview]);
+  return items?.find(isWorkflow);
 }
+export const workflowDraft = (preview?: Preview) =>
+  workflowItem(preview)?.change;
 
 export function SeparateApprovals({ groups }: { groups: Approval[] }) {
   if (groups.length < 2) return null;
@@ -79,6 +96,7 @@ type Send = (
   data: unknown,
   done: (value: any) => void,
   conflict?: (reason: string) => void,
+  failed?: (reason: string) => void,
 ) => void;
 
 export function useLibrary(
@@ -105,11 +123,21 @@ export function useLibrary(
   function reviewAssistant(
     preview: Preview,
     done: (status?: Applied | null) => void,
-    cancel: () => void,
+    cancel: (problem?: string) => void,
     conflict: (reason: string) => void,
   ) {
-    if (!project || preview.repo !== project || !signed) return cancel();
-    open({ preview, done, cancel, conflict, undo: false });
+    if (!project || preview.repo !== project || !signed || busy)
+      return cancel();
+    if (!savedOnMap(preview))
+      return open({ preview, done, cancel, conflict, undo: false });
+    // The map had its notes beside the button that was pressed.
+    send(
+      "changes/apply",
+      { id: preview.id, repo: preview.repo, acknowledge: true },
+      done,
+      conflict,
+      cancel,
+    );
   }
   const shared: AgentProps["send"] = (path, body, done) => {
     const undo = path === "library/previous";
@@ -154,7 +182,10 @@ export function useLibrary(
       }
     />
   );
-  return { shared, modal, reviewAssistant };
+  const content = (item: ChangeDetail, items: ChangeDetail[]) => (
+    <ChangeContent item={item} items={items} agents={agents} runsOn={runsOn} />
+  );
+  return { shared, modal, content, reviewAssistant };
 }
 
 export function subflowLabel({ name, version, flow }: SubflowChange) {
@@ -166,9 +197,8 @@ export function subflowLabel({ name, version, flow }: SubflowChange) {
 function actionTitle(change: ChangeDetail["change"], undo: boolean) {
   if (change.kind === "subflow") return subflowLabel(change);
   if (change.kind === "createProject") return "Create project";
-  if (change.kind === "workflow")
-    return change.version ? "Update workflow" : "Create workflow";
   if (change.kind === "project") return "Review project change";
+  if (change.kind === "workflow") return "Save workflow";
   return (
     (undo
       ? "Restore previous version of "
@@ -210,6 +240,66 @@ function ReviewDialog({
   const items = current?.items ?? [preview];
   const together = items.length > 1;
   const scope = preview.target ?? preview.repo;
+  return (
+    <dialog
+      className="changeDialog"
+      aria-label={
+        preview.repo ? "Review assistant change" : "Review library change"
+      }
+      ref={ref}
+      onCancel={(e) => {
+        e.preventDefault();
+        if (!busy) cancel();
+      }}
+    >
+      <LibraryImpact
+        title={together ? "Review plan" : actionTitle(change, undo)}
+        repo={scope === "@workspace" ? "Workspace" : scope}
+        together={together ? items.length : undefined}
+        kind={change.kind}
+        impact={impact}
+        busy={busy}
+        onCancel={cancel}
+        onApply={apply}
+      >
+        {error && <p role="alert">{error}</p>}
+        {current?.reason && <p className="approvalReason">{current.reason}</p>}
+        <SeparateApprovals groups={groups} />
+        {items.map(({ change, impact }, index) => (
+          <div className="approvalItem" key={index}>
+            {together && (
+              <h3>
+                {index + 1}.{" "}
+                {change.kind === "subflow"
+                  ? subflowLabel(change)
+                  : current.items[index].title}
+              </h3>
+            )}
+            <ChangeContent
+              item={{ change, impact }}
+              items={items}
+              agents={agents}
+              runsOn={runsOn}
+            />
+          </div>
+        ))}
+      </LibraryImpact>
+    </dialog>
+  );
+}
+/** What one change saves. A workflow is drawn as a map instead. */
+export function ChangeContent({
+  item: { change, impact },
+  items,
+  agents,
+  runsOn,
+}: {
+  item: ChangeDetail;
+  /** Everything that is saved together with it. */
+  items: ChangeDetail[];
+  agents: AgentRow[];
+  runsOn: (repo: string) => string;
+}) {
   // Subflow definitions store agent references. A proposal may create the
   // referenced agent in this same approval, before it appears in the library.
   const definitions = items.flatMap(({ change }) =>
@@ -236,72 +326,25 @@ function ReviewDialog({
       }
     );
   }
+  if (change.kind === "workflow") return null;
+  if (change.kind === "createProject")
+    return (
+      <p>
+        Add <b>{change.name}</b> to MergeYard. This makes no changes on GitHub.
+      </p>
+    );
+  if (change.kind === "project" || change.kind === "subflow")
+    return (
+      <AssistantSummary change={change} impact={impact} agentOf={agentOf} />
+    );
   return (
-    <dialog
-      className="changeDialog"
-      aria-label={
-        preview.repo ? "Review assistant change" : "Review library change"
-      }
-      ref={ref}
-      onCancel={(e) => {
-        e.preventDefault();
-        if (!busy) cancel();
-      }}
-    >
-      <LibraryImpact
-        title={together ? "Review plan" : actionTitle(change, undo)}
-        repo={scope === "@workspace" ? "Workspace" : scope}
-        together={together ? items.length : undefined}
-        kind={change.kind}
-        workflow={
-          change.kind === "workflow"
-            ? { version: change.version + 1, steps: change.flow.steps.length }
-            : undefined
-        }
-        impact={impact}
-        busy={busy}
-        onCancel={cancel}
-        onApply={apply}
-      >
-        {error && <p role="alert">{error}</p>}
-        {current?.reason && <p className="approvalReason">{current.reason}</p>}
-        <SeparateApprovals groups={groups} />
-        {items.map(({ change, impact }, index) => (
-          <div className="approvalItem" key={index}>
-            {together && (
-              <h3>
-                {index + 1}.{" "}
-                {change.kind === "subflow"
-                  ? subflowLabel(change)
-                  : current.items[index].title}
-              </h3>
-            )}
-            {change.kind === "createProject" ? (
-              <p>
-                Add <b>{change.name}</b> to MergeYard. This makes no changes on
-                GitHub.
-              </p>
-            ) : change.kind === "workflow" ||
-              change.kind === "project" ||
-              change.kind === "subflow" ? (
-              <AssistantSummary
-                change={change}
-                impact={impact}
-                agentOf={agentOf}
-              />
-            ) : (
-              <Definition
-                change={change}
-                agents={[...definitions, ...agents]}
-                places={[
-                  ...new Set(impact.projects.map((p) => runsOn(p.repo))),
-                ].filter(Boolean)}
-              />
-            )}
-          </div>
-        ))}
-      </LibraryImpact>
-    </dialog>
+    <Definition
+      change={change}
+      agents={[...definitions, ...agents]}
+      places={[...new Set(impact.projects.map((p) => runsOn(p.repo)))].filter(
+        Boolean,
+      )}
+    />
   );
 }
 export function Definition({

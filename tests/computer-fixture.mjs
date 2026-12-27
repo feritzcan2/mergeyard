@@ -115,6 +115,7 @@ export async function computer(t, api) {
         }
         continue;
       }
+      if (answer.offer) await use(turn, "offer", { answers: answer.offer });
       const actions = answer.actions ?? (answer.action ? [answer.action] : []);
       if (actions.length) {
         const { text, failed } = await use(turn, "propose", { actions });

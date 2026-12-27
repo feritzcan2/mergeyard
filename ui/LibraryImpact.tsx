@@ -19,6 +19,17 @@ export type Impact = {
 const count = (n: number, one: string, many = one + "s") =>
   n + " " + (n === 1 ? one : many);
 
+export const trialsText = (steps: number) =>
+  "The first run of " +
+  count(steps, "step") +
+  " waits for your review before continuing.";
+
+export const activeText = (runs: number) =>
+  count(runs, "run") +
+  " in progress " +
+  (runs === 1 ? "keeps the settings it" : "keep the settings they") +
+  " started with.";
+
 /**
  * Review of what saving a shared definition changes. Presentational only:
  * the caller supplies the impact and performs the save in `onApply`.
@@ -28,7 +39,6 @@ export function LibraryImpact({
   repo,
   kind,
   together,
-  workflow,
   impact,
   busy,
   onApply,
@@ -39,7 +49,6 @@ export function LibraryImpact({
   repo?: string | null;
   kind?: string;
   together?: number;
-  workflow?: { version: number; steps: number };
   impact: Impact;
   busy: boolean;
   onApply: (acknowledge: boolean) => void;
@@ -76,20 +85,10 @@ export function LibraryImpact({
           ? "Saves all " + together + " changes together."
           : kind === "project" || kind === "createProject"
             ? null
-            : workflow
-              ? (workflow.version === 1 ? "Creates" : "Saves") +
-                " workflow v" +
-                workflow.version +
-                " with " +
-                count(workflow.steps, "step") +
-                "."
-              : impact.projects.length
-                ? "Updates " + count(impact.projects.length, "workflow") + "."
-                : "No saved workflow uses this definition."}
-        {trials > 0 &&
-          " The first run of " +
-            count(trials, "step") +
-            " waits for your review before continuing."}
+            : impact.projects.length
+              ? "Updates " + count(impact.projects.length, "workflow") + "."
+              : "No saved workflow uses this definition."}
+        {trials > 0 && " " + trialsText(trials)}
       </p>
       {children && <div className="impactChange">{children}</div>}
       {impact.projects.length > 0 && (
@@ -137,12 +136,7 @@ export function LibraryImpact({
           <h3>Runs in progress</h3>
           <p>
             {impact.active
-              ? count(impact.active, "run") +
-                " in progress " +
-                (impact.active === 1 ? "keeps" : "keep") +
-                " the settings " +
-                (impact.active === 1 ? "it" : "they") +
-                " started with."
+              ? activeText(impact.active)
               : "No runs are in progress."}
           </p>
         </section>
