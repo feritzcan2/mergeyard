@@ -167,7 +167,7 @@ test("Slack — set up the app, choose channels and people by name, remove them 
   await page.keyboard.press("Enter");
   await button("Link accounts").click();
   const people = page.getByRole("region", { name: "Notification recipients" });
-  await people.getByRole("heading", { name: "octo → Alan org/repo" }).waitFor();
+  await people.getByRole("heading", { name: "octo → Alan" }).waitFor();
   await page.screenshot({ path: "target/slack.png", fullPage: true });
 
   await page.setViewportSize({ width: 390, height: 820 });
@@ -180,7 +180,7 @@ test("Slack — set up the app, choose channels and people by name, remove them 
   await page.screenshot({ path: "target/slack-390.png", fullPage: true });
   await page.setViewportSize({ width: 1280, height: 900 });
 
-  await button("Unlink · octo · org/repo").click();
+  await button("Unlink · octo").click();
   await people.getByText("No one is linked yet.").waitFor();
   await button("Remove · #billing").click();
   await button("Keep").click();

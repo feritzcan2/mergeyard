@@ -9,7 +9,6 @@ use reqwest::Client;
 #[derive(Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct Contact {
-    repo: String,
     login: String,
     team: String,
     member: String,
@@ -24,7 +23,13 @@ const LINK: Issue = (
     "recipient",
     "Link this PR author's GitHub account to a Slack member in Slack settings.",
 );
-async fn verify(client: &Client, token: &str, team: &str, member: &str) -> Result<String, Issue> {
+/// The bot's own ID, and the name of an active member of its workspace.
+pub(super) async fn member(
+    client: &Client,
+    token: &str,
+    team: &str,
+    member: &str,
+) -> Result<(String, Option<String>), Issue> {
     let auth = read(
         client
             .post(format!("{}/api/auth.test", endpoint("https://slack.com")))
@@ -50,12 +55,22 @@ async fn verify(client: &Client, token: &str, team: &str, member: &str) -> Resul
     if !valid_id(bot, "UW") {
         return Err(ACCOUNT);
     }
-    Ok(bot.to_owned())
+    Ok((bot.to_owned(), directory::person_name(user)))
+}
+/// A user of GitHub, not of one repository.
+pub(super) async fn github_user(client: &Client, login: &str) -> Result<Value, Issue> {
+    let mut request = client.get(format!(
+        "{}/users/{login}",
+        endpoint("https://api.github.com")
+    ));
+    if let Some(token) = crate::github::general().await {
+        request = request.bearer_auth(token)
+    }
+    read(request, GITHUB).await
 }
 impl Contact {
-    pub(super) fn new(repo: &str, login: &str, team: &str, member: &str, remove: bool) -> Self {
+    pub(super) fn new(login: &str, team: &str, member: &str, remove: bool) -> Self {
         Self {
-            repo: repo.to_owned(),
             login: login.to_owned(),
             team: team.to_owned(),
             member: member.to_owned(),
@@ -74,15 +89,7 @@ impl Contact {
             .build()
             .map_err(|_| StatusCode::BAD_GATEWAY)?;
         let token = setting("MERGEYARD_SLACK_BOT_TOKEN").ok_or(StatusCode::CONFLICT)?;
-        let mut request = client.get(format!(
-            "{}/users/{}",
-            endpoint("https://api.github.com"),
-            self.login
-        ));
-        if let Some(token) = crate::github::general().await {
-            request = request.bearer_auth(token)
-        }
-        let user = read(request, GITHUB)
+        let user = github_user(&client, &self.login)
             .await
             .map_err(|_| StatusCode::BAD_GATEWAY)?;
         let id = user["id"]
@@ -91,7 +98,7 @@ impl Contact {
             .ok_or(StatusCode::CONFLICT)?;
         if !field(&user, "login").eq_ignore_ascii_case(&self.login)
             || user["type"] != "User"
-            || verify(&client, &token, &self.team, &self.member)
+            || member(&client, &token, &self.team, &self.member)
                 .await
                 .is_err()
         {
@@ -101,21 +108,10 @@ impl Contact {
     }
     /// An `account` links the person. Without one the link is removed.
     pub(super) fn save(&self, tx: &rusqlite::Transaction<'_>, account: Option<i64>) -> Db<bool> {
-        let n = if let Some(id) = account {
-            tx.execute("INSERT OR IGNORE INTO contacts(repo,login,team,member,account) SELECT repo,lower(?2),?3,?4,?5 FROM projects WHERE repo=?1",params![self.repo,self.login,self.team,self.member,id])?
-        } else {
-            tx.execute(
-                "DELETE FROM contacts WHERE repo=? AND login=lower(?) AND team=? AND member=?",
-                params![self.repo, self.login, self.team, self.member],
-            )?
-        };
-        if n == 1 && account.is_some() {
-            tx.execute(
-                "DELETE FROM problems WHERE repo=? AND code='unlinked-'||lower(?)",
-                params![self.repo, self.login],
-            )?;
+        match account {
+            Some(id) => people::link(tx, id, &self.login, &self.team, &self.member),
+            None => people::unlink(tx, &self.login, &self.team, &self.member),
         }
-        Ok(n == 1)
     }
 }
 pub(super) fn valid_login(login: &str) -> bool {
@@ -175,19 +171,15 @@ pub async fn deliver(
         return in_thread(db, job, request, message).map_err(|_| STORAGE);
     }
     let account = pr["user"]["id"].as_i64().ok_or(LINK)?;
-    let contact=db.0.lock().unwrap().query_row("SELECT c.id,c.team,c.member FROM contacts c JOIN run_scope s ON c.login=lower(s.author) WHERE c.repo=? AND c.account=? AND s.run=?",params![job.repo,account,job.id],|r|Ok((r.get::<_,i64>(0)?,r.get::<_,String>(1)?,r.get::<_,String>(2)?))).optional().map_err(|_|STORAGE)?;
-    let Some((contact, team, member)) = contact else {
-        let mut conn = db.0.lock().unwrap();
-        let tx = conn.transaction().map_err(|_| STORAGE)?;
-        if tx.execute("UPDATE runs SET state='Skipped',result='No Slack account linked for the PR author.' WHERE id=? AND state='Reviewing'",[job.id]).map_err(|_|STORAGE)?==1 {
-            if pr["user"]["type"]!="Bot" {
-                tx.execute("INSERT INTO problems(repo,code,detail,run) SELECT ?, 'unlinked-'||lower(author),'No notification sent. Link '||author||' in Slack settings for future notifications.',run FROM run_scope WHERE run=? ON CONFLICT(repo,code) DO UPDATE SET hits=hits+1,run=excluded.run",params![job.repo,job.id]).map_err(|_|STORAGE)?;
-            }
-            // The workflow does not wait for a message that nobody gets.
-            crate::workflow::skip(&tx, job).map_err(|_| STORAGE)?;
-        }
-        tx.commit().map_err(|_| STORAGE)?;
-        return Ok(("Skipped".into(), false));
+    let contact = people::linked(&db.0.lock().unwrap(), account, job.id).map_err(|_| STORAGE)?;
+    let Some(people::Linked {
+        id: contact,
+        team,
+        member,
+        proof,
+    }) = contact
+    else {
+        return people::missing(db, job, &pr["user"], account);
     };
     // Keep approval bound to the exact mapping the operator saw. Contact ids
     // are never reused, including when a GitHub login is linked again.
@@ -221,7 +213,7 @@ pub async fn deliver(
         }
     }
     let token = setting("MERGEYARD_SLACK_BOT_TOKEN").ok_or(ACCOUNT)?;
-    let bot = verify(client, &token, &team, &member).await?;
+    let (bot, name) = self::member(client, &token, &team, &member).await?;
     let opened = read(
         client
             .post(format!(
@@ -288,7 +280,7 @@ pub async fn deliver(
             tx.commit().map_err(|_|STORAGE)?;
             return Ok(("Skipped".into(),false))
         }
-        if tx.execute("UPDATE runs SET state='Sending',result='Sending Slack notification' WHERE id=?1 AND state='Reviewing' AND EXISTS(SELECT 1 FROM automatic a JOIN policies p ON p.repo=runs.repo JOIN contacts c ON c.repo=p.repo WHERE a.run=?1 AND p.enabled AND p.version=a.version AND c.id=?2)",params![job.id,contact]).map_err(|_|STORAGE)?!=1{return Err(LINK)}
+        if tx.execute("UPDATE runs SET state='Sending',result='Sending Slack notification' WHERE id=?1 AND state='Reviewing' AND EXISTS(SELECT 1 FROM automatic a JOIN policies p ON p.repo=runs.repo WHERE a.run=?1 AND p.enabled AND p.version=a.version) AND EXISTS(SELECT 1 FROM contacts WHERE id=?2)",params![job.id,contact]).map_err(|_|STORAGE)?!=1{return Err(LINK)}
         tx.execute(
             "INSERT INTO notices(run,team,member,marker,channel,bot) VALUES(?,?,?,?,?,?) ON CONFLICT(run) DO UPDATE SET missing=0",
             params![job.id, team, member, marker,channel,bot],
@@ -341,7 +333,16 @@ pub async fn deliver(
     let result = response
         .ok()
         .filter(|v| v["ok"] == true && v["channel"] == channel && timestamp(field(v, "ts")));
-    finish(db, job, result.as_ref()).map_err(|_| STORAGE)?;
+    let mut report = format!("Sent to {} in Slack.", name.as_deref().unwrap_or(&member));
+    if let Some(proof) = proof {
+        let author = field(&pr["user"], "login");
+        report += &format!(
+            " The agent found this account for {author}. {}",
+            people::because(&proof)
+        );
+    }
+    report += &format!("\n\n{message}");
+    finish(db, job, result.as_ref(), &report).map_err(|_| STORAGE)?;
     Ok(("Slack delivery recorded".into(), true))
 }
 /// The people of a Slack request read its thread, so the message goes there.
@@ -365,7 +366,7 @@ fn in_thread(db: &Store, job: &Job, request: i64, message: String) -> Db<(String
         true,
     ))
 }
-fn finish(db: &Store, job: &Job, result: Option<&Value>) -> Db<()> {
+fn finish(db: &Store, job: &Job, result: Option<&Value>, report: &str) -> Db<()> {
     let id = job.id;
     let mut conn = db.0.lock().unwrap();
     let tx = conn.transaction()?;
@@ -374,7 +375,7 @@ fn finish(db: &Store, job: &Job, result: Option<&Value>) -> Db<()> {
             "UPDATE notices SET channel=?,ts=? WHERE run=?",
             params![field(v, "channel"), field(v, "ts"), id],
         )?;
-        if tx.execute("UPDATE runs SET state='Done',result='Slack notification delivered.',updated=unixepoch() WHERE id=? AND state='Sending'",[id])? == 1 {
+        if tx.execute("UPDATE runs SET state='Done',result=?,updated=unixepoch() WHERE id=? AND state='Sending'",params![report,id])? == 1 {
             sent(&tx, job)?;
         }
     } else {
@@ -444,7 +445,10 @@ pub async fn lookup(db: &Store, id: i64, resend: bool) -> StatusCode {
     else {
         return StatusCode::BAD_GATEWAY;
     };
-    if verify(&client, &token, &team, &member).await.as_ref() != Ok(&bot) {
+    if !self::member(&client, &token, &team, &member)
+        .await
+        .is_ok_and(|(now, _)| now == bot)
+    {
         return StatusCode::BAD_GATEWAY;
     }
     let Ok(Ok(found)) = tokio::time::timeout(

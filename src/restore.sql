@@ -38,6 +38,8 @@ DELETE FROM merge_watch;
 UPDATE slack_links SET enabled=0, oldest=unixepoch();
 DELETE FROM responders;
 DELETE FROM slack_status;
+-- Nobody looks for people by itself. The next message starts it again.
+DROP TABLE IF EXISTS searches;
 UPDATE replies SET refresh=-1;
 UPDATE requests SET state='Uncertain' WHERE state IN ('Sending','Resend');
 -- Older backups have no work of Slack requests. Nothing continues by itself.

@@ -212,7 +212,7 @@ test("Updates · sparse collections include deletion, device invitation, setting
   });
   await expect("connections", "connectionChecks", "githubApp");
   sql(
-    "insert into contacts(repo,account,login,team,member) values('org/a',1,'test','t','user');" +
+    "insert into contacts(account,login,team,member) values(1,'test','t','user');" +
       "insert into requests(id,repo,team,channel,thread) values(1,'org/a','t','c','th');" +
       "insert into request_messages(request,body) values(1,'note')",
   );

@@ -93,6 +93,8 @@ export type Graph = {
 };
 type Props = {
   agents: AgentRow[];
+  /** The agent that finds authors in Slack who are not linked yet. */
+  finder?: string;
   /** How and where the project’s jobs run. */
   place: string;
   project: {
@@ -317,6 +319,7 @@ export function stepFacts(
 export function Workflow({
   project: p,
   agents,
+  finder,
   place,
   runs,
   select,
@@ -400,6 +403,15 @@ export function Workflow({
               ? (pulls ? ", or writes" : "") + " in the request’s Slack thread"
               : "") +
             ".",
+          ...(pulls
+            ? [
+                finder
+                  ? "If the author is not linked to a Slack account yet, " +
+                    finder +
+                    " looks for them first. If it is not certain who they are, the message is left out and the workflow goes on."
+                  : "An author without a linked Slack account gets no message.",
+              ]
+            : []),
         ];
       case "deployment":
         return ["Reads deployment status from GitHub for the exact commit."];
@@ -604,6 +616,7 @@ export function Workflow({
           selectRun={select}
           lane={lane}
           held={follows && !p.enabled ? "Automation is off" : ""}
+          finder={finder}
         />
       )}
       {!p.workflow && (
