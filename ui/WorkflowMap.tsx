@@ -8,7 +8,17 @@ import {
 import type { Graph, Step } from "./Workflow";
 import { settledAt, type Lane } from "./RequestLane";
 import { executions, stateText, subject, type RunLink } from "./RunChain";
-import { answers, github, groups, kinds, type Labels } from "./steps";
+import {
+  answers,
+  codeText,
+  github,
+  groups,
+  kinds,
+  startOn,
+  worksOn,
+  type Code,
+  type Labels,
+} from "./steps";
 import { describeAgentModel } from "./model";
 import "./workflow-map.css";
 
@@ -40,6 +50,8 @@ type Props = {
   lane?: Lane;
   /** Why approved requests cannot continue to the next steps now. */
   held?: string;
+  /** The repository's default branch, once GitHub named it. */
+  branch?: string | null;
 };
 const paths = {
   slack: "M10 3 8 21M16 3l-2 18M4 8.5h17M3 15.5h17",
@@ -87,9 +99,20 @@ function subjectOf(s: Step) {
     : "";
 }
 
-function Owner({ step: s, who }: { step: Step; who?: string }) {
+function Owner({
+  step: s,
+  who,
+  into,
+  code,
+}: {
+  step: Step;
+  who?: string;
+  into?: string;
+  /** The branch that the agent works on. */
+  code?: Code;
+}) {
   const kind = s.type;
-  const hub = github(s);
+  const hub = github(s, into);
   const ai = kind === "read" || kind === "write";
   const icon =
     groups[kind] === "agent"
@@ -149,9 +172,9 @@ function Owner({ step: s, who }: { step: Step; who?: string }) {
           {does}
         </span>
       )}
-      {ai && (
+      {(ai || code) && (
         <span className="line-tools">
-          {kind === "write" ? (
+          {!ai ? null : kind === "write" ? (
             <i className="write" title="It changes the code in its own copy.">
               Can change code
             </i>
@@ -163,9 +186,18 @@ function Owner({ step: s, who }: { step: Step; who?: string }) {
               Can’t change code
             </i>
           )}
+          {code && (
+            <i
+              className="branch"
+              title={"It works on a copy of " + codeText(code) + "."}
+            >
+              On <span>{code.branch.replace(/^the /, "")}</span>
+            </i>
+          )}
           {hub && (
             <i className={hub.writes ? "hub" : "hub off"} title={hub.about}>
               {hub.label}
+              {hub.into && <span>{" → " + hub.into}</span>}
             </i>
           )}
         </span>
@@ -383,6 +415,7 @@ export function WorkflowMap({
   selectRun,
   lane: channels,
   held,
+  branch: main,
 }: Props) {
   const mapId = useId();
   const earlier = runs.filter(
@@ -570,7 +603,17 @@ export function WorkflowMap({
                     Join · All {fork.branches?.length} branches
                   </span>
                 )}
-                <Owner step={s} who={settled?.who} />
+                <Owner
+                  step={s}
+                  who={settled?.who}
+                  // A subflow does not know which trigger calls it.
+                  into={subflow ? undefined : startOn(s, trigger, main)}
+                  code={
+                    subflow || groups[s.type] !== "agent"
+                      ? undefined
+                      : worksOn(graph.steps, entry, s, trigger, main)
+                  }
+                />
                 {parallel && (
                   <span className="line-join">
                     {s.branches?.length} branches

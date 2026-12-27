@@ -847,11 +847,31 @@ test("Workflow map · separate triggers, live attempts and assistant-only change
   await page.screenshot({ path: "target/workflow-map.png" });
   // What each agent is told about GitHub. Hovering explains it.
   const told = () => opened.locator(".line-tools .hub").allTextContents();
-  assert.deepEqual(await told(), ["Posts nothing", "Opens draft PR"]);
-  const draft = opened.getByText("Opens draft PR");
+  // The chip names the branch that this trigger's draft PR goes into.
+  assert.deepEqual(await told(), [
+    "Posts nothing",
+    "Draft PR → PR's own branch",
+  ]);
+  // Each agent's card names the branch that it works on. A step that can
+  // follow a coding step goes on with what that step pushed.
+  const on = (lane) => lane.locator(".line-tools .branch");
+  assert.deepEqual(await on(opened).allTextContents(), [
+    "On PR's own branch",
+    "On PR's own branch",
+  ]);
+  assert.equal(
+    await on(opened).first().getAttribute("title"),
+    "It works on a copy of the PR's own branch, then the draft PR's branch once a coding step has pushed.",
+  );
+  assert.deepEqual(await on(merged).allTextContents(), ["On development"]);
+  assert.equal(
+    await on(merged).getAttribute("title"),
+    "It works on a copy of development.",
+  );
+  const draft = opened.getByText("Draft PR");
   assert.match(
     await draft.getAttribute("title"),
-    /open one draft pull request to the branch that the work started from.* A trial of the step .* dry run/,
+    /open one draft pull request to the PR's own branch, where the work started\..* A trial of the step .* dry run/,
   );
   assert.match(
     await opened.getByText("Posts nothing").getAttribute("title"),
@@ -945,15 +965,29 @@ test("Workflow map · separate triggers, live attempts and assistant-only change
   assert(
     await page.locator(".wf").evaluate((e) => e.scrollWidth === e.clientWidth),
   );
+  const row = (group, label) =>
+    group
+      .locator("dt", { hasText: label })
+      .locator("xpath=following-sibling::dd[1]");
+  // A reviewing agent's details say which branch it works on.
+  const review = opened.getByRole("button", {
+    name: "Step 1: Is the code good?",
+  });
+  await review.click();
+  assert.equal(
+    await row(
+      page.getByRole("group", { name: "Step 1 details" }),
+      "Works on",
+    ).textContent(),
+    "The PR's own branch, then the draft PR's branch once a coding step has pushed",
+  );
+  await review.click();
   await opened.getByRole("button", { name: "Step 2: Fix it" }).click();
   const info = page.getByRole("group", { name: "Step 2 details" });
   await info.getByText("Address the reported defect.").first().waitFor();
   // Neither branch is set. The details still say which ones they are: the
   // branch of a pull request differs with each pull request.
-  const fact = (label) =>
-    info
-      .locator("dt", { hasText: label })
-      .locator("xpath=following-sibling::dd[1]");
+  const fact = (label) => row(info, label);
   assert.equal(await fact("Starts from").textContent(), "The PR's own branch");
   assert.equal(
     await fact("Pushes to").textContent(),

@@ -95,7 +95,10 @@ test("Setup — the first visit starts in the wizard and ends with a connected c
   });
   // The default agent is chosen once, for every project.
   await heading("Choose the default agent").waitFor();
-  await page.locator("select[name=model]").selectOption("opus");
+  const chosen = (name) => page.locator(`select[name=${name}]`).inputValue();
+  assert.equal(await chosen("model"), "opus");
+  assert.equal(await chosen("effort"), "medium");
+  assert.equal(await page.getByText("Claude Code chooses").count(), 0);
   await page.locator("select[name=effort]").selectOption("xhigh");
   await page.screenshot({ path: "target/setup-agent.png" });
   await page.setViewportSize({ width: 390, height: 820 });
@@ -132,10 +135,10 @@ test("Setup — the first visit starts in the wizard and ends with a connected c
   await button("Create agent").click();
   await page.getByText("Fable · Extra high", { exact: true }).waitFor();
   await button("Change default").click();
-  await page.locator("select[name=effort]").selectOption("");
+  await page.locator("select[name=effort]").selectOption("low");
   await button("Save default").click();
   await page
-    .getByText("Claude Code · Fable", { exact: true })
+    .getByText("Claude Code · Fable · Low reasoning", { exact: true })
     .first()
     .waitFor();
   await page.screenshot({ path: "target/agents-default.png" });

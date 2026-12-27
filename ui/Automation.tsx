@@ -126,7 +126,8 @@ export function Automation({
               {starts.pulls && (
                 <p>
                   New pull requests and new commits start runs. For an already
-                  open PR, use <b>Try workflow</b> or push a new commit.
+                  open PR, use <b>Run workflow</b> on the workflow page or push
+                  a new commit.
                 </p>
               )}
               {starts.requests && (

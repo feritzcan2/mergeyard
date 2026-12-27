@@ -6,7 +6,14 @@ import { settledAt, type Lane } from "./RequestLane";
 import "./workflow.css";
 import { outcome } from "./RunChain";
 import { WorkflowMap, mergeTriggers, type MapRun } from "./WorkflowMap";
-import { answers, kinds, type Labels } from "./steps";
+import {
+  answers,
+  codeText,
+  kinds,
+  startOn,
+  worksOn,
+  type Labels,
+} from "./steps";
 import { canTry, WorkflowTrial } from "./WorkflowTrial";
 import { WorkflowTemplates, type Library } from "./WorkflowTemplates";
 export type Profile = {
@@ -177,11 +184,7 @@ export const kindOf = (
               ? " · DM or request thread"
               : " · Request thread")
         : kinds[step.type];
-/**
- * The branch a coding step works on, for each kind of work that reaches it.
- * It has a name where the workflow or GitHub tells one. The branch of a pull
- * request differs with each pull request.
- */
+/** The branch a coding step works on, for each kind of work that reaches it. */
 function branches(
   step: Step,
   { pulls, requests, opened = pulls, merged = [] }: Serves,
@@ -191,11 +194,7 @@ function branches(
     return [["", step.startFrom]];
   const lanes: [string, string][] = [];
   if (opened || !(requests || merged.length))
-    lanes.push([
-      "",
-      step.startFrom ? "the PR's target branch" : "the PR's own branch",
-    ]);
-  // A merge leaves the work on the branch that was merged into.
+    lanes.push(["", startOn(step, {})]);
   if (merged.length) lanes.push(["After a merge", merged.join(" or ")]);
   if (requests)
     lanes.push([
@@ -212,14 +211,33 @@ export function startOf(
   /** The repository's default branch, once GitHub named it. */
   main?: string | null,
 ) {
-  const lanes = branches(step, reach, main);
-  return lanes.length === 1
+  return said(branches(step, reach, main));
+}
+/** One kind of work needs no label. Several are told apart. */
+const said = (lanes: [label: string, branch: string][]) =>
+  lanes.length === 1
     ? sentence(lanes[0][1])
     : lanes
         .map(([label, branch]) =>
           label ? label + ": " + branch : sentence(branch),
         )
         .join(". ");
+/** The branch a reviewing agent works on, for each trigger that reaches it. */
+export function worksOnText(graph: Graph, step: Step, main?: string | null) {
+  const lanes: [string, string][] = [];
+  const add = (
+    label: string,
+    entry: string | undefined,
+    trigger: { branch?: string; slack?: boolean },
+  ) => {
+    const code = worksOn(graph.steps, entry, step, trigger, main);
+    if (code) lanes.push([label, codeText(code)]);
+  };
+  add("", graph.entry, {});
+  for (const m of mergeTriggers(graph))
+    add("After a merge", m.entry, { branch: m.branch });
+  add("For a Slack request", graph.slack, { slack: true });
+  return said(lanes);
 }
 /** Where a coding agent's commits go. Work returns to the branch it began on. */
 export function pushesTo(
@@ -443,6 +461,11 @@ export function Workflow({
               : "Not chosen"),
       ],
       ["Runs on", ai && place],
+      [
+        "Works on",
+        (step.type === "read" || step.type === "define") &&
+          worksOnText(graph, step, p.branch),
+      ],
       ["Starts from", step.type === "write" && startOf(step, reach, p.branch)],
       ["Pushes to", step.type === "write" && pushesTo(step, reach, p.branch)],
       [
@@ -588,6 +611,7 @@ export function Workflow({
             key={p.workflow}
             repo={p.repo}
             version={p.workflow}
+            enabled={!!p.enabled}
             graph={graph}
             started={trialStarted ?? select}
           />
@@ -604,6 +628,7 @@ export function Workflow({
           selectRun={select}
           lane={lane}
           held={follows && !p.enabled ? "Automation is off" : ""}
+          branch={p.branch}
         />
       )}
       {!p.workflow && (

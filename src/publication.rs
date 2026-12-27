@@ -289,20 +289,17 @@ impl Store {
                 {
                     continue;
                 }
-                tx.execute("INSERT INTO runs(repo,number,request,state,sha,title) VALUES(?,?,?,'Queued',?,?)",params![repo,n,uuid::Uuid::new_v4().to_string(),sha,pr["title"].as_str()])?;
-                let id = tx.last_insert_rowid();
-                tx.execute(
-                    "INSERT INTO run_scope(run,revision,author) VALUES(?,?,?)",
-                    params![id, revision, author],
+                let request = uuid::Uuid::new_v4().to_string();
+                let branch = branch.map(String::as_str);
+                queue(
+                    &tx,
+                    repo,
+                    pr,
+                    (sha, base),
+                    (version, revision),
+                    branch,
+                    &request,
                 )?;
-                tx.execute(
-                    "INSERT INTO automatic(run,base,version,publish) VALUES(?,?,?,?)",
-                    params![id, base, version, branch.is_none()],
-                )?;
-                if let Some(branch) = branch {
-                    tx.execute("INSERT INTO merged VALUES(?,?)", params![id, branch])?;
-                }
-                crate::workflow::begin(&tx, id, repo)?;
             }
             if error.is_none() {
                 tx.execute("INSERT INTO github_sync VALUES(?,unixepoch()) ON CONFLICT(repo) DO UPDATE SET success=excluded.success",[repo])?;
@@ -316,6 +313,41 @@ impl Store {
         }
         tx.commit()
     }
+}
+/// Starts the saved workflow for a pull request, or for its merge into `branch`.
+pub(crate) fn queue(
+    tx: &rusqlite::Transaction<'_>,
+    repo: &str,
+    pr: &Value,
+    (sha, base): (&str, &str),
+    (policy, scope): (i64, i64),
+    branch: Option<&str>,
+    request: &str,
+) -> Result<i64> {
+    tx.execute(
+        "INSERT INTO runs(repo,number,request,state,sha,title) VALUES(?,?,?,'Queued',?,?)",
+        params![
+            repo,
+            pr["number"].as_u64(),
+            request,
+            sha,
+            pr["title"].as_str()
+        ],
+    )?;
+    let id = tx.last_insert_rowid();
+    tx.execute(
+        "INSERT INTO run_scope(run,revision,author) VALUES(?,?,?)",
+        params![id, scope, pr["user"]["login"].as_str().unwrap_or_default()],
+    )?;
+    tx.execute(
+        "INSERT INTO automatic(run,base,version,publish) VALUES(?,?,?,?)",
+        params![id, base, policy, branch.is_none()],
+    )?;
+    if let Some(branch) = branch {
+        tx.execute("INSERT INTO merged VALUES(?,?)", params![id, branch])?;
+    }
+    crate::workflow::begin(tx, id, repo)?;
+    Ok(id)
 }
 /// Keeps the name of a repository's default branch for the workflow page.
 /// Nothing asks GitHub for it alone: every pull request carries it, and the

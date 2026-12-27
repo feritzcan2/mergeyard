@@ -133,7 +133,11 @@ impl Desk {
     pub(crate) async fn ask(&self, question: Question<'_>) -> Result<String, String> {
         let mut system = question.system.to_owned();
         let mut folder = None;
+        let (db, of) = question.record;
         if question.code {
+            // The first sign of work, long before Claude Code reports any.
+            let title = format!("Get the latest code on {}", self.name);
+            let row = db.log_start(of, "tool", &title)?;
             let opened = match crate::workflow::requests::commit(question.repo, None).await {
                 Ok((branch, commit)) => self
                     .open(question.repo, commit.clone())
@@ -141,6 +145,8 @@ impl Desk {
                     .map(|f| (f, format!("{branch} at {commit}"))),
                 Err(reason) => Err(reason),
             };
+            let problem = opened.as_ref().err().map_or("", |reason| reason);
+            db.log_end(of, row, problem, opened.is_ok())?;
             match opened {
                 Ok((opened, at)) => {
                     system.push_str(&format!(
@@ -173,7 +179,6 @@ impl Desk {
             },
         };
         let mut result = None;
-        let (db, of) = question.record;
         let mut log = claude::Log::new(db, of);
         let reply = computers::call(&self.computer, op, &mut |line| {
             log.line(line)?;

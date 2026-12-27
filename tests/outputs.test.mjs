@@ -367,7 +367,9 @@ test("P25B · archived output names still redact on a pinned trial and linked de
         JSON.stringify(
           req.url.includes("/files?")
             ? [{ filename: "file", patch: "+line" }]
-            : pr,
+            : req.url.includes("/pulls?")
+              ? [pr]
+              : pr,
         ),
       ),
     () => ({ answer: true, report: "Done", data: { token: "fixture-hidden" } }),
@@ -449,6 +451,13 @@ test("P25B · archived output names still redact on a pinned trial and linked de
   );
 
   await api.call("runs/" + id + "/answer", { sha: commit("abc"), yes: true });
+  const summarized = await until(async () => {
+    const [run] = (await api.snapshot()).runs;
+    return run?.state === "Trial ready" && run;
+  });
+  await api.call("runs/" + summarized.id + "/accept-trial", {
+    sha: commit("abc"),
+  });
   await until(async () => (await api.snapshot()).runs[0]?.state === "Blocked");
   const { runs } = await api.snapshot();
   assert.equal(runs[0].step, "route");

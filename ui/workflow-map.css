@@ -505,6 +505,12 @@
   font-weight: 600;
   line-height: 18px;
   white-space: nowrap;
+  max-width: 100%;
+}
+/* A long branch name is cut. The hint has it in full. */
+.wfMap .line-tools > i > span {
+  overflow: hidden;
+  text-overflow: ellipsis;
 }
 .wfMap .line-tools > .read {
   color: #89c3ff;
@@ -519,7 +525,8 @@
   color: var(--ok);
   background: rgba(109, 187, 140, 0.11);
 }
-.wfMap .line-tools > .hub.off {
+.wfMap .line-tools > .hub.off,
+.wfMap .line-tools > .branch {
   color: var(--dim);
   background: rgba(162, 162, 168, 0.12);
 }

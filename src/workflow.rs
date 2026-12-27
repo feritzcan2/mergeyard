@@ -937,7 +937,7 @@ fn enqueue(
     tx.execute("INSERT INTO runs(repo,number,request,sha,title,state) SELECT repo,number,?,sha,?,'Queued' FROM runs WHERE id=?",
         params![uuid::Uuid::new_v4().to_string(),next.name,parent])?;
     let child = tx.last_insert_rowid();
-    manual::inherit(tx, parent, child, next)?;
+    manual::inherit(tx, parent, child)?;
     tx.execute("INSERT INTO automatic SELECT ?,base,version,run NOT IN (SELECT run FROM merged) FROM automatic WHERE run=?",params![child,parent])?;
     tx.execute(
         "INSERT INTO run_scope SELECT ?,revision,author FROM run_scope WHERE run=?",

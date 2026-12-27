@@ -344,3 +344,36 @@ test("a saved token works like the app, under the account that it belongs to", a
   assert.match(checked.result, /GH_TOKEN=\[redacted\]/);
   await api.quiet(2);
 });
+
+test("a workflow that an administrator starts on an open PR pushes and posts like any other", async (t) => {
+  const steps = [
+    fix({ pushToBranch: true, yes: "review" }),
+    { id: "review", name: "Review", type: "read", publish: true },
+  ];
+  const agent = (turn) => {
+    if (turn.system.includes("Task: Fix it")) return publish(turn);
+    if (turn.out !== undefined) return answer(true);
+    const { pull, commit } = place(turn);
+    return { run: `gh pr review ${pull} ${commit} Fine` };
+  };
+  const api = await start(t, steps, { agent }, false);
+  // The PR is there before automation starts, so no scan starts a run for it.
+  api.github.open("feature");
+  await api.json("policy", { repo: "org/repo", watch: true });
+  await api.wait("first scan", () =>
+    Number(api.db("select seeded from policies where repo='org/repo'")),
+  );
+  await api.quiet(0);
+  const old = api.head("feature");
+  await api.json(
+    "workflow-trials",
+    { repo: "org/repo", number: 7, version: 1, key: "started-by-hand" },
+    200,
+  );
+  const [review, fixed] = await api.done(2);
+  assert.deepEqual([fixed.answer, review.answer], [1, 1]);
+  assert.notEqual(api.head("feature"), old);
+  assert.equal(api.github.reviews.length, 1);
+  assert.equal(api.github.reviews[0].commit_id, api.head("feature"));
+  await api.quiet(2);
+});

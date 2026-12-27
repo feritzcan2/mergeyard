@@ -4,7 +4,7 @@ import { chromium } from "playwright-core";
 import { assistantServer } from "./assistant-fixture.mjs";
 import { addAgent, commit } from "./fixture.mjs";
 
-test("Workflow page · try the whole workflow or one step on an open PR", async (t) => {
+test("Workflow page · try one step or run the whole workflow on an open PR", async (t) => {
   const repo = "org/billing";
   const pr = {
     number: 7,
@@ -104,30 +104,36 @@ test("Workflow page · try the whole workflow or one step on an open PR", async 
   await step.waitFor({ state: "hidden" });
   await page.getByText("This was a dry run without write access").waitFor();
 
-  // The whole path, with a command and a coding step in it.
+  // The whole path needs automation, because it writes to GitHub.
   await page.goto(url);
-  await button("Try workflow").click();
-  const whole = page.getByRole("dialog", { name: "Try workflow" });
-  await whole.getByText(/A coding step is a dry run/).waitFor();
+  const whole = page.getByRole("dialog", { name: "Run workflow" });
+  await button("Run workflow").click();
+  await whole.getByText(/Automation is off/).waitFor();
+  await button("Close", whole).click();
+  await api.call("policy", { repo, watch: true });
+  await page.reload();
+  await button("Run workflow").click();
+  await whole.getByText(/This is a real run/).waitFor();
   await whole.getByRole("button", { name: /#7 Billing change/ }).click();
   await whole.getByRole("checkbox").check();
-  await page.screenshot({ path: "target/workflow-trial.png" });
-  await button("Start trial", whole).click();
+  await page.screenshot({ path: "target/workflow-run.png" });
+  await button("Start run", whole).click();
   await whole.waitFor({ state: "hidden" });
   let runs;
   for (let i = 0; i < 100; i++) {
     runs = (await api.snapshot()).runs;
-    if (runs[0].state === "Awaiting approval") break;
+    if (runs[0].state === "Trial ready") break;
     await new Promise((r) => setTimeout(r, 50));
   }
   assert.deepEqual(
-    runs.map((r) => [r.step, r.state, !!r.manualChain]),
-    [
-      ["gate", "Awaiting approval", true],
-      ["fix", "Done", true],
-      ["check", "Done", true],
-      ["fix", "Done", false],
-    ],
+    [runs[0].step, runs[0].state, runs[0].automatic],
+    ["check", "Trial ready", 1],
   );
+  // The map shows it like every other run.
+  await page.goto(url);
+  await card(/^Step 1: Check/)
+    .getByText("1 needs review")
+    .waitFor();
+  await page.screenshot({ path: "target/workflow-map-run.png" });
   assert.deepEqual(errors, []);
 });

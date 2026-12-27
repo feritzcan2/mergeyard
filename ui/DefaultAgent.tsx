@@ -12,6 +12,9 @@ import "./agents.css";
 /** What every agent and Assistant use unless an agent has its own choice. */
 export type DefaultAgent = Pick<AgentModel, "model" | "effort">;
 
+/** Selected where the default agent has no choice of its own yet. */
+const preset = { model: "opus", effort: "medium" };
+
 /** Model and reasoning fields, named `model` and `effort` in their form. */
 export function ModelFields({
   saved,
@@ -21,7 +24,8 @@ export function ModelFields({
   /** The default agent, where not choosing means following it. */
   inherit?: DefaultAgent;
 }) {
-  const value = saved?.model || "default";
+  const own = saved?.model === "default" ? "" : saved?.model;
+  const value = own || (inherit ? "default" : preset.model);
   const listed = value === "default" || value in models;
   const [model, setModel] = useState(listed ? value : "");
   const follow = (name: string) => "Default agent" + (name && ` (${name})`);
@@ -34,9 +38,9 @@ export function ModelFields({
           value={model}
           onChange={(e) => setModel(e.target.value)}
         >
-          <option value="default">
-            {inherit ? follow(modelName(inherit.model)) : "Claude Code chooses"}
-          </option>
+          {inherit && (
+            <option value="default">{follow(modelName(inherit.model))}</option>
+          )}
           {Object.entries(models).map(([id, name]) => (
             <option key={id} value={id}>
               {name}
@@ -61,12 +65,15 @@ export function ModelFields({
       )}
       <label>
         Reasoning
-        <select name="effort" defaultValue={saved?.effort ?? ""}>
-          <option value="">
-            {inherit
-              ? follow(efforts[inherit.effort ?? ""] ?? "")
-              : "Claude Code chooses"}
-          </option>
+        <select
+          name="effort"
+          defaultValue={saved?.effort ?? (inherit ? "" : preset.effort)}
+        >
+          {inherit && (
+            <option value="">
+              {follow(efforts[inherit.effort ?? ""] ?? "")}
+            </option>
+          )}
           {Object.entries(efforts).map(([id, name]) => (
             <option key={id} value={id}>
               {name}

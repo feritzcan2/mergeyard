@@ -25,9 +25,16 @@ struct Request {
 }
 #[derive(Deserialize)]
 #[serde(deny_unknown_fields)]
+struct Input {
+    kind: String,
+    blocks: Value,
+}
 struct Reply {
     kind: String,
+    /// The whole message in plain text.
     text: String,
+    /// How Slack shows it. Without them it shows the text.
+    blocks: Option<Value>,
 }
 
 /// The oldest request that no agent works on yet.
@@ -102,22 +109,21 @@ fn code(db: &Store, r: &Request) -> Db<bool> {
     )
 }
 fn check(input: Value) -> Result<Reply, String> {
-    let mut reply: Reply = serde_json::from_value(input).map_err(|e| e.to_string())?;
-    if !matches!(reply.kind.as_str(), "question" | "definition") {
+    let input: Input = serde_json::from_value(input).map_err(|e| e.to_string())?;
+    if !matches!(input.kind.as_str(), "question" | "definition") {
         return Err("kind must be question or definition.".into());
     }
-    let length = reply.text.chars().count();
-    if reply.text.trim().is_empty() || length > 2500 {
-        return Err(format!("text has {length} characters. Use 1 to 2500."));
-    }
-    reply.text = reply
-        .text
-        .replace('<', "‹")
-        .replace('>', "›")
-        .replace('@', "＠");
+    let (blocks, text) = blocks::check(input.blocks)?;
     let secrets = crate::connections::secrets();
-    reply.text = crate::assistant::mask(&reply.text, &secrets);
-    Ok(reply)
+    let masked = crate::assistant::mask(&text, &secrets);
+    // Formatting can split a credential over several elements. The text shows
+    // it whole, so the message goes out as the masked text alone.
+    let blocks = (masked == text).then_some(blocks);
+    Ok(Reply {
+        kind: input.kind,
+        text: masked,
+        blocks,
+    })
 }
 async fn compose(db: &Store, r: &Request, messages: Vec<Value>) -> Result<Reply, Stop> {
     let storage = |_| Stop::Failed(STORAGE.into());
@@ -129,9 +135,9 @@ async fn compose(db: &Store, r: &Request, messages: Vec<Value>) -> Result<Reply,
     let mut tools = Tools::open(json!([{
         "name":"reply",
         "description":"Gives MergeYard the one message that it posts in the Slack thread. Call it once at the end. A later call replaces an earlier one.",
-        "inputSchema":{"type":"object","additionalProperties":false,"required":["kind","text"],"properties":{
+        "inputSchema":{"type":"object","additionalProperties":false,"required":["kind","blocks"],"properties":{
             "kind":{"type":"string","enum":["question","definition"]},
-            "text":{"type":"string","description":"Plain text, 1 to 2500 characters."}}}
+            "blocks":{"type":"array","minItems":1,"items":{"type":"object"},"description":blocks::GUIDE}}}
     }]));
     let system = system(&r.prompt);
     let record = Record::Request {
@@ -164,8 +170,14 @@ async fn compose(db: &Store, r: &Request, messages: Vec<Value>) -> Result<Reply,
             }
             call = tools.next() => {
                 let result = check(call.input.clone()).map(|checked| {
+                    let plain = checked.blocks.is_none();
                     reply = Some(checked);
-                    "Accepted. Finish now.".to_owned()
+                    if plain {
+                        "Accepted, but a part looked like a credential. It was hidden and the message lost its formatting. Call reply again without that part, or finish now."
+                    } else {
+                        "Accepted. Finish now."
+                    }
+                    .to_owned()
                 });
                 call.answer(result);
             }
@@ -178,14 +190,25 @@ fn prepare(db: &Store, r: &Request, reply: &Reply, marker: &str, user: &str) -> 
     if tx.execute("UPDATE requests SET state='Sending' WHERE id=? AND revision=? AND state='Received'
         AND EXISTS(SELECT 1 FROM slack_links l JOIN responders s USING(team,channel) WHERE l.team=requests.team AND l.channel=requests.channel AND l.enabled AND requests.id>s.after_id AND instr(','||replace(l.requesters,' ','')||',',','||requests.author||',')>0)",
         params![r.id,r.revision])?!=1{return Ok(false)}
-    tx.execute("INSERT INTO replies(request,revision,kind,body,marker,delivery,sender) VALUES(?,?,?,?,?,'Sending',?)",params![r.id,r.revision,reply.kind,reply.text,marker,user])?;
+    tx.execute("INSERT INTO replies(request,revision,kind,body,marker,delivery,sender,blocks) VALUES(?,?,?,?,?,'Sending',?,?)",params![r.id,r.revision,reply.kind,reply.text,marker,user,reply.blocks.as_ref().map(Value::to_string)])?;
     tx.execute("INSERT INTO events(run) VALUES(NULL)", [])?;
     tx.commit()?;
     Ok(true)
 }
+/// The blocks of a reply as they were saved, or its words.
+fn shown(blocks: Option<&Value>, text: &str) -> Vec<Value> {
+    match blocks.and_then(Value::as_array) {
+        Some(blocks) => blocks.clone(),
+        None => vec![words(text)],
+    }
+}
+fn saved(blocks: Option<String>) -> Option<Value> {
+    serde_json::from_str(&blocks?).ok()
+}
 /// The approval under a definition. Its default wording needs no text.
 fn body(place: &Place, reply: &Reply, marker: &str, question: Option<&str>) -> Value {
-    let mut blocks = vec![marked(marker, &reply.text)];
+    let mut blocks = shown(reply.blocks.as_ref(), &reply.text);
+    blocks[0]["block_id"] = json!(marker);
     if reply.kind == "definition" {
         if let Some(text) = question.filter(|text| *text != requests::QUESTION) {
             blocks.push(words(&text.chars().take(2900).collect::<String>()));
@@ -193,7 +216,16 @@ fn body(place: &Place, reply: &Reply, marker: &str, question: Option<&str>) -> V
         let buttons=["Approve","Change","Decline"].map(|action|json!({"type":"button","text":{"type":"plain_text","text":action},"action_id":format!("mergeyard_{action}"),"value":marker}));
         blocks.push(json!({"type":"actions","elements":buttons}));
     }
-    json!({"channel":place.channel,"thread_ts":place.thread,"text":"MergeYard request update","blocks":blocks,"unfurl_links":false,"unfurl_media":false})
+    // Notifications show this line instead of the blocks.
+    let title: String = reply
+        .text
+        .lines()
+        .next()
+        .unwrap_or_default()
+        .chars()
+        .take(150)
+        .collect();
+    json!({"channel":place.channel,"thread_ts":place.thread,"text":title,"blocks":blocks,"unfurl_links":false,"unfurl_media":false})
 }
 /// Finds a message of the bot in the thread by its marker.
 pub(super) async fn lookup(
@@ -243,15 +275,16 @@ async fn deliver(
     user: &str,
     bot: &str,
 ) -> Db<()> {
-    let (marker, reply, sender, send) = if let Some(marker) = r.marker.clone() {
+    let (marker, mut reply, sender, send) = if let Some(marker) = r.marker.clone() {
         let (reply, sender) = db.0.lock().unwrap().query_row(
-            "SELECT kind,body,sender FROM replies WHERE marker=?",
+            "SELECT kind,body,sender,blocks FROM replies WHERE marker=?",
             [&marker],
             |row| {
                 Ok((
                     Reply {
                         kind: row.get(0)?,
                         text: row.get(1)?,
+                        blocks: saved(row.get(3)?),
                     },
                     row.get::<_, String>(2)?,
                 ))
@@ -295,12 +328,28 @@ async fn deliver(
                 ("slack", "Slack unavailable"),
             )
             .await;
-            if let Ok(value) = sent
+            if let Ok(value) = &sent
                 && value["ok"] == true
                 && value["channel"] == r.place.channel
-                && timestamp(field(&value, "ts"))
+                && timestamp(field(value, "ts"))
             {
-                return update(db, &r, after(&reply.kind), None, Some(field(&value, "ts")));
+                return update(db, &r, after(&reply.kind), None, Some(field(value, "ts")));
+            }
+            // Slack has rules for blocks that only it knows. It posted nothing,
+            // so the same message goes out as plain words.
+            if let Ok(value) = &sent
+                && value["ok"] == false
+                && matches!(
+                    field(value, "error"),
+                    "invalid_blocks" | "invalid_blocks_format" | "msg_blocks_too_long"
+                )
+                && reply.blocks.take().is_some()
+            {
+                eprintln!("Slack refused the blocks of a reply. It is sent as plain text.");
+                db.0.lock()
+                    .unwrap()
+                    .execute("UPDATE replies SET blocks=NULL WHERE marker=?", [&marker])?;
+                continue;
             }
         }
         match lookup(client, bot, &r.place, &marker, &sender).await {
@@ -432,8 +481,8 @@ pub async fn retry(
 // Updating a known message is repeatable. Obsolete buttons must stop
 // working immediately, even while the visual update is awaiting Slack.
 async fn refresh(db: &Store, client: &reqwest::Client, team: &str, bot: &str) -> Db<()> {
-    let next=db.0.lock().unwrap().query_row("SELECT p.marker,r.channel,p.ts,p.body,p.actor,p.decision,EXISTS(SELECT 1 FROM request_work WHERE request=r.id) FROM requests r JOIN replies p ON p.request=r.id JOIN slack_links l USING(team,channel) JOIN responders s USING(team,channel) WHERE r.team=? AND l.enabled AND r.id>s.after_id AND p.kind='definition' AND p.delivery='Delivered' AND (p.decision IS NOT NULL OR p.revision<r.revision) AND p.refresh BETWEEN 0 AND unixepoch() ORDER BY p.refresh LIMIT 1",[team],|r|Ok((r.get::<_,String>(0)?,r.get::<_,String>(1)?,r.get::<_,String>(2)?,r.get::<_,String>(3)?,r.get::<_,Option<String>>(4)?,r.get::<_,Option<String>>(5)?,r.get::<_,bool>(6)?))).optional()?;
-    let Some((marker, channel, ts, text, actor, state, work)) = next else {
+    let next=db.0.lock().unwrap().query_row("SELECT p.marker,r.channel,p.ts,p.body,p.actor,p.decision,EXISTS(SELECT 1 FROM request_work WHERE request=r.id),p.blocks FROM requests r JOIN replies p ON p.request=r.id JOIN slack_links l USING(team,channel) JOIN responders s USING(team,channel) WHERE r.team=? AND l.enabled AND r.id>s.after_id AND p.kind='definition' AND p.delivery='Delivered' AND (p.decision IS NOT NULL OR p.revision<r.revision) AND p.refresh BETWEEN 0 AND unixepoch() ORDER BY p.refresh LIMIT 1",[team],|r|Ok((r.get::<_,String>(0)?,r.get::<_,String>(1)?,r.get::<_,String>(2)?,r.get::<_,String>(3)?,r.get::<_,Option<String>>(4)?,r.get::<_,Option<String>>(5)?,r.get::<_,bool>(6)?,r.get::<_,Option<String>>(7)?))).optional()?;
+    let Some((marker, channel, ts, text, actor, state, work, blocks)) = next else {
         return Ok(());
     };
     let actor = actor
@@ -451,7 +500,9 @@ async fn refresh(db: &Store, client: &reqwest::Client, team: &str, bot: &str) ->
         (Some(state), Some(id)) => format!("{state} by {id}. This decision is final."),
         _ => "Newer messages received. This version can no longer be approved.".to_owned(),
     };
-    let body = json!({"channel":channel,"ts":ts,"text":status,"blocks":[words(&text),{"type":"context","elements":[{"type":"plain_text","text":status}]}]});
+    let mut blocks = shown(saved(blocks).as_ref(), &text);
+    blocks.push(json!({"type":"context","elements":[{"type":"plain_text","text":status}]}));
+    let body = json!({"channel":channel,"ts":ts,"text":status,"blocks":blocks});
     let ok = read(
         client
             .post(format!("{}/api/chat.update", endpoint("https://slack.com")))

@@ -547,6 +547,9 @@ test("Workflow — the steps behind an approved request are proposed, drawn and 
   await card("Test").waitFor();
   await lane.getByText("Automation is off").waitFor();
   assert.equal(await page.getByText("No workflow yet").count(), 0);
+  await card("Write code").getByText("Draft PR → default branch").waitFor();
+  await card("Define").getByText("On default branch").waitFor();
+  await card("Write code").getByText("On default branch").waitFor();
   await card("Write code").click();
   const details = page.getByRole("group", { name: /^Step \d+ details$/ });
   await details
@@ -662,6 +665,9 @@ test("Workflow — the steps behind an approved request are proposed, drawn and 
   assert.equal(await lane.getByText("Automation is off").count(), 0);
   // The start of the request named the default branch. The step now says
   // which branch it starts from and where its draft PR goes.
+  await card("Write code").getByText("Draft PR → main").waitFor();
+  await card("Define").getByText("On main").waitFor();
+  await card("Write code").getByText("On main").waitFor();
   await card("Write code").click();
   await details.getByText("main (default branch)", { exact: true }).waitFor();
   await details
