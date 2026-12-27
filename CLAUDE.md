@@ -1,0 +1,66 @@
+# MergeYard
+
+MergeYard runs workflows for pull requests, merged commits and Slack requests. Companies host it themselves and use it on their private repositories.
+
+The model has four parts:
+
+- **A server coordinates.** It watches GitHub and Slack, keeps the queue and decides which step runs next. It never works on the code itself and hands every job to a computer. The Mac app counts its own Mac as one.
+- **Computers the customer controls do the work.** Each one opens its own connection to the server and needs no open port.
+- **The agent works freely there.** MergeYard puts no limits inside it. How far it can reach depends only on where it runs: a person's account, a dedicated account, a container or a virtual machine.
+- **Git and GitHub belong to the agent.** It commits, pushes, opens pull requests and comments by itself. The server does not collect, check or rewrite what the agent made.
+
+The code does not do the last part yet. Today a coding step hands its changed files back (`Op::Collect`). The server checks them against the project's allowed directories (`src/edits.rs`), pushes them and opens the draft pull request (`src/proposal.rs`), and posts reviews (`src/publication.rs`). `src/computers/folder.rs` removes GitHub tokens from a job's environment. All of this will be replaced. Do not extend it.
+
+## The agent works without restrictions
+
+An agent is a full Claude Code without permission prompts. It has the environment, the tools and the network of wherever it runs. This is a product decision. Do not weaken it.
+
+Do not add any of these to make a job safer:
+
+- permission prompts, tool allowlists or command filters
+- limits on files or network inside the agent's process
+- a redirected `HOME`, a smaller environment or any other partial sandbox
+
+A partial sandbox does harm without protecting anything:
+
+- It breaks the tools a project needs to build and test. With a redirected `HOME`, for example, `gh`, `aws` and `kubectl` are signed out inside the job and fail in ways that are hard to diagnose.
+- It does not stop code that reads a credential and sends it away. A limit on writing still lets a job read everything, and an open network lets it leave.
+
+What `src/computers/folder.rs` keeps out of a job for other reasons stays as it is: MergeYard's own settings, and personal Claude Code hooks and plugins.
+
+Safety comes from two other places:
+
+- **Where the agent runs.** A user account, a container, a virtual machine or a pod is the boundary. It surrounds the agent and never sits inside it.
+- **The access the agent is given.** The server hands each job a GitHub credential for its one repository: a token of the server's GitHub App that lasts an hour, or the saved token where the App is not installed. A job that must not publish gets a token that can only read. Beyond that, the repository's own rules apply, such as branch protection and required reviews. MergeYard adds no checks of its own on top.
+
+## A job must be able to run in more than one way
+
+Today a job runs in a folder on a connected computer, with the rights of the user who connected it. Isolated ways will follow, such as a container or a pod for each job. Write code now so that adding one does not change the server.
+
+- The server reaches a job only through `computers::call` and the operations of `Op` in `src/computers.rs`. `src/computers/folder.rs` is the only implementation so far.
+- Code outside `src/computers/` must not assume where a job runs. It does not read the job's files or start its processes, and it does not rely on sharing a disk, a user account or a network with the job.
+- What belongs to a person's computer stays inside that implementation: the login shell's environment, the user's Git and Claude sign-in, and `~/.mergeyard`.
+- A new way to run a job implements the same operations. If the server needs something new from a job, add an operation. Do not add a special case for one way of running.
+- Isolation changes where the agent runs, not what it may do. An isolated job gets the same unrestricted agent.
+
+## Nothing is built for one project
+
+MergeYard is used by different companies on repositories of every kind. The server and the app must not know a project's language, build tool, test framework or the services it uses. This is a product decision.
+
+Do not add any of these unless the user asked for it or the task is a custom integration:
+
+- a step type for one technology, such as one that runs the tests of one language or queries one monitoring service
+- a connection or credential for a service that only some projects use
+- a setting or environment variable that names one repository, project file or team
+- code that reads the output or file formats of one tool
+
+Even then, check with the user before writing it. Say which part would be specific to one project and ask whether that is intended. Do not decide on your own that a task needs one of these.
+
+What is specific to a project belongs to the project:
+
+- **In its workflow.** A `command` step runs any script and an agent step takes any instructions. Exit status 0 answers Yes and 10 answers No, whatever the script ran.
+- **On the computer that runs the job.** The tools a project needs are installed and signed in there. The agent has that environment and its network, so it can ask any service without MergeYard knowing the service.
+
+A step type is a way to work, not a tool: run an agent, run a command, wait, branch, ask a person, notify. GitHub and Slack are the exception, because work arrives from them and results go back to them.
+
+Before adding a step type, a connection or a setting, check that a project in any language on any stack would use it. If only some would, it is one of the cases above.
