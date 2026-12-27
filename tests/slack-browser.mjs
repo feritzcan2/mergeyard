@@ -118,13 +118,18 @@ test("Slack — set up the app, choose channels and people by name, remove them 
   await button("Save channel").click();
   await channels.getByText("Paused").waitFor();
 
+  await page.goto(api.origin + "/#/developers");
   await button("Link person").click();
   await page.getByLabel("GitHub username").fill("octo");
   await page.getByLabel("Slack account", { exact: true }).fill("alan");
   await page.keyboard.press("Enter");
   await button("Link accounts").click();
-  const people = page.getByRole("region", { name: "Notification recipients" });
-  await people.getByRole("heading", { name: "octo → Alan" }).waitFor();
+  const people = page.getByRole("region", { name: "Developers" });
+  await people.getByText("Slack: Alan · Linked by hand").waitFor();
+  await button("Unlink · octo").click();
+  // The developer stays on the list without the link.
+  await button("Link Slack · octo").waitFor();
+  await page.goto(api.origin + "/#/slack");
   await page.screenshot({ path: "target/slack.png", fullPage: true });
 
   await page.setViewportSize({ width: 390, height: 820 });
@@ -137,8 +142,6 @@ test("Slack — set up the app, choose channels and people by name, remove them 
   await page.screenshot({ path: "target/slack-390.png", fullPage: true });
   await page.setViewportSize({ width: 1280, height: 900 });
 
-  await button("Unlink · octo").click();
-  await people.getByText("No one is linked yet.").waitFor();
   await button("Remove · #billing").click();
   await button("Keep").click();
   assert.equal((await links()).length, 1);

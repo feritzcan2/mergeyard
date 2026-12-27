@@ -40,6 +40,8 @@ DELETE FROM responders;
 DELETE FROM slack_status;
 -- Nobody looks for people by itself. The next message starts it again.
 DROP TABLE IF EXISTS searches;
+-- A project counts what is open as seen when it is watched again.
+DROP TABLE IF EXISTS skipped_pulls;
 UPDATE replies SET refresh=-1;
 UPDATE requests SET state='Uncertain' WHERE state IN ('Sending','Resend');
 -- Older backups have no work of Slack requests. Nothing continues by itself.

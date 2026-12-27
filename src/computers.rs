@@ -130,6 +130,9 @@ pub enum Op {
     SignIn {
         key: String,
         agent: String,
+        /// Which kind of account, where the program knows more than one.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        account: Option<agents::Account>,
     },
     /// The code that the person got, for the open sign-in with this key.
     Answer {

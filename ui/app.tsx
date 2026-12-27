@@ -2,7 +2,7 @@ import type { Labels } from "./steps";
 import { glance, ProjectDetail, runsOn } from "./Projects";
 import { MutedSteps, Problems, type Problem } from "./Problems";
 import { NotifyButton, useAttention, waitsFor } from "./attention";
-import { RunList } from "./RunList";
+import { RunList, type Skipped } from "./RunList";
 import { live, subject } from "./RunChain";
 import "./alone.css";
 import { RequestPage } from "./RequestPage";
@@ -16,6 +16,7 @@ import {
   type Computer,
 } from "./Computers";
 import { type Connection, type ConnectionChecks } from "./ServerConnections";
+import { Developers, type Developer } from "./Developers";
 import { GitHub } from "./GitHub";
 import type { GitHubAccount } from "./GitHubAccounts";
 import type { GitHubAccess } from "./ProjectAccount";
@@ -155,6 +156,10 @@ export type Snapshot = Intake & {
     slots: number;
   };
   contacts?: Contact[];
+  developers?: Developer[];
+  skipped?: Skipped[];
+  /** Has a row while automation starts only for chosen developers. */
+  chosenDevelopers?: { id: number }[];
   searches?: Search[];
   helpers?: Helper[];
   connections?: Connection[];
@@ -206,6 +211,7 @@ const paths = [
   "M2 12h5l3-8 4 16 3-8h5",
   "M10 3 8 21M16 3l-2 18M4 8.5h17M3 15.5h17",
   "M3 4h18v12H3zM8 20h8M12 16v4",
+  "M16 7a4 4 0 1 1-8 0 4 4 0 1 1 8 0M4 21v-2a4 4 0 0 1 4-4h8a4 4 0 0 1 4 4v2",
 ];
 function Icon({ n }: { n: number }) {
   return (
@@ -309,6 +315,7 @@ function Workspace({
   const [key, setKey] = useState(() => crypto.randomUUID());
   const [filter, setFilter] = useState("");
   const [slackOnly, setSlackOnly] = useState(false);
+  const startKeys = useRef<Record<string, string>>({});
   const [code, setCode] = useState("");
   const [discuss, setDiscuss] = useState(false);
   // Whoever starts a test from here follows it on the workflow map.
@@ -960,6 +967,17 @@ function Workspace({
   const shownProblems = waiting.problems.filter(inScope);
   const attention = waiting.answers.filter(inScope).length;
   const needed = attention + shownProblems.length;
+  const skipped = (snapshot.skipped ?? []).filter(
+    (p) => !filter || p.repo === filter,
+  );
+  function startSkipped({ repo, number }: Skipped, version: number) {
+    // The server starts one key once, also when its answer got lost.
+    const id = [repo, number, version].join(" ");
+    const key = (startKeys.current[id] ??= crypto.randomUUID());
+    void send("workflow-trials", { repo, number, version, key }, () => {
+      delete startKeys.current[id];
+    });
+  }
   const runTable = {
     projects,
     current: current?.id,
@@ -1201,21 +1219,28 @@ function Workspace({
         {page === 0 && !settingUp && (
           <>
             {elsewhere(slackOnly ? (snapshot.requests ?? []) : waiting.answers)}
-            {!list.length && !asked.length && runs.length < listed && (
-              <Empty
-                icon={<Icon n={0} />}
-                title={filter ? "No runs for " + filter : "No runs yet"}
-              >
-                {admin
-                  ? "Test a review of a pull request. Nothing is posted to GitHub."
-                  : "Runs will appear here when the team starts work."}
-              </Empty>
-            )}
-            {(runs.length >= listed || list.length + asked.length > 0) && (
+            {!list.length &&
+              !asked.length &&
+              !skipped.length &&
+              runs.length < listed && (
+                <Empty
+                  icon={<Icon n={0} />}
+                  title={filter ? "No runs for " + filter : "No runs yet"}
+                >
+                  {admin
+                    ? "Test a review of a pull request. Nothing is posted to GitHub."
+                    : "Runs will appear here when the team starts work."}
+                </Empty>
+              )}
+            {(runs.length >= listed ||
+              list.length + asked.length + skipped.length > 0) && (
               <RunList
                 key={filter}
                 {...runTable}
                 runs={list}
+                skipped={skipped}
+                startSkipped={startSkipped}
+                busy={busy}
                 slackOnly={slackOnly}
                 narrow={(slack) => {
                   setSlackOnly(slack);
@@ -1264,6 +1289,7 @@ function Workspace({
               settings={(repo) => go(6, repo)}
               computers={() => go(10)}
               slack={() => go(9)}
+              developers={() => go(11)}
               health={() => go(8)}
               chosen={focus?.repo === assistantRepo ? picked : undefined}
               choose={admin ? pickProblem : undefined}
@@ -1438,15 +1464,29 @@ function Workspace({
             slack={snapshot.slack?.[0]}
             links={snapshot.links ?? []}
             names={snapshot.names}
-            contacts={snapshot.contacts ?? []}
-            searches={snapshot.searches ?? []}
-            helpers={snapshot.helpers ?? []}
-            agents={snapshot.agents ?? []}
-            openRun={openRun}
             projects={projects}
             busy={busy}
             send={send}
             refresh={refresh}
+            signedOut={signOut}
+          />
+        )}
+        {page === 11 && admin && (
+          <Developers
+            developers={snapshot.developers ?? []}
+            only={!!snapshot.chosenDevelopers?.length}
+            skipped={snapshot.skipped ?? []}
+            contacts={snapshot.contacts ?? []}
+            searches={snapshot.searches ?? []}
+            helpers={snapshot.helpers ?? []}
+            agents={snapshot.agents ?? []}
+            connections={snapshot.connections ?? []}
+            checks={snapshot.connectionChecks ?? {}}
+            slack={snapshot.slack?.[0]}
+            names={snapshot.names}
+            openRun={openRun}
+            busy={busy}
+            send={send}
             signedOut={signOut}
           />
         )}

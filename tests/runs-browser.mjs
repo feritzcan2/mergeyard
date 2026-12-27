@@ -29,8 +29,8 @@ const step = (id, number, title, state, result, parent = null) => {
     INSERT INTO automatic VALUES(${id},'main',1,1);`;
 };
 
-async function setup(t) {
-  const api = await assistantServer(t);
+async function setup(t, github) {
+  const api = await assistantServer(t, github);
   for (const repo of ["org/one", "org/two"])
     await api.call("projects", { repo });
   api.sql(`BEGIN;
@@ -141,6 +141,60 @@ test("Runs — one row for each pull request, with what waits for an answer abov
   await always.check();
   await page.getByText(/goes on without asking anyone/).waitFor();
   await page.screenshot({ path: "target/approval.png" });
+});
+
+test("Runs — skipped pull requests say why, and one starts the real workflow", async (t) => {
+  // GitHub does not answer, so no scan takes these away again.
+  const { origin, page, sql } = await setup(t, (_, res) =>
+    res.writeHead(503).end(),
+  );
+  sql(`INSERT INTO policies(repo,enabled) VALUES('org/one',1);
+    INSERT INTO skipped_pulls VALUES
+      ('org/one',50,'a','Add an export',NULL,'dana','developer'),
+      ('org/one',51,'b','Bump the parser',NULL,'robot[bot]','author'),
+      ('org/two',7,'c','Old idea',NULL,'mona','earlier');`);
+  await page.goto(origin + "/#/runs");
+  const group = page.getByRole("region", { name: "Skipped pull requests" });
+  await group.getByText("Developer was off").waitFor();
+  await group.getByText("Open before automation started").waitFor();
+  await page.screenshot({ path: "target/runs-skipped.png" });
+  const start = (name) =>
+    group.getByRole("button", { name: "Start workflow · " + name });
+  // Automation of the other project is off.
+  assert.equal(await start("org/two #7").isDisabled(), true);
+
+  let sent;
+  await page.route("**/api/v1/workflow-trials", (route) => {
+    sent = route.request().postDataJSON();
+    sql("DELETE FROM skipped_pulls WHERE number=50");
+    return route.fulfill({ json: { id: 400 } });
+  });
+  await start("org/one #50").click();
+  await start("org/one #50").waitFor({ state: "detached" });
+  assert.deepEqual([sent.repo, sent.number, sent.version], ["org/one", 50, 1]);
+
+  // The search and the status find them too. Many of them stay folded.
+  await page.getByLabel("Search runs").fill("parser");
+  assert.equal(await group.locator(".runSkip").count(), 1);
+  assert.equal(await page.locator(".runRow").count(), 0);
+  await page.getByLabel("Search runs").fill("");
+  await page.getByLabel("Status").selectOption("stopped");
+  assert.equal(await group.count(), 0);
+  await page.getByLabel("Status").selectOption("");
+  sql(`WITH RECURSIVE seq(n) AS (SELECT 60 UNION ALL SELECT n+1 FROM seq WHERE n<80)
+    INSERT INTO skipped_pulls SELECT 'org/one',n,'x','Change '||n,NULL,'dana','earlier' FROM seq;`);
+  const toggle = group.getByRole("button", { name: "Skipped 23" });
+  await toggle.waitFor();
+  assert.equal(await group.locator(".runSkip").count(), 0);
+  await toggle.click();
+  assert.equal(await group.locator(".runSkip").count(), 23);
+  await page.setViewportSize({ width: 390, height: 780 });
+  assert(
+    await page
+      .locator(".runList")
+      .evaluate((el) => el.scrollWidth <= el.clientWidth + 1),
+  );
+  await page.screenshot({ path: "target/runs-skipped-390.png" });
 });
 
 test("Runs — an administrator who looks away gets a notification of what is new", async (t) => {

@@ -224,8 +224,25 @@ test("Setup — the first visit starts in the wizard and ends with a connected c
   state = { ...state, done: true, problem: "That code was not accepted." };
   await page.getByText("That code was not accepted.").waitFor();
   assert.equal(await signIn.textContent(), "Try again");
+  // Claude Code has two kinds of accounts, and nobody gets one unasked.
+  const both = JSON.parse(agents).concat({
+    id: "claude",
+    version: "1",
+    signedOut: true,
+  });
+  api.sql(`UPDATE computers SET agents='${JSON.stringify(both)}'`);
+  await page.locator("select[name=provider]").selectOption("claude");
+  await page
+    .getByRole("button", { name: /^Sign in to Claude Code on / })
+    .click();
+  await page.screenshot({ path: "target/sign-in-account.png" });
+  const asked = page.waitForRequest((r) => r.url().endsWith("/sign-in"));
+  await button("Anthropic Console").click();
+  assert.equal((await asked).postDataJSON().account, "console");
   await page.unroute(path);
   await page.unroute(path + "/one");
+  api.sql(`UPDATE computers SET agents='${agents}'`);
+  await page.locator("select[name=provider]").selectOption("codex");
   await page.screenshot({ path: "target/agent-signed-out.png" });
   assert.equal(
     await page.locator(".agentEdit").getByText("Default agent (").count(),

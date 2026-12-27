@@ -58,9 +58,9 @@ test("browser — watch the agent look for an author, choose the person, change 
 
   await page.getByText("I will search Slack for the address first.").waitFor();
   await shot("run");
-  await page.goto(origin + "/#/slack");
-  const people = page.getByRole("region", { name: "Notification recipients" });
-  await people.getByText("Looking in Slack…").waitFor();
+  await page.goto(origin + "/#/developers");
+  const people = page.getByRole("region", { name: "Developers" });
+  await people.getByText("Looking for them…").waitFor();
   answer({
     use: [
       [
@@ -91,10 +91,33 @@ test("browser — watch the agent look for an author, choose the person, change 
   await page.goto(origin + "/#/runs/local/" + f.run(done, "two").id);
   await page.getByText(/Sent to Ada Lovelace in Slack/).waitFor();
   await shot("sent");
-  await page.goto(origin + "/#/slack");
-  await people.getByRole("heading", { name: "octo → Alan" }).waitFor();
-  await people.getByText("Linked by hand").waitFor();
-  await people.getByText("Found by the agent · same e-mail address").waitFor();
+  await page.goto(origin + "/#/developers");
+  await people.getByText("Slack: Alan · Linked by hand").waitFor();
+  await people
+    .getByText("Slack: Ada Lovelace · Found by the agent · same e-mail address")
+    .waitFor();
+
+  // Only chosen developers start automation. Both start off.
+  const who = people.getByLabel("Start automation for");
+  assert.equal(await people.getByRole("switch").count(), 0);
+  await who.selectOption("only");
+  await people.getByText("Every developer is off").waitFor();
+  f.push(1, "held");
+  await people.getByText("Turning on starts 1 open pull request").waitFor();
+  await people.getByRole("switch", { name: "octo" }).check();
+  await people
+    .getByText("Every developer is off")
+    .waitFor({ state: "detached" });
+  await f.ended("held");
+  await shot("developers");
+  await page.setViewportSize({ width: 390, height: 820 });
+  assert(
+    await page.evaluate(
+      () => document.documentElement.scrollWidth <= window.innerWidth,
+    ),
+  );
+  await shot("developers-390");
+  await page.setViewportSize({ width: 1280, height: 900 });
   await shot("list");
   await page.setViewportSize({ width: 390, height: 820 });
   assert(

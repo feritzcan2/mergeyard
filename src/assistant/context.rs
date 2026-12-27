@@ -872,6 +872,9 @@ impl Source<'_, '_> {
                             "excludedDevelopers":excluded.split(',').filter(|s| !s.is_empty()).collect::<Vec<_>>(),
                         }))
                     })?;
+                if crate::developers::chosen_only(tx)? {
+                    status["worksOnlyForDevelopers"] = json!(crate::developers::chosen(tx)?);
+                }
                 status["version"] = json!(self.version);
                 status["computers"] = json!(crate::computers::connected().len());
                 Ok(status)

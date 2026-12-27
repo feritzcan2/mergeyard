@@ -727,6 +727,11 @@ export function ProjectAssistant({
       Working…
     </p>
   );
+  const offered =
+    offers.length > 0 &&
+    !pending &&
+    !restoring &&
+    lines.at(-1)?.from === "assistant";
   const trouble = error && <p role="alert">{error}</p>;
   return (
     <section
@@ -909,28 +914,34 @@ export function ProjectAssistant({
             </div>
           )}
           {open && working}
-          {offers.length > 0 &&
-            !pending &&
-            !restoring &&
-            lines.at(-1)?.from === "assistant" && (
-              <div
-                className="paOffers"
-                role="group"
-                aria-label={plan ? "Optional changes" : "Suggested answers"}
-              >
-                {/* The plan below is complete without them. */}
-                {plan && <p className="paNote">You can change it first:</p>}
-                {offers.map((offer) => (
-                  <button
-                    key={offer}
-                    disabled={reviewing || unknown}
-                    onClick={() => void send(offer)}
-                  >
-                    {offer}
-                  </button>
-                ))}
-              </div>
-            )}
+          {offered && (
+            <div
+              className="paOffers"
+              role="group"
+              aria-label={plan ? "Optional changes" : "Suggested answers"}
+            >
+              {/* The plan below is complete without them. */}
+              {plan && <p className="paNote">You can change it first:</p>}
+              {offers.map((offer) => (
+                <button
+                  key={offer}
+                  disabled={reviewing || unknown}
+                  onClick={() => void send(offer)}
+                >
+                  {offer}
+                </button>
+              ))}
+              {/* Nobody has to take one of them. */}
+              {!plan && (
+                <button
+                  className="paOwn"
+                  onClick={() => field.current?.focus()}
+                >
+                  Write my own answer
+                </button>
+              )}
+            </div>
+          )}
           {open && trouble}
           {alone && opening && <button onClick={stop}>Stop</button>}
           {begins &&
@@ -1078,23 +1089,25 @@ export function ProjectAssistant({
                   aria-label="Message"
                   disabled={restoring}
                   placeholder={
-                    focus && !("step" in focus)
-                      ? words(focus).write
-                      : draft
-                        ? "Refine the suggested workflow…"
-                        : focus
-                          ? words(focus).write
-                          : !docked || begins
-                            ? "Message"
-                            : !onMapPage
-                              ? space
-                                ? "Ask about your projects, or describe a change…"
-                                : "Ask about " +
-                                  name +
-                                  ", or describe a change…"
-                              : space
-                                ? "Describe a project and its workflow…"
-                                : "Tell Assistant what this workflow should do…"
+                    offered && !plan
+                      ? "Write your own answer…"
+                      : focus && !("step" in focus)
+                        ? words(focus).write
+                        : draft
+                          ? "Refine the suggested workflow…"
+                          : focus
+                            ? words(focus).write
+                            : !docked || begins
+                              ? "Message"
+                              : !onMapPage
+                                ? space
+                                  ? "Ask about your projects, or describe a change…"
+                                  : "Ask about " +
+                                    name +
+                                    ", or describe a change…"
+                                : space
+                                  ? "Describe a project and its workflow…"
+                                  : "Tell Assistant what this workflow should do…"
                   }
                   rows={1}
                   maxLength={4000}

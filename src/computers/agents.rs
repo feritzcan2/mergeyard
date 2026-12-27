@@ -108,6 +108,15 @@ pub struct Ask {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub code: Option<String>,
 }
+/// Who pays for the work of Claude Code.
+#[derive(Clone, Copy, Debug, Deserialize, PartialEq, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub enum Account {
+    /// A plan of a person or an organization.
+    Subscription,
+    /// An organization in the Anthropic Console, which pays for what it uses.
+    Console,
+}
 /// Seconds for the person.
 const PATIENCE: u64 = 900;
 /// The open sign-ins that wait for a code.
@@ -120,7 +129,12 @@ impl Drop for Waiting {
     }
 }
 /// The program's own sign-in. It saves the result where it always does.
-pub(super) async fn sign_in(key: String, agent: &str, line: Line<'_>) -> Result<Reply, String> {
+pub(super) async fn sign_in(
+    key: String,
+    agent: &str,
+    account: Option<Account>,
+    line: Line<'_>,
+) -> Result<Reply, String> {
     let program = PROGRAMS.iter().find(|(id, _)| *id == agent);
     let (_, program) =
         program.ok_or("MergeYard on this computer does not know this agent. Update it there.")?;
@@ -134,7 +148,8 @@ pub(super) async fn sign_in(key: String, agent: &str, line: Line<'_>) -> Result<
             let (sender, input) = mpsc::unbounded_channel();
             WAITING.lock().unwrap().insert(key.clone(), sender);
             let _waiting = Waiting(key);
-            claude::sign_in(run, input, &mut ask).await?
+            let account = account.ok_or("Choose an account for Claude Code.")?;
+            claude::sign_in(run, account, input, &mut ask).await?
         }
     };
     if reply.code == TIMEOUT {

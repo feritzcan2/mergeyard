@@ -93,6 +93,8 @@ test("P08 — project scope, viewer denial and revocation of a live stream", asy
     "assignments",
     "agents",
     "profiles",
+    "developers",
+    "developers/chosen",
     "slack/contacts",
     "slack/finder",
     "slack/searches/again",

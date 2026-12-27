@@ -1,5 +1,5 @@
 //! Claude Code. It prints what it does as lines of JSON.
-use super::{Ask, PATIENCE, Progress, Show, Watch, count, home, value};
+use super::{Account, Ask, PATIENCE, Progress, Show, Watch, count, home, value};
 use crate::computers::{Line, Reply, Turn, local, place::Here, tools};
 use serde_json::Value;
 use std::{
@@ -159,10 +159,15 @@ fn says_no(answer: &[u8]) -> bool {
 /// It prints the address of a page and waits for the code that the page shows.
 pub(super) async fn sign_in(
     mut run: Command,
+    account: Account,
     input: mpsc::UnboundedReceiver<Vec<u8>>,
     show: Show<'_>,
 ) -> Result<Reply, String> {
-    run.args(["auth", "login"])
+    let account = match account {
+        Account::Subscription => "--claudeai",
+        Account::Console => "--console",
+    };
+    run.args(["auth", "login", account])
         .env("DISABLE_AUTOUPDATER", "1")
         // The person can be at another device, so no window opens here.
         .env("BROWSER", "true");

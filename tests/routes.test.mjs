@@ -13,6 +13,7 @@ test("P08 — old screen links, malformed and ambiguous run IDs", () => {
     "integrations/slack": "Slack",
     work: "Runs",
     computers: "Computers",
+    developers: "Developers",
     "projects/proj/workflow": "Workflow",
     "projects/proj/settings": "Settings",
     "projects/proj/settings/run-environment": "Settings",

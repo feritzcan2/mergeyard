@@ -76,6 +76,8 @@ Commands run repository code on the connected computer. Use trusted repositories
 
 Automation is on by default. It starts when the first workflow of a project is saved, and new commits then trigger that workflow. The first successful scan records the current commits of open PRs without starting jobs. The same applies after automation resumes.
 
+**Runs** lists these PRs under **Skipped**, together with those whose author is skipped in the project or whose developer is off. **Start workflow** runs the real workflow on the current commit of one of them, as **Run workflow** does. It counts for that commit only. A PR leaves the group when its workflow starts or when it is closed.
+
 To save a workflow without starting it, first choose **Manual** under **New commits** in the project's **Settings**, or ask Assistant to keep the project manual. You stop and start automation in the same place.
 
 Once automation is on, every coding step can write to the repository, and reviews appear on GitHub as soon as the agent posts them. To test single steps first, keep the project manual, because the test of a step never writes to GitHub. Writing requires the [GitHub App](github.md#github-app) or a separate GitHub write token. Only one installation should run automation for a repository.
@@ -100,15 +102,23 @@ An approval step asks a person. It has **Always approve this step** above its an
 
 If a workflow step need not report people without a Slack account, choose **Don't show again for this step** on that notice. **Show again** on the same page brings such notices back.
 
+## Developers
+
+**Server → Developers** lists everyone who opened a pull request in a watched project. The list is shared by all projects. With **Start automation for** you choose between everyone, which is the default, and only the developers that are on.
+
+With the second choice, new developers start off. Turning one on starts their open pull requests that arrived in the meantime. Turning one off lets running work finish. A pull request that a job opened belongs to the developer of the change that it was opened for. Tests that you start by hand and requests from Slack do not depend on this choice. Going back to everyone does not start what waited until then. The next commit does, or **Start workflow** under **Skipped** in **Runs**.
+
+**Skip authors** in the settings of a project still leaves people out of that one project.
+
 ## Slack
 
 Set up Slack under **Server → Slack**. It creates the Slack app with its permissions, then links channels by name. Use a separate Slack app for each installation. Assistant learns about Slack only while both of its tokens are saved, and can plan Slack steps only then. If you disconnect Slack later, the steps stay in the workflow and Assistant can still change or remove them.
 
 ### Messages to the author of a pull request
 
-A Slack step of a pull request sends a direct message to the author. Nobody has to enter who that is. The first message to somebody waits while the agent **People finder** looks for them in Slack. It comes with the connection to Slack and is an ordinary agent, so you can change its model and instructions under **Agents**, or choose another one under **Slack → Notification recipients**. It runs on the project's computer and uses the access to Slack that its program has there. Without such access it still has the list of members and their names.
+A Slack step of a pull request sends a direct message to the author. Nobody has to enter who that is. The first message to somebody waits while the agent **People finder** looks for them in Slack. It comes with the connection to Slack and is an ordinary agent, so you can change its model and instructions under **Agents**, or choose another one under **Server → Developers**. It runs on the project's computer and uses the access to Slack that its program has there. Without such access it still has the list of members and their names.
 
-It links a person only with proof: the same e-mail address, a Slack profile that names the GitHub user, or a full name that nobody else has. The link counts for every project. If the agent is not certain, no message is sent, the workflow goes on, and **Needs attention** offers the people it could be. The same person is searched again after a week, or when you choose **Look again** under **Notification recipients**. Unlink a wrong person there, and the agent does not choose them again.
+It links a person only with proof: the same e-mail address, a Slack profile that names the GitHub user, or a full name that nobody else has. The link is saved with the developer under **Developers** and counts for every project. If the agent is not certain, no message is sent, the workflow goes on, and **Needs attention** offers the people it could be. The same person is searched again after a week, or when you choose **Look again** under **Developers**. Unlink a wrong person there, and the agent does not choose them again.
 
 ### Requests in a channel
 

@@ -19,7 +19,7 @@ import { slackNames, type Intake, type Link } from "./Requests";
 import "./slack.css";
 
 const APP = "MERGEYARD_SLACK_APP_TOKEN";
-const BOT = "MERGEYARD_SLACK_BOT_TOKEN";
+export const BOT = "MERGEYARD_SLACK_BOT_TOKEN";
 
 type Channel = { id: string; name: string; private: boolean; member: boolean };
 type Person = { id: string; name: string; full: string | null; guest: boolean };
@@ -61,22 +61,12 @@ export const finderOf = <T extends { id: string }>(
   const chosen = helpers.find((h) => h.task === "people")?.agent;
   return chosen ? agents.find((a) => a.id === chosen) : undefined;
 };
-const proofs: Record<string, string> = {
-  email: "same e-mail address",
-  profile: "the Slack profile names this GitHub user",
-  name: "same full name, and nobody else has it",
-};
 type Props = {
   connections: Connection[];
   checks: ConnectionChecks;
   slack?: { team: string; state: string };
   links: Link[];
   names: Intake["names"];
-  contacts: Contact[];
-  searches: Search[];
-  helpers: Helper[];
-  agents: { id: string; name: string }[];
-  openRun: (id: number) => void;
   projects: { repo: string }[];
   busy: boolean;
   send: (
@@ -99,7 +89,7 @@ const ids = (list: string) =>
     .map((id) => id.trim())
     .filter(Boolean);
 
-function useDirectory(key: string, signedOut: () => void) {
+export function useDirectory(key: string, signedOut: () => void) {
   const [directory, setDirectory] = useState<Directory>();
   const [failed, setFailed] = useState(false);
   const [loading, setLoading] = useState(true);
@@ -134,7 +124,7 @@ function useDirectory(key: string, signedOut: () => void) {
   return { directory, failed, loading, reload: () => load(true) };
 }
 
-/** The server's Slack app, the channels linked to projects, and who gets DMs. */
+/** The server's Slack app and the channels linked to projects. */
 export function SlackSettings(props: Props) {
   const { connections, checks, slack, links, projects } = props;
   const has = (key: string) =>
@@ -176,7 +166,6 @@ export function SlackSettings(props: Props) {
         links={links}
         reload={has(BOT) && !loading ? reload : undefined}
       />
-      <Recipients {...shared} />
       {!projects.length && (
         <p className="slackNote">Add a project before linking channels.</p>
       )}
@@ -643,229 +632,6 @@ function ChannelForm({
   );
 }
 
-function Recipients({
-  contacts,
-  searches,
-  helpers,
-  agents,
-  openRun,
-  directory,
-  names,
-  team,
-  busy,
-  send,
-}: Shared) {
-  const title = useId();
-  // The GitHub username that the form starts with.
-  const [adding, setAdding] = useState<string>();
-  const [member, setMember] = useState<string[]>([]);
-  const [error, setError] = useState("");
-  const finder = finderOf(helpers, agents);
-  const close = () => {
-    setAdding(undefined);
-    setMember([]);
-    setError("");
-  };
-  const add = (login: string) => {
-    close();
-    setAdding(login);
-  };
-  const post = (data: unknown, path = "slack/contacts") => {
-    setError("");
-    send(path, data, close, undefined, setError);
-  };
-  return (
-    <section className="subs conns slackPart" aria-labelledby={title}>
-      <div className="subsHead">
-        <div>
-          <h2 id={title}>Notification recipients</h2>
-          <p>
-            A workflow’s Slack step sends a direct message to the pull request’s
-            author.{" "}
-            {finder
-              ? "The first message to somebody makes the agent look for them in Slack. The link then counts for every project."
-              : "Link each author’s GitHub account to their Slack account. A link counts for every project."}
-          </p>
-        </div>
-        <div className="subsActions">
-          <button
-            aria-expanded={adding !== undefined}
-            disabled={busy || !team || adding !== undefined}
-            onClick={() => add("")}
-          >
-            Link person
-          </button>
-        </div>
-      </div>
-      <div className="connField slackFinder">
-        <label>
-          Finds people in Slack
-          <select
-            value={finder?.id ?? ""}
-            disabled={busy}
-            onChange={(e) =>
-              post({ agent: e.target.value || null }, "slack/finder")
-            }
-          >
-            {agents.map((a) => (
-              <option key={a.id} value={a.id}>
-                {a.name}
-              </option>
-            ))}
-            <option value="">Nobody</option>
-          </select>
-        </label>
-        <small>
-          {finder
-            ? "Runs on the project’s computer and uses the access to Slack that it has there. It links a person only with proof."
-            : "Authors who are not linked get no messages."}
-        </small>
-      </div>
-      <ul role="list">
-        {adding !== undefined && (
-          <li>
-            <form
-              key={adding}
-              className="connForm"
-              aria-label="Link person"
-              onSubmit={(e) => {
-                e.preventDefault();
-                const data = new FormData(e.currentTarget);
-                if (!member.length) return setError("Choose a Slack account.");
-                post({
-                  login: String(data.get("login")).trim(),
-                  team,
-                  member: member[0],
-                });
-              }}
-            >
-              <div className="connField">
-                <label>
-                  GitHub username
-                  <input
-                    name="login"
-                    defaultValue={adding}
-                    required
-                    maxLength={39}
-                    autoComplete="off"
-                    autoCapitalize="none"
-                    spellCheck={false}
-                  />
-                </label>
-              </div>
-              <Picker
-                label="Slack account"
-                {...person(directory)}
-                value={member}
-                change={setMember}
-              />
-              <p>Make sure both accounts belong to the same person.</p>
-              {error && <p role="alert">{error}</p>}
-              <div className="connButtons">
-                <button className="primary" disabled={busy}>
-                  {busy ? "Checking…" : "Link accounts"}
-                </button>
-                <button type="button" disabled={busy} onClick={close}>
-                  Cancel
-                </button>
-              </div>
-            </form>
-          </li>
-        )}
-        {!contacts.length && !searches.length && adding === undefined && (
-          <li>
-            <p className="slackEmpty">No one is linked yet.</p>
-          </li>
-        )}
-        {searches.map((s) => (
-          <li key={"search " + s.login}>
-            <div className="subsText">
-              <h3>
-                {s.login}{" "}
-                <span>
-                  {s.state === "Searching"
-                    ? "Looking in Slack…"
-                    : s.state === "Unsure"
-                      ? "Not certain"
-                      : "The search did not work"}
-                </span>
-              </h3>
-              {s.detail && <p>{s.detail}</p>}
-              <Candidates
-                search={s}
-                person={names.person}
-                busy={busy || !team}
-                choose={(member) => post({ login: s.login, team, member })}
-              />
-            </div>
-            <div className="subsActions">
-              <button onClick={() => openRun(s.run)}>Run #{s.run}</button>
-              {s.state !== "Searching" && (
-                <>
-                  {finder && (
-                    <button
-                      title="The next message to them starts a new search."
-                      disabled={busy}
-                      onClick={() =>
-                        post({ login: s.login }, "slack/searches/again")
-                      }
-                    >
-                      Look again
-                    </button>
-                  )}
-                  <button
-                    disabled={busy || !team || adding !== undefined}
-                    onClick={() => add(s.login)}
-                  >
-                    Choose person
-                  </button>
-                </>
-              )}
-            </div>
-          </li>
-        ))}
-        {contacts.map((c) => (
-          <li key={c.login}>
-            <div className="subsText">
-              <h3>
-                {c.login} → {names.person(c.member)}
-              </h3>
-              <p title={c.reason ?? undefined}>
-                {c.run === null
-                  ? "Linked by hand"
-                  : "Found by the agent · " + (proofs[c.proof ?? ""] ?? "")}
-              </p>
-            </div>
-            <div className="subsActions">
-              {c.run !== null && (
-                <button onClick={() => openRun(c.run!)}>Run #{c.run}</button>
-              )}
-              <button
-                aria-label={"Unlink · " + c.login}
-                disabled={busy}
-                onClick={() =>
-                  post({
-                    login: c.login,
-                    team: c.team,
-                    member: c.member,
-                    remove: true,
-                  })
-                }
-              >
-                Unlink
-              </button>
-            </div>
-          </li>
-        ))}
-      </ul>
-      {error && adding === undefined && (
-        <p className="subsNote" role="alert">
-          {error}
-        </p>
-      )}
-    </section>
-  );
-}
 /** Whom the agent thinks it could be. One click links the person. */
 export function Candidates({
   search,
@@ -915,7 +681,7 @@ function Project({ projects }: { projects: { repo: string }[] }) {
 }
 
 type Option = { id: string; name: string; detail: string; disabled?: boolean };
-const person = (directory?: Directory) => ({
+export const person = (directory?: Directory) => ({
   placeholder: "Find a person",
   pattern: /^[UW][A-Z0-9]{5,31}$/,
   options: (directory?.people?.items ?? []).map((p) => ({
@@ -928,7 +694,7 @@ const person = (directory?: Directory) => ({
 
 const SHOWN = 50;
 /** Finds by name. An exact ID also works when Slack does not list it. */
-function Picker({
+export function Picker({
   label,
   placeholder,
   pattern,

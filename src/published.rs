@@ -171,6 +171,42 @@ pub(crate) fn own(
     )
 }
 
+/// Whose change a pull request belongs to that a job opened.
+pub(crate) enum Origin {
+    /// A request in Slack, so nobody's pull request.
+    Asked,
+    /// Whoever opened the pull request that the first job worked on.
+    Author(String),
+}
+/// `None` for a pull request that no job opened.
+pub(crate) fn origin(
+    db: &Connection,
+    repo: &str,
+    number: i64,
+    branch: Option<&str>,
+) -> rusqlite::Result<Option<Origin>> {
+    let (mut number, mut branch) = (number, branch);
+    let mut origin = None;
+    // A fix can itself be opened for a fix.
+    for _ in 0..5 {
+        let job = db
+            .query_row(
+                "SELECT number,coalesce((SELECT author FROM run_scope WHERE run=p.run),'') FROM published p
+                 WHERE repo=?1 AND target IS NOT NULL AND (remote=?2 OR branch=?3) ORDER BY run DESC LIMIT 1",
+                params![repo, number, branch],
+                |r| Ok((r.get::<_, i64>(0)?, r.get::<_, String>(1)?)),
+            )
+            .optional()?;
+        let Some((of, author)) = job else { break };
+        if of < 0 {
+            return Ok(Some(Origin::Asked));
+        }
+        origin = Some(Origin::Author(author));
+        (number, branch) = (of, None);
+    }
+    Ok(origin)
+}
+
 /// The characters of a branch name that a URL would misread.
 pub(crate) fn encoded(branch: &str) -> String {
     branch

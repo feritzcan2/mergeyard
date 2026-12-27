@@ -59,6 +59,7 @@ type Props = {
   settings: (repo: string) => void;
   computers: () => void;
   slack: () => void;
+  developers: () => void;
   health: () => void;
   /** What the Assistant is asked about, and the way to choose it. */
   chosen?: Problem;
@@ -133,6 +134,7 @@ function Row({
   settings,
   computers,
   slack,
+  developers,
   health,
   chosen,
   choose,
@@ -199,7 +201,7 @@ function Row({
               }
             />
           )}
-          {button("Open Slack", slack)}
+          {button("Open Developers", developers)}
         </>
       );
     }

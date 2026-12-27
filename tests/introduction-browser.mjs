@@ -118,6 +118,10 @@ test("First start — the agent begins, builds a workflow with the person, and t
   });
   await page.getByText("Does that fit?").waitFor();
   assert.equal(await page.locator(".paLine strong code").innerText(), "main");
+  // Nobody has to take one of the suggested answers.
+  await button("Write my own answer").click();
+  const own = page.getByPlaceholder("Write your own answer…");
+  assert(await own.evaluate((e) => document.activeElement === e));
   await shot("question");
   // A long conversation scrolls at the edge of the window, above a field that
   // lines up with its text.
@@ -302,6 +306,14 @@ test("First start — on a phone the conversation and the map take turns", async
   await page.getByText("Shall I review every pull request?").waitFor();
   assert((await wide()) <= 0);
   await shot("phone-question");
+  api.responses.set("Only on Mondays", {
+    reply: "Then daily?",
+    offer: ["Yes"],
+  });
+  const own = page.getByPlaceholder("Write your own answer…");
+  await own.fill("Only on Mondays");
+  await own.press("Enter");
+  await page.getByText("Then daily?").waitFor();
   await button("Yes").click();
   await page.getByText("An agent reviews each pull request.").waitFor();
   await shot("phone-plan");

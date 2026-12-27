@@ -39,6 +39,7 @@ export function AgentSignIn({
   provider: AgentProvider;
 }) {
   const field = useId();
+  const [choosing, setChoosing] = useState(false);
   const [id, setId] = useState("");
   const [state, setState] = useState<State>();
   const [pasted, setPasted] = useState("");
@@ -70,7 +71,8 @@ export function AgentSignIn({
     };
   }, [id, state]);
 
-  async function start() {
+  async function start(account?: "subscription" | "console") {
+    setChoosing(false);
     setError("");
     setState(undefined);
     setPasted("");
@@ -79,6 +81,7 @@ export function AgentSignIn({
       const reply = await request("", {
         computer: computer.id,
         agent: provider,
+        account,
       });
       setId(reply.id);
     } catch (e) {
@@ -103,13 +106,43 @@ export function AgentSignIn({
     setState(undefined);
   }
 
+  if (choosing)
+    return (
+      <div
+        className="signIn"
+        role="group"
+        aria-label={`Account for ${name} on ${computer.name}`}
+      >
+        <p>Which account should every job on {computer.name} use?</p>
+        <button type="button" onClick={() => void start("subscription")}>
+          Claude subscription
+        </button>
+        <p className="signInNote">
+          Pro, Max, Team or Enterprise. A Pro or Max plan is meant for one
+          person’s own use.
+        </p>
+        <button type="button" onClick={() => void start("console")}>
+          Anthropic Console
+        </button>
+        <p className="signInNote">
+          Your organization pays for what the jobs use.
+        </p>
+        <button type="button" onClick={() => setChoosing(false)}>
+          Cancel sign-in
+        </button>
+      </div>
+    );
   if (!id)
     return (
       <div className="signIn">
         <button
           type="button"
           aria-label={`Sign in to ${name} on ${computer.name}`}
-          onClick={() => void start()}
+          onClick={() => {
+            if (provider !== "claude") return void start();
+            setError("");
+            setChoosing(true);
+          }}
         >
           {error ? "Try again" : "Sign in"}
         </button>

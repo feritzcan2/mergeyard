@@ -69,7 +69,11 @@ pub(super) async fn run(here: &Here, op: Op, line: Line<'_>) -> Result<Reply, St
                 .map_err(|_| "Cleanup stopped")??;
             Ok(Reply::default())
         }
-        Op::SignIn { key, agent } => agents::sign_in(key, &agent, line).await,
+        Op::SignIn {
+            key,
+            agent,
+            account,
+        } => agents::sign_in(key, &agent, account, line).await,
         Op::Answer { key, text } => agents::answer(&key, &text),
     }
 }

@@ -121,6 +121,7 @@ export async function start(t, authors = { 1: "octo" }) {
   await call("policy", { repo, watch: true });
   await until((s) => s.projects[0].seeded && s.slack[0]?.state === "Connected");
   const push = (number, head) => (heads[number] = head);
+  const close = (number) => delete heads[number];
   const run = (s, head) => s.runs.find((r) => r.sha === commit(head));
   return {
     mock,
@@ -130,6 +131,7 @@ export async function start(t, authors = { 1: "octo" }) {
     until,
     sql,
     push,
+    close,
     run,
     api: () => api,
     restart: async () => (api = await api.restart()),

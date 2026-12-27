@@ -1,4 +1,4 @@
-//! Who a GitHub user is in Slack. A person is linked once, for all projects.
+//! Who a developer is in Slack. A person is linked once, for all projects.
 //! If a message needs somebody whom nobody linked yet, the agent chosen for
 //! that looks for them. Until it answers, the message waits.
 use super::{
@@ -125,6 +125,7 @@ fn save(
     if saved == 0 {
         return Ok(false);
     }
+    crate::developers::add(tx, account, login)?;
     tx.execute(
         "DELETE FROM refused_contacts WHERE account=? AND team=? AND member=?",
         params![account, team, member],
@@ -233,7 +234,7 @@ fn wait(tx: &Transaction<'_>, job: &Job, user: &Value, account: i64) -> Db<bool>
     let person = user["type"] != "Bot";
     if !person || Task::People.agent(tx)?.is_none() {
         let detail = format!(
-            "No notification sent. Link {login} in Slack settings for future notifications."
+            "No notification sent. Link {login} under Developers for future notifications."
         );
         skip(
             tx,
@@ -284,6 +285,7 @@ fn wait(tx: &Transaction<'_>, job: &Job, user: &Value, account: i64) -> Db<bool>
             return Ok(false);
         }
         _ => {
+            crate::developers::add(tx, account, login)?;
             tx.execute(
                 "INSERT OR REPLACE INTO searches(account,login,run,state) VALUES(?,lower(?),?,'Searching')",
                 params![account, login, job.id],

@@ -1,0 +1,31 @@
+/* The developers of all projects. */
+.developerChoices {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 12px 32px;
+  padding: 0 var(--gutter) 14px;
+}
+.conns .developerChoices .connField {
+  flex: 1 1 260px;
+  max-width: 420px;
+  margin: 0;
+}
+.developerSearch {
+  padding: 10px var(--gutter);
+  border-top: 1px solid var(--line);
+}
+.developerSearch input {
+  width: 100%;
+  max-width: 420px;
+}
+.developers .subsText p b {
+  font-weight: 500;
+  color: var(--text);
+}
+.developers .developerSwitch {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  min-width: 48px;
+  font-size: 12px;
+}

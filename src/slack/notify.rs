@@ -21,7 +21,7 @@ const ACCOUNT: Issue = (
 );
 const LINK: Issue = (
     "recipient",
-    "Link this PR author's GitHub account to a Slack member in Slack settings.",
+    "Link this PR author's GitHub account to a Slack member under Developers.",
 );
 /// The bot's own ID, and the name of an active member of its workspace.
 pub(super) async fn member(

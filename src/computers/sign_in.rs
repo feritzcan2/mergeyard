@@ -54,11 +54,21 @@ fn with(id: &str, change: impl FnOnce(&mut SignIn)) {
 pub struct Start {
     computer: String,
     agent: String,
+    account: Option<agents::Account>,
 }
 pub async fn start(State(app): State<App>, Json(input): Json<Start>) -> Result<Json<Value>> {
-    let Start { computer, agent } = input;
+    let Start {
+        computer,
+        agent,
+        account,
+    } = input;
     if !agents::PROGRAMS.iter().any(|(id, _)| *id == agent) {
         return Err(Problem::invalid("Choose Claude Code or Codex."));
+    }
+    if (agent == crate::agents::Provider::Claude.id()) != account.is_some() {
+        return Err(Problem::invalid(
+            "Choose a subscription or the Anthropic Console for Claude Code.",
+        ));
     }
     let connection = connection(&computer).ok_or_else(|| {
         Problem::invalid("This computer is offline. Start MergeYard there and try again.")
@@ -83,6 +93,7 @@ pub async fn start(State(app): State<App>, Json(input): Json<Start>) -> Result<J
         let op = Op::SignIn {
             key: key.clone(),
             agent,
+            account,
         };
         let mut line = |text: &str| {
             let ask: agents::Ask = serde_json::from_str(text)

@@ -29,7 +29,27 @@ export type ListRun = ChainRun & {
   worked?: number | null;
   workingSince?: number | null;
 };
-type Project = { repo: string; workflow: number; graph: string | null };
+/** An open pull request on which automation did not start. */
+export type Skipped = {
+  repo: string;
+  number: number;
+  title: string | null;
+  author: string | null;
+  reason: "earlier" | "developer" | "author";
+};
+const reasons = {
+  earlier: "Open before automation started",
+  developer: "Developer was off",
+  author: "Author is skipped in this project",
+};
+/** More than these are listed only on demand. */
+const FEW = 5;
+type Project = {
+  repo: string;
+  workflow: number;
+  graph: string | null;
+  enabled?: number | null;
+};
 type Props = {
   runs: ListRun[];
   projects: Project[];
@@ -54,6 +74,10 @@ type Props = {
   narrow?: (slack: boolean) => void;
   /** Shows only what waits for this person's answer. */
   answersOnly?: boolean;
+  skipped?: Skipped[];
+  /** Runs the real workflow on one of them. */
+  startSkipped?: (pull: Skipped, version: number) => void;
+  busy?: boolean;
 };
 /** What people follow as one piece of work: the workflow on a pull request, a
  *  Slack request with the steps after it, or something started by hand. */
@@ -195,9 +219,13 @@ export function RunList({
   slackOnly = false,
   narrow,
   answersOnly,
+  skipped = [],
+  startSkipped,
+  busy,
 }: Props) {
   const [query, setQuery] = useState("");
-  const [only, setOnly] = useState<Phase | "">("");
+  const [only, setOnly] = useState<Phase | "skipped" | "">("");
+  const [unfolded, unfold] = useState<boolean>();
   const [shown, show] = useState<ReadonlySet<string>>(new Set());
   // The agent of a step is known only for the workflow version still saved.
   const agents = useMemo(() => {
@@ -310,6 +338,20 @@ export function RunList({
       (!slackOnly || fromSlack(row)) &&
       words.every((word) => row.find.includes(word)),
   );
+  const left = skipped.filter(
+    (p) =>
+      (!only || only === "skipped") &&
+      !slackOnly &&
+      words.every((word) =>
+        [p.repo + " #" + p.number, p.title, p.author, reasons[p.reason]]
+          .join("\n")
+          .toLowerCase()
+          .includes(word),
+      ),
+  );
+  // Who looks for one of them does not have to open the group as well.
+  const listing =
+    unfolded ?? (left.length <= FEW || only === "skipped" || words.length > 0);
   // The one that waits longest comes first.
   const waiting = matching.filter((row) => row.waits).reverse();
   const answers = waiting.reduce(
@@ -457,7 +499,7 @@ export function RunList({
         <select
           aria-label="Status"
           value={only}
-          onChange={(e) => setOnly(e.target.value as Phase | "")}
+          onChange={(e) => setOnly(e.target.value as typeof only)}
         >
           <option value="">All</option>
           {Object.entries(phases).map(([value, text]) => (
@@ -465,6 +507,7 @@ export function RunList({
               {text}
             </option>
           ))}
+          {skipped.length > 0 && <option value="skipped">Skipped</option>}
         </select>
         {narrow && (slackOnly || rows.some(fromSlack)) && (
           <button
@@ -479,6 +522,56 @@ export function RunList({
         {tools}
       </div>
       {answersNeeded}
+      {left.length > 0 && (
+        <section className="runSkipped" aria-label="Skipped pull requests">
+          <h4>
+            <button aria-expanded={listing} onClick={() => unfold(!listing)}>
+              <svg viewBox="0 0 16 16" aria-hidden="true">
+                <path d="m6 4 4 4-4 4" />
+              </svg>
+              Skipped <b>{left.length}</b>
+            </button>
+          </h4>
+          {listing &&
+            left.map((p) => {
+              const project = projects.find((x) => x.repo === p.repo);
+              return (
+                <div className="runSkip" key={p.repo + " " + p.number}>
+                  <Mark kind="idle" />
+                  <span className="runWho">{p.author}</span>
+                  <a
+                    className="runTitle"
+                    href={"https://github.com/" + p.repo + "/pull/" + p.number}
+                    target="_blank"
+                    rel="noreferrer"
+                  >
+                    {p.title || p.repo + " #" + p.number}
+                  </a>
+                  <span className="runWhere">
+                    {p.repo} #{p.number}
+                  </span>
+                  <span className="runWhy">{reasons[p.reason]}</span>
+                  {startSkipped && project && (
+                    <button
+                      aria-label={
+                        "Start workflow · " + p.repo + " #" + p.number
+                      }
+                      title={
+                        project.enabled
+                          ? "Runs the real workflow on the current commit. Agents can push, post reviews and send messages."
+                          : "Automation is off. Start it in the project settings first."
+                      }
+                      disabled={busy || !project.enabled}
+                      onClick={() => startSkipped(p, project.workflow)}
+                    >
+                      Start workflow
+                    </button>
+                  )}
+                </div>
+              );
+            })}
+        </section>
+      )}
       {days.map((day) => (
         <section key={day.key} aria-label={"Runs on " + day.key}>
           <h4>
@@ -491,7 +584,7 @@ export function RunList({
           {day.rows.map(line)}
         </section>
       ))}
-      {!matching.length && (
+      {!matching.length && !left.length && (
         <div className="bar" role="status">
           <small>
             {slackOnly && !rows.some(fromSlack)

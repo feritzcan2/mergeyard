@@ -30,15 +30,17 @@ const bash = (command) =>
 // Code. Only the model and GitHub are servers of this test.
 async function setup(t, { plans = {}, fork = false } = {}) {
   const dir = mkdtempSync(join(tmpdir(), "mergeyard-computer-"));
-  // A program that was just stopped can still write its last file.
-  t.after(() =>
+  // A program that still runs would go on writing there.
+  const running = [];
+  t.after(async () => {
+    await Promise.all(running.map((stop) => stop()));
     rmSync(dir, {
       recursive: true,
       force: true,
       maxRetries: 10,
       retryDelay: 100,
-    }),
-  );
+    });
+  });
   const repo = join(dir, "repo");
   mkdirSync(repo);
   const git = (...args) => execFileSync("git", ["-C", repo, ...args]);
@@ -191,7 +193,7 @@ async function setup(t, { plans = {}, fork = false } = {}) {
         await exit;
       }
     };
-    t.after(stop);
+    running.push(stop);
     return Object.assign(proc, { stop });
   };
   const invite = async () => (await post("computers/invite", {}, 200)).code;
@@ -573,6 +575,7 @@ case "$1 $2" in
   "auth status") [ -f "$HOME/claude" ] && echo '{"loggedIn":true}' || { echo '{"loggedIn":false}'; exit 1; } ;;
   "auth login")
     echo $$ > "$HOME/pid"
+    echo "$3" > "$HOME/account"
     echo "If the browser didn't open, visit: https://example.com/claude?state=1"
     printf 'Paste code here if prompted > '
     read -r code
@@ -615,8 +618,8 @@ require("node:readline").createInterface({ input: process.stdin }).on("line", (l
   await api.wait("both signed out", (_, s) => String(out(s)) === "true,true");
   const [{ id: computer }] = (await api.snapshot()).computers;
   const path = "computers/sign-in";
-  const start = async (agent) =>
-    path + "/" + (await api.json(path, { computer, agent }, 200)).id;
+  const start = async (agent, account) =>
+    path + "/" + (await api.json(path, { computer, agent, account }, 200)).id;
   const state = async (open, ready) => {
     for (let i = 0; i < 300; i++) {
       const reply = await api.read(open);
@@ -627,8 +630,11 @@ require("node:readline").createInterface({ input: process.stdin }).on("line", (l
   };
   await api.json(path, { computer, agent: "other" }, 400);
 
+  // The kind of account is always a choice.
+  await api.json(path, { computer, agent: "claude" }, 400);
+
   // A wrong code ends it and says why.
-  let open = await start("claude");
+  let open = await start("claude", "subscription");
   let now = await state(open, (s) => s.url);
   assert.equal(now.url, "https://example.com/claude?state=1");
   assert.equal(now.code, null);
@@ -636,8 +642,10 @@ require("node:readline").createInterface({ input: process.stdin }).on("line", (l
   now = await state(open, (s) => s.done);
   assert.match(now.problem, /wrong code/);
   await api.json(open, { code: "right#code" }, 409);
+  const account = () => readFileSync(join(api.home, "account"), "utf8").trim();
+  assert.equal(account(), "--claudeai");
   // Cancelling ends the program there.
-  open = await start("claude");
+  open = await start("claude", "subscription");
   await state(open, (s) => s.url);
   const pid = Number(readFileSync(join(api.home, "pid"), "utf8"));
   await api.json(open, {});
@@ -651,8 +659,9 @@ require("node:readline").createInterface({ input: process.stdin }).on("line", (l
     await delay(50);
   }
   // The right one works, and the page shows it at once.
-  open = await start("claude");
+  open = await start("claude", "console");
   await state(open, (s) => s.url);
+  assert.equal(account(), "--console");
   await api.json(open, { code: " right#code\n" });
   now = await state(open, (s) => s.done);
   assert.equal(now.problem, null);

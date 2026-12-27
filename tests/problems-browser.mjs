@@ -103,7 +103,7 @@ test("browser — Needs attention says what stopped, why and what to do", async 
   assert.deepEqual(await row("octo").getByRole("button").allTextContents(), [
     "It is Ada",
     "It is Alan",
-    "Open Slack",
+    "Open Developers",
     "Dismiss",
     "Don't show again for this step",
   ]);

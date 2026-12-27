@@ -158,6 +158,10 @@
   white-space: normal;
   overflow-wrap: anywhere;
 }
+.assistant .paOffers .paOwn {
+  border-color: transparent;
+  color: var(--muted);
+}
 .assistant .paOffers button:hover {
   background: var(--selected);
 }

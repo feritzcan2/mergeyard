@@ -193,6 +193,16 @@ const ADMIN: &[(&str, &str)] = &[
         "SELECT login,team,member,run,proof,reason FROM contacts ORDER BY login",
     ),
     (
+        "developers",
+        "SELECT login,bot,enabled,opened FROM developers ORDER BY login",
+    ),
+    (
+        "skipped",
+        "SELECT repo,number,title,reason,coalesce(d.login,s.author) AS author
+         FROM skipped_pulls s LEFT JOIN developers d USING(account) ORDER BY repo,number DESC",
+    ),
+    ("chosenDevelopers", "SELECT id FROM chosen_developers"),
+    (
         "searches",
         "SELECT login,state,run,detail,candidates AS data FROM searches ORDER BY login",
     ),

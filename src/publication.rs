@@ -1,5 +1,6 @@
 use crate::{
     review::{endpoint, setting},
+    skipped::Reason,
     store::Store,
 };
 use futures_util::{StreamExt, stream::FuturesUnordered};
@@ -212,10 +213,20 @@ impl Store {
             }
             let open_enabled=tx.query_row("SELECT json_extract(body,'$.entry')<>'' FROM workflows WHERE repo=? ORDER BY version DESC LIMIT 1",[repo],|r|r.get::<_,bool>(0)).optional()?.unwrap_or(false);
             let (revision,excluded)=tx.query_row("SELECT revision,excluded FROM scopes WHERE repo=? ORDER BY revision DESC LIMIT 1",[repo],|r|Ok((r.get::<_,i64>(0)?,r.get::<_,String>(1)?))).optional()?.unwrap_or((1,String::new()));
+            // The project's own list of authors to leave out.
+            let skips = |pr: &Value| {
+                let author = pr["user"]["login"].as_str().unwrap_or_default();
+                !excluded.is_empty()
+                    && (author.is_empty()
+                        || excluded
+                            .split(',')
+                            .any(|name| name.eq_ignore_ascii_case(author)))
+            };
             // Only a complete, successful open-PR poll may retire pending results.
             // Post-merge runs use a different trigger and keep their own lifetime.
             let open: Option<Vec<u64>> = prs.iter().map(|pr| pr["number"].as_u64()).collect();
             if opened && let Some(open) = open {
+                crate::skipped::keep_open(&tx, repo, &json!(open).to_string())?;
                 tx.execute("UPDATE runs SET state='Superseded',updated=unixepoch(),result='Pull request is no longer open.'
                     WHERE repo=? AND state IN ('Trial ready','Awaiting approval','Waiting') AND id IN(SELECT run FROM automatic) AND id NOT IN(SELECT run FROM merged)
                     AND number>0 AND number NOT IN (SELECT value FROM json_each(?))",
@@ -227,6 +238,13 @@ impl Store {
                     params![repo,serde_json::json!(open).to_string()])?;
             }
             for (pr, branch) in prs.iter().map(|p| (p, None)).chain(closed) {
+                let inside = pr["head"]["repo"]["full_name"]
+                    .as_str()
+                    .is_some_and(|s| s.eq_ignore_ascii_case(repo));
+                // Nothing ever starts for a pull request from a fork.
+                if inside {
+                    crate::developers::seen(&tx, pr)?;
+                }
                 let (Some(n), Some(sha), Some(base)) = (
                     pr["number"].as_u64(),
                     pr["head"]["sha"].as_str(),
@@ -234,10 +252,7 @@ impl Store {
                 ) else {
                     continue;
                 };
-                let trusted = pr["draft"] != true
-                    && pr["head"]["repo"]["full_name"]
-                        .as_str()
-                        .is_some_and(|s| s.eq_ignore_ascii_case(repo));
+                let trusted = pr["draft"] != true && inside;
                 if branch.is_none() && crate::published::busy(&tx, repo, n)? {
                     continue;
                 }
@@ -273,25 +288,39 @@ impl Store {
                     }
                     (tip, tip)
                 } else {
-                    if tx.execute(
+                    let new = tx.execute(
                         "INSERT OR IGNORE INTO seen VALUES(?,?,?)",
                         params![repo, n, sha],
-                    )? == 0
-                        || !seeded
-                        || !open_enabled
-                    {
+                    )? > 0;
+                    if !open_enabled {
+                        continue;
+                    }
+                    if !new || !seeded {
+                        if crate::skipped::unlisted(&tx, repo, n)? {
+                            let reason = if skips(pr) {
+                                Reason::Author
+                            } else {
+                                Reason::Earlier
+                            };
+                            crate::skipped::record(&tx, repo, pr, sha, reason)?;
+                        }
                         continue;
                     }
                     tx.execute("UPDATE runs SET state='Superseded',result='Newer commit received.' WHERE repo=? AND number=? AND sha<>? AND state IN ('Awaiting approval','Waiting','Trial ready') AND id NOT IN (SELECT run FROM merged)",params![repo,n,sha])?;
                     (sha, base)
                 };
-                let author = pr["user"]["login"].as_str().unwrap_or_default();
-                if !excluded.is_empty()
-                    && (author.is_empty()
-                        || excluded
-                            .split(',')
-                            .any(|name| name.eq_ignore_ascii_case(author)))
-                {
+                let reason = if skips(pr) {
+                    Some(Reason::Author)
+                } else if !crate::developers::may_start(&tx, repo, pr)? {
+                    Some(Reason::Developer)
+                } else {
+                    None
+                };
+                if let Some(reason) = reason {
+                    // A merge is over. Nobody can start the workflow on it later.
+                    if branch.is_none() {
+                        crate::skipped::record(&tx, repo, pr, sha, reason)?;
+                    }
                     continue;
                 }
                 let request = uuid::Uuid::new_v4().to_string();
@@ -350,6 +379,8 @@ pub(crate) fn queue(
     )?;
     if let Some(branch) = branch {
         tx.execute("INSERT INTO merged VALUES(?,?)", params![id, branch])?;
+    } else {
+        crate::skipped::started(tx, repo, pr["number"].as_u64())?;
     }
     crate::workflow::begin(tx, id, repo)?;
     Ok(id)

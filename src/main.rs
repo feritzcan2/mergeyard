@@ -8,6 +8,7 @@ mod changes;
 mod checks;
 mod computers;
 mod connections;
+mod developers;
 mod github;
 mod integrations;
 mod maintenance;
@@ -19,6 +20,7 @@ mod published;
 mod review;
 mod runner;
 mod service;
+mod skipped;
 mod slack;
 mod store;
 mod supervisor;
@@ -328,6 +330,8 @@ where
             "/api/v1/slack/requests/{id}",
             get(slack::conversation::show),
         )
+        .route("/api/v1/developers", post(developers::set))
+        .route("/api/v1/developers/chosen", post(developers::choose))
         .route("/api/v1/slack/contacts", post(slack::notify::link))
         .route("/api/v1/slack/finder", post(slack::people::choose))
         .route("/api/v1/slack/searches/again", post(slack::people::again))

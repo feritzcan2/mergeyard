@@ -348,6 +348,8 @@ impl Store {
         crate::agents::supply(&db, &crate::integrations::Integration::connected())?;
         crate::agents::settle(&db)?;
         crate::slack::people::install(&db)?;
+        crate::developers::install(&db)?;
+        db.execute_batch(crate::skipped::TABLES)?;
         crate::api::updates::install(&db)?;
         // Older MergeYard installations tracked just one branch per repository.
         // Preserve the exact cursor, without rereading history on first startup.
