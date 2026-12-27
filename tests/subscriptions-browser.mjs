@@ -8,7 +8,7 @@ import { connect, personal, turns, until } from "./subscription-fixture.mjs";
 test("P23A · sign-in, cancel, account choice, reload and disconnect", async (t) => {
   assert.equal(process.platform, "darwin");
   const api = await personal(t);
-  const browser = await chromium.launch({ channel: "chrome" });
+  const browser = await chromium.launch();
   t.after(() => browser.close());
   const page = await browser.newPage({
     viewport: { width: 1280, height: 800 },
@@ -171,7 +171,7 @@ test("P23B · explicit model choice shared by chat and a PR trial, including pho
     const { identity } = await api.get(provider);
     await api.action(provider, "confirm", { identity });
   }
-  const browser = await chromium.launch({ channel: "chrome" });
+  const browser = await chromium.launch();
   t.after(() => browser.close());
   const page = await browser.newPage({
     viewport: { width: 1270, height: 840 },
@@ -269,7 +269,7 @@ test("Assistant · a personal Claude follow-up proposes an Agent and a workflow 
   const repo = "team/store";
   await api.call("projects", { repo });
   const { identity } = await connect(api, "claude");
-  const browser = await chromium.launch({ channel: "chrome" });
+  const browser = await chromium.launch();
   t.after(() => browser.close());
   const page = await browser.newPage({
     viewport: { width: 1280, height: 800 },

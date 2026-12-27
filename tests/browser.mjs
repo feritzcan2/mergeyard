@@ -40,7 +40,7 @@ test("browser — pair, trial, access problem and successful retry", async (t) =
     MERGEYARD_ANTHROPIC_KEY: "test",
     MERGEYARD_MODEL: "test",
   });
-  const browser = await chromium.launch({ channel: "chrome" });
+  const browser = await chromium.launch();
   t.after(() => browser.close());
   const page = await browser.newPage();
   page.setDefaultTimeout(5000);
@@ -246,7 +246,7 @@ test("P21 — review three held results together and navigate only their own cha
   await wait(
     (s) => s.runs.filter((r) => r.state === "Trial ready").length === 3,
   );
-  const browser = await chromium.launch({ channel: "chrome" });
+  const browser = await chromium.launch();
   t.after(() => browser.close());
   const page = await browser.newPage();
   const [name, value] = cookie.split("=");
@@ -317,7 +317,7 @@ test("P21D · review a shared edit, respect local edits in another tab and resto
     }),
     204,
   );
-  const browser = await chromium.launch({ channel: "chrome" });
+  const browser = await chromium.launch();
   t.after(() => browser.close());
   const context = await browser.newContext();
   const [name, value] = cookie.split("=");
@@ -398,7 +398,7 @@ test("P22D · design, refine, approve and inspect a workflow through the scoped 
   const repo = "org/payments",
     other = "org/analytics";
   for (const name of [repo, other]) await call("projects", { repo: name });
-  const browser = await chromium.launch({ channel: "chrome" });
+  const browser = await chromium.launch();
   t.after(() => browser.close());
   const page = await browser.newPage({
     viewport: { width: 1280, height: 800 },
@@ -705,7 +705,7 @@ test("P22D · keep suggestions across navigation, cancel late responses and reco
   const repo = "org/ledger",
     other = "org/identity";
   for (const name of [repo, other]) await call("projects", { repo: name });
-  const browser = await chromium.launch({ channel: "chrome" });
+  const browser = await chromium.launch();
   t.after(() => browser.close());
   const page = await browser.newPage();
   const [name, value] = cookie.split("=");
@@ -856,7 +856,7 @@ test("P22D · keep suggestions across navigation, cancel late responses and reco
 test("Workflow map · separate triggers, live attempts and assistant-only changes", async (t) => {
   const api = await assistantServer(t);
   const repo = await makeWorkflowExample(api);
-  const browser = await chromium.launch({ channel: "chrome" });
+  const browser = await chromium.launch();
   t.after(() => browser.close());
   const page = await browser.newPage({
     viewport: { width: 1240, height: 820 },

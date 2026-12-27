@@ -113,6 +113,7 @@ Use Rust stable, Node and pnpm 10.14.0. Run commands from the repository root.
 ```sh
 export CARGO_TARGET_DIR="$PWD/target"
 pnpm install --frozen-lockfile
+pnpm exec playwright-core install chromium-headless-shell
 pnpm check
 pnpm test
 node --test tests/browser.mjs tests/assistant-browser.mjs tests/identity-browser.mjs tests/tabs.mjs
@@ -127,7 +128,7 @@ On an Apple Silicon Mac with the Mac shell dependencies already cached, run both
 MERGEYARD_TEST_WEBVIEW=1 node --test tests/identity-browser.mjs
 ```
 
-This compares Chrome with a temporary ad-hoc signed debug copy of the Mac window. The test copy injects the browser driver and reports its result through a navigation handler. Both windows use isolated test data and local GitHub and model responses.
+This compares Chromium with a temporary ad-hoc signed debug copy of the Mac window. The test copy injects the browser driver and reports its result through a navigation handler. Both windows use isolated test data and local GitHub and model responses.
 
 After the same debug build, test the personal account interface with fake programs in an isolated home. The last command checks whether installed programs recognize empty, temporary profiles as signed out. None of these commands signs in to a real account.
 

@@ -8,7 +8,7 @@ test(
   { skip: process.platform !== "darwin" },
   async (t) => {
     const { api, actor, repo } = await watchSetup(t);
-    const browser = await chromium.launch({ channel: "chrome" });
+    const browser = await chromium.launch();
     t.after(() => browser.close());
     const page = await browser.newPage({
       viewport: { width: 1090, height: 670 },

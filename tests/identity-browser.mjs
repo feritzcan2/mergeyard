@@ -292,7 +292,7 @@ async function verify(t, webview) {
     const { runWindow } = await import("./mac-window.mjs");
     await runWindow(api, exercise, input);
   } else {
-    const browser = await chromium.launch({ channel: "chrome" });
+    const browser = await chromium.launch();
     t.after(() => browser.close());
     const page = await browser.newPage({
       viewport: { width: 1240, height: 820 },

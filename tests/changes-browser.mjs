@@ -48,7 +48,7 @@ test("browser — follow a coding agent and review its files", async (t) => {
       (1,'command','dotnet test','Exit status 1' || char(10) || '2 failed <b>',0,unixepoch()+70),
       (1,'docker','docker compose up -d',NULL,NULL,NULL);
     COMMIT;`);
-  const browser = await chromium.launch({ channel: "chrome" });
+  const browser = await chromium.launch();
   t.after(() => browser.close());
   const context = await browser.newContext({
     viewport: { width: 1280, height: 900 },

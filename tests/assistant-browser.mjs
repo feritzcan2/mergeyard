@@ -7,7 +7,7 @@ import { assistantData, assistantServer } from "./assistant-fixture.mjs";
 async function start(t, path, prepare, services = {}) {
   const api = await assistantServer(t, services.github, services.review);
   await prepare(api);
-  const browser = await chromium.launch({ channel: "chrome" });
+  const browser = await chromium.launch();
   t.after(() => browser.close());
   const page = await browser.newPage({
     viewport: { width: 1380, height: 875 },

@@ -11,7 +11,7 @@ test("GitHub App — created in another tab, noticed on return, usable in the pr
   );
   github.installed = [];
   const api = await server(t, { MERGEYARD_FIXTURE_URL: github.url });
-  const browser = await chromium.launch({ channel: "chrome" });
+  const browser = await chromium.launch();
   t.after(() => browser.close());
   const context = await browser.newContext({
     viewport: { width: 1280, height: 900 },
