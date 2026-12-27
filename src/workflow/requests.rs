@@ -1,0 +1,748 @@
+//! A Slack request starts a path of the workflow, as a pull request does.
+//! The path begins with Define, which the channel agent and the people in the
+//! thread settle. An approval directly after it is given on the definition.
+//! Every later step is an ordinary run. Such a run carries the negative ID of
+//! its request where others carry a pull request number, and it works on one
+//! pinned commit of a branch.
+use super::{Flow, Step, StepKind, bind, decode, local_watch::Status};
+use crate::{
+    changes::Problem,
+    review::{GITHUB, endpoint, read, setting},
+    store::{Job, Store},
+};
+use rusqlite::{Connection, OptionalExtension, Transaction, params};
+use serde_json::{Value, json};
+use std::time::Duration;
+
+/// The question of the approval that every linked channel has.
+pub(crate) const QUESTION: &str = "Approve this definition?";
+
+fn plain(id: &str, gate: &str) -> [Step; 2] {
+    [
+        json!({"id":id,"name":"Define","agent":"define","yes":gate,"no":null}),
+        json!({"id":gate,"name":"Approve","agent":"approval","instructions":QUESTION,"yes":null,"no":null}),
+    ]
+    .map(|step| serde_json::from_value(step).unwrap())
+}
+
+impl Flow {
+    /// A linked channel defines and approves requests before anyone edits the
+    /// workflow. Show and edit these steps like the saved ones.
+    pub(crate) fn with_requests(mut self) -> Self {
+        if self.slack.is_empty() {
+            let free = |name: &str| {
+                (1..)
+                    .map(|n| match n {
+                        1 => name.to_owned(),
+                        n => format!("{name}-{n}"),
+                    })
+                    .find(|id| self.find(id).is_none())
+                    .unwrap()
+            };
+            let steps = plain(&free("define"), &free("approve"));
+            self.slack.clone_from(&steps[0].id);
+            self.steps.extend(steps);
+        }
+        self
+    }
+    pub(crate) fn only_requests() -> Self {
+        Self {
+            merged: Vec::new(),
+            entry: String::new(),
+            slack: String::new(),
+            steps: Vec::new(),
+        }
+        .with_requests()
+    }
+    /// The steps that every channel has anyway are not stored.
+    pub(super) fn drop_plain_requests(&mut self) {
+        let Some(gate) = self.request_gate() else {
+            return;
+        };
+        let ids = [self.slack.clone(), gate.id.clone()];
+        // A workflow keeps at least one step.
+        if self.steps.len() == ids.len() {
+            return;
+        }
+        let current = ids.each_ref().map(|id| json!(self.find(id)));
+        if current != plain(&ids[0], &ids[1]).map(|step| json!(step)) {
+            return;
+        }
+        self.steps.retain(|s| !ids.contains(&s.id));
+        self.slack.clear();
+    }
+    /// Whether a pull request or a merge can reach this step.
+    pub(crate) fn serves_pulls(&self, id: &str) -> bool {
+        self.reachable(self.entries().filter(|e| *e != self.slack), None)
+            .contains(id)
+    }
+    /// Without a Slack trigger, the steps that only it reached go as well.
+    pub(crate) fn drop_unreachable(&mut self) {
+        let kept: Vec<_> = {
+            let reached = self.reachable(self.entries(), None);
+            self.steps
+                .iter()
+                .map(|s| reached.contains(s.id.as_str()))
+                .collect()
+        };
+        let mut kept = kept.into_iter();
+        self.steps.retain(|_| kept.next().unwrap_or(true));
+    }
+    /// The first step that works on a request once its definition stands.
+    pub(crate) fn request_work(&self) -> Option<&Step> {
+        first(self, true)
+    }
+    /// The approval that people give on the definition itself.
+    pub(crate) fn request_gate(&self) -> Option<&Step> {
+        let define = self.find(&self.slack)?;
+        self.find(define.yes.as_deref()?)
+            .filter(|s| s.agent == StepKind::Approval)
+    }
+    /// Slack settles this step, so no run has a result for it.
+    pub(super) fn settled_in_slack(&self, id: &str) -> bool {
+        self.find(id).is_some_and(|s| s.agent == StepKind::Define)
+            || self.request_gate().is_some_and(|gate| gate.id == id)
+    }
+    pub(super) fn validate_requests(&self) -> Result<(), Problem> {
+        let define = self.steps.iter().find(|s| s.agent == StepKind::Define);
+        if self.slack.is_empty() {
+            return match define {
+                None => Ok(()),
+                Some(s) => Err(Problem::invalid(format!(
+                    "“{}” only starts Slack requests. Make it the Slack trigger or remove it.",
+                    s.name
+                ))),
+            };
+        }
+        let define = define
+            .filter(|s| s.id == self.slack)
+            .ok_or_else(|| Problem::invalid("Start the Slack trigger with a define step."))?;
+        if self
+            .steps
+            .iter()
+            .any(|s| s.agent == StepKind::Define && s.id != define.id)
+        {
+            return Err(Problem::invalid(
+                "Use one define step. It serves all Slack channels of the project.",
+            ));
+        }
+        let arrives = |id: &str| {
+            self.steps
+                .iter()
+                .any(|s| s.id != define.id && s.routes().any(|next| next == id))
+        };
+        if self.entries().filter(|id| *id == define.id).count() > 1 {
+            return Err(Problem::invalid(format!(
+                "“{}” only starts Slack requests. Choose another first step for the other triggers.",
+                define.name
+            )));
+        }
+        if arrives(&define.id) {
+            return Err(Problem::invalid(format!(
+                "No step can lead back to “{}”. In Slack, Change returns a request to it.",
+                define.name
+            )));
+        }
+        if let Some(gate) = self.request_gate()
+            && (gate.retry.is_some()
+                || arrives(&gate.id)
+                || self.entries().any(|entry| entry == gate.id))
+        {
+            return Err(Problem::invalid(format!(
+                "“{}” is given in Slack on the definition. It cannot repeat or belong to another path. Add a separate approval.",
+                gate.name
+            )));
+        }
+        let mut start: Option<&Step> = None;
+        let path = self.reachable(define.routes(), None);
+        for step in self.steps.iter().filter(|s| path.contains(s.id.as_str())) {
+            if step.push {
+                return Err(Problem::invalid(format!(
+                    "A Slack request has no pull request branch, so “{}” cannot push to one. Let it open a draft PR.",
+                    step.name
+                )));
+            }
+            if step.agent != StepKind::Write {
+                continue;
+            }
+            if let Some(first) = start.replace(step)
+                && first.start != step.start
+            {
+                return Err(Problem::invalid(format!(
+                    "All work on a Slack request starts from one branch. Use the same start for “{}” and “{}”.",
+                    first.name, step.name
+                )));
+            }
+        }
+        Ok(())
+    }
+    /// Whether a run of this step can belong to a Slack request.
+    pub(crate) fn serves_requests(&self, id: &str) -> bool {
+        self.find(&self.slack)
+            .is_some_and(|define| self.reachable(define.routes(), None).contains(id))
+    }
+    /// The branch that the work of a request starts from. None is the default.
+    fn request_branch(&self, step: &str) -> Option<&str> {
+        let path = self.reachable([step], None);
+        self.steps
+            .iter()
+            .find(|s| s.agent == StepKind::Write && path.contains(s.id.as_str()))
+            .map(|s| s.start.as_str())
+            .filter(|s| !s.is_empty() && *s != super::TARGET)
+    }
+}
+
+/// Linked channels define and approve requests, whatever the workflow says.
+pub(crate) fn linked(db: &Connection, repo: &str) -> rusqlite::Result<bool> {
+    db.query_row(
+        "SELECT EXISTS(SELECT 1 FROM slack_links WHERE repo=?)",
+        [repo],
+        |r| r.get(0),
+    )
+}
+/// The graph of a project in the snapshot, with the steps of its channels.
+pub(crate) fn shown(db: &Connection, project: &Value) -> rusqlite::Result<Option<String>> {
+    let saved = project["graph"].as_str().map(str::to_owned);
+    if !linked(db, project["repo"].as_str().unwrap_or_default())? {
+        return Ok(None);
+    }
+    let flow = match saved {
+        Some(body) => decode(body)?.with_requests(),
+        None => Flow::only_requests(),
+    };
+    Ok(Some(json!(flow).to_string()))
+}
+fn latest(db: &Connection, repo: &str) -> rusqlite::Result<Option<(i64, Flow)>> {
+    db.query_row(
+        "SELECT version,body FROM workflows WHERE repo=? ORDER BY version DESC LIMIT 1",
+        [repo],
+        |r| Ok((r.get(0)?, r.get(1)?)),
+    )
+    .optional()?
+    .map(|(version, body)| Ok((version, decode(body)?)))
+    .transpose()
+}
+
+/// The approval to ask for under a new definition, or None to go on without.
+pub(crate) fn question(db: &Connection, repo: &str) -> rusqlite::Result<Option<String>> {
+    Ok(match latest(db, repo)? {
+        Some((_, flow)) if !flow.slack.is_empty() => {
+            flow.request_gate().map(|gate| gate.instructions.clone())
+        }
+        _ => Some(QUESTION.into()),
+    })
+}
+
+/// The first step that needs a run, after the definition was settled.
+fn first(flow: &Flow, yes: bool) -> Option<&Step> {
+    let route = match flow.request_gate() {
+        Some(gate) if yes => &gate.yes,
+        Some(gate) => &gate.no,
+        None if yes => &flow.find(&flow.slack)?.yes,
+        None => &None,
+    };
+    flow.find(route.as_deref()?)
+}
+
+/// Records that work may start, in the transaction of the decision. A worker
+/// begins the runs, because pinning the commit needs GitHub.
+pub(crate) fn release(
+    tx: &Transaction<'_>,
+    id: i64,
+    repo: &str,
+    yes: bool,
+) -> rusqlite::Result<bool> {
+    if latest(tx, repo)?.is_none_or(|(_, flow)| first(&flow, yes).is_none()) {
+        return Ok(false);
+    }
+    tx.execute(
+        "INSERT OR IGNORE INTO request_work(request,answer,state) VALUES(?,?,'Pending')",
+        params![id, yes],
+    )?;
+    Ok(true)
+}
+
+/// Starts blocked work again, or all of it after someone stopped the runs.
+pub(crate) fn restart(tx: &Transaction<'_>, id: i64) -> rusqlite::Result<bool> {
+    let again = tx.execute(
+        // A draft that reached GitHub is continued there, never opened twice.
+        "UPDATE request_work SET state='Pending' WHERE request=?1 AND NOT EXISTS(SELECT 1 FROM proposals WHERE number=-?1)
+         AND (state='Blocked' OR (state='Started'
+           AND (SELECT state FROM runs WHERE number=-?1 ORDER BY id DESC LIMIT 1) IN ('Superseded','Cancelled')
+           AND NOT EXISTS(SELECT 1 FROM runs WHERE number=-?1 AND state NOT IN ('Superseded','Cancelled','Done','Skipped'))))",
+        [id],
+    )? == 1;
+    if again {
+        tx.execute(
+            "DELETE FROM problems WHERE code=?",
+            [format!("slack-request-{id}")],
+        )?;
+    }
+    Ok(again)
+}
+
+/// The words of a message without Slack's markup, on one line.
+fn title(text: &str, id: i64) -> String {
+    let mut words = String::new();
+    let mut rest = text;
+    while let Some((before, after)) = rest.split_once('<') {
+        words.push_str(before);
+        let Some((mark, after)) = after.split_once('>') else {
+            break;
+        };
+        if !mark.starts_with(['@', '#', '!']) {
+            words.push_str(mark.rsplit('|').next().unwrap_or_default());
+        }
+        rest = after;
+    }
+    words.push_str(rest);
+    let line = words.split_whitespace().collect::<Vec<_>>().join(" ");
+    if line.is_empty() {
+        return format!("Slack request #{id}");
+    }
+    let mut short: String = line.chars().take(90).collect();
+    if short.len() < line.len() {
+        short.push('…');
+    }
+    // GitHub must not notify anyone because of these words.
+    short.replace('@', "＠")
+}
+
+pub(crate) struct Text {
+    pub title: String,
+    pub definition: String,
+}
+/// The final definition is the reply to the newest message.
+pub(crate) fn text(db: &Connection, id: i64) -> rusqlite::Result<Text> {
+    db.query_row(
+        "SELECT (SELECT body FROM request_messages WHERE request=q.id ORDER BY id LIMIT 1),p.body
+         FROM requests q JOIN replies p ON p.request=q.id AND p.revision=q.revision WHERE q.id=?",
+        [id],
+        |r| {
+            Ok(Text {
+                title: title(&r.get::<_, Option<String>>(0)?.unwrap_or_default(), id),
+                definition: r.get(1)?,
+            })
+        },
+    )
+}
+
+impl Store {
+    /// What a run of a Slack request works on, in the shape GitHub gives a
+    /// pull request. None for a run of a pull request.
+    pub(crate) fn request_subject(&self, job: &Job) -> rusqlite::Result<Option<Value>> {
+        let Some(id) = job.request() else {
+            return Ok(None);
+        };
+        let edits = self
+            .inherited_edits(job.id)
+            .map_err(|_| rusqlite::Error::InvalidQuery)?;
+        let mut paths: Vec<_> = edits.iter().map(|e| e.path()).collect();
+        paths.sort_unstable();
+        paths.dedup();
+        self.read(|db| {
+            let text = text(db, id)?;
+            let (branch, sha, author) = db.query_row(
+                "SELECT s.branch,s.sha,coalesce(n.name,q.author) FROM starts s JOIN requests q ON q.id=?
+                 LEFT JOIN slack_names n ON n.id=q.author WHERE s.run=?",
+                params![id, job.id],
+                |r| {
+                    Ok((
+                        r.get::<_, String>(0)?,
+                        r.get::<_, String>(1)?,
+                        r.get::<_, String>(2)?,
+                    ))
+                },
+            )?;
+            let place = json!({"ref":branch,"sha":sha,"repo":{"full_name":job.repo}});
+            Ok(Some(json!({
+                "state":"open","draft":false,"title":text.title,"labels":[],
+                "user":{"login":author},"head":place,"base":place,
+                "changed_files":paths.len(),"paths":paths,
+                "request":{"title":text.title,"definition":text.definition},
+            })))
+        })
+    }
+}
+
+const OFF: &str = "The request was approved, but automation is off for this project, so no work started. Turn it on in Projects, then choose Start work in Requests.";
+const PAUSED: &str = "The request was approved, but automation on this Mac waits for your Claude account. Confirm the account in Projects, then choose Start work in Requests.";
+const LIMIT: &str = "The request was approved, but the daily workflow limit is reached. Choose Start work in Requests after midnight UTC, or raise the limit in Projects.";
+const CHANGED: &str = "The workflow or its automation changed while the work was starting. Choose Start work in Requests.";
+const STORAGE: &str =
+    "Cannot read the workflow. Check available disk space, then choose Start work in Requests.";
+
+struct Plan {
+    version: i64,
+    policy: i64,
+    branch: Option<String>,
+}
+/// Whether the work may start now. The error tells what to change first.
+fn check(
+    db: &Connection,
+    repo: &str,
+    yes: bool,
+) -> rusqlite::Result<Result<Option<Plan>, &'static str>> {
+    let Some((version, flow)) = latest(db, repo)? else {
+        return Ok(Ok(None));
+    };
+    let Some(step) = first(&flow, yes) else {
+        return Ok(Ok(None));
+    };
+    let policy = db
+        .query_row(
+            "SELECT version FROM policies WHERE repo=? AND enabled",
+            [repo],
+            |r| r.get::<_, i64>(0),
+        )
+        .optional()?;
+    let Some(policy) = policy else {
+        return Ok(Err(OFF));
+    };
+    match super::local_watch::status(db, repo)? {
+        Status::Paused => return Ok(Err(PAUSED)),
+        Status::Local { remaining: Some(0) } => return Ok(Err(LIMIT)),
+        _ => {}
+    }
+    Ok(Ok(Some(Plan {
+        version,
+        policy,
+        branch: flow.request_branch(&step.id).map(str::to_owned),
+    })))
+}
+
+/// The branch to start from and its present commit.
+async fn commit(repo: &str, branch: Option<String>) -> Result<(String, String), String> {
+    let client = reqwest::Client::builder()
+        .user_agent("MergeYard")
+        .redirect(reqwest::redirect::Policy::none())
+        .timeout(Duration::from_secs(30))
+        .build()
+        .map_err(|_| "Cannot start a GitHub client.")?;
+    let get = async |path: String| {
+        let mut wait = 400;
+        loop {
+            let mut request = client.get(format!(
+                "{}/repos/{repo}{path}",
+                endpoint("https://api.github.com")
+            ));
+            if let Some(token) = setting("MERGEYARD_GITHUB_TOKEN") {
+                request = request.bearer_auth(token);
+            }
+            match read(request, GITHUB).await {
+                Err(issue) if issue == GITHUB && wait <= 1600 => {
+                    tokio::time::sleep(Duration::from_millis(wait)).await;
+                    wait *= 2;
+                }
+                result => return result.ok(),
+            }
+        }
+    };
+    const UNREADABLE: &str = "The request was approved, but GitHub did not show the branch to start from. Check the GitHub connection in Connections, then choose Start work in Requests.";
+    let branch = match branch {
+        Some(branch) => branch,
+        None => get(String::new())
+            .await
+            .and_then(|v| Some(v["default_branch"].as_str()?.to_owned()))
+            .ok_or(UNREADABLE)?,
+    };
+    let sha = get(format!("/git/ref/heads/{branch}"))
+        .await
+        .and_then(|v| Some(v["object"]["sha"].as_str()?.to_owned()))
+        .filter(|s| s.len() == 40 && s.bytes().all(|b| b.is_ascii_hexdigit()))
+        .ok_or_else(|| {
+            format!("The request was approved, but GitHub did not show the branch “{branch}”. Check its name in the workflow and the GitHub connection, then choose Start work in Requests.")
+        })?;
+    Ok((branch, sha))
+}
+
+/// Creates the first run. It inherits every gate of an automatic run.
+fn begin(
+    tx: &Transaction<'_>,
+    id: i64,
+    repo: &str,
+    yes: bool,
+    policy: i64,
+    (branch, sha): &(String, String),
+) -> rusqlite::Result<()> {
+    let (version, flow) = latest(tx, repo)?.ok_or(rusqlite::Error::InvalidQuery)?;
+    let step = first(&flow, yes).ok_or(rusqlite::Error::InvalidQuery)?;
+    tx.execute(
+        "INSERT INTO runs(repo,number,request,state,sha,title) VALUES(?,?,?,'Queued',?,?)",
+        params![
+            repo,
+            -id,
+            uuid::Uuid::new_v4().to_string(),
+            sha,
+            text(tx, id)?.title
+        ],
+    )?;
+    let run = tx.last_insert_rowid();
+    tx.execute(
+        "INSERT INTO run_scope(run,revision,author) SELECT ?,coalesce((SELECT max(revision) FROM scopes WHERE repo=?),1),author FROM requests WHERE id=?",
+        params![run, repo, id],
+    )?;
+    tx.execute(
+        "INSERT INTO automatic(run,base,version,publish) SELECT ?,?,?,publish FROM projects WHERE repo=?",
+        params![run, sha, policy, repo],
+    )?;
+    tx.execute(
+        "INSERT INTO starts(run,branch,sha) VALUES(?,?,?)",
+        params![run, branch, sha],
+    )?;
+    bind(tx, run, version, None, step, &flow)
+}
+
+async fn start(db: &Store, id: i64, repo: &str, yes: bool) -> rusqlite::Result<()> {
+    let settle = |state: &str, problem: Option<&str>| -> rusqlite::Result<()> {
+        let mut conn = db.0.lock().unwrap();
+        let tx = conn.transaction()?;
+        if tx.execute(
+            "UPDATE request_work SET state=? WHERE request=? AND state='Pending'",
+            params![state, id],
+        )? == 1
+            && let Some(detail) = problem
+        {
+            tx.execute(
+                "INSERT INTO problems(repo,code,detail) VALUES(?,?,?) ON CONFLICT(repo,code) DO UPDATE SET hits=hits+1,detail=excluded.detail",
+                params![repo, format!("slack-request-{id}"), detail],
+            )?;
+            crate::slack::progress::add(
+                &tx,
+                id,
+                None,
+                "blocked",
+                "Work on this request could not start. An administrator can see the reason in MergeYard.",
+            )?;
+        }
+        tx.commit()
+    };
+    let checked = check(&db.0.lock().unwrap(), repo, yes);
+    let plan = match checked {
+        Err(_) => return settle("Blocked", Some(STORAGE)),
+        Ok(Err(reason)) => return settle("Blocked", Some(reason)),
+        Ok(Ok(None)) => return settle("Ended", None),
+        Ok(Ok(Some(plan))) => plan,
+    };
+    let source = match commit(repo, plan.branch).await {
+        Ok(source) => source,
+        Err(reason) => return settle("Blocked", Some(&reason)),
+    };
+    let created = || -> rusqlite::Result<Result<(), &'static str>> {
+        let mut conn = db.0.lock().unwrap();
+        let tx = conn.transaction()?;
+        match check(&tx, repo, yes)? {
+            Err(reason) => return Ok(Err(reason)),
+            Ok(Some(now)) if now.version == plan.version && now.policy == plan.policy => {}
+            Ok(_) => return Ok(Err(CHANGED)),
+        }
+        if tx.execute(
+            "UPDATE request_work SET state='Started' WHERE request=? AND state='Pending'",
+            [id],
+        )? == 0
+        {
+            return Ok(Ok(()));
+        }
+        if !super::local_watch::status(&tx, repo)?.take_start(&tx, repo)? {
+            return Ok(Err(LIMIT));
+        }
+        begin(&tx, id, repo, yes, plan.policy, &source)?;
+        tx.commit()?;
+        Ok(Ok(()))
+    };
+    match created() {
+        Ok(Ok(())) => Ok(()),
+        Ok(Err(reason)) => settle("Blocked", Some(reason)),
+        Err(_) => settle("Blocked", Some(STORAGE)),
+    }
+}
+
+pub(crate) async fn work(db: Store) {
+    while !crate::draining() {
+        let next = db.0.lock().unwrap().query_row(
+            "SELECT q.id,q.repo,w.answer FROM request_work w JOIN requests q ON q.id=w.request WHERE w.state='Pending' ORDER BY q.id LIMIT 1",
+            [],
+            |r| Ok((r.get::<_, i64>(0)?, r.get::<_, String>(1)?, r.get::<_, bool>(2)?)),
+        ).optional();
+        match next {
+            Ok(Some((id, repo, yes))) => {
+                if start(&db, id, &repo, yes).await.is_err() {
+                    eprintln!("Cannot start the work of a Slack request")
+                }
+            }
+            Ok(None) => {}
+            Err(_) => eprintln!("Cannot load approved Slack requests"),
+        }
+        tokio::time::sleep(Duration::from_millis(500)).await;
+    }
+}
+
+/// An approver answered a later approval in the request's thread.
+pub(crate) fn decide(
+    tx: &Transaction<'_>,
+    run: i64,
+    member: &str,
+    yes: bool,
+) -> rusqlite::Result<bool> {
+    if tx.execute(
+        "UPDATE runs SET state='Done',updated=unixepoch() WHERE id=? AND number<0 AND state='Awaiting approval'
+           AND id IN (SELECT run_id FROM step_info WHERE agent='approval')
+           AND EXISTS(SELECT 1 FROM automatic a JOIN policies p ON p.repo=runs.repo WHERE a.run=runs.id AND p.enabled AND p.version=a.version)",
+        [run],
+    )? != 1
+    {
+        return Ok(false);
+    }
+    tx.execute(
+        "INSERT INTO approvals(run,device,sha,answer) SELECT id,?,sha,? FROM runs WHERE id=?",
+        params![format!("slack:{member}"), yes, run],
+    )?;
+    let job = tx.query_row("SELECT repo,number FROM runs WHERE id=?", [run], |r| {
+        Ok(Job {
+            id: run,
+            repo: r.get(0)?,
+            number: r.get(1)?,
+        })
+    })?;
+    super::advance(tx, &job, yes)?;
+    Ok(true)
+}
+
+/// The change so far, for a reviewer without tools. Long unchanged parts of a
+/// file are left out. Also counts the files that have no readable text.
+pub(crate) fn changes(edits: &[crate::edits::Edit]) -> (Vec<Value>, usize) {
+    let mut hidden = 0;
+    let shown = crate::edits::review(edits)
+        .into_iter()
+        .map(|file| {
+            if file["text"] == false {
+                hidden += 1;
+                return json!({"path":file["path"],"status":file["status"],"text":"[no readable text]"});
+            }
+            let (line, before, after) = excerpt(
+                file["before"].as_str().unwrap_or_default(),
+                file["after"].as_str().unwrap_or_default(),
+            );
+            json!({"path":file["path"],"status":file["status"],"fromLine":line,"before":before,"after":after})
+        })
+        .collect();
+    (shown, hidden)
+}
+fn excerpt(before: &str, after: &str) -> (usize, String, String) {
+    const AROUND: usize = 12;
+    let (a, b): (Vec<_>, Vec<_>) = (before.lines().collect(), after.lines().collect());
+    let same = a.iter().zip(&b).take_while(|(x, y)| x == y).count();
+    let rest = a.len().min(b.len()) - same;
+    let tail = (a.iter().rev().zip(b.iter().rev()))
+        .take(rest)
+        .take_while(|(x, y)| x == y)
+        .count();
+    let from = same.saturating_sub(AROUND);
+    let cut = |lines: &[&str]| lines[from..lines.len() - tail.saturating_sub(AROUND)].join("\n");
+    (from + 1, cut(&a), cut(&b))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn flow(value: Value) -> Flow {
+        serde_json::from_value(value).unwrap()
+    }
+    fn reason(result: Result<(), Problem>) -> String {
+        result.err().map(|p| p.to_string()).unwrap_or_default()
+    }
+    fn error(value: Value) -> String {
+        reason(flow(value).validate())
+    }
+
+    #[test]
+    fn the_steps_of_every_channel_are_shown_but_not_stored() {
+        let saved = json!({"entry":"define","steps":[
+            {"id":"define","name":"Review","agent":"read","actor":"a","yes":null,"no":null}]});
+        let mut shown = flow(saved.clone()).with_requests();
+        assert_eq!(shown.slack, "define-2");
+        assert_eq!(shown.request_gate().unwrap().id, "approve");
+        assert_eq!(reason(shown.validate()), "");
+        let mut edited = shown.clone();
+        shown.drop_plain_requests();
+        assert_eq!(json!(shown), json!(flow(saved)));
+        edited.steps[2].name = "Product owner".into();
+        edited.drop_plain_requests();
+        assert_eq!(edited.steps.len(), 3);
+        let mut only = Flow::only_requests();
+        only.drop_plain_requests();
+        assert_eq!(reason(only.validate()), "");
+    }
+
+    #[test]
+    fn a_slack_path_takes_any_step_but_has_no_pull_request_branch() {
+        let path = |last: Value, after: &str| {
+            json!({"entry":"","slack":"d","steps":[
+                {"id":"d","name":"Define","agent":"define","yes":after,"no":null},
+                {"id":"ok","name":"Approve","agent":"approval","instructions":"Go?","yes":"code","no":null},
+                {"id":"code","name":"Code","agent":"write","actor":"a","instructions":"Do it","yes":"test","no":null},
+                {"id":"test","name":"Test","agent":"command","instructions":"npm test","yes":"pr","no":"tell"},
+                {"id":"tell","name":"Tell","agent":"notify","instructions":"Failed","yes":null,"no":null},
+                last]})
+        };
+        let draft = json!({"id":"pr","name":"PR","agent":"proposal","yes":null,"no":null});
+        let good = flow(path(draft.clone(), "ok"));
+        assert_eq!(reason(good.validate()), "");
+        assert_eq!(first(&good, true).unwrap().id, "code");
+        assert!(first(&good, false).is_none());
+        assert_eq!(good.request_branch("code"), None);
+        let push = json!({"id":"pr","name":"PR","agent":"proposal","pushToBranch":true,"yes":null,"no":null});
+        assert!(error(path(push, "ok")).contains("no pull request branch"));
+        // Without an approval the work starts from the definition alone.
+        let mut open = path(draft, "code");
+        open["steps"].as_array_mut().unwrap().remove(1);
+        let open = flow(open);
+        assert_eq!(reason(open.validate()), "");
+        assert!(open.request_gate().is_none());
+        assert_eq!(first(&open, true).unwrap().id, "code");
+    }
+
+    #[test]
+    fn only_define_starts_a_request_and_nothing_returns_to_it() {
+        assert!(
+            error(json!({"entry":"d","steps":[{"id":"d","name":"Define","agent":"define","yes":null,"no":null}]}))
+                .contains("Slack trigger")
+        );
+        assert!(
+            error(json!({"entry":"","slack":"a","steps":[
+                {"id":"a","name":"Ask","agent":"approval","instructions":"Go?","yes":null,"no":null}]}))
+                .contains("define step")
+        );
+        assert!(
+            error(json!({"entry":"","slack":"d","steps":[
+                {"id":"d","name":"Define","agent":"define","yes":"a","no":null},
+                {"id":"a","name":"Ask","agent":"approval","instructions":"Go?","yes":null,"no":null,
+                 "retry":{"target":"a","limit":1}}]}))
+            .contains("cannot repeat")
+        );
+    }
+
+    #[test]
+    fn titles_have_no_slack_markup() {
+        assert_eq!(
+            title("<@UBOT01>  add <https://a.test|an export>\nplease", 4),
+            "add an export please"
+        );
+        assert_eq!(title("<@UBOT01>", 4), "Slack request #4");
+        assert_eq!(title(&"é".repeat(200), 4).chars().count(), 91);
+    }
+
+    #[test]
+    fn an_excerpt_keeps_the_changed_lines_with_their_surroundings() {
+        let old: Vec<_> = (1..=100).map(|n| format!("line {n}")).collect();
+        let mut new = old.clone();
+        new[49] = "changed".into();
+        let (line, before, after) = excerpt(&old.join("\n"), &new.join("\n"));
+        assert_eq!(line, 38);
+        assert!(before.starts_with("line 38\n") && before.ends_with("\nline 62"));
+        assert!(after.contains("\nchanged\n"));
+        assert_eq!(excerpt("", "a\nb"), (1, String::new(), "a\nb".into()));
+        assert_eq!(excerpt("a\na", "a"), (1, "a\na".into(), "a".into()));
+    }
+}

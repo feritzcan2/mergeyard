@@ -1,0 +1,175 @@
+/* Slack settings: the connection rows, with pickers for channels and people. */
+.slackTabs {
+  position: sticky;
+  top: var(--toolbar);
+  z-index: 1;
+  display: flex;
+  gap: 20px;
+  padding: 0 var(--gutter);
+  border-bottom: 1px solid var(--line);
+  background: var(--bg);
+}
+.slackTabs button {
+  min-height: 40px;
+  padding: 0;
+  border: 0;
+  border-radius: 0;
+  background: none;
+  color: var(--muted);
+}
+.slackTabs button:is(:hover, :active) {
+  background: none;
+  color: var(--text);
+}
+.slackTabs button[aria-selected="true"] {
+  color: var(--text);
+  box-shadow: inset 0 -2px var(--accent);
+}
+.slackPart .subsHead {
+  display: flex;
+  align-items: flex-start;
+  justify-content: space-between;
+  gap: 8px 16px;
+  border-top: 1px solid var(--line);
+}
+.slackPart {
+  border-top: 0;
+}
+.slackPart > ul > li > .connForm {
+  margin-top: 0;
+}
+.slackPart > ul > li > .subsActions ~ .connForm {
+  margin-top: 4px;
+}
+.subs a,
+.slackNote a {
+  color: var(--accent);
+}
+.subs .slackEmpty {
+  margin: 0;
+  color: var(--muted);
+}
+.subs .slackScopes {
+  border-top: 0;
+}
+.slackNote {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  margin: 0;
+  padding: 10px var(--gutter);
+  border-top: 1px solid var(--line);
+  font-size: 12px;
+  color: var(--muted);
+}
+.conns .connForm .connGuide {
+  margin: 18px 0 8px;
+  font-size: 13px;
+  line-height: 19px;
+  color: var(--text);
+}
+.conns .connForm .connGuide:first-child {
+  margin-top: 6px;
+}
+.conns .connField textarea {
+  margin-top: 4px;
+  font-weight: 400;
+}
+.conns .connField label > input,
+.conns .connField label > select {
+  margin-top: 4px;
+  font-weight: 400;
+}
+.conns .slackCheck {
+  display: block;
+  margin-top: 12px;
+}
+.conns .slackCheck small {
+  display: block;
+  margin: 2px 0 0 20px;
+  font-weight: 400;
+}
+.conns .slackCheck.slackCode {
+  margin: 8px 0 12px 24px;
+}
+.slackPicker {
+  position: relative;
+}
+.conns .slackPicker .slackChosen {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 6px;
+  margin: 0 0 6px;
+  border: 0;
+}
+.conns .slackPicker .slackChosen li {
+  display: inline-flex;
+  align-items: center;
+  gap: 2px;
+  padding: 0 0 0 9px;
+  border: 1px solid var(--line);
+  border-radius: var(--radius);
+  background: var(--surface);
+  font-size: 12px;
+  overflow-wrap: anywhere;
+}
+.slackPicker .slackChosen button {
+  min-height: 26px;
+  padding: 0 8px;
+  border: 0;
+  background: none;
+  color: var(--muted);
+}
+.slackPicker .slackChosen button:hover {
+  color: var(--text);
+}
+.slackOptions {
+  position: absolute;
+  z-index: 3;
+  top: 100%;
+  left: 0;
+  right: 0;
+  max-height: 232px;
+  margin-top: 4px;
+  padding: 4px;
+  overflow-y: auto;
+  border: 1px solid #3a3b41;
+  border-radius: var(--radius);
+  background: var(--surface);
+  box-shadow: 0 10px 28px rgba(0, 0, 0, 0.4);
+}
+.slackOptions button {
+  display: flex;
+  justify-content: flex-start;
+  width: 100%;
+  border: 0;
+  background: none;
+  font-weight: 400;
+  text-align: left;
+  white-space: normal;
+}
+.slackOptions button:hover,
+.slackOptions button:focus-visible {
+  background: var(--hover);
+}
+.conns .connForm .slackOptions p {
+  margin: 4px 10px;
+}
+@container (max-width: 460px) {
+  .slackPart .subsHead {
+    flex-direction: column;
+  }
+  .conns .slackPicker .slackChosen li {
+    flex-direction: row;
+  }
+}
+
+/* Who answers, indented under its checkbox. */
+.conns .connForm .slackModel {
+  margin: 0 0 12px 24px;
+}
+.conns .connForm .slackModel p {
+  margin: 0 0 6px;
+  font-size: 12px;
+  line-height: 18px;
+}

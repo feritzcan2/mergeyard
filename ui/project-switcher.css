@@ -1,0 +1,114 @@
+/* Project scope: under the brand, above every page it applies to */
+.projectSwitcher {
+  flex: none;
+  padding: 0 0 6px;
+}
+aside .projectTrigger {
+  height: 34px;
+  margin: 0;
+  padding: 0 7px;
+  border-color: var(--line);
+  background: var(--hover);
+  color: var(--text);
+  font-weight: 500;
+}
+aside .projectTrigger:hover,
+aside .projectTrigger[aria-expanded="true"] {
+  background: var(--pressed);
+}
+.projectTrigger > svg {
+  width: 13px;
+  height: 13px;
+}
+.projectCopy {
+  flex: 1;
+  display: grid;
+  min-width: 0;
+  text-align: left;
+  line-height: 1.25;
+}
+.projectCopy > * {
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+.projectCopy small {
+  font-size: 11px;
+}
+.projectAvatar {
+  flex: none;
+  display: grid;
+  place-items: center;
+  width: 20px;
+  height: 20px;
+  border-radius: 4px;
+  background: var(--accent-fill);
+  color: #fff;
+  font-size: 11px;
+  font-weight: 600;
+}
+.projectAvatar.all {
+  background: var(--pressed);
+  color: var(--muted);
+}
+.projectAvatar svg {
+  width: 12px;
+  height: 12px;
+}
+.projectBackdrop {
+  position: fixed;
+  inset: 0;
+  z-index: 9;
+}
+.projectMenu {
+  position: fixed;
+  z-index: 10;
+  width: 248px;
+  max-width: calc(100vw - 20px);
+  padding: 5px;
+  border: 1px solid var(--line);
+  border-radius: 9px;
+  background: var(--surface);
+  box-shadow: 0 12px 32px rgba(0, 0, 0, 0.45);
+}
+.projectMenu hr {
+  height: 1px;
+  margin: 4px 5px;
+  border: 0;
+  background: var(--line);
+}
+.projectOptions {
+  max-height: min(300px, 45vh);
+  overflow-y: auto;
+}
+aside .projectMenu button {
+  width: 100%;
+  min-height: 34px;
+  padding: 4px 8px;
+}
+aside .projectMenu button:focus-visible {
+  outline-offset: -2px;
+}
+aside .projectMenu [aria-checked="true"] {
+  background: var(--selected);
+  color: var(--text);
+}
+.projectMark {
+  flex: none;
+  width: 14px;
+  color: var(--accent);
+  text-align: center;
+}
+@media (max-width: 620px) {
+  /* The strip scrolls sideways; the scope stays in reach. */
+  .projectSwitcher {
+    position: sticky;
+    left: -8px;
+    z-index: 1;
+    padding: 0 4px;
+    background: var(--sidebar);
+  }
+  aside .projectTrigger {
+    max-width: 36vw;
+  }
+}
