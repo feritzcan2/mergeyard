@@ -35,6 +35,11 @@ struct Project {
     poll_version: Option<i64>,
     publication_run: Option<i64>,
 }
+struct NextPoll {
+    version: i64,
+    due: Instant,
+    first: usize,
+}
 
 impl Store {
     pub fn policy(&self, p: &Policy) -> crate::changes::Result<bool> {
@@ -153,7 +158,7 @@ impl Store {
             UNION ALL SELECT r.repo,NULL,e.run FROM effects e JOIN runs r ON r.id=e.run JOIN automatic USING(run)
               WHERE e.state IN ('Pending','Sending','Recheck')
             UNION ALL SELECT repo,NULL,run FROM proposals JOIN automatic USING(run) JOIN drafts USING(run)
-              WHERE stage IN ('Pending','Ref','Pull','Lookup','Retry')
+              WHERE stage IN ('Pending','Commit','Ref','Pull','Lookup','Retry')
           ) GROUP BY repo ORDER BY repo",
         )?
         .query_map([], |r| {
@@ -186,8 +191,7 @@ impl Store {
         let mut db = self.0.lock().unwrap();
         let tx = db.transaction()?;
         let Some((seeded,publish))=tx.query_row("SELECT seeded,publish FROM policies JOIN projects USING(repo) WHERE repo=? AND enabled AND version=?",params![repo,version],|r|Ok((r.get::<_,bool>(0)?,r.get::<_,bool>(1)?))).optional()? else{return Ok(())};
-        let error = (poll.open.is_none() || poll.closed.iter().any(|(_, items)| items.is_none()))
-            .then_some("Cannot sync pull requests. Check GitHub access.");
+        let error = (!poll.complete()).then_some("Cannot sync pull requests. Check GitHub access.");
         if tx.execute(
             "UPDATE policies SET error=? WHERE repo=? AND error IS NOT ?",
             params![error, repo, error],
@@ -476,17 +480,40 @@ struct Poll {
     open: Option<Vec<Value>>,
     closed: Vec<(Window, Option<Vec<Value>>)>,
 }
-async fn poll(client: &Client, repo: &str, windows: Vec<Window>) -> Poll {
-    // Up to 20 pages per branch. Bound the full scan while keeping complete
-    // windows. An incomplete read must never advance its own cursor.
-    let deadline = Instant::now() + Duration::from_secs(120);
-    let open = pages(client, repo, None, deadline).await;
-    let mut closed = vec![];
-    for window in windows {
-        let changes = pages(client, repo, Some(&window), deadline).await;
-        closed.push((window, changes));
+impl Poll {
+    fn complete(&self) -> bool {
+        self.open.is_some() && self.closed.iter().all(|(_, items)| items.is_some())
     }
-    Poll { open, closed }
+}
+pub(crate) fn operation_timeout() -> Duration {
+    #[cfg(debug_assertions)]
+    if setting("MERGEYARD_FIXTURE_URL").is_some_and(|url| url.starts_with("http://127.0.0.1:"))
+        && let Some(ms) =
+            setting("MERGEYARD_FIXTURE_GITHUB_TIMEOUT_MS").and_then(|v| v.parse().ok())
+    {
+        return Duration::from_millis(ms);
+    }
+    Duration::from_secs(120)
+}
+async fn poll(client: &Client, repo: &str, windows: Vec<Window>, first: usize) -> Poll {
+    // Rotate the first read across open PRs and all merge windows. A slow
+    // source cannot consume every scan, and partial pages never move a cursor.
+    let deadline = Instant::now() + operation_timeout();
+    let mut result = Poll {
+        open: None,
+        closed: windows.into_iter().map(|w| (w, None)).collect(),
+    };
+    let count = result.closed.len() + 1;
+    for offset in 0..count {
+        match (first + offset) % count {
+            0 => result.open = pages(client, repo, None, deadline).await,
+            i => {
+                let (window, changes) = &mut result.closed[i - 1];
+                *changes = pages(client, repo, Some(window), deadline).await;
+            }
+        }
+    }
+    result
 }
 async fn pages(
     client: &Client,
@@ -545,7 +572,9 @@ async fn run_project(
     db: &Store,
     client: &Client,
     project: Project,
-) -> (String, Option<(i64, Instant)>) {
+    first: usize,
+    period: Duration,
+) -> (String, Option<NextPoll>) {
     let repo = project.repo;
     if !crate::draining()
         && let Some(run) = project.publication_run
@@ -558,11 +587,23 @@ async fn run_project(
         && let Ok(Some(windows)) = db.merge_windows(&repo, version)
     {
         let started = Instant::now();
-        let result = poll(client, &repo, windows).await;
+        let next_first = (first + 1) % (windows.len() + 1);
+        let result = poll(client, &repo, windows, first).await;
+        let mut complete = result.complete();
         if !crate::draining() && db.observe(&repo, version, result).is_err() {
             eprintln!("Could not record pull request sync for {repo}");
+            complete = false;
         }
-        return (repo, Some((version, started)));
+        // A timeout may already have consumed the entire interval.
+        let due = if complete { started } else { Instant::now() } + period;
+        return (
+            repo,
+            Some(NextPoll {
+                version,
+                due,
+                first: next_first,
+            }),
+        );
     }
     (repo, None)
 }
@@ -583,9 +624,9 @@ pub async fn work(db: Store) {
             120
         },
     );
-    let mut next = HashMap::new();
+    let mut next = HashMap::<String, NextPoll>::new();
     let mut scheduled = HashSet::new();
-    let mut ready = VecDeque::new();
+    let mut ready = VecDeque::<Project>::new();
     let mut running = FuturesUnordered::new();
     let mut scan = tokio::time::interval(Duration::from_millis(500));
     scan.set_missed_tick_behavior(MissedTickBehavior::Skip);
@@ -596,13 +637,14 @@ pub async fn work(db: Store) {
             && running.len() < PROJECT_LIMIT
             && let Some(project) = ready.pop_front()
         {
-            running.push(run_project(&db, &client, project));
+            let first = next.get(&project.repo).map_or(0, |p| p.first);
+            running.push(run_project(&db, &client, project, first, period));
         }
         tokio::select! {
             Some((repo, poll)) = running.next(), if !running.is_empty() => {
                 scheduled.remove(&repo);
-                if let Some((version, started)) = poll {
-                    next.insert(repo, (version, started + period));
+                if let Some(poll) = poll {
+                    next.insert(repo, poll);
                 }
             }
             _ = scan.tick(), if !crate::draining() => {
@@ -613,7 +655,7 @@ pub async fn work(db: Store) {
                 let now = Instant::now();
                 for mut project in projects {
                     if next.get(&project.repo)
-                        .is_some_and(|&(v, due)| Some(v) == project.poll_version && due > now)
+                        .is_some_and(|p| Some(p.version) == project.poll_version && p.due > now)
                     {
                         project.poll_version = None;
                     }

@@ -146,7 +146,7 @@ impl Proposal<'_> {
         .await
         .map_err(|e| e.1)
     }
-    fn stage(&self, stage: &str, tip: &str) -> Remote<()> {
+    fn stage(&self, stage: &str, tip: Option<&str>) -> Remote<()> {
         self.db
             .0
             .lock()
@@ -213,6 +213,9 @@ impl Proposal<'_> {
         if tree.is_empty() {
             return Err("The draft has no net changes.");
         }
+        // A crash during either POST leaves the remote outcome unknown.
+        // Record intent before the first write, even without a commit ID.
+        self.stage("Commit", None)?;
         let tree = oid(&self
             .post("/git/trees", json!({"base_tree":root,"tree":tree}))
             .await?["sha"])?;
@@ -258,7 +261,7 @@ impl Proposal<'_> {
                 .await
                 .map_err(|_| "Cannot check the reserved branch.")?;
             if res.status() == reqwest::StatusCode::NOT_FOUND {
-                self.stage("Ref", tip)?;
+                self.stage("Ref", Some(tip))?;
                 let _ = self
                     .post(
                         "/git/refs",
@@ -271,10 +274,10 @@ impl Proposal<'_> {
         }
         let tip = if let Some(tip) = &self.tip {
             tip.clone()
-        } else {
+        } else if matches!(self.stage.as_str(), "Pending" | "Retry") {
             let tip = self.create_commit().await?;
             self.current().await?;
-            self.stage("Ref", &tip)?;
+            self.stage("Ref", Some(&tip))?;
             let _ = self
                 .post(
                     "/git/refs",
@@ -282,11 +285,13 @@ impl Proposal<'_> {
                 )
                 .await;
             tip
+        } else {
+            return Err("Draft commit creation was interrupted before its ID was recorded.");
         };
         if self.stage != "Pull" && self.stage != "Lookup" {
             self.verify_ref(&tip).await?;
             self.current().await?;
-            self.stage("Pull", &tip)?;
+            self.stage("Pull", Some(&tip))?;
             let body = json!({"title":format!("Proposed changes for PR {}",self.number),"draft":true,"head":self.branch,"base":self.target,"body":format!("Verified against {}.\n\n<!-- {} -->",self.sha,self.branch)});
             if let Ok(pr) = self.post("/pulls", body).await
                 && let Some(n) = self.matches(&pr, &tip)
@@ -317,16 +322,16 @@ impl Proposal<'_> {
     }
 }
 pub async fn work(db: &Store, client: &Client, run: i64) -> Db<()> {
-    let next=db.0.lock().unwrap().query_row("SELECT p.run,p.repo,p.number,p.sha,a.base,p.branch,p.target,p.stage,p.tip,d.body,p.digest FROM proposals p JOIN automatic a USING(run) JOIN drafts d USING(run) WHERE p.run=? AND stage IN ('Pending','Ref','Pull','Lookup','Retry')",[run],|r|{
+    let next=db.0.lock().unwrap().query_row("SELECT p.run,p.repo,p.number,p.sha,a.base,p.branch,p.target,p.stage,p.tip,d.body,p.digest FROM proposals p JOIN automatic a USING(run) JOIN drafts d USING(run) WHERE p.run=? AND stage IN ('Pending','Commit','Ref','Pull','Lookup','Retry')",[run],|r|{
         let repo:String=r.get(1)?;
         Ok(Proposal{db,client,id:r.get(0)?,url:format!("{}/repos/{repo}",endpoint("https://api.github.com")),repo,number:r.get(2)?,sha:r.get(3)?,base:r.get(4)?,branch:r.get(5)?,target:r.get(6)?,stage:r.get(7)?,tip:r.get(8)?,draft:r.get(9)?,digest:r.get(10)?,token:setting("MERGEYARD_GITHUB_WRITE_TOKEN").unwrap_or_default()})
     }).optional()?;
     let Some(p) = next else { return Ok(()) };
     // A long series of object reads should not occupy a worker indefinitely.
     // Treat a timeout like any other ambiguous delivery, never a blind retry.
-    let outcome = tokio::time::timeout(std::time::Duration::from_secs(120), p.deliver())
+    let outcome = tokio::time::timeout(crate::publication::operation_timeout(), p.deliver())
         .await
-        .unwrap_or(Err("Draft PR delivery timed out."));
+        .unwrap_or(Err("Draft PR operation timed out."));
     let mut conn = db.0.lock().unwrap();
     let tx = conn.transaction()?;
     let (stage, state, detail, remote) = match outcome {
@@ -337,10 +342,21 @@ pub async fn work(db: &Store, client: &Client, run: i64) -> Db<()> {
             Some(n),
         ),
         Err(reason) => {
-            let detail = format!(
-                "{reason} Check {} before making changes. No automatic resend.",
-                p.branch
-            );
+            let before_write: bool = tx.query_row(
+                "SELECT stage IN ('Pending','Retry') AND tip IS NULL FROM proposals WHERE run=?",
+                [p.id],
+                |r| r.get(0),
+            )?;
+            let detail = if before_write {
+                format!(
+                    "{reason} This attempt sent no writes. Retry the approved draft after resolving the issue."
+                )
+            } else {
+                format!(
+                    "{reason} Check {} before making changes. No automatic resend.",
+                    p.branch
+                )
+            };
             tx.execute(
                 "INSERT OR REPLACE INTO problems(repo,code,detail,run) VALUES(?,?,?,?)",
                 params![p.repo, format!("proposal-{}", p.id), detail, p.id],
