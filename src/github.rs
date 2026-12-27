@@ -30,11 +30,11 @@ const WRITE: &str = "MERGEYARD_GITHUB_WRITE_TOKEN";
 
 const UNREADABLE: Issue = (
     "github",
-    "The saved GitHub App cannot be read. Remove it in Connections and create it again.",
+    "The saved GitHub App cannot be read. Remove it under Integrations → GitHub and create it again.",
 );
 const REJECTED: Issue = (
     "github",
-    "GitHub no longer accepts the GitHub App. Check it in Connections.",
+    "GitHub no longer accepts the GitHub App. Check it under Integrations → GitHub.",
 );
 const SUSPENDED: Issue = (
     "github",
@@ -51,7 +51,7 @@ const INSTALLED_SECONDS: u64 = 10 * 60;
 /// Short, so that a new installation is used soon.
 const ABSENT_SECONDS: u64 = 30;
 
-#[derive(Clone, Copy, PartialEq, Eq, Hash)]
+#[derive(Clone, Copy, PartialEq)]
 pub(crate) enum Access {
     Read,
     Publish,
@@ -96,8 +96,8 @@ struct Kept<T> {
 struct Cache {
     app: u64,
     installations: HashMap<String, Kept<Option<Installation>>>,
-    /// By installation, repository and use.
-    tokens: HashMap<(u64, String, Access), Kept<String>>,
+    /// By installation and by what the token is limited to.
+    tokens: HashMap<(u64, String), Kept<String>>,
 }
 static CACHE: LazyLock<Mutex<Cache>> = LazyLock::new(Default::default);
 static CLIENT: LazyLock<Option<Client>> = LazyLock::new(|| {
@@ -259,8 +259,10 @@ impl GitHubApp {
         let (status, body) = self
             .ask(Method::GET, "/app/installations?per_page=100", None)
             .await?;
-        if status != 200 {
-            return Err(GITHUB);
+        match status {
+            200 => {}
+            404 => return Err(REJECTED),
+            _ => return Err(GITHUB),
         }
         let list = body.as_array().ok_or(GITHUB)?;
         Ok(list.iter().filter_map(Installation::read).collect())
@@ -275,22 +277,19 @@ impl GitHubApp {
         if installation.suspended {
             return Err(SUSPENDED);
         }
-        let key = (
-            installation.id,
-            repo.unwrap_or_default().to_ascii_lowercase(),
-            access,
-        );
-        if let Some(known) = cache(self.id).tokens.get(&key)
-            && known.until > now()
-        {
-            return Ok(known.value.clone());
-        }
         let limits = match repo.and_then(|repo| repo.split_once('/')) {
             Some((_, name)) => {
                 json!({"repositories":[name],"permissions":installation.permissions(access)})
             }
             None => json!({"permissions":{"metadata":"read"}}),
         };
+        // A permission that was granted since then needs another token.
+        let key = (installation.id, limits.to_string());
+        if let Some(known) = cache(self.id).tokens.get(&key)
+            && known.until > now()
+        {
+            return Ok(known.value.clone());
+        }
         let path = format!("/app/installations/{}/access_tokens", installation.id);
         let (status, body) = self.ask(Method::POST, &path, Some(limits)).await?;
         let token = body["token"].as_str().filter(|s| {
@@ -474,20 +473,11 @@ pub(crate) async fn general() -> Option<String> {
     let installation = list.iter().find(|i| !i.suspended)?;
     app.token(installation, None, Access::Read).await.ok()
 }
-/// The accounts that installed the App.
-pub(crate) async fn accounts() -> Result<Vec<String>, Issue> {
+/// The accounts that installed the App, and whether each has suspended it.
+pub(crate) async fn accounts() -> Result<Vec<(String, bool)>, Issue> {
     let app = saved()?.ok_or(UNREADABLE)?;
     let list = app.installations().await?;
-    Ok(list
-        .into_iter()
-        .map(|i| {
-            if i.suspended {
-                i.account + " (suspended)"
-            } else {
-                i.account
-            }
-        })
-        .collect())
+    Ok(list.into_iter().map(|i| (i.account, i.suspended)).collect())
 }
 /// Tokens that together list every repository the App is installed on.
 pub(crate) async fn listing() -> Result<Vec<String>, Issue> {

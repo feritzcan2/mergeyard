@@ -99,11 +99,15 @@ fn main() {
         WebviewWindowBuilder::new(app,"main",WebviewUrl::External(url))
           .title(if update {"MergeYard — Update pending. Stop the server in Health, then reopen the app."} else {"MergeYard"}).inner_size(1600.,1000.).min_inner_size(720.,500.).prevent_overflow().center()
           .on_navigation(move |next|{
-             // Slack's app settings open in the browser, never in this window.
-             if next.scheme()=="https" && next.host_str()==Some("api.slack.com") {
+             // The app pages of Slack and GitHub open in the browser, never in
+             // this window. The page that sends a new app to GitHub does, too.
+             let inside=next.origin()==allowed;
+             if next.scheme()=="https" && matches!(next.host_str(),Some("api.slack.com"|"github.com"))
+               || inside && next.path()=="/github-app/new" {
                let _=Command::new("/usr/bin/open").arg(next.as_str()).spawn();
+               return false
              }
-             next.origin()==allowed
+             inside
           })
           .initialization_script("window.mergeyardReady = new Promise(resolve => window.finishPair = resolve)")
           .on_page_load(move |view,payload|{

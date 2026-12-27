@@ -1,4 +1,5 @@
 import { useEffect, useId, useRef, useState, type ReactNode } from "react";
+import { GitHubApp, type GitHubAppInfo } from "./GitHubApp";
 import "./subscriptions.css";
 import "./server-connections.css";
 
@@ -26,7 +27,7 @@ type Check = {
   checked: number;
 };
 export type ConnectionChecks = Partial<
-  Record<"read" | "publish" | "anthropic" | "slack" | "newrelic", Check>
+  Record<"app" | "read" | "publish" | "anthropic" | "slack" | "newrelic", Check>
 >;
 type Change = { key: string; value: string | null };
 type Model = { id: string; name: string };
@@ -38,18 +39,18 @@ export type Service = {
   fields: Field[];
   removals: Removal[];
   status: Status[];
+  /** GitHub only. Null until the server has its own app. */
+  app?: GitHubAppInfo | null;
+  installed?: boolean;
 };
 type Props = {
   connections: Connection[];
   checks: ConnectionChecks;
-  projects: { enabled: number; publish: number }[];
   refresh: () => Promise<unknown>;
   signedOut: () => void;
 };
 
 const MODEL = "MERGEYARD_MODEL";
-const READ = "MERGEYARD_GITHUB_TOKEN";
-const WRITE = "MERGEYARD_GITHUB_WRITE_TOKEN";
 const ANTHROPIC = "MERGEYARD_ANTHROPIC_KEY";
 const NEW_RELIC = "MERGEYARD_NEW_RELIC_KEY";
 export const count = (n: number, noun: string) =>
@@ -69,67 +70,15 @@ export function checked(check?: Check): Status {
   };
 }
 
-/** Every service that the server can hold credentials for. */
+/** The services without a page of their own under Integrations. */
 export function serverServices(
   connections: Connection[],
   checks: ConnectionChecks,
-  projects: Props["projects"],
 ): Service[] {
   const find = (key: string) => connections.find((c) => c.key === key);
   const has = (key: string) => !!find(key)?.configured;
   const model = find(MODEL)?.model;
   return [
-    {
-      id: "github",
-      name: "GitHub",
-      use: "Reads pull requests and code. Publishing is optional.",
-      fields: [
-        {
-          key: READ,
-          label: "Read-only token",
-          hint: "Fine-grained token with read access to Contents and Pull requests. Add Deployments if a workflow checks them.",
-          source: "https://github.com/settings/personal-access-tokens",
-        },
-        {
-          key: WRITE,
-          label: "Publication token (optional)",
-          hint: "Separate token with write access to Pull requests, and to Contents for publishing drafts. The check confirms the account, not write access. Each project and workflow must also allow publishing.",
-        },
-      ],
-      removals: [
-        {
-          label: "Remove read token",
-          keys: [READ],
-          impact:
-            "MergeYard can no longer read private repositories. Monitored now: " +
-            count(projects.filter((p) => p.enabled).length, "project") +
-            ".",
-        },
-        {
-          label: "Remove publication token",
-          keys: [WRITE],
-          impact:
-            "MergeYard can no longer publish to GitHub. Publishing now: " +
-            count(projects.filter((p) => p.publish).length, "project") +
-            ".",
-        },
-      ],
-      status: [
-        has(READ)
-          ? checked(checks.read)
-          : has(WRITE)
-            ? { text: "Read token missing", tone: "warn" }
-            : { text: "Not connected · Public repositories only" },
-        ...(has(WRITE)
-          ? [
-              {
-                ...checked(checks.publish),
-                text: "Publishing · " + checked(checks.publish).text,
-              },
-            ]
-          : []),
-      ],
-    },
     {
       id: "anthropic",
       name: "Anthropic API",
@@ -195,14 +144,13 @@ export function serverServices(
 export function ServerConnections({
   connections,
   checks,
-  projects,
   refresh,
   signedOut,
 }: Props) {
   const title = useId();
   const [open, setOpen] = useState<string>();
   const find = (key: string) => connections.find((c) => c.key === key);
-  const services = serverServices(connections, checks, projects);
+  const services = serverServices(connections, checks);
 
   return (
     <section className="subs conns" aria-labelledby={title}>
@@ -258,12 +206,15 @@ export function ConnectionRow({
   const [note, setNote] = useState("");
   const { name, fields } = service;
   const editable = fields.filter((f) => !find(f.key)?.managed);
-  const configured = fields.some((f) => find(f.key)?.configured);
+  const configured =
+    !!service.app || fields.some((f) => find(f.key)?.configured);
+  const changeable = editable.length > 0 || service.id === "github";
   // Slack answers only for both tokens together.
   const checkable =
     service.id === "slack"
       ? fields.every((f) => find(f.key)?.configured)
-      : fields.some((f) => f.key !== MODEL && find(f.key)?.configured);
+      : !!service.app ||
+        fields.some((f) => f.key !== MODEL && find(f.key)?.configured);
   const savedModel = find(MODEL)?.model ?? "";
   const [model, setModel] = useState(savedModel);
   const removals = service.removals
@@ -417,7 +368,15 @@ export function ConnectionRow({
   }
 
   return (
-    <li aria-busy={busy}>
+    <li
+      aria-busy={busy}
+      onKeyDown={(e) => {
+        if (open && e.key === "Escape" && !busy) {
+          e.stopPropagation();
+          close();
+        }
+      }}
+    >
       <div className="subsText">
         <h3>{name}</h3>
         <div role="status">
@@ -441,7 +400,7 @@ export function ConnectionRow({
             {busy ? "Checking…" : "Check"}
           </button>
         )}
-        {editable.length > 0 && (
+        {changeable && (
           <button
             ref={opener}
             aria-label={(configured ? "Manage" : "Connect") + " · " + name}
@@ -458,6 +417,18 @@ export function ConnectionRow({
           </button>
         )}
       </div>
+      {open && service.id === "github" && (
+        <GitHubApp
+          app={service.app ?? null}
+          installed={!!service.installed}
+          autoFocus={autoFocus}
+          recheck={() => {
+            if (!busy) void checkNow();
+          }}
+          refresh={refresh}
+          signedOut={signedOut}
+        />
+      )}
       {open && (
         <form
           id={id}
@@ -468,13 +439,17 @@ export function ConnectionRow({
             e.preventDefault();
             submit(e.currentTarget);
           }}
-          onKeyDown={(e) => {
-            if (e.key === "Escape" && !busy) {
-              e.stopPropagation();
-              close();
-            }
-          }}
         >
+          {service.id === "github" && (
+            <>
+              <h4>Access tokens</h4>
+              <p>
+                {service.app
+                  ? "Used for repositories where the GitHub App is not installed."
+                  : "Tokens of a GitHub account, instead of the app."}
+              </p>
+            </>
+          )}
           {service.note && <p className="connGuide">{service.note}</p>}
           {fields.map((f) => {
             const current = find(f.key);
@@ -526,7 +501,11 @@ export function ConnectionRow({
                         type="password"
                         autoComplete="off"
                         spellCheck={false}
-                        autoFocus={autoFocus && f === editable[0]}
+                        autoFocus={
+                          autoFocus &&
+                          f === editable[0] &&
+                          service.id !== "github"
+                        }
                         required={f.required && !current?.configured}
                         placeholder={
                           current?.configured
@@ -579,9 +558,14 @@ export function ConnectionRow({
             </div>
           ) : (
             <div className="connButtons">
-              <button className="primary" disabled={busy}>
-                {busy ? "Checking…" : "Save and check"}
-              </button>
+              {editable.length > 0 && (
+                <button
+                  className={service.id === "github" ? undefined : "primary"}
+                  disabled={busy}
+                >
+                  {busy ? "Checking…" : "Save and check"}
+                </button>
+              )}
               {unchecked && (
                 <button
                   type="button"

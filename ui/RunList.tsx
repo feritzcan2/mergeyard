@@ -1,5 +1,7 @@
 import { useMemo } from "react";
-import { Mark, mark, subject } from "./RunChain";
+import { stage, type Request } from "./RequestLane";
+import { plain, slackNames, type Intake } from "./Requests";
+import { Mark, mark, outcome, subject } from "./RunChain";
 import "./run-list.css";
 
 export type ListRun = {
@@ -9,6 +11,7 @@ export type ListRun = {
   title: string | null;
   state: string;
   answer: number | null;
+  trialAnswer?: number | null;
   created: number;
   assignment: string | null;
   label: string | null;
@@ -25,26 +28,50 @@ type Props = {
   projects: Project[];
   current?: number;
   open: (id: number) => void;
+  /** The channel agent works on a request before its first run exists. */
+  requests?: Request[];
+  links?: Intake["links"];
+  names?: Intake["names"];
+  openRequest: (id: number) => void;
 };
+const marks = {
+  ok: "yes",
+  live: "live",
+  waiting: "held",
+  bad: "no",
+  "": "idle",
+} as const;
 
 const two = (n: number) => String(n).padStart(2, "0");
 const dayKey = (d: Date) =>
   d.getFullYear() + "-" + two(d.getMonth() + 1) + "-" + two(d.getDate());
 
 // Runs grouped by local day, newest first, one thin line each.
-export function RunList({ runs, projects, current, open }: Props) {
+export function RunList({
+  runs,
+  projects,
+  current,
+  open,
+  requests = [],
+  links = [],
+  names,
+  openRequest,
+}: Props) {
   // The agent of a step is known only for the workflow version still saved.
   const agents = useMemo(() => {
     const names = new Map<string, string>();
     for (const p of projects) {
       if (!p.graph) continue;
       try {
-        for (const s of JSON.parse(p.graph).steps ?? [])
+        const graph = JSON.parse(p.graph);
+        for (const s of graph.steps ?? []) {
           if (s?.identity?.name)
             names.set(
               p.repo + "\n" + p.workflow + "\n" + s.id,
               s.identity.name,
             );
+          if (s?.id === graph.slack) names.set(p.repo, s.name);
+        }
       } catch {}
     }
     return names;
@@ -55,8 +82,14 @@ export function RunList({ runs, projects, current, open }: Props) {
   const yesterday = dayKey(
     new Date(now.getFullYear(), now.getMonth(), now.getDate() - 1),
   );
-  const days: { key: string; runs: ListRun[] }[] = [];
-  for (const r of runs) {
+  const known = slackNames(names);
+  // Newest first. A request stands where its thread began.
+  const rows: (ListRun | (Request & { created: number }))[] = [
+    ...runs,
+    ...requests.map((r) => ({ ...r, created: Number(r.thread) })),
+  ].sort((a, b) => b.created - a.created);
+  const days: { key: string; runs: typeof rows }[] = [];
+  for (const r of rows) {
     const key = dayKey(new Date(r.created * 1000));
     const last = days[days.length - 1];
     if (last?.key === key) last.runs.push(r);
@@ -76,6 +109,35 @@ export function RunList({ runs, projects, current, open }: Props) {
           </h4>
           {day.runs.map((r) => {
             const at = new Date(r.created * 1000);
+            const time = (
+              <time dateTime={at.toISOString()} title={at.toLocaleString()}>
+                {two(at.getHours())}:{two(at.getMinutes())}
+              </time>
+            );
+            if ("thread" in r) {
+              const link = links.find(
+                (l) => l.team === r.team && l.channel === r.channel,
+              );
+              return (
+                <button
+                  className="row runRow"
+                  key={"request" + r.id}
+                  onClick={() => openRequest(r.id)}
+                >
+                  <Mark kind={marks[stage(r, link)[2]]} />
+                  {time}
+                  <span className="runWho">Channel agent</span>
+                  <span className="runTitle">
+                    {plain(r.title, known) || subject(-r.id)}
+                  </span>
+                  <span className="runWhere">
+                    {r.repo} {subject(-r.id)} · {agents.get(r.repo) ?? "Define"}
+                  </span>
+                  <span className={"runResult " + r.state}>{r.state}</span>
+                  <span className="runKind">Slack</span>
+                </button>
+              );
+            }
             const work =
               r.assignment ||
               r.label ||
@@ -108,9 +170,7 @@ export function RunList({ runs, projects, current, open }: Props) {
                 onClick={() => open(r.id)}
               >
                 <Mark kind={mark(r)} />
-                <time dateTime={at.toISOString()} title={at.toLocaleString()}>
-                  {two(at.getHours())}:{two(at.getMinutes())}
-                </time>
+                {time}
                 <span className="runWho">{who}</span>
                 <span className="runTitle">
                   {r.title || [r.repo, subject(r.number)].join(" ").trim()}
@@ -119,9 +179,7 @@ export function RunList({ runs, projects, current, open }: Props) {
                   {r.repo} {r.number > 0 ? "#" + r.number : subject(r.number)} ·{" "}
                   {work}
                 </span>
-                <span className={"runResult " + r.state}>
-                  {r.answer === null ? r.state : r.answer ? "Yes" : "No"}
-                </span>
+                <span className={"runResult " + r.state}>{outcome(r)}</span>
                 <span className="runKind">{kind}</span>
               </button>
             );

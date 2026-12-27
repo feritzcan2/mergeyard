@@ -613,7 +613,8 @@ impl Channel {
                 .accept
                 .unwrap_or(now.as_ref().is_none_or(|s| s.enabled)),
             respond,
-            code: respond && self.code.unwrap_or(old(|s| s.code)),
+            // An agent that starts to reply also reads the code, unless told not to.
+            code: respond && self.code.unwrap_or(!old(|s| s.respond) || old(|s| s.code)),
             join: plan.join,
             agent: None,
         };

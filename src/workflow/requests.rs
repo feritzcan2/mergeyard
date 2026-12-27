@@ -435,7 +435,7 @@ pub(crate) async fn commit(repo: &str, branch: Option<String>) -> Result<(String
             }
         }
     };
-    const UNREADABLE: &str = "The request was approved, but GitHub did not show the branch to start from. Check the GitHub connection in Connections, then choose Start work in Requests.";
+    const UNREADABLE: &str = "The request was approved, but GitHub did not show the branch to start from. Check the connection under Integrations → GitHub, then choose Start work in Requests.";
     let branch = match branch {
         Some(branch) => branch,
         None => get(String::new())

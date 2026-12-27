@@ -53,13 +53,13 @@ The installer updates the binary without restarting an active service. Stop afte
 
 Without a project, MergeYard opens the setup wizard. **Projects → Add project** opens it again for each further one. It has three steps:
 
-- **Project**: enter a name and choose a GitHub repository. A read-only GitHub token can be connected here to choose from your own repositories. Without one, enter a public repository.
+- **Project**: enter a name and choose a GitHub repository. GitHub can be connected here to choose from your own repositories, with a GitHub App or a read-only token. Without either, enter a public repository.
 - **Agent account**: at least one is required, either a Claude or ChatGPT subscription on this Mac or an Anthropic API key.
 - **Virtual machine**: the project is created together with its VM. Setup continues on the server if you leave the page.
 
 Then set up the rest:
 
-1. Configure a model in Connections, and a read-only GitHub token if the wizard has not stored one. **Save and check** asks the service before replacing a saved value. Local credential files are readable by the service account. Set up Slack under **Integrations → Slack**. It creates the Slack app with its permissions, then links channels and people by name. Once Slack is connected, the page has two tabs, **Requests** and **Configuration**. Use a separate Slack app for each installation.
+1. Configure a model in Connections. If the wizard has not connected GitHub, do it under **Integrations → GitHub**. See [GitHub App](#github-app). **Save and check** asks the service before replacing a saved value. Local credential files are readable by the service account. Set up Slack under **Integrations → Slack**. It creates the Slack app with its permissions, then links channels and people by name. Once Slack is connected, the page has two tabs, **Requests** and **Configuration**. Use a separate Slack app for each installation.
 
    A linked channel adds a path to the project's **Workflow** map. **Define** is the channel agent, which settles the request with the people in the thread. **Approve** asks the channel's approvers under the definition. Every step type of the other paths can follow or go between them. Add them by asking Assistant, for example "after the approval an agent writes the code, runs the tests and opens a draft PR". Without automation, a request ends with its approval.
 
@@ -72,7 +72,15 @@ Then set up the rest:
 
 4. Ask Assistant to try a step on a specific PR. Trials never advance the workflow or publish results. Commands run repository code in a VM. Use trusted repositories only. Docker jobs have root-equivalent access inside the VM.
 5. Enable monitoring in Projects. The first successful scan records current PR commits without launching jobs. The same applies after monitoring resumes. New commits trigger the saved workflow.
-6. Keep publication off during testing. Only one installation should publish to a repository. Publishing requires a separate GitHub write token and explicit permission.
+6. Keep publication off during testing. Only one installation should publish to a repository. Publishing requires the GitHub App or a separate GitHub write token, and explicit permission.
+
+### GitHub App
+
+Private organizations should connect GitHub with an app instead of personal access tokens. It does not depend on one person's account, and its owner chooses the repositories on GitHub. Under **Integrations → GitHub**, enter the organization and choose **Create GitHub App**. An owner of the organization confirms it on GitHub and installs it on the repositories. Every installation of MergeYard creates its own app. The app can only be installed in the account that owns it.
+
+The app asks for write access to Contents and Pull requests, and read access to Deployments and Metadata. It has no webhook. For each repository MergeYard requests separate tokens for reading and for publishing. They last an hour, reach only that repository and never enter a VM. Commits, draft PRs and reviews appear under the app's name. To let agents change files in `.github/workflows`, give the app write access to Workflows on GitHub and accept the new permission in its installation.
+
+Where the app is not installed, MergeYard uses the saved tokens. If the app is installed but suspended or rejected, work on that repository stops. It does not continue with a token. The private key is stored in an owner-only file and is not part of backups. **Remove GitHub App** deletes the key from this installation. Delete the app itself on GitHub.
 
 ## Offline maintenance
 

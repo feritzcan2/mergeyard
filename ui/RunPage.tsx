@@ -2,6 +2,7 @@ import { useEffect, useMemo, useRef, type ReactNode } from "react";
 import type { Run, Snapshot } from "./app";
 import { Activity, Changes } from "./Changes";
 import { Markdown } from "./Markdown";
+import { Branch, RunBrief, useBrief } from "./RunBrief";
 import { Mark, RunChain, mark, subject } from "./RunChain";
 import { TrialReview } from "./TrialReview";
 import "./run-page.css";
@@ -68,8 +69,9 @@ function Started({ created }: { created: number }) {
   );
 }
 
-/** One run on a page of its own: status and commands first, the result wide,
- *  and the decision, the workflow chain and the facts in a rail beside it. */
+/** One run on a page of its own: status and commands first, then what the
+ *  agent was given and what it produced, wide. The decision, the workflow
+ *  chain and the facts stay in a rail beside them. */
 export function RunPage({
   run,
   runs,
@@ -93,6 +95,7 @@ export function RunPage({
   const leave = useRef<HTMLButtonElement>(null);
   const output = useRef<HTMLDivElement>(null);
   const project = projects.find((p) => p.repo === run.repo);
+  const brief = useBrief(run, admin);
   // The agent of a step is known only for the workflow version still saved.
   const agent = useMemo(() => {
     if (!project?.graph || !run.step || project.workflow !== run.version)
@@ -279,6 +282,8 @@ export function RunPage({
   const facts: [string, ReactNode][] = [["Project", run.repo]];
   if (run.number)
     facts.push([run.number > 0 ? "Pull request" : "Request", target]);
+  if (brief && (brief.startedFrom || brief.branch))
+    facts.push(["Branch", <Branch brief={brief} />]);
   if (run.sha) facts.push(["Commit", <code>{run.sha.slice(0, 8)}</code>]);
   if (run.merged) facts.push(["Merged into", run.merged]);
   if (agent) facts.push(["Agent", agent]);
@@ -363,8 +368,28 @@ export function RunPage({
             </p>
             <h1>{heading}</h1>
             <p className="runSub">
-              {run.repo} {target}
-              {run.title && run.title !== heading && " · " + run.title}
+              <span>
+                {run.repo} {target}
+                {run.title && run.title !== heading && " · " + run.title}
+              </span>
+              {brief && (brief.startedFrom || brief.branch) && (
+                <span className="runBranch" title="Branch">
+                  <svg
+                    aria-hidden="true"
+                    viewBox="0 0 16 16"
+                    fill="none"
+                    stroke="currentColor"
+                    strokeWidth="1.25"
+                    strokeLinecap="round"
+                  >
+                    <circle cx="4.5" cy="3.5" r="1.75" />
+                    <circle cx="4.5" cy="12.5" r="1.75" />
+                    <circle cx="11.5" cy="5.5" r="1.75" />
+                    <path d="M4.5 5.25v5.5M11.5 7.25c0 2-1.5 2.5-3.5 2.5-1.6 0-2.9.3-3.4 1.1" />
+                  </svg>
+                  <Branch brief={brief} />
+                </span>
+              )}
             </p>
           </div>
           {commands.length > 0 && <div className="runActions">{commands}</div>}
@@ -376,6 +401,15 @@ export function RunPage({
               <h3>Question</h3>
               <p>{run.question}</p>
             </section>
+          )}
+          {brief && (
+            <RunBrief
+              key={"brief" + run.id}
+              brief={brief}
+              run={run}
+              runs={runs}
+              open={open}
+            />
           )}
           <section
             className={"runOutput" + (log ? " log" : "")}

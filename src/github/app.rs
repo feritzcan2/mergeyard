@@ -168,7 +168,7 @@ pub async fn finish(
             "The GitHub App is ready",
             &format!(
                 r#"<p>Now install <b>{}</b> on the repositories that MergeYard works on. Then go back to MergeYard.</p>
-<p><a href="{}">Install on GitHub</a></p>"#,
+<p><a class="linkButton primary" href="{}">Install on GitHub</a></p>"#,
                 escape(&created.name),
                 escape(&created.install_page())
             ),
@@ -181,7 +181,7 @@ pub async fn finish(
     }
 }
 async fn create(app: &App, device: &str, code: &str) -> std::result::Result<GitHubApp, String> {
-    const LOST: &str = "GitHub created the app, but MergeYard did not receive its key. Delete the app on GitHub and start again in Connections.";
+    const LOST: &str = "GitHub created the app, but MergeYard did not receive its key. Delete the app on GitHub and start again under Integrations → GitHub.";
     let client = super::CLIENT.as_ref().ok_or(LOST)?;
     let request = client
         .post(format!(
@@ -191,7 +191,9 @@ async fn create(app: &App, device: &str, code: &str) -> std::result::Result<GitH
         .header("accept", "application/vnd.github+json");
     let (status, _, body) = check::reply("GitHub", request).await.map_err(|_| LOST)?;
     if status != 201 {
-        return Err("GitHub did not accept this code. Start again in Connections.".into());
+        return Err(
+            "GitHub did not accept this code. Start again under Integrations → GitHub.".into(),
+        );
     }
     let field = |value: &Value| value.as_str().unwrap_or_default().to_owned();
     let created = GitHubApp {
@@ -242,7 +244,7 @@ fn expired() -> Response {
     page(
         StatusCode::NOT_FOUND,
         "This page has expired",
-        "<p>It works once and for an hour. Go back to MergeYard and create the GitHub App again in Connections.</p>",
+        "<p>It works once and for an hour. Go back to MergeYard and create the GitHub App again under Integrations → GitHub.</p>",
     )
 }
 fn escape(text: &str) -> String {

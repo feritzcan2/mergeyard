@@ -29,8 +29,9 @@ test("Connections — one row per service, forms open in place and removals expl
   await button("Connect").click();
   await button("Connections").click();
   const region = page.getByRole("region", { name: "Server connections" });
+  const github = page.getByRole("region", { name: "Connection", exact: true });
   const row = (name) =>
-    region.getByRole("listitem").filter({
+    page.getByRole("listitem").filter({
       has: page.getByRole("heading", { name, exact: true }),
     });
   const stored = async () =>
@@ -41,7 +42,7 @@ test("Connections — one row per service, forms open in place and removals expl
         .sort(),
     );
   await region.waitFor();
-  assert.equal(await region.getByRole("listitem").count(), 3);
+  assert.equal(await region.getByRole("listitem").count(), 2);
   assert.equal(await region.locator("input").count(), 0);
   await row("New Relic").getByText("Managed by server environment").waitFor();
   assert.equal(await row("New Relic").getByRole("button").count(), 1);
@@ -85,7 +86,8 @@ test("Connections — one row per service, forms open in place and removals expl
   await save("Anthropic API");
   await row("Anthropic API").getByText("No default model").waitFor();
 
-  await button("Connect · GitHub").click();
+  // GitHub has a page of its own, which starts with the open form.
+  await button("GitHub").click();
   await page.getByLabel("Read-only token").fill("read");
   await page.getByLabel("Publication token (optional)").fill("write");
   mock.down = true;
@@ -104,16 +106,16 @@ test("Connections — one row per service, forms open in place and removals expl
   mock.revoked = false;
   await button("Check · GitHub").click();
   await page.getByText(/^Connected as octo · Checked/).waitFor();
-  await page.screenshot({ path: "target/connections.png" });
+  await page.screenshot({ path: "target/github.png" });
   await button("Manage · GitHub").click();
   await button("Remove publication token…").click();
   await page.getByText("can no longer publish to GitHub").waitFor();
   await button("Keep").click();
   assert((await stored()).includes("MERGEYARD_GITHUB_WRITE_TOKEN"));
   await page.setViewportSize({ width: 390, height: 820 });
-  assert(await region.evaluate((e) => e.scrollWidth <= e.clientWidth));
+  assert(await github.evaluate((e) => e.scrollWidth <= e.clientWidth));
   await page.screenshot({
-    path: "target/connections-390.png",
+    path: "target/github-390.png",
     fullPage: true,
   });
   await button("Remove publication token…").click();
@@ -125,6 +127,6 @@ test("Connections — one row per service, forms open in place and removals expl
 
   await button("Manage · GitHub").click();
   await page.keyboard.press("Escape");
-  assert.equal(await region.locator("input").count(), 0);
+  assert.equal(await github.locator("input").count(), 0);
   assert.deepEqual(issues, []);
 });

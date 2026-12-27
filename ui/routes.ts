@@ -10,6 +10,7 @@ export const pages = [
   "Health",
   "Slack",
   "Accounts",
+  "GitHub",
 ] as const;
 const aliases = new Map([
   ["work", 0],
@@ -17,7 +18,6 @@ const aliases = new Map([
   ["setup", 2],
   ["docker", 2],
   ["team", 7],
-  ["github", 5],
   ["integrations", 9],
   ["runtimes", 5],
   ["tools", 5],

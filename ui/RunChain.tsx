@@ -108,14 +108,19 @@ function chain(runs: ChainRun[], current: ChainRun) {
   return { rows, cut: root !== null && !runs.some((r) => r.id === root) };
 }
 
-function outcome(run: ChainRun) {
+/** What a run answered. The first result of a step counts once it is accepted. */
+export function outcome(run: {
+  answer: number | null;
+  trialAnswer?: number | null;
+  state: string;
+}) {
   if (run.answer !== null) return run.answer ? "Yes" : "No";
   if (
     run.state === "Trial ready" &&
     run.trialAnswer !== null &&
     run.trialAnswer !== undefined
   )
-    return "Trial ready";
+    return (run.trialAnswer ? "Yes" : "No") + " · Review";
   return run.state;
 }
 

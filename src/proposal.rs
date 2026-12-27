@@ -23,7 +23,7 @@ const AUTO: &str = "Tests passed. The project setting opens this draft PR automa
 const AUTO_PUSH: &str =
     "Tests passed. The project setting pushes this change to the pull request automatically.";
 const MOVED: &str = "The original pull request changed. No further writes allowed.";
-const NO_ACCESS: &str = "Check the GitHub App or publication token in Connections.";
+const NO_ACCESS: &str = "Check the GitHub App or publication token under Integrations → GitHub.";
 const NEWER: &str = "A newer commit arrived on the pull request branch. Nothing was pushed.";
 /// Fixes and draft PRs that one pull request can receive.
 const LIMIT: u32 = 3;

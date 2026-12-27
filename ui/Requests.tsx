@@ -63,7 +63,7 @@ export function slackNames(names: Intake["names"] = []) {
   };
 }
 /** A Slack message without its markup. The app's own mention has no name. */
-function plain(text: string, name: ReturnType<typeof slackNames>) {
+export function plain(text: string, name: ReturnType<typeof slackNames>) {
   return text
     .replace(/<([@#!]?)([^<>|]*)(?:\|([^<>]*))?>/g, (_, mark, id, label) => {
       if (!mark) return label || id;
@@ -228,7 +228,7 @@ export function Requests({
         );
         const held = r.work === "Blocked" || (r.work === "Started" && stopped);
         return (
-          <article key={r.id}>
+          <article key={r.id} id={"request-" + r.id} tabIndex={-1}>
             <div>
               <small>
                 {r.repo} · {name.channel(r.channel)} · {name.person(r.author)}

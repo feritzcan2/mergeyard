@@ -8,7 +8,7 @@ test("P08 — old screen links, malformed and ambiguous run IDs", () => {
     "team/members": "Members",
     tools: "Connections",
     "team/runtimes": "Connections",
-    github: "Connections",
+    github: "GitHub",
     slack: "Slack",
     "integrations/slack": "Slack",
     work: "Runs",

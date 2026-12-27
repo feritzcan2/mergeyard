@@ -122,7 +122,8 @@ test("Slack — set up the app, choose channels and people by name, remove them 
   await form.getByRole("button", { name: "Remove Alan · Who can ask" }).click();
   assert.equal(await form.getByLabel("Let the agent read this").count(), 0);
   await form.getByLabel("Let the agent reply in Slack").check();
-  await form.getByLabel("Let the agent read this project’s code").check();
+  const reads = form.getByLabel("Let the agent read this project’s code");
+  assert.equal(await reads.isChecked(), true);
   await page.screenshot({ path: "target/slack-channel.png", fullPage: true });
   assert.deepEqual(await links(), []);
   await button("Save channel").click();
@@ -144,6 +145,17 @@ test("Slack — set up the app, choose channels and people by name, remove them 
   await channels.getByText("Reads this project’s code").waitFor();
 
   await button("Edit · #billing").click();
+  const saves = page.getByRole("form", { name: "Settings for #billing" });
+  await saves.getByLabel("Let the agent read this project’s code").uncheck();
+  await button("Save channel").click();
+  await saves.waitFor({ state: "detached" });
+  await button("Edit · #billing").click();
+  assert.equal(
+    await saves
+      .getByLabel("Let the agent read this project’s code")
+      .isChecked(),
+    false,
+  );
   await page.getByLabel("Accept requests from this channel").uncheck();
   await button("Save channel").click();
   await channels.getByText("Paused").waitFor();
@@ -362,6 +374,16 @@ test("Workflow — Slack requests start a path of the map and are followed there
     .waitFor();
   await page.getByRole("tab", { name: "Requests", selected: true }).waitFor();
   await page.screenshot({ path: "target/slack-requests.png" });
+  // The channel agent's work is in Runs too, next to the steps it starts.
+  await page.goto(api.origin + "/#/runs");
+  const row = page
+    .getByRole("button", { name: /Channel agent.*Export invoices/ })
+    .filter({ hasText: "org/repo Slack request #1 · Define" });
+  await row.getByText("Approved", { exact: true }).waitFor();
+  await page.screenshot({ path: "target/slack-runs.png" });
+  await row.click();
+  await page.getByRole("tab", { name: "Requests", selected: true }).waitFor();
+  await page.locator("#request-1:focus").waitFor();
   await page.setViewportSize({ width: 390, height: 820 });
   assert(
     await page.evaluate(

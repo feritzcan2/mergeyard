@@ -84,8 +84,34 @@
   overflow-wrap: anywhere;
 }
 .runHero .runSub {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 3px 12px;
   margin: 5px 0 0;
+}
+.runSub > span {
+  min-width: 0;
   overflow-wrap: anywhere;
+}
+/* Where the run works: the first thing people ask about a coding agent. */
+.runSub .runBranch {
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  max-width: 100%;
+  white-space: nowrap;
+}
+.runSub .runBranch svg {
+  flex: none;
+  width: 13px;
+  height: 13px;
+}
+.runSub .runBranch code {
+  flex: 0 1 auto;
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
 }
 .runActions {
   display: flex;
@@ -232,6 +258,141 @@
   white-space: pre-wrap;
 }
 
+/* What the agent was given: where it works, its task and earlier results */
+.runBrief dl,
+.runBrief dd {
+  margin: 0;
+}
+/* The heading opens and closes the section. Closed, it says what is inside. */
+.runMain .runBrief > details > summary {
+  width: auto;
+  margin: 0 -6px;
+  padding: 0 6px;
+  line-height: 22px;
+  color: var(--muted);
+}
+.runMain .runBrief > details > summary:hover {
+  color: var(--text);
+}
+.runMain .runBrief > details[open] > summary {
+  margin-bottom: 8px;
+}
+.runBrief summary h3 {
+  display: inline;
+  margin: 0;
+  font-size: 12px;
+  font-weight: 600;
+  letter-spacing: 0;
+  color: inherit;
+}
+.runBrief .rbSum {
+  margin-left: 10px;
+  color: var(--muted);
+}
+.runBrief:has(> details:not([open])) {
+  padding-bottom: 16px;
+}
+.runBrief > details > dl {
+  display: grid;
+  gap: 12px;
+}
+.runBrief > details > dl > div {
+  display: grid;
+  grid-template-columns: 132px minmax(0, 1fr);
+  gap: 16px;
+}
+.runBrief dt,
+.runBrief .rbInto,
+.runBrief .rbHint {
+  color: var(--muted);
+}
+.runBrief dd {
+  min-width: 0;
+  overflow-wrap: anywhere;
+}
+.runBrief .rbText {
+  max-width: 78ch;
+  margin: 0;
+  line-height: 1.6;
+  color: var(--text);
+  white-space: pre-wrap;
+}
+.runBrief .rbText.clamp {
+  display: -webkit-box;
+  -webkit-box-orient: vertical;
+  -webkit-line-clamp: 10;
+  overflow: hidden;
+}
+.runBrief .rbMore,
+.runBrief .rbFrom button {
+  min-height: 20px;
+  padding: 0;
+  border: 0;
+  background: none;
+  font-size: 12px;
+  font-weight: 400;
+  color: var(--accent);
+}
+.runBrief .rbMore {
+  margin-top: 4px;
+}
+.runBrief :is(.rbMore, .rbFrom button):hover {
+  text-decoration: underline;
+}
+.runBrief ul {
+  display: grid;
+  gap: 14px;
+  margin: 0;
+  padding: 0;
+  list-style: none;
+}
+/* A rule down the side marks text that another step wrote. */
+.runBrief li {
+  min-width: 0;
+  padding-left: 12px;
+  border-left: 2px solid var(--line);
+}
+.runBrief .rbFrom {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 2px 8px;
+  margin: 0 0 4px;
+}
+.runBrief .rbFrom b {
+  font-weight: 600;
+  color: var(--text);
+}
+.runBrief .rbHint {
+  margin: 4px 0 0;
+  font-size: 12px;
+}
+.runBrief .rbData {
+  margin-top: 8px;
+}
+.runBrief .rbData > div {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr) minmax(0, 3fr);
+  gap: 16px;
+  padding: 2px 0;
+  font: 12px/1.5 var(--mono);
+}
+.runBrief dd summary {
+  margin: 0;
+  font-size: inherit;
+}
+.runBrief details > pre {
+  max-height: 420px;
+  margin: 8px 0 0;
+  padding: 12px 14px;
+  border: 1px solid var(--line);
+  border-radius: var(--radius);
+  background: var(--sidebar);
+  font: 12px/1.6 var(--mono);
+  color: #c5c7cd;
+  overflow: auto;
+}
+
 /* Rail: the decision first, then the chain and the facts */
 .runRail {
   grid-area: 1 / 2 / 3 / 3;
@@ -335,6 +496,9 @@
   font-size: inherit;
   color: inherit;
 }
+.runFacts .rbInto {
+  color: var(--muted);
+}
 
 /* Narrow: one column. The decision and the chain come before the result,
    the facts after it. */
@@ -376,6 +540,10 @@
 @container run (max-width: 520px) {
   .runHero h1 {
     font-size: 19px;
+  }
+  .runBrief > details > dl > div {
+    grid-template-columns: minmax(0, 1fr);
+    gap: 2px;
   }
   .runActions {
     flex: 1 1 100%;

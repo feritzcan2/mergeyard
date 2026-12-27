@@ -137,7 +137,7 @@ test("browser — pair, trial, access problem and successful retry", async (t) =
   );
   for (const [group, pages] of [
     ["Workspace", ["Runs", "Problems", "Workflow", "Projects"]],
-    ["Integrations", ["Slack"]],
+    ["Integrations", ["GitHub", "Slack"]],
     [
       "Administration",
       ["Agents", "Members", "Accounts", "Connections", "Health"],

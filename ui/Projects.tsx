@@ -159,6 +159,7 @@ export function ProjectDetail({
   showProblems,
   showFlow,
   setup,
+  resume,
 }: {
   project: Project;
   problems: number;
@@ -171,6 +172,8 @@ export function ProjectDetail({
   showProblems: () => void;
   showFlow: (repo: string) => void;
   setup: () => void;
+  /** Returns to the setup wizard while its VM has never been ready. */
+  resume?: () => void;
 }) {
   return (
     <div className="projectSettings">
@@ -192,6 +195,11 @@ export function ProjectDetail({
           </button>
         )}
         <button onClick={showRuns}>View runs</button>
+        {resume && (
+          <button className="primary" onClick={resume}>
+            Continue setup
+          </button>
+        )}
       </div>
       <Automation
         key={[p.repo, p.workflow, p.enabled, p.publish].join(":")}

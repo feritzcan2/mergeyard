@@ -2,6 +2,7 @@ import { addAgent, server, approveDefinition } from "./fixture.mjs";
 import { createServer } from "node:http";
 import assert from "node:assert/strict";
 import { setTimeout as delay } from "node:timers/promises";
+import { execFileSync } from "node:child_process";
 
 export async function firstTrial(t, beforeResponse, changes = {}) {
   const repo = "org/payments",
@@ -140,6 +141,15 @@ export async function firstTrial(t, beforeResponse, changes = {}) {
     restart: async () => {
       api = await api.restart();
     },
+    sql: (statement) =>
+      execFileSync("sqlite3", [
+        "-cmd",
+        ".timeout 3000",
+        api.options.env.MERGEYARD_HOME + "/mergeyard.db",
+        statement,
+      ])
+        .toString()
+        .trim(),
     accept: (r, sha = r.sha) => post("runs/" + r.id + "/accept-trial", { sha }),
   };
 }

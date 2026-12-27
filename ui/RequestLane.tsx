@@ -3,7 +3,7 @@ import { replier, slackNames, type Intake, type Link } from "./Requests";
 import type { Graph } from "./Workflow";
 import "./request-lane.css";
 
-type Request = NonNullable<Intake["requests"]>[number];
+export type Request = NonNullable<Intake["requests"]>[number];
 /** The two steps that Slack settles before any run starts. */
 export type Settled = "define" | "gate";
 type Tone = "ok" | "live" | "waiting" | "bad" | "";
@@ -41,7 +41,7 @@ export function settledAt(graph: Graph, id: string): Settled | undefined {
 }
 
 /** The step a request stands at, and what it waits for there. */
-function stage(r: Request, link: Link): [Settled, string, Tone] {
+export function stage(r: Request, link?: Link): [Settled, string, Tone] {
   switch (r.state) {
     case "Awaiting approval":
       return ["gate", "waiting for approval", "waiting"];
@@ -59,7 +59,7 @@ function stage(r: Request, link: Link): [Settled, string, Tone] {
     case "Missing":
       return ["define", "blocked", "bad"];
     default:
-      return link.enabled && link.respond
+      return link?.enabled && link.respond
         ? ["define", "with the agent", "live"]
         : ["define", "recorded", ""];
   }

@@ -529,6 +529,7 @@ test("P24C · every screen opens the same scoped assistant, changing scope resto
     "Members",
     "Runs",
     "Problems",
+    "GitHub",
     "Slack",
     "Connections",
     "Agents",
@@ -1030,6 +1031,45 @@ test("P24D · a clean workspace builds, revises and runs a conversation-defined 
     const timeline = page.getByRole("group", { name: "Workflow chain" });
     assert.equal(await timeline.getByRole("button").count(), steps.length);
     await timeline.getByText(/Attempt 2/).waitFor();
+    // A step shows what it was given: its branch, the prompt as the model
+    // received it, and why the step before it answered No.
+    const row = (job) =>
+      timeline
+        .getByRole("button")
+        .filter({ hasText: new RegExp("Run #" + job.id + "\\b") });
+    const title = (job) =>
+      page.getByRole("heading", { name: "Run #" + job.id, exact: true });
+    await row(steps[2]).click();
+    await title(steps[2]).waitFor();
+    const given = page.getByRole("region", { name: "Input" });
+    const heading = given.locator("summary").first();
+    // The branch stands under the title, for every run.
+    await page
+      .locator(".runSub")
+      .getByText("feature/price", { exact: true })
+      .waitFor();
+    // A finished run keeps its result first. The heading says what is inside.
+    await heading.getByText("Task, 1 earlier result, full prompt").waitFor();
+    assert(!(await given.getByText("answered No").isVisible()));
+    await heading.click();
+    await given.getByText("answered No").waitFor();
+    await given
+      .getByText("Evidence " + (offset + 1), { exact: true })
+      .waitFor();
+    await given
+      .getByRole("button", { name: "Run #" + steps[1].id, exact: true })
+      .waitFor();
+    assert.equal(
+      await given.locator("details pre").textContent(),
+      calls[1].system,
+    );
+    await page
+      .locator(".runFacts")
+      .getByText("feature/price", { exact: true })
+      .waitFor();
+    await heading.click();
+    await row(steps.at(-1)).click();
+    await title(steps.at(-1)).waitFor();
   }
   await reachSignoff(pull(67, "7"));
   await btn("Cancel").click();

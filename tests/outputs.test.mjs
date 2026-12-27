@@ -104,6 +104,34 @@ test("P25 · held data survives restart, typed checks and selected inputs use th
   });
   assert.equal(input[0].text, "check [redacted]");
   assert.ok(!api.calls[2].system.includes(injection));
+  // The run page shows an administrator what this run was given.
+  const brief = await (
+    await fetch(api.origin + "/api/v1/runs/" + review.id + "/brief", {
+      headers: { cookie: api.cookie },
+    })
+  ).json();
+  assert.equal(brief.system, api.calls[2].system);
+  assert.deepEqual(
+    brief.inputs.map(({ name, ...sent }) => [name, sent]),
+    [["summary", input[0]]],
+  );
+  assert.deepEqual([brief.branch, brief.target], ["feature/invoices", "main"]);
+  // A run from before the branches were kept asks GitHub once and keeps them.
+  const given = async () =>
+    (
+      await fetch(api.origin + "/api/v1/runs/" + review.id + "/brief", {
+        headers: { cookie: api.cookie },
+      })
+    ).json();
+  const kept =
+    "select head||' '||base from run_branches where run=" + review.id;
+  assert.equal(api.sql(kept), "feature/invoices main");
+  api.sql("delete from run_branches where run=" + review.id);
+  assert.deepEqual(
+    [(await given()).branch, (await given()).target],
+    ["feature/invoices", "main"],
+  );
+  assert.equal(api.sql(kept), "feature/invoices main");
   assert.equal(await api.accept(review), 204);
   assert.deepEqual(
     (await api.snapshot()).runs.map((r) => [r.step, r.answer]),

@@ -9,6 +9,8 @@ import {
   type Connection,
   type ConnectionChecks,
 } from "./ServerConnections";
+import { GitHub } from "./GitHub";
+import type { GitHubAppInfo } from "./GitHubApp";
 import { useModelChoice } from "./ModelChoice";
 import { WorkflowDraft } from "./WorkflowDraft";
 import {
@@ -124,6 +126,7 @@ export type Snapshot = Intake & {
   contacts?: { repo: string; login: string; team: string; member: string }[];
   connections?: Connection[];
   connectionChecks?: ConnectionChecks;
+  githubApp?: GitHubAppInfo | null;
   devices?: Device[];
   retired?: { repo: string; vm: string; created: number }[];
   cursor: number;
@@ -170,6 +173,7 @@ const paths = [
   "M2 12h5l3-8 4 16 3-8h5",
   "M10 3 8 21M16 3l-2 18M4 8.5h17M3 15.5h17",
   "M12 3a9 9 0 1 0 0 18 9 9 0 0 0 0-18M15 10a3 3 0 1 1-6 0 3 3 0 1 1 6 0M6 18.5a7 7 0 0 1 12 0",
+  "M9 19c-5 1.5-5-2.5-7-3m14 6v-3.87a3.37 3.37 0 0 0-.94-2.61c3.14-.35 6.44-1.54 6.44-7A5.44 5.44 0 0 0 20 4.77 5.07 5.07 0 0 0 19.91 1S18.73.65 16 2.48a13.38 13.38 0 0 0-7 0C6.27.65 5.09 1 5.09 1A5.07 5.07 0 0 0 5 4.77a5.44 5.44 0 0 0-1.5 3.78c0 5.42 3.3 6.61 6.44 7A3.37 3.37 0 0 0 9 18.13V22",
 ];
 function Icon({ n }: { n: number }) {
   return (
@@ -560,6 +564,26 @@ function Workspace({
     history.replaceState(null, "", "#/setup");
     setAdding(true);
   }
+  // Setup continues without the wizard, so there is always a way back to it.
+  const unfinished = !admin
+    ? []
+    : projects.flatMap((p) => {
+        const jobs = (snapshot?.runs ?? []).filter(
+          (r) => r.repo === p.repo && r.setup,
+        );
+        if (!jobs.length || jobs.some((r) => r.state === "Done")) return [];
+        const id = Math.max(...jobs.map((r) => r.id));
+        return [{ id, repo: p.repo, name: p.name || p.repo }];
+      });
+  function continueSetup(repo: string) {
+    go(2, repo);
+    history.replaceState(
+      null,
+      "",
+      "#/setup?project=" + encodeURIComponent(repo),
+    );
+    setAdding(true);
+  }
   function chooseScope(target: string) {
     setError("");
     setAssistantTarget(target);
@@ -641,6 +665,9 @@ function Workspace({
     });
   }
   const list = runs.filter((r) => !filter || r.repo === filter);
+  const asked = (snapshot?.requests ?? []).filter(
+    (r) => !filter || r.repo === filter,
+  );
   const pending = admin ? list.filter((r) => r.state === "Trial ready") : [];
   // A run has a page of its own. It remembers where it was opened from;
   // moving along a workflow chain keeps that first place.
@@ -783,7 +810,17 @@ function Workspace({
             label: "Preparing environment",
             title: "Claude Code is working in " + r.repo,
             open: () => openRun(r.id),
-          }))}
+          }))
+          .concat(
+            unfinished
+              .filter((p) => !settingUp || p.repo !== filter)
+              .map((p) => ({
+                id: p.id,
+                label: "Set up " + p.name,
+                title: "Continue the setup of " + p.repo,
+                open: () => continueSetup(p.repo),
+              })),
+          )}
         switcher={
           projects.length > 0 && (
             <ProjectSwitcher
@@ -920,7 +957,7 @@ function Workspace({
                 )}
               </div>
             )}
-            {!list.length && (
+            {!list.length && !asked.length && (
               <Empty
                 icon={<Icon n={0} />}
                 title={filter ? "No runs for " + filter : "No runs yet"}
@@ -935,6 +972,15 @@ function Workspace({
               projects={projects}
               current={current?.id}
               open={openRun}
+              requests={asked}
+              links={snapshot.links}
+              names={snapshot.names}
+              openRequest={(id) => {
+                go(6);
+                requestAnimationFrame(() =>
+                  document.getElementById("request-" + id)?.focus(),
+                );
+              }}
             />
           </>
         )}
@@ -1179,6 +1225,11 @@ function Workspace({
               showProblems={() => go(1, openProject.repo)}
               showFlow={showFlow}
               setup={() => command(openProject.repo, 0, true)}
+              resume={
+                unfinished.some((p) => p.repo === openProject.repo)
+                  ? () => continueSetup(openProject.repo)
+                  : undefined
+              }
             />
           ) : projects.length ? (
             <ProjectList
@@ -1381,7 +1432,16 @@ function Workspace({
           <ServerConnections
             connections={snapshot.connections ?? []}
             checks={snapshot.connectionChecks ?? {}}
+            refresh={refresh}
+            signedOut={signOut}
+          />
+        )}
+        {page === 11 && admin && (
+          <GitHub
+            connections={snapshot.connections ?? []}
+            checks={snapshot.connectionChecks ?? {}}
             projects={projects}
+            app={snapshot.githubApp ?? null}
             refresh={refresh}
             signedOut={signOut}
           />

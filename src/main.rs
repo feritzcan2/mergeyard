@@ -288,6 +288,7 @@ where
         .route("/api/v1/runs/{id}", get(api::run))
         .route("/api/v1/runs/{id}/draft", get(api::draft))
         .route("/api/v1/runs/{id}/activity", get(api::activity))
+        .route("/api/v1/runs/{id}/brief", get(workflow::brief::brief))
         .route("/api/v1/runs/{id}/answer", post(workflow::answer))
         .route("/api/v1/runs/{id}/decision", post(api::decision))
         .route("/api/v1/step-trials", post(workflow::trial))

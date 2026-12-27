@@ -2,6 +2,7 @@ import { useEffect, useId, useRef, useState } from "react";
 import type { Run, Snapshot } from "./app";
 import type { PersonalAccount } from "./ModelChoice";
 import { repositorySlug } from "./repository";
+import { githubService } from "./GitHub";
 import { ConnectionRow, serverServices } from "./ServerConnections";
 import { Subscriptions } from "./Subscriptions";
 import "./setup-wizard.css";
@@ -80,6 +81,16 @@ export function SetupWizard({
       ? job.state === "Done" && project?.runner !== "Failed"
       : ["Ready", "Stopped", "Busy"].includes(project?.runner ?? ""));
   const issue = snapshot.server?.runnerIssue;
+  // Projects share the host. Their VMs stop by themselves once idle.
+  const others =
+    job?.state === "Queued" && job.result === "Waiting for host capacity"
+      ? projects
+          .filter((p) => p.repo !== saved && p.runner === "Busy")
+          .map((p) => p.name || p.repo)
+      : [];
+  const room = snapshot.server?.capacity ?? 1;
+  // An app that is not installed yet still needs its row on this page.
+  const installed = snapshot.connectionChecks?.app?.state === "ok";
 
   function go(next: number) {
     setError("");
@@ -188,11 +199,12 @@ export function SetupWizard({
                 setRepo(next);
               }}
               taken={projects.map((p) => p.repo.toLowerCase())}
-              connected={has(GITHUB)}
+              connected={has(GITHUB) || !!snapshot.githubApp}
+              checked={snapshot.connectionChecks?.app?.checked}
               signedOut={signedOut}
             />
           </form>
-          {!has(GITHUB) && service("github")}
+          {!has(GITHUB) && !installed && service("github")}
         </>
       )}
 
@@ -244,9 +256,27 @@ export function SetupWizard({
           {working ? (
             <div className="setupState" role="status">
               <strong>
-                {job.state === "Preparing" ? "Setting up the VM…" : "Waiting…"}
+                {job.state === "Preparing"
+                  ? "Setting up the VM…"
+                  : others.length
+                    ? "Waiting for another project’s VM to stop"
+                    : "Waiting…"}
               </strong>
-              <p>{job.result || "The VM is queued."}</p>
+              {others.length ? (
+                <>
+                  <p>
+                    All projects share this computer, which has room for{" "}
+                    {room === 1 ? "one VM" : room + " VMs"} at a time. In use
+                    now: {others.join(", ")}.
+                  </p>
+                  <p>
+                    When the jobs there finish, that VM stops and this one
+                    starts by itself.
+                  </p>
+                </>
+              ) : (
+                <p>{job.result || "The VM is queued."}</p>
+              )}
               <p>
                 This can take several minutes and continues if you leave this
                 page.
@@ -325,7 +355,7 @@ export function SetupWizard({
   );
 }
 
-/** One server connection, with the same form as on the Connections page. */
+/** One server connection, with the same form as on its own page. */
 function Service({
   which,
   snapshot,
@@ -339,11 +369,16 @@ function Service({
 }) {
   const [open, setOpen] = useState(false);
   const connections = snapshot.connections ?? [];
-  const service = serverServices(
-    connections,
-    snapshot.connectionChecks ?? {},
-    snapshot.projects,
-  ).find((s) => s.id === which)!;
+  const checks = snapshot.connectionChecks ?? {};
+  const service =
+    which === "github"
+      ? githubService(
+          connections,
+          checks,
+          snapshot.projects,
+          snapshot.githubApp ?? null,
+        )
+      : serverServices(connections, checks).find((s) => s.id === which)!;
   return (
     <div className="subs conns">
       <ul role="list">
@@ -360,18 +395,21 @@ function Service({
   );
 }
 
-/** Pick from the token's repositories, or type any other one. */
+/** Pick from the repositories GitHub shows, or type any other one. */
 function Repositories({
   value,
   choose,
   taken,
   connected,
+  checked,
   signedOut,
 }: {
   value: string;
   choose: (repo: string) => void;
   taken: string[];
   connected: boolean;
+  /** When the app was last checked. Its repositories may differ since. */
+  checked?: number;
   signedOut: () => void;
 }) {
   const help = useId();
@@ -406,7 +444,7 @@ function Repositories({
       setState("failed");
     })();
     return () => controller.abort();
-  }, [connected, attempt]);
+  }, [connected, checked, attempt]);
 
   // A chosen repository keeps the whole list on screen to change the choice.
   const chosen = list.some((r) => r.repo === value);

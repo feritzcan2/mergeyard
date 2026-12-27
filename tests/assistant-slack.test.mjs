@@ -67,8 +67,13 @@ test("Assistant links and changes a Slack channel by name, after a review", asyn
   ])
     await ask("Wrong", [{ kind: "project", operation }], 400);
 
+  // An agent that replies also reads the code, unless the plan says no.
   let plan = await propose(
-    channel({ ...people, channel: "#Billing", reply: true, code: true }),
+    channel({ ...people, channel: "#Billing", reply: true, code: false }),
+  );
+  assert.equal(fields(plan).Access[1], "Reads only the Slack thread");
+  plan = await propose(
+    channel({ ...people, channel: "#Billing", reply: true }),
   );
   assert.equal(
     plan.groups[0].reason,
@@ -141,6 +146,9 @@ test("Assistant links and changes a Slack channel by name, after a review", asyn
   await apply(plan, 409);
   [now] = (await snap()).links;
   assert.deepEqual([now.prompt, now.code], ["Theirs", 0]);
+  // Where it was turned off, another change does not turn it on again.
+  plan = await propose(channel({ instructions: "Later" }));
+  assert.deepEqual(Object.keys(fields(plan)), ["Agent instructions"]);
 
   // Another project cannot take the channel, nor see or change it.
   res = await ask(

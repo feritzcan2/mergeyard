@@ -235,6 +235,7 @@ async fn review(client: &Client, db: &Store, job: &Job) -> Result<Decision, Issu
     };
     let stale = ("stale", "Review target changed.");
     let (head, base) = target(&pr).ok_or(stale)?;
+    db.note_branches(job, &pr);
     let sha = head.as_str();
     if !db
         .pin(job.id, sha, pr["title"].as_str().ok_or(GITHUB)?, &base)

@@ -31,6 +31,8 @@ const PARTS: [(&str, &str, &[&str]); 6] = [
     ("newrelic", "newrelic", &[NEW_RELIC]),
 ];
 
+const NOT_INSTALLED: &str = "Not installed yet";
+
 struct Outcome {
     values: Vec<Option<String>>,
     state: &'static str,
@@ -60,7 +62,6 @@ pub(crate) fn created() {
         },
     );
 }
-const NOT_INSTALLED: &str = "Not installed yet";
 fn now() -> u64 {
     SystemTime::now()
         .duration_since(UNIX_EPOCH)
@@ -310,15 +311,28 @@ async fn github_app(client: &Client, repos: Vec<String>) -> Probe<Passed> {
             detail: NOT_INSTALLED.into(),
         });
     }
-    let who = format!("Installed for {}", accounts.join(", "));
-    let closed = closed(client, None, repos).await;
-    Ok(if closed.is_empty() {
-        connected(who)
-    } else {
-        Passed {
-            state: "warning",
-            detail: format!("{who} · No access to {}", closed.join(", ")),
-        }
+    let names = |suspended: bool| {
+        let names: Vec<_> = accounts
+            .iter()
+            .filter(|(_, s)| *s == suspended)
+            .map(|(name, _)| name.as_str())
+            .collect();
+        (!names.is_empty()).then(|| names.join(", "))
+    };
+    let suspended = names(true);
+    let closed = Some(closed(client, None, repos).await).filter(|list| !list.is_empty());
+    let warning = suspended.is_some() || closed.is_some();
+    let detail: Vec<_> = [
+        names(false).map(|s| format!("Installed for {s}")),
+        suspended.map(|s| format!("Suspended for {s}")),
+        closed.map(|list| format!("No access to {}", list.join(", "))),
+    ]
+    .into_iter()
+    .flatten()
+    .collect();
+    Ok(Passed {
+        state: if warning { "warning" } else { "ok" },
+        detail: detail.join(" · "),
     })
 }
 /// The projects whose pull requests stay unreadable. Without a token, this is

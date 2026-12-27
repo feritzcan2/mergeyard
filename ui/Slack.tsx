@@ -721,7 +721,11 @@ function ChannelForm({
       </label>
       {respond && (
         <label className="slackCheck slackCode">
-          <input name="code" type="checkbox" defaultChecked={!!link?.code} />
+          <input
+            name="code"
+            type="checkbox"
+            defaultChecked={!link?.respond || !!link.code}
+          />
           Let the agent read this project’s code
           <small>
             It looks up files on the default branch before it asks or defines.

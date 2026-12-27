@@ -29,6 +29,22 @@
   margin-top: 12px;
   color: var(--warn);
 }
+.conns .connForm h4 {
+  margin: 8px 0 0;
+  font-size: 13px;
+  font-weight: 550;
+}
+.conns .connForm h4 span {
+  font-weight: 400;
+  color: var(--muted);
+}
+.conns .connForm p a {
+  color: var(--accent);
+}
+.conns .connForm + .connForm {
+  padding-top: 10px;
+  border-top: 1px solid var(--line);
+}
 .conns .connForm code {
   -webkit-user-select: all;
   user-select: all;

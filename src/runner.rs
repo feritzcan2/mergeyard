@@ -590,6 +590,7 @@ async fn revision(db: &Store, job: &Job) -> Result<(String, Client, String), Str
         return Err("Outdated workflow revision".into());
     }
     let target = pr["base"]["ref"].as_str().unwrap_or_default().to_owned();
+    db.note_branches(job, &pr);
     Ok((sha.to_owned(), client, target))
 }
 /// Where the code comes from when a step does not start from the pull request.
