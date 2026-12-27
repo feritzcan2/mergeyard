@@ -1,0 +1,27 @@
+/* The path that a Slack request starts, on the shared workflow map. */
+.wfMap .asked .line-event h3 > svg {
+  color: var(--blue);
+}
+.wfMap .asked .line-event h3 > span {
+  min-width: 0;
+}
+.wfMap .asked .line-event p.line-issue {
+  color: var(--no);
+}
+/* Before the first own step the map is the whole canvas: it keeps the free
+   height, and open details never squeeze it to a strip. */
+.wf .wfMap:has(+ .wfBlank) {
+  flex: 1 0 auto;
+  display: flex;
+  flex-direction: column;
+}
+.wfMap:has(+ .wfBlank) .workflow-group[open],
+.wfMap:has(+ .wfBlank) .workflow-group[open]::details-content {
+  flex: 1 0 auto;
+  display: flex;
+  flex-direction: column;
+}
+.wfMap:has(+ .wfBlank) .line-scroll {
+  flex: 1 0 auto;
+  min-height: 320px;
+}

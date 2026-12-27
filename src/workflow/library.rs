@@ -25,15 +25,29 @@ impl Step {
     pub fn model(&self) -> Option<String> {
         self.identity.as_ref().map(|a| a.config.model.clone())
     }
+    /// A review that uses an account signed in on this Mac. Code is written in
+    /// the project VM with its own token and needs no device.
     pub(crate) fn personal_agent(&self) -> Option<&Agent> {
+        if self.agent != StepKind::Read {
+            return None;
+        }
         let config = &self.identity.as_ref()?.config;
         (!config.provider.is_server()).then_some(config)
+    }
+
+    /// Claude Code writes the change itself, inside the project VM.
+    pub(crate) fn runs_claude(&self) -> bool {
+        self.agent == StepKind::Write
+            && self
+                .identity
+                .as_ref()
+                .is_some_and(|a| a.config.provider == crate::agents::Provider::Claude)
     }
 
     // A server Agent may still be tried with an explicitly chosen personal
     // account. A personal Agent requires its exact program and model.
     pub(crate) fn check_provider(&self, selected: Option<&Binding>) -> changes::Result<()> {
-        if self.agent != StepKind::Read && (selected.is_some() || self.personal_agent().is_some()) {
+        if self.agent != StepKind::Read && selected.is_some() {
             return Err(Problem::conflict(
                 "Only read-only AI steps can use a personal subscription.",
             ));
@@ -108,7 +122,8 @@ impl Step {
             let config: Agent =
                 serde_json::from_str(&body).map_err(|_| rusqlite::Error::InvalidQuery)?;
             if self.agent == StepKind::Write
-                && (!config.provider.is_server() || !config.can_change(&self.path))
+                && (config.provider == crate::agents::Provider::Codex
+                    || !config.can_change(&self.path))
             {
                 return Ok(false);
             }
@@ -129,7 +144,7 @@ impl Flow {
         for step in &self.steps {
             if let Some(agent) = step.personal_agent() {
                 return Err(Problem::conflict(format!(
-                    "{repo} · “{}” requires {} · {}. Use a manual request, or opt into read-only Claude Code monitoring in Projects on this Mac. Use a Server API agent for server automation.",
+                    "{repo} · “{}” requires {} · {}. Use a manual request, or start Claude Code automation in Projects on this Mac. Use a Server API agent for server automation.",
                     step.name,
                     agent.provider.title(),
                     agent.model

@@ -1,8 +1,9 @@
-import { Automation } from "./Automation";
+import { ProjectDetail, ProjectList, RetiredRunners } from "./Projects";
 import { RunList } from "./RunList";
 import { repositorySlug } from "./repository";
-import { RunChain } from "./RunChain";
+import { RunChain, subject } from "./RunChain";
 import { Subscriptions } from "./Subscriptions";
+import { CodingAccess } from "./CodingAccess";
 import {
   ServerConnections,
   type Connection,
@@ -18,13 +19,13 @@ import {
 } from "./ProjectAssistant";
 import { useLibrary, SavedSteps, workflowDraft } from "./Shared";
 import { TrialReview } from "./TrialReview";
-import { DraftPolicy } from "./DraftPolicy";
 import { Activity, Changes } from "./Changes";
 import { Agents, type AgentRow } from "./Agents";
+import { ProjectSwitcher } from "./ProjectSwitcher";
 import { Brand, Sidebar, Toolbar, Empty } from "./Shell";
 import { Requests, type Intake } from "./Requests";
-import { SlackSettings } from "./Slack";
-import { RequestLane } from "./RequestLane";
+import { SlackSettings, SlackTabs } from "./Slack";
+import { requestLane } from "./RequestLane";
 import { pages as names, route } from "./routes";
 import { Workflow, type Profile, type Graph } from "./Workflow";
 import { useWorkspace } from "./workspace";
@@ -32,7 +33,6 @@ import { missingLink, useSelectedRun } from "./selectedRun";
 import { useEffect, useState, useRef } from "react";
 import { createRoot } from "react-dom/client";
 import "./app.css";
-import "./projects.css";
 declare global {
   interface Window {
     mergeyardReady?: Promise<void>;
@@ -168,6 +168,7 @@ const paths = [
   "M5 6h14v14H5zM12 2v4M9 10v3m6-3v3M2 9v8m20-8v8",
   "M2 12h5l3-8 4 16 3-8h5",
   "M10 3 8 21M16 3l-2 18M4 8.5h17M3 15.5h17",
+  "M12 3a9 9 0 1 0 0 18 9 9 0 0 0 0-18M15 10a3 3 0 1 1-6 0 3 3 0 1 1 6 0M6 18.5a7 7 0 0 1 12 0",
 ];
 function Icon({ n }: { n: number }) {
   return (
@@ -248,13 +249,30 @@ function Workspace({
   const [proposal, setProposal] = useState<AssistantPlan>();
   const [compare, setCompare] = useState(false);
   const returnTo = useRef<HTMLElement | null>(null);
+  const serverModel =
+    (snapshot?.connections?.some(
+      (c) => c.key === "MERGEYARD_ANTHROPIC_KEY" && c.configured,
+    ) &&
+      snapshot.connections.find((c) => c.model)?.model) ||
+    undefined;
+  // Slack's two pages share one menu entry. Its tabs stay through a short
+  // disconnect, and earlier requests stay readable without a connection.
+  const slackReady =
+    ["MERGEYARD_SLACK_APP_TOKEN", "MERGEYARD_SLACK_BOT_TOKEN"].every((key) =>
+      snapshot?.connections?.some((c) => c.key === key && c.configured),
+    ) &&
+    (snapshot?.slack?.[0]?.state === "Connected" || !!snapshot?.links?.length);
+  const slackTabs = slackReady || !!snapshot?.requests?.length;
+  const coding = snapshot?.connections?.find(
+    (c) => c.key === "MERGEYARD_CLAUDE_TOKEN",
+  );
   const workflowProject =
     page === 4 && snapshot?.me.role === "admin"
       ? snapshot.projects.find((p) => p.repo === filter)
       : undefined;
   const assistantRepo = workflowProject?.repo ?? assistantTarget;
   const accountPanel =
-    page === 5 ||
+    page === 10 ||
     (page === 0 && !snapshot?.projects.length && !snapshot?.runs.length);
   const source = useModelChoice(
     signed && snapshot?.me.role === "admin" ? snapshot.me.device : undefined,
@@ -449,6 +467,12 @@ function Workspace({
     window.addEventListener("hashchange", apply);
     return () => window.removeEventListener("hashchange", apply);
   }, [signed, snapshot?.me.device]);
+  // Without tabs only the settings are there.
+  useEffect(() => {
+    if (page !== 6 || !snapshot || slackTabs) return;
+    history.replaceState(null, "", location.hash.replace(/^[^?]*/, "#/slack"));
+    setPage(9);
+  }, [page, !snapshot, slackTabs]);
   const note = error && <p role="alert">{error}</p>;
   if (!signed || !snapshot)
     return (
@@ -506,14 +530,22 @@ function Workspace({
         : "#/projects/" + encodeURIComponent(project) + "/workflow",
     );
   }
-  const go = (n: number) => {
+  const go = (n: number, project = filter) => {
     if (n === 4 && draft) return showFlow(assistantRepo);
     if (n === 4 && projects.length)
       return showFlow(
-        projects.find((p) => p.repo === filter)?.repo || projects[0].repo,
+        projects.find((p) => p.repo === project)?.repo || projects[0].repo,
       );
+    const scope = projects.some((p) => p.repo === project) ? project : "";
     setInvite("");
-    history.pushState(null, "", "#/" + names[n].toLowerCase());
+    setFilter(scope);
+    history.pushState(
+      null,
+      "",
+      "#/" +
+        names[n].toLowerCase() +
+        (scope && "?project=" + encodeURIComponent(scope)),
+    );
     setPage(n);
     select(undefined);
     setError("");
@@ -523,7 +555,7 @@ function Workspace({
     setAssistantTarget(target);
     select(undefined);
     if (page === 4) {
-      if (target === WORKSPACE && projects.length) go(2);
+      if (target === WORKSPACE && projects.length) go(2, "");
       else if (target !== WORKSPACE) showFlow(target);
     }
     setDiscuss(true);
@@ -574,8 +606,7 @@ function Workspace({
         approve: true,
       },
       ({ id }) => {
-        go(0);
-        setFilter("");
+        go(0, "");
         select(id, repo);
       },
     );
@@ -591,7 +622,7 @@ function Workspace({
   }
   function retryStep(row: BoundStep) {
     if (!row.step || !row.version) return;
-    start(row.repo, String(row.number), {
+    start(row.repo, row.number > 0 ? String(row.number) : "", {
       step: row.step,
       version: row.version,
       name: row.label || row.step,
@@ -650,42 +681,34 @@ function Workspace({
       await refresh().catch(() => online(false));
     }
   }
-  // One project picker, always beside the page title.
-  const scoped =
-    projects.length > 0 &&
-    (page === 0 || (page === 4 && admin && (!discuss || !!current)));
-  const scope = scoped && (
-    <select
-      className="projectChoice"
-      aria-label={page === 4 ? "Workflow project" : "Project"}
-      value={page === 4 ? (workflowProject?.repo ?? "") : filter}
-      onChange={(e) => {
-        const repo = e.target.value;
-        if (repo === "+") {
-          go(2);
-          setAddError("");
-          setAdding(true);
-        } else if (page === 4) showFlow(repo);
-        else {
-          setFilter(repo);
-          select(undefined);
-        }
-      }}
-    >
-      {page === 0 && <option value="">All projects</option>}
-      {page === 4 && !workflowProject && (
-        <option value="" disabled>
-          Choose a project
-        </option>
-      )}
-      {projects.map((p) => (
-        <option key={p.repo} value={p.repo}>
-          {p.repo}
-        </option>
-      ))}
-      {admin && <option value="+">Add project…</option>}
-    </select>
-  );
+  // Problems and requests outside the chosen project stay one click away.
+  // Server-wide problems belong to no project and are always listed.
+  const inScope = (row: { repo: string }) =>
+    !filter ||
+    row.repo === filter ||
+    !projects.some((p) => p.repo === row.repo);
+  const elsewhere = (rows: { repo: string }[]) => {
+    const count = rows.filter((row) => !inScope(row)).length;
+    return (
+      count > 0 && (
+        <div className="bar">
+          <small>{count} in other projects</small>
+          <button onClick={() => go(page, "")}>Show all projects</button>
+        </div>
+      )
+    );
+  };
+  const shownProblems = problems.filter(inScope);
+  function chooseProject(repo: string) {
+    if (page === 4 && repo) return showFlow(repo);
+    // Only these pages list work by project; others lead to its runs.
+    go([0, 1, 2, 6].includes(page) ? page : 0, repo);
+  }
+  // A single project needs no list in front of it.
+  const openProject = admin
+    ? (projects.find((p) => p.repo === filter) ??
+      (projects.length === 1 ? projects[0] : undefined))
+    : undefined;
   const launch = admin && (
     <button className="primary" onClick={() => start(filter)}>
       <Icon n={3} />
@@ -698,19 +721,37 @@ function Workspace({
       <Sidebar
         pages={names}
         visible={admin ? names.length : 3}
-        page={page}
-        go={go}
+        page={page === 6 ? 9 : page}
+        go={(n) => go(n === 9 && slackReady ? 6 : n)}
         icon={(i) => <Icon n={i >= 3 ? i + 4 : i} />}
         counts={{
           0: admin ? runs.filter((r) => r.state === "Trial ready").length : 0,
           1: problems.length,
         }}
         draft={!!draft}
+        switcher={
+          projects.length > 0 && (
+            <ProjectSwitcher
+              projects={projects.map((p) => p.repo)}
+              value={filter}
+              choose={chooseProject}
+              add={
+                admin
+                  ? () => {
+                      go(2, "");
+                      setAddError("");
+                      setAdding(true);
+                    }
+                  : undefined
+              }
+            />
+          )
+        }
         connected={connected}
         signOut={() => send("logout", {}, signOut)}
       />
       <section className="body">
-        <Toolbar title={names[page]} scope={scope}>
+        <Toolbar title={names[page === 6 ? 9 : page]}>
           {page === 2 && admin && (
             <button
               aria-expanded={adding || !projects.length}
@@ -805,9 +846,10 @@ function Workspace({
             />
           </>
         )}
+        {page === 1 && elsewhere(problems)}
         {page === 1 &&
-          (problems.length ? (
-            problems.map((p) => (
+          (shownProblems.length ? (
+            shownProblems.map((p) => (
               <article key={p.repo + p.code}>
                 <div>
                   <h3>
@@ -818,7 +860,7 @@ function Workspace({
                     <button onClick={() => go(5)}>Open Connections</button>
                   )}
                   <small>
-                    {p.number ? "PR #" + p.number + " · " : ""}
+                    {p.number ? subject(p.number) + " · " : ""}
                     {p.hits} occurrence
                     {p.hits === 1 ? "" : "s"}
                   </small>
@@ -829,16 +871,11 @@ function Workspace({
                   )}
                 </div>
                 {admin && p.code.startsWith("recipient-") && (
-                  <button onClick={() => go(2)}>Open Projects</button>
+                  <button onClick={() => go(2, p.repo)}>Open Projects</button>
                 )}
                 {!admin || p.code.startsWith("worker-") ? null : p.code ===
                   "draft-access" ? (
-                  <button
-                    onClick={() => {
-                      setFilter(p.repo);
-                      go(4);
-                    }}
-                  >
+                  <button onClick={() => showFlow(p.repo)}>
                     Open workflow
                   </button>
                 ) : p.assignment && p.code.startsWith("subscription-") ? (
@@ -921,16 +958,14 @@ function Workspace({
                   </div>
                 ) : p.code.startsWith("slack-request-") ? (
                   <div className="buttons">
-                    {!serverModel && (
-                      <button onClick={() => go(5)}>Open Connections</button>
-                    )}
+                    <button onClick={() => go(9)}>Slack settings</button>
                     <button onClick={() => go(6)}>Open Requests</button>
                   </div>
                 ) : p.code.startsWith("slack-") ? (
                   <button onClick={() => go(9)}>Open Slack</button>
                 ) : p.code === "runner-quarantine" ||
                   p.code === "runner-docker" ? (
-                  <button onClick={() => go(2)}>Open Projects</button>
+                  <button onClick={() => go(2, p.repo)}>Open Projects</button>
                 ) : p.step && !p.automatic ? (
                   <button onClick={() => retryStep(p)}>Retry step trial</button>
                 ) : p.setup !== null && !p.automatic ? (
@@ -1026,7 +1061,12 @@ function Workspace({
               </article>
             ))
           ) : (
-            <Empty icon={<Icon n={1} />} title="No open problems">
+            <Empty
+              icon={<Icon n={1} />}
+              title={
+                filter ? "No open problems for " + filter : "No open problems"
+              }
+            >
               Blocked runs will appear here with a reason and a next step.
             </Empty>
           ))}
@@ -1055,7 +1095,16 @@ function Workspace({
                   )
                     return setAddError(repo + " is already in Projects.");
                   setAddError("");
-                  send("projects", { repo }, () => setAdding(false));
+                  send("projects", { repo }, () => {
+                    // Continue on the new project, not the one open before.
+                    setAdding(false);
+                    setFilter(repo);
+                    history.pushState(
+                      null,
+                      "",
+                      "#/projects?project=" + encodeURIComponent(repo),
+                    );
+                  });
                 }}
               >
                 <h3>Add project</h3>
@@ -1098,162 +1147,32 @@ function Workspace({
                 </div>
               </form>
             )}
-            {snapshot.retired?.map((v) => (
-              <article key={v.vm}>
-                <div>
-                  <h3>{v.repo} · Retired VM</h3>
-                  <small>
-                    {v.vm} · Stopped{" "}
-                    {new Date(v.created * 1000).toLocaleString()}. Disk retained
-                    for inspection.
-                  </small>
-                </div>
-              </article>
-            ))}
           </>
         )}
         {page === 2 &&
-          (projects.length ? (
-            projects.map((p) => (
-              <article
-                className="projectSettings"
-                key={p.repo}
-                id={"project-" + p.repo}
-              >
-                <div className="projectLine projectHeading">
-                  <div>
-                    <h3>{p.repo}</h3>
-                    <small>
-                      {p.error ||
-                        (p.enabled
-                          ? p.seeded
-                            ? "Watching new same-repository commits"
-                            : "Recording existing pull requests…"
-                          : "Manual trials only")}
-                    </small>
-                  </div>
-                  <button
-                    onClick={() => {
-                      go(0);
-                      setFilter(p.repo);
-                    }}
-                  >
-                    View runs
-                    <Icon n={4} />
-                  </button>
-                </div>
-                {admin && (
-                  <>
-                    <div className="projectLine">
-                      <div>
-                        <strong>Runner</strong>
-                        <small>
-                          {p.runner
-                            ? "Lima VM · " + p.runner
-                            : "Create a dedicated Ubuntu VM to run commands."}
-                        </small>
-                      </div>
-                      <div className="projectControls">
-                        <select
-                          aria-label={"Execution environment for " + p.repo}
-                          defaultValue="lima"
-                        >
-                          <option value="lima">Lima VM</option>
-                          <optgroup label="Coming next" disabled>
-                            {[
-                              "Docker",
-                              "Kubernetes",
-                              "Remote Runner",
-                              "Local Process",
-                            ].map((method) => (
-                              <option key={method} disabled>
-                                {method}
-                              </option>
-                            ))}
-                          </optgroup>
-                        </select>
-                        {p.runner && (
-                          <select
-                            aria-label={"Parallel jobs for " + p.repo}
-                            value={p.slots}
-                            onChange={(e) =>
-                              send(
-                                "limit",
-                                { repo: p.repo, max: Number(e.target.value) },
-                                () => {},
-                              )
-                            }
-                          >
-                            <option value="3">Auto · up to 3</option>
-                            <option value="2">Up to 2</option>
-                            <option value="1">One at a time</option>
-                          </select>
-                        )}
-                        <button
-                          disabled={busy || p.runner === "Busy"}
-                          onClick={() => command(p.repo, 0, true)}
-                        >
-                          {p.runner === "Failed"
-                            ? "Rebuild runner"
-                            : p.runner
-                              ? p.runner === "Busy"
-                                ? "Running"
-                                : "Run setup again"
-                              : "Create runner"}
-                        </button>
-                      </div>
-                    </div>
-                    <Automation
-                      key={[p.repo, p.workflow, p.enabled, p.publish].join(":")}
-                      project={p}
-                      busy={busy}
-                      showFlow={showFlow}
-                      send={send}
-                    />
-                    <DraftPolicy
-                      project={p}
-                      key={p.draftVersion}
-                      busy={busy}
-                      send={send}
-                    />
-                    <details>
-                      <summary>Developer scope · v{p.revision}</summary>
-                      <form
-                        key={p.revision}
-                        className="scopeForm"
-                        onSubmit={(e) => {
-                          e.preventDefault();
-                          const excluded = String(
-                            new FormData(e.currentTarget).get("excluded"),
-                          )
-                            .split(/[,\s]+/)
-                            .filter(Boolean);
-                          send(
-                            "projects",
-                            { repo: p.repo, revision: p.revision, excluded },
-                            () => {},
-                          );
-                        }}
-                      >
-                        <label>
-                          Skip automatic runs for these GitHub usernames
-                          <input
-                            name="excluded"
-                            defaultValue={p.excluded}
-                            placeholder="alex, sam"
-                          />
-                        </label>
-                        <small>
-                          Applies to future commits. Current runs keep their
-                          original scope.
-                        </small>
-                        <button disabled={busy}>Save scope</button>
-                      </form>
-                    </details>
-                  </>
-                )}
-              </article>
-            ))
+          (openProject ? (
+            <ProjectDetail
+              key={openProject.repo}
+              project={openProject}
+              problems={
+                problems.filter((p) => p.repo === openProject.repo).length
+              }
+              busy={busy}
+              send={send}
+              back={projects.length > 1 ? () => go(2, "") : undefined}
+              showRuns={() => go(0, openProject.repo)}
+              showProblems={() => go(1, openProject.repo)}
+              showFlow={showFlow}
+              setup={() => command(openProject.repo, 0, true)}
+            />
+          ) : projects.length ? (
+            <ProjectList
+              projects={projects}
+              runs={runs}
+              problems={problems}
+              admin={admin}
+              open={(repo) => go(admin ? 2 : 0, repo)}
+            />
           ) : (
             <Empty icon={<Icon n={2} />} title="No projects yet">
               {admin
@@ -1261,6 +1180,13 @@ function Workspace({
                 : "Projects shared with you will appear here."}
             </Empty>
           ))}
+        {page === 2 && admin && (
+          <RetiredRunners
+            retired={(snapshot.retired ?? []).filter(
+              (v) => !openProject || v.repo === openProject.repo,
+            )}
+          />
+        )}
         {page === 7 && admin && (
           <>
             <Agents
@@ -1328,7 +1254,7 @@ function Workspace({
                   other workloads share this host.
                 </small>
               </div>
-              <button onClick={() => go(2)}>View runners</button>
+              <button onClick={() => go(2, "")}>View runners</button>
               <button
                 disabled={busy || snapshot.server.draining}
                 onClick={() => {
@@ -1386,47 +1312,71 @@ function Workspace({
             </article>
           </>
         )}
-        {page === 9 && admin && (
-          <SlackSettings
+        {(page === 6 || page === 9) && admin && (
+          <SlackTabs
+            ready={slackTabs}
+            requests={page === 6}
+            choose={(requests) => go(requests ? 6 : 9)}
+          >
+            {page === 6 ? (
+              <>
+                {elsewhere(snapshot.requests ?? [])}
+                <Requests
+                  {...snapshot}
+                  links={snapshot.links?.filter(inScope)}
+                  requests={snapshot.requests?.filter(inScope)}
+                  busy={busy}
+                  settings={() => go(9)}
+                  runs={runs}
+                  openRun={openRun}
+                  retry={(id, revision, resend = false) =>
+                    send(
+                      "slack/requests/" + id + "/retry",
+                      { revision, resend },
+                      () => {},
+                    )
+                  }
+                />
+              </>
+            ) : (
+              <SlackSettings
+                device={snapshot.me.device}
+                connections={snapshot.connections ?? []}
+                checks={snapshot.connectionChecks ?? {}}
+                slack={snapshot.slack?.[0]}
+                links={snapshot.links ?? []}
+                names={snapshot.names}
+                model={serverModel}
+                openConnections={() => go(5)}
+                contacts={snapshot.contacts ?? []}
+                projects={projects}
+                busy={busy}
+                send={send}
+                refresh={refresh}
+                signedOut={signOut}
+              />
+            )}
+          </SlackTabs>
+        )}
+        {page === 5 && admin && (
+          <ServerConnections
             connections={snapshot.connections ?? []}
             checks={snapshot.connectionChecks ?? {}}
-            slack={snapshot.slack?.[0]}
-            links={snapshot.links ?? []}
-            names={snapshot.names}
-            model={serverModel}
-            openConnections={() => go(5)}
-            contacts={snapshot.contacts ?? []}
             projects={projects}
-            busy={busy}
-            send={send}
             refresh={refresh}
             signedOut={signOut}
           />
         )}
-        {page === 6 && admin && (
-          <Requests
-            {...snapshot}
-            busy={busy}
-            settings={() => go(9)}
-            retry={(id, revision, resend = false) =>
-              send(
-                "slack/requests/" + id + "/retry",
-                { revision, resend },
-                () => {},
-              )
-            }
-          />
-        )}
-        {page === 5 && admin && (
+        {page === 10 && admin && (
           <>
             <Subscriptions signedOut={signOut} loaded={source.loaded} />
-            <ServerConnections
-              connections={snapshot.connections ?? []}
-              checks={snapshot.connectionChecks ?? {}}
-              projects={projects}
-              refresh={refresh}
-              signedOut={signOut}
-            />
+            {snapshot.server?.personalModels && coding && (
+              <CodingAccess
+                connection={coding}
+                refresh={refresh}
+                signedOut={signOut}
+              />
+            )}
           </>
         )}
         {page === 4 && admin && (
@@ -1511,14 +1461,7 @@ function Workspace({
                     openRun(id);
                     void refresh().catch(() => online(false));
                   }}
-                  settings={() => {
-                    go(2);
-                    requestAnimationFrame(() =>
-                      document
-                        .getElementById("project-" + workflowProject.repo)
-                        ?.scrollIntoView({ block: "start" }),
-                    );
-                  }}
+                  settings={() => go(2, workflowProject.repo)}
                   assistantOpen={discuss && !current}
                   onDiscuss={(step, trigger) => {
                     if (
@@ -1555,18 +1498,17 @@ function Workspace({
                         ?.focus(),
                     );
                   }}
-                >
-                  <RequestLane
-                    repo={workflowProject.repo}
-                    links={snapshot.links}
-                    requests={snapshot.requests}
-                    names={snapshot.names}
-                    connected={snapshot.slack?.[0]?.state === "Connected"}
-                    model={serverModel}
-                    open={() => go(6)}
-                    settings={() => go(9)}
-                  />
-                </Workflow>
+                  lane={requestLane({
+                    repo: workflowProject.repo,
+                    links: snapshot.links,
+                    requests: snapshot.requests,
+                    names: snapshot.names,
+                    connected: snapshot.slack?.[0]?.state === "Connected",
+                    model: serverModel,
+                    open: () => go(6),
+                    settings: () => go(9),
+                  })}
+                />
               </div>
             )}
           </div>
@@ -1717,10 +1659,7 @@ function Workspace({
                     repo: current.repo,
                     run: current.id,
                     name:
-                      current.label ||
-                      (current.number > 0
-                        ? "PR #" + current.number
-                        : current.state),
+                      current.label || subject(current.number) || current.state,
                   });
                   setDiscuss(true);
                 }}
@@ -1744,7 +1683,10 @@ function Workspace({
               <h3>{current.label || current.title || "PR review"}</h3>
               {current.merged && <p>Merged into {current.merged}</p>}
               <p>
-                {current.repo} {current.number > 0 ? "#" + current.number : ""}{" "}
+                {current.repo}{" "}
+                {current.number > 0
+                  ? "#" + current.number
+                  : subject(current.number)}{" "}
                 {current.sha?.slice(0, 8)}
                 {current.helper_version &&
                   " · Workflow v" + current.helper_version}
@@ -2041,8 +1983,7 @@ function Workspace({
                     },
                 ({ id }) => {
                   open(false);
-                  setFilter("");
-                  go(0);
+                  go(0, "");
                   select(id, repo.trim());
                 },
               );
@@ -2086,7 +2027,7 @@ function Workspace({
                 {testStep.write
                   ? "Let the agent work on a private copy of the pull request in the project VM. It can run commands, use the internet and send code to the model."
                   : testStep.custom
-                    ? "Run the configured command in a private VM workspace without network access."
+                    ? "Run the configured command in a private VM workspace with internet access. The local network stays blocked."
                     : testStep.approve
                       ? "Run trusted PR code in the project VM with network and configured private package access."
                       : testStep.read

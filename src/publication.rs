@@ -9,9 +9,13 @@ use serde_json::{Value, json};
 use std::{
     collections::{HashMap, HashSet, VecDeque},
     panic::{AssertUnwindSafe, resume_unwind},
+    sync::Mutex,
     time::Duration,
 };
-use tokio::time::{Instant, MissedTickBehavior};
+use tokio::{
+    sync::oneshot,
+    time::{Instant, MissedTickBehavior},
+};
 type Result<T> = rusqlite::Result<T>;
 #[derive(serde::Deserialize)]
 pub struct Policy {
@@ -249,7 +253,7 @@ impl Store {
             if opened && let Some(open) = open {
                 tx.execute("UPDATE runs SET state='Superseded',updated=unixepoch(),result='Pull request is no longer open.'
                     WHERE repo=? AND state IN ('Trial ready','Awaiting approval','Waiting') AND id IN(SELECT run FROM automatic) AND id NOT IN(SELECT run FROM merged)
-                    AND number NOT IN (SELECT value FROM json_each(?))",
+                    AND number>0 AND number NOT IN (SELECT value FROM json_each(?))",
                     params![repo,serde_json::json!(open).to_string()])?;
             }
             for (pr, branch) in prs.iter().map(|p| (p, None)).chain(closed) {
@@ -262,7 +266,7 @@ impl Store {
                 };
                 let trusted = (!matches!(watch, Status::Local { .. })
                     || (branch.is_none()
-                        && u32::try_from(n).is_ok_and(|number| {
+                        && i64::try_from(n).is_ok_and(|number| {
                             crate::workflow::manual::eligible(pr, repo, number)
                         })))
                     && pr["draft"] != true
@@ -745,21 +749,75 @@ pub async fn open_prs(
     let items = prs.iter().filter_map(|pr| {
         let number=u32::try_from(pr["number"].as_u64()?).ok().filter(|n|*n!=0)?;
         let reason = if pr["draft"]==true { "Draft" }
-            else if !crate::workflow::manual::eligible(pr,&repo,number) { "Unavailable for this workflow" } else { "" };
+            else if !crate::workflow::manual::eligible(pr,&repo,number.into()) { "Unavailable for this workflow" } else { "" };
         Some(json!({"number":number,"title":pr["title"].as_str().unwrap_or("").chars().take(180).collect::<String>(),"reason":reason}))
     }).collect::<Vec<_>>();
     Ok(axum::Json(json!({"pulls":items})))
+}
+
+/// Administrators who do not want to wait for the next regular scan.
+static REQUESTED: Mutex<Vec<(String, oneshot::Sender<()>)>> = Mutex::new(Vec::new());
+
+#[derive(serde::Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct Scan {
+    repo: String,
+}
+/// Scan a monitored project now, under the same rules as a regular scan.
+pub async fn scan(
+    axum::extract::State(app): axum::extract::State<crate::App>,
+    axum::Json(input): axum::Json<Scan>,
+) -> crate::changes::Result<axum::Json<Value>> {
+    use crate::changes::Problem;
+    let repo = input.repo;
+    let read = |after: i64| {
+        app.db.0.lock().unwrap().query_row(
+            "SELECT seeded,error,(SELECT coalesce(max(id),0) FROM runs),
+                (SELECT count(*) FROM runs r JOIN automatic a ON a.run=r.id JOIN bindings b ON b.run=r.id
+                  WHERE r.repo=policies.repo AND r.id>? AND b.parent IS NULL)
+              FROM policies WHERE repo=? AND enabled",
+            params![after, repo],
+            |r| {
+                Ok((
+                    r.get::<_, bool>(0)?,
+                    r.get::<_, Option<String>>(1)?,
+                    r.get::<_, i64>(2)?,
+                    r.get::<_, i64>(3)?,
+                ))
+            },
+        )
+        .optional()
+    };
+    let off = || Problem::conflict("Turn on automation for this project first.");
+    let (seeded, _, last, _) = read(i64::MAX)?.ok_or_else(off)?;
+    let (done, finished) = oneshot::channel();
+    REQUESTED.lock().unwrap().push((repo.clone(), done));
+    if !matches!(
+        tokio::time::timeout(Duration::from_secs(60), finished).await,
+        Ok(Ok(()))
+    ) {
+        return Err(Problem::upstream(
+            "GitHub has not answered yet. MergeYard keeps checking in the background.",
+        ));
+    }
+    let (_, error, _, started) = read(last)?.ok_or_else(off)?;
+    Ok(axum::Json(
+        json!({"started":started,"error":error,"first":!seeded}),
+    ))
 }
 
 pub async fn work(db: Store) {
     let client = github_client();
     let period = Duration::from_secs(
         if cfg!(debug_assertions) && setting("MERGEYARD_FIXTURE_URL").is_some() {
-            1
+            setting("MERGEYARD_FIXTURE_SCAN_SECONDS")
+                .and_then(|v| v.parse().ok())
+                .unwrap_or(1)
         } else {
             120
         },
     );
+    let mut waiting = Vec::<(String, oneshot::Sender<()>)>::new();
     let mut next = HashMap::<String, NextPoll>::new();
     let mut scheduled = HashSet::new();
     let mut ready = VecDeque::<Project>::new();
@@ -779,8 +837,14 @@ pub async fn work(db: Store) {
         tokio::select! {
             Some((repo, poll)) = running.next(), if !running.is_empty() => {
                 scheduled.remove(&repo);
+                // Without a scan the sender is dropped, which reports a failure.
+                let (answered, rest) = waiting.into_iter().partition(|(r, _)| *r == repo);
+                waiting = rest;
                 if let Some(poll) = poll {
                     next.insert(repo, poll);
+                    for (_, done) in Vec::from(answered) {
+                        let _ = done.send(());
+                    }
                 }
             }
             _ = scan.tick(), if !crate::draining() => {
@@ -789,6 +853,16 @@ pub async fn work(db: Store) {
                     continue;
                 };
                 let now = Instant::now();
+                // A scan that already runs may have missed the newest commit,
+                // so a request waits for one that starts after it.
+                for request in REQUESTED.lock().unwrap().extract_if(.., |(repo, _)| !scheduled.contains(repo)) {
+                    if let Some(poll) = next.get_mut(&request.0) {
+                        poll.due = now;
+                    }
+                    if projects.iter().any(|p| p.repo == request.0 && p.poll_version.is_some()) {
+                        waiting.push(request);
+                    }
+                }
                 for mut project in projects {
                     if next.get(&project.repo)
                         .is_some_and(|p| Some(p.version) == project.poll_version && p.due > now)

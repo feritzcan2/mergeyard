@@ -5,7 +5,7 @@ import { until, turns } from "./subscription-fixture.mjs";
 
 const mac = process.platform === "darwin";
 test(
-  "Desktop monitoring is explicit, read-only and bound to this version, device and Claude account",
+  "Desktop monitoring is explicit and bound to this version, device and Claude account",
   { skip: !mac },
   async (t) => {
     const { api, actor, repo, workflow, pr, calls, consent } =
@@ -128,6 +128,91 @@ test(
     );
     assert.equal(api.sql("select sha from runs"), pr.head.sha);
     assert.equal(api.requests.length, 0);
+    api.original();
+  },
+);
+
+// Review with the desktop account, then a fix that needs no device.
+async function fixing(api, agent, flow) {
+  await api.call("agents", {
+    version: 0,
+    name: "Developer",
+    agent: { ...agent, fullRepository: true },
+  });
+  const actor = (await api.snapshot()).agents.find(
+    (a) => a.name === "Developer",
+  ).id;
+  await api.call("projects/drafts", {
+    repo: "org/billing",
+    version: 0,
+    all: true,
+    paths: [],
+    branchPush: "auto",
+  });
+  flow.steps[0].no = flow.steps[0].yes = "fix";
+  flow.steps.push(
+    {
+      id: "fix",
+      name: "Fix",
+      agent: "write",
+      actor,
+      instructions: "Fix it.",
+      yes: "test",
+    },
+    {
+      id: "test",
+      name: "Test",
+      agent: "command",
+      instructions: "true",
+      yes: "push",
+    },
+    { id: "push", name: "Push", agent: "proposal", pushToBranch: true },
+  );
+}
+test(
+  "Claude Code can review here, fix in the VM and publish only after its own opt-in",
+  { skip: !mac },
+  async (t) => {
+    const { api, actor, consent, pr } = await watchSetup(t, "claude", fixing);
+    const watch = (input, code) =>
+      api.call("local-watch", input, code, actor.cookie);
+    const refused = await watch({ ...consent, publish: true }, 409);
+    assert.match(refused.error, /cannot write code yet/);
+    await api.call("coding-token", {}, 204, actor.cookie);
+    await watch({ ...consent, publish: true }, 204);
+    assert.equal(api.sql("select publish from projects"), "1");
+    await until(() => api.sql("select seeded from policies") === "1");
+    pr.head.sha = "c".repeat(40);
+    const review = await until(async () =>
+      (await api.snapshot()).runs.find((r) => r.state === "Trial ready"),
+    );
+    await api.call(
+      "runs/" + review.id + "/accept-trial",
+      { sha: review.sha },
+      204,
+      actor.cookie,
+    );
+    const fix = await until(async () =>
+      (await api.snapshot()).runs.find((r) => r.step === "fix"),
+    );
+    // The desktop account stays with the review. It never publishes.
+    assert.equal(
+      api.sql(
+        "select b.step||a.publish from automatic a join bindings b on b.run=a.run order by b.run",
+      ),
+      "check0\nfix0",
+    );
+    assert.equal(fix.provider ?? null, null);
+    assert.equal(turns(api).length, 1);
+    assert.equal(api.requests.length, 0);
+    await api.call("policy", {
+      repo: "org/billing",
+      watch: false,
+      publish: false,
+    });
+    assert.equal(api.sql("select publish from projects"), "0");
+    await watch(consent, 204);
+    assert.equal(api.sql("select publish from projects"), "0");
     api.original();
   },
 );

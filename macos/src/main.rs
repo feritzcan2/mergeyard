@@ -97,7 +97,7 @@ fn main() {
         let origin = url.origin();
         let allowed = origin.clone();
         WebviewWindowBuilder::new(app,"main",WebviewUrl::External(url))
-          .title(if update {"MergeYard — Update pending. Stop the server in Health, then reopen the app."} else {"MergeYard"}).inner_size(1240.,820.).min_inner_size(720.,500.)
+          .title(if update {"MergeYard — Update pending. Stop the server in Health, then reopen the app."} else {"MergeYard"}).inner_size(1600.,1000.).min_inner_size(720.,500.).prevent_overflow().center()
           .on_navigation(move |next|{
              // Slack's app settings open in the browser, never in this window.
              if next.scheme()=="https" && next.host_str()==Some("api.slack.com") {

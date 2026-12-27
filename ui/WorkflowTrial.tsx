@@ -31,6 +31,7 @@ const unsupported: Record<Step["agent"], string> = {
   wait: "uses a timer",
   deployment: "checks an external deployment",
   newrelic: "queries New Relic",
+  define: "starts from a Slack request",
 };
 
 // Include possible outcomes and retries, but never a merge-only trigger.

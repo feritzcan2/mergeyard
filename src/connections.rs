@@ -6,7 +6,9 @@ use std::env;
 
 pub mod check;
 
-const FIELDS: [(&str, &str); 7] = [
+/// Only for Claude Code in a project VM. Never the sign-in of this Mac.
+pub(crate) const CLAUDE_TOKEN: &str = "MERGEYARD_CLAUDE_TOKEN";
+const FIELDS: [(&str, &str); 8] = [
     (
         "MERGEYARD_NEW_RELIC_KEY",
         "New Relic · Dedicated read-only user API key",
@@ -17,6 +19,7 @@ const FIELDS: [(&str, &str); 7] = [
     ("MERGEYARD_GITHUB_WRITE_TOKEN", "GitHub · Publication token"),
     ("MERGEYARD_ANTHROPIC_KEY", "Anthropic · API key"),
     ("MERGEYARD_MODEL", "Anthropic · Model ID"),
+    (CLAUDE_TOKEN, "Claude Code · Token for writing code"),
 ];
 fn managed(key: &str) -> bool {
     FIELDS.iter().any(|(name, _)| *name == key)
@@ -84,7 +87,7 @@ fn valid(value: Option<&str>) -> bool {
     value
         .is_none_or(|s| !s.is_empty() && s.len() <= 4096 && s.bytes().all(|c| c.is_ascii_graphic()))
 }
-fn store(
+pub(crate) fn store(
     db: &rusqlite::Connection,
     device: &str,
     key: &str,

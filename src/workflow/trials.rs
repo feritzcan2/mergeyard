@@ -45,6 +45,10 @@ pub(crate) fn digest(tx: &Transaction<'_>, repo: &str, s: &Step, flow: &Flow) ->
     if s.agent == StepKind::Write && crate::projects::allows_automation(tx, repo)? {
         settings.as_array_mut().unwrap().push(json!("automation"));
     }
+    // A step for Slack requests reads a definition instead of a pull request.
+    if prompt.is_some() && flow.serves_requests(&s.id) {
+        settings.as_array_mut().unwrap().push(json!("request"));
+    }
     let schemas = flow.input_schemas(s);
     if !schemas.is_empty() {
         settings.as_array_mut().unwrap().push(json!(schemas));
@@ -61,7 +65,11 @@ pub(crate) fn requires_trial(step: &Step, reviewed: bool, publishing: bool) -> b
         StepKind::Condition | StepKind::Deployment | StepKind::Newrelic => !reviewed,
         StepKind::Write | StepKind::Dotnet | StepKind::Command | StepKind::Notify => true,
         // Human decisions already have a gate. Timers and forks have no decision.
-        StepKind::Approval | StepKind::Proposal | StepKind::Wait | StepKind::Parallel => false,
+        StepKind::Approval
+        | StepKind::Proposal
+        | StepKind::Wait
+        | StepKind::Parallel
+        | StepKind::Define => false,
     }
 }
 
@@ -96,6 +104,9 @@ pub(super) fn register(tx: &Transaction<'_>, id: i64, step: &Step, flow: &Flow) 
 }
 pub(crate) fn release(tx: &Transaction<'_>, job: &Job, answer: bool) -> Result<()> {
     super::advance(tx, job, answer)?;
+    if job.request().is_some() {
+        return crate::slack::progress::publish(tx, job);
+    }
     tx.execute("INSERT INTO effects(run,marker,state) SELECT run,?,'Pending' FROM automatic WHERE run=? AND publish",params![format!("<!-- mergeyard:{} -->",uuid::Uuid::new_v4()),job.id])?;
     Ok(())
 }
@@ -104,7 +115,7 @@ pub(crate) fn release(tx: &Transaction<'_>, job: &Job, answer: bool) -> Result<(
 pub(crate) fn hold(tx: &Transaction<'_>, job: &Job, answer: bool) -> Result<bool> {
     tx.execute("DELETE FROM first_trials AS f WHERE run=? AND accepted IS NULL
       AND EXISTS(SELECT 1 FROM first_trials a WHERE a.repo=f.repo AND a.digest=f.digest AND a.accepted IS NOT NULL)
-      AND EXISTS(SELECT 1 FROM step_info WHERE run_id=f.run AND agent NOT IN ('command','notify'))",
+      AND EXISTS(SELECT 1 FROM step_info WHERE run_id=f.run AND agent<>'notify')",
        [job.id])?;
     Ok(tx.execute(
         "UPDATE first_trials SET answer=? WHERE run=? AND accepted IS NULL",
@@ -154,7 +165,9 @@ pub(super) fn promote(tx: &Transaction<'_>, job: &Job, device: &str, pr: &Value)
             [&job.repo],
             |r| r.get::<_, bool>(0),
         )?;
+    // A request's message goes to the thread that asked. It has no recipient.
     if sending
+        && job.request().is_none()
         && !tx.query_row(
             "SELECT EXISTS(SELECT 1 FROM trial_recipients t JOIN contacts c ON c.id=t.contact
               JOIN run_scope s ON s.run=t.run WHERE t.run=?1 AND c.repo=?2
@@ -174,20 +187,16 @@ pub(super) fn promote(tx: &Transaction<'_>, job: &Job, device: &str, pr: &Value)
         "UPDATE first_trials SET device=?,accepted=unixepoch() WHERE run=?",
         params![device, job.id],
     )?;
-    // A custom script preview has no network. Only a run in the actual
-    // environment may decide the outcome or verify a draft for publication.
     // Labels and titles can change without a new head. The administrator
     // accepts the rule; the live PR selects the path once the run resumes.
-    if sending || matches!(step.agent, StepKind::Command | StepKind::Condition) {
+    if sending || step.agent == StepKind::Condition {
         tx.execute(
             "UPDATE runs SET state='Queued',result=? WHERE id=?",
             params![
                 if sending {
                     "Notification approved"
-                } else if step.agent == StepKind::Condition {
-                    "Rule approved. Checking the current pull request."
                 } else {
-                    "Offline preview approved. Waiting to run with network access."
+                    "Rule approved. Checking the current pull request."
                 },
                 job.id
             ],

@@ -25,10 +25,11 @@ export function Sidebar({
   counts = {},
   draft = false,
   groups = [
-    { label: "Workspace", items: [0, 1, 6, 4, 2] },
+    { label: "Workspace", items: [0, 1, 4, 2] },
     { label: "Integrations", items: [9] },
-    { label: "Administration", items: [7, 3, 5, 8] },
+    { label: "Administration", items: [7, 3, 10, 5, 8] },
   ],
+  switcher,
   connected,
   signOut,
 }: {
@@ -40,6 +41,7 @@ export function Sidebar({
   counts?: Record<number, number>;
   draft?: boolean;
   groups?: { label: string; items: number[] }[];
+  switcher?: ReactNode;
   connected: boolean;
   signOut: () => void;
 }) {
@@ -70,6 +72,7 @@ export function Sidebar({
   return (
     <aside ref={strip}>
       <Brand />
+      {switcher}
       {shown.map((group) => {
         return (
           <nav key={group.label} aria-label={group.label}>
@@ -112,20 +115,17 @@ export function Sidebar({
   );
 }
 
-/** Window toolbar: title and its project scope on the left, actions right. */
+/** Window toolbar: title on the left, actions right. */
 export function Toolbar({
   title,
-  scope,
   children,
 }: {
   title: ReactNode;
-  scope?: ReactNode;
   children?: ReactNode;
 }) {
   return (
     <header>
       <h2>{title}</h2>
-      {scope && <div className="scope">{scope}</div>}
       {children}
     </header>
   );

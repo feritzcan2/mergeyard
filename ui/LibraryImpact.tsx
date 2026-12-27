@@ -12,6 +12,8 @@ export type Impact = {
   active: number;
   profiles: string[];
   lists?: [string[], string[]];
+  /** Settings that change. A new one has nothing before. */
+  fields?: { label: string; before: string | null; after: string | null }[];
 };
 
 const count = (n: number, one: string, many = one + "s") =>

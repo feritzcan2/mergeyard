@@ -106,6 +106,10 @@ pub fn exchange(
                         "UPDATE local_watches SET device=? WHERE device=?",
                         params![device, old],
                     )?;
+                    tx.execute(
+                        "UPDATE slack_agents SET device=? WHERE device=?",
+                        params![device, old],
+                    )?;
                     profile
                 } else {
                     uuid::Uuid::new_v4().to_string()

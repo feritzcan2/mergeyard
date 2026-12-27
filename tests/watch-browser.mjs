@@ -32,7 +32,26 @@ test(
     );
     await button("Project settings").click();
     const choice = page.getByLabel("Automation for " + repo);
+    // The reason of a failed check is shown, not a request to sign in.
+    await page.route(
+      "**/api/v1/subscriptions",
+      (route) =>
+        route.fulfill({
+          json: {
+            accounts: [
+              {
+                provider: "claude",
+                state: "unavailable",
+                problem: "Account check timed out.",
+              },
+            ],
+          },
+        }),
+      { times: 1 },
+    );
     await choice.selectOption("watch");
+    await page.getByText(/Cannot check.*timed out/).waitFor();
+    await button("Check again").click();
     await button("Start with Claude Code").waitFor();
     assert.equal(await choice.inputValue(), "watch");
     assert.equal(api.sql("select count(*) from local_watches"), "0");
@@ -55,7 +74,28 @@ test(
     await page.getByText("Confirm the new account.").waitFor();
     assert.equal(api.sql("select count(*) from local_watches"), "0");
     await button("Start with Claude Code").click();
-    await page.getByText(/Claude Code on this Mac · Read only/).waitFor();
+    await page.getByText(/· Claude Code on this Mac/).waitFor();
+    await button("Open workflow").click();
+    await button("Check GitHub").click();
+    // The first scan may still be the one that only records open requests.
+    await page
+      .getByRole("status")
+      .getByText(/No new commits|Open pull requests recorded/)
+      .waitFor();
+    await page.route(
+      "**/api/v1/projects/scan",
+      (route) => route.fulfill({ json: { started: 0, error: "No access." } }),
+      { times: 1 },
+    );
+    await button("Check GitHub").click();
+    await page.getByRole("alert").getByText("No access.").waitFor();
+    await page.setViewportSize({ width: 390, height: 770 });
+    const check = await button("Check GitHub").boundingBox();
+    assert(check && check.x >= 0 && check.x + check.width <= 390);
+    await page.screenshot({ path: process.env.SHOT_DIR + "/narrow.png" });
+    await page.setViewportSize({ width: 1090, height: 670 });
+    await page.screenshot({ path: process.env.SHOT_DIR + "/wide.png" });
+    await button("Project settings").click();
     await page.reload();
     await choice.waitFor();
     assert.equal(await choice.inputValue(), "watch");

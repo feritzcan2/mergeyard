@@ -89,11 +89,12 @@ test("browser — pair, trial, access problem and successful retry", async (t) =
     await page.screenshot({ path: "target/projects-" + width + ".png" });
   }
   await page.setViewportSize(desktop);
-  await page.getByText("Draft access · Read only").click();
+  const drafts = page.getByRole("region", { name: "Draft access" });
+  await drafts.getByText("Read only", { exact: true }).first().click();
   await page.getByLabel("Project draft permission").selectOption("limit");
   await page.getByLabel("Allowed directories").fill("src");
   await page.getByRole("button", { name: "Save draft access" }).click();
-  await page.getByText("Draft access · src/").waitFor();
+  await drafts.getByText("src/", { exact: true }).waitFor();
   await page.getByRole("button", { name: "Agents", exact: true }).click();
   await page.getByRole("button", { name: "New agent" }).click();
   await page.getByLabel("Agent name").fill("Senior .NET Developer");
@@ -113,9 +114,12 @@ test("browser — pair, trial, access problem and successful retry", async (t) =
     0,
   );
   for (const [group, pages] of [
-    ["Workspace", ["Runs", "Problems", "Requests", "Workflow", "Projects"]],
+    ["Workspace", ["Runs", "Problems", "Workflow", "Projects"]],
     ["Integrations", ["Slack"]],
-    ["Administration", ["Agents", "Members", "Connections", "Health"]],
+    [
+      "Administration",
+      ["Agents", "Members", "Accounts", "Connections", "Health"],
+    ],
   ]) {
     const actual = await page
       .getByRole("navigation", { name: group })
@@ -164,9 +168,8 @@ test("browser — pair, trial, access problem and successful retry", async (t) =
   await page.getByLabel("Accept requests from this channel").uncheck();
   await page.getByText("Save channel").click();
   await page.getByText("Paused", { exact: true }).waitFor();
-  await page.getByRole("button", { name: "Requests", exact: true }).click();
-  await page.getByText("Slack settings").waitFor();
-  await page.screenshot({ path: "target/requests.png" });
+  // Without tokens the page is not split, even with a linked channel.
+  assert.equal(await page.getByRole("tab").count(), 0);
   await page.getByRole("button", { name: "Members" }).click();
   await page.getByLabel("Viewer name").fill("QA viewer");
   await page.getByText("Create code").click();
@@ -592,7 +595,9 @@ test("P22D · design, refine, approve and inspect a workflow through the scoped 
   await page.getByText("5 minutes", { exact: true }).waitFor();
   await button("Discuss this step").click();
   await panel.getByText(/Step · Settle · v1/).waitFor();
-  await panel.getByText(/Describe what “Settle”/).waitFor();
+  // The conversation from before the reload is back.
+  assert((await panel.locator(".pa-you").count()) > 0);
+  await panel.getByPlaceholder("Discuss this step…").waitFor();
   await button("Whole workflow").click();
   assert.equal(await panel.locator(".paFocus").count(), 0);
   await button("Discuss this step").click();
@@ -893,6 +898,22 @@ test("Workflow map · separate triggers, live attempts and assistant-only change
   const narrow = await opened.locator(".line-card").first().boundingBox();
   assert(narrow.x + narrow.width <= 390);
   assert(await opened.evaluate((e) => e.scrollWidth > e.clientWidth));
+  // Dragging the empty ground moves the map. Dragging a card does not.
+  const drag = async (x, y) => {
+    await page.mouse.move(x, y);
+    await page.mouse.down();
+    await page.mouse.move(x - 60, y, { steps: 4 });
+    await page.mouse.up();
+    await page.mouse.move(x - 90, y);
+    return opened.evaluate((e) => e.scrollLeft);
+  };
+  await opened.scrollIntoViewIfNeeded();
+  await opened.evaluate((e) => (e.scrollLeft = 0));
+  const card = await opened.locator(".line-card").first().boundingBox();
+  assert.equal(await drag(card.x + 100, card.y + 30), 0);
+  const ground = await opened.boundingBox();
+  assert.equal(await drag(ground.x + 200, ground.y + ground.height - 8), 60);
+  await opened.evaluate((e) => (e.scrollLeft = 0));
   assert(
     await page.locator(".wf").evaluate((e) => e.scrollWidth === e.clientWidth),
   );
@@ -961,6 +982,38 @@ test("Workflow map · separate triggers, live attempts and assistant-only change
       .getByRole("button", { name: "Step 2: Pause" })
       .getAttribute("aria-expanded"),
     "false",
+  );
+  // A push to the pull request starts its line again. The map shows it.
+  assert.equal(await canvas.getByText("New commit").count(), 0);
+  await api.call("workflows", {
+    repo,
+    version: 2,
+    flow: {
+      entry: "suite",
+      steps: [
+        {
+          agent: "command",
+          id: "suite",
+          name: "Suite",
+          instructions: "test",
+          yes: "deliver",
+        },
+        {
+          agent: "proposal",
+          id: "deliver",
+          name: "Deliver",
+          pushToBranch: true,
+        },
+      ],
+    },
+  });
+  await opened.getByText("New commit", { exact: true }).waitFor();
+  await opened.getByRole("button", { name: "Go to Suite" }).click();
+  assert.equal(
+    await opened
+      .getByRole("button", { name: "Step 1: Suite" })
+      .getAttribute("aria-expanded"),
+    "true",
   );
   assert.deepEqual(errors, []);
 });

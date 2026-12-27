@@ -1,6 +1,7 @@
-import { useId, useState, type ReactNode } from "react";
+import { useId, useState, type PointerEvent, type ReactNode } from "react";
 import type { Graph, Step } from "./Workflow";
-import { executions, type RunLink } from "./RunChain";
+import { settledAt, type Lane } from "./RequestLane";
+import { executions, subject, type RunLink } from "./RunChain";
 import { describeAgentModel } from "./ModelChoice";
 import "./workflow-map.css";
 
@@ -28,8 +29,13 @@ type Props = {
     join?: string,
   ) => ReactNode;
   selectRun: (id: number) => void;
+  /** The linked Slack channels. A draft shows the path without them. */
+  lane?: Lane;
+  /** Why approved requests cannot continue to the next steps now. */
+  held?: string;
 };
 const descriptions = {
+  define: "Channel agent",
   command: "Custom script",
   dotnet: ".NET tests",
   approval: "Human approval",
@@ -75,31 +81,42 @@ export function Icon({ name }: { name: keyof typeof paths }) {
   );
 }
 
-function Owner({ step: s, color }: { step: Step; color: number }) {
+function Owner({
+  step: s,
+  color,
+  who,
+}: {
+  step: Step;
+  color: number;
+  who?: string;
+}) {
   const kind = s.agent;
   const command = kind === "command" || kind === "dotnet";
   const ai = kind === "read" || kind === "write";
-  const icon = ai
-    ? "bot"
-    : command
-      ? "command"
-      : kind === "proposal"
-        ? "open"
-        : kind === "deployment" || kind === "newrelic"
-          ? "check"
-          : kind;
-  const label = ai
-    ? s.identity?.name || "No agent"
-    : kind === "wait"
-      ? "Wait " + s.delayMinutes + " min"
-      : s.condition
-        ? (s.condition.mode === "all" ? "Match all" : "Match any") +
-          " · " +
-          s.condition.rules.length +
-          (s.condition.rules.length === 1 ? " rule" : " rules")
-        : s.pushToBranch
-          ? "Push to PR branch"
-          : descriptions[kind];
+  const icon =
+    ai || kind === "define"
+      ? "bot"
+      : command
+        ? "command"
+        : kind === "proposal"
+          ? "open"
+          : kind === "deployment" || kind === "newrelic"
+            ? "check"
+            : kind;
+  const label = who
+    ? who
+    : ai
+      ? s.identity?.name || "No agent"
+      : kind === "wait"
+        ? "Wait " + s.delayMinutes + " min"
+        : s.condition
+          ? (s.condition.mode === "all" ? "Match all" : "Match any") +
+            " · " +
+            s.condition.rules.length +
+            (s.condition.rules.length === 1 ? " rule" : " rules")
+          : s.pushToBranch
+            ? "Push to PR branch"
+            : descriptions[kind];
   return (
     <>
       <span className="line-who">
@@ -225,8 +242,7 @@ function Activity({
             .map(
               (r) =>
                 (step.agent === "read" ? "Reviewing " : "") +
-                "PR #" +
-                r.number +
+                subject(r.number) +
                 (r.attempt > 1 ? " · Attempt " + r.attempt : ""),
             )
             .join(", ")}
@@ -239,12 +255,17 @@ function Activity({
 
 // Runs arrive newest first. Follow the most recent execution for each PR.
 // A repeated step updates its attempt count, not the number of changes.
-function recent(runs: MapRun[], version: number, branch?: string) {
+function recent(
+  runs: MapRun[],
+  version: number,
+  { branch, slack = false }: Trigger,
+) {
   const included = runs.filter(
     (r) =>
       r.automatic &&
       r.version === version &&
       r.step &&
+      r.number < 0 === slack &&
       (r.merged ?? undefined) === branch,
   );
   const groups = executions(included);
@@ -268,17 +289,57 @@ function recent(runs: MapRun[], version: number, branch?: string) {
   }
   return byStep;
 }
-type Path = "yes" | "no" | "next" | "start" | "join";
-export function way(route: Path, ...leads: ReactNode[]) {
+type Trigger = { branch?: string; slack?: boolean };
+type Path = "yes" | "no" | "next" | "start" | "join" | "push";
+const words: Partial<Record<Path, string>> = {
+  yes: "Yes",
+  no: "No",
+  push: "New commit",
+};
+function way(route: Path, ...leads: ReactNode[]) {
   return (
     <li className="line-way" data-route={route}>
-      {(route === "yes" || route === "no") && (
-        <span className="line-word">{route === "yes" ? "Yes" : "No"}</span>
-      )}
+      {words[route] && <span className="line-word">{words[route]}</span>}
       <ul className="line-leads" role="list">
         {leads}
       </ul>
     </li>
+  );
+}
+
+// Drag the empty ground to move the map: sideways in its own line, up and down
+// in whatever scrolls the page. Touch already pans natively.
+function pan(e: PointerEvent<HTMLElement>) {
+  if (e.button !== 0 || e.pointerType === "touch") return;
+  if ((e.target as Element).closest("button, a, .line-event")) return;
+  const line = e.currentTarget;
+  let page = line.parentElement;
+  while (
+    page &&
+    !(
+      page.scrollHeight > page.clientHeight &&
+      /auto|scroll/.test(getComputedStyle(page).overflowY)
+    )
+  )
+    page = page.parentElement;
+  const down = page ?? document.scrollingElement;
+  let { clientX: x, clientY: y } = e;
+  const move = (to: globalThis.PointerEvent) => {
+    line.scrollLeft -= to.clientX - x;
+    if (down) down.scrollTop -= to.clientY - y;
+    x = to.clientX;
+    y = to.clientY;
+  };
+  line.setPointerCapture(e.pointerId);
+  line.dataset.panning = "";
+  line.addEventListener("pointermove", move);
+  line.addEventListener(
+    "lostpointercapture",
+    () => {
+      line.removeEventListener("pointermove", move);
+      delete line.dataset.panning;
+    },
+    { once: true },
   );
 }
 
@@ -290,6 +351,8 @@ export function WorkflowMap({
   denied,
   detail,
   selectRun,
+  lane: channels,
+  held,
 }: Props) {
   const mapId = useId();
   const earlier = runs.filter(
@@ -307,11 +370,16 @@ export function WorkflowMap({
   const byId = new Map(graph.steps.map((step) => [step.id, step]));
   const actors = [...new Set(graph.steps.map((s) => s.actor).filter(Boolean))];
 
-  function group(entry: string, branch?: string) {
-    const lane = branch ? "merge-" + encodeURIComponent(branch) : "pr";
+  function group(entry: string, trigger: Trigger = {}) {
+    const { branch, slack } = trigger;
+    const lane = slack
+      ? "slack"
+      : branch
+        ? "merge-" + encodeURIComponent(branch)
+        : "pr";
     const picked =
       selection?.entry === lane ? byId.get(selection.id) : undefined;
-    const activity = recent(runs, version, branch);
+    const activity = recent(runs, version, trigger);
     const seen = new Set<string>();
     let selectedJoin: string | undefined;
     const choose = (id: string) => select({ entry: lane, id });
@@ -324,9 +392,11 @@ export function WorkflowMap({
     }
     const label = subflow
       ? "Subflow map · " + subflow
-      : branch
-        ? "Merged to " + branch
-        : "Pull request opened";
+      : slack
+        ? "Slack requests"
+        : branch
+          ? "Merged to " + branch
+          : "Pull request opened";
     const end = subflow ? "Exit" : "End";
     // Expand a shared destination once per trigger. Further edges are links,
     // including the return from a retry, so the graph stays bounded.
@@ -384,12 +454,16 @@ export function WorkflowMap({
       seen.add(s.id);
       const index = graph.steps.indexOf(s);
       const runs = activity.get(s.id) ?? [];
-      const problem = denied(s);
-      const active = runs.some(running);
+      const at = slack ? settledAt(graph, s.id) : undefined;
+      const settled = at && channels?.step(at);
+      const has = (tone: string) =>
+        !!settled?.counts.some(([, , t]) => t === tone);
+      const problem = settled?.problem || denied(s);
+      const active = runs.some(running) || has("live");
       const state =
-        problem || runs.some(blocked)
+        problem || runs.some(blocked) || has("bad")
           ? "error"
-          : runs.some(asks)
+          : runs.some(asks) || has("waiting")
             ? "asks"
             : active
               ? "live"
@@ -399,8 +473,9 @@ export function WorkflowMap({
       const localEntry = subflow && s.id === entry;
       const parallel = s.agent === "parallel";
       const outputs = Object.keys(s.outputs ?? {}).join(", ");
-      const terminal =
-        s.agent === "notify" || s.agent === "proposal" || s.agent === "wait";
+      // These steps have one way on and no answer.
+      const single = s.agent === "wait" || s.agent === "define";
+      const terminal = single || s.agent === "notify" || s.agent === "proposal";
       const loops = source && retry && s.yes === source.id && !s.no && !s.retry;
       const returns =
         join &&
@@ -411,10 +486,7 @@ export function WorkflowMap({
         !parallel &&
         !loops &&
         (s.yes || join) &&
-        way(
-          returns || s.agent === "wait" ? "next" : "yes",
-          lead(s.yes, { join }),
-        );
+        way(returns || single ? "next" : "yes", lead(s.yes, { join }));
       const no =
         !parallel &&
         !returns &&
@@ -427,6 +499,10 @@ export function WorkflowMap({
               (s.no || join) && lead(s.no, { join, after: s.retry.limit }),
             )
           : way("no", lead(s.no, { join })));
+      // The pushed commit updates the pull request, which starts this line
+      // again. The entry is already drawn, so this is always a link to it.
+      const again =
+        s.pushToBranch && !branch && !subflow && way("push", lead(entry));
       return (
         <li
           key={key}
@@ -471,8 +547,11 @@ export function WorkflowMap({
                       ? [5, 4, 0, 2, 1, 3][actors.indexOf(s.actor) % 6]
                       : ["command", "dotnet"].includes(s.agent)
                         ? 4
-                        : 0
+                        : s.agent === "define"
+                          ? 5
+                          : 0
                   }
+                  who={settled?.who}
                 />
                 {parallel && (
                   <span className="line-join">
@@ -505,21 +584,28 @@ export function WorkflowMap({
                   runs={runs}
                   step={s}
                   retries={(s.retry && activity.get(s.retry.target)) || []}
-                  problem={problem}
+                  problem={settled?.problem ? "" : problem}
                 />
+                {settled?.problem && (
+                  <span className="line-issue">{settled.problem}</span>
+                )}
+                {!!settled?.counts.length && (
+                  <span className="line-counts">
+                    {settled.counts.map(([word, n, tone]) => (
+                      <span key={word} className={tone}>
+                        {n} {word}
+                      </span>
+                    ))}
+                  </span>
+                )}
               </span>
             </button>
             {!parallel &&
               !join &&
-              ((loops && !terminal) ||
-                (!s.yes && (!terminal || s.agent === "wait"))) && (
+              ((loops && !terminal) || (!s.yes && (!terminal || single))) && (
                 <div className="line-outcomes">
                   <span className={"line-end" + (loops ? " negative" : "")}>
-                    {loops
-                      ? "No · " + end
-                      : s.agent === "wait"
-                        ? end
-                        : "Yes · " + end}
+                    {loops ? "No · " + end : single ? end : "Yes · " + end}
                   </span>
                 </div>
               )}
@@ -544,10 +630,11 @@ export function WorkflowMap({
               </ul>
             </>
           )}
-          {(yes || no) && (
+          {(yes || no || again) && (
             <ul className="line-ways" role="list">
               {yes}
               {no}
+              {again}
             </ul>
           )}
         </li>
@@ -556,7 +643,10 @@ export function WorkflowMap({
     const tree = lead(entry);
     const rows = Array.from(seen).flatMap((id) => activity.get(id) ?? []);
     const live = rows.filter(running).length;
-    const changes = new Set(rows.map((r) => r.number)).size;
+    const changes = slack
+      ? (channels?.requests ?? 0)
+      : new Set(rows.map((r) => r.number)).size;
+    const unit = slack ? "request" : "change";
     return (
       <details key={lane} className="workflow-group" open>
         <summary>
@@ -566,6 +656,9 @@ export function WorkflowMap({
           <span>
             {seen.size} {seen.size === 1 ? "step" : "steps"}
           </span>
+          {slack && !!channels?.live && (
+            <span className="live">{channels.live} with the agent</span>
+          )}
           {live > 0 && <span className="live">{live} running</span>}
         </summary>
         <div
@@ -573,17 +666,33 @@ export function WorkflowMap({
           role="region"
           aria-label={label}
           tabIndex={0}
+          onPointerDown={pan}
         >
-          <div className={"line" + (branch ? "" : " opens")}>
+          <div className={"line" + (slack ? " asked" : branch ? "" : " opens")}>
             {!subflow && (
               <div className="line-event">
                 <h3>
-                  <Icon name={branch ? "merge" : "open"} />
-                  {branch ? label : "PR opened"}
+                  <Icon name={slack ? "slack" : branch ? "merge" : "open"} />
+                  {slack ? (
+                    <span>{channels?.channels ?? "Slack request"}</span>
+                  ) : branch ? (
+                    label
+                  ) : (
+                    "PR opened"
+                  )}
                 </h3>
-                {!branch && <p>or updated</p>}
-                <p title="Unique pull requests in recent workflow runs">
-                  {changes} {changes === 1 ? "change" : "changes"}
+                {slack
+                  ? (channels?.notes ?? <p>App mentioned in a channel</p>)
+                  : !branch && <p>or updated</p>}
+                {slack && held && <p className="line-issue">{held}</p>}
+                <p
+                  title={
+                    slack
+                      ? "Recent requests from these channels"
+                      : "Unique pull requests in recent workflow runs"
+                  }
+                >
+                  {changes} {changes === 1 ? unit : unit + "s"}
                 </p>
               </div>
             )}
@@ -597,7 +706,7 @@ export function WorkflowMap({
           detail(
             picked,
             activity.get(picked.id)?.[0],
-            branch ? "Merged into " + branch : label,
+            slack ? "Slack request" : branch ? "Merged into " + branch : label,
             selectedJoin,
           )}
       </details>
@@ -616,14 +725,16 @@ export function WorkflowMap({
           </summary>
           {earlier.map((r) => (
             <button type="button" key={r.id} onClick={() => selectRun(r.id)}>
-              Run #{r.id} · v{r.version} · PR #{r.number} · {r.label || r.step}{" "}
-              · {r.state}
+              Run #{r.id} · v{r.version} · {subject(r.number)} ·{" "}
+              {r.label || r.step} · {r.state}
             </button>
           ))}
         </details>
       )}
+      {!subflow && graph.slack && group(graph.slack, { slack: true })}
       {graph.entry && group(graph.entry)}
-      {!subflow && mergeTriggers(graph).map((m) => group(m.entry, m.branch))}
+      {!subflow &&
+        mergeTriggers(graph).map((m) => group(m.entry, { branch: m.branch }))}
     </div>
   );
 }

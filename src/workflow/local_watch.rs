@@ -1,4 +1,5 @@
-//! Explicit opt-in on this Mac for a pinned, non-publishing PR workflow.
+//! Explicit opt-in on this Mac for a pinned PR workflow whose reviews use the
+//! local account. Only a change can be published, never a review.
 //! The provider remains the original local CLI. No console, team or Assistant
 //! request can lend the desktop account to a different workflow.
 use super::{Flow, Step, StepKind, decode};
@@ -20,10 +21,13 @@ pub struct OptIn {
     identity: String,
     #[serde(default)]
     daily: u32,
+    /// Lets the workflow open draft PRs or push, within the project settings.
+    #[serde(default)]
+    publish: bool,
 }
 
 fn allowed(flow: &Flow) -> bool {
-    !flow.entry.is_empty()
+    !(flow.entry.is_empty() && flow.slack.is_empty())
         && flow.merged.is_empty()
         && flow.steps.iter().any(|s| s.agent == StepKind::Read)
         && flow.steps.iter().all(|s| {
@@ -32,7 +36,14 @@ fn allowed(flow: &Flow) -> bool {
                     StepKind::Read => s
                         .personal_agent()
                         .is_some_and(|agent| agent.provider == Provider::Claude),
-                    StepKind::Condition | StepKind::Approval | StepKind::Parallel => true,
+                    StepKind::Condition
+                    | StepKind::Approval
+                    | StepKind::Define
+                    | StepKind::Parallel
+                    | StepKind::Write
+                    | StepKind::Command
+                    | StepKind::Dotnet
+                    | StepKind::Proposal => true,
                     _ => false,
                 }
         })
@@ -78,7 +89,14 @@ pub async fn start(
     let flow = decode(body)?;
     if !allowed(&flow) {
         return Err(Problem::conflict(
-            "Local monitoring requires a pull request workflow with Claude Code reviews, optional conditions, parallel branches or approvals, and no publication or merge triggers.",
+            "Local monitoring requires a pull request or Slack workflow with Claude Code reviews and no published reviews, Slack messages, timers, external checks or merge triggers.",
+        ));
+    }
+    if flow.steps.iter().any(|s| s.runs_claude())
+        && crate::connections::setting(crate::connections::CLAUDE_TOKEN).is_none()
+    {
+        return Err(Problem::conflict(
+            "Claude Code cannot write code yet. Sign in under Accounts > Claude Code for coding.",
         ));
     }
     for agent in flow.steps.iter().filter_map(|s| s.personal_agent()) {
@@ -86,7 +104,11 @@ pub async fn start(
             .ok_or_else(Problem::forbidden)?
             .bind(&app, &actor)?;
     }
-    tx.execute("UPDATE projects SET publish=0 WHERE repo=?", [repo])?;
+    let publish = input.publish && flow.steps.iter().any(|s| s.agent == StepKind::Proposal);
+    tx.execute(
+        "UPDATE projects SET publish=? WHERE repo=?",
+        params![publish, repo],
+    )?;
     tx.execute("INSERT INTO policies(repo,enabled) VALUES(?,1) ON CONFLICT(repo) DO UPDATE SET enabled=1,seeded=0,version=version+1,error=NULL",[repo])?;
     tx.execute(
         "INSERT INTO local_watches(repo,device,workflow,identity,daily) VALUES(?,?,?,?,?)",

@@ -1,4 +1,5 @@
 import { useState } from "react";
+import { subject } from "./RunChain";
 
 type Held = {
   id: number;
@@ -45,36 +46,29 @@ export function TrialReview({
   // A new result arriving while the checkbox is selected needs a new opt-in.
   const signature = same.map((r) => r.id).join(",");
   const grouped = !!signature && include === signature;
-  const command = current.agent === "command";
   const condition = current.agent === "condition";
   const action = condition
     ? "Approve and recheck"
-    : command
-      ? "Approve and run online"
-      : message
-        ? "Accept and send DM"
-        : comment
-          ? "Accept and publish"
-          : "Accept result";
+    : message
+      ? "Accept and send DM"
+      : comment
+        ? "Accept and publish"
+        : "Accept result";
   return (
     <section className="trialReview" aria-label="Review first result">
       <h2>
-        {command
-          ? "Offline preview · " + (current.trialAnswer ? "Yes" : "No")
-          : current.agent === "notify"
-            ? "Review first notification"
-            : "First result · " + (current.trialAnswer ? "Yes" : "No")}
+        {current.agent === "notify"
+          ? "Review first notification"
+          : "First result · " + (current.trialAnswer ? "Yes" : "No")}
       </h2>
       <p>
-        {command
-          ? "The script ran without network access. Approving runs it again with network access. Only the new result determines the next step."
-          : condition
-            ? "Approving checks this rule again. The current pull request determines the next step."
-            : message
-              ? "Accepting sends this message to the person shown above."
-              : comment
-                ? "Accepting posts this review to GitHub and follows the recorded outcome."
-                : "Accepting continues the workflow with this result."}
+        {condition
+          ? "Approving checks this rule again. The current pull request determines the next step."
+          : message
+            ? "Accepting sends this message to the person shown above."
+            : comment
+              ? "Accepting posts this review to GitHub and follows the recorded outcome."
+              : "Accepting continues the workflow with this result."}
       </p>
       <p>
         Future runs of this step with the same settings will continue
@@ -95,8 +89,8 @@ export function TrialReview({
             {same.map((r) => (
               <li key={r.id}>
                 <button onClick={() => open(r.id)}>
-                  {r.repo} #{r.number} · {r.sha?.slice(0, 8)} ·{" "}
-                  {r.trialAnswer ? "Yes" : "No"}
+                  {r.repo} {r.number > 0 ? "#" + r.number : subject(r.number)} ·{" "}
+                  {r.sha?.slice(0, 8)} · {r.trialAnswer ? "Yes" : "No"}
                 </button>
               </li>
             ))}

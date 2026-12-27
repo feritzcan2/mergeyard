@@ -55,8 +55,8 @@ export async function assistantServer(t, github, fallback, env = {}) {
     MERGEYARD_ANTHROPIC_KEY: "private-model-key",
     MERGEYARD_GITHUB_TOKEN: "private-github-key",
     MERGEYARD_MODEL: "fixture",
-    ...env,
     MERGEYARD_FIXTURE_URL: "http://127.0.0.1:" + provider.address().port,
+    ...env,
   });
   const login = async (code) =>
     (await api.post("/api/v1/pair", { code })).headers

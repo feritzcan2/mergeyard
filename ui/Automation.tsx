@@ -1,7 +1,7 @@
 import { useEffect, useState } from "react";
 import type { PersonalAccount } from "./ModelChoice";
-import type { Graph } from "./Workflow";
-import { trialPlan } from "./WorkflowTrial";
+import type { Graph, Step } from "./Workflow";
+import { Stop } from "./Stop";
 
 type Project = {
   repo: string;
@@ -26,30 +26,48 @@ type Props = {
   ) => Promise<void>;
 };
 
+// The same steps that the server accepts for this Mac's account.
+const local = new Set<Step["agent"]>([
+  "read",
+  "write",
+  "command",
+  "dotnet",
+  "condition",
+  "parallel",
+  "approval",
+  "proposal",
+  "define",
+]);
 function localPlan(raw: string | null) {
   if (!raw) return;
   try {
     const graph = JSON.parse(raw) as Graph;
-    const steps = graph.steps.filter(
-      (s) =>
-        s.identity?.config.provider && s.identity.config.provider !== "server",
+    const provider = (s: Step) => s.identity?.config.provider ?? "server";
+    const reviews = graph.steps.filter((s) => s.agent === "read");
+    const coders = graph.steps.filter(
+      (s) => s.agent === "write" && provider(s) === "claude",
     );
-    if (!steps.length) return;
-    if (steps.some((s) => s.identity?.config.provider === "codex"))
-      return "ChatGPT via Codex supports manual trials here. Choose a Server API agent for automatic runs.";
-    const plan = trialPlan(graph);
+    if (reviews.every((s) => provider(s) === "server")) return;
+    if (reviews.some((s) => provider(s) === "codex"))
+      return "ChatGPT via Codex supports manual trials here. Choose a Claude Code or Server API agent for automatic runs.";
     if (
+      !(graph.entry || graph.slack) ||
       (Array.isArray(graph.merged) ? graph.merged.length : graph.merged) ||
-      plan.providers.size !== 1 ||
-      !plan.providers.has("claude") ||
-      plan.problems.length
+      reviews.some((s) => provider(s) !== "claude") ||
+      graph.steps.some((s) => s.publish || !local.has(s.agent))
     )
-      return "Local automation needs a read-only Claude Code workflow triggered by pull requests. Conditions, parallel branches and approvals are supported.";
+      return "Automation with your account needs a workflow of pull requests or Slack requests in which every review uses Claude Code. It can also change code, run commands, ask for approval and push. Published reviews, Slack messages, timers and external checks are not supported.";
+    const proposals = graph.steps.filter((s) => s.agent === "proposal");
     return {
-      models: [...new Set(steps.map((s) => s.identity!.config.model))].join(
-        ", ",
-      ),
-      count: steps.length,
+      models: [
+        ...new Set(
+          [...reviews, ...coders].map((s) => s.identity!.config.model),
+        ),
+      ].join(", "),
+      count: reviews.length,
+      coders: coders.length,
+      publishes: proposals.length > 0,
+      pushes: proposals.some((s) => s.pushToBranch),
     };
   } catch {
     return "Open the saved workflow to check its steps first.";
@@ -62,10 +80,11 @@ export function Automation({ project: p, busy, showFlow, send }: Props) {
   const [error, fail] = useState("");
   const [account, setAccount] = useState<PersonalAccount>();
   const [attempt, retry] = useState(0);
-  const local = localPlan(p.graph);
+  const plan = localPlan(p.graph);
   const [daily, limit] = useState(0);
-  const needsAccount = mode === "watch" && typeof local === "object";
-  const problem = mode === "watch" && typeof local === "string" ? local : "";
+  const starting = mode === "watch" || mode === "publish";
+  const needsAccount = starting && typeof plan === "object";
+  const problem = starting && typeof plan === "string" ? plan : "";
   useEffect(() => {
     if (!needsAccount) return;
     const controller = new AbortController();
@@ -84,13 +103,17 @@ export function Automation({ project: p, busy, showFlow, send }: Props) {
           );
         const { accounts }: { accounts: PersonalAccount[] } =
           await response.json();
-        const claude = accounts.find(
-          (a) =>
-            a.provider === "claude" && a.state === "connected" && a.identity,
-        );
-        if (!claude)
+        const claude = accounts.find((a) => a.provider === "claude");
+        if (claude?.state === "busy")
+          throw Error("Claude Code is in use. Check again shortly.");
+        // A failed check is not the same as a missing sign-in.
+        if (claude?.state === "unavailable")
           throw Error(
-            "Connect and confirm Claude Code under Connections on this Mac.",
+            "Cannot check Claude Code. " + (claude.problem ?? "Try again."),
+          );
+        if (claude?.state !== "connected" || !claude.identity)
+          throw Error(
+            "Connect and confirm Claude Code under Accounts on this Mac.",
           );
         if (!signal.aborted) setAccount(claude);
       } catch (e) {
@@ -115,6 +138,7 @@ export function Automation({ project: p, busy, showFlow, send }: Props) {
           version: p.workflow,
           identity: account!.identity,
           daily,
+          publish: mode === "publish",
         }
       : { repo: p.repo, watch: mode !== "off", publish: mode === "publish" };
     void send(
@@ -126,34 +150,46 @@ export function Automation({ project: p, busy, showFlow, send }: Props) {
     );
   }
   return (
-    <div className="projectLine automation">
-      <div>
-        <strong>Automation</strong>
-        <small>
+    <Stop
+      title="Automation"
+      tone={p.enabled ? "on" : "off"}
+      detail={
+        <>
           {p.workflow
             ? "Workflow v" + p.workflow
             : "Save a workflow to enable automatic runs."}
-          {!!p.localWatch && " · Claude Code on this Mac · Read only"}
+          {!!p.localWatch && " · Claude Code on this Mac"}
           {!!p.daily && " · Up to " + p.daily + " workflows/day"}
-        </small>
-      </div>
-      <div className="projectControls">
-        <button onClick={() => showFlow(p.repo)}>
-          {p.workflow ? "Open workflow" : "Describe workflow"}
-        </button>
-        <select
-          disabled={busy || (!p.workflow && !p.enabled)}
-          aria-label={"Automation for " + p.repo}
-          value={mode ?? saved}
-          onChange={(e) => select(e.target.value)}
-        >
-          <option value="off">Manual</option>
-          <option value="watch">Run workflow</option>
-          <option value="publish" disabled={!!local}>
-            Workflow + publication
-          </option>
-        </select>
-      </div>
+        </>
+      }
+      controls={
+        <>
+          {(!!p.workflow || !!p.enabled) && (
+            <select
+              disabled={busy}
+              aria-label={"Automation for " + p.repo}
+              value={mode ?? saved}
+              onChange={(e) => select(e.target.value)}
+            >
+              <option value="off">Manual</option>
+              <option value="watch">Run workflow</option>
+              <option
+                value="publish"
+                disabled={
+                  typeof plan === "string" ||
+                  (typeof plan === "object" && !plan.publishes)
+                }
+              >
+                Workflow + publication
+              </option>
+            </select>
+          )}
+          <button onClick={() => showFlow(p.repo)}>
+            {p.workflow ? "Open workflow" : "Describe workflow"}
+          </button>
+        </>
+      }
+    >
       {mode && (
         <div className="autoReview" role="group" aria-label="Review automation">
           {mode === "off" ? (
@@ -177,7 +213,14 @@ export function Automation({ project: p, busy, showFlow, send }: Props) {
                           .join(" · ")}
                       </b>
                       . Reviews can send pull requests and repository files to
-                      this account and use your plan. Nothing will be published.
+                      this account and use your plan.{" "}
+                      {plan.coders > 0 &&
+                        "Claude Code also changes code and runs commands in the project VM with your plan. "}
+                      {mode !== "publish"
+                        ? "Nothing will be published."
+                        : plan.pushes
+                          ? "Tested changes can be pushed to the pull request’s branch, as set in the project’s draft access."
+                          : "Tested changes can open draft PRs, as set in the project’s draft access."}
                     </>
                   ) : (
                     !error && "Checking Claude Code on this Mac…"
@@ -194,8 +237,13 @@ export function Automation({ project: p, busy, showFlow, send }: Props) {
               {needsAccount && account && (
                 <>
                   <p>
-                    {local.count} review {local.count === 1 ? "step" : "steps"}{" "}
-                    · {local.models}. Each review can use several calls. If the
+                    {plan.count} review {plan.count === 1 ? "step" : "steps"}
+                    {plan.coders > 0 &&
+                      " · " +
+                        plan.coders +
+                        " coding " +
+                        (plan.coders === 1 ? "step" : "steps")}{" "}
+                    · {plan.models}. Each step can use several calls. If the
                     account becomes unavailable, monitoring resumes with new
                     commits only.
                   </p>
@@ -238,10 +286,10 @@ export function Automation({ project: p, busy, showFlow, send }: Props) {
                 >
                   {mode === "off"
                     ? "Stop automation"
-                    : mode === "publish"
-                      ? "Enable publication"
-                      : needsAccount
-                        ? "Start with Claude Code"
+                    : needsAccount
+                      ? "Start with Claude Code"
+                      : mode === "publish"
+                        ? "Enable publication"
                         : "Start monitoring"}
                 </button>
               )
@@ -249,6 +297,6 @@ export function Automation({ project: p, busy, showFlow, send }: Props) {
           </div>
         </div>
       )}
-    </div>
+    </Stop>
   );
 }

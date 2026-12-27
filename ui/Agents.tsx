@@ -101,6 +101,8 @@ export function AgentEditor({
   const initial = original?.provider ?? "server";
   const [provider, setProvider] = useState<AgentProvider>(initial);
   const personal = provider !== "server";
+  // Codex can only review for now.
+  const writes = provider !== "codex";
   const [access, setAccess] = useState(
     original?.fullRepository
       ? "full"
@@ -124,7 +126,7 @@ export function AgentEditor({
             .map((x) => x.trim())
             .filter(Boolean)
             .map((x) => (x.endsWith("/") ? x : x + "/")),
-          ...(!personal && access === "full" ? { fullRepository: true } : {}),
+          ...(writes && access === "full" ? { fullRepository: true } : {}),
         };
         const name = read("name");
         send(
@@ -188,12 +190,8 @@ export function AgentEditor({
           placeholder="What should this agent know across tasks?"
         />
       </label>
-      {personal ? (
-        <small>
-          Read only. Use your connected account for manual trials. For Claude
-          Code reviews, you can also turn on read-only automation in Projects on
-          this Mac.
-        </small>
+      {!writes ? (
+        <small>Read only. Use your connected account for manual trials.</small>
       ) : (
         <>
           <label>
@@ -216,8 +214,9 @@ export function AgentEditor({
             </label>
           )}
           <small>
-            Project draft access still applies. The agent never receives the
-            GitHub token or the model key.
+            {personal
+              ? "Reviews use your account on this Mac. To write code, Claude Code runs with all its tools in the project VM and needs its own sign-in under Accounts. Project draft access still applies. The agent never receives the GitHub token."
+              : "Project draft access still applies. The agent never receives the GitHub token or the model key."}
           </small>
         </>
       )}

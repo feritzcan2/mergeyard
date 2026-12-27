@@ -162,6 +162,7 @@ pub(crate) struct Checks {
     models: Vec<(usize, String)>,
     count: usize,
     repo: Option<String>,
+    slack: Vec<(usize, crate::slack::Check)>,
 }
 
 impl Checks {
@@ -175,6 +176,11 @@ impl Checks {
             {
                 checks.models.push((checks.count, model.clone()));
             }
+            if let Change::Project { operation, .. } = &item.change
+                && let Some(check) = operation.slack_check()
+            {
+                checks.slack.push((checks.count, check.clone()));
+            }
             if let Change::CreateProject { name } = &item.change {
                 checks.repo = Some(name.clone());
             }
@@ -182,7 +188,8 @@ impl Checks {
         checks
     }
 
-    pub async fn verify(self) -> Result<Verification> {
+    /// Slack is only asked, and a channel only joined, for an approved group.
+    pub async fn verify(self, approved: bool) -> Result<Verification> {
         for (index, model) in self.models {
             agents::check_model(&model)
                 .await
@@ -192,12 +199,17 @@ impl Checks {
             Some(repo) => !crate::assistant::workspace::visible(&repo).await,
             None => false,
         };
-        Ok(Verification { unverified })
+        let mut names = Vec::new();
+        for (index, check) in self.slack.iter().filter(|_| approved) {
+            names.extend(check.run().await.map_err(|e| e.edit(*index, self.count))?);
+        }
+        Ok(Verification { unverified, names })
     }
 }
 
 pub(crate) struct Verification {
     unverified: bool,
+    pub(super) names: Vec<(String, String)>,
 }
 impl Verification {
     pub fn report(&self, impact: &mut Impact) {

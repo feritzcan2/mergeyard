@@ -1,0 +1,74 @@
+/* Server connections: the subscription rows, with a form that opens in place. */
+.conns {
+  border-top: 1px solid var(--line);
+}
+.conns ul {
+  border-bottom: 1px solid var(--line);
+}
+.conns li {
+  flex-wrap: wrap;
+}
+.conns .connForm {
+  display: block;
+  flex: 1 0 100%;
+  min-width: 0;
+  margin: 4px 0 6px;
+}
+/* A width limit on the form itself would let it sit beside the row's text. */
+.conns .connForm > * {
+  max-width: 560px;
+}
+.conns .connForm p {
+  margin: 4px 0 0;
+  font-size: 12px;
+  line-height: 18px;
+  color: var(--muted);
+  overflow-wrap: anywhere;
+}
+.conns .connForm p[role="alert"] {
+  margin-top: 12px;
+  color: var(--warn);
+}
+.conns .connForm code {
+  -webkit-user-select: all;
+  user-select: all;
+}
+.conns .connField {
+  margin-top: 12px;
+}
+.conns .connField label {
+  display: block;
+  margin-bottom: 4px;
+  font-size: 12px;
+}
+.conns .connField input,
+.conns .connField select {
+  display: block;
+  width: 100%;
+}
+.conns .connButtons {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 8px;
+  margin-top: 14px;
+}
+.conns .connButtons > span {
+  flex: 1;
+}
+.conns .connRemove {
+  margin-top: 14px;
+  padding-top: 10px;
+  border-top: 1px solid var(--line);
+}
+.conns .connRemove p {
+  color: var(--text);
+}
+@container (max-width: 460px) {
+  .conns li {
+    flex-wrap: nowrap;
+  }
+  .conns .connForm {
+    flex: none;
+    width: 100%;
+  }
+}

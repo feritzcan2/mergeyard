@@ -9,6 +9,7 @@ export const pages = [
   "Agents",
   "Health",
   "Slack",
+  "Accounts",
 ] as const;
 const aliases = new Map([
   ["work", 0],

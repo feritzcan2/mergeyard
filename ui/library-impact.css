@@ -162,6 +162,26 @@
   margin: 6px 0;
   line-height: 1.55;
 }
+.impact .impactFields {
+  margin: 8px 0 0;
+}
+.impact .impactFields > div + div {
+  margin-top: 8px;
+}
+.impact .impactFields dt {
+  color: var(--muted);
+  font-size: 12px;
+}
+.impact .impactFields dd {
+  margin: 0;
+  max-height: 160px;
+  overflow: auto;
+  overflow-wrap: anywhere;
+  white-space: pre-wrap;
+}
+.impact .impactFields del {
+  color: var(--muted);
+}
 .separateApprovals {
   width: 100%;
   padding-left: 10px;

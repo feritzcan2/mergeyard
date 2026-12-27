@@ -2,8 +2,9 @@ import { draftPaths, type ProjectAccess } from "./DraftPolicy";
 import { canDraft, config, describeAccess, type AgentRow } from "./Agents";
 import { describeAgentModel, type AgentModel } from "./ModelChoice";
 import { useMemo, useState, type ReactNode } from "react";
+import { settledAt, type Lane } from "./RequestLane";
 import "./workflow.css";
-import { WorkflowMap, type MapRun } from "./WorkflowMap";
+import { WorkflowMap, mergeTriggers, type MapRun } from "./WorkflowMap";
 import { WorkflowTrial } from "./WorkflowTrial";
 export type Profile = {
   canUndo?: number;
@@ -34,7 +35,8 @@ export type Step = {
     | "notify"
     | "proposal"
     | "deployment"
-    | "newrelic";
+    | "newrelic"
+    | "define";
   condition?: {
     mode: "all" | "any";
     rules: {
@@ -87,6 +89,8 @@ type MergeTrigger = { entry: string; branch: string };
 export type Graph = {
   merged?: MergeTrigger | MergeTrigger[];
   entry: string;
+  /** The define step where Slack requests begin. */
+  slack?: string;
   steps: Step[];
 };
 type Props = {
@@ -103,8 +107,7 @@ type Props = {
   onDiscuss: (step?: Step, trigger?: string) => void;
   assistantOpen: boolean;
   settings: () => void;
-  /** What starts outside the workflow and is shown above it. */
-  children?: ReactNode;
+  lane?: Lane;
 };
 export const kinds: Record<Step["agent"], string> = {
   read: "AI review · Analyze PR",
@@ -119,14 +122,62 @@ export const kinds: Record<Step["agent"], string> = {
   newrelic: "Check · New Relic",
   notify: "Notification · Slack DM to PR author",
   proposal: "Action · Open draft PR",
+  define: "Slack request · Agent defines the work",
 };
-export const kindOf = (step: Step) =>
-  step.pushToBranch ? "Action · Push to PR branch" : kinds[step.agent];
+/** The triggers whose runs can reach a step. */
+export type Serves = { pulls: boolean; requests: boolean };
+export function serves(graph: Graph, id: string): Serves {
+  const byId = new Map(graph.steps.map((s) => [s.id, s]));
+  function reaches(starts: (string | undefined)[]) {
+    const seen = new Set<string>();
+    const next: (string | null | undefined)[] = [...starts];
+    while (next.length) {
+      const at = next.pop();
+      const step = at && !seen.has(at) && byId.get(at);
+      if (!step) continue;
+      seen.add(step.id);
+      next.push(
+        step.yes,
+        step.no,
+        step.join,
+        step.retry?.target,
+        ...(step.branches ?? []),
+      );
+    }
+    return seen.has(id);
+  }
+  const requests = reaches([graph.slack]);
+  return {
+    requests,
+    pulls:
+      !requests ||
+      reaches([graph.entry, ...mergeTriggers(graph).map((m) => m.entry)]),
+  };
+}
+export const kindOf = (
+  step: Step,
+  { pulls, requests }: Serves = { pulls: true, requests: false },
+) =>
+  step.pushToBranch
+    ? "Action · Push to PR branch"
+    : step.agent === "read" && !pulls
+      ? "AI review · Analyze the change"
+      : step.agent === "notify" && requests
+        ? pulls
+          ? "Notification · Slack DM or request thread"
+          : "Notification · Slack thread"
+        : kinds[step.agent];
 /** Where a coding agent's copy of the code comes from. */
-export const startOf = (step: Step) =>
-  step.startFrom === "@target"
-    ? "The PR's target branch"
-    : step.startFrom || "The PR's own branch";
+export function startOf(
+  step: Step,
+  { pulls, requests }: Serves = { pulls: true, requests: false },
+) {
+  if (step.startFrom && step.startFrom !== "@target") return step.startFrom;
+  const own = step.startFrom ? "The PR's target branch" : "The PR's own branch";
+  const main = "The repository's default branch";
+  if (!pulls) return main;
+  return requests ? own + ". For a Slack request: the default branch" : own;
+}
 export function rulesText(step: Step, steps: Step[]) {
   if (!step.condition) return "";
   const { mode, rules } = step.condition;
@@ -212,7 +263,7 @@ export function Workflow({
   settings,
   onDiscuss,
   assistantOpen,
-  children,
+  lane,
 }: Props) {
   const graph = useMemo<Graph>(() => {
     try {
@@ -251,8 +302,23 @@ export function Workflow({
   /** What the step may read, run or publish, in plain sentences. */
   function access(step: Step): string[] {
     const actor = agentOf(step);
+    const { pulls, requests } = serves(graph, step.id);
+    if (settledAt(graph, step.id) === "gate")
+      return ["Decided in Slack, under the definition."];
     switch (step.agent) {
+      case "define":
+        return ["Cannot change code, run commands or edit this workflow."];
       case "read":
+        if (requests)
+          return [
+            (pulls ? "Reads the pull request diff, or the" : "Reads the") +
+              " definition of a Slack request and the change made for it. Runs no commands and changes no files.",
+            step.publish
+              ? "May post its report" +
+                (pulls ? " on the PR or" : "") +
+                " in the request’s thread when project publication is on."
+              : "Posts nothing.",
+          ];
         return [
           "Reads the pull request diff. Runs no commands and changes no files.",
           step.publish
@@ -265,7 +331,10 @@ export function Workflow({
           step.path
             ? "Can submit changes to " + step.path + " only."
             : "Can submit changes to every file that the project and the agent allow.",
-          "Has no access to the GitHub token or the model key. This step pushes nothing.",
+          (actor && config(actor).provider === "claude"
+            ? "Runs Claude Code with all its tools and your Claude subscription. Has no access to the GitHub token."
+            : "Has no access to the GitHub token or the model key.") +
+            " This step pushes nothing.",
           "Project draft access: " +
             (allowed === null
               ? "all files"
@@ -290,10 +359,18 @@ export function Workflow({
           "Starts each branch and waits for all of them without holding a runner.",
         ];
       case "approval":
-        return ["Decided by an administrator."];
+        return [
+          requests
+            ? "Decided by an administrator here, or by the channel’s approvers in the request’s thread."
+            : "Decided by an administrator.",
+        ];
       case "notify":
         return [
-          "Sends a Slack DM to the PR author when project publication is on.",
+          (pulls ? "Sends a Slack DM to the PR author" : "Writes") +
+            (requests
+              ? (pulls ? ", or writes" : "") + " in the request’s Slack thread"
+              : "") +
+            " when project publication is on.",
         ];
       case "proposal":
         if (step.pushToBranch)
@@ -321,9 +398,15 @@ export function Workflow({
   /** The step's settings as label and value rows; empty values are skipped. */
   function facts(step: Step, join?: string): [string, ReactNode][] {
     const actor = agentOf(step);
+    const reach = serves(graph, step.id);
+    const at = settledAt(graph, step.id);
     const ai = step.agent === "read" || step.agent === "write";
     const rows: [string, ReactNode][] = [
-      ["Step type", kindOf(step)],
+      [
+        "Step type",
+        at === "gate" ? "Human approval · In Slack" : kindOf(step, reach),
+      ],
+      ...((at && lane?.facts(at)) || []),
       ...stepFacts(step, graph.steps, join),
       ["Yes when", step.condition && <p>{rulesText(step, graph.steps)}</p>],
       [
@@ -347,7 +430,7 @@ export function Workflow({
               ? "Unavailable agent"
               : "Not chosen"),
       ],
-      ["Starts from", step.agent === "write" && startOf(step)],
+      ["Starts from", step.agent === "write" && startOf(step, reach)],
       [
         "Only file",
         step.agent === "write" && step.path && <code>{step.path}</code>,
@@ -467,20 +550,35 @@ export function Workflow({
           <button onClick={() => onDiscuss(step, trigger)}>
             Discuss this step
           </button>
+          {lane && settledAt(graph, step.id) && (
+            <>
+              <button onClick={lane.open}>Open Requests</button>
+              <button onClick={lane.settings}>Slack settings</button>
+            </>
+          )}
         </div>
       </div>
     );
   }
+  const pulls = !!graph.entry || mergeTriggers(graph).length > 0;
+  const gate = graph.steps.find((s) => settledAt(graph, s.id) === "gate");
+  const define = graph.steps.find((s) => s.id === graph.slack);
+  const follows = gate ? gate.yes || gate.no : define?.yes;
   return (
     <section className="wf">
       <div className="wfHead">
         <div>
           <small>
             {p.workflow ? "v" + p.workflow : "No workflow"} ·{" "}
-            {p.enabled ? "Watching pull requests" : "Automation off"}
+            {!p.enabled
+              ? "Automation off"
+              : pulls
+                ? "Watching pull requests"
+                : "Automation on"}
           </small>
         </div>
-        {p.workflow > 0 && graph.steps.length > 0 && (
+        {!!p.enabled && <CheckGitHub key={p.repo} repo={p.repo} />}
+        {p.workflow > 0 && pulls && (
           <WorkflowTrial
             key={p.workflow}
             repo={p.repo}
@@ -491,21 +589,7 @@ export function Workflow({
         )}
         <button onClick={settings}>Project settings</button>
       </div>
-      {children}
-      {!graph.steps.length ? (
-        <div className="wfBlank">
-          <h3>No workflow yet</h3>
-          <p>
-            Tell the Assistant when this project’s workflow should start and
-            what it should check. You review every change before it is saved.
-          </p>
-          {!assistantOpen && (
-            <button className="primary" onClick={() => onDiscuss()}>
-              Describe your workflow
-            </button>
-          )}
-        </div>
-      ) : (
+      {graph.steps.length > 0 && (
         <WorkflowMap
           graph={graph}
           version={p.workflow}
@@ -513,9 +597,71 @@ export function Workflow({
           denied={denied}
           detail={detail}
           selectRun={select}
+          lane={lane}
+          held={follows && !p.enabled ? "Automation is off" : ""}
         />
       )}
+      {!p.workflow && (
+        <div className="wfBlank">
+          <h3>No workflow yet</h3>
+          <p>
+            {graph.slack
+              ? "An approved request ends here. Tell the Assistant which steps should follow it, or what to check on pull requests."
+              : "Tell the Assistant when this project’s workflow should start and what it should check."}{" "}
+            You review every change before it is saved.
+          </p>
+          {!assistantOpen && (
+            <button className="primary" onClick={() => onDiscuss()}>
+              Describe your workflow
+            </button>
+          )}
+        </div>
+      )}
     </section>
+  );
+}
+
+/** Looks for new pull requests and commits without waiting for the next scan. */
+function CheckGitHub({ repo }: { repo: string }) {
+  const [busy, setBusy] = useState(false);
+  const [note, setNote] = useState("");
+  const [failed, setFailed] = useState(false);
+  async function check() {
+    setBusy(true);
+    setNote("");
+    setFailed(false);
+    try {
+      const response = await fetch("/api/v1/projects/scan", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ repo }),
+      });
+      const result = await response.json().catch(() => ({}));
+      if (!response.ok || result.error)
+        throw Error(result.error || "Cannot check GitHub. Try again.");
+      setNote(
+        result.started
+          ? "Started " +
+              result.started +
+              (result.started === 1 ? " new run." : " new runs.")
+          : result.first
+            ? "Open pull requests recorded. Their next commit starts a run."
+            : "No new commits.",
+      );
+    } catch (e) {
+      setFailed(true);
+      setNote((e as Error).message);
+    } finally {
+      setBusy(false);
+    }
+  }
+  return (
+    <>
+      {note && <small role={failed ? "alert" : "status"}>{note}</small>}
+      <button disabled={busy} onClick={() => void check()}>
+        {busy ? "Checking…" : "Check GitHub"}
+      </button>
+    </>
   );
 }
 

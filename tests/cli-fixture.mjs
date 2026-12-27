@@ -60,7 +60,27 @@ const note = (data) =>
     JSON.stringify({ provider, ...data }) + "\n",
   );
 const respond = (v) => console.log(JSON.stringify(v));
-let instructions, model;
+let instructions, model, session, resumed;
+// Like the real programs, keep a session under the config directory.
+const record = () =>
+  provider === "claude"
+    ? join(
+        config,
+        "projects",
+        process.cwd().replace(/\W/g, "-"),
+        session + ".jsonl",
+      )
+    : join(config, "sessions/2026/01/02", `rollout-x-${session}.jsonl`);
+function open(id, existing) {
+  session = id;
+  resumed = existing;
+  assert.equal(fs.existsSync(record()), existing);
+}
+const keep = (input) => {
+  if (!session) return;
+  fs.mkdirSync(dirname(record()), { recursive: true });
+  fs.appendFileSync(record(), JSON.stringify({ input }) + "\n");
+};
 // The turn's own home is writable. Everything outside the test profile,
 // including other simulated terminal sessions, stays inaccessible.
 async function answer(input) {
@@ -87,9 +107,10 @@ async function answer(input) {
   const turns = join(config, "turns");
   if (fs.existsSync(turns)) {
     const first = JSON.parse(fs.readFileSync(turns, "utf8").split("\n")[0]);
-    assert.throws(() => fs.readFileSync(join(first.work, "private-turn")), {
-      code: /EPERM|ENOENT/,
-    });
+    if (first.work !== process.cwd())
+      assert.throws(() => fs.readFileSync(join(first.work, "private-turn")), {
+        code: /EPERM|ENOENT/,
+      });
   }
   const marker = join(root, "." + provider, "test-session");
   assert.throws(() => fs.readFileSync(marker), { code: "EPERM" });
@@ -114,9 +135,13 @@ async function answer(input) {
       model,
       instructions,
       input,
+      session,
+      resumed,
     }) + "\n",
   );
-  if (model === "slow") await new Promise(() => setInterval(() => {}, 1000));
+  keep(input);
+  if (model === "slow" || input.startsWith("Hang\n"))
+    await new Promise(() => setInterval(() => {}, 1000));
   if (input.startsWith("Read application status\n\nUNTRUSTED_DATA_JSON\n")) {
     const data = JSON.parse(input.split("\n\nUNTRUSTED_DATA_JSON\n")[1]);
     if (!data.results.length)
@@ -129,6 +154,16 @@ async function answer(input) {
     const response = fs.readFileSync(modefile, "utf8");
     if (response.startsWith("reply:")) return response.slice(6);
   }
+  // The first answer has an unknown field, the next one follows the format.
+  if (input.startsWith("Repair: ") && !input.includes('"rejected"'))
+    return JSON.stringify({
+      reply: "Plan",
+      actions: [{ kind: "agent", mode: "create", name: "A", rights: "all" }],
+    });
+  if (input.startsWith("Repair: "))
+    return JSON.stringify({
+      reply: input.match(/"reason":"[^"]*/)[0].slice('"reason":"'.length),
+    });
   if (input.startsWith("Suggest: "))
     return input
       .split("\n\nUNTRUSTED_DATA_JSON\n")[0]
@@ -139,7 +174,17 @@ async function answer(input) {
   return JSON.stringify({ reply: "Reply via " + provider });
 }
 
-if (args.includes("--version")) {
+if (args.includes("setup-token")) {
+  assert(process.stdout.isTTY);
+  assert.equal(process.stdout.columns, 500);
+  assert.deepEqual(fs.readdirSync(config), []);
+  const slow = fs.existsSync(join(root, "slow-token"));
+  note({ type: "coding sign-in", pid: process.pid, slow });
+  fs.writeFileSync(join(config, "setup-trace"), "");
+  if (slow) await new Promise((r) => setTimeout(r, 60000));
+  if (fs.existsSync(join(root, "deny-token"))) process.exit(1);
+  console.log("\x1b[33msk-ant-oat01-" + "fixture_".repeat(12) + "\x1b[39m");
+} else if (args.includes("--version")) {
   if (mode === "old") console.log("0.0.1");
   else
     console.log(
@@ -173,7 +218,6 @@ if (args.includes("--version")) {
 } else if (provider === "claude" && args.includes("--print")) {
   for (const flag of [
     "--safe-mode",
-    "--no-session-persistence",
     "--strict-mcp-config",
     "--disable-slash-commands",
     "--no-chrome",
@@ -182,6 +226,11 @@ if (args.includes("--version")) {
   assert.equal(args[args.indexOf("--tools") + 1], "");
   assert.equal(args[args.indexOf("--permission-mode") + 1], "dontAsk");
   assert.equal(args[args.indexOf("--max-turns") + 1], "1");
+  const flags = ["--no-session-persistence", "--session-id", "--resume"];
+  const [flag, ...others] = flags.filter((name) => args.includes(name));
+  assert(flag && !others.length);
+  if (flag !== flags[0])
+    open(args[args.indexOf(flag) + 1], flag === "--resume");
   const file = args[args.indexOf("--system-prompt-file") + 1];
   assert.equal(fs.statSync(file).mode & 0o777, 0o600);
   instructions = fs.readFileSync(file, "utf8");
@@ -273,9 +322,16 @@ if (args.includes("--version")) {
             }
           : null,
       };
-    } else if (method === "thread/start") {
+    } else if (method === "thread/delete") {
+      session = params.threadId;
+      fs.rmSync(record());
+      result = {};
+    } else if (method === "thread/start" || method === "thread/resume") {
       assert.equal(params.cwd, process.cwd());
-      assert.equal(params.ephemeral, true);
+      if (method === "thread/resume") {
+        assert.equal(params.excludeTurns, true);
+        open(params.threadId, true);
+      } else if (!params.ephemeral) open(crypto.randomUUID(), false);
       assert.equal(params.approvalPolicy, "never");
       assert.equal(params.sandbox, "read-only");
       assert(args.includes('web_search="disabled"'));
@@ -283,7 +339,7 @@ if (args.includes("--version")) {
       instructions = params.baseInstructions;
       model = params.model ?? "default";
       result = {
-        thread: { id: "t", ephemeral: true },
+        thread: { id: session ?? "t", ephemeral: !session },
         modelProvider: "openai",
         model,
         sandbox: { type: "readOnly", networkAccess: false },
@@ -291,14 +347,17 @@ if (args.includes("--version")) {
         cwd: process.cwd(),
       };
     } else if (method === "turn/start") {
-      assert.equal(params.threadId, "t");
+      assert.equal(params.threadId, session ?? "t");
       assert.equal(params.input.length, 1);
       assert.equal(params.input[0].type, "text");
       const text = await answer(params.input[0].text);
       const turn = { id: "z", status: "completed", error: null, items: [] };
       respond({ id, result: { turn: { id: "z" } } });
       const emit = (method, values) =>
-        respond({ method, params: { threadId: "t", turnId: "z", ...values } });
+        respond({
+          method,
+          params: { threadId: session ?? "t", turnId: "z", ...values },
+        });
       if (model === "tool")
         emit("item/started", { item: { type: "commandExecution" } });
       if (model === "denial")

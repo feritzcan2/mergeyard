@@ -52,7 +52,7 @@ test("P23A · sign-in, cancel, account choice, reload and disconnect", async (t)
   assert.equal((await api.get("claude")).state, "confirm");
   await button("Use this account" + claude).click();
   await button("Use this account" + claude).waitFor({ state: "detached" });
-  await button("Connections").click();
+  await button("Accounts").click();
   await button("Sign in" + codex).click();
   await button("Use this account" + codex).waitFor();
   await page.screenshot({ path: "target/subscriptions-review.png" });
@@ -340,7 +340,9 @@ test("Assistant · a personal Claude follow-up proposes an Agent and a workflow 
   assert.equal(msg, "yap");
   const data = JSON.parse(raw);
   assert.equal(data.newAgentProvider, "claude");
-  assert.equal(data.history[0].message, "Kod incelemesi için ne önerirsin?");
+  assert.equal(data.history, undefined);
+  assert.equal(calls[1].session, calls[0].session);
+  assert.ok(calls[1].resumed);
   assert.ok(!raw.includes(identity));
   assert.equal((await api.snapshot()).agents.length, 0);
   await dialog.getByRole("checkbox").check();

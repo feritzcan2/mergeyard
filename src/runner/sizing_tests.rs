@@ -94,23 +94,53 @@ fn first_measurement_is_per_step_and_heavy_jobs_cannot_be_bypassed() {
 }
 
 #[test]
-fn previews_and_rewritten_scripts_need_separate_measurements() {
+fn rewritten_scripts_need_separate_measurements() {
     let store = queue();
-    for (version, automatic, expected, isolated) in [
-        (1, false, 6144, true),
-        (1, true, 6144, false),
-        (2, true, 2048, false),
-        (3, true, 6144, false),
-        (1, false, 2048, true),
+    for (version, automatic, expected) in [
+        (1, false, 6144),
+        (1, true, 2048),
+        (2, true, 2048),
+        (3, true, 6144),
+        (1, false, 2048),
     ] {
         push(&store, version, "s", automatic);
         let task = reserve(&store).unwrap();
-        assert_eq!(
-            (task.budget.memory, task.isolated_trial),
-            (expected, isolated)
-        );
+        assert_eq!(task.budget.memory, expected);
         store.release(&task, Some(500)).unwrap();
     }
+}
+
+#[test]
+fn an_earlier_offline_result_runs_again_once_after_the_update() {
+    let store = queue();
+    let id = push(&store, 1, "s", true);
+    let path = std::env::temp_dir().join(format!("mergeyard-{}.db", uuid::Uuid::new_v4()));
+    store
+        .0
+        .lock()
+        .unwrap()
+        .execute_batch(&format!(
+            "UPDATE runs SET state='Trial ready',result='offline';
+             DELETE FROM runner_metrics WHERE name='online-commands';
+             VACUUM INTO '{}';",
+            path.display()
+        ))
+        .unwrap();
+    let state = |held: bool| -> String {
+        let store = Store::init(rusqlite::Connection::open(&path).unwrap()).unwrap();
+        let db = store.0.lock().unwrap();
+        let state = db
+            .query_row("SELECT state FROM runs WHERE id=?", [id], |r| r.get(0))
+            .unwrap();
+        if held {
+            db.execute("UPDATE runs SET state='Trial ready' WHERE id=?", [id])
+                .unwrap();
+        }
+        state
+    };
+    assert_eq!(state(true), "Queued");
+    assert_eq!(state(false), "Trial ready");
+    std::fs::remove_file(&path).unwrap();
 }
 
 #[test]

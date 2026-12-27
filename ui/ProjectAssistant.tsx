@@ -2,6 +2,7 @@ import { Markdown } from "./Markdown";
 import { useEffect, useId, useRef, useState } from "react";
 import "./project-assistant.css";
 import type { ModelSource } from "./ModelChoice";
+import { slackLabel } from "./AssistantSummary";
 
 import {
   SeparateApprovals,
@@ -22,6 +23,7 @@ export type AssistantResult = {
   reply: string;
   thread: string;
   preview?: AssistantPlan;
+  history?: { message: string; reply: string }[];
 };
 type Line = { from: "you" | "assistant" | "note"; text: string };
 
@@ -78,6 +80,8 @@ function describe({ change, impact }: ChangeDetail): string {
         return "Cancel run #" + op.id;
       case "retryRun":
         return "Retry run #" + op.id;
+      default:
+        return slackLabel(op) ?? "Project settings";
     }
   }
   return (change.kind === "agent" ? "Agent · " : "Saved step · ") + change.name;
@@ -188,6 +192,8 @@ export function ProjectAssistant({
       repo.split("/").map(encodeURIComponent).join("/") +
       "/assistant";
   const [restoring, restore] = useState(true);
+  // Sending without the saved thread would replace that conversation.
+  const [unknown, setUnknown] = useState(false);
   const turn = useRef<string | undefined>(undefined);
   const mounted = useRef(true);
   const log = useRef<HTMLDivElement>(null);
@@ -240,6 +246,16 @@ export function ProjectAssistant({
       if (space) setContinuations(saved.continuations ?? []);
       const previous = saved.preview;
       setThread(saved.thread);
+      setUnknown(false);
+      // Keep local notes unless another conversation took over.
+      const history = saved.history ?? [];
+      if (history.length && saved.thread !== thread)
+        setLines(
+          history.flatMap(({ message, reply }): Line[] => [
+            { from: "you", text: message },
+            { from: "assistant", text: reply },
+          ]),
+        );
       if (stopped && (!previous || previous.id === plan?.id))
         setLines((all) => [...all, { from: "note", text: "Stopped." }]);
       if (previous?.repo === repo && typeof previous.id === "string") {
@@ -258,10 +274,12 @@ export function ProjectAssistant({
         setPlan(undefined);
       }
     } catch {
-      if (!controller.signal.aborted && mounted.current)
+      if (!controller.signal.aborted && mounted.current) {
+        setUnknown(!thread);
         setError(
           "Could not check the pending suggestion. Reopen this project to reconnect.",
         );
+      }
     } finally {
       if (mounted.current && request.current === controller) {
         request.current = undefined;
@@ -271,7 +289,15 @@ export function ProjectAssistant({
   }
   async function send() {
     const message = text.trim();
-    if (!message || restoring || pending || reviewing || !source.ready) return;
+    if (
+      !message ||
+      restoring ||
+      unknown ||
+      pending ||
+      reviewing ||
+      !source.ready
+    )
+      return;
     request.current?.abort();
     const controller = new AbortController();
     request.current = controller;
@@ -671,11 +697,13 @@ export function ProjectAssistant({
               message, recent chat and relevant app data. Omit secrets.
             </summary>
             <p>
-              Up to six recent exchanges from this device and scope can be
-              shared for 30 minutes. The assistant can read filtered details
+              MergeYard keeps the last 100 exchanges for this device and scope
+              until 30 days pass without a new one. A subscription program
+              continues its own saved session. Otherwise up to six recent
+              exchanges are shared. The assistant can read filtered details
               about your project, workflow, draft, selected step or run, and
               request related agents, saved steps, results and problems. New
-              chat clears the conversation for this scope.
+              chat deletes the conversation for this scope.
             </p>
           </details>
           {pending ? (
@@ -685,7 +713,13 @@ export function ProjectAssistant({
           ) : (
             <button
               className="primary"
-              disabled={!text.trim() || reviewing || restoring || !source.ready}
+              disabled={
+                !text.trim() ||
+                reviewing ||
+                restoring ||
+                unknown ||
+                !source.ready
+              }
             >
               Send
             </button>

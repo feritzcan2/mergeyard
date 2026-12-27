@@ -1,5 +1,6 @@
 //! Interactive, local subscription programs. MergeYard never reads a token.
 //! Only the installed CLI may write or discard its own sign-in.
+mod token;
 mod turn;
 use super::{TOOL_PATH, home};
 use serde::{Deserialize, Serialize};
@@ -14,6 +15,7 @@ use tokio::{
     io::{AsyncBufReadExt, AsyncReadExt, AsyncWriteExt, BufReader},
     process::{Child, ChildStdout, Command},
 };
+pub use turn::Session;
 
 #[derive(Debug, Clone, Copy, Hash, Eq, PartialEq, Deserialize, Serialize)]
 #[serde(rename_all = "lowercase")]
@@ -494,7 +496,9 @@ pub fn profiles() -> Vec<(String, Provider)> {
 struct Work(PathBuf);
 impl Work {
     fn new(root: &Path) -> Result<Self> {
-        let dir = root.join(uuid::Uuid::new_v4().to_string());
+        Self::at(root.join(uuid::Uuid::new_v4().to_string()))
+    }
+    fn at(dir: PathBuf) -> Result<Self> {
         fs::DirBuilder::new()
             .mode(0o700)
             .create(&dir)

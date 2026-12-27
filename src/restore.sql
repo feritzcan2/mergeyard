@@ -3,6 +3,12 @@
 DROP TRIGGER IF EXISTS revoke_local_watch;
 DROP TRIGGER IF EXISTS stop_local_watch;
 DROP TABLE IF EXISTS local_watches;
+-- Conversations belong to a device and to a sign-in of the old installation.
+DROP TRIGGER IF EXISTS forget_chats;
+DROP TABLE IF EXISTS assistant_messages;
+DROP TABLE IF EXISTS assistant_chats;
+DROP TABLE IF EXISTS slack_agents;
+DROP TABLE IF EXISTS slack_code;
 DROP TABLE IF EXISTS desktop;
 -- A manual PR trial is scoped to the initiating device and account selection.
 DROP TRIGGER IF EXISTS cancel_manual_chains;
@@ -35,6 +41,10 @@ DELETE FROM responders;
 DELETE FROM slack_status;
 UPDATE replies SET refresh=-1;
 UPDATE requests SET state='Uncertain' WHERE state IN ('Sending','Resend');
+-- Older backups have no work of Slack requests. Nothing continues by itself.
+CREATE TABLE IF NOT EXISTS request_work(request INTEGER PRIMARY KEY,answer INTEGER NOT NULL,state TEXT NOT NULL);
+UPDATE request_work SET state='Blocked' WHERE state='Pending';
+DROP TABLE IF EXISTS request_notes;
 
 -- Host resources and active leases are not part of a database snapshot.
 DELETE FROM reservations;

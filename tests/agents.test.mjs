@@ -423,7 +423,7 @@ test("a full repository agent needs no path, and project settings still decide",
   await create("Both", { fullRepository: true, draftPaths: ["src/"] }, 400);
   await create(
     "Personal",
-    { fullRepository: true, provider: "claude", model: "default" },
+    { fullRepository: true, provider: "codex", model: "default" },
     400,
   );
   await create("Reader", {});

@@ -1,4 +1,5 @@
 import { useMemo } from "react";
+import { subject } from "./RunChain";
 import "./run-list.css";
 
 export type ListRun = {
@@ -142,10 +143,11 @@ export function RunList({ runs, projects, current, open }: Props) {
                 </time>
                 <span className="runWho">{who}</span>
                 <span className="runTitle">
-                  {r.title || r.repo + " #" + r.number}
+                  {r.title || [r.repo, subject(r.number)].join(" ").trim()}
                 </span>
                 <span className="runWhere">
-                  {r.repo} {r.number > 0 ? "#" + r.number : ""} · {work}
+                  {r.repo} {r.number > 0 ? "#" + r.number : subject(r.number)} ·{" "}
+                  {work}
                 </span>
                 <span className={"runResult " + r.state}>
                   {r.answer === null ? r.state : r.answer ? "Yes" : "No"}

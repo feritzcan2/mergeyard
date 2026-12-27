@@ -34,6 +34,14 @@ trait Machine: Send + Sync + 'static {
         args: &[&str],
         input: Vec<u8>,
     ) -> impl Future<Output = Result<(i32, String), String>> + Send;
+    /// Hands over each output line as it arrives. An error from `line` stops
+    /// the transport. Returns the exit status and the end of stderr.
+    fn stream(
+        name: &str,
+        args: &[&str],
+        input: Vec<u8>,
+        line: &mut (dyn FnMut(&str) -> Result<(), String> + Send),
+    ) -> impl Future<Output = Result<(i32, String), String>> + Send;
     /// A complete, possibly large result.
     fn fetch(
         name: &str,
@@ -82,7 +90,6 @@ struct Task {
     budget: Budget,
     step: Option<crate::workflow::Step>,
     profile: String,
-    isolated_trial: bool,
 }
 
 const DOCKER_WAIT: &str =
@@ -292,16 +299,6 @@ impl Store {
             return Ok(None);
         }
         let step = Self::step_in(&tx, job.id)?;
-        // A network-isolated command preview cannot size the live command.
-        let isolated_trial = step
-            .as_ref()
-            .is_some_and(|s| s.agent == crate::workflow::StepKind::Command)
-            && tx.query_row(
-                "SELECT NOT EXISTS(SELECT 1 FROM automatic WHERE run=?1)
-                   OR EXISTS(SELECT 1 FROM first_trials WHERE run=?1 AND accepted IS NULL)",
-                [job.id],
-                |r| r.get::<_, bool>(0),
-            )?;
         // Keep the learning boundary at the project VM and step. Display
         // text, permissions, routing and provider settings never run here.
         let profile = match &step {
@@ -316,7 +313,8 @@ impl Store {
                         s.path,
                         script,
                         s.exclusive,
-                        isolated_trial
+                        // Keeps the sizes measured by earlier versions.
+                        false
                     ])
                     .to_string(),
                 )
@@ -334,7 +332,9 @@ impl Store {
             Some(s) if s.agent == crate::workflow::StepKind::Write && peak == 0 => 1024,
             _ => peak,
         };
-        let budget = limits.job(peak, setup || docker || exclusive);
+        // Claude Code may use root and Docker at any time in its own tools.
+        let claude = step.as_ref().is_some_and(|s| s.runs_claude());
+        let budget = limits.job(peak, setup || docker || exclusive || claude);
         if !limits.available(&active, budget, max) {
             let reason = if budget.exclusive || active.iter().any(|b| b.exclusive) {
                 "Waiting for exclusive runner access".to_string()
@@ -369,7 +369,6 @@ impl Store {
             budget,
             step,
             profile,
-            isolated_trial,
             vm: vm.to_owned(),
         }))
     }
@@ -518,8 +517,14 @@ async fn revision(db: &Store, job: &Job) -> Result<(String, Client, String), Str
             req
         }
     };
+    let request = db
+        .request_subject(job)
+        .map_err(|_| "Cannot read the Slack request")?;
     let mut retries = 0;
     let pr = loop {
+        if let Some(subject) = &request {
+            break subject.clone();
+        }
         match read(
             get(format!("{github}/repos/{}/pulls/{}", job.repo, job.number))
                 .timeout(Duration::from_secs(15)),
@@ -684,7 +689,14 @@ async fn execute<M: Machine>(
         return linux::setup::<M>(name).await.map(|out| (out, true));
     }
     linux::disk::<M>(name).await?;
-    db.progress(id, "Fetching the pull request commit")?;
+    db.progress(
+        id,
+        if t.job.request().is_some() {
+            "Fetching the starting commit"
+        } else {
+            "Fetching the pull request commit"
+        },
+    )?;
     let (sha, mut input) = archive(db, t).await?;
     let pinned = db.0.lock()
         .unwrap()
@@ -760,10 +772,7 @@ async fn execute<M: Machine>(
             .map_err(|_| "Cannot record Docker outage")?;
         return Err(DOCKER_WAIT.into());
     }
-    let (code, out) = unit
-        .execute::<M>(&target, t.isolated_trial, input)
-        .await
-        .map_err(redact)?;
+    let (code, out) = unit.execute::<M>(&target, input).await.map_err(redact)?;
     // A long-running check may have raced a push. Re-read before any
     // decision or draft can enter the next step.
     if step.is_some() && matches!(code, 0 | 10) {
@@ -1130,6 +1139,14 @@ mod machine_tests {
         }
         async fn fetch(_: &str, _: &[&str]) -> Result<(i32, String), String> {
             Err("Nothing to read".into())
+        }
+        async fn stream(
+            _: &str,
+            _: &[&str],
+            _: Vec<u8>,
+            _: &mut (dyn FnMut(&str) -> Result<(), String> + Send),
+        ) -> Result<(i32, String), String> {
+            Err("Nothing to follow".into())
         }
         async fn expose(_: &str, _: u16) -> Result<(), String> {
             Err("No tunnel".into())

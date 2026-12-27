@@ -2,7 +2,14 @@ import { mergeTriggers, WorkflowMap } from "./WorkflowMap";
 import { describeAgentModel } from "./ModelChoice";
 import type { Impact } from "./LibraryImpact";
 import type { SubflowChange } from "./Shared";
-import { rulesText, kindOf, startOf, type Graph, type Step } from "./Workflow";
+import {
+  rulesText,
+  kindOf,
+  serves,
+  startOf,
+  type Graph,
+  type Step,
+} from "./Workflow";
 
 type Operation =
   | { type: "automation"; watch: boolean; publish: boolean }
@@ -10,6 +17,9 @@ type Operation =
   | { type: "runnerLimit"; max: number }
   | { type: "assignment"; number: number; question: string }
   | { type: "stepTrial"; number: number; step: string }
+  | { type: "slackChannel" | "removeSlackChannel"; name: string }
+  | { type: "slackRecipient"; github: string }
+  | { type: "retryRequest"; id: number }
   | { type: "cancelRun" | "retryRun"; id: number };
 
 export type AssistantChange =
@@ -58,7 +68,7 @@ function destinations(steps: Step[], subflow: boolean) {
             : "End";
     if (["notify", "proposal"].includes(step.agent) && !join)
       return "Ends here";
-    if (["wait", "notify", "proposal"].includes(step.agent))
+    if (["wait", "define", "notify", "proposal"].includes(step.agent))
       return "Next → " + next(step.yes);
     if (!step.yes && !step.no)
       return join
@@ -69,6 +79,38 @@ function destinations(steps: Step[], subflow: boolean) {
     return "Yes → " + next(step.yes) + " · No → " + next(step.no);
   }
   return { name, routes };
+}
+
+export function slackLabel(op: Operation) {
+  switch (op.type) {
+    case "slackChannel":
+      return "Slack channel · " + op.name;
+    case "removeSlackChannel":
+      return "Remove Slack channel · " + op.name;
+    case "slackRecipient":
+      return "Slack recipient · " + op.github;
+    case "retryRequest":
+      return "Retry Slack request #" + op.id;
+  }
+}
+
+function Fields({ fields = [] }: Pick<Impact, "fields">) {
+  if (!fields.length) return null;
+  return (
+    <dl className="impactFields">
+      {fields.map(({ label, before, after }) => (
+        <div key={label}>
+          <dt>{label}</dt>
+          {before && (
+            <dd>
+              <del>{before}</del>
+            </dd>
+          )}
+          <dd>{after}</dd>
+        </div>
+      ))}
+    </dl>
+  );
 }
 
 function ProjectAction({
@@ -102,6 +144,11 @@ function ProjectAction({
           ))}
         </>
       );
+    case "slackChannel":
+    case "removeSlackChannel":
+    case "slackRecipient":
+    case "retryRequest":
+      return <b>{slackLabel(op)}</b>;
     case "setupRunner":
       return <b>Set up the project runner</b>;
     case "runnerLimit":
@@ -159,7 +206,12 @@ export function AssistantSummary({
   agentOf: (id: string) => Step["identity"];
 }) {
   if (change.kind === "project")
-    return <ProjectAction op={change.operation} lists={impact.lists} />;
+    return (
+      <>
+        <ProjectAction op={change.operation} lists={impact.lists} />
+        <Fields fields={impact.fields} />
+      </>
+    );
   if (!change.flow)
     return (
       <p>
@@ -167,7 +219,8 @@ export function AssistantSummary({
         original settings.
       </p>
     );
-  const { entry } = change.flow;
+  const { flow } = change;
+  const { entry } = flow;
   const steps = change.flow.steps.map((step) =>
     !step.identity && step.actor
       ? { ...step, identity: agentOf(step.actor) }
@@ -179,7 +232,7 @@ export function AssistantSummary({
       <strong>
         {i + 1}. {s.name}
       </strong>
-      <small>{kindOf(s)}</small>
+      <small>{kindOf(s, serves(flow, s.id))}</small>
       {s.condition && <pre>{rulesText(s, steps)}</pre>}
       {s.identity && (
         <p>
@@ -199,7 +252,10 @@ export function AssistantSummary({
       )}
       {s.instructions && <pre>{s.instructions}</pre>}
       {s.criteria && <p>Yes when · {s.criteria}</p>}
-      {s.startFrom && <p>Starts from · {startOf(s)}</p>}
+      {(s.startFrom ||
+        (s.agent === "write" && serves(flow, s.id).requests)) && (
+        <p>Starts from · {startOf(s, serves(flow, s.id))}</p>
+      )}
       {s.path && <p>Source · {s.path}</p>}
       {s.project && <p>Test project · {s.project}</p>}
       {s.delayMinutes && (
@@ -226,7 +282,10 @@ export function AssistantSummary({
         </p>
       )}
       {s.exclusive && <p>Uses the whole runner</p>}
-      {s.publish && <p>May post a GitHub review</p>}
+      {s.publish && serves(flow, s.id).pulls && <p>May post a GitHub review</p>}
+      {s.publish && serves(flow, s.id).requests && (
+        <p>May post its report in the request’s Slack thread</p>
+      )}
       {s.retry && (
         <p>
           On No, retry via {name(s.retry.target)} up to {s.retry.limit}×
@@ -278,6 +337,7 @@ export function AssistantSummary({
   return (
     <>
       <b>Proposed workflow v{change.version + 1}</b>
+      {flow.slack && <p>Slack request · {name(flow.slack)}</p>}
       <p>Pull request · {entry ? name(entry) : "Off"}</p>
       {merges.length === 0 ? (
         <p>After merge · Off</p>

@@ -153,10 +153,10 @@ fn replay(
     }
 }
 
-pub(crate) fn eligible(pr: &Value, repo: &str, number: u32) -> bool {
+pub(crate) fn eligible(pr: &Value, repo: &str, number: i64) -> bool {
     pr["state"] == "open"
         && pr["draft"] == false
-        && pr["number"].as_u64() == Some(u64::from(number))
+        && pr["number"].as_i64() == Some(number)
         && pr["head"]["repo"]["full_name"]
             .as_str()
             .is_some_and(|s| s.eq_ignore_ascii_case(repo))
@@ -202,12 +202,13 @@ pub async fn start(
     let approved = authorize(&app, &actor, &flow, &accounts)?;
     // Pin even a first-step human approval before exposing the run. Never
     // hold the database lock during a GitHub read.
-    let pr = super::pull_request(&trial.repo, trial.number)
+    let number = i64::from(trial.number);
+    let pr = super::pull_request(&trial.repo, number)
         .await
         .map_err(|(_, message)| Problem::upstream(message))?;
     let (sha, base) = crate::checks::target(&pr, None)
         .filter(|(sha, base)| {
-            !sha.is_empty() && !base.is_empty() && eligible(&pr, &trial.repo, trial.number)
+            !sha.is_empty() && !base.is_empty() && eligible(&pr, &trial.repo, number)
         })
         .ok_or_else(|| {
             Problem::conflict("Choose an open, non-draft pull request from this repository.")

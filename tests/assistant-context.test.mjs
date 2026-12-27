@@ -219,7 +219,14 @@ test("P25 · reads reject forged scopes, unsupported tools, malformed batches, m
     const count = api.requests.length;
     api.responses.set("attempt", attempt);
     await api.ask(repo, "attempt", 400);
-    assert.equal(api.requests.length, count + 1);
+    // A wrong format gets two chances to be repaired. A valid read of
+    // something else is refused at once.
+    const valid = ["run", "projects"].includes(attempt.reads?.[0]?.view);
+    assert.equal(
+      api.requests.length,
+      count + (valid ? 1 : 3),
+      JSON.stringify(attempt),
+    );
   }
   for (const view of ["workflow", "run", "runs", "problems"]) {
     api.responses.set(view, read(view));
@@ -230,10 +237,12 @@ test("P25 · reads reject forged scopes, unsupported tools, malformed batches, m
   const error = await api.ask(repo, "loop", 400);
   assert.match(error.error, /read limit/);
   assert.equal(api.requests.length, count + 4);
-  assert.doesNotMatch(
-    JSON.stringify(api.requests),
-    /Foreign result|other\/private/,
-  );
+  assert.doesNotMatch(JSON.stringify(api.requests), /Foreign result/);
+  // A rejected answer goes back to the model that wrote it, nothing else.
+  for (const request of api.requests) {
+    const { rejected, ...data } = assistantData(request);
+    assert.doesNotMatch(JSON.stringify(data), /other\/private/);
+  }
   assert.deepEqual(api.other, []);
   assert.equal(api.sql("SELECT count(*) FROM assistant_changes"), "0");
   assert.equal(api.sql("SELECT count(*) FROM workflows"), "0");
@@ -306,7 +315,11 @@ test("P25 · recent history is bounded, resettable and isolated from other devic
   assert.match(last.reply, /Response\n\[redacted\]/);
   assert.match(last.reply, /\[truncated\]/);
   assert.ok(Buffer.byteLength(last.reply) <= 1000);
-  assert.deepEqual(await get(), { thread, preview: null });
+  const { history: shown, ...rest } = await get();
+  assert.deepEqual(rest, { thread, preview: null });
+  assert.equal(shown.length, 10);
+  assert.equal(shown[0].message, marker);
+  assert.ok(shown.every((e) => e.message !== "failed"));
   await api.call(path + "/stop", { thread: "stale" }, 409);
   await api.call(path + "/stop", { thread, turn: crypto.randomUUID() }, 422);
   assert.deepEqual(await api.call(path + "/stop", { thread }, 200), {});
@@ -322,7 +335,11 @@ test("P25 · recent history is bounded, resettable and isolated from other devic
     { thread: fresh.thread, message: "after restart" },
     api.cookie,
   );
-  assert.equal(stale.status, 409);
+  assert.equal(stale.status, 200);
+  assert.equal(
+    assistantData(api.requests.at(-1)).history[0].message,
+    "start over",
+  );
 });
 
 test("P25 · local displays do not grant indirect access through the next message", async (t) => {

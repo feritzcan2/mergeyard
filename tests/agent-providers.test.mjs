@@ -90,7 +90,10 @@ test("P25 · shared agents accept no private account fields and personal models 
   }
   for (const model of ["--bad", "slash/value", "alias:version", "m".repeat(81)])
     await save({ model }, 400);
-  assert.match((await save({ draftPaths: ["src/"] }, 400)).error, /read-only/);
+  assert.match(
+    (await save({ provider: "codex", draftPaths: ["src/"] }, 400)).error,
+    /read-only/,
+  );
   await save({}, 204);
   const [stored] = (await api.snapshot()).agents;
   assert.deepEqual(JSON.parse(stored.body), agent);
@@ -246,7 +249,7 @@ if (mac) {
     ])
       assert.match(
         (await api.call(path, body, 409)).error,
-        /manual request.*monitoring/,
+        /manual request.*automation/,
       );
     assert.equal(api.sql("SELECT count(*) FROM workflows"), "1");
     assert.equal(
@@ -268,6 +271,108 @@ if (mac) {
     assert.deepEqual(current.steps[0].identity.config, agent);
     assert.deepEqual(api.events(), []);
     assert.deepEqual(api.other, []);
+  });
+
+  test("Assistant builds review, fix, test and push with Claude agents and repairs a malformed answer", async (t) => {
+    const api = await personal(t, {}, github);
+    await api.call("projects", { repo });
+    const claude = await connect(api, "claude");
+    const repaired = await api.call(
+      assistant,
+      { message: "Repair: the plan", personal: claude },
+      200,
+    );
+    assert.match(repaired.reply, /entry 0 in actions.*rights/);
+    assert.equal(turns(api).length, 2);
+
+    const agentAction = (name, fields) => ({
+      kind: "agent",
+      mode: "create",
+      name,
+      fields: { expertise: name, draftPaths: [], ...fields },
+    });
+    const { preview } = await api.call(
+      assistant,
+      {
+        message:
+          "Suggest: " +
+          JSON.stringify({
+            reply: "Plan",
+            actions: [
+              agentAction("PR Reviewer", {}),
+              agentAction("PR Fixer", { fullRepository: true }),
+              {
+                kind: "project",
+                operation: {
+                  type: "draftAccess",
+                  all: true,
+                  branchPush: "ask",
+                },
+              },
+              {
+                kind: "workflow",
+                flow: {
+                  entry: "review",
+                  steps: [
+                    {
+                      id: "review",
+                      name: "Review",
+                      agent: "read",
+                      actor: "PR Reviewer",
+                      instructions: "Review the PR",
+                      yes: null,
+                      no: "fix",
+                    },
+                    {
+                      id: "fix",
+                      name: "Fix",
+                      agent: "write",
+                      actor: "PR Fixer",
+                      instructions: "Fix the findings",
+                      yes: "test",
+                    },
+                    {
+                      id: "test",
+                      name: "Test",
+                      agent: "command",
+                      instructions: "cargo test || exit 10",
+                      yes: "push",
+                      retry: { target: "fix", limit: 2 },
+                    },
+                    {
+                      id: "push",
+                      name: "Push",
+                      agent: "proposal",
+                      pushToBranch: true,
+                    },
+                  ],
+                },
+              },
+              { kind: "project", operation: { type: "setupRunner" } },
+            ],
+          }),
+        personal: claude,
+      },
+      200,
+    );
+    // Runner setup may need its own approval after the workflow.
+    for (let next = preview; next;) {
+      const response = await api.post(
+        "/api/v1/changes/apply",
+        { repo, id: next.id, acknowledge: true },
+        api.cookie,
+      );
+      assert(response.ok, await response.clone().text());
+      next = response.status === 200 ? (await response.json()).next : null;
+    }
+    const [project] = (await api.snapshot()).projects;
+    const { steps } = JSON.parse(project.graph);
+    assert.deepEqual(
+      steps.map((s) => s.identity?.config.provider ?? null),
+      ["claude", "claude", null, null],
+    );
+    assert.equal(steps[1].identity.config.fullRepository, true);
+    assert.equal(steps[3].pushToBranch, true);
   });
 
   test("P25 · Codex defaults stay separate from the server model and older workflow trials remain pinned", async (t) => {
@@ -317,7 +422,7 @@ if (mac) {
     };
     assert.match(
       (await api.call(assistant, suggest(automation, codex), 409)).error,
-      /manual request.*monitoring/,
+      /manual request.*automation/,
     );
     assert.equal(api.sql("SELECT count(*) FROM policies WHERE enabled"), "0");
     assert.deepEqual(

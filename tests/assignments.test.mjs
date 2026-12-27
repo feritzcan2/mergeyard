@@ -20,7 +20,7 @@ test("P06 — pinned helper, immediate idempotent entry, cancellation and standa
         held = send;
         return;
       }
-      assert.equal(calls.at(-1).max_tokens, 4000);
+      assert.equal(calls.at(-1).max_tokens, 8000);
       return send({
         stop_reason: calls.length > 2 ? "max_tokens" : "end_turn",
         content: [{ text: "Answer" }],
