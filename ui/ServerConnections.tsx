@@ -37,7 +37,11 @@ export type Service = {
   fields: Field[];
   removals: Removal[];
   status: Status[];
-  /** GitHub only. Null until the server has its own app. */
+  /** Beside the name. */
+  tag?: string;
+  /** The page has one button that checks everything. */
+  checksAlone?: false;
+  /** Offers the GitHub App in the same form. Null until the server has one. */
   app?: GitHubAppInfo | null;
   installed?: boolean;
 };
@@ -86,7 +90,7 @@ export function ConnectionRow({
   const editable = fields.filter((f) => !find(f.key)?.managed);
   const configured =
     !!service.app || fields.some((f) => find(f.key)?.configured);
-  const changeable = editable.length > 0 || service.id === "github";
+  const changeable = editable.length > 0 || service.app !== undefined;
   // Slack answers only for both tokens together.
   const checkable =
     service.id === "slack"
@@ -221,7 +225,10 @@ export function ConnectionRow({
       }}
     >
       <div className="subsText">
-        <h3>{name}</h3>
+        <h3>
+          {name}
+          {service.tag && <span className="connTag">{service.tag}</span>}
+        </h3>
         <div role="status">
           {service.status.map((status, i) => (
             <p key={i} className={"subsState " + (status.tone ?? "")}>
@@ -234,7 +241,7 @@ export function ConnectionRow({
       </div>
       <div className="subsActions">
         {!editable.length && <small>Managed by server environment</small>}
-        {checkable && !open && (
+        {checkable && service.checksAlone !== false && !open && (
           <button
             aria-label={"Check · " + name}
             disabled={busy}
@@ -260,9 +267,9 @@ export function ConnectionRow({
           </button>
         )}
       </div>
-      {open && service.id === "github" && (
+      {open && service.app !== undefined && (
         <GitHubApp
-          app={service.app ?? null}
+          app={service.app}
           installed={!!service.installed}
           autoFocus={autoFocus}
           recheck={() => {
@@ -283,7 +290,7 @@ export function ConnectionRow({
             submit(e.currentTarget);
           }}
         >
-          {service.id === "github" && (
+          {service.app !== undefined && (
             <>
               <h4>Access tokens</h4>
               <p>
@@ -314,7 +321,7 @@ export function ConnectionRow({
                       autoFocus={
                         autoFocus &&
                         f === editable[0] &&
-                        service.id !== "github"
+                        service.app === undefined
                       }
                       required={f.required && !current?.configured}
                       placeholder={
@@ -368,7 +375,7 @@ export function ConnectionRow({
             <div className="connButtons">
               {editable.length > 0 && (
                 <button
-                  className={service.id === "github" ? undefined : "primary"}
+                  className={service.app === undefined ? "primary" : undefined}
                   disabled={busy}
                 >
                   {busy ? "Checking…" : "Save and check"}

@@ -3,6 +3,7 @@ import type { Snapshot } from "./app";
 import { Automation, startsWithWorkflow } from "./Automation";
 import { computerOf, isOnline } from "./Computers";
 import { Field, Settings } from "./Field";
+import { ProjectAccount, useProjectChecks } from "./ProjectAccount";
 import "./projects.css";
 
 type Project = Snapshot["projects"][number];
@@ -202,6 +203,7 @@ export function ProjectDetail({
   ).length;
   const computers = snapshot.computers ?? [];
   const at = place(snapshot, p);
+  useProjectChecks(snapshot, [p.repo]);
   return (
     <div className="projectSettings">
       <div className="projectBar">
@@ -271,6 +273,19 @@ export function ProjectDetail({
         ))}
         <SkippedAuthors key={p.revision} project={p} busy={busy} send={send} />
       </Automation>
+      <Settings title="GitHub">
+        <div className="field">
+          <span>Works as</span>
+          <div>
+            <ProjectAccount
+              repo={p.repo}
+              snapshot={snapshot}
+              busy={busy}
+              send={send}
+            />
+          </div>
+        </div>
+      </Settings>
       <Settings title="Computer">
         {computers.length > 0 && (
           <Field label="Runs on">

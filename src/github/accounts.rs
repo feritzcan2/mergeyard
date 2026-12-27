@@ -92,33 +92,33 @@ fn keep(db: &rusqlite::Connection, device: &str, all: &[Account]) -> Result<()> 
     let text = (!all.is_empty()).then_some(text.as_str());
     store(db, device, ACCOUNTS, text).map_err(|_| failed())
 }
-fn load() -> Result<Vec<Account>> {
+pub(super) fn load() -> Result<Vec<Account>> {
     saved().map_err(|issue| Problem::conflict(issue.1))
 }
-/// Gives these projects to one account and takes them from every other one.
-fn choose(all: &mut [Account], id: &str, repos: Vec<String>) {
-    for account in all.iter_mut() {
+/// These projects work as this account from now on. Without one, they use the
+/// App or the default tokens.
+pub(crate) fn assign(
+    db: &rusqlite::Connection,
+    device: &str,
+    id: Option<&str>,
+    repos: &[String],
+) -> Result<()> {
+    let mut all = load()?;
+    for account in &mut all {
         account
             .repos
             .retain(|r| !repos.iter().any(|new| new.eq_ignore_ascii_case(r)));
     }
-    if let Some(account) = all.iter_mut().find(|a| a.id == id) {
-        account.repos = repos;
+    if let Some(id) = id {
+        let account = all.iter_mut().find(|a| a.id == id);
+        let account = account.ok_or_else(|| Problem::conflict(GONE))?;
+        account.repos.extend_from_slice(repos);
+        account.repos.sort();
+        account.repos.dedup();
     }
-}
-/// A new project uses the account that listed its repository.
-pub(crate) fn assign(db: &rusqlite::Connection, device: &str, id: &str, repo: &str) -> Result<()> {
-    let mut all = load()?;
-    let account = all.iter().find(|a| a.id == id);
-    let account = account.ok_or_else(|| Problem::conflict(GONE))?;
-    if account.has(repo) {
-        return Ok(());
-    }
-    let mut repos = account.repos.clone();
-    repos.push(repo.to_owned());
-    choose(&mut all, id, repos);
     keep(db, device, &all)?;
-    RESULTS.lock().unwrap().remove(id);
+    check::forget(|detail| repos.iter().any(|repo| detail.contains(repo.as_str())));
+    db.execute("INSERT INTO events(topic) VALUES('connections')", [])?;
     Ok(())
 }
 
@@ -131,7 +131,6 @@ pub struct Input {
     read: Option<String>,
     /// An empty value removes the token.
     write: Option<String>,
-    repos: Option<Vec<String>>,
 }
 
 async fn user(client: &Client, token: &str, kind: &str) -> Probe<(u64, String)> {
@@ -169,26 +168,6 @@ pub async fn save(
                 .find(|a| a.id == *id)
                 .ok_or_else(|| Problem::conflict(GONE))?,
         ),
-        None => None,
-    };
-    let repos = match input.repos {
-        Some(wanted) => {
-            let db = app.db.0.lock().unwrap();
-            let mut known = db.prepare("SELECT repo FROM projects ORDER BY repo")?;
-            let known = known
-                .query_map([], |r| r.get(0))?
-                .collect::<rusqlite::Result<Vec<String>>>()?;
-            if wanted.iter().any(|repo| !known.contains(repo)) {
-                return Err(Problem::invalid("Choose existing projects."));
-            }
-            // In this order, and each one once.
-            Some(
-                known
-                    .into_iter()
-                    .filter(|repo| wanted.contains(repo))
-                    .collect::<Vec<_>>(),
-            )
-        }
         None => None,
     };
     let old = before.as_ref();
@@ -243,36 +222,19 @@ pub async fn save(
             return Ok(Json(json!({"state":state,"message":message})));
         }
     }
-    let works = |login: &str| ("ok", format!("Connected as {login}"));
     let mut results = json!({});
-    let mut report = |part: &str, found: std::result::Result<(&str, String), Fail>| {
+    let mut report = |part: &str, found: Probe<(u64, String)>| {
         let (state, detail) = match found {
-            Ok(found) => found,
+            Ok((_, login)) => ("ok", format!("Connected as {login}")),
             Err(Fail::Rejected(m)) => ("rejected", m),
             Err(Fail::Unavailable(m)) => ("unavailable", m),
         };
         results[part] = json!({"state":state,"detail":detail,"checked":super::now()});
     };
     let login = reader.as_ref().ok().map(|(_, login)| login.clone());
-    let reading = match reader {
-        Ok((_, login)) => {
-            let used = repos.clone().or(old.map(|a| a.repos.clone()));
-            let closed = check::unreadable(&client, &read, used.unwrap_or_default()).await;
-            Ok(if closed.is_empty() {
-                works(&login)
-            } else {
-                let list = closed.join(", ");
-                (
-                    "warning",
-                    format!("Connected as {login} · Cannot read pull requests in {list}"),
-                )
-            })
-        }
-        Err(e) => Err(e),
-    };
-    report("read", reading);
+    report("read", reader);
     if let Some(writer) = writer {
-        report("publish", writer.map(|(_, login)| works(&login)));
+        report("publish", writer);
     }
 
     // The check can outlast the session that asked for it, and other changes.
@@ -321,17 +283,7 @@ pub async fn save(
             "Another account already has this name. Enter a different one.",
         ));
     }
-    let mut moved = Vec::new();
-    if let Some(repos) = repos {
-        let before = all.iter().find(|a| a.id == id);
-        let before = before.map_or(Vec::new(), |a| a.repos.clone());
-        let left = before.iter().filter(|repo| !repos.contains(repo));
-        let joined = repos.iter().filter(|repo| !before.contains(repo));
-        moved = left.chain(joined).cloned().collect();
-        choose(&mut all, &id, repos);
-    }
     keep(&db, &actor.device, &all)?;
-    forget(&moved);
     let mut known = RESULTS.lock().unwrap();
     if current {
         known.insert(id.clone(), results);
@@ -342,16 +294,6 @@ pub async fn save(
     db.execute("INSERT INTO events(topic) VALUES('connections')", [])?;
     Ok(Json(json!({"state":"checked","id":id})))
 }
-/// Results that name these projects are about an earlier choice.
-fn forget(repos: &[String]) {
-    let about = |detail: &str| repos.iter().any(|repo| detail.contains(repo.as_str()));
-    RESULTS
-        .lock()
-        .unwrap()
-        .retain(|_, r| !about(r["read"]["detail"].as_str().unwrap_or_default()));
-    check::forget(about);
-}
-
 #[derive(Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct Remove {
