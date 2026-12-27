@@ -3,8 +3,11 @@
 use super::{Result, Store};
 use rusqlite::{Connection, OpenFlags};
 use std::sync::{Arc, Condvar, Mutex};
+use std::time::Duration;
 
 const READERS: usize = 4;
+// Don't stall a worker for SQLite's default five seconds on a transient lock.
+const BUSY_TIMEOUT: Duration = Duration::from_millis(100);
 
 pub(super) struct Pool {
     idle: Mutex<Vec<Connection>>,
@@ -53,6 +56,7 @@ impl Store {
                     | OpenFlags::SQLITE_OPEN_NO_MUTEX
                     | OpenFlags::SQLITE_OPEN_NOFOLLOW,
             )?;
+            reader.busy_timeout(BUSY_TIMEOUT)?;
             reader.execute_batch("PRAGMA query_only=ON; PRAGMA foreign_keys=ON;")?;
             idle.push(reader);
         }
@@ -65,8 +69,11 @@ impl Store {
         Ok(Self(writer, Some(Arc::new(pool))))
     }
 
-    /// Keep the callback short. Pass its connection to any additional queries
-    /// instead of checking out another reader or doing I/O under the snapshot.
+    /// The first query pins one committed snapshot for the whole callback.
+    /// Never call from a writer transaction: readers cannot see pending writes,
+    /// and in-memory stores share the writer mutex. Pass the current connection
+    /// to nested queries. Keep this short and do external I/O after returning so
+    /// readers release their slots and allow the WAL checkpoint to advance.
     pub(crate) fn read<T>(&self, f: impl FnOnce(&Connection) -> Result<T>) -> Result<T> {
         if let Some(pool) = &self.1 {
             let mut reader = pool.checkout();
@@ -91,7 +98,7 @@ fn snapshot<T>(db: &mut Connection, f: impl FnOnce(&Connection) -> Result<T>) ->
 #[cfg(test)]
 mod tests {
     use super::*;
-    use std::{fs, path::PathBuf, sync::mpsc, thread, time::Duration};
+    use std::{fs, path::PathBuf, sync::mpsc, thread};
 
     const TIMEOUT: Duration = Duration::from_secs(5);
 
@@ -133,7 +140,7 @@ mod tests {
             let (send, receive) = mpsc::channel();
             let other = store.clone();
             scope.spawn(move || {
-                assert!(other.active(1));
+                assert!(other.active(1).unwrap());
                 assert!(other.step(1).unwrap().is_none());
                 assert!(other.assignment(1).unwrap().is_none());
                 assert!(other.merged_branch(1).unwrap().is_none());
@@ -144,7 +151,7 @@ mod tests {
             drop(writer);
             assert_eq!(before.unwrap(), cursor);
         });
-        assert!(!store.active(1));
+        assert!(!store.active(1).unwrap());
         assert!(store.cursor().unwrap() > cursor);
         drop(store);
         assert!(!file.0.join("mergeyard.db-wal").exists());
@@ -173,6 +180,9 @@ mod tests {
                     other
                         .read(|db| {
                             assert!(db.is_readonly(rusqlite::MAIN_DB)?);
+                            let busy_ms: u64 =
+                                db.query_row("PRAGMA busy_timeout", [], |r| r.get(0))?;
+                            assert_eq!(Duration::from_millis(busy_ms), BUSY_TIMEOUT);
                             started.send(cursor(db)?).unwrap();
                             wait.recv_timeout(TIMEOUT).unwrap();
                             cursor(db)
@@ -227,5 +237,47 @@ mod tests {
             store.0.lock().unwrap().execute(sql, []).unwrap();
             assert!(store.cursor().unwrap() > before);
         }
+    }
+
+    #[tokio::test]
+    async fn busy_poll_rechecks_the_writer_but_a_broken_reader_stops_the_worker() {
+        let file = Database::new();
+        let store = file.open();
+        store.0.lock().unwrap().execute_batch(
+            "INSERT INTO projects(repo) VALUES('org/a');
+             INSERT INTO runs(id,repo,number,request,state) VALUES(1,'org/a',1,'test','Reviewing');",
+        ).unwrap();
+
+        // Give the pool a real SQLITE_BUSY without locking the authoritative
+        // writer. Releasing this lock then exposes a missing schema instead.
+        let path = file.0.join("locked.db");
+        let lock = Connection::open(&path).unwrap();
+        lock.execute_batch(
+            "PRAGMA locking_mode=EXCLUSIVE; PRAGMA journal_mode=WAL; CREATE TABLE other(x);",
+        )
+        .unwrap();
+        for db in store.1.as_ref().unwrap().idle.lock().unwrap().iter_mut() {
+            *db = Connection::open_with_flags(&path, OpenFlags::SQLITE_OPEN_READ_ONLY).unwrap();
+            db.busy_timeout(Duration::ZERO).unwrap();
+        }
+        assert_eq!(
+            store.cursor().unwrap_err().sqlite_error_code(),
+            Some(rusqlite::ErrorCode::DatabaseBusy)
+        );
+        assert!(
+            store
+                .read(|db| crate::access::lookup(db, &"0".repeat(32)))
+                .is_err()
+        );
+        assert!(store.active(1).unwrap());
+        assert!(store.cancel(1).unwrap());
+        assert!(!store.active(1).unwrap());
+        drop(lock);
+        assert!(
+            tokio::time::timeout(TIMEOUT, store.wait_until_inactive(1, Duration::ZERO))
+                .await
+                .unwrap()
+                .is_err()
+        );
     }
 }

@@ -396,7 +396,14 @@ pub async fn work(db: Store, personal: bool) {
             Ok(Some(job)) => {
                 let result = tokio::select! {
                     result=claimed(&db, &job, review(&client,&db,&job))=>result,
-                    _=async{while db.active(job.id){tokio::time::sleep(Duration::from_millis(100)).await}}=>continue,
+                    stopped = db.wait_until_inactive(job.id, Duration::from_millis(100)) => match stopped {
+                        Ok(()) => continue,
+                        Err(_) => {
+                            // Dropping an in-flight notification leaves delivery unknown.
+                            let _ = crate::slack::notify::uncertain(&db.0.lock().unwrap(), Some(job.id));
+                            Err(("storage", Store::STATUS_ERROR))
+                        }
+                    },
                 };
                 let outcome = match result {
                     Ok(decision) => db.complete(&job, Ok(decision)),
