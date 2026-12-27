@@ -96,6 +96,11 @@ impl Choice {
 }
 
 impl Binding {
+    // Shared definitions may inherit the program and model, never this account.
+    pub(crate) fn agent_defaults(&self) -> (&'static str, &str) {
+        (self.choice.provider.name(), &self.choice.model)
+    }
+
     fn supports_agent(&self, agent: &crate::agents::Agent) -> bool {
         agent.provider.program() == Some(self.choice.provider) && Choice::valid_model(&agent.model)
     }

@@ -3,7 +3,7 @@
 import { test } from "node:test";
 import assert from "node:assert/strict";
 import { chromium } from "playwright-core";
-import { personal, until } from "./subscription-fixture.mjs";
+import { connect, personal, turns, until } from "./subscription-fixture.mjs";
 
 test("P23A · sign-in, cancel, account choice, reload and disconnect", async (t) => {
   assert.equal(process.platform, "darwin");
@@ -253,4 +253,98 @@ test("P23B · explicit model choice shared by chat and a PR trial, including pho
   assert.equal(api.requests.length, 0);
   assert(calls.length > 0 && calls.every((m) => m === "GET"));
   api.original();
+});
+
+test("Assistant · a personal Claude follow-up proposes an Agent and a workflow without a server model", async (t) => {
+  const api = await personal(t, {
+    MERGEYARD_MODEL: "",
+    MERGEYARD_ANTHROPIC_KEY: "",
+  });
+  const repo = "team/store";
+  await api.call("projects", { repo });
+  const { identity } = await connect(api, "claude");
+  const browser = await chromium.launch({ channel: "chrome" });
+  t.after(() => browser.close());
+  const page = await browser.newPage({
+    viewport: { width: 1280, height: 800 },
+  });
+  page.setDefaultTimeout(7500);
+  const [name, value] = api.cookie.split("=");
+  await page
+    .context()
+    .addCookies([
+      { url: api.origin, name, value, httpOnly: true, sameSite: "Strict" },
+    ]);
+  const button = (name) => page.getByRole("button", { name, exact: true });
+  await page.goto(
+    api.origin + "/#/projects/" + encodeURIComponent(repo) + "/workflow",
+  );
+  const panel = page.locator(".assistant");
+  const source = panel
+    .getByRole("group", { name: "Model source" })
+    .getByRole("combobox");
+  await source.selectOption("claude");
+  const send = async (message, answer) => {
+    api.mode("reply:" + JSON.stringify(answer));
+    await panel.getByLabel("Message", { exact: true }).fill(message);
+    await button("Send").click();
+  };
+  await send("Kod incelemesi için ne önerirsin?", {
+    reply: "Bir akış hazırlayayım mı?",
+  });
+  await panel
+    .getByText("Bir akış hazırlayayım mı?", { exact: false })
+    .waitFor();
+  await send("yap", {
+    reply: "İnceleme hazır.",
+    actions: [
+      {
+        kind: "agent",
+        mode: "create",
+        name: "Reviewer",
+        fields: { expertise: "Review pull requests." },
+      },
+      {
+        kind: "workflow",
+        flow: {
+          entry: "pr",
+          steps: [
+            {
+              id: "pr",
+              name: "İncele",
+              agent: "read",
+              actor: "Reviewer",
+              instructions: "Review the change.",
+            },
+          ],
+        },
+      },
+    ],
+  });
+  await button("Review plan").click();
+  const dialog = page.getByRole("dialog", { name: "Review assistant change" });
+  await dialog
+    .getByText("Claude subscription (Claude Code) · default", { exact: true })
+    .first()
+    .waitFor();
+  const calls = turns(api);
+  assert.equal(calls.length, 2);
+  assert.ok(calls.every((t) => t.provider === "claude"));
+  const [msg, raw] = calls[1].input.split("\n\nUNTRUSTED_DATA_JSON\n");
+  assert.equal(msg, "yap");
+  const data = JSON.parse(raw);
+  assert.equal(data.newAgentProvider, "claude");
+  assert.equal(data.history[0].message, "Kod incelemesi için ne önerirsin?");
+  assert.ok(!raw.includes(identity));
+  assert.equal((await api.snapshot()).agents.length, 0);
+  await dialog.getByRole("checkbox").check();
+  await button("Save 2 changes").click();
+  await dialog.waitFor({ state: "hidden" });
+  await button("Try workflow").waitFor();
+  const state = await api.snapshot();
+  assert.equal(JSON.parse(state.agents[0].body).provider, "claude");
+  assert.equal(state.projects[0].workflow, 1);
+  assert.equal(state.runs.length, 0);
+  assert.deepEqual(api.requests, []);
+  assert.deepEqual(api.other, []);
 });

@@ -388,6 +388,7 @@ impl Turn<'_> {
             let mut data = json!({
                 "scope": scope.repo,
                 "history": history,
+                "newAgentProvider": scope.personal.as_ref().map_or("server", |b| b.agent_defaults().0),
                 "pending": input.prior.is_some(),
                 "results": [],
             });

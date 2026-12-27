@@ -125,6 +125,10 @@ async function answer(input) {
       reply: "Projects " + data.results[0].data.projects,
     });
   }
+  if (fs.existsSync(modefile)) {
+    const response = fs.readFileSync(modefile, "utf8");
+    if (response.startsWith("reply:")) return response.slice(6);
+  }
   if (input.startsWith("Suggest: "))
     return input
       .split("\n\nUNTRUSTED_DATA_JSON\n")[0]

@@ -332,4 +332,59 @@ if (mac) {
     assert.deepEqual(api.requests, []);
     assert.deepEqual(api.other, []);
   });
+
+  for (const [provider, model] of [
+    ["claude", "default"],
+    ["codex", "selected-model"],
+  ]) {
+    test(
+      "Assistant · a new agent and review inherit the personal selection without server settings · " +
+        provider,
+      async (t) => {
+        const api = await personal(t, {
+          MERGEYARD_MODEL: "",
+          MERGEYARD_ANTHROPIC_KEY: "",
+        });
+        await api.call("projects", { repo });
+        const choice = { ...(await connect(api, provider)), model };
+        const create = {
+          kind: "agent",
+          mode: "create",
+          name,
+          fields: { expertise: agent.expertise },
+        };
+        const actions = [
+          create,
+          { kind: "workflow", flow: workflow(name).flow },
+        ];
+        const { preview } = await api.call(
+          assistant,
+          {
+            message: "Suggest: " + JSON.stringify({ reply: "Review", actions }),
+            personal: choice,
+          },
+          200,
+        );
+        assert.equal(preview.groups.length, 1);
+        const config = { ...agent, provider, model };
+        assert.deepEqual(preview.groups[0].items[0].change.agent, config);
+        assert.doesNotMatch(
+          JSON.stringify(preview),
+          new RegExp(choice.identity),
+        );
+        assert.equal((await api.snapshot()).agents.length, 0);
+        await api.apply(preview);
+        const { agents, projects, runs } = await api.snapshot();
+        assert.deepEqual(JSON.parse(agents[0].body), config);
+        assert.deepEqual(
+          JSON.parse(projects[0].graph).steps[0].identity.config,
+          config,
+        );
+        assert.equal(runs.length, 0);
+        assert.deepEqual(api.requests, []);
+        assert.deepEqual(api.other, []);
+        api.original();
+      },
+    );
+  }
 }

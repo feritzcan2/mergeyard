@@ -811,7 +811,7 @@ impl Intent {
                 mode,
                 name,
                 rename,
-                fields,
+                mut fields,
             } => {
                 let old = tx
                     .query_row(
@@ -828,6 +828,18 @@ impl Intent {
                     .optional()?;
                 if mode != Mode::Update && rename.is_some() {
                     return Err(invalid());
+                }
+                // Only a new definition can inherit this turn's verified selection.
+                // An edit preserves the saved provider, including legacy Server API agents.
+                if mode == Mode::Create
+                    && let Some(personal) = &scope.personal
+                    && let Some(fields) = &mut fields
+                {
+                    let (program, model) = personal.agent_defaults();
+                    let provider = fields.entry("provider").or_insert_with(|| json!(program));
+                    if provider.as_str() == Some(program) {
+                        fields.entry("model").or_insert_with(|| json!(model));
+                    }
                 }
                 let has_model = fields.as_ref().is_some_and(|f| f.contains_key("model"));
                 let mut body = merge(&mode, old.as_ref().map(|r| r.2.as_str()), fields)?;
@@ -851,7 +863,7 @@ impl Intent {
                         // server default for a personal Agent.
                         data["model"] = if provider.is_server() {
                             json!(crate::review::setting("MERGEYARD_MODEL").ok_or_else(||
-                                Problem::invalid("Choose a Server API model or a personal subscription for this agent.")
+                                Problem::invalid("This agent requested Server API, but no server model is configured. Name a personal subscription for a manual review or configure Server API in Connections.")
                             )?)
                         } else {
                             json!("default")
