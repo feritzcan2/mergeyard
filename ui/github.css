@@ -1,0 +1,234 @@
+/* GitHub: accounts as commits, their projects as branches off them. */
+.identities {
+  --rail: #4a4c55;
+  --face: 34px;
+  --step: 50px;
+  max-width: 860px;
+  padding: 4px var(--gutter) 40px;
+  border-top: 0;
+}
+.identities > ul {
+  border: 0;
+}
+.identities > p[role="alert"] {
+  color: var(--warn);
+}
+.identitiesBar {
+  display: flex;
+  align-items: center;
+  gap: 12px;
+  padding: 12px 0 4px;
+}
+.identitiesBar p {
+  flex: 1;
+  margin: 0;
+}
+
+/* One account */
+.identities > ul > li {
+  display: grid;
+  grid-template-columns: var(--face) minmax(0, 1fr) auto;
+  align-items: center;
+  gap: 0 calc(var(--step) - var(--face));
+  padding: 22px 0 0;
+  border: 0;
+}
+.identities > ul > li > .subsText h3 {
+  font-size: 15px;
+  letter-spacing: -0.15px;
+}
+.identities > ul > li > .subsText p.subsState {
+  font-size: 12px;
+  line-height: 16px;
+  color: var(--muted);
+}
+.identities > ul > li > .subsText p.subsState.warn {
+  color: var(--warn);
+}
+.identities > ul > li > :is(.connForm, .connWays, .identityForm) {
+  grid-column: 2 / -1;
+}
+.identities .identityForm .connForm {
+  margin: 0;
+}
+.identities > ul > li > .connForm {
+  padding: 6px 0 12px;
+}
+.avatar {
+  display: grid;
+  place-items: center;
+  width: var(--face);
+  height: var(--face);
+  overflow: hidden;
+  border-radius: 50%;
+  background: #3a3c43;
+  font-size: 14px;
+  font-weight: 600;
+  text-transform: uppercase;
+}
+.avatar.square {
+  border-radius: 8px;
+}
+.avatar.vacant {
+  border: 1.5px dashed var(--rail);
+  background: none;
+  color: var(--muted);
+  font-size: 17px;
+  font-weight: 400;
+}
+.avatar img {
+  display: block;
+  width: 100%;
+  height: 100%;
+}
+.identityAdd {
+  grid-column: 1 / -1;
+  justify-self: start;
+  gap: calc(var(--step) - var(--face));
+  padding: 0 10px 0 0;
+  border: 0;
+  background: none;
+  color: var(--muted);
+}
+.identityAdd:is(:hover, :active) {
+  background: none;
+  color: var(--text);
+}
+
+/* Its projects. The line of a project is solid where its commits arrive. */
+.branches {
+  grid-column: 1 / -1;
+}
+.identities .branches ul {
+  border: 0;
+}
+.branches li {
+  position: relative;
+  display: flex;
+  flex-direction: row;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 2px 10px;
+  min-height: 36px;
+  padding: 3px 0 3px var(--step);
+  border: 0;
+}
+.branches li:first-child {
+  margin-top: 2px;
+}
+.branches li::before,
+.branches li::after {
+  content: "";
+  position: absolute;
+  left: calc(var(--face) / 2 - 1px);
+  border: 0 solid var(--rail);
+}
+/* The trunk goes on to the next project, */
+.branches li:not(:last-child)::before {
+  top: 0;
+  bottom: 0;
+  border-left-width: 1.5px;
+}
+/* and a branch leaves it for this one. */
+.branches li::after {
+  top: -2px;
+  width: calc(var(--step) - var(--face) / 2 - 7px);
+  height: 21px;
+  border-width: 0 0 1.5px 1.5px;
+  border-bottom-left-radius: 9px;
+}
+.branches li:is(.closed, .refused, .unknown)::after {
+  border-bottom-color: var(--warn);
+  border-bottom-style: dashed;
+}
+.branches li:is(.reads, .unconfirmed, .checking)::after {
+  border-bottom-style: dashed;
+}
+.branches a {
+  color: var(--text);
+  font-weight: 500;
+  text-decoration: none;
+  overflow-wrap: anywhere;
+}
+.branches a:hover {
+  text-decoration: underline;
+  text-underline-offset: 3px;
+}
+.branches small {
+  overflow-wrap: anywhere;
+}
+.branches [role="status"] {
+  margin-left: auto;
+  font-size: 12px;
+  color: var(--muted);
+}
+.branches [role="status"].warn {
+  color: var(--warn);
+}
+.branches .identityHidden {
+  color: transparent;
+  width: 1px;
+  height: 1px;
+  overflow: hidden;
+}
+.branches select {
+  width: 104px;
+  border-color: transparent;
+  background-color: transparent;
+  color: var(--muted);
+}
+.branches select:is(:hover, :focus) {
+  color: var(--text);
+}
+.branches option {
+  color: var(--text);
+  background: var(--surface);
+}
+.branches .branchOffer {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 6px 12px;
+  margin: 6px 0 0 var(--step);
+  font-size: 12px;
+  color: var(--text);
+}
+@media (prefers-reduced-motion: no-preference) {
+  .branches li.moved a {
+    animation: arrived 1.6s ease-out;
+  }
+}
+@keyframes arrived {
+  from {
+    color: var(--accent);
+  }
+}
+@container (max-width: 560px) {
+  .identities > ul > li > .subsText {
+    width: auto;
+  }
+  .identities .identitiesBar {
+    flex-wrap: wrap;
+  }
+  .identitiesBar p {
+    flex-basis: 100%;
+  }
+  /* The menu stays beside the name, the rest goes below it. */
+  .branches li {
+    display: grid;
+    grid-template-columns: minmax(0, 1fr) auto;
+    justify-items: start;
+  }
+  .branches li > * {
+    grid-column: 1;
+  }
+  .branches li > select {
+    grid-area: 1 / 2;
+  }
+  .branches [role="status"] {
+    margin-left: 0;
+  }
+  .branches .identityHidden {
+    position: absolute;
+  }
+}

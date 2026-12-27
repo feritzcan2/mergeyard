@@ -1,0 +1,8 @@
+[Desktop Entry]
+Type=Application
+Name=MergeYard
+Comment=Run workflows for pull requests
+Exec="@HOME@/.local/bin/mergeyard" open
+Icon=mergeyard
+Terminal=false
+Categories=Development;

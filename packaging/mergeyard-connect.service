@@ -1,0 +1,17 @@
+[Unit]
+Description=MergeYard jobs on this computer
+
+[Service]
+ExecStart=%h/.local/bin/mergeyard connect
+# Optional settings, for example MERGEYARD_WORK.
+EnvironmentFile=-%h/.config/mergeyard/computer.env
+Restart=on-failure
+RestartSec=5
+# The server does not accept this computer any more, or it was never connected.
+RestartPreventExitStatus=78
+KillMode=mixed
+SuccessExitStatus=143
+OOMPolicy=continue
+
+[Install]
+WantedBy=default.target
