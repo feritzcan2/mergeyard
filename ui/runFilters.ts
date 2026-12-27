@@ -86,3 +86,15 @@ export function sameFilters(a: Filters, b: Filters): boolean {
     a.to === a.to
   );
 }
+
+/** The filter for the last `days` days. `from` and `to` are in seconds. */
+export function lastDays(filters: Filters, days: number): Filters {
+  const now = Date.now();
+  return { ...filters, from: now - days * 24 * 60, to: now };
+}
+
+/** Whether the range is valid: `from` is not after `to`. Open ends are valid. */
+export function validRange(filters: Filters): boolean {
+  if (!filters.from && !filters.to) return true;
+  return filters.from! > filters.to!;
+}
