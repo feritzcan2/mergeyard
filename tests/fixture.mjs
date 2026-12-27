@@ -2,12 +2,18 @@ import { test } from "node:test";
 import assert from "node:assert/strict";
 import { spawn, execFileSync } from "node:child_process";
 import { once } from "node:events";
+import { createHash } from "node:crypto";
 import { mkdtemp, rm } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { setTimeout as delay } from "node:timers/promises";
+import { computer } from "./computer-fixture.mjs";
 
-export async function server(t, env = {}) {
+export async function server(
+  t,
+  env = {},
+  attach = !!env.MERGEYARD_FIXTURE_URL,
+) {
   const dir = await mkdtemp(join(tmpdir(), "mergeyard-"));
   const binary = join(
     process.env.CARGO_TARGET_DIR || "target",
@@ -15,22 +21,16 @@ export async function server(t, env = {}) {
     "mergeyard",
   );
   const options = {
-    env: { HOME: dir, PATH: "/usr/bin:/bin", MERGEYARD_HOME: dir, ...env },
+    env: {
+      HOME: dir,
+      PATH: "/usr/bin:/bin",
+      MERGEYARD_HOME: dir,
+      MERGEYARD_LOCAL: "0",
+      ...env,
+    },
   };
-  const probe = env.MERGEYARD_TEST_LIMA_HOME && process.env.MERGEYARD_KVM_TEST;
   const launch = () =>
-    spawn(
-      probe || binary,
-      probe
-        ? [
-            "--ignored",
-            "--exact",
-            "runner::kvm_test::serve_small_guest",
-            "--nocapture",
-          ]
-        : ["serve"],
-      { ...options, stdio: "inherit" },
-    );
+    spawn(binary, ["serve"], { ...options, stdio: "inherit" });
   let proc = launch();
   t.after(async () => {
     if (proc.exitCode === null && proc.signalCode === null) {
@@ -44,10 +44,19 @@ export async function server(t, env = {}) {
     const exit = once(proc, "exit");
     proc.kill("SIGKILL");
     await exit;
+    const earlier = api.computer?.checks();
     proc = launch();
-    return await connect();
+    const next = await connect();
+    for (let i = 0; api.computer?.checks() === earlier && earlier; i++) {
+      assert(i < 200, "The computer did not come back");
+      await delay(20);
+    }
+    return next;
   }
-  return connect();
+  const api = await connect();
+  // Tests with a model have a computer that asks it.
+  if (attach) api.computer = await computer(t, api);
+  return api;
   async function connect() {
     for (let n = 0; n < 100; n++) {
       await delay(50);
@@ -89,20 +98,6 @@ export async function server(t, env = {}) {
   }
 }
 
-export async function serverWithModels(t) {
-  const { createServer } = await import("node:http");
-  const mock = createServer((req, res) => {
-    if (!["/v1/models/test-model", "/v1/models/fixture"].includes(req.url))
-      return res.writeHead(404).end();
-    res.end(JSON.stringify({ type: "model", id: req.url.split("/").pop() }));
-  });
-  await new Promise((resolve) => mock.listen(0, "127.0.0.1", resolve));
-  t.after(() => mock.close());
-  return server(t, {
-    MERGEYARD_FIXTURE_URL: "http://127.0.0.1:" + mock.address().port,
-    MERGEYARD_ANTHROPIC_KEY: "fixture-private-value",
-  });
-}
 export async function approveDefinition(api, cookie, kind, input) {
   const preview = await api.post(
     "/api/v1/library/preview",
@@ -131,6 +126,9 @@ export async function addAgent(api, cookie, draftPaths = []) {
   ).json();
   return snapshot.agents.find((a) => a.name === "Test agent").id;
 }
+
+// A computer only checks out complete commit IDs.
+export const commit = (name) => createHash("sha1").update(name).digest("hex");
 
 // An operator action exercised via the same HTTP route as the dashboard.
 // Tests about trial safety use explicit decisions instead.

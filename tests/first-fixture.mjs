@@ -1,8 +1,8 @@
-import { addAgent, server, approveDefinition } from "./fixture.mjs";
+import { addAgent, server, approveDefinition, commit } from "./fixture.mjs";
+import { execFileSync } from "node:child_process";
 import { createServer } from "node:http";
 import assert from "node:assert/strict";
 import { setTimeout as delay } from "node:timers/promises";
-import { execFileSync } from "node:child_process";
 
 export async function firstTrial(t, beforeResponse, changes = {}) {
   const repo = "org/payments",
@@ -15,7 +15,7 @@ export async function firstTrial(t, beforeResponse, changes = {}) {
       title: "Handle invoice " + number,
       user: { login: "dev", id: 12 },
       head: {
-        sha: heads.get(number),
+        sha: commit(heads.get(number)),
         ref: "feature/invoices",
         repo: { full_name: repo },
       },
@@ -30,6 +30,7 @@ export async function firstTrial(t, beforeResponse, changes = {}) {
     const send = (v) => res.end(JSON.stringify(v));
     const input = async () => {
       let raw = "";
+      req.setEncoding("utf8");
       for await (const part of req) raw += part;
       return JSON.parse(raw);
     };
@@ -80,7 +81,7 @@ export async function firstTrial(t, beforeResponse, changes = {}) {
   });
   let api = await server(t, {
     MERGEYARD_FIXTURE_URL: "http://127.0.0.1:" + mock.address().port,
-    MERGEYARD_ANTHROPIC_KEY: "fixture-private-value",
+    MERGEYARD_NEW_RELIC_KEY: "fixture-private-value",
     MERGEYARD_GITHUB_WRITE_TOKEN: "publisher",
     MERGEYARD_GITHUB_TOKEN: "reader",
   });
@@ -123,8 +124,18 @@ export async function firstTrial(t, beforeResponse, changes = {}) {
   assert.equal(await post("workflows", { repo, version: 0, flow }), 204);
   assert.equal(await post("policy", { repo, watch: true, publish: true }), 204);
   await wait((s) => s.projects[0].seeded);
+  const sql = (q) =>
+    execFileSync("sqlite3", [
+      "-cmd",
+      ".timeout 3000",
+      api.options.env.MERGEYARD_HOME + "/mergeyard.db",
+      q,
+    ])
+      .toString()
+      .trim();
   return {
     repo,
+    sql,
     actor,
     step,
     gate,

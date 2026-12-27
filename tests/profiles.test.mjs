@@ -1,8 +1,8 @@
-import { serverWithModels, addAgent, approveDefinition } from "./fixture.mjs";
+import { server, addAgent, approveDefinition } from "./fixture.mjs";
 import { test } from "node:test";
 import assert from "node:assert/strict";
 test("P08 — agent library drops routing and publication, version checks protect edits", async (t) => {
-  const api = await serverWithModels(t);
+  const api = await server(t);
   const cookie = (await api.post("/api/v1/pair", { code: api.code })).headers
     .get("set-cookie")
     .split(";")[0];
@@ -35,7 +35,6 @@ test("P08 — agent library drops routing and publication, version checks protec
   await put(0, step);
   await put(0, step, 409);
   const first = await snapshot();
-  assert.ok(first.server.cores > 0);
   const config = JSON.parse(first.profiles[0].body);
   assert.equal(config.publish, false);
   assert.equal(config.yes, null);

@@ -1,10 +1,6 @@
 import { useState } from "react";
-import {
-  agentProviders,
-  describeAgentModel,
-  type AgentModel,
-  type AgentProvider,
-} from "./ModelChoice";
+import { agentProviders, describeAgentModel, type AgentModel } from "./model";
+import { templates, writesCode } from "./templates";
 import "./agents.css";
 
 export type AgentRow = {
@@ -29,8 +25,6 @@ export const describeAccess = (c: AgentConfig) =>
       : "Read only";
 export type AgentProps = {
   agents: AgentRow[];
-  model?: string;
-  local?: boolean;
   busy: boolean;
   send: (path: string, data: unknown, done: () => void) => void;
   runs?: AgentRun[];
@@ -88,21 +82,20 @@ export function config(a: AgentRow): AgentConfig {
 }
 export function AgentEditor({
   current,
-  model,
-  local,
   busy,
   send,
   close,
-}: { current?: AgentRow; close: (name?: string) => void } & Omit<
-  AgentProps,
-  "agents"
->) {
+  template,
+}: {
+  current?: AgentRow;
+  /** The built-in template that fills a new agent. */
+  template?: string;
+  close: (name?: string) => void;
+} & Omit<AgentProps, "agents">) {
   const original = current && config(current);
-  const initial = original?.provider ?? "server";
-  const [provider, setProvider] = useState<AgentProvider>(initial);
-  const personal = provider !== "server";
-  // Codex can only review for now.
-  const writes = provider !== "codex";
+  const saved = original?.model || "default";
+  const preset = saved === "default" || saved === "opus";
+  const [model, setModel] = useState(preset ? saved : "");
   const [access, setAccess] = useState(
     original?.fullRepository
       ? "full"
@@ -110,6 +103,8 @@ export function AgentEditor({
         ? "limit"
         : "none",
   );
+  const [start, setStart] = useState(template ?? "");
+  const source = templates.agents.find((t) => t.name === start);
   return (
     <form
       className="agentEdit"
@@ -118,7 +113,7 @@ export function AgentEditor({
         const data = new FormData(e.currentTarget);
         const read = (key: string) => String(data.get(key) || "").trim();
         const agent: AgentConfig = {
-          provider,
+          provider: "claude",
           model: read("model"),
           expertise: read("expertise"),
           draftPaths: read("paths")
@@ -126,7 +121,7 @@ export function AgentEditor({
             .map((x) => x.trim())
             .filter(Boolean)
             .map((x) => (x.endsWith("/") ? x : x + "/")),
-          ...(writes && access === "full" ? { fullRepository: true } : {}),
+          ...(access === "full" ? { fullRepository: true } : {}),
         };
         const name = read("name");
         send(
@@ -136,46 +131,65 @@ export function AgentEditor({
         );
       }}
     >
+      {!current && (
+        <label>
+          Template
+          <select
+            value={start}
+            onChange={(e) => {
+              const next = templates.agents.find(
+                (t) => t.name === e.target.value,
+              );
+              const { elements } = e.currentTarget.form!;
+              const field = (key: string) =>
+                elements.namedItem(key) as HTMLInputElement;
+              setStart(e.target.value);
+              field("name").value = next?.name ?? "";
+              field("expertise").value = next?.expertise ?? "";
+            }}
+          >
+            <option value="">Blank</option>
+            {templates.agents.map((t) => (
+              <option key={t.name} value={t.name}>
+                {t.name}
+              </option>
+            ))}
+          </select>
+          {source && <small>{source.about} You can edit everything.</small>}
+        </label>
+      )}
       <label>
         Agent name
         <input
           name="name"
           required
           maxLength={100}
-          defaultValue={current?.name}
+          defaultValue={current?.name ?? source?.name}
         />
       </label>
       <label>
-        Provider
+        Model
         <select
-          name="provider"
-          value={provider}
-          onChange={(e) => setProvider(e.target.value as AgentProvider)}
+          name={model ? "model" : undefined}
+          value={model}
+          onChange={(e) => setModel(e.target.value)}
         >
-          {Object.entries(agentProviders).map(([id, label]) => (
-            <option key={id} value={id} disabled={!local && id !== "server"}>
-              {label}
-              {!local && id !== "server" ? " · local Mac only" : ""}
-            </option>
-          ))}
+          <option value="default">Claude Code default</option>
+          <option value="opus">Opus</option>
+          <option value="">Other model ID</option>
         </select>
       </label>
-      {personal ? (
-        <PersonalModel
-          key={provider}
-          provider={provider}
-          original={provider === initial ? original?.model : undefined}
-        />
-      ) : (
+      {!model && (
         <label>
           Model ID
           <input
             name="model"
             required
-            maxLength={128}
-            defaultValue={
-              initial === "server" ? (original?.model ?? model) : model
-            }
+            maxLength={80}
+            autoCapitalize="off"
+            spellCheck={false}
+            pattern="[a-zA-Z0-9][a-zA-Z0-9._\-]*"
+            defaultValue={preset ? "" : saved}
           />
         </label>
       )}
@@ -186,42 +200,39 @@ export function AgentEditor({
           required
           maxLength={8000}
           rows={4}
-          defaultValue={original?.expertise}
+          defaultValue={original?.expertise ?? source?.expertise}
           placeholder="What should this agent know across tasks?"
         />
       </label>
-      {!writes ? (
-        <small>Read only. Use your connected account for manual trials.</small>
-      ) : (
-        <>
-          <label>
-            Code access
-            <select value={access} onChange={(e) => setAccess(e.target.value)}>
-              <option value="none">Read only</option>
-              <option value="limit">Selected directories</option>
-              <option value="full">Full repository</option>
-            </select>
-          </label>
-          {access === "limit" && (
-            <label>
-              Directories it may change
-              <input
-                name="paths"
-                required
-                defaultValue={original?.draftPaths.join(", ")}
-                placeholder="src/, tests/"
-              />
-            </label>
-          )}
-          <small>
-            {personal
-              ? "Reviews use your Claude subscription on this Mac. To write code, Claude Code runs with all its tools in the project VM and uses the same sign-in. Project draft access still applies. The agent never receives the GitHub token."
-              : "Project draft access still applies. The agent never receives the GitHub token or the model key."}
-          </small>
-        </>
+      <label>
+        Code access
+        <select value={access} onChange={(e) => setAccess(e.target.value)}>
+          <option value="none">Read only</option>
+          <option value="limit">Selected directories</option>
+          <option value="full">Full repository</option>
+        </select>
+        {source && access === "none" && writesCode(source.name) && (
+          <small>Give it code access if it should change files.</small>
+        )}
+      </label>
+      {access === "limit" && (
+        <label>
+          Directories it may change
+          <input
+            name="paths"
+            required
+            defaultValue={original?.draftPaths.join(", ")}
+            placeholder="src/, tests/"
+          />
+        </label>
       )}
+      <small>
+        Runs Claude Code with all its tools on the project’s computer, with that
+        user’s rights and Claude sign-in. Code access decides which changes
+        MergeYard accepts. The project’s draft access still applies.
+      </small>
       <div className="buttons">
-        <button className="primary" disabled={busy || (personal && !local)}>
+        <button className="primary" disabled={busy}>
           {current ? "Save agent" : "Create agent"}
         </button>
         <button type="button" onClick={() => close()}>
@@ -231,50 +242,6 @@ export function AgentEditor({
     </form>
   );
 }
-function PersonalModel({
-  provider,
-  original = "default",
-}: {
-  provider: "claude" | "codex";
-  original?: string;
-}) {
-  const claude = provider === "claude";
-  const preset = original === "default" || (claude && original === "opus");
-  const [selection, select] = useState(preset ? original : "");
-  return (
-    <>
-      <label>
-        Model
-        <select
-          name={selection ? "model" : undefined}
-          value={selection}
-          onChange={(e) => select(e.target.value)}
-        >
-          <option value="default">
-            {claude ? "Claude Code" : "Codex"} default
-          </option>
-          {claude && <option value="opus">Opus</option>}
-          <option value="">Other model ID</option>
-        </select>
-      </label>
-      {!selection && (
-        <label>
-          Model ID
-          <input
-            name="model"
-            required
-            maxLength={80}
-            autoCapitalize="off"
-            spellCheck={false}
-            pattern="[a-zA-Z0-9][a-zA-Z0-9._\-]*"
-            defaultValue={preset ? "" : original}
-          />
-        </label>
-      )}
-    </>
-  );
-}
-
 function tint(name: string) {
   let sum = 0;
   for (const ch of name) sum = (sum * 31 + ch.charCodeAt(0)) >>> 0;
@@ -348,20 +315,15 @@ export function Agents(props: AgentProps) {
         </li>
         {!edit && !count && (
           <li className="agentNone">
-            No agents yet. Set a model and expertise once. Choose a different
-            task in each workflow step.
+            No agents yet. Describe the expertise once. Choose a different task
+            in each workflow step.
           </li>
         )}
         {props.agents.map((a) => {
           const c = config(a);
           const model = describeAgentModel(c);
           const access = describeAccess(c);
-          const runtime =
-            c.provider === "claude"
-              ? "Claude Code"
-              : c.provider === "codex"
-                ? "Codex"
-                : "Server API";
+          const runtime = agentProviders[c.provider ?? "claude"];
           const use = seen.get(a.name);
           return (
             <li key={a.id}>
@@ -382,9 +344,7 @@ export function Agents(props: AgentProps) {
               </span>
               <span title={access}>{access}</span>
               <span className="agentModel" title={model} aria-label={model}>
-                {(c.provider === "claude" || /^claude/i.test(c.model)) && (
-                  <Burst />
-                )}
+                {c.provider !== "codex" && <Burst />}
                 {runtime}
               </span>
               <span title={c.model}>

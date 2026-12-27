@@ -84,19 +84,9 @@ impl Store {
           END;
           CREATE TABLE IF NOT EXISTS assignments(run INTEGER PRIMARY KEY,kind TEXT NOT NULL,question TEXT NOT NULL,version INTEGER,step TEXT,context TEXT);
           CREATE TABLE IF NOT EXISTS problems(repo TEXT,code TEXT,detail TEXT,run INTEGER REFERENCES runs,hits INTEGER NOT NULL DEFAULT 1,PRIMARY KEY(repo,code));
-          CREATE TABLE IF NOT EXISTS runners(repo TEXT PRIMARY KEY,vm TEXT NOT NULL UNIQUE,state TEXT NOT NULL);
-          CREATE TABLE IF NOT EXISTS retired(repo TEXT,vm TEXT,created INTEGER);
-          CREATE TABLE IF NOT EXISTS limits(repo TEXT PRIMARY KEY,maximum INTEGER DEFAULT 3, peak INTEGER DEFAULT 0);
-          CREATE TABLE IF NOT EXISTS runner_samples(id INTEGER PRIMARY KEY,vm TEXT NOT NULL,profile TEXT NOT NULL,peak INTEGER NOT NULL);
-          CREATE INDEX IF NOT EXISTS samples_by_step ON runner_samples(vm,profile,id);
-          CREATE TABLE IF NOT EXISTS limit_revisions(repo TEXT PRIMARY KEY,version INTEGER NOT NULL);
-          CREATE TABLE IF NOT EXISTS reservations(run INTEGER PRIMARY KEY,memory INTEGER NOT NULL,cpu INTEGER NOT NULL,exclusive INTEGER NOT NULL);
-          CREATE TABLE IF NOT EXISTS exclusive_jobs(run INTEGER PRIMARY KEY REFERENCES runs);
-          CREATE TABLE IF NOT EXISTS docker_jobs(run INTEGER PRIMARY KEY);
           CREATE TABLE IF NOT EXISTS commands(run INTEGER PRIMARY KEY,setup INTEGER NOT NULL);
           CREATE TABLE IF NOT EXISTS devices(device TEXT PRIMARY KEY, name TEXT NOT NULL, repo TEXT REFERENCES projects, role TEXT NOT NULL, digest BLOB UNIQUE NOT NULL, pending INTEGER NOT NULL, expires INTEGER NOT NULL, revoked INTEGER);
           CREATE TABLE IF NOT EXISTS desktop(id INTEGER PRIMARY KEY CHECK(id=1), device TEXT NOT NULL UNIQUE REFERENCES devices, profile TEXT NOT NULL);
-          CREATE TABLE IF NOT EXISTS personal_runs(run INTEGER PRIMARY KEY REFERENCES runs, device TEXT NOT NULL REFERENCES devices, choice TEXT NOT NULL);
           CREATE TABLE IF NOT EXISTS manual_chains(
             run INTEGER PRIMARY KEY REFERENCES runs, root INTEGER NOT NULL REFERENCES runs,
             device TEXT NOT NULL REFERENCES devices, base TEXT NOT NULL, accounts TEXT,
@@ -116,7 +106,6 @@ impl Store {
           CREATE TABLE IF NOT EXISTS contacts(id INTEGER PRIMARY KEY AUTOINCREMENT,repo TEXT NOT NULL REFERENCES projects,account INTEGER NOT NULL,login TEXT NOT NULL,team TEXT NOT NULL,member TEXT NOT NULL,UNIQUE(repo,account),UNIQUE(repo,login),UNIQUE(repo,team,member));
           CREATE TABLE IF NOT EXISTS notices(run INTEGER PRIMARY KEY,team TEXT NOT NULL,member TEXT NOT NULL,marker TEXT UNIQUE,channel TEXT,ts TEXT,bot TEXT,missing INTEGER DEFAULT 0);
           CREATE TABLE IF NOT EXISTS slack_status(id INTEGER PRIMARY KEY,state TEXT,team TEXT);
-          CREATE TABLE IF NOT EXISTS slack_agents(team TEXT,channel TEXT,device TEXT NOT NULL REFERENCES devices,choice TEXT NOT NULL,PRIMARY KEY(team,channel));
           CREATE TABLE IF NOT EXISTS slack_code(team TEXT,channel TEXT,PRIMARY KEY(team,channel));
           CREATE TABLE IF NOT EXISTS slack_names(id TEXT PRIMARY KEY,name TEXT NOT NULL);
           CREATE TABLE IF NOT EXISTS slack_links(repo TEXT REFERENCES projects,team TEXT,channel TEXT,requesters TEXT,approvers TEXT,prompt TEXT,enabled INTEGER,oldest INTEGER DEFAULT(unixepoch()),PRIMARY KEY(team,channel));
@@ -163,16 +152,6 @@ impl Store {
           END;
           CREATE TABLE IF NOT EXISTS run_scope(run INTEGER PRIMARY KEY REFERENCES runs, revision INTEGER, author TEXT);
           CREATE TABLE IF NOT EXISTS policies(repo TEXT PRIMARY KEY,enabled INTEGER NOT NULL,version INTEGER NOT NULL DEFAULT 1,seeded INTEGER NOT NULL DEFAULT 0,error TEXT);
-          CREATE TABLE IF NOT EXISTS local_watches(repo TEXT PRIMARY KEY REFERENCES policies, device TEXT NOT NULL REFERENCES devices,workflow INTEGER NOT NULL,identity TEXT NOT NULL,
-            daily INTEGER NOT NULL,started INTEGER NOT NULL DEFAULT 0,day INTEGER NOT NULL DEFAULT 0);
-          CREATE TRIGGER IF NOT EXISTS stop_local_watch AFTER UPDATE OF enabled ON policies WHEN NEW.enabled=0 AND EXISTS(SELECT 1 FROM local_watches WHERE repo=NEW.repo) BEGIN
-            UPDATE runs SET state='Superseded',result='Local monitoring stopped.',updated=unixepoch()
-              WHERE repo=NEW.repo AND id IN(SELECT run FROM automatic) AND state IN ('Queued','Preparing','Reviewing','Awaiting approval','Waiting','Trial ready','Blocked','Interrupted');
-            DELETE FROM local_watches WHERE repo=NEW.repo;
-          END;
-          CREATE TRIGGER IF NOT EXISTS revoke_local_watch AFTER UPDATE OF revoked ON devices WHEN NEW.revoked IS NOT NULL BEGIN
-            UPDATE policies SET enabled=0,seeded=0,version=version+1,error='Local monitoring stopped. Sign in on this Mac again.' WHERE repo IN(SELECT repo FROM local_watches WHERE device=NEW.device);
-          END;
           CREATE TABLE IF NOT EXISTS seen(repo TEXT,number INTEGER,sha TEXT, PRIMARY KEY(repo,number,sha));
           CREATE TABLE IF NOT EXISTS automatic(run INTEGER PRIMARY KEY,base TEXT NOT NULL,version INTEGER NOT NULL,publish INTEGER NOT NULL);
           CREATE TABLE IF NOT EXISTS workspace_changes(device TEXT NOT NULL,kind TEXT NOT NULL,target TEXT NOT NULL,version INTEGER NOT NULL,created INTEGER NOT NULL DEFAULT(unixepoch()));
@@ -203,21 +182,32 @@ impl Store {
           UPDATE runs SET state='Interrupted',result='Service restarted. Resume this workflow trial from its original device.'
            WHERE state IN ('Queued','Preparing','Reviewing') AND id IN(SELECT run FROM manual_chains);
           UPDATE runs SET state='Waiting' WHERE state IN ('Preparing','Reviewing') AND id IN(SELECT run FROM checks);
-          UPDATE runs SET state='Queued' WHERE state IN ('Preparing','Reviewing') AND id IN (SELECT run FROM automatic) AND id NOT IN (SELECT run FROM commands);
-           UPDATE runs SET state='Interrupted',result='Service restarted. Check the runner and retry.' WHERE state IN ('Preparing','Reviewing');")?;
-        db.execute_batch("BEGIN IMMEDIATE;
+          UPDATE runs SET state='Queued' WHERE state IN ('Preparing','Reviewing') AND id IN (SELECT run FROM automatic)
+            AND id NOT IN (SELECT run FROM commands WHERE run NOT IN (SELECT run_id FROM step_info WHERE agent='read'));
+           UPDATE runs SET state='Interrupted',result='The server restarted during the work. Start it again.' WHERE state IN ('Preparing','Reviewing');")?;
+        db.execute_batch(
+            "BEGIN IMMEDIATE;
           PRAGMA user_version=1;
           CREATE TABLE IF NOT EXISTS runner_metrics(name TEXT PRIMARY KEY);
-          UPDATE limits SET peak=0 WHERE NOT EXISTS (SELECT 1 FROM runner_metrics WHERE name='working-set');
-          INSERT OR IGNORE INTO runner_metrics VALUES('working-set');
           -- Earlier versions previewed commands without network access. Such a
           -- result must not decide a workflow, so run those commands again.
           UPDATE runs SET state='Queued',result=NULL WHERE state='Trial ready'
             AND id IN(SELECT run_id FROM step_info WHERE agent='command')
             AND NOT EXISTS(SELECT 1 FROM runner_metrics WHERE name='online-commands');
           INSERT OR IGNORE INTO runner_metrics VALUES('online-commands');
-          COMMIT;")?;
+          COMMIT;",
+        )?;
+        // Earlier versions ran jobs in a virtual machine per project.
+        if db.query_row(
+            "SELECT EXISTS(SELECT 1 FROM sqlite_master WHERE name='runners')",
+            [],
+            |r| r.get::<_, bool>(0),
+        )? {
+            db.execute_batch(include_str!("runner/migrate.sql"))?;
+        }
         db.execute_batch(crate::runner::environment::TABLES)?;
+        db.execute_batch(crate::runner::TABLES)?;
+        db.execute_batch(crate::computers::TABLES)?;
         crate::api::updates::install(&db)?;
         // Older MergeYard installations tracked just one branch per repository.
         // Preserve the exact cursor, without rereading history on first startup.
@@ -233,22 +223,10 @@ impl Store {
                 DROP TABLE single_merge_watch;
                 COMMIT;")?;
         }
-        if !cfg!(target_os = "macos") || std::env::var_os("MERGEYARD_ORIGIN").is_some() {
-            db.execute(
-                "UPDATE runs SET state='Blocked',updated=unixepoch(),
-                result='This personal request requires the original local Mac and account.'
-                WHERE state='Queued' AND id IN (SELECT run FROM personal_runs)",
-                [],
-            )?;
-        }
         crate::slack::notify::uncertain(&db, None)?;
         Self::with_readers(db)
     }
-    pub fn enqueue(
-        &self,
-        trial: &Trial,
-        personal: Option<&crate::subscriptions::Binding>,
-    ) -> Result<Option<i64>> {
+    pub fn enqueue(&self, trial: &Trial) -> Result<Option<i64>> {
         let mut db = self.0.lock().unwrap();
         let tx = db.transaction()?;
         tx.execute(
@@ -268,24 +246,20 @@ impl Store {
         )?;
         let id = tx
             .query_row(
-                "SELECT id FROM runs WHERE repo=? AND number=? AND request=? AND id NOT IN(SELECT run FROM bindings UNION SELECT run FROM commands UNION SELECT run FROM automatic UNION SELECT run FROM assignments)",
+                "SELECT id FROM runs WHERE repo=? AND number=? AND request=? AND id NOT IN(SELECT run FROM bindings UNION SELECT run FROM commands WHERE run NOT IN (SELECT run FROM asks) UNION SELECT run FROM automatic UNION SELECT run FROM assignments)",
                 params![trial.repo, trial.number, trial.key],
                 |r| r.get(0),
             )
             .optional()?;
         if let Some(id) = id {
             if created == 1 {
-                if let Some(binding) = personal {
-                    binding.save(&tx, id)?;
-                }
-            } else if crate::subscriptions::Binding::read(&tx, id)?.as_ref() != personal {
-                return Ok(None);
+                Self::ask_in(&tx, id)?;
             }
             tx.commit()?
         }
         Ok(id)
     }
-    pub fn claim(&self, personal: bool) -> Result<Option<Job>> {
+    pub fn claim(&self) -> Result<Option<Job>> {
         self.0
             .lock()
             .unwrap()
@@ -294,10 +268,9 @@ impl Store {
                 SELECT id FROM runs WHERE (state='Queued' OR
                     (state='Waiting' AND id IN (SELECT run FROM checks WHERE due<=unixepoch())))
                 AND id NOT IN (SELECT run FROM commands)
-                AND EXISTS(SELECT 1 FROM personal_runs WHERE run=runs.id)=?
                 ORDER BY id LIMIT 1
             ) RETURNING id,repo,number",
-                [personal],
+                [],
                 |r| {
                     Ok(Job {
                         id: r.get(0)?,
@@ -428,9 +401,7 @@ impl Store {
         )?;
         if let Err((code, detail)) = outcome {
             if code=="stale" && tx.execute("UPDATE runs SET state='Superseded' WHERE id=? AND id IN (SELECT run FROM automatic)",[job.id])?>0{return tx.commit()}
-            let key = if code.starts_with("subscription-") {
-                code.to_owned()
-            } else if standalone {
+            let key = if standalone {
                 format!("assignment-{}", job.id)
             } else if tx.query_row(
                 "SELECT EXISTS(SELECT 1 FROM parallel_branches WHERE tip=?)",
@@ -443,12 +414,6 @@ impl Store {
             };
             tx.execute("INSERT INTO problems(repo,code,detail,run) VALUES(?,?,?,?) ON CONFLICT(repo,code) DO UPDATE SET hits=hits+1,run=excluded.run,detail=excluded.detail",params![job.repo,key,detail,job.id])?;
         } else if !standalone {
-            if let Some(personal) = crate::subscriptions::Binding::read(&tx, job.id)? {
-                tx.execute(
-                    "DELETE FROM problems WHERE repo=? AND code=? AND run<=?",
-                    params![job.repo, personal.issue(), job.id],
-                )?;
-            }
             tx.execute("DELETE FROM problems WHERE repo=? AND code NOT LIKE 'subscription-%' AND code NOT LIKE 'assignment-%' AND code NOT LIKE 'publication-%' AND code NOT LIKE 'proposal-%' AND code NOT LIKE 'notice-%' AND code NOT LIKE 'unlinked-%' AND run IN (SELECT id FROM runs WHERE number=? AND id<=?
               AND NOT (state='Blocked' AND EXISTS(SELECT 1 FROM parallel_branches WHERE tip=id OR fork=id))
               AND (id IN (SELECT run FROM commands))=(? IN (SELECT run FROM commands)))",params![job.repo,job.number,job.id,job.id])?;

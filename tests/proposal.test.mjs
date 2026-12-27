@@ -310,6 +310,7 @@ test("P18 · publishing to the same target serializes writers and checks the wai
       });
     if (req.method === "POST" && path === "/pulls") {
       let raw = "";
+      req.setEncoding("utf8");
       for await (const chunk of req) raw += chunk;
       const body = JSON.parse(raw);
       assert.equal(body.base, "feature");
@@ -377,7 +378,6 @@ test("P18 · publishing to the same target serializes writers and checks the wai
   };
   await wait(() => release);
   assert.equal(states(), "Pull/Publishing\nPending/Publishing");
-  assert.equal(sql("select count(*) from reservations"), "0");
   assert(!events.some((e) => e.endsWith("/pulls/2")));
   release();
   await wait(() => states() === "Published/Done\nCheck/Blocked");
@@ -392,5 +392,4 @@ test("P18 · publishing to the same target serializes writers and checks the wai
     "GET /pulls/2",
   ]);
   assert.equal(sql("select remote from proposals where run=1"), "55");
-  assert.equal(sql("select count(*) from reservations"), "0");
 });

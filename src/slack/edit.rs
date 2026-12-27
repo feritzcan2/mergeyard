@@ -2,7 +2,7 @@
 //! on names as they were said. They are found here, in Slack's own lists.
 //! What is missing or ambiguous becomes a question instead of a guess.
 use super::{
-    brief::{ids, label, server_model, source},
+    brief::{ids, label},
     *,
 };
 use crate::{
@@ -18,7 +18,6 @@ type Asked<T> = std::result::Result<T, String>;
 const ACTIVE: &str = "These settings are already in effect.";
 const OFFLINE: &str =
     "Slack is not connected yet. Open Slack under Integrations and connect the app first.";
-const NO_MODEL: &str = "No model is connected for the agent. Choose your subscription in Assistant’s model menu, or add an Anthropic API key and a default model in Connections.";
 const DEFAULT_TASK: &str = "Clarify the scope and acceptance criteria before defining the request.";
 
 #[derive(Clone, Default, Deserialize, Serialize)]
@@ -49,12 +48,6 @@ impl People {
         kept
     }
 }
-#[derive(Clone, Copy, Deserialize, Serialize, PartialEq)]
-#[serde(rename_all = "camelCase")]
-pub enum Account {
-    Subscription,
-    Server,
-}
 /// Links a channel or changes a linked one. Omitted settings stay.
 #[derive(Clone, Deserialize, Serialize)]
 #[serde(deny_unknown_fields)]
@@ -69,8 +62,6 @@ pub struct Channel {
     accept: Option<bool>,
     reply: Option<bool>,
     code: Option<bool>,
-    account: Option<Account>,
-    model: Option<String>,
     #[serde(skip_deserializing)]
     name: String,
     #[serde(skip)]
@@ -82,16 +73,7 @@ pub struct Channel {
 struct Plan {
     team: String,
     join: bool,
-    device: String,
-    grant: Grant,
 }
-#[derive(Clone)]
-enum Grant {
-    Keep,
-    Server,
-    Lend(Binding),
-}
-
 /// A linked channel as it is saved now.
 struct Saved {
     repo: String,
@@ -471,79 +453,18 @@ impl Channel {
         })))
     }
 
-    fn only_pauses(&self) -> bool {
-        self.accept == Some(false)
-            && !self.ask.given()
-            && !self.approve.given()
-            && self.instructions.is_none()
-            && self.reply.is_none()
-            && self.code.is_none()
-    }
-    /// Which model replies from now on. An account is never picked silently.
-    fn grant(
-        &self,
-        saved: Option<&Saved>,
-        lent: Option<&Binding>,
-        device: &str,
-        personal: Option<&Binding>,
-    ) -> Asked<Grant> {
-        let name = &self.name;
-        let replied = saved.is_some_and(|s| s.respond);
-        let replies = self.reply.unwrap_or(replied);
-        let mine = lent.filter(|l| l.owner() == device);
-        if !replies {
-            return if self.account.is_some() || self.model.is_some() {
-                Err(format!(
-                    "The agent does not reply in {name}. Should it start to reply?"
-                ))
-            } else if self.code == Some(true) {
-                Err(format!(
-                    "The agent reads code only where it replies. Should it also reply in {name}?"
-                ))
-            } else {
-                Ok(Grant::Keep)
-            };
-        }
-        match (self.account, self.model.as_deref()) {
-            (Some(Account::Server), Some(_)) => Err(
-                "The server API always uses the default model from Connections. Change it there, or choose your subscription for this channel.".into(),
-            ),
-            (Some(Account::Server), None) if server_model().is_none() => {
-                Err("The server API has no Anthropic API key and default model yet. Add them in Connections.".into())
-            }
-            (Some(Account::Server), None) => Ok(Grant::Server),
-            (None, Some(model)) if replied && lent.is_none() => Err(format!(
-                "The server API replies in {name}, with the default model from Connections. Should your subscription reply with {model} instead?"
-            )),
-            (None, None) if replied => {
-                if lent.is_some() && mine.is_none() && !self.only_pauses() {
-                    return Err(format!(
-                        "Another administrator’s subscription replies in {name}. Should your subscription or the server API reply from now on?"
-                    ));
-                }
-                Ok(Grant::Keep)
-            }
-            (None, None) if server_model().is_some() => Ok(Grant::Server),
-            (_, model) => {
-                let account = mine.or(personal).ok_or(NO_MODEL)?;
-                let account = match model {
-                    Some(model) => account
-                        .with_model(model)
-                        .ok_or_else(|| format!("“{model}” is not a model name."))?,
-                    None => account.clone(),
-                };
-                Ok(Grant::Lend(account))
-            }
-        }
+    /// Code access belongs to an agent that replies.
+    fn question(&self, saved: Option<&Saved>) -> Option<String> {
+        let replies = self.reply.unwrap_or(saved.is_some_and(|s| s.respond));
+        (!replies && self.code == Some(true)).then(|| {
+            format!(
+                "The agent reads code only where it replies. Should it also reply in {}?",
+                self.name
+            )
+        })
     }
 
-    async fn resolve(
-        &mut self,
-        app: &App,
-        actor: &Access,
-        repo: &str,
-        personal: Option<&Binding>,
-    ) -> Result<Asked<()>> {
+    async fn resolve(&mut self, app: &App, repo: &str) -> Result<Asked<()>> {
         let place = match locate(|lists| self.place(&app.db.0.lock().unwrap(), repo, lists)).await?
         {
             Ok(place) => place,
@@ -554,18 +475,14 @@ impl Channel {
         self.ask = place.ask;
         self.approve = place.approve;
         let db = app.db.0.lock().unwrap();
-        let lent = Binding::lent(&db, &place.team, &self.channel)?;
-        let grant = match self.grant(place.saved.as_ref(), lent.as_ref(), &actor.device, personal) {
-            Ok(grant) => grant,
-            Err(text) => return Ok(Err(text)),
-        };
+        if let Some(question) = self.question(place.saved.as_ref()) {
+            return Ok(Err(question));
+        }
         // The review names people before the change is saved.
         directory::remember(&db, &place.names)?;
         self.plan = Some(Plan {
             team: place.team,
             join: place.channel.joins,
-            device: actor.device.clone(),
-            grant,
         });
         Ok(Ok(()))
     }
@@ -577,23 +494,8 @@ impl Channel {
         if now.as_ref().is_some_and(|s| s.repo != repo) {
             return Err(Problem::conflict(TAKEN));
         }
-        let lent = Binding::lent(tx, team, channel)?;
         let old = |pick: fn(&Saved) -> bool| now.as_ref().is_some_and(pick);
         let respond = self.reply.unwrap_or(old(|s| s.respond));
-        let grant = match &plan.grant {
-            _ if !respond => None,
-            Grant::Server => None,
-            Grant::Lend(account) => Some(account.clone()),
-            Grant::Keep => lent.clone(),
-        };
-        if let Some(account) = &grant
-            && !self.only_pauses()
-            && (account.owner() != plan.device || !account.available(tx, &plan.device))
-        {
-            return Err(Problem::conflict(
-                "The subscription sign-in that this channel used has ended. Choose Use current sign-in on the Slack page, then ask again.",
-            ));
-        }
         let none = Vec::new();
         let (asked, approved) = now
             .as_ref()
@@ -616,7 +518,6 @@ impl Channel {
             // An agent that starts to reply also reads the code, unless told not to.
             code: respond && self.code.unwrap_or(!old(|s| s.respond) || old(|s| s.code)),
             join: plan.join,
-            agent: None,
         };
         next.validate()?;
 
@@ -637,20 +538,12 @@ impl Channel {
                 "Reads only the Slack thread",
             )
         };
-        let model = |on: bool, lent: Option<&Binding>| {
-            if on {
-                source(lent, Some(&plan.device))
-            } else {
-                "None".to_owned()
-            }
-        };
         let after = [
             ("Requests", accepts(next.enabled)),
             ("Can ask", people(&ids(&next.requesters))?),
             ("Can approve", people(&ids(&next.approvers))?),
             ("Agent instructions", next.prompt.clone()),
             ("Agent", replies(next.respond)),
-            ("Model", model(next.respond, grant.as_ref())),
             ("Access", reads(next.code)),
         ];
         let before = match &now {
@@ -661,7 +554,6 @@ impl Channel {
                 Some(people(&s.approve)?),
                 Some(s.prompt.clone()),
                 Some(replies(s.respond)),
-                Some(model(s.respond, lent.as_ref())),
                 Some(reads(s.code)),
             ],
         };
@@ -690,20 +582,14 @@ impl Channel {
         }
         if next.respond && !old(|s| s.respond) {
             impact.warnings.push(format!(
-                "The agent replies in {name}, from the next request on. Everyone in the channel can read its replies."
+                "The agent replies in {name}, from the next request on. Everyone in the channel can read its replies. It is Claude Code on the project's computer, with that user's rights and Claude sign-in. Only people who can ask reach it."
             ));
-        }
-        if let Some(account) = grant.as_ref().filter(|g| lent.as_ref() != Some(*g)) {
-            impact.separate("Uses your subscription for Slack requests.");
-            impact.warnings.push(format!(
-                "Everyone who can ask in {name} uses your {} and its limits, while MergeYard runs on this Mac.",
-                account.describe()
-            ));
+            impact.separate("Lets Slack requests start Claude Code on the project's computer.");
         }
         if next.code && !old(|s| s.code) {
             impact.separate("Lets the channel agent read this project’s code.");
             impact.warnings.push(format!(
-                "The agent can read files of {repo} on the default branch and sends what it reads to its model. Everyone in {name} can read its replies. It cannot change code or run commands."
+                "The agent gets a private copy of the default branch of {repo}. Everyone in {name} can read its replies. Its changes to the copy are thrown away."
             ));
         }
         let added = |list: &str, before: &[String]| -> Vec<String> {
@@ -725,7 +611,7 @@ impl Channel {
                 }
             }
         }
-        if !configure(tx, &next, grant.as_ref())? {
+        if !configure(tx, &next)? {
             return Err(Problem::conflict(TAKEN));
         }
         self.check = next.check();
@@ -1020,10 +906,9 @@ impl Edit {
         app: &App,
         actor: &Access,
         repo: &str,
-        personal: Option<&Binding>,
     ) -> Result<Asked<()>> {
         match self {
-            Self::SlackChannel(edit) => edit.resolve(app, actor, repo, personal).await,
+            Self::SlackChannel(edit) => edit.resolve(app, repo).await,
             Self::RemoveSlackChannel(edit) => edit.resolve(app, repo).await,
             Self::SlackRecipient(edit) => edit.resolve(app, repo).await,
             Self::RetryRequest(edit) => edit.resolve(app, actor, repo),

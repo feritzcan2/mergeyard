@@ -49,6 +49,7 @@ test(
         return send({ messages: posted });
       }
       let raw = "";
+      req.setEncoding("utf8");
       for await (const chunk of req) raw += chunk;
       const body = JSON.parse(raw);
       if (pathname === "/api/chat.update") {
@@ -58,7 +59,6 @@ test(
         return send({});
       }
       if (pathname === "/v1/messages") {
-        assert.equal(req.headers["x-api-key"], "model-fixture");
         assert.match(body.system, /Clarify the request/);
         assert.doesNotMatch(raw, /bot-fixture|app-fixture/);
         prompts.push(body);
@@ -104,8 +104,7 @@ test(
       MERGEYARD_FIXTURE_URL: "http://127.0.0.1:" + mock.address().port,
       MERGEYARD_SLACK_BOT_TOKEN: "bot-fixture",
       MERGEYARD_SLACK_APP_TOKEN: "app-fixture",
-      MERGEYARD_MODEL: "test",
-      MERGEYARD_ANTHROPIC_KEY: "model-fixture",
+      MERGEYARD_NEW_RELIC_KEY: "model-fixture",
     });
     const cookie = (await api.post("/api/v1/pair", { code: api.code })).headers
       .get("set-cookie")

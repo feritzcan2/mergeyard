@@ -1,9 +1,9 @@
-import { ProjectDetail, ProjectList, RetiredRunners } from "./Projects";
+import { ProjectDetail, ProjectList } from "./Projects";
 import { RunList } from "./RunList";
 import { subject } from "./RunChain";
 import { RunPage } from "./RunPage";
 import { SetupWizard } from "./SetupWizard";
-import { Subscriptions } from "./Subscriptions";
+import { computerOf, Computers, isOnline, type Computer } from "./Computers";
 import {
   ServerConnections,
   type Connection,
@@ -11,7 +11,6 @@ import {
 } from "./ServerConnections";
 import { GitHub } from "./GitHub";
 import type { GitHubAppInfo } from "./GitHubApp";
-import { useModelChoice } from "./ModelChoice";
 import { WorkflowDraft } from "./WorkflowDraft";
 import {
   ProjectAssistant,
@@ -23,7 +22,7 @@ import { useLibrary, SavedSteps, workflowDraft } from "./Shared";
 import { Agents, type AgentRow } from "./Agents";
 import { ProjectSwitcher } from "./ProjectSwitcher";
 import { Brand, Sidebar, Toolbar, Empty } from "./Shell";
-import { Lapsed, Requests, type Intake } from "./Requests";
+import { Requests, type Intake } from "./Requests";
 import { SlackSettings, SlackTabs } from "./Slack";
 import { requestLane } from "./RequestLane";
 import { pages as names, route } from "./routes";
@@ -53,8 +52,6 @@ export type Run = BoundStep & {
   branchRoot?: string | null;
   joinedFork?: number | null;
   data?: Record<string, string | boolean | number> | null;
-  provider?: "codex" | "claude" | null;
-  personalModel?: string | null;
   assignment: string | null;
   question: string | null;
   helper_step: string | null;
@@ -66,8 +63,6 @@ export type Run = BoundStep & {
   canPublish: number | null;
   parent: number | null;
   scope: number | null;
-  cpu: number | null;
-  memory: number | null;
   setup: number | null;
   automatic: number;
   delivery: string | null;
@@ -109,15 +104,12 @@ export type Snapshot = Intake & {
     blocked: number;
     uncertain: number;
     os: string;
-    personalModels: boolean;
     arch: string;
     version: string;
-    ram: number;
-    cores: number;
-    runnerIssue: string | null;
     draining: boolean;
     degraded: boolean;
-    capacity: number;
+    /** The connected computers. */
+    online: string[];
     pending: number;
     active: number;
     waiting: number;
@@ -128,14 +120,13 @@ export type Snapshot = Intake & {
   connectionChecks?: ConnectionChecks;
   githubApp?: GitHubAppInfo | null;
   devices?: Device[];
-  retired?: { repo: string; vm: string; created: number }[];
+  computers?: Computer[];
   cursor: number;
   runs: Run[];
   projects: {
     repo: string;
     name?: string | null;
     enabled: number;
-    localWatch?: number;
     revision: number;
     workflow: number;
     graph: string | null;
@@ -150,10 +141,8 @@ export type Snapshot = Intake & {
     publish: number;
     error: string | null;
     seeded: number;
-    runner: string | null;
-    slots: number;
-    peak: number | null;
-    docker: boolean;
+    /** The chosen computer, only for administrators. */
+    computer?: string | null;
   }[];
   problems: Problem[];
 };
@@ -256,12 +245,6 @@ function Workspace({
   // The page a run was opened from, and its place on that page.
   const [origin, setOrigin] = useState<{ page: number; filter: string }>();
   const opener = useRef<{ el: HTMLElement | null; y: number }>(undefined);
-  const serverModel =
-    (snapshot?.connections?.some(
-      (c) => c.key === "MERGEYARD_ANTHROPIC_KEY" && c.configured,
-    ) &&
-      snapshot.connections.find((c) => c.model)?.model) ||
-    undefined;
   // Slack's two pages share one menu entry. Its tabs stay through a short
   // disconnect, and earlier requests stay readable without a connection.
   const slackReady =
@@ -275,27 +258,6 @@ function Workspace({
       ? snapshot.projects.find((p) => p.repo === filter)
       : undefined;
   const assistantRepo = workflowProject?.repo ?? assistantTarget;
-  const source = useModelChoice(
-    signed && snapshot?.me.role === "admin" ? snapshot.me.device : undefined,
-    (discuss || show) && page !== 10,
-  );
-  const chooseModel = !testStep || testStep.read;
-  const targetStep = task?.step ? task : testStep;
-  const stepConfig = () => {
-    if (!targetStep?.step) return;
-    const project = snapshot?.projects.find(
-      (p) => p.repo === repo && p.workflow === targetStep.version,
-    );
-    if (!project?.graph) return;
-    try {
-      return (JSON.parse(project.graph) as Graph).steps.find(
-        (s) => s.id === targetStep.step,
-      )?.identity?.config;
-    } catch {
-      return;
-    }
-  };
-  const trialSource = source.forAgent(stepConfig());
   useEffect(() => {
     if (!signed || snapshot?.me.role !== "admin") {
       setAssistantTarget(WORKSPACE);
@@ -385,21 +347,19 @@ function Workspace({
       }
       if (!res.ok)
         throw Error(
-          path === "agents" && res.status === 502
-            ? "Cannot verify the model. Check its ID and your Anthropic connection."
-            : path.endsWith("/decision") && res.status === 502
-              ? "Could not read the full Slack conversation. Check bot identity and history permissions."
-              : path === "slack/contacts"
-                ? "Check the GitHub username, the Slack account and existing links. Each account can be linked once per project."
-                : res.status === 409
-                  ? ["profiles", "agents"].includes(path)
-                    ? "Check for name conflicts, linked steps, changed permissions or a newer version."
-                    : path === "policy"
-                      ? "Save a workflow before enabling automation."
-                      : path.endsWith("/decision")
-                        ? "Check that the runner is ready and the original automation policy is still active."
-                        : "This request has changed. Check its current status."
-                  : "Could not save this request. Check the details and try again.",
+          path.endsWith("/decision") && res.status === 502
+            ? "Could not read the full Slack conversation. Check bot identity and history permissions."
+            : path === "slack/contacts"
+              ? "Check the GitHub username, the Slack account and existing links. Each account can be linked once per project."
+              : res.status === 409
+                ? ["profiles", "agents"].includes(path)
+                  ? "Check for name conflicts, linked steps, changed permissions or a newer version."
+                  : path === "policy"
+                    ? "Save a workflow before enabling automation."
+                    : path.endsWith("/decision")
+                      ? "Check that the automation of the project is still active."
+                      : "This request has changed. Check its current status."
+                : "Could not save this request. Check the details and try again.",
         );
       const value = res.status === 204 ? null : await res.json();
       if (signal.aborted) return;
@@ -564,26 +524,6 @@ function Workspace({
     history.replaceState(null, "", "#/setup");
     setAdding(true);
   }
-  // Setup continues without the wizard, so there is always a way back to it.
-  const unfinished = !admin
-    ? []
-    : projects.flatMap((p) => {
-        const jobs = (snapshot?.runs ?? []).filter(
-          (r) => r.repo === p.repo && r.setup,
-        );
-        if (!jobs.length || jobs.some((r) => r.state === "Done")) return [];
-        const id = Math.max(...jobs.map((r) => r.id));
-        return [{ id, repo: p.repo, name: p.name || p.repo }];
-      });
-  function continueSetup(repo: string) {
-    go(2, repo);
-    history.replaceState(
-      null,
-      "",
-      "#/setup?project=" + encodeURIComponent(repo),
-    );
-    setAdding(true);
-  }
   function chooseScope(target: string) {
     setError("");
     setAssistantTarget(target);
@@ -606,37 +546,16 @@ function Workspace({
   function prepare(repo: string) {
     void send("projects/environment", { repo }, () => {});
   }
-  function command(
-    repo: string,
-    number: number,
-    setup: boolean,
-    docker = false,
-  ) {
-    const rebuild =
-      setup && projects.some((p) => p.repo === repo && p.runner === "Failed");
+  function command(repo: string, number: number) {
     if (
       !confirm(
-        rebuild
-          ? "Create a fresh VM and leave the quarantined disk untouched for inspection?"
-          : setup
-            ? "Create a dedicated Ubuntu VM with 4 CPUs, 8 GiB RAM and 64 GiB disk? This installs Git, Docker, Compose and .NET 10.0.302 as root inside the VM."
-            : docker
-              ? "Give this trusted test exclusive Docker access? Docker grants control of the entire project VM, including persistent tools. Malicious code could reach the host’s local network and loopback services. Only continue for trusted commits."
-              : "Run this trusted PR’s .NET build and tests with network access in the project VM? Only use code you trust.",
+        "Run the .NET build and tests of this pull request on the project’s computer? Its code runs with that user’s rights. Only use code you trust.",
       )
     )
       return;
     send(
       "commands",
-      {
-        repo,
-        number,
-        key: crypto.randomUUID(),
-        setup,
-        docker,
-        rebuild,
-        approve: true,
-      },
+      { repo, number, key: crypto.randomUUID(), approve: true },
       ({ id }) => showRun(id, repo),
     );
   }
@@ -658,6 +577,7 @@ function Workspace({
       read: row.agent === "read",
       write: row.agent === "write",
       approve:
+        row.agent === "read" ||
         row.agent === "write" ||
         row.agent === "command" ||
         row.agent === "dotnet",
@@ -810,17 +730,7 @@ function Workspace({
             label: "Preparing environment",
             title: "Claude Code is working in " + r.repo,
             open: () => openRun(r.id),
-          }))
-          .concat(
-            unfinished
-              .filter((p) => !settingUp || p.repo !== filter)
-              .map((p) => ({
-                id: p.id,
-                label: "Set up " + p.name,
-                title: "Continue the setup of " + p.repo,
-                open: () => continueSetup(p.repo),
-              })),
-          )}
+          }))}
         switcher={
           projects.length > 0 && (
             <ProjectSwitcher
@@ -924,7 +834,6 @@ function Workspace({
             send={send}
             refresh={refresh}
             signedOut={signOut}
-            loaded={source.loaded}
             created={(repo) => {
               // The address keeps the project, so a reload continues here.
               history.replaceState(
@@ -963,7 +872,7 @@ function Workspace({
                 title={filter ? "No runs for " + filter : "No runs yet"}
               >
                 {admin
-                  ? "Run a read-only trial to review a pull request without posting to GitHub."
+                  ? "Run a trial to review a pull request without posting to GitHub."
                   : "Runs will appear here when the team starts work."}
               </Empty>
             )}
@@ -1015,10 +924,6 @@ function Workspace({
                   "draft-access" ? (
                   <button onClick={() => showFlow(p.repo)}>
                     Open workflow
-                  </button>
-                ) : p.assignment && p.code.startsWith("subscription-") ? (
-                  <button onClick={() => openRun(p.run, p.repo)}>
-                    Review personal task
                   </button>
                 ) : p.assignment ? (
                   <button
@@ -1098,16 +1003,15 @@ function Workspace({
                   </div>
                 ) : p.code.startsWith("slack-") ? (
                   <button onClick={() => go(9)}>Open Slack</button>
-                ) : p.code === "runner-quarantine" ||
-                  p.code === "runner-docker" ? (
-                  <button onClick={() => go(2, p.repo)}>Open Projects</button>
+                ) : p.code === "computer" ? (
+                  <button onClick={() => go(10)}>Open Computers</button>
                 ) : p.step && !p.automatic ? (
                   <button onClick={() => retryStep(p)}>Retry step trial</button>
                 ) : p.agent === "prepare" ? (
                   <button onClick={() => prepare(p.repo)}>Prepare again</button>
                 ) : p.setup !== null && !p.automatic ? (
-                  <button onClick={() => command(p.repo, p.number, !!p.setup)}>
-                    Retry {p.setup ? "setup" : "tests"}
+                  <button onClick={() => command(p.repo, p.number)}>
+                    Retry tests
                   </button>
                 ) : p.agent === "proposal" ? (
                   <div className="buttons">
@@ -1211,30 +1115,21 @@ function Workspace({
           !settingUp &&
           (openProject ? (
             <ProjectDetail
-              runs={snapshot?.runs ?? []}
               openRun={openRun}
               key={openProject.repo}
               project={openProject}
-              problems={
-                problems.filter((p) => p.repo === openProject.repo).length
-              }
+              snapshot={snapshot}
               busy={busy}
               send={send}
               back={projects.length > 1 ? () => go(2, "") : undefined}
               showRuns={() => go(0, openProject.repo)}
               showProblems={() => go(1, openProject.repo)}
               showFlow={showFlow}
-              setup={() => command(openProject.repo, 0, true)}
-              resume={
-                unfinished.some((p) => p.repo === openProject.repo)
-                  ? () => continueSetup(openProject.repo)
-                  : undefined
-              }
+              showComputers={() => go(10)}
             />
           ) : projects.length ? (
             <ProjectList
-              projects={projects}
-              problems={problems}
+              snapshot={snapshot}
               admin={admin}
               open={(repo) => go(admin ? 2 : 0, repo)}
             />
@@ -1243,24 +1138,13 @@ function Workspace({
               Projects shared with you will appear here.
             </Empty>
           ))}
-        {page === 2 && admin && !settingUp && (
-          <RetiredRunners
-            retired={(snapshot.retired ?? []).filter(
-              (v) => !openProject || v.repo === openProject.repo,
-            )}
-          />
-        )}
         {page === 7 && admin && (
           <>
             <Agents
-              local={snapshot.server?.personalModels}
               agents={snapshot.agents ?? []}
               runs={runs}
               projects={projects}
               busy={busy}
-              model={
-                snapshot.connections?.find((c) => c.model)?.model ?? undefined
-              }
               send={shared}
             />
             <div className="bar">
@@ -1299,25 +1183,20 @@ function Workspace({
                     and the server logs before restarting MergeYard.
                   </p>
                 )}
-                <h3>Host capacity</h3>
-                {snapshot.server.runnerIssue && (
-                  <p role="status">{snapshot.server.runnerIssue}</p>
-                )}
+                <h3>Computers</h3>
                 <p>
-                  {snapshot.server.ram} GiB RAM · {snapshot.server.cores}{" "}
-                  logical CPUs ·{" "}
-                  {snapshot.server.free === null
-                    ? "Measuring disk space"
-                    : (snapshot.server.free / 1024).toFixed(1) +
-                      " GiB disk free"}
+                  {snapshot.server.online.length} of{" "}
+                  {snapshot.computers?.length ?? 0} connected ·{" "}
+                  {snapshot.server.slots} jobs running
                 </p>
                 <small>
-                  Up to {snapshot.server.capacity} project VMs at once ·{" "}
-                  {snapshot.server.slots} reserved jobs. Lower runner limits if
-                  other workloads share this host.
+                  {snapshot.server.free === null
+                    ? "Measuring disk space of the server"
+                    : (snapshot.server.free / 1024).toFixed(1) +
+                      " GiB disk free on the server"}
                 </small>
               </div>
-              <button onClick={() => go(2, "")}>View runners</button>
+              <button onClick={() => go(10)}>View computers</button>
               <button
                 disabled={busy || snapshot.server.draining}
                 onClick={() => {
@@ -1356,8 +1235,7 @@ function Workspace({
               <div>
                 {projects.map((p) => (
                   <p key={p.repo}>
-                    {p.repo} · Runner {p.runner || "not set up"} · Last GitHub
-                    sync{" "}
+                    {p.repo} · Last GitHub sync{" "}
                     {snapshot.server!.sync[p.repo]
                       ? new Date(
                           snapshot.server!.sync[p.repo] * 1000,
@@ -1384,13 +1262,6 @@ function Workspace({
             {page === 6 ? (
               <>
                 {elsewhere(snapshot.requests ?? [])}
-                <Lapsed
-                  links={snapshot.links?.filter(inScope) ?? []}
-                  names={snapshot.names}
-                  device={snapshot.me.device}
-                  busy={busy}
-                  send={send}
-                />
                 <Requests
                   {...snapshot}
                   links={snapshot.links?.filter(inScope)}
@@ -1410,14 +1281,11 @@ function Workspace({
               </>
             ) : (
               <SlackSettings
-                device={snapshot.me.device}
                 connections={snapshot.connections ?? []}
                 checks={snapshot.connectionChecks ?? {}}
                 slack={snapshot.slack?.[0]}
                 links={snapshot.links ?? []}
                 names={snapshot.names}
-                model={serverModel}
-                openConnections={() => go(5)}
                 contacts={snapshot.contacts ?? []}
                 projects={projects}
                 busy={busy}
@@ -1447,7 +1315,7 @@ function Workspace({
           />
         )}
         {page === 10 && admin && (
-          <Subscriptions signedOut={signOut} loaded={source.loaded} />
+          <Computers snapshot={snapshot} busy={busy} send={send} />
         )}
         {page === 4 && admin && (
           <div className="workflows">
@@ -1532,6 +1400,10 @@ function Workspace({
                     void refresh().catch(() => online(false));
                   }}
                   settings={() => go(2, workflowProject.repo)}
+                  library={{
+                    busy,
+                    send: shared,
+                  }}
                   assistantOpen={discuss}
                   onDiscuss={(step, trigger) => {
                     if (
@@ -1574,7 +1446,10 @@ function Workspace({
                     requests: snapshot.requests,
                     names: snapshot.names,
                     connected: snapshot.slack?.[0]?.state === "Connected",
-                    model: serverModel,
+                    ready: isOnline(
+                      snapshot,
+                      computerOf(snapshot, workflowProject.computer)?.id ?? "",
+                    ),
                     open: () => go(6),
                     settings: () => go(9),
                   })}
@@ -1674,7 +1549,6 @@ function Workspace({
       </section>
       {admin && (workflowProject || discuss || proposal) && (
         <ProjectAssistant
-          source={source}
           key={snapshot.me.device + "-" + assistantRepo}
           repo={assistantRepo}
           targets={projects.map((p) => p.repo)}
@@ -1723,7 +1597,6 @@ function Workspace({
             aria-label={task ? "Agent task" : "Run trial"}
             onSubmit={(e) => {
               e.preventDefault();
-              if (chooseModel && !trialSource.ready) return;
               send(
                 task ? "assignments" : testStep ? "step-trials" : "trials",
                 task
@@ -1733,14 +1606,12 @@ function Workspace({
                       key,
                       step: task.step,
                       version: task.version,
-                      personal: trialSource.personal,
                       question: new FormData(e.currentTarget).get("question"),
                     }
                   : {
                       repo: repo.trim(),
                       number: Number(number),
                       key,
-                      personal: chooseModel ? trialSource.personal : undefined,
                       step: testStep?.step,
                       version: testStep?.version,
                       approve: testStep?.approve,
@@ -1765,8 +1636,8 @@ function Workspace({
               <>
                 <p>
                   {task.step
-                    ? "The model receives the saved step settings, including any commands. Remove secrets before sharing. Only you can apply changes."
-                    : "The model reads the PR diff. It cannot run commands or publish changes."}
+                    ? "Claude Code receives the saved step settings, including any commands. Remove secrets before sharing. Only you can apply changes."
+                    : "Claude Code works in its own copy of the pull request’s code on the project’s computer. It can run commands there. Its changes are thrown away and nothing is published."}
                 </p>
                 <label>
                   Question
@@ -1788,23 +1659,20 @@ function Workspace({
             ) : testStep ? (
               <p>
                 {testStep.write
-                  ? "Let the agent work on a private copy of the pull request in the project VM. It can run commands, use the internet and send code to the model."
-                  : testStep.custom
-                    ? "Run the configured command in a private VM workspace with internet access. The local network stays blocked."
+                  ? "Let the agent change its own copy of the pull request’s code on the project’s computer. It can run commands there and use the network."
+                  : testStep.read
+                    ? "Let the agent review its own copy of the pull request’s code on the project’s computer. It can run commands there. Previous step results are unavailable in a standalone trial."
                     : testStep.approve
-                      ? "Run trusted PR code in the project VM with network and configured private package access."
-                      : testStep.read
-                        ? "Send the PR diff and Agent instructions to the selected model. Previous step results are unavailable in a standalone trial."
-                        : "Check the selected PR using the saved step settings."}{" "}
+                      ? "Run the step’s command on the pull request’s code, on the project’s computer and with that user’s rights. Only use code you trust."
+                      : "Check the selected PR using the saved step settings."}{" "}
                 This trial stops here and publishes nothing.
               </p>
             ) : (
               <p>
-                Send the pull request diff to your configured model for a
-                read-only review. No comments will be published.
+                Claude Code reviews its own copy of the pull request’s code on
+                the project’s computer. No comments will be published.
               </p>
             )}
-            {chooseModel && trialSource.field(busy)}
             {!task && (
               <label>
                 GitHub repository
@@ -1840,10 +1708,7 @@ function Workspace({
               <button type="button" onClick={() => open(false)}>
                 Cancel
               </button>
-              <button
-                disabled={busy || (chooseModel && !trialSource.ready)}
-                className="primary"
-              >
+              <button disabled={busy} className="primary">
                 {task
                   ? "Start task"
                   : testStep

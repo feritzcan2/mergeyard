@@ -1,7 +1,6 @@
 // P13. Build two distinct *debug* Mac packages and point MERGEYARD_OLD_APP
 // and MERGEYARD_NEXT_APP at them. Neither source bundle is modified.
 import assert from "node:assert/strict";
-import { guests, requireIdleHost } from "./mac-guests.mjs";
 import { spawn, execFileSync } from "node:child_process";
 import { createServer } from "node:http";
 import { createConnection } from "node:net";
@@ -11,7 +10,6 @@ import { join, resolve } from "node:path";
 import { test } from "node:test";
 import { setTimeout as delay } from "node:timers/promises";
 
-const vmTest = process.env.MERGEYARD_TEST_VMS === "1";
 const output = (command, ...args) =>
   execFileSync(command, args, {
     encoding: "utf8",
@@ -38,7 +36,7 @@ async function control(home) {
 }
 test(
   "P13 · a signed Mac bundle can be replaced during work without starting a second engine or losing the result",
-  { timeout: vmTest ? 50 * 60 * 1000 : 140000 },
+  { timeout: 140000 },
   async (t) => {
     assert.equal(process.platform, "darwin");
     const bundles = ["MERGEYARD_OLD_APP", "MERGEYARD_NEXT_APP"].map((name) => {
@@ -56,16 +54,10 @@ test(
         "Requires a debug fixture build",
       );
     }
-    if (vmTest) requireIdleHost();
     const home = await mkdtemp("/private/tmp/my-");
     const data = join(home, "Library/Application Support/MergeYard");
     const database = join(data, "mergeyard.db");
     const app = join(home, "MergeYard.app");
-    const machines = vmTest ? guests(home, data, app) : null;
-    const downloads = [];
-    const archive = vmTest
-      ? execFileSync("/usr/bin/tar", ["-czf", "-", "guest/test.sh"])
-      : null;
     await mkdir(join(home, "tmp"), { mode: 0o700 });
     let release,
       calls = 0,
@@ -89,23 +81,6 @@ test(
         );
       }
       if (req.method !== "GET") writes++;
-      if (archive && req.url.includes("tarball")) {
-        downloads.push(req.url.split("/")[3]);
-        return res.end(archive);
-      }
-      const project = req.url.match(
-        /^\/repos\/(example\/(?:east|west))\//,
-      )?.[1];
-      if (project)
-        return res.end(
-          JSON.stringify({
-            title: "Isolated command trial",
-            state: "open",
-            draft: false,
-            head: { sha: "a".repeat(40), repo: { full_name: project } },
-            base: { sha: "b".repeat(40) },
-          }),
-        );
       res.end(
         JSON.stringify(
           req.url.includes("/files")
@@ -177,7 +152,7 @@ test(
       // One failure must not skip the remaining cleanup. Keep the directory
       // unless every owner has been confirmed stopped.
       const failures = [];
-      for (const stop of [close, stopEngine, () => machines?.cleanup()]) {
+      for (const stop of [close, stopEngine]) {
         try {
           await stop();
         } catch (error) {
@@ -202,8 +177,7 @@ test(
       TMPDIR: join(home, "tmp"),
       MERGEYARD_HOME: data,
       MERGEYARD_FIXTURE_URL: "http://127.0.0.1:" + fixture.address().port,
-      MERGEYARD_MODEL: "test",
-      MERGEYARD_ANTHROPIC_KEY: "local-fixture",
+      MERGEYARD_NEW_RELIC_KEY: "local-fixture",
       MERGEYARD_GITHUB_TOKEN: "local-fixture",
     };
     const open = async (first, original = database) => {
@@ -254,17 +228,6 @@ test(
     const login = await post("pair", { code: first.code });
     assert.equal(login.status, 200);
     const cookie = login.headers.get("set-cookie").split(";")[0];
-    const queue = await machines?.start(
-      (path, body) => post(path, body, cookie),
-      async () => {
-        const res = await fetch(origin + "/api/v1/snapshot", {
-          headers: { cookie },
-          signal: AbortSignal.timeout(5000),
-        });
-        assert.equal(res.status, 200);
-        return res.json();
-      },
-    );
     const trial = {
       repo: "example/upgrade",
       number: 3,
@@ -276,7 +239,7 @@ test(
     await until("held model request", () => calls === 1);
     const old = engine;
     assert.ok(owned(old));
-    if (!vmTest) process.kill(old, "SIGSTOP");
+    process.kill(old, "SIGSTOP");
     try {
       await close();
       await rename(app, join(home, "prior.app"));
@@ -284,13 +247,12 @@ test(
       output("/usr/bin/codesign", "--verify", "--deep", "--strict", app);
       assert.ok(owned(old), "Replacing the package killed the running engine");
     } finally {
-      if (!vmTest && owned(old)) process.kill(old, "SIGCONT");
+      if (owned(old)) process.kill(old, "SIGCONT");
     }
     const upgraded = await open(false);
     assert.equal(upgraded.build, first.build);
     assert.equal(upgraded.origin, origin);
     assert.equal(engine, old);
-    await queue?.during();
     assert.equal(calls, 1);
     assert.equal((await post("drain", {}, cookie)).status, 204);
     assert.equal(
@@ -302,7 +264,7 @@ test(
     assert.equal((await fetch(origin + "/health")).status, 200);
     assert.ok(owned(old));
     release();
-    await until("old engine draining", () => !owned(old), vmTest ? 1500 : 200);
+    await until("old engine draining", () => !owned(old));
     // Verify the drained result through the product's offline backup path.
     // The Mac system sqlite3 CLI cannot always open a WAL in read-only mode
     // with no process holding the shared-memory file.
@@ -315,7 +277,6 @@ test(
       "Done|Completed during Mac update.",
     );
     await close();
-    queue?.drained(sql, backup);
     const after = await open(false, backup);
     assert.notEqual(after.build, first.build);
     assert.notEqual(engine, old);
@@ -325,12 +286,10 @@ test(
     });
     assert.equal(snapshot.status, 200);
     const state = await snapshot.json();
-    assert.equal(state.runs.length, vmTest ? 7 : 1);
+    assert.equal(state.runs.length, 1);
     const saved = state.runs.find((r) => r.id === id);
     assert.equal(saved.state, "Done");
     assert.equal(saved.result, "Completed during Mac update.");
-    await queue?.finish();
-    assert.deepEqual(downloads, vmTest ? ["east", "east", "west", "east"] : []);
     assert.equal(calls, 1);
     assert.equal(writes, 0);
     assert.equal((await post("drain", {}, cookie)).status, 204);
@@ -341,8 +300,7 @@ test(
         first.build +
         " and " +
         after.build +
-        ". One completed model trial, one provider request, no writes." +
-        (vmTest ? " Two VM setups and four command trials completed." : ""),
+        ". One completed model trial, one provider request, no writes.",
     );
   },
 );

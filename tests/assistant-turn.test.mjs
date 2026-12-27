@@ -280,8 +280,6 @@ test("P22C · invalid turns and questions keep the last good draft until explici
   );
   const reply = (message, status = 200) =>
     call(path, { message, thread, prior: b.preview.id }, status);
-  responses.set("invalid", "bad json");
-  await reply("invalid", 400);
   responses.set("failed", 503);
   await reply("failed", 502);
   suggest("typo", { kind: "step", name: "mistyped", fields: { name: "Wait" } });
@@ -331,7 +329,7 @@ test("P22C · changes in a second window invalidate an older suggestion without 
   await apply(b.preview);
   suggest("max", {
     kind: "project",
-    operation: { type: "runnerLimit", max: 2 },
+    operation: { type: "developers", add: ["dev2"] },
   });
   const op = await ask(repo, "max", 200, b.thread);
   suggest("revise", revise);
@@ -342,7 +340,7 @@ test("P22C · changes in a second window invalidate an older suggestion without 
   );
   assert.match(error.error, /Only workflow/);
   await apply(op.preview);
-  assert.equal((await snapshot()).projects[0].slots, 2);
+  assert.equal((await snapshot()).projects[0].revision, 2);
 });
 
 test("P22D · recover by device and scope, and stop only the matching turn before a late answer", async (t) => {
@@ -429,7 +427,7 @@ test("P25 · an in-flight workflow revision cannot restore a discarded setup pla
     reply: "Review.",
     actions: [
       create,
-      { kind: "project", operation: { type: "runnerLimit", max: 2 } },
+      { kind: "project", operation: { type: "developers", add: ["dev2"] } },
     ],
   });
   const { thread, preview } = await api.ask(repo, "Suggest a plan");
@@ -460,5 +458,5 @@ test("P25 · an in-flight workflow revision cannot restore a discarded setup pla
   assert.ok(!(await current.json()).preview);
   await api.apply(preview, 409);
   assert.equal(api.sql("select count(*) from workflows"), "0");
-  assert.equal(api.sql("select count(*) from limits"), "0");
+  assert.equal(api.sql("select count(*) from scopes where revision>1"), "0");
 });

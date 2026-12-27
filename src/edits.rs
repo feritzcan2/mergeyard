@@ -35,7 +35,7 @@ pub struct TextEdit {
     pub after: String,
     pub source: String,
 }
-/// The complete new state of one file, collected by the engine from the VM.
+/// The complete new state of one file, collected from the job's folder.
 #[derive(Clone, Serialize, Deserialize, PartialEq)]
 pub struct FileEdit {
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -94,8 +94,8 @@ pub fn blob_id(data: &[u8]) -> String {
         .map(|b| format!("{b:02x}"))
         .collect()
 }
-/// Input for the guest. Review copies stay on the host.
-pub fn guest_changes(edits: &[Edit]) -> Result<Vec<u8>, String> {
+/// Input for a job. Review copies stay on the server.
+pub fn job_changes(edits: &[Edit]) -> Result<Vec<u8>, String> {
     let list = edits
         .iter()
         .map(|e| match e {
@@ -338,7 +338,7 @@ mod tests {
             (list[2]["status"].as_str(), list[2]["before"].as_str()),
             (Some("deleted"), Some("a"))
         );
-        let guest = String::from_utf8(guest_changes(&edits).unwrap()).unwrap();
+        let guest = String::from_utf8(job_changes(&edits).unwrap()).unwrap();
         assert!(guest.contains("\"base\":null") && !guest.contains("YQ=="));
         // Known value from git hash-object.
         assert_eq!(

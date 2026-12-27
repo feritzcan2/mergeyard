@@ -1,6 +1,6 @@
-import { useEffect, useId, useRef, useState, type ReactNode } from "react";
+import { useId, useRef, useState, type ReactNode } from "react";
 import { GitHubApp, type GitHubAppInfo } from "./GitHubApp";
-import "./subscriptions.css";
+import "./rows.css";
 import "./server-connections.css";
 
 export type Connection = {
@@ -8,7 +8,6 @@ export type Connection = {
   label: string;
   configured: boolean;
   managed: boolean;
-  model: string | null;
 };
 type Field = {
   key: string;
@@ -27,12 +26,11 @@ type Check = {
   checked: number;
 };
 export type ConnectionChecks = Partial<
-  Record<"app" | "read" | "publish" | "anthropic" | "slack" | "newrelic", Check>
+  Record<"app" | "read" | "publish" | "slack" | "newrelic", Check>
 >;
 type Change = { key: string; value: string | null };
-type Model = { id: string; name: string };
 export type Service = {
-  id: "github" | "anthropic" | "slack" | "newrelic";
+  id: "github" | "slack" | "newrelic";
   name: string;
   use: string;
   note?: ReactNode;
@@ -50,8 +48,6 @@ type Props = {
   signedOut: () => void;
 };
 
-const MODEL = "MERGEYARD_MODEL";
-const ANTHROPIC = "MERGEYARD_ANTHROPIC_KEY";
 const NEW_RELIC = "MERGEYARD_NEW_RELIC_KEY";
 export const count = (n: number, noun: string) =>
   n + " " + noun + (n === 1 ? "" : "s");
@@ -77,43 +73,7 @@ export function serverServices(
 ): Service[] {
   const find = (key: string) => connections.find((c) => c.key === key);
   const has = (key: string) => !!find(key)?.configured;
-  const model = find(MODEL)?.model;
   return [
-    {
-      id: "anthropic",
-      name: "Anthropic API",
-      use: "Runs automated reviews and Assistant through the server.",
-      fields: [
-        {
-          key: ANTHROPIC,
-          label: "API key",
-          hint: "Usage is billed to this key’s account, separately from a Claude subscription.",
-          source: "https://platform.claude.com/settings/keys",
-          required: true,
-        },
-        {
-          key: MODEL,
-          label: "Default model",
-          hint: "Used by Assistant and by agents without their own model.",
-        },
-      ],
-      removals: [
-        {
-          label: "Disconnect",
-          keys: [ANTHROPIC, MODEL],
-          impact:
-            "Reviews and Assistant requests that use the server API stop working. Personal subscriptions are not affected.",
-        },
-      ],
-      status: has(ANTHROPIC)
-        ? [
-            checked(checks.anthropic),
-            model
-              ? { text: "Default model · " + model }
-              : { text: "No default model", tone: "warn" },
-          ]
-        : [{ text: "Not connected" }],
-    },
     {
       id: "newrelic",
       name: "New Relic",
@@ -202,8 +162,6 @@ export function ConnectionRow({
   const [removing, setRemoving] = useState<Removal>();
   // Changes the service could not confirm because it did not answer.
   const [unchecked, setUnchecked] = useState<Change[]>();
-  const [models, setModels] = useState<Model[]>();
-  const [note, setNote] = useState("");
   const { name, fields } = service;
   const editable = fields.filter((f) => !find(f.key)?.managed);
   const configured =
@@ -213,10 +171,7 @@ export function ConnectionRow({
   const checkable =
     service.id === "slack"
       ? fields.every((f) => find(f.key)?.configured)
-      : !!service.app ||
-        fields.some((f) => f.key !== MODEL && find(f.key)?.configured);
-  const savedModel = find(MODEL)?.model ?? "";
-  const [model, setModel] = useState(savedModel);
+      : !!service.app || fields.some((f) => find(f.key)?.configured);
   const removals = service.removals
     .map((r) => ({
       ...r,
@@ -224,29 +179,12 @@ export function ConnectionRow({
     }))
     .filter((r) => r.keys.length);
 
-  // Opening the Anthropic form lists the models its saved key can use.
-  useEffect(() => {
-    if (!open) return;
-    setModel(savedModel);
-    if (service.id !== "anthropic" || !checkable) return;
-    let live = true;
-    void ask({}).then((reply) => {
-      if (live && reply?.models) setModels(reply.models);
-      if (live) void refresh().catch(() => {});
-    });
-    return () => {
-      live = false;
-    };
-  }, [open]);
-
   function clear() {
     setError("");
-    setNote("");
     setUnchecked(undefined);
   }
   function close() {
     clear();
-    setModels(undefined);
     setRemoving(undefined);
     toggle(false);
     // After a save the button is still disabled until the next render.
@@ -258,7 +196,6 @@ export function ConnectionRow({
     | {
         state: "checked" | "rejected" | "unavailable";
         message?: string;
-        models?: Model[] | null;
       }
     | undefined
   > {
@@ -292,7 +229,7 @@ export function ConnectionRow({
     setBusy(false);
   }
 
-  async function save(changes: Change[], form: HTMLFormElement) {
+  async function save(changes: Change[]) {
     clear();
     setBusy(true);
     const reply = await ask(
@@ -304,19 +241,9 @@ export function ConnectionRow({
     if (reply.state !== "checked") {
       setError((reply.message ?? "") + " Nothing was saved.");
       if (reply.state === "unavailable") setUnchecked(changes);
-      if (reply.models) setModels(reply.models);
       return;
     }
-    // A first key makes the model list available, so stay for that choice.
-    if (
-      reply.models?.length &&
-      !model &&
-      !changes.some((c) => c.key === MODEL)
-    ) {
-      form.reset();
-      setModels(reply.models);
-      setNote("Key saved. Choose a default model.");
-    } else close();
+    close();
   }
 
   // Stores values without contacting the service, one at a time.
@@ -356,14 +283,10 @@ export function ConnectionRow({
   function submit(form: HTMLFormElement) {
     const data = new FormData(form);
     const changes = editable.flatMap((f) => {
-      if (f.key === MODEL)
-        return model.trim() === savedModel
-          ? []
-          : [{ key: f.key, value: model.trim() || null }];
       const value = String(data.get(f.key) ?? "").trim();
       return value ? [{ key: f.key, value }] : [];
     });
-    if (changes.length) void save(changes, form);
+    if (changes.length) void save(changes);
     else setError("Enter a new value to save.");
   }
 
@@ -459,62 +382,28 @@ export function ConnectionRow({
                 {f.guide && <p className="connGuide">{f.guide}</p>}
                 <label htmlFor={input}>{f.label}</label>
                 {current?.managed ? (
-                  <p id={input}>
-                    Managed by server environment
-                    {current.model ? " · " + current.model : ""}
-                  </p>
+                  <p id={input}>Managed by server environment</p>
                 ) : (
                   <>
-                    {f.key === MODEL ? (
-                      models?.length ? (
-                        <select
-                          id={input}
-                          value={model}
-                          aria-describedby={input + "-hint"}
-                          onChange={(e) => setModel(e.target.value)}
-                        >
-                          <option value="">No default model</option>
-                          {model && !models.some((m) => m.id === model) && (
-                            <option value={model}>{model}</option>
-                          )}
-                          {models.map((m) => (
-                            <option key={m.id} value={m.id}>
-                              {m.name === m.id ? m.id : m.name + " · " + m.id}
-                            </option>
-                          ))}
-                        </select>
-                      ) : (
-                        <input
-                          id={input}
-                          value={model}
-                          autoComplete="off"
-                          spellCheck={false}
-                          placeholder="Save the key first to choose from a list"
-                          aria-describedby={input + "-hint"}
-                          onChange={(e) => setModel(e.target.value)}
-                        />
-                      )
-                    ) : (
-                      <input
-                        id={input}
-                        name={f.key}
-                        type="password"
-                        autoComplete="off"
-                        spellCheck={false}
-                        autoFocus={
-                          autoFocus &&
-                          f === editable[0] &&
-                          service.id !== "github"
-                        }
-                        required={f.required && !current?.configured}
-                        placeholder={
-                          current?.configured
-                            ? "Saved. Enter a new value to replace it"
-                            : undefined
-                        }
-                        aria-describedby={input + "-hint"}
-                      />
-                    )}
+                    <input
+                      id={input}
+                      name={f.key}
+                      type="password"
+                      autoComplete="off"
+                      spellCheck={false}
+                      autoFocus={
+                        autoFocus &&
+                        f === editable[0] &&
+                        service.id !== "github"
+                      }
+                      required={f.required && !current?.configured}
+                      placeholder={
+                        current?.configured
+                          ? "Saved. Enter a new value to replace it"
+                          : undefined
+                      }
+                      aria-describedby={input + "-hint"}
+                    />
                     <p id={input + "-hint"}>
                       {f.hint}
                       {f.source && (
@@ -529,7 +418,6 @@ export function ConnectionRow({
               </div>
             );
           })}
-          {note && <p role="status">{note}</p>}
           {error && <p role="alert">{error}</p>}
           {removing ? (
             <div className="connRemove" role="group" aria-label="Confirm">

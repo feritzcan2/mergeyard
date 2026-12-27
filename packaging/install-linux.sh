@@ -10,9 +10,6 @@ if [[ $(loginctl show-user "$(id -u)" -p Linger --value) != yes ]]; then
   echo 'Enable persistent user services first with loginctl enable-linger "$USER".' >&2
   exit 1
 fi
-if [[ ! -r /dev/kvm || ! -w /dev/kvm ]] || ! command -v limactl >/dev/null; then
-  echo 'Dashboard only. Command jobs need Lima, QEMU and access to /dev/kvm.' >&2
-fi
 bin="$HOME/.local/bin"
 units="$HOME/.config/systemd/user"
 mkdir -p "$bin" "$units"

@@ -4,7 +4,7 @@
 //! Every later step is an ordinary run. Such a run carries the negative ID of
 //! its request where others carry a pull request number, and it works on one
 //! pinned commit of a branch.
-use super::{Flow, Step, StepKind, bind, decode, local_watch::Status};
+use super::{Flow, Step, StepKind, bind, decode};
 use crate::{
     changes::Problem,
     review::{GITHUB, endpoint},
@@ -366,8 +366,6 @@ impl Store {
 }
 
 const OFF: &str = "The request was approved, but automation is off for this project, so no work started. Turn it on in Projects, then choose Start work in Requests.";
-const PAUSED: &str = "The request was approved, but automation on this Mac waits for your Claude account. Confirm the account in Projects, then choose Start work in Requests.";
-const LIMIT: &str = "The request was approved, but the daily workflow limit is reached. Choose Start work in Requests after midnight UTC, or raise the limit in Projects.";
 const CHANGED: &str = "The workflow or its automation changed while the work was starting. Choose Start work in Requests.";
 const STORAGE: &str =
     "Cannot read the workflow. Check available disk space, then choose Start work in Requests.";
@@ -399,11 +397,6 @@ fn check(
     let Some(policy) = policy else {
         return Ok(Err(OFF));
     };
-    match super::local_watch::status(db, repo)? {
-        Status::Paused => return Ok(Err(PAUSED)),
-        Status::Local { remaining: Some(0) } => return Ok(Err(LIMIT)),
-        _ => {}
-    }
     Ok(Ok(Some(Plan {
         version,
         policy,
@@ -540,9 +533,6 @@ async fn start(db: &Store, id: i64, repo: &str, yes: bool) -> rusqlite::Result<(
         {
             return Ok(Ok(()));
         }
-        if !super::local_watch::status(&tx, repo)?.take_start(&tx, repo)? {
-            return Ok(Err(LIMIT));
-        }
         begin(&tx, id, repo, yes, plan.policy, &source)?;
         tx.commit()?;
         Ok(Ok(()))
@@ -603,40 +593,6 @@ pub(crate) fn decide(
     })?;
     super::advance(tx, &job, yes)?;
     Ok(true)
-}
-
-/// The change so far, for a reviewer without tools. Long unchanged parts of a
-/// file are left out. Also counts the files that have no readable text.
-pub(crate) fn changes(edits: &[crate::edits::Edit]) -> (Vec<Value>, usize) {
-    let mut hidden = 0;
-    let shown = crate::edits::review(edits)
-        .into_iter()
-        .map(|file| {
-            if file["text"] == false {
-                hidden += 1;
-                return json!({"path":file["path"],"status":file["status"],"text":"[no readable text]"});
-            }
-            let (line, before, after) = excerpt(
-                file["before"].as_str().unwrap_or_default(),
-                file["after"].as_str().unwrap_or_default(),
-            );
-            json!({"path":file["path"],"status":file["status"],"fromLine":line,"before":before,"after":after})
-        })
-        .collect();
-    (shown, hidden)
-}
-fn excerpt(before: &str, after: &str) -> (usize, String, String) {
-    const AROUND: usize = 12;
-    let (a, b): (Vec<_>, Vec<_>) = (before.lines().collect(), after.lines().collect());
-    let same = a.iter().zip(&b).take_while(|(x, y)| x == y).count();
-    let rest = a.len().min(b.len()) - same;
-    let tail = (a.iter().rev().zip(b.iter().rev()))
-        .take(rest)
-        .take_while(|(x, y)| x == y)
-        .count();
-    let from = same.saturating_sub(AROUND);
-    let cut = |lines: &[&str]| lines[from..lines.len() - tail.saturating_sub(AROUND)].join("\n");
-    (from + 1, cut(&a), cut(&b))
 }
 
 #[cfg(test)]
@@ -728,18 +684,5 @@ mod tests {
         );
         assert_eq!(title("<@UBOT01>", 4), "Slack request #4");
         assert_eq!(title(&"é".repeat(200), 4).chars().count(), 91);
-    }
-
-    #[test]
-    fn an_excerpt_keeps_the_changed_lines_with_their_surroundings() {
-        let old: Vec<_> = (1..=100).map(|n| format!("line {n}")).collect();
-        let mut new = old.clone();
-        new[49] = "changed".into();
-        let (line, before, after) = excerpt(&old.join("\n"), &new.join("\n"));
-        assert_eq!(line, 38);
-        assert!(before.starts_with("line 38\n") && before.ends_with("\nline 62"));
-        assert!(after.contains("\nchanged\n"));
-        assert_eq!(excerpt("", "a\nb"), (1, String::new(), "a\nb".into()));
-        assert_eq!(excerpt("a\na", "a"), (1, "a\na".into(), "a".into()));
     }
 }

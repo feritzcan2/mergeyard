@@ -1,6 +1,6 @@
 import { useEffect, useRef, useState } from "react";
 import { createPortal } from "react-dom";
-import type { PersonalAccount } from "./ModelChoice";
+import { describeAgentModel } from "./model";
 import type { Graph, Step } from "./Workflow";
 import "./library-impact.css";
 import "./workflow-trial.css";
@@ -12,12 +12,6 @@ type Props = {
   started: (id: number) => void;
 };
 
-type Provider = PersonalAccount["provider"] | "server";
-const names: Record<Provider, string> = {
-  server: "Server API",
-  claude: "Claude Code",
-  codex: "ChatGPT via Codex",
-};
 const unsupported: Record<Step["agent"], string> = {
   read: "",
   condition: "",
@@ -38,7 +32,7 @@ const unsupported: Record<Step["agent"], string> = {
 export function trialPlan(graph: Graph) {
   const byId = new Map(graph.steps.map((s) => [s.id, s]));
   const seen = new Set<string>();
-  const providers = new Map<Provider, Step[]>();
+  const reviews: Step[] = [];
   const problems: string[] = [];
   function visit(id?: string | null) {
     if (!id || seen.has(id)) return;
@@ -53,16 +47,9 @@ export function trialPlan(graph: Graph) {
       : (unsupported[step.agent] ?? "is unavailable for trials");
     if (reason) problems.push("“" + step.name + "” " + reason + ".");
     else if (step.agent === "read") {
-      const config: { provider?: Provider; model: string } | undefined =
-        step.identity?.config;
-      const provider = config?.provider ?? "server";
-      if (!step.actor || !config?.model || !Object.hasOwn(names, provider))
-        problems.push("“" + step.name + "” needs a saved agent and model.");
-      else {
-        const group = providers.get(provider) ?? [];
-        group.push(step);
-        providers.set(provider, group);
-      }
+      if (!step.actor || !step.identity)
+        problems.push("“" + step.name + "” needs a saved agent.");
+      else reviews.push(step);
     }
     step.branches?.forEach(visit);
     visit(step.join);
@@ -72,7 +59,7 @@ export function trialPlan(graph: Graph) {
   }
   if (graph.entry) visit(graph.entry);
   else problems.push("This workflow has no pull request trigger.");
-  return { byId, problems, providers };
+  return { byId, problems, reviews };
 }
 
 export function WorkflowTrial(props: Props) {
@@ -173,13 +160,8 @@ function TrialDialog({
 }: Props & { close: () => void }) {
   const ref = useRef<HTMLDialogElement>(null);
   const last = useRef<{ body: string; key: string } | null>(null);
-  const { byId, problems, providers } = trialPlan(graph);
-  const personal = [...providers.keys()].filter((p) => p !== "server");
-  const checkAccounts = !problems.length && personal.length > 0;
+  const { byId, problems, reviews } = trialPlan(graph);
   const [pr, setPr] = useState("");
-  const [accounts, setAccounts] = useState<PersonalAccount[]>([]);
-  const [refresh, reload] = useState(0);
-  const [checking, setChecking] = useState(checkAccounts);
   const [confirmed, confirm] = useState(false);
   const [busy, setBusy] = useState(false);
   const [error, fail] = useState("");
@@ -189,55 +171,13 @@ function TrialDialog({
     dialog.showModal();
     return () => dialog.close();
   }, []);
-  useEffect(() => {
-    if (!checkAccounts) return;
-    const controller = new AbortController();
-    const { signal } = controller;
-    async function read() {
-      setChecking(true);
-      confirm(false);
-      fail("");
-      setAccounts([]);
-      try {
-        const response = await fetch("/api/v1/subscriptions", {
-          signal,
-          cache: "no-store",
-        });
-        if (!response.ok) throw Error();
-        const { accounts } = await response.json();
-        if (!Array.isArray(accounts)) throw Error();
-        if (!signal.aborted) setAccounts(accounts);
-      } catch {
-        if (!signal.aborted)
-          fail("Could not check personal subscriptions on this Mac.");
-      } finally {
-        if (!signal.aborted) setChecking(false);
-      }
-    }
-    void read();
-    return () => controller.abort();
-  }, [checkAccounts, refresh]);
-
-  const account = (p: Provider) =>
-    accounts.find(
-      (a) => a.provider === p && a.state === "connected" && a.identity,
-    );
-  const ready = !checking && personal.every(account);
   const valid = /^[1-9][0-9]{0,9}$/.test(pr) && Number(pr) <= 4294967295;
-  const allowed = !problems.length && ready && valid && confirmed && !busy;
+  const allowed = !problems.length && valid && confirmed && !busy;
   async function submit() {
     if (!allowed) return;
     setBusy(true);
     fail("");
-    const payload = {
-      repo,
-      version,
-      number: Number(pr),
-      accounts: personal.map((provider) => ({
-        provider,
-        identity: account(provider)!.identity,
-      })),
-    };
+    const payload = { repo, version, number: Number(pr) };
     // A lost response must not start another run on the next click.
     try {
       const body = JSON.stringify(payload);
@@ -256,7 +196,7 @@ function TrialDialog({
           typeof reply?.error === "string"
             ? reply.error
             : response.status === 409
-              ? "The workflow or a connected account changed. Check the saved version and accounts."
+              ? "The workflow changed. Check the saved version."
               : response.status === 403
                 ? "Administrator access is required."
                 : "Could not start this trial. Check the pull request and connections.",
@@ -344,63 +284,27 @@ function TrialDialog({
               ? "Enter a number from 1 to 4294967295."
               : "Use an open, non-draft PR from this repository."}
           </p>
-          {providers.size > 0 ? (
-            <>
-              <div className="wtProviders">
-                <h3>Providers and models</h3>
-                {checkAccounts && (
-                  <button
-                    type="button"
-                    disabled={busy || checking}
-                    onClick={() => reload(refresh + 1)}
-                  >
-                    Refresh accounts
-                  </button>
-                )}
-              </div>
+          {reviews.length > 0 && (
+            <section className="wtProvider">
+              <h3>Reviews</h3>
               <p>
-                Each review sends its provider the PR diff, instructions and
-                listed inputs only when that step runs.
+                Each one runs Claude Code on the project’s computer, in its own
+                copy of the pull request’s code.
               </p>
-              {[...providers].map(([provider, steps]) => {
-                const a = account(provider);
-                return (
-                  <section key={provider} className="wtProvider">
-                    <h3>{names[provider]}</h3>
-                    {provider !== "server" &&
-                      (checking ? (
-                        <small>Checking this Mac…</small>
-                      ) : a ? (
-                        <small className="wtLinked">
-                          This Mac only ·{" "}
-                          {[a.email, a.plan].filter(Boolean).join(" · ") ||
-                            "Connected account"}
-                        </small>
-                      ) : (
-                        <small role="alert">
-                          Connect this account under Personal subscriptions on
-                          this Mac.
-                        </small>
-                      ))}
-                    {steps.map((s) => (
-                      <div key={s.id}>
-                        <b>{s.name}</b> · {s.identity?.config.model}
-                        {!!s.inputs?.length && (
-                          <small>
-                            Inputs ·{" "}
-                            {s.inputs
-                              .map((id) => byId.get(id)?.name ?? id)
-                              .join(", ")}
-                          </small>
-                        )}
-                      </div>
-                    ))}
-                  </section>
-                );
-              })}
-            </>
-          ) : (
-            <p>No model provider receives PR data in this workflow.</p>
+              {reviews.map((s) => (
+                <div key={s.id}>
+                  <b>{s.name}</b> · {describeAgentModel(s.identity!.config)}
+                  {!!s.inputs?.length && (
+                    <small>
+                      Inputs ·{" "}
+                      {s.inputs
+                        .map((id) => byId.get(id)?.name ?? id)
+                        .join(", ")}
+                    </small>
+                  )}
+                </div>
+              ))}
+            </section>
           )}
           <p className="wtNote">
             Nothing is published. This trial leaves automation and future
@@ -410,12 +314,10 @@ function TrialDialog({
             <input
               type="checkbox"
               checked={confirmed}
-              disabled={!ready || !valid || busy}
+              disabled={!valid || busy}
               onChange={(e) => confirm(e.target.checked)}
             />
-            {providers.size
-              ? "Allow the listed providers to receive this data for this trial only."
-              : "Run this workflow once for this pull request."}
+            Run this workflow once. I trust the code of this pull request.
           </label>
           {error && <p role="alert">{error}</p>}
           <div className="wtActions">

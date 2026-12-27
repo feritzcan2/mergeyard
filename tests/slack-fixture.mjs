@@ -1,3 +1,4 @@
+import { execFileSync } from "node:child_process";
 // A local Slack workspace: one app, a few channels and people, Socket Mode.
 import assert from "node:assert/strict";
 import { createHash } from "node:crypto";
@@ -53,6 +54,7 @@ export async function slack(t) {
   ];
   const mock = createServer(async (req, res) => {
     let raw = "";
+    req.setEncoding("utf8");
     for await (const part of req) raw += part;
     const url = new URL(req.url, "http://localhost");
     const input =
@@ -72,27 +74,6 @@ export async function slack(t) {
         url,
         res,
         raw && JSON.parse(raw),
-      );
-    if (state.files && url.pathname === "/search/code") {
-      state.github.push("search " + url.searchParams.get("q"));
-      const [, text] = url.searchParams.get("q").match(/^"(.*)" repo:/);
-      const items = Object.entries(state.files)
-        .filter(([, body]) => body.includes(text))
-        .map(([path, body]) => ({
-          path,
-          repository: { full_name: "org/repo" },
-          text_matches: [{ fragment: body.slice(0, 200) }],
-        }));
-      items.push({
-        path: "src/export.js",
-        repository: { full_name: "org/secret" },
-        text_matches: [{ fragment: "Foreign code" }],
-      });
-      return res.end(JSON.stringify({ total_count: items.length, items }));
-    }
-    if (url.pathname.startsWith("/v1/models/"))
-      return res.end(
-        JSON.stringify({ type: "model", id: url.pathname.split("/").at(-1) }),
       );
     if (url.pathname === "/v1/messages") {
       const payload = JSON.parse(raw);
@@ -282,8 +263,6 @@ export async function workspace(t, env = {}) {
     MERGEYARD_FIXTURE_URL: mock.url,
     MERGEYARD_SLACK_BOT_TOKEN: "xoxb-good",
     MERGEYARD_SLACK_APP_TOKEN: "xapp-1-A1-x",
-    MERGEYARD_ANTHROPIC_KEY: "key",
-    MERGEYARD_MODEL: "model-1",
     MERGEYARD_GITHUB_TOKEN: "github-token",
     ...env,
   });
@@ -293,9 +272,25 @@ export async function workspace(t, env = {}) {
   const call = async (path, body, status = 204) => {
     const res = await api.post("/api/v1/" + path, body, cookie);
     const text = await res.text();
+    // The agent explains why its plan is refused, and nothing is offered.
+    const { refused } = api.computer;
+    if (path.endsWith("/assistant") && status >= 400 && refused) {
+      assert.equal(res.status, 200);
+      assert(JSON.parse(text).reply.startsWith(refused), text);
+      return { error: refused };
+    }
     assert.equal(res.status, status, path + " " + text);
     return text ? JSON.parse(text) : null;
   };
+  api.sql = (q) =>
+    execFileSync("sqlite3", [
+      "-cmd",
+      ".timeout 3000",
+      api.options.env.MERGEYARD_HOME + "/mergeyard.db",
+      q,
+    ])
+      .toString()
+      .trim();
   await call("projects", { repo });
   await call("projects", { repo: "org/other" });
   const snap = async () =>

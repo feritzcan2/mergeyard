@@ -30,6 +30,7 @@ test("P05 — merge commit, deployment, missing connection, durable wait and ope
     if (url.pathname === "/graphql") {
       assert.equal(req.headers["api-key"], "fixture-key");
       let raw = "";
+      req.setEncoding("utf8");
       for await (const b of req) raw += b;
       assert.ok(JSON.parse(raw).query.includes(sha));
       queries++;

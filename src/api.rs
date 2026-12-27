@@ -97,42 +97,17 @@ pub async fn run(
     let device = result["me"]["device"].as_str().unwrap().to_owned();
     Ok(([("x-mergeyard-device", device)], Json(row)))
 }
-#[derive(serde::Deserialize)]
-pub struct Manual<T> {
-    #[serde(flatten)]
-    data: T,
-    personal: Option<crate::subscriptions::Choice>,
-}
-
-impl<T> Manual<T> {
-    pub fn bind(
-        self,
-        app: &App,
-        actor: &crate::Access,
-    ) -> crate::changes::Result<(T, Option<crate::subscriptions::Binding>)> {
-        let binding = self
-            .personal
-            .map(|choice| choice.bind(app, actor))
-            .transpose()?;
-        Ok((self.data, binding))
-    }
-}
-
 pub async fn trial(
     State(app): State<App>,
-    axum::Extension(actor): axum::Extension<crate::Access>,
-    Json(input): Json<Manual<Trial>>,
+    Json(data): Json<Trial>,
 ) -> Result<Json<Value>, crate::changes::Problem> {
-    let (data, personal) = input.bind(&app, &actor)?;
     if !data.valid() {
         return Err(crate::changes::Problem::invalid(
             "Choose a valid repository and pull request.",
         ));
     }
-    let id = app.db.enqueue(&data, personal.as_ref())?.ok_or_else(|| {
-        crate::changes::Problem::conflict(
-            "Request key already in use for another trial or account.",
-        )
+    let id = app.db.enqueue(&data)?.ok_or_else(|| {
+        crate::changes::Problem::conflict("Request key already in use for another trial.")
     })?;
     Ok(Json(json!({"id":id})))
 }
@@ -204,40 +179,16 @@ pub async fn command(
     State(app): State<App>,
     Json(data): Json<crate::runner::Request>,
 ) -> Result<Json<Value>, StatusCode> {
-    if data.docker
-        && (data.setup
-            || crate::review::setting("MERGEYARD_TRUSTED_DOCKER_REPO").as_deref()
-                != Some(&data.trial.repo))
-    {
-        return Err(StatusCode::FORBIDDEN);
-    }
-    if !data.approve || (data.setup != (data.trial.number == 0)) {
-        return Err(StatusCode::BAD_REQUEST);
-    }
-    let mut check = data.trial.clone();
-    check.number = 1;
-    if !check.valid() {
+    if !data.approve || !data.trial.valid() {
         return Err(StatusCode::BAD_REQUEST);
     }
     let id = app
         .db
-        .prepare_command(data)
-        .await
+        .command(data)
         .map_err(|_| StatusCode::INTERNAL_SERVER_ERROR)?
         .ok_or(StatusCode::CONFLICT)?;
     Ok(Json(json!({"id":id})))
 }
-pub async fn limit(State(app): State<App>, Json(data): Json<Value>) -> StatusCode {
-    let (Some(repo), Some(max @ 1..=3)) = (data["repo"].as_str(), data["max"].as_u64()) else {
-        return StatusCode::BAD_REQUEST;
-    };
-    if app.db.limit(repo, max as u32).is_ok() {
-        StatusCode::NO_CONTENT
-    } else {
-        StatusCode::INTERNAL_SERVER_ERROR
-    }
-}
-
 // The route gate permits only administrators to fetch source excerpts.
 pub async fn draft(State(app): State<App>, Path(id): Path<i64>) -> Result<Json<Value>, StatusCode> {
     use rusqlite::OptionalExtension;

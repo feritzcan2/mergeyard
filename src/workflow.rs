@@ -2,7 +2,6 @@ pub(crate) mod brief;
 pub(crate) mod condition;
 pub(crate) mod inputs;
 pub(crate) mod library;
-pub(crate) mod local_watch;
 pub(crate) mod manual;
 pub(crate) mod merge_triggers;
 pub(crate) mod outputs;
@@ -626,7 +625,6 @@ pub(crate) fn save_in(
         )
         .optional()
     })?;
-    flow.check_policy(tx, repo)?;
     let n = tx.execute(
         "INSERT INTO workflows(repo,version,body)
           SELECT repo,?2+1,?3 FROM projects WHERE repo=?1
@@ -697,15 +695,6 @@ fn bind(
     if !step.publish {
         tx.execute("UPDATE automatic SET publish=0 WHERE run=?", [id])?;
     }
-    if step.personal_agent().is_some()
-        && tx.query_row(
-            "SELECT EXISTS(SELECT 1 FROM automatic WHERE run=?)",
-            [id],
-            |r| r.get(0),
-        )?
-    {
-        local_watch::attach(tx, id, version, step)?;
-    }
     // Keep the unique linear child (the join) in bindings. Each branch
     // root has its own durable edge to the same parent in parallel_branches.
     tx.execute(
@@ -758,12 +747,9 @@ fn bind(
     }
     if matches!(
         step.agent,
-        StepKind::Dotnet | StepKind::Command | StepKind::Write
+        StepKind::Dotnet | StepKind::Command | StepKind::Write | StepKind::Read
     ) {
         tx.execute("INSERT INTO commands(run,setup) VALUES(?,0)", [id])?;
-        if step.exclusive {
-            tx.execute("INSERT INTO exclusive_jobs VALUES(?)", [id])?;
-        }
         if step.agent == StepKind::Write {
             let repo = tx.query_row("SELECT repo FROM runs WHERE id=?", [id], |r| {
                 r.get::<_, String>(0)
@@ -778,10 +764,6 @@ fn bind(
                 tx.execute("INSERT INTO problems(repo,code,detail) VALUES(?,'draft-access',?) ON CONFLICT(repo,code) DO UPDATE SET hits=hits+1",params![repo,reason])?;
                 return Ok(());
             }
-        }
-        let reason = "This step needs a ready runner. Prepare the runner in Projects.";
-        if tx.execute("UPDATE runs SET state='Blocked',result=? WHERE id=? AND NOT EXISTS(SELECT 1 FROM runners WHERE repo=runs.repo AND state IN ('Ready','Busy','Stopped'))",params![reason,id])?>0{
-            tx.execute("INSERT INTO problems(repo,code,detail,run) SELECT repo,'runner-'||CASE WHEN number<0 THEN 'request-'||-number ELSE number END,?,id FROM runs WHERE id=? ON CONFLICT(repo,code) DO UPDATE SET hits=hits+1,detail=excluded.detail,run=excluded.run",params![reason,id])?;
         }
     }
     Ok(())
@@ -996,9 +978,6 @@ async fn record_answer(
     let branch = db.merged_branch(id)?;
     let mut conn = db.0.lock().unwrap();
     let tx = conn.transaction()?;
-    if !local_watch::can_decide(&tx, id, device)? {
-        return Ok(StatusCode::CONFLICT);
-    }
     if (branch.is_none() && (pr["state"] != "open" || pr["draft"] != false))
         || (manual && !manual::eligible(&pr, &job.repo, job.number))
         || crate::checks::target(&pr, branch.as_deref())
@@ -1056,33 +1035,23 @@ pub struct StepTrial {
 }
 pub async fn trial(
     State(app): State<App>,
-    axum::Extension(actor): axum::Extension<Access>,
-    Json(input): Json<crate::api::Manual<StepTrial>>,
+    Json(data): Json<StepTrial>,
 ) -> changes::Result<Json<serde_json::Value>> {
-    let (data, personal) = input.bind(&app, &actor)?;
     if !data.trial.valid() {
         return Err(Problem::invalid(
             "Check the repository and pull request number.",
         ));
     }
-    let id = app.db.trial_step(data, personal.as_ref())?.ok_or_else(|| {
-        Problem::conflict(if personal.is_some() {
-            "Use a read-only AI step, its saved version and the same account."
-        } else {
-            "Check the saved step, version and required permissions."
-        })
+    let id = app.db.trial_step(data)?.ok_or_else(|| {
+        Problem::conflict("Check the saved step, version and required permissions.")
     })?;
     Ok(Json(serde_json::json!({"id":id})))
 }
 impl Store {
-    fn trial_step(
-        &self,
-        data: StepTrial,
-        personal: Option<&crate::subscriptions::Binding>,
-    ) -> changes::Result<Option<i64>> {
+    fn trial_step(&self, data: StepTrial) -> changes::Result<Option<i64>> {
         let mut db = self.0.lock().unwrap();
         let tx = db.transaction()?;
-        let out = Self::trial_step_in(&tx, data, personal)?;
+        let out = Self::trial_step_in(&tx, data)?;
         if out.is_some() {
             tx.commit()?;
         }
@@ -1091,7 +1060,6 @@ impl Store {
     pub(crate) fn trial_step_in(
         tx: &rusqlite::Transaction<'_>,
         data: StepTrial,
-        personal: Option<&crate::subscriptions::Binding>,
     ) -> changes::Result<Option<i64>> {
         let t = data.trial;
         let Some(body) = tx
@@ -1108,7 +1076,6 @@ impl Store {
         let Some(step) = flow.find(&data.step) else {
             return Ok(None);
         };
-        step.check_provider(personal)?;
         if matches!(
             step.agent,
             StepKind::Approval
@@ -1118,7 +1085,7 @@ impl Store {
                 | StepKind::Define
         ) || matches!(
             step.agent,
-            StepKind::Dotnet | StepKind::Command | StepKind::Write
+            StepKind::Dotnet | StepKind::Command | StepKind::Write | StepKind::Read
         ) && !data.approve
         {
             return Ok(None);
@@ -1129,13 +1096,10 @@ impl Store {
         )? == 0
         {
             let old=tx.query_row("SELECT id FROM runs JOIN bindings ON run=id WHERE request=? AND repo=? AND number=? AND workflow=? AND step=? AND id NOT IN(SELECT run FROM automatic UNION ALL SELECT run FROM manual_chains)",params![t.key,t.repo,t.number,data.version,step.id],|r|r.get(0)).optional()?;
-            return Ok(crate::subscriptions::Binding::matching(tx, old, personal)?);
+            return Ok(old);
         }
         let id = tx.last_insert_rowid();
         bind(tx, id, data.version, None, step, &flow)?;
-        if let Some(b) = personal {
-            b.save(tx, id)?;
-        }
         Ok(Some(id))
     }
 }

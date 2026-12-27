@@ -558,14 +558,6 @@ article .buttons {
 article > .buttons {
   margin-top: 0;
 }
-.runnerMethod {
-  display: flex;
-  align-items: center;
-  gap: 8px;
-  margin: 8px 0 4px;
-  font-size: 12px;
-  color: var(--muted);
-}
 .body > [role="alert"] {
   margin: 0;
   padding: 9px var(--gutter);
@@ -581,20 +573,6 @@ form {
   align-items: center;
   flex-wrap: wrap;
   gap: 8px;
-}
-.projectForm {
-  margin: 0;
-  padding: 10px var(--gutter);
-  border-bottom: 1px solid var(--line);
-}
-article .projectForm {
-  padding: 6px 0 0;
-  border: 0;
-}
-.projectForm > input {
-  flex: 1;
-  min-width: 90px;
-  max-width: 380px;
 }
 
 /* Empty states */

@@ -143,23 +143,6 @@
   margin: 0;
   overflow-wrap: anywhere;
 }
-.setupState {
-  margin: 0 0 12px;
-  padding: 12px 14px;
-  border: 1px solid var(--line);
-  border-radius: var(--radius);
-  background: var(--surface);
-}
-.setupState strong {
-  font-weight: 550;
-}
-.setupState p {
-  margin: 4px 0 0;
-  overflow-wrap: anywhere;
-}
-.setupState button {
-  margin-top: 10px;
-}
 .setupButtons {
   display: flex;
   flex-wrap: wrap;

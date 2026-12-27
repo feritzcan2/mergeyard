@@ -1,4 +1,4 @@
-import { acceptHeld, server, addAgent } from "./fixture.mjs";
+import { acceptHeld, server, addAgent, commit } from "./fixture.mjs";
 import { createServer } from "node:http";
 import test from "node:test";
 import assert from "node:assert/strict";
@@ -20,7 +20,7 @@ test("P03 — mapped DM, publication opt-in, account reuse and lost acknowledgem
       number: 1,
       user: { login: "alex", id: account },
       title: "Untrusted @channel",
-      head: { sha: head, repo: { full_name: repo } },
+      head: { sha: commit(head), repo: { full_name: repo } },
       base: { sha: "base" },
       state: "open",
       draft: false,
@@ -38,6 +38,7 @@ test("P03 — mapped DM, publication opt-in, account reuse and lost acknowledgem
     if (req.url === "/api/conversations.open") {
       opened++;
       let body = "";
+      req.setEncoding("utf8");
       for await (const chunk of req) body += chunk;
       assert.equal(JSON.parse(body).users, "U7");
       return send({ ok: true, channel: { id: "D1" } });
@@ -66,6 +67,7 @@ test("P03 — mapped DM, publication opt-in, account reuse and lost acknowledgem
     if (req.url === "/api/chat.postMessage") {
       assert.equal(req.headers.authorization, "Bearer bot");
       let b = "";
+      req.setEncoding("utf8");
       for await (const chunk of req) b += chunk;
       posts.push(JSON.parse(b));
       if (hang) return;
@@ -92,8 +94,7 @@ test("P03 — mapped DM, publication opt-in, account reuse and lost acknowledgem
   let api = await server(t, {
     MERGEYARD_FIXTURE_URL: "http://127.0.0.1:" + mock.address().port,
     MERGEYARD_SLACK_BOT_TOKEN: "bot",
-    MERGEYARD_ANTHROPIC_KEY: "key",
-    MERGEYARD_MODEL: "test",
+    MERGEYARD_NEW_RELIC_KEY: "key",
   });
   const pair = async () =>
     (await api.post("/api/v1/pair", { code: api.code })).headers
@@ -157,9 +158,14 @@ test("P03 — mapped DM, publication opt-in, account reuse and lost acknowledgem
   async function approve(sha) {
     head = sha;
     const s = await wait(
-      (s) => s.runs[0]?.sha === sha && s.runs[0]?.state === "Awaiting approval",
+      (s) =>
+        s.runs[0]?.sha === commit(sha) &&
+        s.runs[0]?.state === "Awaiting approval",
     );
-    await post("runs/" + s.runs[0].id + "/answer", { sha, yes: true });
+    await post("runs/" + s.runs[0].id + "/answer", {
+      sha: commit(sha),
+      yes: true,
+    });
   }
   await approve("off");
   await wait((s) => s.runs[0].result?.startsWith("Preview only"));

@@ -1,7 +1,7 @@
 import assert from "node:assert/strict";
 import { createServer } from "node:http";
 import { execFileSync } from "node:child_process";
-import { server } from "./fixture.mjs";
+import { commit, server } from "./fixture.mjs";
 
 export function assistantData(payload) {
   const [message, block] = payload.messages;
@@ -19,18 +19,23 @@ export async function assistantServer(t, github, fallback, env = {}) {
   const requests = [],
     other = [];
   const responses = new Map();
-  const models = new Set(["fixture"]);
   const provider = createServer(async (req, res) => {
-    if (req.url.startsWith("/v1/models/")) {
-      const id = req.url.slice("/v1/models/".length);
-      if (models.has(id)) return res.end(JSON.stringify({ type: "model", id }));
-    }
     if (req.url !== "/v1/messages") {
+      // Where the agent's copy of the code starts.
+      const start = /^\/repos\/[^/]+\/[^/]+(\/git\/ref\/heads\/main)?$/;
+      if (start.exec(req.url)?.[github ? 1 : 0])
+        return res.end(
+          JSON.stringify({
+            default_branch: "main",
+            object: { sha: commit("main") },
+          }),
+        );
       if (github && req.url.startsWith("/repos/")) return github(req, res);
       other.push(req.method + " " + req.url);
       return res.writeHead(404).end();
     }
     let body = "";
+    req.setEncoding("utf8");
     for await (const part of req) body += part;
     const payload = JSON.parse(body);
     requests.push(payload);
@@ -52,9 +57,8 @@ export async function assistantServer(t, github, fallback, env = {}) {
   await new Promise((resolve) => provider.listen(0, "127.0.0.1", resolve));
   t.after(() => provider.close());
   const api = await server(t, {
-    MERGEYARD_ANTHROPIC_KEY: "private-model-key",
     MERGEYARD_GITHUB_TOKEN: "private-github-key",
-    MERGEYARD_MODEL: "fixture",
+    MERGEYARD_NEW_RELIC_KEY: "private-other-key",
     MERGEYARD_FIXTURE_URL: "http://127.0.0.1:" + provider.address().port,
     ...env,
   });
@@ -73,6 +77,16 @@ export async function assistantServer(t, github, fallback, env = {}) {
   async function call(path, body, status = 204, token = cookie) {
     const res = await api.post("/api/v1/" + path, body, token);
     const text = await res.text();
+    // The agent learns why its plan is refused and explains it. Nothing new
+    // may be offered for approval then.
+    const { refused } = api.computer;
+    if (res.status === 200 && status >= 400 && refused) {
+      const { reply, preview } = JSON.parse(text);
+      assert(path.endsWith("assistant"));
+      assert(reply.startsWith(refused), reply + " / " + refused);
+      if (preview) assert.equal(preview.id, body.prior);
+      return { error: refused };
+    }
     assert.equal(res.status, status, path + " " + text);
     return text && res.headers.get("content-type")?.includes("json")
       ? JSON.parse(text)
@@ -106,7 +120,6 @@ export async function assistantServer(t, github, fallback, env = {}) {
     ...api,
     requests,
     responses,
-    models,
     other,
     call,
     login,

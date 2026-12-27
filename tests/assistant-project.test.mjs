@@ -20,12 +20,11 @@ test("P22B · project settings apply once, no scope switch and no stale limit af
   const { propose, call, apply, sql, snapshot } = await fixture(t);
   const before = await snapshot();
   for (const op of [
-    { type: "runnerLimit", max: 4 },
     { type: "developers", add: ["invalid name"] },
     { type: "draftAccess", add: ["../"] },
-    { type: "runnerLimit", max: 1, repo: b },
-    { type: "setupRunner", script: "ignored" },
-    { type: "setupRunner", docker: true },
+    { type: "developers", add: ["dev"], repo: b },
+    { type: "setupRunner" },
+    { type: "runnerLimit", max: 1 },
     { type: "automation", watch: false, publish: true },
     { type: "answer", id: 9 },
     { type: "setToken", key: "x" },
@@ -34,24 +33,18 @@ test("P22B · project settings apply once, no scope switch and no stale limit af
     await propose(op, 400);
   await propose({ type: "automation", watch: true }, 409);
   assert.equal((await snapshot()).cursor, before.cursor);
-  const limit = await propose({ type: "runnerLimit", max: 1 });
-  assert.equal(sql("SELECT count(*) FROM limits"), "0");
-  await call("limit", { repo: a, max: 2 });
-  await call("limit", { repo: a, max: 3 });
-  await apply(limit, 409);
-  await apply(await propose({ type: "runnerLimit", max: 1 }));
-  const raise = await propose({ type: "runnerLimit", max: 2 });
-  await apply(raise, 400, undefined, false);
-  await apply(raise);
-  await apply(raise, 409);
-  assert.equal(sql("SELECT repo,maximum FROM limits"), "org/a|2");
+  const early = await propose({ type: "developers", add: ["Early"] });
+  assert.equal(sql("SELECT max(revision) FROM scopes"), "1");
+  await call("projects", { repo: a, revision: 1, excluded: ["early"] });
+  await call("projects", { repo: a, revision: 2, excluded: [] });
+  await apply(early, 409);
   await apply(await propose({ type: "developers", add: ["Dev"] }));
   const all = await propose({ type: "developers", remove: ["Dev"] });
   assert.match(all.impact.warnings.join(" "), /dev/);
   await apply(all);
   assert.equal(
     sql("SELECT repo,max(revision) FROM scopes GROUP BY repo ORDER BY repo"),
-    "org/a|3\norg/b|1",
+    "org/a|5\norg/b|1",
   );
   const draft = await propose({
     type: "draftAccess",
@@ -64,10 +57,6 @@ test("P22B · project settings apply once, no scope switch and no stale limit af
     sql("SELECT repo,paths FROM draft_policy ORDER BY repo"),
     'org/a|["src/"]\norg/b|[]',
   );
-  const setup = await propose({ type: "setupRunner" });
-  assert.match(setup.impact.warnings.join(" "), /root inside the VM/);
-  await apply(setup, 400, undefined, false);
-  assert.equal(sql("SELECT count(*) FROM runners"), "0");
   assert.equal(sql("SELECT count(*) FROM runs"), "0");
   assert.equal(
     sql("SELECT count(*) FROM assistant_changes WHERE repo='org/b'"),
@@ -236,7 +225,10 @@ test("P25 · only selected run metadata is sent initially, even with a pending s
   await call("assistant", { message, run: 10 }, 400);
   assert.equal(requests.length, 0);
   await call(path, { message }, 400);
-  const help = { kind: "project", operation: { type: "runnerLimit", max: 2 } };
+  const help = {
+    kind: "project",
+    operation: { type: "developers", add: ["dev2"] },
+  };
   suggest("Lower the limit", help);
   const { thread, preview } = await call(
     path,
@@ -284,7 +276,7 @@ test("P24C · explicit run selection survives a sequence, cannot be retargeted a
   responses.set("Limit jobs and cancel this", {
     reply: "Review these.",
     actions: [
-      { kind: "project", operation: { type: "runnerLimit", max: 2 } },
+      { kind: "project", operation: { type: "developers", add: ["dev2"] } },
       cancel,
     ],
   });
@@ -309,7 +301,7 @@ test("P24C · explicit run selection survives a sequence, cannot be retargeted a
   await apply(preview, 409);
   assert.equal(sql("SELECT state FROM runs WHERE id=10"), "Cancelled");
   assert.equal(sql("SELECT state FROM runs WHERE id=11"), "Waiting");
-  // Both refused jobs went back to the model twice, and stayed refused.
+  // Both refused jobs went back to the agent twice, and stayed refused.
   assert.equal(requests.length, 8);
 });
 
@@ -405,7 +397,7 @@ test("P25 · deleting a workflow step needs its own single-use approval", async 
     version: 0,
     flow: { entry: "one", steps: [step, last] },
   });
-  const message = "Create the Agent, delete the wait, reduce the runner limit";
+  const message = "Create the Agent, delete the wait, exclude dev2";
   api.responses.set(message, {
     reply: "Review.",
     actions: [
@@ -416,7 +408,7 @@ test("P25 · deleting a workflow step needs its own single-use approval", async 
         fields: { expertise: "Review requirements" },
       },
       { kind: "removeStep", name: "two", keep: "yes" },
-      { kind: "project", operation: { type: "runnerLimit", max: 2 } },
+      { kind: "project", operation: { type: "developers", add: ["dev2"] } },
     ],
   });
   const { preview } = await api.ask(a, message);
@@ -430,37 +422,34 @@ test("P25 · deleting a workflow step needs its own single-use approval", async 
   assert.equal(api.sql("select max(version) from workflows"), "2");
   await api.apply(removal, 409);
   await api.call("changes/discard", { repo: a, id: limit.id });
-  assert.equal(api.sql("select count(*) from limits"), "0");
+  assert.equal(api.sql("select count(*) from scopes where revision>1"), "0");
 });
 
-test("Assistant prepares a project's environment after approval, needs a runner and a sign-in", async (t) => {
+test("Assistant prepares a project's check after approval", async (t) => {
+  const { propose, apply, call, sql, requests, responses, ask, computer } =
+    await fixture(t);
   const prepare = { type: "prepareEnvironment", note: "Use PostgreSQL 16" };
-  const signedOut = await fixture(t);
-  signedOut.sql("INSERT INTO runners VALUES('org/a','test','Failed')");
-  await signedOut.propose(prepare, 409);
-
-  const api = await fixture(t, {
-    MERGEYARD_CLAUDE_TOKEN: "sk-ant-oat01-" + "fixture_".repeat(12),
-  });
-  const { propose, apply, call, sql, requests } = api;
-  await propose(prepare, 409);
-  sql("INSERT INTO runners VALUES('org/a','test','Failed')");
-  await propose(prepare, 409);
   let calls = 0;
-  api.responses.set("state", () =>
+  responses.set("state", () =>
     calls++ ? { reply: "Seen." } : { reads: [{ view: "overview" }] },
   );
-  await api.ask(a, "state");
+  await ask(a, "state");
   const context = JSON.stringify(assistantData(requests.at(-1)));
   assert.match(context, /"environment":null/);
-  assert.match(context, /"codingSignIn":true/);
   await propose({ ...prepare, script: "ignored" }, 400);
   assert.equal(sql("SELECT count(*) FROM preparations"), "0");
-  await call("projects/environment", { repo: a }, 409);
-
-  sql("UPDATE runners SET state='Stopped'");
   const plan = await propose(prepare);
-  assert.match(plan.impact.warnings.join(" "), /root access inside the VM/);
+  assert.match(plan.impact.warnings.join(" "), /that user's account/);
   await apply(plan, 400, undefined, false);
   assert.equal(sql("SELECT count(*) FROM runs"), "0");
+  await apply(plan);
+  await call("projects/environment", { repo: a }, 409);
+  for (let i = 0; sql("SELECT state FROM runs") !== "Done"; i++) {
+    assert(i < 100, sql("SELECT state||result FROM runs"));
+    await new Promise((r) => setTimeout(r, 50));
+  }
+  // The saved script ran once more in a folder without the agent's work.
+  const run = computer.ops.filter((o) => o.op === "shell").at(-1);
+  assert.equal(run.script, "npm test || exit 10");
+  assert.equal(sql("SELECT test FROM environments"), run.script);
 });

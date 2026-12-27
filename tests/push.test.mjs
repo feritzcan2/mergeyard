@@ -33,6 +33,7 @@ async function start(t, { mode, push = true, refuse, base = "main" } = {}) {
       res.end(JSON.stringify(data));
     };
     let raw = "";
+    req.setEncoding("utf8");
     for await (const chunk of req) raw += chunk;
     const body = raw ? JSON.parse(raw) : undefined;
     if (path === "/v1/messages") {
@@ -106,8 +107,7 @@ async function start(t, { mode, push = true, refuse, base = "main" } = {}) {
     MERGEYARD_FIXTURE_URL: "http://127.0.0.1:" + mock.address().port,
     MERGEYARD_GITHUB_WRITE_TOKEN: "fixture",
     MERGEYARD_GITHUB_TOKEN: "fixture",
-    MERGEYARD_ANTHROPIC_KEY: "fixture",
-    MERGEYARD_MODEL: "fixture",
+    MERGEYARD_NEW_RELIC_KEY: "fixture",
   });
   const cookie = (await api.post("/api/v1/pair", { code: api.code })).headers
     .get("set-cookie")
@@ -334,7 +334,7 @@ test("Push · project setting, fix limit and workflow rules", async (t) => {
 });
 
 test("Push · a review before the push sees the fix that is not on GitHub yet", async (t) => {
-  const { state, wait, github, sql } = await start(t, { mode: 1 });
+  const { state, wait, github, sql, api } = await start(t, { mode: 1 });
   const again = [
     { id: "r", name: "Review", agent: "read", instructions: "Look", no: "w" },
     { id: "w", name: "Fix", agent: "write", instructions: "Fix it", yes: "c" },
@@ -350,15 +350,18 @@ test("Push · a review before the push sees the fix that is not on GitHub yet", 
     INSERT INTO automatic VALUES(3,'base',1,0),(4,'base',1,0);
     INSERT INTO drafts VALUES(3,'${draft}'),(4,'${draft}');
     INSERT INTO bindings(run,workflow,parent,step) VALUES(3,1,NULL,'w'),(4,1,3,'c');
+    INSERT INTO commands VALUES(4,0);
     COMMIT;`);
   await wait(() => github.reviews.length > 0, "review");
-  const [{ system, messages }] = github.reviews;
-  const seen = JSON.parse(messages[0].content);
-  assert.equal(seen.diff[0].path, "Index.cs");
+  const seen = JSON.parse(github.reviews[0].messages[0].content);
+  assert.equal(seen.pullRequest.diff[0].path, "Index.cs");
+  // The reviewer gets the files with that fix, and knows which ones it is.
+  assert.deepEqual(seen.changedByEarlierSteps, ["Index.cs"]);
+  const { body, collect } = api.computer.ops.findLast((op) => op.op === "open");
+  assert.equal(collect, false);
   assert.deepEqual(
-    seen.unpushedChanges.map((c) => [c.path, c.before, c.after]),
+    JSON.parse(body).map((c) => [c.path, c.before, c.after]),
     [["Index.cs", "old", "new"]],
   );
-  assert.match(system, /unpushedChanges.*Judge the pull request with these/);
   await wait(() => ["Trial ready", "Done"].includes(state()), "answer");
 });

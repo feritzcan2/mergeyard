@@ -22,7 +22,7 @@ fn connect() -> io::Result<(Url, String, bool)> {
                 "Move MergeYard to Applications before opening it.",
             ));
         }
-        // Keep this build's signed engine and Lima available if the app bundle is replaced.
+        // Keep this build's signed engine available if the app bundle is replaced.
         let contents = exe
             .parent()
             .and_then(|p| p.parent())
@@ -38,15 +38,14 @@ fn connect() -> io::Result<(Url, String, bool)> {
         if !dest.exists() {
             let tmp = runtime.join(format!(".{}-{}", build, std::process::id()));
             std::fs::create_dir(&tmp)?;
-            for resource in ["MacOS/mergeyard-engine", "Resources/lima"] {
-                if !Command::new("/usr/bin/ditto")
-                    .arg(contents.join(resource))
-                    .arg(tmp.join(resource))
-                    .status()?
-                    .success()
-                {
-                    return Err(io::Error::other("Cannot prepare runtime"));
-                }
+            let engine = "MacOS/mergeyard-engine";
+            if !Command::new("/usr/bin/ditto")
+                .arg(contents.join(engine))
+                .arg(tmp.join(engine))
+                .status()?
+                .success()
+            {
+                return Err(io::Error::other("Cannot prepare runtime"));
             }
             std::fs::rename(tmp, &dest)?;
         }

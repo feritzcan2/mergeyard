@@ -16,17 +16,14 @@ use std::{
 const APP: &str = crate::github::APP;
 const READ: &str = "MERGEYARD_GITHUB_TOKEN";
 const WRITE: &str = "MERGEYARD_GITHUB_WRITE_TOKEN";
-const ANTHROPIC: &str = "MERGEYARD_ANTHROPIC_KEY";
-const MODEL: &str = "MERGEYARD_MODEL";
 const SLACK_APP: &str = "MERGEYARD_SLACK_APP_TOKEN";
 const SLACK_BOT: &str = "MERGEYARD_SLACK_BOT_TOKEN";
 const NEW_RELIC: &str = "MERGEYARD_NEW_RELIC_KEY";
 // Each result belongs to the exact values that were tried.
-const PARTS: [(&str, &str, &[&str]); 6] = [
+const PARTS: [(&str, &str, &[&str]); 5] = [
     ("github", "app", &[APP]),
     ("github", "read", &[READ]),
     ("github", "publish", &[WRITE]),
-    ("anthropic", "anthropic", &[ANTHROPIC, MODEL]),
     ("slack", "slack", &[SLACK_APP, SLACK_BOT]),
     ("newrelic", "newrelic", &[NEW_RELIC]),
 ];
@@ -145,7 +142,6 @@ pub async fn check(
         .redirect(reqwest::redirect::Policy::none())
         .build()
         .map_err(|_| Problem::upstream("Could not start the check."))?;
-    let mut models = Value::Null;
     let mut results = Vec::new();
     let projects = || {
         app.db
@@ -163,9 +159,6 @@ pub async fn check(
             ("app", [Some(_)]) if !trying => github_app(&client, projects()?).await,
             ("read", [Some(token)]) => github_read(&client, token, projects()?).await,
             ("publish", [Some(token)]) => github_publish(&client, token).await,
-            ("anthropic", [Some(key), model]) => {
-                anthropic(&client, key, model.as_deref(), &mut models).await
-            }
             ("slack", [Some(app), Some(bot)]) => slack(&client, app, bot).await,
             ("newrelic", [Some(key)]) => new_relic(&client, key).await,
             _ => continue,
@@ -189,9 +182,7 @@ pub async fn check(
     });
     if trying && let Some((state, message)) = failure {
         // The saved credentials and what is known about them stay as they were.
-        return Ok(Json(
-            json!({"state":state,"message":message,"models":models}),
-        ));
+        return Ok(Json(json!({"state":state,"message":message})));
     }
     {
         let db = app.db.0.lock().unwrap();
@@ -227,7 +218,7 @@ pub async fn check(
         }
         db.execute("INSERT INTO events(topic) VALUES('connections')", [])?;
     }
-    Ok(Json(json!({"state":"checked","models":models})))
+    Ok(Json(json!({"state":"checked"})))
 }
 
 // A status and body, or the reason the service gave no usable answer.
@@ -393,55 +384,6 @@ async fn github_publish(client: &Client, token: &str) -> Probe<Passed> {
                 .into(),
         )),
     }
-}
-
-async fn anthropic(
-    client: &Client,
-    key: &str,
-    model: Option<&str>,
-    models: &mut Value,
-) -> Probe<Passed> {
-    let get = |path: String| {
-        client
-            .get(format!("{}{path}", endpoint("https://api.anthropic.com")))
-            .header("anthropic-version", "2023-06-01")
-            .header("x-api-key", key)
-    };
-    let (status, list) = ask("Anthropic", get("/v1/models?limit=1000".into())).await?;
-    let Some(items) = list["data"].as_array().filter(|_| status == 200) else {
-        return Err(Fail::Rejected(
-            "Anthropic rejected the API key. Check that it is complete and active.".into(),
-        ));
-    };
-    let items: Vec<Value> = items
-        .iter()
-        .filter_map(|m| {
-            let id = name(&m["id"])?;
-            let label = name(&m["display_name"]).unwrap_or_else(|| id.clone());
-            Some(json!({"id":id,"name":label}))
-        })
-        .collect();
-    let listed = |model: &str| items.iter().any(|m| m["id"] == model);
-    let missing = model.filter(|m| !listed(m));
-    // Sent even when the model fails, so another one can be chosen.
-    *models = json!(items);
-    if let Some(model) = missing {
-        // Aliases are valid but not listed.
-        let plain = model
-            .bytes()
-            .all(|c| c.is_ascii_alphanumeric() || b"-_.:@".contains(&c))
-            && model.bytes().any(|c| c != b'.');
-        let found = plain && {
-            let (status, v) = ask("Anthropic", get(format!("/v1/models/{model}"))).await?;
-            status == 200 && v["type"] == "model"
-        };
-        if !found {
-            return Err(Fail::Rejected(
-                "The default model is not available to this API key. Choose another model.".into(),
-            ));
-        }
-    }
-    Ok(connected("Connected"))
 }
 
 async fn slack(client: &Client, app: &str, bot: &str) -> Probe<Passed> {

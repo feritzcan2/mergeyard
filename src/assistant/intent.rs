@@ -128,6 +128,7 @@ fn new_step(tx: &Transaction<'_>, mut fields: Map<String, Value>) -> Result<Step
     {
         return Err(invalid());
     }
+    crate::templates::fill("steps", &mut fields)?;
     let mut step = if let Some(saved) = fields.remove("saved") {
         let saved = saved.as_str().ok_or_else(invalid)?;
         if !fields.contains_key("id")
@@ -164,9 +165,9 @@ fn new_step(tx: &Transaction<'_>, mut fields: Map<String, Value>) -> Result<Step
         );
         data.insert("name".into(), json!(saved));
         data.extend(fields);
-        serde_json::from_value(Value::Object(data)).map_err(|_| invalid())?
+        serde_json::from_value(Value::Object(data)).map_err(unreadable)?
     } else {
-        serde_json::from_value(Value::Object(fields)).map_err(|_| invalid())?
+        serde_json::from_value(Value::Object(fields)).map_err(unreadable)?
     };
     resolve_actor(tx, &mut step)?;
     Ok(step)
@@ -297,6 +298,12 @@ pub(super) fn index(flow: &Flow, name: &str) -> Result<usize> {
     }
     Ok(i)
 }
+/// The agent that suggested the change can correct it with this.
+fn unreadable(error: serde_json::Error) -> Problem {
+    Problem::invalid(format!(
+        "Check the suggested fields. {error}. Nothing was changed."
+    ))
+}
 fn invalid() -> Problem {
     Problem::invalid("Check the suggested fields, step type and exact name. Nothing was changed.")
 }
@@ -352,9 +359,9 @@ fn describe(tx: &Transaction<'_>, repo: &str, view: View, draft: Option<&Flow>) 
             }
             lines
         }
-        View::Overview if repo!=super::WORKSPACE=>return Ok(tx.query_row("SELECT coalesce(a.enabled,0),p.publish,coalesce(l.maximum,3),(SELECT count(*) FROM runs WHERE repo=p.repo AND state='Blocked'),coalesce(r.state,'Not set up')
-            FROM projects p LEFT JOIN policies a USING(repo) LEFT JOIN limits l USING(repo) LEFT JOIN runners r USING(repo) WHERE p.repo=?",[repo],
-            |r|{let on=|flag:bool|if flag{"on"}else{"off"};Ok(format!("{repo}\nMonitoring {} · Publishing {}\nRunner {} · Limit {}\nBlocked runs {}",on(r.get(0)?),on(r.get(1)?),r.get::<_,String>(4)?,r.get::<_,i64>(2)?,r.get::<_,i64>(3)?))})?),
+        View::Overview if repo!=super::WORKSPACE=>return Ok(tx.query_row("SELECT coalesce(a.enabled,0),p.publish,(SELECT count(*) FROM runs WHERE repo=p.repo AND state='Blocked'),coalesce((SELECT name FROM project_computers JOIN computers ON id=computer WHERE repo=p.repo),'Not chosen')
+            FROM projects p LEFT JOIN policies a USING(repo) WHERE p.repo=?",[repo],
+            |r|{let on=|flag:bool|if flag{"on"}else{"off"};Ok(format!("{repo}\nMonitoring {} · Publishing {}\nComputer {}\nBlocked runs {}",on(r.get(0)?),on(r.get(1)?),r.get::<_,String>(3)?,r.get::<_,i64>(2)?))})?),
         other=>return super::workspace::summary(tx,repo,other),
     };
     Ok(if rows.is_empty() {
@@ -777,7 +784,7 @@ impl Intent {
                     let mut c = serde_json::from_value::<crate::workflow::condition::Condition>(
                         condition.take(),
                     )
-                    .map_err(|_| invalid())?;
+                    .map_err(unreadable)?;
                     for source in c.sources_mut() {
                         *source = flow.steps[resolve(&flow, source)?].id.clone();
                     }
@@ -807,7 +814,7 @@ impl Intent {
                     let data_id = link.instance.clone();
                     let mut data = json!(link);
                     data.as_object_mut().unwrap().extend(fields);
-                    let link = serde_json::from_value(data).map_err(|_| invalid())?;
+                    let link = serde_json::from_value(data).map_err(unreadable)?;
                     change_call(tx, &mut flow, link)?;
                     scope.edited = Some(data_id);
                     return Ok(Some(Change::Workflow {
@@ -839,7 +846,7 @@ impl Intent {
                 scope.edited = Some(step.id.clone());
                 let mut data = json!(step);
                 data.as_object_mut().unwrap().extend(fields);
-                *step = serde_json::from_value(data).map_err(|_| invalid())?;
+                *step = serde_json::from_value(data).map_err(unreadable)?;
                 resolve_actor(tx, step)?;
                 Change::Workflow {
                     version,
@@ -869,17 +876,8 @@ impl Intent {
                 if mode != Mode::Update && rename.is_some() {
                     return Err(invalid());
                 }
-                // Only a new definition can inherit this turn's verified selection.
-                // An edit preserves the saved provider, including legacy Server API agents.
-                if mode == Mode::Create
-                    && let Some(personal) = &scope.personal
-                    && let Some(fields) = &mut fields
-                {
-                    let (program, model) = personal.agent_defaults();
-                    let provider = fields.entry("provider").or_insert_with(|| json!(program));
-                    if provider.as_str() == Some(program) {
-                        fields.entry("model").or_insert_with(|| json!(model));
-                    }
+                if let Some(fields) = &mut fields {
+                    crate::templates::fill("agents", fields)?;
                 }
                 let has_model = fields.as_ref().is_some_and(|f| f.contains_key("model"));
                 let mut body = merge(&mode, old.as_ref().map(|r| r.2.as_str()), fields)?;
@@ -891,27 +889,20 @@ impl Intent {
                         .get("provider")
                         .map(|p| serde_json::from_value(p.clone()))
                         .transpose()
-                        .map_err(|_| invalid())?
+                        .map_err(unreadable)?
                         .unwrap_or_default();
                     let previous = old
                         .as_ref()
                         .map(|r| serde_json::from_str::<agents::Agent>(&r.2))
                         .transpose()
                         .map_err(|_| invalid())?;
+                    // Never carry a model ID across providers.
                     if !has_model && previous.is_none_or(|a| a.provider != provider) {
-                        // Never carry a model ID across providers or look up a
-                        // server default for a personal Agent.
-                        data["model"] = if provider.is_server() {
-                            json!(crate::review::setting("MERGEYARD_MODEL").ok_or_else(||
-                                Problem::invalid("This agent requested Server API, but no server model is configured. Name a personal subscription for a manual review or configure Server API in Connections.")
-                            )?)
-                        } else {
-                            json!("default")
-                        };
+                        data["model"] = json!("default");
                     }
                 }
                 let edit = json!({"id":old.as_ref().map(|r|&r.0),"name":rename.unwrap_or(name),"version":old.as_ref().map_or(0,|r|r.1),"remove":mode==Mode::Remove,"agent":body});
-                Change::Agent(serde_json::from_value::<agents::Edit>(edit).map_err(|_| invalid())?)
+                Change::Agent(serde_json::from_value::<agents::Edit>(edit).map_err(unreadable)?)
             }
             Self::Subflow { mode, name, flow } => {
                 let current = tx
@@ -940,7 +931,14 @@ impl Intent {
                     flow,
                 }))
             }
-            Self::SavedStep { mode, name, fields } => {
+            Self::SavedStep {
+                mode,
+                name,
+                mut fields,
+            } => {
+                if let Some(fields) = &mut fields {
+                    crate::templates::fill("steps", fields)?;
+                }
                 let old = tx
                     .query_row(
                         "SELECT version,body FROM profiles WHERE name=? AND body IS NOT NULL",
@@ -973,7 +971,7 @@ impl Intent {
                     .map(|mut data| -> Result<Step> {
                         data["id"] = json!("profile");
                         data["name"] = json!(name);
-                        let mut step = serde_json::from_value(data).map_err(|_| invalid())?;
+                        let mut step = serde_json::from_value(data).map_err(unreadable)?;
                         resolve_actor(tx, &mut step)?;
                         Ok(step)
                     })

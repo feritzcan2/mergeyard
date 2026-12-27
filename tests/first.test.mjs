@@ -1,3 +1,4 @@
+import { commit } from "./fixture.mjs";
 import test from "node:test";
 import assert from "node:assert/strict";
 import { firstTrial } from "./first-fixture.mjs";
@@ -62,7 +63,8 @@ test("P06 P21 — promote the exact held No once, after crash, with no second mo
   );
   heads.set(1, "label");
   await wait(
-    (s) => s.runs[0]?.sha === "label" && s.runs[0].delivery === "Published",
+    (s) =>
+      s.runs[0]?.sha === commit("label") && s.runs[0].delivery === "Published",
   );
   assert.equal(calls.length, 2);
   assert.equal(posts.length, 2);
@@ -82,7 +84,9 @@ test("P06 P21 — promote the exact held No once, after crash, with no second mo
   heads.set(1, "expertise");
   const next = (
     await wait(
-      (s) => s.runs[0].sha === "expertise" && s.runs[0].state === "Trial ready",
+      (s) =>
+        s.runs[0].sha === commit("expertise") &&
+        s.runs[0].state === "Trial ready",
     )
   ).runs[0];
   assert.notEqual(next.trialKey, held.trialKey);
@@ -97,6 +101,7 @@ test("P06 P21 — promote the exact held No once, after crash, with no second mo
       step: step.id,
       number: 1,
       key: "manual-trial",
+      approve: true,
     }),
     200,
   );
@@ -115,7 +120,8 @@ test("P06 P09 — a superseded first trial cannot grant permission for the new h
   heads.set(8, "two");
   assert.equal(await accept(a), 409);
   const s = await wait(
-    (s) => s.runs[0]?.sha === "two" && s.runs[0].state === "Trial ready",
+    (s) =>
+      s.runs[0]?.sha === commit("two") && s.runs[0].state === "Trial ready",
   );
   assert.equal(s.runs[1].state, "Superseded");
   assert.equal(s.runs[0].trialKey, a.trialKey);

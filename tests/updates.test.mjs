@@ -97,9 +97,7 @@ test("Updates · narrow run reads, bounded list, pinned reviews, old links and d
   await get("runs/210", undefined, 404);
   // An unrelated row with an unreadable projection must never be evaluated
   // while fetching a different run. A full query followed by a diff fails.
-  sql(
-    "insert into personal_runs select 200,device,'malformed' from devices limit 1;",
-  );
+  sql("insert into step_outputs values(200,'malformed');");
   const cursor = sql("select max(seq) from events");
   sql("insert into step_outputs values(209,'{\"score\":4}')");
   const data = await updates(cursor);
@@ -127,7 +125,6 @@ test("Updates · viewer cannot inspect assignments, another project, credentials
       "update runs set result='private-approval' where id=209;" +
       "insert into first_trials(run,repo,digest) values(209,'org/a','private-secret');" +
       'insert into step_outputs values(209,\'{"note":"private-output"}\');' +
-      'insert into personal_runs select 209,device,\'{"provider":"codex","model":"private-model"}\' from devices where role=\'admin\' limit 1;' +
       "insert into manual_chains select 209,209,device,'base','private-accounts' from devices where role='admin' limit 1; commit;",
   );
   const patch = await updates(initial.cursor, viewer);
@@ -147,7 +144,6 @@ test("Updates · viewer cannot inspect assignments, another project, credentials
     "manualChain",
     "manualOwner",
     "provider",
-    "personalModel",
     "data",
   ])
     assert.equal(key in row, false);
@@ -195,8 +191,8 @@ test("Updates · sparse collections include deletion, device invitation, setting
   assert.equal((await expect("server")).server.degraded, false);
   await post("devices/invite", { repo: "org/a", name: "Invite" }, 200);
   assert.equal((await expect("devices")).devices.length, 2);
-  await post("limit", { repo: "org/a", max: 1 });
-  assert.equal((await expect("projects")).projects[0].slots, 1);
+  await post("projects", { repo: "org/a", revision: 1, excluded: ["dev"] });
+  assert.equal((await expect("projects")).projects[0].revision, 2);
   sql(
     "insert into problems(repo,code,detail) values('org/b','issue','offline')",
   );
@@ -210,7 +206,7 @@ test("Updates · sparse collections include deletion, device invitation, setting
     "insert into agents values('a','Check',1,'{}'); insert into profiles values('List',1,'{}');",
   );
   await expect("agents", "profiles");
-  await post("connections", { key: "MERGEYARD_MODEL", value: "stub-model" });
+  await post("connections", { key: "MERGEYARD_NEW_RELIC_KEY", value: "stub" });
   await expect("connections", "connectionChecks", "githubApp");
   sql(
     "insert into contacts(repo,account,login,team,member) values('org/a',1,'test','t','user');" +
@@ -241,15 +237,15 @@ test("Updates · cursors survive rollback and reconnect, reset on gaps or excess
   const reader = events.body.getReader();
   const first = await reader.read();
   await reader.cancel();
-  assert.match(
-    new TextDecoder().decode(first.value),
-    new RegExp("id: " + next.cursor + "\\n"),
-  );
+  // The restarted server may have recorded more since.
+  const [, id] = /id: (\d+)\n/.exec(new TextDecoder().decode(first.value));
+  assert.ok(Number(id) >= next.cursor);
   await get("updates", undefined, 400);
   await get("updates?since=invalid", undefined, 400);
-  for (const since of [-1, next.cursor + 10])
+  const latest = (await get("snapshot")).cursor;
+  for (const since of [-1, latest + 1000])
     assert.deepEqual(await updates(since), {
-      cursor: next.cursor,
+      cursor: latest,
       me,
       reset: true,
     });

@@ -8,8 +8,9 @@ import {
   canDraft,
   describeAccess,
 } from "./Agents";
-import { describeAgentModel } from "./ModelChoice";
+import { describeAgentModel } from "./model";
 import type { Graph, Profile, Step } from "./Workflow";
+import { copyStep, stepTemplate, templates } from "./templates";
 import { AssistantSummary, type AssistantChange } from "./AssistantSummary";
 
 type Shared = {
@@ -320,7 +321,7 @@ export function Definition({
           {s.agent === "dotnet"
             ? ".NET tests"
             : s.agent === "command"
-              ? "VM command"
+              ? "Command"
               : s.agent === "write"
                 ? "Coding agent"
                 : "AI review"}
@@ -336,7 +337,7 @@ export function Definition({
             their own paths.
           </small>
         )}
-        {s.exclusive && <small>Exclusive runner access</small>}
+        {s.exclusive && <small>Runs alone on its computer</small>}
       </>
     );
   return <span>The shared definition will be removed.</span>;
@@ -354,10 +355,34 @@ export function SavedSteps({
 }) {
   const [edit, set] = useState<Profile>();
   const source: Step | undefined = edit ? JSON.parse(edit.body) : undefined;
+  // Version 0 is a new step, filled from a built-in template.
+  const start = (name: string) =>
+    set({
+      name,
+      version: 0,
+      body: JSON.stringify(
+        copyStep(
+          { id: "profile", name, template: name },
+          agents.find(
+            (a) =>
+              a.name === stepTemplate(name)?.role &&
+              (stepTemplate(name)?.agent === "read" || canDraft(config(a))),
+          )?.id,
+        ),
+      ),
+    });
   return (
     <>
+      {!edit && (
+        <div className="buttons savedStepNew">
+          <button onClick={() => start(templates.steps[0].name)}>
+            New saved step
+          </button>
+        </div>
+      )}
       {source && edit && (
         <form
+          key={edit.version ? undefined : edit.name}
           className="agentEdit"
           onSubmit={(e) => {
             e.preventDefault();
@@ -371,14 +396,49 @@ export function SavedSteps({
             };
             send(
               "profiles",
-              { name: edit.name, version: edit.version, step },
+              {
+                name: String(data.get("name") ?? edit.name).trim(),
+                version: edit.version,
+                step,
+              },
               () => set(undefined),
             );
           }}
         >
-          <h3>
-            {edit.name} · v{edit.version}
-          </h3>
+          {edit.version ? (
+            <h3>
+              {edit.name} · v{edit.version}
+            </h3>
+          ) : (
+            <>
+              <label>
+                Template
+                <select
+                  value={edit.name}
+                  onChange={(e) => start(e.target.value)}
+                >
+                  {templates.steps.map((t) => (
+                    <option key={t.name} value={t.name}>
+                      {t.name}
+                      {t.agent === "write" ? " · changes code" : ""}
+                    </option>
+                  ))}
+                </select>
+                <small>
+                  {stepTemplate(edit.name)?.about} You can edit everything.
+                </small>
+              </label>
+              <label>
+                Step name
+                <input
+                  name="name"
+                  required
+                  maxLength={100}
+                  defaultValue={edit.name}
+                />
+              </label>
+            </>
+          )}
           {["read", "write"].includes(source.agent) && (
             <label>
               Shared agent
@@ -401,7 +461,7 @@ export function SavedSteps({
           )}
           {source.agent !== "dotnet" && (
             <label>
-              {source.agent === "command" ? "VM command" : "Shared task"}
+              {source.agent === "command" ? "Command" : "Shared task"}
               <textarea
                 name="instructions"
                 defaultValue={source.instructions}
@@ -427,12 +487,13 @@ export function SavedSteps({
             </label>
           )}
           <small>
-            Existing workflows keep their file paths, inputs, routing and
-            publication settings.
+            {edit.version
+              ? "Existing workflows keep their file paths, inputs, routing and publication settings."
+              : "This adds the step to the library only. Ask Assistant to put it in a workflow."}
           </small>
           <div className="buttons">
             <button disabled={busy} className="primary">
-              Review changes
+              {edit.version ? "Review changes" : "Create saved step"}
             </button>
             <button type="button" onClick={() => set(undefined)}>
               Cancel
@@ -458,7 +519,7 @@ export function SavedSteps({
                     describeAgentModel(config(actor))
                   : step.agent === "dotnet"
                     ? ".NET tests"
-                    : "VM command"}
+                    : "Command"}
               </small>
               <pre>{step.instructions}</pre>
             </div>

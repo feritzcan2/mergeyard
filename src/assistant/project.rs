@@ -6,9 +6,7 @@ use crate::{
     changes::{Field, Impact, Problem, Result},
     projects::{self, DraftPolicy, Project, PushMode},
     publication::Policy,
-    runner::Request,
     store::{Store, Trial},
-    subscriptions::Binding,
     workflow::{self, StepTrial},
 };
 use rusqlite::{OptionalExtension, Transaction, params};
@@ -45,10 +43,6 @@ pub enum Operation {
         #[serde(default, rename = "actionsFiles")]
         actions_files: Option<bool>,
     },
-    RunnerLimit {
-        max: u32,
-    },
-    SetupRunner {},
     PrepareEnvironment {
         #[serde(default)]
         note: String,
@@ -300,16 +294,7 @@ impl Operation {
         tx: &Transaction<'_>,
         repo: &str,
         impact: &mut Impact,
-        selected: Option<&Binding>,
     ) -> Result<(String, Option<i64>)> {
-        let request = |account: &Binding| -> Result<String> {
-            if !account.available(tx, account.owner()) {
-                return Err(Problem::conflict(
-                    "Your selected account changed. Check Personal subscriptions, then ask again.",
-                ));
-            }
-            Ok(account.describe())
-        };
         let version = match self {
             Self::Slack(edit) => return Ok((edit.stage(tx, repo, impact)?, None)),
             Self::Automation { watch, publish } => {
@@ -486,56 +471,8 @@ impl Operation {
                 }
                 Some(version + 1)
             }
-            Self::RunnerLimit { max } => {
-                if !(1..=3).contains(max) {
-                    return Err(invalid());
-                }
-                let previous = tx
-                    .query_row("SELECT maximum FROM limits WHERE repo=?", [repo], |r| {
-                        r.get::<_, u32>(0)
-                    })
-                    .optional()?
-                    .unwrap_or(3);
-                if previous == *max {
-                    return Err(invalid());
-                }
-                if *max > previous {
-                    impact.separate("Raises the concurrent job limit.");
-                    impact.warnings.push(format!("Raises the concurrent job limit from {previous} to {max}. This can use more CPU and memory."))
-                }
-                Store::limit_in(tx, repo, *max)?;
-                Some(tx.query_row(
-                    "SELECT version FROM limit_revisions WHERE repo=?",
-                    [repo],
-                    |r| r.get(0),
-                )?)
-            }
-            Self::SetupRunner {} => {
-                impact.separate("Queues runner setup.");
-                if tx.query_row("SELECT EXISTS(SELECT 1 FROM runs JOIN commands ON run=id WHERE repo=? AND setup=1 AND state IN ('Queued','Preparing','Reviewing'))",[repo],|r|r.get::<_,bool>(0))?{return Err(missing());}
-                let current = tx
-                    .query_row("SELECT vm FROM runners WHERE repo=?", [repo], |r| {
-                        r.get::<_, String>(0)
-                    })
-                    .optional()?;
-                impact.dependencies.push(current.unwrap_or_default());
-                impact.warnings.push("Queues the built-in Ubuntu setup in a dedicated VM. This may download an image and install packages as root inside the VM.".into());
-                let job = Request {
-                    trial: Trial {
-                        repo: repo.into(),
-                        number: 0,
-                        key: key(),
-                    },
-                    setup: true,
-                    approve: true,
-                    docker: false,
-                    rebuild: false,
-                };
-                let id = Store::command_in(tx, job, None)?.ok_or_else(missing)?;
-                return Ok((format!("run:{id}"), None));
-            }
             Self::PrepareEnvironment { note } => {
-                impact.separate("Runs Claude Code on the project's runner.");
+                impact.separate("Runs Claude Code on the project's computer.");
                 let version = tx
                     .query_row(
                         "SELECT version FROM environments WHERE repo=?",
@@ -545,7 +482,7 @@ impl Operation {
                     .optional()?
                     .unwrap_or(0);
                 impact.dependencies.push(format!("environment/{version}"));
-                impact.warnings.push("Claude Code installs the project's tools in its VM, builds and tests the default branch and saves the scripts that worked. It uses your Claude subscription, root access inside the VM and the internet. Your repository stays unchanged.".into());
+                impact.warnings.push("Claude Code builds and tests the default branch on the project's computer, with that user's account and Claude sign-in, and saves the test script that worked. Your repository stays unchanged.".into());
                 let id = Store::prepare_in(tx, repo, note)?;
                 return Ok((format!("run:{id}"), None));
             }
@@ -563,24 +500,7 @@ impl Operation {
                 if !trial.valid() {
                     return Err(invalid());
                 }
-                if selected.is_some() && s.agent == workflow::StepKind::Write && !s.runs_claude() {
-                    return Err(Problem::invalid(
-                        "Personal requests can review a diff. Choose Server API or a Claude Code agent for a write step.",
-                    ));
-                }
-                let configured;
-                let personal = if let Some(agent) = s.personal_agent() {
-                    configured = selected.and_then(|b| b.for_agent(agent));
-                    configured.as_ref()
-                } else {
-                    selected.filter(|_| s.agent == workflow::StepKind::Read)
-                };
-                s.check_provider(personal)?;
-                if let Some(b) = personal {
-                    impact.warnings.push(format!("Try {} on PR #{} with {}. The Agent instructions and PR diff go to your personal account. No previous results, publication, workflow advancement or first-result approval.",s.name,number,request(b)?));
-                } else {
-                    impact.warnings.push(format!("Try {} on PR #{}. The step may use the configured provider, runner or integrations. No publication or workflow advancement.",s.name,number));
-                }
+                impact.warnings.push(format!("Try {} on PR #{}. The step may use the project's computer or integrations. No publication or workflow advancement.",s.name,number));
                 let id = Store::trial_step_in(
                     tx,
                     StepTrial {
@@ -589,13 +509,12 @@ impl Operation {
                         step: s.id.clone(),
                         approve: true,
                     },
-                    personal,
                 )?
                 .ok_or_else(missing)?;
                 return Ok((format!("run:{id}"), Some(version)));
             }
             Self::Assignment { number, question } => {
-                impact.separate("Sends a separate task to a model provider.");
+                impact.separate("Starts a separate task.");
                 let task = Assignment {
                     repo: repo.into(),
                     number: *number,
@@ -607,12 +526,8 @@ impl Operation {
                 if *number == 0 || !task.valid() {
                     return Err(invalid());
                 }
-                let dest = selected
-                    .map(request)
-                    .transpose()?
-                    .unwrap_or_else(|| "the server model".to_owned());
-                impact.warnings.push(format!("Sends this question and the diff of PR #{number} to {dest} as a separate read-only task."));
-                let id = Store::assign_in(tx, &task, selected)?.ok_or_else(missing)?;
+                impact.warnings.push(format!("Claude Code answers this question about PR #{number} on the project's computer. It changes nothing on GitHub."));
+                let id = Store::assign_in(tx, &task)?.ok_or_else(missing)?;
                 return Ok((format!("run:{id}"), None));
             }
             Self::CancelRun { id } | Self::RetryRun { id } => {
@@ -649,21 +564,7 @@ impl Operation {
                         || "its original settings".to_owned(),
                         |v| format!("the original workflow v{v}"),
                     );
-                    if let Some(saved) = Binding::read(tx, id)? {
-                        if selected != Some(&saved) {
-                            return Err(Problem::invalid(
-                                "Only the original device, personal account and model can retry this task.",
-                            ));
-                        }
-                        impact.warnings.push(format!("Retry personal task #{id} using {}. The question and updated PR diff will be sent again.",request(&saved)?));
-                    } else {
-                        if assignment && selected.is_some() {
-                            return Err(Problem::invalid(
-                                "This task used Server API. Choose Server API to retry it, or start a new personal task.",
-                            ));
-                        }
-                        impact.warnings.push(format!("Retry run #{id} ({state}) under {original}. An automatic workflow can continue to publication."));
-                    }
+                    impact.warnings.push(format!("Retry run #{id} ({state}) under {original}. An automatic workflow can continue to publication."));
                     Store::decide_in(
                         tx,
                         id,
@@ -672,7 +573,7 @@ impl Operation {
                         } else {
                             "resume"
                         },
-                        selected.map_or("", Binding::owner),
+                        "",
                     )?
                 };
                 if !changed {

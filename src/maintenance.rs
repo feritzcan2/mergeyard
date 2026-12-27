@@ -41,7 +41,7 @@ pub fn diagnose() -> io::Result<()> {
     let counts = db
         .query_row(
             "SELECT (SELECT count(*) FROM projects), (SELECT count(*) FROM runs),
-                (SELECT count(*) FROM problems), (SELECT count(*) FROM reservations)",
+                (SELECT count(*) FROM problems)",
             [],
             |r| {
                 Ok(serde_json::json!({
@@ -49,7 +49,6 @@ pub fn diagnose() -> io::Result<()> {
                     "projects": r.get::<_,i64>(0)?,
                     "runs": r.get::<_,i64>(1)?,
                     "problems": r.get::<_,i64>(2)?,
-                    "reservations": r.get::<_,i64>(3)?,
                     "version": env!("CARGO_PKG_VERSION")
                 }))
             },
@@ -74,12 +73,10 @@ pub fn snapshot(file: &Path, restore: bool) -> io::Result<()> {
     })?;
     if restore {
         println!(
-            "Restored with monitoring, publication and Slack disabled. Pair again and check connections and runners. Keep integrations off while the original installation is active to avoid duplicate posts."
+            "Restored with monitoring, publication and Slack disabled. Pair again and check connections and computers. Keep integrations off while the original installation is active to avoid duplicate posts."
         );
     } else {
-        println!(
-            "Private database backup saved. Connection files and virtual machines are excluded."
-        );
+        println!("Private database backup saved. Connection files are excluded.");
     }
     Ok(())
 }

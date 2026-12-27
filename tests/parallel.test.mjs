@@ -2,7 +2,7 @@ import assert from "node:assert/strict";
 import test from "node:test";
 import { setTimeout as delay } from "node:timers/promises";
 import { assistantServer } from "./assistant-fixture.mjs";
-import { addAgent } from "./fixture.mjs";
+import { addAgent, commit } from "./fixture.mjs";
 import { firstTrial } from "./first-fixture.mjs";
 
 const fork = (id, branches, join) => ({
@@ -99,7 +99,7 @@ test("P25 · three in-flight reviews join once with pinned results before a high
   assert.equal(group.answer, null);
   for (const id of branches) {
     const branch = byStep(active, id);
-    assert.equal(branch.state, "Reviewing");
+    assert.equal(branch.state, "Preparing");
     assert.equal(branch.parent, group.id);
     assert.equal(branch.branchRoot, id);
   }
@@ -126,7 +126,7 @@ test("P25 · three in-flight reviews join once with pinned results before a high
   assert.equal(joined.runs.length, 7);
   assert.ok(
     joined.runs.every(
-      (r) => r.version === 2 && r.number === 7 && r.sha === "pinned",
+      (r) => r.version === 2 && r.number === 7 && r.sha === commit("pinned"),
     ),
   );
   assert.equal(api.calls.length, 4);
@@ -207,8 +207,8 @@ test("P25 · an invalid decision blocks its branch until a successful retry afte
   );
   assert.equal(byStep(result, "security").id, run.id);
   assert.equal(result.runs.filter((r) => r.step === "summary").length, 1);
-  assert.equal(api.calls.filter((c) => task(c) === "security").length, 2);
-  assert.equal(api.calls.length, 5);
+  assert.equal(api.calls.filter((c) => task(c) === "security").length, 5);
+  assert.equal(api.calls.length, 8);
   assert.deepEqual(result.problems, []);
 });
 
@@ -282,11 +282,12 @@ for (const action of [
       );
       assert.equal(flow.steps.length, 32);
       assert.equal(await save(api, flow), 204);
+      api.sql("UPDATE computers SET slots=3");
       api.heads.set(1, "original");
       const before = await api.wait(
         (s) =>
           release.length === 3 &&
-          s.runs.filter((r) => r.state === "Reviewing").length === 3,
+          s.runs.filter((r) => r.state === "Preparing").length === 3,
       );
       assert.equal(before.runs.length, 30);
       assert.equal(before.runs.filter((r) => r.state === "Queued").length, 23);
@@ -321,6 +322,7 @@ for (const action of [
               version: 2,
               key: "verify-" + id,
               step: id,
+              approve: true,
             }),
             200,
           );
@@ -354,7 +356,7 @@ for (const conflict of [false, true]) {
       : "P25 · one branch may continue a pre-fork edit without duplicating it",
     async (t) => {
       const repo = "org/payments",
-        sha = "draft-target";
+        sha = commit("draft-target");
       const pr = {
         number: 1,
         title: "Draft",
@@ -368,6 +370,8 @@ for (const conflict of [false, true]) {
         assert.equal(req.method, "GET");
         res.end(JSON.stringify(req.url.includes("/pulls?") ? open : pr));
       });
+      api.sql("DELETE FROM computers");
+      api.computer.disconnect();
       await api.call("projects", { repo });
       const actor = await addAgent(api, api.cookie, ["src/"]);
       await api.call("projects/drafts", {
@@ -405,13 +409,13 @@ for (const conflict of [false, true]) {
       await wait((s) => s.projects[0].seeded);
       open = [pr];
       await wait((s) => byStep(s, "prefix"));
-      // No runner: inject its already prepared draft into this disposable DB.
+      // Without a computer the edit waits. Inject an already prepared draft.
       // Promote it via the normal HTTP route, including the live permission checks.
       const drafts = (id) =>
         JSON.parse(api.sql("SELECT body FROM drafts WHERE run=" + id) || "[]");
       const promote = async (step, path, before, after) => {
         const { id, state } = byStep(await api.snapshot(), step);
-        assert.equal(state, "Blocked");
+        assert.equal(state, "Queued");
         const edits = [
           ...drafts(id),
           ...(conflict && step !== "prefix"
@@ -491,7 +495,7 @@ test("P25 · restarting with one active review recovers only that tip and keeps 
     api,
     (s) => release && s.runs.filter((r) => r.state === "Done").length === 2,
   );
-  assert.equal(byStep(before, "security").state, "Reviewing");
+  assert.equal(byStep(before, "security").state, "Preparing");
   await api.restart();
   release();
   const after = await until(
@@ -522,7 +526,7 @@ test("P25 · separate PRs on the same SHA, cancellation, stale answers and concu
   api.heads.set(1, "shared");
   api.heads.set(2, "shared");
   const original = await api.wait((s) => s.runs.length === 6);
-  const at = (s, n, id, sha = "shared") =>
+  const at = (s, n, id, sha = commit("shared")) =>
     s.runs.find((r) => r.number === n && r.step === id && r.sha === sha);
   assert.equal(await answer(api, at(original, 1, "left"), true), 204);
   assert.equal(await answer(api, at(original, 2, "right"), false), 204);
@@ -538,12 +542,12 @@ test("P25 · separate PRs on the same SHA, cancellation, stale answers and concu
   api.heads.set(2, "next");
   assert.equal(await answer(api, at(original, 2, "left"), true), 409);
   const next = await api.wait(
-    (s) => at(s, 2, "right", "next")?.state === "Awaiting approval",
+    (s) => at(s, 2, "right", commit("next"))?.state === "Awaiting approval",
   );
   assert.equal(at(next, 2, "both").state, "Superseded");
   assert.equal(byStep(next, "joined"), undefined);
-  const left = at(next, 2, "left", "next");
-  const right = at(next, 2, "right", "next");
+  const left = at(next, 2, "left", commit("next"));
+  const right = at(next, 2, "right", commit("next"));
   const replies = await Promise.all([
     answer(api, left, true),
     answer(api, left, true),
@@ -553,9 +557,9 @@ test("P25 · separate PRs on the same SHA, cancellation, stale answers and concu
   const joined = await api.snapshot();
   const joins = joined.runs.filter((r) => r.step === "joined");
   assert.equal(joins.length, 1);
-  assert.equal(joins[0].sha, "next");
+  assert.equal(joins[0].sha, commit("next"));
   assert.equal(joins[0].number, 2);
-  assert.equal(joins[0].parent, at(next, 2, "both", "next").id);
+  assert.equal(joins[0].parent, at(next, 2, "both", commit("next")).id);
   assert.deepEqual(api.calls, []);
 });
 

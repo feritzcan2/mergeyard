@@ -4,8 +4,7 @@ import test from "node:test";
 import assert from "node:assert/strict";
 import { execFileSync } from "node:child_process";
 import { setTimeout as delay } from "node:timers/promises";
-import { change, channel, repo, slack, workspace } from "./slack-fixture.mjs";
-import { connect, personal, turns } from "./subscription-fixture.mjs";
+import { change, channel, repo, workspace } from "./slack-fixture.mjs";
 
 test("Assistant links and changes a Slack channel by name, after a review", async (t) => {
   const f = await workspace(t);
@@ -39,20 +38,6 @@ test("Assistant links and changes a Slack channel by name, after a review", asyn
       { ...people, channel: "billing", code: true },
       /reads code only where it replies/,
     ],
-    [
-      { ...people, channel: "billing", reply: true, account: "subscription" },
-      /Choose your subscription in Assistant’s model menu/,
-    ],
-    [
-      {
-        ...people,
-        channel: "billing",
-        reply: true,
-        account: "server",
-        model: "x",
-      },
-      /always uses the default model/,
-    ],
   ]) {
     res = await ask("Link it", [channel(edit)]);
     assert.match(res.reply, text);
@@ -77,7 +62,7 @@ test("Assistant links and changes a Slack channel by name, after a review", asyn
   );
   assert.equal(
     plan.groups[0].reason,
-    "Lets the channel agent read this project’s code.",
+    "Lets Slack requests start Claude Code on the project's computer.",
   );
   assert.deepEqual(fields(plan), {
     Requests: [null, "Accepted"],
@@ -88,12 +73,11 @@ test("Assistant links and changes a Slack channel by name, after a review", asyn
       "Clarify the scope and acceptance criteria before defining the request.",
     ],
     Agent: [null, "Replies in Slack"],
-    Model: [null, "Server API · model-1"],
     Access: [null, "Can read this project’s code"],
   });
   const warnings = plan.impact.warnings.join("\n");
   assert.match(warnings, /The app joins #billing/);
-  assert.match(warnings, /cannot change code or run commands/);
+  assert.match(warnings, /It is Claude Code on the/);
   // Nothing happens in Slack or here before the approval.
   assert.deepEqual((await snap()).links, []);
   assert(!mock.calls.includes("conversations.join"));
@@ -199,20 +183,12 @@ test("Assistant links and changes a Slack channel by name, after a review", asyn
   assert.equal(left.toString().trim(), "0");
 });
 
-test("The channel agent reads the project’s code only where that is on, and nothing beyond it", async (t) => {
+test("The channel agent gets the project’s code only where that is on, and waits for its computer", async (t) => {
   const f = await workspace(t);
-  const { mock, say, until, call } = f;
-  mock.files = {
-    "README.md": "# Billing",
-    "src/export.js":
-      "export function invoices(month) {}\nconst token = 'github-token-hidden';\n// last line",
-    "src/deep/er/file.js": Array.from(
-      { length: 4000 },
-      (_, i) => "row " + i,
-    ).join("\n"),
-    ".env": "SECRET=never-shown",
-    "certs/server.pem": "never-shown",
-  };
+  const { mock, say, until, call, api } = f;
+  const { ops } = api.computer;
+  const opened = () => ops.filter((o) => o.op === "open").at(-1);
+  mock.files = {};
   const link = {
     repo,
     team: "T10001",
@@ -228,105 +204,68 @@ test("The channel agent reads the project’s code only where that is on, and no
   await say("100.001", "Export invoices");
   await until((s) => s.requests[0]?.state === "Waiting for reply");
   assert.deepEqual(mock.github, []);
-  assert.doesNotMatch(mock.turns.at(-1).system, /repository/);
+  assert.deepEqual([opened().repo, opened().commit], ["", ""]);
+  assert.doesNotMatch(mock.turns.at(-1).system, /private copy/);
 
   await call("slack/links", { ...link, code: true });
   const seen = [];
-  const rounds = [
-    { reads: [{ find: "export" }, { search: 'invoices" repo:org/secret' }] },
-    {
-      reads: [
-        { file: "src/export.js" },
-        { file: ".env" },
-        { file: "../../orgs/x" },
-        { file: "src/deep/er/file.js", from: 1000 },
-        { find: "x", file: "README.md" },
-      ],
-    },
-    { kind: "definition", text: "Extend invoices(month) in src/export.js." },
-  ];
   mock.answer = (payload) => {
-    seen.push(JSON.parse(payload.messages[0].content));
+    seen.push(payload.messages[0].content);
     assert.match(payload.system, /Define exports/);
-    assert.match(payload.system, /read-only, at one commit/);
-    return rounds.shift();
+    assert.match(payload.system, /private copy .* branch main at c{40}/);
+    return { kind: "definition", text: "Extend invoices() in src/export.js." };
   };
   await say("200.001", "Export invoices per month");
   let s = await until((s) => s.requests[0]?.state === "Awaiting approval");
   assert.match(s.requests[0].reply, /src\/export\.js/);
-  const [first, second, third] = seen.map((v) => v.repository);
-  assert.equal(first.readsLeft, 5);
-  assert.deepEqual(first.map.folders, {
-    "src/": 2,
-    "src/deep/": 1,
-  });
-  assert.deepEqual(first.map.files, ["README.md"]);
-  assert.deepEqual(second.results[0].data, {
-    files: ["src/export.js"],
-    count: 1,
-  });
-  assert.equal(
-    seen[0].thread[0].message,
-    "<@UBOT01> Export invoices per month",
-  );
-  const [, , file, env, outside, long, mixed] = third.results.map(
-    (r) => r.data,
-  );
-  assert.match(file.text, /function invoices/);
-  assert.match(file.text, /last line/);
-  assert.match(env.error, /No readable file/);
-  assert.match(outside.error, /No readable file/);
-  assert.match(long.text, /^row 999\n/);
-  assert(long.next > 2000 && long.next < 4000);
-  assert.match(mixed.error, /Use one of/);
-  assert.doesNotMatch(
-    JSON.stringify(seen),
-    /never-shown|github-token-hidden|Foreign code|org\/secret","data":\{"files":\[\{/,
-  );
-  // The quotes were removed, so the text could not name another repository.
-  assert(
-    mock.github.includes('search "invoices  repo:org/secret" repo:org/repo'),
-  );
+  assert.match(seen[0], /<@UBOT01> Export invoices per month/);
+  assert.deepEqual([opened().repo, opened().commit], [repo, "c".repeat(40)]);
 
-  // Unreadable code stops the request and says what to correct.
+  // Code that cannot be read does not stop the agent. It knows the reason.
   mock.files = undefined;
-  mock.answer = { kind: "question", text: "Which month?" };
+  mock.answer = (payload) => {
+    assert.match(payload.system, /repository is not available/);
+    return { kind: "question", text: "Which month?" };
+  };
   await say("300.001", "Another one");
-  s = await until((s) => s.requests[0]?.state === "Blocked");
-  assert.match(s.problems[0].detail, /GitHub did not show it/);
-  const sent = mock.prompts;
+  await until((s) => s.requests[0]?.state === "Waiting for reply");
 
-  // Assistant explains the stop, corrects the cause and continues the
-  // request with the new settings in one plan.
-  const { ask, apply, propose } = f;
+  // Without its computer the request waits, and goes on when it is back.
+  api.sql("UPDATE computers SET revoked=1");
+  api.computer.disconnect();
+  await until((s) => !s.server.online.length);
+  await say("400.001", "While it is away");
+  s = await until((s) => s.problems.length === 1);
+  assert.equal(s.requests[0].state, "Received");
+  assert.match(s.problems[0].detail, /computer/);
+  const { ask, data } = f;
   const views = [];
+  api.sql("UPDATE computers SET revoked=NULL");
+  s = await until((s) => s.requests[0]?.state === "Waiting for reply");
+  assert.deepEqual(s.problems, []);
+
+  // Assistant sees the settings and the messages of a request.
   let round = 0;
-  mock.plan = undefined;
-  const answers = [
-    {
-      reads: [
-        { view: "slack" },
-        { view: "requests" },
-        { view: "request", id: s.requests[0].id },
-      ],
-    },
-    { reply: "GitHub could not be read." },
-  ];
-  await ask("Why did it stop?", []);
+  await ask("Hello", []);
   mock.plan = (payload) => {
-    views.push(
-      JSON.parse(payload.messages[1].content.split("\n").slice(1).join("\n")),
-    );
-    return answers[round++];
+    views.push(payload);
+    return round++
+      ? { reply: "It waited." }
+      : {
+          reads: [
+            { view: "slack" },
+            { view: "requests" },
+            { view: "request", id: s.requests[0].id },
+          ],
+        };
   };
   await call("projects/" + repo + "/assistant", { message: "Why?" }, 200);
-  const [settings, requests, request] = views[1].results.map((r) => r.data);
+  const [settings, requests, request] = data().results.map((r) => r.data);
   assert.equal(settings.channels[0].readsCode, true);
   assert.equal(settings.channels[0].instructions, "Define exports");
   assert.deepEqual(settings.canBeLinked, ["#leads", "#support"]);
-  assert.equal(requests.items.length, 3);
-  assert.match(requests.items[0].problem, /GitHub did not show it/);
-  assert.match(request.messages[0].text, /Another one/);
+  assert.equal(requests.items.length, 4);
+  assert.match(request.messages[0].text, /While it is away/);
   assert.equal(request.messages[0].from, "Ada Lovelace");
 });
 
@@ -407,82 +346,3 @@ test("Assistant fixes a stopped request and changes how tested changes are publi
     [1, 0, '["src/"]'],
   );
 });
-
-if (process.platform === "darwin")
-  test("Assistant lends only the account of the person who asks", async (t) => {
-    const mock = await slack(t);
-    const api = await personal(t, {
-      MERGEYARD_FIXTURE_URL: mock.url,
-      MERGEYARD_SLACK_BOT_TOKEN: "xoxb-good",
-      MERGEYARD_SLACK_APP_TOKEN: "xapp-1-A1-x",
-      MERGEYARD_ANTHROPIC_KEY: undefined,
-      MERGEYARD_MODEL: undefined,
-    });
-    const agent = await connect(api, "claude");
-    await api.call("projects", { repo });
-    const links = async () => (await api.snapshot()).links;
-    const ask = (operation) =>
-      api.call(
-        "projects/" + repo + "/assistant",
-        {
-          message:
-            "Suggest: " +
-            JSON.stringify({ reply: "Done", action: channel(operation) }),
-          personal: agent,
-        },
-        200,
-      );
-    let { preview, reply } = await ask({
-      channel: "billing",
-      ask: { add: ["Ada"] },
-      approve: { add: ["Alan"] },
-      reply: true,
-    });
-    assert(preview, reply);
-    assert.equal(
-      preview.groups[0].reason,
-      "Uses your subscription for Slack requests.",
-    );
-    assert.match(
-      preview.impact.warnings.join(),
-      /Everyone who can ask in #billing uses your Claude Code · default/,
-    );
-    assert(!JSON.stringify(preview).includes(agent.identity));
-    await api.apply(preview);
-    assert.equal((await links())[0].provider, "claude");
-    ({ preview, reply } = await ask({ model: "opus" }));
-    assert(preview, reply);
-    await api.apply(preview);
-    assert.equal((await links())[0].model, "opus");
-
-    // Another administrator can pause the channel, but not use the account
-    // for anything else.
-    await api.call("connections", {
-      key: "MERGEYARD_ANTHROPIC_KEY",
-      value: "key",
-    });
-    await api.call("connections", { key: "MERGEYARD_MODEL", value: "model-1" });
-    const second = async (operation) => {
-      mock.plan = () => ({ reply: "Done", action: channel(operation) });
-      return api.call(
-        "projects/" + repo + "/assistant",
-        { message: "Change it" },
-        200,
-        api.admin2,
-      );
-    };
-    const refused = await second({ ask: { add: ["Alan"] } });
-    assert.match(refused.reply, /Another administrator’s subscription replies/);
-    assert.equal(refused.preview, undefined);
-    let plan = (await second({ accept: false })).preview;
-    await api.apply(plan, 204, api.admin2);
-    let [link] = await links();
-    assert.deepEqual([link.enabled, link.model], [0, "opus"]);
-    plan = (await second({ ask: { add: ["Alan"] }, account: "server" }))
-      .preview;
-    await api.apply(plan, 204, api.admin2);
-    [link] = await links();
-    assert.deepEqual([link.provider, link.requesters], [null, "U10001,U10002"]);
-    assert(turns(api).length > 0);
-    api.original();
-  });

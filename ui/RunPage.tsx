@@ -26,12 +26,7 @@ type Props = {
     done: (value: any) => void,
     conflict?: (reason: string) => void,
   ) => unknown;
-  command: (
-    repo: string,
-    number: number,
-    setup: boolean,
-    docker?: boolean,
-  ) => void;
+  command: (repo: string, number: number) => void;
   prepare: (repo: string) => void;
   start: (repo: string, pr: string) => void;
   retryStep: (run: Run) => void;
@@ -163,7 +158,7 @@ export function RunPage({
             if (
               run.manualChain &&
               !confirm(
-                "Resume this trial with the original workflow and accounts? The step will check the pull request again. Nothing will be published.",
+                "Resume this trial with the original workflow? The step will check the pull request again. Nothing will be published.",
               )
             )
               return;
@@ -172,10 +167,7 @@ export function RunPage({
               { decision: "resume" },
               () => {},
               run.manualChain
-                ? () =>
-                    fail(
-                      "Resume from the original device with the same accounts connected.",
-                    )
+                ? () => fail("Resume from the device that started this trial.")
                 : undefined,
             );
           }}
@@ -207,30 +199,18 @@ export function RunPage({
         <button
           disabled={busy}
           onClick={() => {
-            if (
-              run.provider &&
-              !confirm(
-                "Retry using the original personal account and model on this device? The task will be sent again.",
-              )
-            )
-              return;
             send(
               "runs/" + run.id + "/decision",
               { decision: "retry-assignment" },
               () => {},
-              run.provider
-                ? () =>
-                    fail(
-                      "Retry from the original device with its original account connected.",
-                    )
-                : undefined,
             );
           }}
         >
           Retry task
         </button>
       ) : null;
-    if (run.manualChain) return null;
+    // Setup runs belong to an earlier version.
+    if (run.manualChain || run.setup) return null;
     if (run.step)
       return run.agent !== "approval" &&
         run.agent !== "wait" &&
@@ -243,7 +223,7 @@ export function RunPage({
           run.agent === "prepare"
             ? prepare(run.repo)
             : run.setup !== null
-              ? command(run.repo, run.number, !!run.setup)
+              ? command(run.repo, run.number)
               : start(run.repo, String(run.number))
         }
       >
@@ -253,22 +233,13 @@ export function RunPage({
   }
   const trusted = admin && !run.step && run.number > 0;
   const commands = [
-    trusted && ["Stopped", "Ready", "Busy"].includes(project?.runner || "") && (
+    trusted && (
       <button
         key="tests"
         disabled={busy}
-        onClick={() => command(run.repo, run.number, false)}
+        onClick={() => command(run.repo, run.number)}
       >
         Run .NET tests
-      </button>
-    ),
-    trusted && project?.docker && project.runner && (
-      <button
-        key="docker"
-        disabled={busy}
-        onClick={() => command(run.repo, run.number, false, true)}
-      >
-        Run with Docker
       </button>
     ),
     rerun(),
@@ -301,16 +272,6 @@ export function RunPage({
         " · No publication" +
         (run.manualOwner ? "" : " · Started on another device"),
     ]);
-  if (run.provider)
-    facts.push([
-      "Account",
-      "Personal · " +
-        (run.provider === "claude" ? "Claude Code" : "ChatGPT via Codex"),
-    ]);
-  if (run.provider && run.personalModel)
-    facts.push(["Model", run.personalModel]);
-  if (run.memory)
-    facts.push(["Reserved", run.cpu + " vCPU · " + run.memory + " MiB"]);
   if (run.delivery) facts.push(["Delivery", run.delivery]);
 
   return (

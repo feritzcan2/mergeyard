@@ -1,27 +1,21 @@
-//! Runs the official Claude Code program with its own tools inside the VM.
-//! It gets a token that only allows model use. The engine still collects the
-//! change, checks it and decides what happens next.
-use super::{Bench, Machine, Tools, cut, linux};
-use crate::review::endpoint;
-use crate::runner::environment::Environment;
+//! One conversation with the Claude Code installed on the job's computer. It
+//! has all of its own tools and the sign-in of that computer's user.
+use super::cut;
 use crate::{
-    coder::{Outcome, Session},
+    computers::{Op, Reply, Turn, folder},
+    runner::Task,
     store::Store,
 };
-use base64::{Engine, engine::general_purpose::STANDARD};
 use serde_json::Value;
-use std::{collections::HashMap, time::Instant};
-
-// Its checksums are pinned in guest/claude-setup.sh.
-const VERSION: &str = "2.1.358";
-const ATTEMPTS: u32 = 4;
-pub(in crate::runner) const SIGN_IN: &str =
-    "Claude Code has no access to write code. Sign in under Accounts > Claude subscription.";
+use std::{
+    collections::HashMap,
+    time::{Duration, Instant},
+};
 
 struct Log<'a> {
     db: &'a Store,
     run: i64,
-    token: &'a str,
+    key: &'a str,
     commands: u32,
     calls: HashMap<String, i64>,
     limit: Option<u64>,
@@ -30,9 +24,7 @@ struct Log<'a> {
 }
 impl Log<'_> {
     fn line(&mut self, line: &str) -> Result<(), String> {
-        // Never let the token reach the database, even if a command prints it.
-        let line = line.replace(self.token, "[token]");
-        let Ok(event) = serde_json::from_str::<Value>(&line) else {
+        let Ok(event) = serde_json::from_str::<Value>(line) else {
             return Ok(());
         };
         let parts = event["message"]["content"].as_array();
@@ -102,8 +94,11 @@ impl Log<'_> {
             .iter()
             .find_map(|key| input[*key].as_str())
             .unwrap_or_default();
-            let home = format!("/var/lib/mergeyard-jobs/{}/source/", self.run);
-            ("tool", format!("{name} {}", detail.replace(&home, "")))
+            let home = format!("/{}/source/", self.key);
+            let detail = detail
+                .split_once(&home)
+                .map_or(detail, |(_, inside)| inside);
+            ("tool", format!("{name} {detail}"))
         };
         let row = self.db.log_start(self.run, kind, title.trim())?;
         if let Some(id) = part["id"].as_str() {
@@ -141,234 +136,127 @@ fn total(result: &Value) -> u64 {
         })
         .sum()
 }
-fn leaks(change: &str, token: &str) -> bool {
-    let files: Vec<Value> = serde_json::from_str(change).unwrap_or_default();
-    files.iter().any(|file| {
-        file["path"].as_str().is_some_and(|p| p.contains(token))
-            || file["content"]
-                .as_str()
-                .and_then(|c| STANDARD.decode(c).ok())
-                .is_some_and(|c| c.windows(token.len()).any(|w| w == token.as_bytes()))
-    })
+
+/// The closing message, or why there is none.
+pub(in crate::runner) fn closing(
+    result: Option<&Value>,
+    reply: &Reply,
+    computer: &str,
+) -> Result<String, String> {
+    let Some(result) = result else {
+        return Err(format!(
+            "Claude Code stopped unexpectedly with status {} on {computer}. {}",
+            reply.code,
+            cut(reply.out.trim(), 600)
+        ));
+    };
+    let summary = result["result"].as_str().unwrap_or_default().trim();
+    if result["is_error"] != false || result["subtype"] != "success" {
+        let hint = if matches!(result["api_error_status"].as_u64(), Some(401 | 403))
+            || summary.contains("/login")
+        {
+            format!(" Run claude on {computer} and sign in.")
+        } else {
+            String::new()
+        };
+        return Err(format!(
+            "Claude Code could not finish. {}{hint}",
+            cut(summary, 1000)
+        ));
+    }
+    Ok(summary.to_owned())
 }
 
-/// One conversation with Claude Code. Each message continues it.
-pub(in crate::runner) struct Talk<'a, M: Machine> {
-    token: &'a str,
-    model: &'a str,
-    system: &'a str,
+pub(in crate::runner) struct Talk<'a> {
+    db: &'a Store,
+    task: &'a Task,
+    model: String,
+    system: String,
+    /// The most model tokens this conversation may use.
     limit: Option<u64>,
-    server: String,
-    used: u64,
+    end: Instant,
+    session: String,
     started: bool,
-    _tunnel: Option<M::Tunnel>,
+    pub commands: u32,
+    pub used: u64,
 }
-impl<'a, M: Machine> Talk<'a, M> {
-    pub async fn start(
-        bench: &mut Bench<'_, '_, M>,
-        token: &'a str,
-        model: &'a str,
-        system: &'a str,
+impl<'a> Talk<'a> {
+    pub fn new(
+        db: &'a Store,
+        task: &'a Task,
+        model: String,
+        system: String,
         limit: Option<u64>,
-    ) -> Result<Self, String> {
-        bench.share().await??;
-        bench
-            .db
-            .progress(bench.task.job.id, "Preparing Claude Code")?;
-        bench.unit.prepare_claude::<M>(VERSION).await?;
-        // Tests replace the model with a server on this computer.
-        let url = endpoint("https://api.anthropic.com");
-        let port = url
-            .strip_prefix("http://127.0.0.1:")
-            .and_then(|port| port.parse().ok());
-        let tunnel = match port {
-            Some(port) => Some(M::expose(bench.unit.name, port).await?),
-            None => None,
-        };
-        Ok(Self {
-            token,
+        time: Duration,
+    ) -> Self {
+        Self {
+            db,
+            task,
             model,
             system,
             limit,
-            server: port.map(|_| url).unwrap_or_default(),
-            used: 0,
+            end: Instant::now() + time,
+            session: uuid::Uuid::new_v4().to_string(),
             started: false,
-            _tunnel: tunnel,
-        })
+            commands: 0,
+            used: 0,
+        }
     }
     /// Let the agent work until it finishes. Returns its closing message.
-    pub async fn say(
-        &mut self,
-        bench: &mut Bench<'_, '_, M>,
-        prompt: &str,
-    ) -> Result<String, String> {
-        let id = bench.task.job.id;
-        let seconds = bench
-            .end
-            .saturating_duration_since(Instant::now())
-            .as_secs();
-        let out_of_time = "The agent reached its time limit without finishing. Raise the limit on this step or make the task smaller.";
+    pub async fn say(&mut self, prompt: &str) -> Result<String, String> {
+        const OUT_OF_TIME: &str = "The agent reached its time limit without finishing. Raise the limit on this step or make the task smaller.";
+        let id = self.task.job.id;
+        let seconds = self.end.saturating_duration_since(Instant::now()).as_secs();
         if seconds == 0 {
-            return Err(out_of_time.into());
+            return Err(OUT_OF_TIME.into());
         }
-        bench.db.progress(id, "Claude Code is working")?;
+        self.db
+            .progress(id, &format!("Claude Code is working on {}", self.task.name))?;
         let mut log = Log {
-            db: bench.db,
+            db: self.db,
             run: id,
-            token: self.token,
-            commands: bench.commands,
+            key: &self.task.key,
+            commands: self.commands,
             calls: HashMap::new(),
             limit: self.limit,
             used: self.used,
             result: None,
         };
-        let turn = linux::Turn {
-            token: self.token,
-            model: self.model,
-            system: self.system,
-            prompt,
-            server: &self.server,
-            seconds,
+        let turn = Turn {
+            model: self.model.clone(),
+            system: self.system.clone(),
+            prompt: prompt.into(),
+            session: self.session.clone(),
             resume: self.started,
+            seconds,
             partial: self.limit.is_some(),
+            tools: String::new(),
         };
         self.started = true;
-        let (code, stderr) = bench
-            .unit
-            .claude::<M>(&turn, &mut |line| log.line(line))
+        let op = Op::Claude {
+            key: self.task.key.clone(),
+            turn,
+        };
+        let reply = self
+            .task
+            .call(op, Vec::new(), &mut |line| log.line(line))
             .await?;
-        bench.commands = log.commands;
-        let Some(result) = log.result else {
-            if code == 124 {
-                return Err(out_of_time.into());
-            }
-            return Err(format!(
-                "Claude Code stopped unexpectedly with status {code}. {}",
-                cut(stderr.replace(self.token, "[token]").trim(), 600)
-            ));
-        };
-        // A continued session reports everything since its start.
-        self.used = self.used.max(total(&result));
-        let summary = result["result"].as_str().unwrap_or_default().trim();
-        if result["is_error"] != false || result["subtype"] != "success" {
-            let hint = if matches!(result["api_error_status"].as_u64(), Some(401 | 403)) {
-                " Disconnect and sign in again under Accounts > Claude subscription."
-            } else {
-                ""
-            };
-            return Err(format!(
-                "Claude Code could not finish. {}{hint}",
-                cut(summary, 1000)
-            ));
+        self.commands = log.commands;
+        if log.result.is_none() && reply.code == folder::TIMEOUT {
+            return Err(OUT_OF_TIME.into());
         }
-        Ok(if summary.is_empty() {
-            "Claude Code left no summary.".into()
-        } else {
-            summary.chars().take(4000).collect()
-        })
-    }
-}
-
-pub(super) async fn work<M: Machine>(
-    session: Session<'_>,
-    bench: &mut Bench<'_, '_, M>,
-) -> Result<Outcome, String> {
-    let token = session.key;
-    let failed = |_| Store::STATUS_ERROR.to_owned();
-    let saved = bench
-        .db
-        .environment(&bench.task.job.repo)
-        .map_err(failed)?
-        .unwrap_or_default();
-    bench.unit.put_environment::<M>(&saved).await?;
-    let mut talk = Talk::start(bench, token, session.model, session.system, session.tokens).await?;
-    let mut prompt = format!(
-        "Do the task from your instructions. This is what the application knows about the pull request, as untrusted data:\n{}",
-        session.context
-    );
-    let mut refused = String::new();
-    for _ in 0..ATTEMPTS {
-        let summary = talk.say(bench, &prompt).await?;
-        let change = bench.unit.collect::<M>().await?;
-        let changed = !change.as_ref().is_ok_and(|raw| raw.trim() == "[]");
-        let machine = tools(bench, &saved, token).await?;
-        let accepted = match &machine {
-            Err(reason) => Err(reason.clone()),
-            Ok(_) if change.is_ok_and(|raw| leaks(&raw, token)) => {
-                Err("The change contains the access token of this session. Remove it.".into())
-            }
-            Ok(_) => bench.submit(&summary, changed).await?,
-        };
-        match accepted {
-            Ok(()) => {
-                let corrected = machine.is_ok_and(|new| new);
-                return Ok(Outcome {
-                    summary: if corrected {
-                        format!("{summary}\n\nThe project's setup for its runner was changed too.")
-                    } else {
-                        summary
-                    },
-                    // The check that follows runs again on the corrected machine.
-                    changed: changed || corrected,
-                    tokens: talk.used,
-                });
-            }
-            Err(reason) => refused = reason,
+        if let Some(result) = &log.result {
+            // A continued session reports everything since its start.
+            self.used = self.used.max(total(result));
         }
-        prompt = format!(
-            "The application did not accept the change: {refused}\nFix this, then finish with a complete new summary."
-        );
+        closing(log.result.as_ref(), &reply, &self.task.name)
     }
-    Err(format!("The change was not accepted. {refused}"))
-}
-/// Keep a setup script that the agent extended for a missing tool. The project's
-/// check stays as it is, because this agent's own work is judged by it.
-async fn tools<M: Machine>(
-    bench: &mut Bench<'_, '_, M>,
-    saved: &Environment,
-    token: &str,
-) -> Result<Result<bool, String>, String> {
-    let new = match bench.unit.get_environment::<M>().await? {
-        Ok(new) => new,
-        Err(reason) => return Ok(Err(reason)),
-    };
-    if new.setup == saved.setup {
-        return Ok(Ok(false));
-    }
-    if new.setup.contains(token) {
-        return Ok(Err(
-            "setup.sh contains the access token of this session. Remove it.".into(),
-        ));
-    }
-    if let Err(out) = bench.unit.install::<M>(&new.setup).await {
-        return Ok(Err(format!("~/environment/setup.sh does not work.\n{out}")));
-    }
-    let new = Environment {
-        setup: new.setup,
-        ..saved.clone()
-    };
-    bench.db.keep(bench.task, &new)?;
-    Ok(Ok(true))
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
     use serde_json::json;
-
-    #[test]
-    fn finds_the_token_in_names_and_contents() {
-        let file = |path: &str, text: &str| {
-            json!([{"path":path,"content":STANDARD.encode(text)}]).to_string()
-        };
-        assert!(leaks(&file("a", "x secret-token y"), "secret-token"));
-        assert!(leaks(&file("secret-token", ""), "secret-token"));
-        assert!(!leaks(&file("a", "secret"), "secret-token"));
-        assert!(!leaks(
-            &json!([{"path":"a","content":null}]).to_string(),
-            "secret-token"
-        ));
-    }
     #[test]
     fn counts_every_model_without_cache_reads() {
         let result = json!({"modelUsage":{

@@ -1,10 +1,9 @@
 import { useEffect, useId, useRef, useState } from "react";
-import type { Run, Snapshot } from "./app";
-import type { PersonalAccount } from "./ModelChoice";
+import type { Snapshot } from "./app";
+import { computerOf, ConnectComputer, isOnline } from "./Computers";
 import { repositorySlug } from "./repository";
 import { githubService } from "./GitHub";
 import { ConnectionRow, serverServices } from "./ServerConnections";
-import { Subscriptions } from "./Subscriptions";
 import "./setup-wizard.css";
 
 type Repository = { repo: string; private: boolean };
@@ -16,12 +15,9 @@ type Send = (
   failed?: (reason: string) => void,
 ) => Promise<void>;
 
-const steps = ["Project", "Agent account", "Virtual machine"];
+const steps = ["Project", "Computer"];
 const GITHUB = "MERGEYARD_GITHUB_TOKEN";
-// Server credentials that let an agent work without a personal sign-in.
-const AGENTS = ["MERGEYARD_ANTHROPIC_KEY", "MERGEYARD_CLAUDE_TOKEN"];
-
-/** Adds a project: its name and repository, an agent account, then its VM. */
+/** Adds a project: its name and repository, then the computer it runs on. */
 export function SetupWizard({
   snapshot,
   repo: saved,
@@ -29,19 +25,17 @@ export function SetupWizard({
   send,
   refresh,
   signedOut,
-  loaded,
   created,
   cancel,
   open,
 }: {
   snapshot: Snapshot;
-  /** The project once it exists. Only its VM is left to set up then. */
+  /** The project once it exists. Only its computer is left then. */
   repo?: string;
   busy: boolean;
   send: Send;
   refresh: () => Promise<unknown>;
   signedOut: () => void;
-  loaded: (accounts: PersonalAccount[]) => void;
   created: (repo: string) => void;
   cancel?: () => void;
   open: (repo: string) => void;
@@ -51,13 +45,10 @@ export function SetupWizard({
   const connections = snapshot.connections ?? [];
   const has = (key: string) =>
     connections.some((c) => c.key === key && c.configured);
-  const [step, setStep] = useState(saved ? 2 : 0);
+  const step = saved ? 1 : 0;
   const [name, setName] = useState("");
   const [repo, setRepo] = useState("");
   const [error, setError] = useState("");
-  const [signedIn, setSignedIn] = useState(false);
-  // One key per attempt, so a repeated request cannot create a second VM.
-  const [key, setKey] = useState(() => crypto.randomUUID());
   const heading = useRef<HTMLHeadingElement>(null);
   const shown = useRef(step);
   useEffect(() => {
@@ -66,36 +57,13 @@ export function SetupWizard({
     heading.current?.focus();
   }, [step]);
 
-  const account = signedIn || AGENTS.some(has);
   const project = projects.find((p) => p.repo === saved);
-  const job = snapshot.runs.reduce<Run | undefined>(
-    (last, r) =>
-      r.repo === saved && r.setup && (!last || r.id > last.id) ? r : last,
-    undefined,
-  );
-  const working =
-    !!job && ["Queued", "Preparing", "Waiting"].includes(job.state);
-  const ready =
-    !working &&
-    (job
-      ? job.state === "Done" && project?.runner !== "Failed"
-      : ["Ready", "Stopped", "Busy"].includes(project?.runner ?? ""));
-  const issue = snapshot.server?.runnerIssue;
-  // Projects share the host. Their VMs stop by themselves once idle.
-  const others =
-    job?.state === "Queued" && job.result === "Waiting for host capacity"
-      ? projects
-          .filter((p) => p.repo !== saved && p.runner === "Busy")
-          .map((p) => p.name || p.repo)
-      : [];
-  const room = snapshot.server?.capacity ?? 1;
+  const computers = snapshot.computers ?? [];
+  const computer = computerOf(snapshot, project?.computer);
+  const ready = !!computer && isOnline(snapshot, computer.id);
   // An app that is not installed yet still needs its row on this page.
   const installed = snapshot.connectionChecks?.app?.state === "ok";
 
-  function go(next: number) {
-    setError("");
-    setStep(next);
-  }
   function chooseProject() {
     const slug = repositorySlug(repo);
     if (!name.trim()) return setError("Enter a project name.");
@@ -106,42 +74,17 @@ export function SetupWizard({
     if (projects.some((p) => p.repo.toLowerCase() === slug.toLowerCase()))
       return setError(slug + " already has a project.");
     setRepo(slug);
-    setKey(crypto.randomUUID());
-    go(1);
-  }
-  function activate() {
     setError("");
-    if (!saved)
-      return void send(
-        "projects/setup",
-        { name: name.trim(), repo, key, approve: true },
-        () => created(repo),
-        undefined,
-        setError,
-      );
     void send(
-      "commands",
-      {
-        repo: saved,
-        number: 0,
-        key: crypto.randomUUID(),
-        setup: true,
-        approve: true,
-        rebuild: project?.runner === "Failed",
-      },
-      () => {},
+      "projects/setup",
+      { name: name.trim(), repo: slug },
+      () => created(slug),
       undefined,
       setError,
     );
   }
-  const service = (which: "github" | "anthropic") => (
-    <Service
-      key={which}
-      which={which}
-      snapshot={snapshot}
-      refresh={refresh}
-      signedOut={signedOut}
-    />
+  const service = (
+    <Service snapshot={snapshot} refresh={refresh} signedOut={signedOut} />
   );
   const title = project?.name || saved || name.trim();
 
@@ -149,7 +92,7 @@ export function SetupWizard({
     <section className="setup" aria-label="Project setup">
       <ol className="setupSteps">
         {steps.map((label, i) => {
-          const done = i < step || (i === 2 && ready);
+          const done = i < step || (i === 1 && ready);
           return (
             <li
               key={label}
@@ -204,152 +147,82 @@ export function SetupWizard({
               signedOut={signedOut}
             />
           </form>
-          {!has(GITHUB) && !installed && service("github")}
+          {!has(GITHUB) && !installed && service}
         </>
       )}
 
-      {step === 1 && (
+      {step === 1 && saved && (
         <>
           <h1 ref={heading} tabIndex={-1}>
-            Connect an agent account
-          </h1>
-          <p>Agents need at least one account to work with.</p>
-          <Subscriptions
-            signedOut={signedOut}
-            loaded={(accounts) => {
-              setSignedIn(accounts.some((a) => a.state === "connected"));
-              loaded(accounts);
-            }}
-          />
-          {service("anthropic")}
-          <p role="status">
-            {account
-              ? "An agent account is connected."
-              : "Connect one account to continue."}
-          </p>
-        </>
-      )}
-
-      {step === 2 && (
-        <>
-          <h1 ref={heading} tabIndex={-1}>
-            {ready ? title + " is ready" : "Activate the virtual machine"}
+            {ready ? title + " is ready" : "Connect a computer"}
           </h1>
           {ready ? (
-            <p>The VM is set up. It starts by itself when a job needs it.</p>
-          ) : (
+            <p>
+              Agents, commands and tests of this project run on {computer.name}.
+            </p>
+          ) : computers.length ? (
             <>
               <p>
-                Agents run commands and change code for {title} in its own
-                Ubuntu VM, separate from this computer.
+                {computer
+                  ? computer.name +
+                    " is offline. Start MergeYard there, or choose another computer."
+                  : "Choose where the agents, commands and tests of this project run."}
               </p>
-              <dl>
-                <dt>Repository</dt>
-                <dd>{saved ?? repo}</dd>
-                <dt>Resources</dt>
-                <dd>4 CPUs, 8 GiB RAM, 64 GiB disk</dd>
-                <dt>Installed as root in the VM</dt>
-                <dd>Git, Docker, Compose, .NET 10.0.302</dd>
-              </dl>
+              <label className="setupComputer">
+                Computer
+                <select
+                  disabled={busy}
+                  value={computer?.id ?? ""}
+                  onChange={(e) =>
+                    void send(
+                      "projects/computer",
+                      { repo: saved, computer: e.target.value },
+                      () => {},
+                      undefined,
+                      setError,
+                    )
+                  }
+                >
+                  {!computer && <option value="">Choose a computer</option>}
+                  {computers.map((c) => (
+                    <option key={c.id} value={c.id}>
+                      {c.name}
+                      {isOnline(snapshot, c.id) ? "" : " · Offline"}
+                    </option>
+                  ))}
+                </select>
+              </label>
             </>
-          )}
-          {working ? (
-            <div className="setupState" role="status">
-              <strong>
-                {job.state === "Preparing"
-                  ? "Setting up the VM…"
-                  : others.length
-                    ? "Waiting for another project’s VM to stop"
-                    : "Waiting…"}
-              </strong>
-              {others.length ? (
-                <>
-                  <p>
-                    All projects share this computer, which has room for{" "}
-                    {room === 1 ? "one VM" : room + " VMs"} at a time. In use
-                    now: {others.join(", ")}.
-                  </p>
-                  <p>
-                    When the jobs there finish, that VM stops and this one
-                    starts by itself.
-                  </p>
-                </>
-              ) : (
-                <p>{job.result || "The VM is queued."}</p>
-              )}
-              <p>
-                This can take several minutes and continues if you leave this
-                page.
-              </p>
-            </div>
-          ) : job && !ready ? (
-            <div className="setupState" role="alert">
-              <strong>The VM is not active</strong>
-              <p>{job.result || "Setup stopped before it finished."}</p>
-            </div>
-          ) : null}
-          {!ready && !working && issue && (
-            <div className="setupState" role="alert">
-              <strong>This server cannot start a VM yet</strong>
-              <p>{issue}</p>
-              <button
-                onClick={() =>
-                  void refresh().catch(() =>
-                    setError("Could not check the server. Try again."),
-                  )
-                }
-              >
-                Check again
-              </button>
-            </div>
+          ) : (
+            <ConnectComputer
+              snapshot={snapshot}
+              busy={busy}
+              send={send}
+              repo={saved}
+            />
           )}
         </>
       )}
 
       {error && <p role="alert">{error}</p>}
       <div className="setupButtons">
-        {step > 0 && !saved && (
-          <button disabled={busy} onClick={() => go(step - 1)}>
-            Back
-          </button>
-        )}
         {cancel && !saved && (
           <button disabled={busy} onClick={cancel}>
             Cancel
           </button>
         )}
-        {step === 0 && (
-          <button className="primary" form={id}>
-            Continue
+        {saved ? (
+          <button
+            className={ready ? "primary" : undefined}
+            onClick={() => open(saved)}
+          >
+            {ready ? "Open project" : "Do this later"}
+          </button>
+        ) : (
+          <button className="primary" form={id} disabled={busy}>
+            Create project
           </button>
         )}
-        {step === 1 && (
-          <button className="primary" disabled={!account} onClick={() => go(2)}>
-            Continue
-          </button>
-        )}
-        {step === 2 &&
-          (ready || working ? (
-            <button
-              className="primary"
-              disabled={!ready}
-              onClick={() => saved && open(saved)}
-            >
-              Open project
-            </button>
-          ) : (
-            <button
-              className="primary"
-              disabled={busy || !!issue}
-              onClick={activate}
-            >
-              {!saved
-                ? "Create project and activate VM"
-                : job
-                  ? "Try again"
-                  : "Activate VM"}
-            </button>
-          ))}
       </div>
     </section>
   );
@@ -357,28 +230,22 @@ export function SetupWizard({
 
 /** One server connection, with the same form as on its own page. */
 function Service({
-  which,
   snapshot,
   refresh,
   signedOut,
 }: {
-  which: "github" | "anthropic";
   snapshot: Snapshot;
   refresh: () => Promise<unknown>;
   signedOut: () => void;
 }) {
   const [open, setOpen] = useState(false);
   const connections = snapshot.connections ?? [];
-  const checks = snapshot.connectionChecks ?? {};
-  const service =
-    which === "github"
-      ? githubService(
-          connections,
-          checks,
-          snapshot.projects,
-          snapshot.githubApp ?? null,
-        )
-      : serverServices(connections, checks).find((s) => s.id === which)!;
+  const service = githubService(
+    connections,
+    snapshot.connectionChecks ?? {},
+    snapshot.projects,
+    snapshot.githubApp ?? null,
+  );
   return (
     <div className="subs conns">
       <ul role="list">

@@ -1,11 +1,12 @@
 import { draftPaths, type ProjectAccess } from "./DraftPolicy";
 import { canDraft, config, describeAccess, type AgentRow } from "./Agents";
-import { describeAgentModel, type AgentModel } from "./ModelChoice";
+import { describeAgentModel, type AgentModel } from "./model";
 import { useMemo, useState, type ReactNode } from "react";
 import { settledAt, type Lane } from "./RequestLane";
 import "./workflow.css";
 import { WorkflowMap, mergeTriggers, type MapRun } from "./WorkflowMap";
 import { WorkflowTrial } from "./WorkflowTrial";
+import { WorkflowTemplates, type Library } from "./WorkflowTemplates";
 export type Profile = {
   canUndo?: number;
   name: string;
@@ -108,6 +109,7 @@ type Props = {
   assistantOpen: boolean;
   settings: () => void;
   lane?: Lane;
+  library: Library;
 };
 export const kinds: Record<Step["agent"], string> = {
   read: "AI review · Analyze PR",
@@ -267,6 +269,7 @@ export function Workflow({
   onDiscuss,
   assistantOpen,
   lane,
+  library,
 }: Props) {
   const graph = useMemo<Graph>(() => {
     try {
@@ -323,21 +326,18 @@ export function Workflow({
               : "Posts nothing.",
           ];
         return [
-          "Reads the pull request diff. Runs no commands and changes no files.",
+          "Runs Claude Code on the project’s computer in its own copy of the code. It can run commands there. Its file changes are thrown away.",
           step.publish
             ? "May post a PR comment when project publication is on."
             : "Cannot post PR comments.",
         ];
       case "write":
         return [
-          "Works on its own copy of the code in the project VM. It can run any command there and use the internet, but not your local network.",
+          "Works on its own copy of the code on the project’s computer, with that user’s rights. It can run any command and use the network.",
           step.path
             ? "Can submit changes to " + step.path + " only."
             : "Can submit changes to every file that the project and the agent allow.",
-          (actor && config(actor).provider === "claude"
-            ? "Runs Claude Code with all its tools and your Claude subscription. Has no access to the GitHub token."
-            : "Has no access to the GitHub token or the model key.") +
-            " This step pushes nothing.",
+          "Runs Claude Code with all its tools. MergeYard collects the changes. This step pushes nothing.",
           "Project draft access: " +
             (allowed === null
               ? "all files"
@@ -350,16 +350,16 @@ export function Workflow({
       case "command":
       case "dotnet":
         return [
-          "Runs in the project runner VM.",
+          "Runs on the project’s computer, with that user’s rights.",
           ...(step.exclusive ? ["Runs alone, for fixed ports."] : []),
         ];
       case "condition":
         return [
-          "Checks pull request details, earlier decisions or outputs without a model or runner.",
+          "Checks pull request details, earlier decisions or outputs without a model or computer.",
         ];
       case "parallel":
         return [
-          "Starts each branch and waits for all of them without holding a runner.",
+          "Starts each branch and waits for all of them without using a computer.",
         ];
       case "approval":
         return [
@@ -395,7 +395,7 @@ export function Workflow({
       case "newrelic":
         return ["Runs a read-only New Relic query."];
       case "wait":
-        return ["Uses no access and holds no runner while waiting."];
+        return ["Uses no access and no computer while waiting."];
     }
   }
   /** The step's settings as label and value rows; empty values are skipped. */
@@ -620,6 +620,15 @@ export function Workflow({
             </button>
           )}
         </div>
+      )}
+      {!p.workflow && (
+        <WorkflowTemplates
+          project={p}
+          graph={graph}
+          agents={agents}
+          library={library}
+          settings={settings}
+        />
       )}
     </section>
   );

@@ -165,11 +165,3 @@
 }
 
 /* Who answers, indented under its checkbox. */
-.conns .connForm .slackModel {
-  margin: 0 0 12px 24px;
-}
-.conns .connForm .slackModel p {
-  margin: 0 0 6px;
-  font-size: 12px;
-  line-height: 18px;
-}

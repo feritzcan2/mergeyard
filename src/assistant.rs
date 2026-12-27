@@ -14,7 +14,6 @@ use crate::{
     changes::{self, Change, Impact, Problem, Project, Result},
     connections,
     edits::fingerprint,
-    review,
     workflow::{self, Flow, StepKind},
 };
 use axum::{
@@ -37,7 +36,6 @@ const INSTRUCTIONS: &str = include_str!("assistant/instructions.txt");
 #[serde(deny_unknown_fields)]
 pub struct Message {
     message: String,
-    personal: Option<crate::subscriptions::Choice>,
     thread: Option<String>,
     focus: Option<Focus>,
     run: Option<i64>,
@@ -73,22 +71,9 @@ fn asks_to_apply(message: &str, pending: bool) -> bool {
             | "yes apply it"
     )
 }
-#[derive(Deserialize)]
-#[serde(deny_unknown_fields)]
 struct Answer {
     reply: String,
-    action: Option<intent::Intent>,
-    #[serde(default)]
     actions: Vec<intent::Intent>,
-}
-impl Answer {
-    fn into_parts(self) -> Result<(String, Vec<intent::Intent>)> {
-        if self.action.is_some() && !self.actions.is_empty() || self.actions.len() > 32 {
-            return Err(Problem::invalid("Use one proposal with at most 32 edits."));
-        }
-        let actions = self.action.into_iter().chain(self.actions).collect();
-        Ok((self.reply, actions))
-    }
 }
 
 // The active part of a conversation. `chat` keeps its exchanges for later.
@@ -155,7 +140,6 @@ pub(crate) struct Scope {
     guard: String,
     pub(crate) read_diagnostics: bool,
     pub edited: Option<String>,
-    pub(crate) personal: Option<crate::subscriptions::Binding>,
     selected_run: Option<project::SelectedRun>,
     pub(crate) draft: Option<changes::Plan>,
     thread: String,
@@ -172,8 +156,7 @@ impl Scope {
             p.publish,coalesce((SELECT enabled FROM policies WHERE repo=p.repo),0),
             coalesce((SELECT max(revision) FROM scopes WHERE repo=p.repo),1),
             coalesce((SELECT version FROM draft_policy WHERE repo=p.repo),0),
-            coalesce((SELECT maximum FROM limits WHERE repo=p.repo),3),
-            coalesce((SELECT version FROM limit_revisions WHERE repo=p.repo),0),
+            coalesce((SELECT computer FROM project_computers WHERE repo=p.repo),''),
             (SELECT json_group_array(json_array(id,version)) FROM (SELECT id,version FROM agents ORDER BY id)),
             (SELECT json_group_array(json_array(name,version)) FROM (SELECT name,version FROM profiles ORDER BY name)),
             (SELECT json_group_array(json_array(name,version)) FROM (SELECT name,version FROM subflows ORDER BY name)),
@@ -187,7 +170,6 @@ impl Scope {
             read_diagnostics: false,
             edited: None,
             selected_run: None,
-            personal: None,
             draft: None,
             thread: String::new(),
         })
@@ -245,22 +227,6 @@ fn protected(value: &Value, secrets: &[String]) -> bool {
         }
         _ => false,
     }
-}
-
-async fn server_reply(message: &str, data: &str) -> Result<String> {
-    let client = reqwest::Client::builder()
-        .user_agent("MergeYard")
-        .redirect(reqwest::redirect::Policy::none())
-        .timeout(Duration::from_secs(90))
-        .build()
-        .map_err(|_| Problem::upstream("Cannot start Assistant."))?;
-    review::ask_with_context(&client, INSTRUCTIONS, message, true, None, Some(data))
-        .await
-        .map_err(|_| {
-            Problem::upstream(
-                "Assistant is unavailable. Check the model, provider connection and quota.",
-            )
-        })
 }
 
 // Recover only this device's own conversation and pending change.
@@ -378,7 +344,7 @@ struct Outcome {
 }
 impl Rehearsal<'_> {
     async fn run(&self, answer: Answer, read_diagnostics: bool) -> Result<Outcome> {
-        let (mut reply, actions) = answer.into_parts()?;
+        let Answer { mut reply, actions } = answer;
         let local_display = matches!(actions.as_slice(), [intent::Intent::Inspect { .. }]);
         let mut scope = self.scope.clone();
         scope.read_diagnostics |= read_diagnostics;
@@ -546,25 +512,6 @@ pub async fn respond(
         }
         draft
     };
-    let personal = input
-        .personal
-        .clone()
-        .map(|selected| selected.bind(&app, &actor))
-        .transpose()?;
-    if scope.draft.is_some() && scope.personal != personal {
-        return Err(Problem::conflict(
-            "Continue this draft with the original account and model or discard it first.",
-        ));
-    }
-    scope.personal = personal;
-    let mut held = chat::Held::take(
-        &app.db.0.lock().unwrap(),
-        &actor.device,
-        &scope.thread,
-        scope.personal.as_ref(),
-    )?;
-    // A session remembers more than the recent exchanges.
-    scope.read_diagnostics |= held.diagnostics();
     let turn = context::Turn {
         app: &app,
         key: &key,
@@ -590,7 +537,7 @@ pub async fn respond(
     } = tokio::select! {
         biased;
         problem = turn.stopped() => return Err(problem),
-        result = turn.ask(&rehearsal, draft, &secrets, &mut held) => result?,
+        result = turn.ask(&rehearsal, draft, &secrets) => result?,
     };
     let mut threads = app.conversations.lock().unwrap();
     let thread = threads
@@ -600,7 +547,6 @@ pub async fn respond(
     changes::verify_admin(&app.db.0.lock().unwrap(), &actor.device)?;
     let reply = context::mask(&reply, &secrets);
     let mut response = json!({"thread":thread.thread,"reply":reply});
-    let saw_diagnostics = scope.read_diagnostics;
     if let Some(change) = suggestion {
         turn.check_prior(&scope, input.prior.as_deref())?;
         response["preview"] =
@@ -620,7 +566,7 @@ pub async fn respond(
     let shared = local_display.then_some("Summary displayed locally.");
     chat::save(
         &mut app.db.0.lock().unwrap(),
-        &key.1,
+        &key,
         &thread.thread,
         &chat::Exchange {
             message: &input.message,
@@ -628,8 +574,6 @@ pub async fn respond(
             shared,
             diagnostics: read_diagnostics,
         },
-        held,
-        saw_diagnostics,
     )?;
     thread
         .history
@@ -664,7 +608,6 @@ pub fn workflow_change(
         .map(|s| serde_json::from_str::<Flow>(&s))
         .transpose()
         .map_err(|_| Problem::conflict("Cannot load this workflow."))?;
-    let stopped = workflow::local_watch::end(tx, repo, impact)?;
     if workflow::save_in(tx, repo, version, flow)? != 1 {
         return Err(Problem::conflict(
             "Check this workflow's version, linked steps, agents and project permissions.",
@@ -734,12 +677,6 @@ pub fn workflow_change(
             _ => (),
         }
         project.steps.push(s.name.clone());
-        if let Some(agent) = s.personal_agent() {
-            impact.warnings.push(format!(
-                "{} · {} · {}. This review uses your own account on this Mac. Start it manually, or start automation in Projects on this Mac.",
-                s.name, agent.provider.title(), agent.model
-            ));
-        }
         let mut warn = |text: &str| impact.warnings.push(format!("{} · {text}", s.name));
         if s.has_origin() != before.is_some_and(|p| p.has_origin()) {
             warn(if s.has_origin() {
@@ -807,13 +744,8 @@ pub fn workflow_change(
                             || p.start != s.start
                     }) =>
             {
-                if s.runs_claude() {
-                    warn(
-                        "Uses your Claude subscription through Claude Code in the project VM. It holds the whole VM while it works.",
-                    );
-                }
                 warn(
-                    "Runs a coding agent with internet access in the project VM. It can change files within the current draft permissions.",
+                    "Runs Claude Code with all of its tools on the project's computer. Its change is accepted within the current draft permissions.",
                 );
                 // For a request this is the default branch, where it starts anyway.
                 let usual = asked && !reviews && s.start == workflow::TARGET;
@@ -953,9 +885,6 @@ pub fn workflow_change(
     impact
         .dependencies
         .push(fingerprint(&json!(saved).to_string()));
-    if stopped {
-        impact.separate(workflow::library::STOPS);
-    }
     impact.project(tx, project)
 }
 

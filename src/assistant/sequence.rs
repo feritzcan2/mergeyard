@@ -33,8 +33,6 @@ impl Proposal {
                 Operation::Automation { .. } => "Change automation".into(),
                 Operation::Developers { .. } => "Developer exclusions".into(),
                 Operation::DraftAccess { .. } => "Draft permissions".into(),
-                Operation::RunnerLimit { .. } => "Runner limit".into(),
-                Operation::SetupRunner {} => "Runner setup".into(),
                 Operation::PrepareEnvironment { .. } => "Prepare environment".into(),
                 Operation::StepTrial { number, .. } => format!("Step trial · PR #{number}"),
                 Operation::Assignment { number, .. } => format!("Read-only task · PR #{number}"),
@@ -193,9 +191,7 @@ pub(super) async fn first(
         if let Intent::Project {
             operation: Operation::Slack(edit),
         } = action
-            && let Err(question) = edit
-                .resolve(app, actor, &repo, scope.personal.as_ref())
-                .await?
+            && let Err(question) = edit.resolve(app, actor, &repo).await?
         {
             // One open question stops the whole plan. The next message
             // continues the conversation with the answer.
@@ -300,7 +296,6 @@ fn rehearse(
         }
     }
     let mut current = Scope::capture(&tx, &scope.repo)?;
-    current.personal.clone_from(&scope.personal);
     current.read_diagnostics = scope.read_diagnostics;
     current.edited.clone_from(&scope.edited);
     let count = inputs.len();
@@ -313,7 +308,7 @@ fn rehearse(
                 let change =
                     resolve(&tx, &mut current, group.edits, &mut draft).map_err(annotate)?;
                 let mut item = changes::Item::new(title, change, group.reworded);
-                item.resolve(&tx).map_err(annotate)?;
+                item.resolve().map_err(annotate)?;
                 item
             }
         };

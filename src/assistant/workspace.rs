@@ -48,12 +48,12 @@ pub(super) fn versions(db: &Connection) -> Result<String> {
 
 fn health(tx: &Transaction<'_>) -> Result<String> {
     let mut health = tx.query_row(
-        "SELECT printf('Projects %d · Problems %d'||char(10)||'Queued %d · Blocked %d · Runner jobs %d',
+        "SELECT printf('Projects %d · Problems %d'||char(10)||'Queued %d · Blocked %d · Running jobs %d',
                 (SELECT count(*) FROM projects),
                 (SELECT count(*) FROM problems),
                 (SELECT count(*) FROM runs WHERE state='Queued'),
                 (SELECT count(*) FROM runs WHERE state='Blocked'),
-                (SELECT count(*) FROM reservations))",
+                (SELECT count(*) FROM leases))",
         [],
         |row| row.get::<_, String>(0),
     )?;

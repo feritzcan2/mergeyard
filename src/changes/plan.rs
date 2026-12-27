@@ -1,9 +1,9 @@
 //! A plan contains only server-resolved changes. Its first group is the
 //! complete authority of one opaque approval ID. Later groups have no IDs.
-use super::{Change, Impact, Result, Scope, agents};
+use super::{Change, Impact, Result, Scope};
 use rusqlite::Transaction;
 use serde::Serialize;
-use std::collections::{HashSet, VecDeque};
+use std::collections::VecDeque;
 
 #[derive(Clone, Serialize)]
 pub(crate) struct Item {
@@ -12,8 +12,6 @@ pub(crate) struct Item {
     pub impact: Impact,
     #[serde(skip)]
     pub reworded: bool,
-    #[serde(skip)]
-    model: Option<String>,
 }
 
 impl Item {
@@ -23,19 +21,17 @@ impl Item {
             change,
             reworded,
             impact: Impact::default(),
-            model: None,
         }
     }
 
     // Validate untrusted fields before allocating a persistent identifier.
     // Replayed items have already been resolved and never pass through JSON.
-    pub fn resolve(&mut self, tx: &Transaction<'_>) -> Result<()> {
+    pub fn resolve(&mut self) -> Result<()> {
         self.change.check_fields()?;
-        if let Change::Agent(edit) = &mut self.change {
-            self.model = edit.changed_model(tx)?;
-            if edit.id.is_none() {
-                edit.id = Some(uuid::Uuid::new_v4().to_string());
-            }
+        if let Change::Agent(edit) = &mut self.change
+            && edit.id.is_none()
+        {
+            edit.id = Some(uuid::Uuid::new_v4().to_string());
         }
         Ok(())
     }
@@ -159,7 +155,6 @@ impl Plan {
 // Never hold a SQLite transaction open across a provider request.
 #[derive(Default)]
 pub(crate) struct Checks {
-    models: Vec<(usize, String)>,
     count: usize,
     repo: Option<String>,
     slack: Vec<(usize, crate::slack::Check)>,
@@ -168,14 +163,8 @@ pub(crate) struct Checks {
 impl Checks {
     pub fn from_items<'a>(items: impl Iterator<Item = &'a Item>) -> Self {
         let mut checks = Self::default();
-        let mut seen = HashSet::new();
         for item in items {
             checks.count += 1;
-            if let Some(model) = &item.model
-                && seen.insert(model)
-            {
-                checks.models.push((checks.count, model.clone()));
-            }
             if let Change::Project { operation, .. } = &item.change
                 && let Some(check) = operation.slack_check()
             {
@@ -190,11 +179,6 @@ impl Checks {
 
     /// Slack is only asked, and a channel only joined, for an approved group.
     pub async fn verify(self, approved: bool) -> Result<Verification> {
-        for (index, model) in self.models {
-            agents::check_model(&model)
-                .await
-                .map_err(|e| e.edit(index, self.count))?;
-        }
         let unverified = match self.repo {
             Some(repo) => !crate::assistant::workspace::visible(&repo).await,
             None => false,

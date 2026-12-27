@@ -1,7 +1,6 @@
 use crate::{
     Access, App,
     changes::{self, Change, Impact, Problem},
-    subscriptions::Choice,
 };
 use axum::Extension;
 use axum::{Json, extract::State, http::StatusCode};
@@ -10,34 +9,21 @@ use rusqlite::params;
 use serde::{Deserialize, Serialize};
 use std::collections::HashSet;
 
-/// A shared requirement. Account selection belongs to an individual request.
-#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, PartialOrd, Ord, Deserialize, Serialize)]
+/// Every agent is the Claude Code of the connected computer. Codex can follow.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Deserialize, Serialize)]
 #[serde(rename_all = "lowercase")]
 pub enum Provider {
+    // Agents of an earlier version called the model from the server.
     #[default]
-    Server,
+    #[serde(alias = "server")]
     Claude,
     Codex,
 }
 impl Provider {
-    pub(crate) fn program(self) -> Option<crate::platform::subscription::Provider> {
-        use crate::platform::subscription::Provider;
-        match self {
-            Self::Server => None,
-            Self::Claude => Some(Provider::Claude),
-            Self::Codex => Some(Provider::Codex),
-        }
-    }
-
-    pub fn is_server(&self) -> bool {
-        *self == Self::Server
-    }
-
     pub fn title(self) -> &'static str {
         match self {
-            Self::Server => "Server API",
-            Self::Claude => "Claude subscription (Claude Code)",
-            Self::Codex => "ChatGPT subscription (Codex)",
+            Self::Claude => "Claude Code",
+            Self::Codex => "Codex",
         }
     }
 }
@@ -46,8 +32,7 @@ impl Provider {
 #[derive(Clone, Debug, Deserialize, Serialize)]
 #[serde(deny_unknown_fields, rename_all = "camelCase")]
 pub struct Agent {
-    // Omission preserves old workflow digests and accepted first results.
-    #[serde(default, skip_serializing_if = "Provider::is_server")]
+    #[serde(default)]
     pub provider: Provider,
     pub model: String,
     pub expertise: String,
@@ -115,23 +100,11 @@ pub async fn save(
 impl Edit {
     pub(crate) fn check_fields(&self) -> changes::Result<()> {
         if let Some(agent) = &self.agent
-            && !agent.provider.is_server()
+            && agent.provider == Provider::Codex
         {
-            if !Choice::supported() {
-                return Err(Problem::invalid(
-                    "Personal subscriptions are available only on a local Mac. Choose Server API for a hosted workspace.",
-                ));
-            }
-            if agent.provider == Provider::Codex && agent.can_change("") {
-                return Err(Problem::invalid(
-                    "Codex agents are read-only. Clear the draft directories, or choose Claude Code or Server API.",
-                ));
-            }
-            if !Choice::valid_model(&agent.model) {
-                return Err(Problem::invalid(
-                    "Use a model ID supported by the selected program, or “default” to use its default model.",
-                ));
-            }
+            return Err(Problem::invalid(
+                "Codex agents cannot run yet. Choose Claude Code.",
+            ));
         }
         if self.name.is_empty()
             || self.name.len() > 100
@@ -150,34 +123,6 @@ impl Edit {
         Ok(())
     }
 
-    /// Only returned IDs need verification against the server API.
-    pub(crate) fn changed_model(
-        &self,
-        db: &rusqlite::Connection,
-    ) -> changes::Result<Option<String>> {
-        let Some(agent) = &self.agent else {
-            return Ok(None);
-        };
-        if let Some(id) = &self.id {
-            let old = db
-                .query_row(
-                    "SELECT body FROM agents WHERE id=? AND version=?",
-                    params![id, self.version],
-                    |r| r.get::<_, String>(0),
-                )
-                .optional()?
-                .ok_or_else(|| {
-                    Problem::conflict("This agent changed or was removed. Reload it to continue.")
-                })?;
-            let old: Agent =
-                serde_json::from_str(&old).map_err(|_| rusqlite::Error::InvalidQuery)?;
-            if agent.provider == old.provider && agent.model == old.model {
-                return Ok(None);
-            }
-        }
-        // Never send a personal model ID or an account to the API validator.
-        Ok(agent.provider.is_server().then(|| agent.model.clone()))
-    }
     pub(crate) fn write(
         &self,
         tx: &rusqlite::Transaction<'_>,
@@ -276,40 +221,6 @@ impl Edit {
         }
         Ok(())
     }
-}
-
-// This request carries only the selected model ID and provider authentication.
-pub(crate) async fn check_model(model: &str) -> changes::Result<()> {
-    if !available(model).await {
-        return Err(Problem::upstream(
-            "Cannot verify the model. Check its ID and your Anthropic connection.",
-        ));
-    }
-    Ok(())
-}
-
-async fn available(model: &str) -> bool {
-    use crate::review::{endpoint, read, setting};
-    let Some(key) = setting("MERGEYARD_ANTHROPIC_KEY") else {
-        return false;
-    };
-    let Ok(client) = reqwest::Client::builder()
-        .timeout(std::time::Duration::from_secs(10))
-        .redirect(reqwest::redirect::Policy::none())
-        .build()
-    else {
-        return false;
-    };
-    let request = client
-        .get(format!(
-            "{}/v1/models/{model}",
-            endpoint("https://api.anthropic.com")
-        ))
-        .header("anthropic-version", "2023-06-01")
-        .header("x-api-key", key);
-    read(request, ("model", "Model unavailable"))
-        .await
-        .is_ok_and(|v| v["type"] == "model" && v["id"].as_str().is_some_and(|s| !s.is_empty()))
 }
 
 #[cfg(test)]

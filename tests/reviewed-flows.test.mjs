@@ -256,15 +256,16 @@ test("P25 · approved routing never bypasses drafts, commands, test execution or
   await api.apply(preview, 400, api.cookie, false);
   assert.equal(api.sql("SELECT count(*) FROM reviewed_flows"), "0");
   await api.apply(preview);
+  const text = Buffer.from("fixed\n").toString("base64");
+  api.computer.collect = () => [
+    { path: "src/a.rs", mode: "100644", content: text },
+  ];
   await api.monitor();
   protectedSteps.forEach((name, index) => api.create(index + 1, name));
-  // There is no runner or connected Slack account in this fixture.
-  const snapshot = await api.wait(
-    (s) =>
-      find(s, 4, "notify")?.state === "Trial ready" &&
-      protectedSteps
-        .slice(0, 3)
-        .every((id, i) => find(s, i + 1, id)?.state === "Blocked"),
+  const snapshot = await api.wait((s) =>
+    protectedSteps.every(
+      (id, i) => find(s, i + 1, id)?.state === "Trial ready",
+    ),
   );
   for (const [index, name] of protectedSteps.entries()) {
     const r = find(snapshot, index + 1, name);
@@ -272,7 +273,7 @@ test("P25 · approved routing never bypasses drafts, commands, test execution or
     assert.equal(r.answer, null);
   }
   assert.equal(api.sql("SELECT count(*) FROM first_trials"), "4");
-  for (const table of ["runners", "notices", "effects", "proposals", "drafts"])
+  for (const table of ["notices", "effects", "proposals"])
     assert.equal(api.sql("SELECT count(*) FROM " + table), "0");
   assert.deepEqual(api.other, []);
 });

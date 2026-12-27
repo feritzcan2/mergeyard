@@ -6,9 +6,7 @@ use std::env;
 
 pub mod check;
 
-/// Claude Code uses it on this Mac and in the project VMs. Model access only.
-pub(crate) const CLAUDE_TOKEN: &str = "MERGEYARD_CLAUDE_TOKEN";
-const FIELDS: [(&str, &str); 8] = [
+const FIELDS: [(&str, &str); 5] = [
     (
         "MERGEYARD_NEW_RELIC_KEY",
         "New Relic · Dedicated read-only user API key",
@@ -17,9 +15,6 @@ const FIELDS: [(&str, &str); 8] = [
     ("MERGEYARD_SLACK_BOT_TOKEN", "Slack · Bot token"),
     ("MERGEYARD_GITHUB_TOKEN", "GitHub · Read-only token"),
     ("MERGEYARD_GITHUB_WRITE_TOKEN", "GitHub · Publication token"),
-    ("MERGEYARD_ANTHROPIC_KEY", "Anthropic · API key"),
-    ("MERGEYARD_MODEL", "Anthropic · Model ID"),
-    (CLAUDE_TOKEN, "Claude Code · Subscription token"),
 ];
 fn managed(key: &str) -> bool {
     FIELDS.iter().any(|(name, _)| *name == key)
@@ -40,7 +35,6 @@ pub fn secrets() -> Vec<String> {
     FIELDS
         .iter()
         .map(|(key, _)| *key)
-        .filter(|key| *key != "MERGEYARD_MODEL")
         .chain(["MERGEYARD_NUGET_TOKEN"])
         .filter_map(setting)
         .chain(crate::github::secrets())
@@ -50,8 +44,7 @@ pub fn secrets() -> Vec<String> {
 pub fn summary() -> Value {
     json!(FIELDS.iter().map(|(key,label)|{
         let value=setting(key);
-        json!({"key":key,"label":label,"configured":value.is_some(),"managed":environment(key).is_some(),
-               "model":if *key=="MERGEYARD_MODEL"{value}else{None}})
+        json!({"key":key,"label":label,"configured":value.is_some(),"managed":environment(key).is_some()})
     }).collect::<Vec<_>>())
 }
 #[derive(Deserialize)]
@@ -100,10 +93,5 @@ pub(crate) fn store(
         rusqlite::params![device, key, value.is_none()],
     )
     .map_err(std::io::Error::other)?;
-    // A new sign-in ends the one that a Slack channel was lent.
-    if key == CLAUDE_TOKEN {
-        db.execute("INSERT INTO events(topic) VALUES('links')", [])
-            .map_err(std::io::Error::other)?;
-    }
     Ok(())
 }

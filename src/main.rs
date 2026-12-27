@@ -4,13 +4,11 @@ mod agents;
 mod api;
 mod assignments;
 mod assistant;
-mod capacity;
 mod changes;
 mod checks;
-mod coder;
+mod computers;
 mod connections;
 mod edits;
-mod feed;
 mod github;
 mod maintenance;
 mod platform;
@@ -21,8 +19,8 @@ mod review;
 mod runner;
 mod slack;
 mod store;
-mod subscriptions;
 mod supervisor;
+mod templates;
 mod workflow;
 use axum::{
     Json, Router,
@@ -180,6 +178,13 @@ async fn logout(State(app): State<App>, req: Request) -> Response {
 #[tokio::main]
 async fn main() -> std::io::Result<()> {
     let args: Vec<_> = env::args_os().skip(1).collect();
+    if args.first().is_some_and(|cmd| cmd == "connect") {
+        let args = env::args().skip(2).collect::<Vec<_>>();
+        return computers::connect(&args).await;
+    }
+    if args.first().is_some_and(|cmd| cmd == "allow") {
+        return computers::allow(&env::args().skip(2).collect::<Vec<_>>());
+    }
     match args.as_slice() {
         [cmd] if cmd == "pair" => return platform::print_code(),
         [cmd] if cmd == "diagnose" => return maintenance::diagnose(),
@@ -189,7 +194,7 @@ async fn main() -> std::io::Result<()> {
         [cmd] if cmd == "serve" => {}
         _ => {
             return Err(std::io::Error::other(
-                "Usage: mergeyard serve | pair | diagnose | backup FILE | restore FILE",
+                "Usage: mergeyard serve | connect | pair | diagnose | backup FILE | restore FILE",
             ));
         }
     }
@@ -242,30 +247,24 @@ where
         }
     });
     let personal = cfg!(target_os = "macos") && local == app.origin;
-    if personal {
-        // Cleanup has a per-account failure budget local to this task.
-        workers.once("local-maintenance", subscriptions::maintain);
+    let local_work = env::var("MERGEYARD_LOCAL").map_or(personal, |v| v == "1");
+    if local_work {
+        computers::prepare(&platform::home())?;
+        let server = app.origin.clone();
+        let _ = computers::REACH.set(computers::Reach { server });
     }
-    // Reconciliation can stop live VMs. It runs only at service startup.
+    computers::offer_local(&app.db, local_work).map_err(std::io::Error::other)?;
     workers.once("runner", run);
     // Both delivery loops persist their sending markers before external
     // writes and reconcile unresolved deliveries on the next pass.
     workers.restartable("slack", slack::work);
     workers.restartable("requests", workflow::requests::work);
     workers.restartable("publication", publication::work);
-    // Bound each pool independently. A full personal review must not
-    // consume any server slots (or serialize the third parallel branch).
     for slot in 1..=3 {
-        workers.restartable(format!("review-{slot}"), |db| review::work(db, false));
-        if personal {
-            workers.restartable(format!("personal-review-{slot}"), |db| {
-                review::work(db, true)
-            });
-        }
+        workers.restartable(format!("review-{slot}"), review::work);
     }
     let health = workers.health.clone();
     let router = Router::new()
-        .merge(subscriptions::routes(local == app.origin))
         .route("/api/v1/drain", post(drain))
         .route(
             "/api/v1/slack/requests/{id}/retry",
@@ -274,7 +273,6 @@ where
         .route("/api/v1/slack/contacts", post(slack::notify::link))
         .route("/api/v1/slack/links", post(slack::link))
         .route("/api/v1/slack/links/remove", post(slack::unlink))
-        .route("/api/v1/slack/links/account", post(slack::replies::renew))
         .route("/api/v1/slack/directory", get(slack::directory::show))
         .route("/api/v1/connections", post(connections::change))
         .route("/api/v1/connections/check", post(connections::check::check))
@@ -326,7 +324,6 @@ where
             post(runner::environment::request),
         )
         .route("/api/v1/projects/scan", post(publication::scan))
-        .route("/api/v1/limit", post(api::limit))
         .route("/api/v1/commands", post(api::command))
         .route("/api/v1/library/preview", post(changes::preview))
         .route("/api/v1/library/previous", post(changes::previous))
@@ -378,6 +375,12 @@ where
             get(|| async { Html(include_str!("../ui/index.html")) }),
         )
         .route("/health", get(move || async move { health.response() }))
+        .route("/computers/pair", post(computers::pair))
+        .route("/computers/link", get(computers::link))
+        .route("/computers/tools", post(computers::tools::serve))
+        .route("/api/v1/computers/invite", post(computers::invite))
+        .route("/api/v1/computers", post(computers::change))
+        .route("/api/v1/projects/computer", post(computers::assign))
         .route("/api/v1/pair", post(login))
         .route("/api/v1/logout", post(logout))
         .route("/api/v1/me", get(access::me))

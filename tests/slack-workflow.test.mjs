@@ -1,6 +1,6 @@
 // A Slack request starts a path of the workflow: Assistant edits it like the
 // others, and its steps run for the request. Slack, GitHub and the model are
-// local. tests/slack-coder.mjs covers code and its tests on a real VM.
+// local. tests/computers.test.mjs covers real programs.
 import test from "node:test";
 import assert from "node:assert/strict";
 import { createHash } from "node:crypto";
@@ -289,7 +289,6 @@ test("Steps after an approved request run for it, and its thread shows every tur
   const sent = review(mock.turns.findLast(isReview));
   assert.equal(sent.slackRequest.title, "Export the *invoices* of a month");
   assert.equal(sent.slackRequest.definition, "Export ＠team invoices as CSV.");
-  assert.deepEqual(sent.slackRequest.changes, []);
   assert.equal(sent.slackRequest.startedFrom, "main");
 
   // A later approval is asked in the thread. Only approvers can answer.
@@ -412,7 +411,7 @@ test("A tested change for a request becomes a draft PR on the starting branch", 
   assert.equal(sql("SELECT branch FROM starts LIMIT 1"), "release/2");
   assert.equal((await snap()).runs[0].sha, "f".repeat(40));
 
-  // tests/slack-coder.mjs writes and tests the change in a VM. Here the step
+  // tests/flow.test.mjs runs real programs. Here the step
   // before has passed its tests and holds the change.
   const source = createHash("sha256").update("old").digest("hex");
   const draft = JSON.stringify([

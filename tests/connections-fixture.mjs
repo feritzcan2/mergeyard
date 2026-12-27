@@ -34,12 +34,6 @@ export async function services(t) {
     }
     if (refused) return answer(401, {});
     if (pathname === "/user") return answer(200, { id: 7, login: "octo" });
-    if (pathname === "/v1/models")
-      return answer(200, {
-        data: [{ type: "model", id: "model-1", display_name: "Model One" }],
-      });
-    if (pathname === "/v1/models/alias")
-      return answer(200, { type: "model", id: "model-1" });
     if (pathname === "/graphql")
       return answer(200, {
         data: { actor: { accounts: [{ id: 1 }, { id: 2 }] } },

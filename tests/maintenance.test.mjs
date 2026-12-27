@@ -88,11 +88,11 @@ INSERT INTO merge_watch VALUES('org/private','dev',1);
 INSERT INTO effects VALUES(1,'mark','Sending',NULL);
 INSERT INTO automatic VALUES(1,'original',1,1);
 INSERT INTO proposals(run,repo,number,sha,branch,target,stage) VALUES(3,'org/private',4,'a','reserved','work','Pull');
-INSERT INTO runners VALUES('org/private','old-machine','Busy');
-INSERT INTO reservations VALUES(2,2048,1,0);
+INSERT INTO computers(id,name,digest,pending,expires) VALUES('c1','Desk','x',0,0);
+INSERT INTO project_computers VALUES('org/private','c1');
+INSERT INTO leases VALUES(2,'c1');
 INSERT INTO slack_links(repo,team,channel,enabled,oldest) VALUES('org/private','T1','C1',1,1);
 INSERT INTO responders VALUES('T1','C1',0);
-INSERT INTO slack_agents SELECT 'T1','C1',device,'{}' FROM devices LIMIT 1;
 INSERT INTO slack_code VALUES('T1','C1');
 INSERT INTO requests(id,repo,team,channel,thread,state) VALUES(1,'org/private','T1','C1','1.1','Done'),(2,'org/private','T1','C1','1.2','Done');
 INSERT INTO request_work VALUES(1,1,'Pending'),(2,1,'Started');
@@ -110,7 +110,6 @@ os._exit(0)
   const info = success(original, "diagnose");
   assert.doesNotMatch(info, /private|never-in|prior result/);
   assert.equal(JSON.parse(info).runs, 4);
-  assert.equal(JSON.parse(info).reservations, 1);
   reject(original, "backup", join(original, "mergeyard.db-journal"));
   assert(!existsSync(join(original, "mergeyard.db-journal")));
   success(original, "backup", file);
@@ -175,20 +174,22 @@ os._exit(0)
   assert.equal(read("SELECT count(*) FROM responders"), "0");
   assert.equal(read("SELECT enabled FROM slack_links"), "0");
   assert.equal(
-    sql(db(original), "SELECT count(*) FROM slack_agents"),
+    sql(db(original), "SELECT count(*) FROM computers"),
     "1",
-    "The original keeps its lent account",
+    "The original keeps its computer",
   );
   assert.equal(
     read(
-      "SELECT count(*) FROM sqlite_master WHERE name IN('slack_agents','slack_code','request_notes')",
+      "SELECT count(*) FROM sqlite_master WHERE name IN('slack_code','request_notes')",
     ),
     "0",
   );
   assert.ok(Number(read("SELECT oldest FROM slack_links")) >= beforeRestore);
   assert.equal(read("SELECT count(*) FROM merge_watch"), "0");
-  assert.equal(read("SELECT count(*) FROM runners"), "0");
-  assert.equal(read("SELECT count(*) FROM reservations"), "0");
+  assert.equal(
+    read("SELECT count(*) FROM sqlite_master WHERE name='computers'"),
+    "0",
+  );
   assert.equal(read("SELECT digest FROM first_trials"), "archived-old-proof");
   assert.equal(
     read("SELECT count(*) FROM sqlite_master WHERE name='reviewed_flows'"),

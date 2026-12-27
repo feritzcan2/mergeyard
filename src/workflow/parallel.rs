@@ -340,7 +340,6 @@ mod tests {
             INSERT INTO projects(repo,publish) VALUES('org/a',1);
             UPDATE draft_policy SET paths=NULL;
             INSERT INTO policies(repo,enabled) VALUES('org/a',1);
-            INSERT INTO runners VALUES('org/a','test','Ready');
             INSERT INTO runs(id,repo,number,request,state,sha) VALUES(1,'org/a',3,'request','Queued','merge');
             INSERT INTO automatic VALUES(1,'merge',1,0);
             INSERT INTO merged VALUES(1,'main');

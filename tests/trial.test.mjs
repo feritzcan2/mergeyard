@@ -1,4 +1,4 @@
-import { server } from "./fixture.mjs";
+import { server, commit } from "./fixture.mjs";
 import test from "node:test";
 import assert from "node:assert/strict";
 import { createServer } from "node:http";
@@ -27,7 +27,7 @@ test("P03 P06 — same trial is listed once, no GitHub write, retries clear the 
           ? [{ filename: "src/a.ts", patch: "+1" }]
           : {
               title: "First change",
-              head: { sha: "abc" },
+              head: { sha: commit("abc"), repo: { full_name: "org/repo" } },
               base: { sha: "def" },
               changed_files: 1,
             },
@@ -38,8 +38,7 @@ test("P03 P06 — same trial is listed once, no GitHub write, retries clear the 
   t.after(() => mock.close());
   const { origin, code, post } = await server(t, {
     MERGEYARD_FIXTURE_URL: "http://127.0.0.1:" + mock.address().port,
-    MERGEYARD_ANTHROPIC_KEY: "test",
-    MERGEYARD_MODEL: "test",
+    MERGEYARD_NEW_RELIC_KEY: "test",
   });
   const cookie = (await post("/api/v1/pair", { code })).headers
     .get("set-cookie")
@@ -68,7 +67,7 @@ test("P03 P06 — same trial is listed once, no GitHub write, retries clear the 
   const done = await wait("Done");
   assert.equal(done.runs.length, 2);
   assert.equal(done.problems.length, 0);
-  assert.equal(done.runs[0].sha, "abc");
+  assert.equal(done.runs[0].sha, commit("abc"));
   assert.equal(done.runs[0].result, "Review passed.");
   assert.equal(posts, 0);
   assert.equal(requests, 2);

@@ -1,26 +1,15 @@
 //! One operator request, one saved PR graph, no monitoring or publication.
-//! Accounts belong to the root request. Each Read gets only its own binding.
 use super::{Flow, Step, StepKind, bind, decode};
 use crate::{
     Access, App,
-    agents::Provider,
     changes::{self, Problem, verify_admin},
-    review::{self, Issue, STORAGE},
+    review::{Issue, STORAGE},
     store::{Store, Trial},
-    subscriptions::{Binding, Choice},
 };
 use axum::{Extension, Json, extract::State};
 use rusqlite::{Connection, OptionalExtension, Transaction, params};
 use serde::Deserialize;
 use serde_json::{Value, json};
-use std::collections::{BTreeMap, BTreeSet};
-
-#[derive(Deserialize)]
-#[serde(deny_unknown_fields)]
-struct Account {
-    provider: Provider,
-    identity: String,
-}
 
 #[derive(Deserialize)]
 #[serde(deny_unknown_fields)]
@@ -29,10 +18,7 @@ pub struct Request {
     number: u32,
     version: i64,
     key: String,
-    accounts: Vec<Account>,
 }
-
-type Accounts = BTreeMap<Provider, String>;
 
 fn supported(step: &Step) -> bool {
     !step.publish
@@ -62,12 +48,7 @@ fn latest(db: &Connection, trial: &Trial, version: i64) -> changes::Result<Flow>
     Ok(decode(body)?)
 }
 
-fn authorize(
-    app: &App,
-    actor: &Access,
-    flow: &Flow,
-    accounts: &Accounts,
-) -> changes::Result<Vec<Binding>> {
+fn authorize(flow: &Flow) -> changes::Result<()> {
     flow.validate()?;
     if flow.entry.is_empty() {
         return Err(Problem::invalid(
@@ -76,8 +57,6 @@ fn authorize(
     }
     // Include both outcomes and bounded retries, but no merge-only path.
     let reached = flow.reachable([flow.entry.as_str()], None);
-    let mut required = BTreeSet::new();
-    let mut approved = Vec::new();
     for step in flow
         .steps
         .iter()
@@ -89,35 +68,8 @@ fn authorize(
                 step.name
             )));
         }
-        if let Some(agent) = step.personal_agent() {
-            if required.insert(agent.provider) {
-                let choice = accounts
-                    .get(&agent.provider)
-                    .and_then(|identity| Choice::for_agent(agent, identity))
-                    .ok_or_else(|| {
-                        Problem::invalid(format!(
-                            "“{}” requires your connected {} account.",
-                            step.name,
-                            agent.provider.title()
-                        ))
-                    })?;
-                approved.push(choice.bind(app, actor)?);
-            }
-        } else if step.agent == StepKind::Read
-            && review::setting("MERGEYARD_ANTHROPIC_KEY").is_none()
-        {
-            return Err(Problem::invalid(format!(
-                "“{}” requires Server API. Configure its API key or choose a personal agent.",
-                step.name
-            )));
-        }
     }
-    if required.len() != accounts.len() {
-        return Err(Problem::invalid(
-            "Choose only the accounts required by the pull request path.",
-        ));
-    }
-    Ok(approved)
+    Ok(())
 }
 
 fn replay(
@@ -125,28 +77,20 @@ fn replay(
     trial: &Trial,
     device: &str,
     version: i64,
-    accounts: &str,
 ) -> changes::Result<Option<i64>> {
     let item = db
         .query_row(
             "SELECT id, EXISTS(SELECT 1 FROM manual_chains m JOIN bindings b USING(run)
-           WHERE m.run=id AND m.root=id AND m.device=? AND m.accounts=? AND b.workflow=?
+           WHERE m.run=id AND m.root=id AND m.device=? AND b.workflow=?
              AND runs.repo=? AND runs.number=?)
          FROM runs WHERE request=?",
-            params![
-                device,
-                accounts,
-                version,
-                trial.repo,
-                trial.number,
-                trial.key
-            ],
+            params![device, version, trial.repo, trial.number, trial.key],
             |r| Ok((r.get::<_, i64>(0)?, r.get::<_, bool>(1)?)),
         )
         .optional()?;
     match item {
         Some((_, false)) => Err(Problem::conflict(
-            "This request key belongs to a different trial or account.",
+            "This request key belongs to a different trial.",
         )),
         Some((id, true)) => Ok(Some(id)),
         None => Ok(None),
@@ -173,33 +117,20 @@ pub async fn start(
         key: input.key,
     };
     let version = input.version;
-    if !trial.valid() || version < 1 || input.accounts.len() > 2 {
+    if !trial.valid() || version < 1 {
         return Err(Problem::invalid(
-            "Check the project, workflow version, PR number and accounts.",
+            "Check the project, workflow version and PR number.",
         ));
     }
-    let mut accounts = Accounts::new();
-    for account in input.accounts {
-        if account.provider.is_server()
-            || accounts
-                .insert(account.provider, account.identity)
-                .is_some()
-        {
-            return Err(Problem::invalid(
-                "Choose one account per personal provider.",
-            ));
-        }
-    }
-    let encoded = json!(accounts).to_string();
     let flow = {
         let db = app.db.0.lock().unwrap();
         verify_admin(&db, &actor.device)?;
-        if let Some(id) = replay(&db, &trial, &actor.device, version, &encoded)? {
+        if let Some(id) = replay(&db, &trial, &actor.device, version)? {
             return Ok(Json(json!({"id":id})));
         }
         latest(&db, &trial, version)?
     };
-    let approved = authorize(&app, &actor, &flow, &accounts)?;
+    authorize(&flow)?;
     // Pin even a first-step human approval before exposing the run. Never
     // hold the database lock during a GitHub read.
     let number = i64::from(trial.number);
@@ -216,16 +147,11 @@ pub async fn start(
     let mut db = app.db.0.lock().unwrap();
     let tx = db.transaction()?;
     verify_admin(&tx, &actor.device)?;
-    if let Some(id) = replay(&tx, &trial, &actor.device, version, &encoded)? {
+    if let Some(id) = replay(&tx, &trial, &actor.device, version)? {
         return Ok(Json(json!({"id":id})));
     }
     // Workflow versions are immutable. Recheck that this is still the latest.
     latest(&tx, &trial, version)?;
-    if approved.iter().any(|b| !b.available(&tx, &actor.device)) {
-        return Err(Problem::conflict(
-            "The selected account changed. Confirm it in Personal subscriptions and try again.",
-        ));
-    }
     let entry = flow.find(&flow.entry).ok_or_else(changed)?;
     tx.execute(
         "INSERT INTO runs(repo,number,request,sha,title,state) VALUES(?,?,?,?,?,'Queued')",
@@ -233,33 +159,12 @@ pub async fn start(
     )?;
     let id = tx.last_insert_rowid();
     tx.execute(
-        "INSERT INTO manual_chains(run,root,device,base,accounts) VALUES(?1,?1,?2,?3,?4)",
-        params![id, actor.device, base, encoded],
+        "INSERT INTO manual_chains(run,root,device,base,accounts) VALUES(?1,?1,?2,?3,'{}')",
+        params![id, actor.device, base],
     )?;
-    attach(&tx, id, entry)?;
     bind(&tx, id, version, None, entry, &flow)?;
     tx.commit()?;
     Ok(Json(json!({"id":id})))
-}
-
-fn attach(tx: &Transaction<'_>, id: i64, step: &Step) -> rusqlite::Result<()> {
-    if !supported(step) {
-        return Err(rusqlite::Error::InvalidQuery);
-    }
-    if let Some(agent) = step.personal_agent() {
-        let (device, data) = tx.query_row(
-            "SELECT root.device,root.accounts FROM manual_chains m JOIN manual_chains root ON root.run=m.root WHERE m.run=?",
-            [id],|r| Ok((r.get(0)?,r.get::<_,String>(1)?))
-        )?;
-        let accounts: Accounts =
-            serde_json::from_str(&data).map_err(|_| rusqlite::Error::InvalidQuery)?;
-        accounts
-            .get(&agent.provider)
-            .and_then(|identity| Choice::for_agent(agent, identity))
-            .ok_or(rusqlite::Error::InvalidQuery)?
-            .save_chain_step(tx, id, device)?;
-    }
-    Ok(())
 }
 
 pub(super) fn inherit(
@@ -273,8 +178,9 @@ pub(super) fn inherit(
             SELECT ?,root,device,base FROM manual_chains WHERE run=?",
         params![child, parent],
     )? == 1
+        && !supported(step)
     {
-        attach(tx, child, step)?;
+        return Err(rusqlite::Error::InvalidQuery);
     }
     Ok(())
 }

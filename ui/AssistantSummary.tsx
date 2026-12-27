@@ -1,5 +1,5 @@
 import { mergeTriggers, WorkflowMap } from "./WorkflowMap";
-import { describeAgentModel } from "./ModelChoice";
+import { describeAgentModel } from "./model";
 import type { Impact } from "./LibraryImpact";
 import type { SubflowChange } from "./Shared";
 import {
@@ -13,9 +13,8 @@ import {
 
 type Operation =
   | { type: "automation"; watch: boolean; publish: boolean }
-  | { type: "developers" | "draftAccess" | "setupRunner" }
+  | { type: "developers" | "draftAccess" }
   | { type: "prepareEnvironment"; note: string }
-  | { type: "runnerLimit"; max: number }
   | { type: "assignment"; number: number; question: string }
   | { type: "stepTrial"; number: number; step: string }
   | { type: "slackChannel" | "removeSlackChannel"; name: string }
@@ -150,20 +149,12 @@ function ProjectAction({
     case "slackRecipient":
     case "retryRequest":
       return <b>{slackLabel(op)}</b>;
-    case "setupRunner":
-      return <b>Set up the project runner</b>;
     case "prepareEnvironment":
       return (
         <>
           <b>Prepare the environment with Claude Code</b>
           {op.note && <p>{op.note}</p>}
         </>
-      );
-    case "runnerLimit":
-      return (
-        <b>
-          Allow up to {op.max} concurrent {op.max === 1 ? "job" : "jobs"}
-        </b>
       );
     case "assignment":
       return (
@@ -289,7 +280,7 @@ export function AssistantSummary({
             .join(", ")}
         </p>
       )}
-      {s.exclusive && <p>Uses the whole runner</p>}
+      {s.exclusive && <p>Runs alone on its computer</p>}
       {s.publish && serves(flow, s.id).pulls && <p>May post a GitHub review</p>}
       {s.publish && serves(flow, s.id).requests && (
         <p>May post its report in the request’s Slack thread</p>

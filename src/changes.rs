@@ -32,10 +32,6 @@ impl Problem {
             self
         }
     }
-    /// The change itself is wrong, not the state it was made for.
-    pub fn is_invalid(&self) -> bool {
-        self.0 == StatusCode::BAD_REQUEST
-    }
     /// A plan that asks for something this project can never do.
     pub fn into_invalid(self) -> Self {
         match self.0 {
@@ -163,20 +159,6 @@ pub enum Change {
 }
 
 impl Change {
-    pub(crate) async fn validate(&mut self, app: &App) -> Result<()> {
-        self.check_fields()?;
-        match self {
-            Self::Agent(edit) => {
-                let model = edit.changed_model(&app.db.0.lock().unwrap())?;
-                if let Some(model) = model {
-                    agents::check_model(&model).await?;
-                }
-                Ok(())
-            }
-            _ => Ok(()),
-        }
-    }
-
     fn check_fields(&mut self) -> Result<()> {
         match self {
             Self::CreateProject { .. } | Self::Project { .. } => Ok(()),
@@ -228,7 +210,7 @@ impl Change {
             }
             Self::Project { operation, audit } => {
                 let scope = scope.ok_or_else(Problem::forbidden)?;
-                *audit = operation.stage(tx, &scope.repo, impact, scope.personal.as_ref())?;
+                *audit = operation.stage(tx, &scope.repo, impact)?;
                 return Ok(());
             }
             Self::Agent(edit) => {
@@ -383,7 +365,6 @@ impl Pending {
         };
         let old = self.scope.as_ref()?;
         scope.edited.clone_from(&old.edited);
-        scope.personal.clone_from(&old.personal);
         scope.read_diagnostics = old.read_diagnostics;
         scope.draft = Some(self.plan.clone());
         let mut flow = flow.clone();
@@ -453,7 +434,7 @@ fn commit(
 }
 
 pub async fn direct(app: App, actor: Access, mut change: Change) -> Result<StatusCode> {
-    change.validate(&app).await?;
+    change.check_fields()?;
     commit(
         &app,
         &actor,
@@ -465,7 +446,7 @@ pub async fn direct(app: App, actor: Access, mut change: Change) -> Result<Statu
 }
 
 pub async fn plan(app: &App, actor: &Access, mut change: Change) -> Result<Json<Value>> {
-    change.validate(app).await?;
+    change.check_fields()?;
     let mut item = Item::new(String::new(), change, false);
     {
         let mut db = app.db.0.lock().unwrap();

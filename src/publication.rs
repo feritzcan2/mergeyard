@@ -63,17 +63,14 @@ impl Store {
         p: &Policy,
     ) -> crate::changes::Result<bool> {
         if p.watch {
-            let Some(body) = tx
-                .query_row(
-                    "SELECT body FROM workflows WHERE repo=? ORDER BY version DESC LIMIT 1",
-                    [&p.repo],
-                    |r| r.get(0),
-                )
-                .optional()?
-            else {
+            let saved = tx.query_row(
+                "SELECT EXISTS(SELECT 1 FROM workflows WHERE repo=?)",
+                [&p.repo],
+                |r| r.get::<_, bool>(0),
+            )?;
+            if !saved {
                 return Ok(false);
-            };
-            crate::workflow::decode(body)?.check_monitoring(&p.repo)?;
+            }
         }
         if tx.execute(
             "UPDATE projects SET publish=? WHERE repo=?",
@@ -106,23 +103,11 @@ impl Store {
         decision: &str,
         device: &str,
     ) -> rusqlite::Result<bool> {
-        if !crate::workflow::local_watch::can_decide(tx, id, device)? {
-            return Ok(false);
-        }
         let manual = crate::workflow::manual::owner(tx, id)?;
         if let Some(owner) = &manual
             && (decision != "resume"
                 || device != owner
                 || crate::changes::verify_admin(tx, device).is_err())
-        {
-            return Ok(false);
-        }
-        if let Some(binding) = crate::subscriptions::Binding::read(tx, id)?
-            && ((manual.is_none()
-                && decision != "retry-assignment"
-                && !(decision == "resume"
-                    && crate::workflow::local_watch::matches(tx, id, &binding)?))
-                || !binding.available(tx, device))
         {
             return Ok(false);
         }
@@ -145,7 +130,7 @@ impl Store {
                if n==1{tx.execute("UPDATE runs SET state=?,result=? WHERE id=?",params![if lookup{"Publishing"}else{"Cancelled"},if lookup{"Checking GitHub"}else{"Tracking stopped by administrator."},id])?;}
                n
            },
-           "resume"=>tx.execute("UPDATE runs SET state='Queued',result=NULL WHERE id=? AND id NOT IN(SELECT run FROM proposals) AND id NOT IN(SELECT fork FROM parallel_branches) AND state IN ('Blocked','Interrupted') AND (id NOT IN (SELECT run FROM commands) OR EXISTS(SELECT 1 FROM runners WHERE repo=runs.repo AND state IN ('Stopped','Ready','Busy'))) AND EXISTS (SELECT 1 FROM automatic a JOIN policies p ON p.repo=runs.repo WHERE a.run=runs.id AND p.enabled AND p.version=a.version)",[id])?,
+           "resume"=>tx.execute("UPDATE runs SET state='Queued',result=NULL WHERE id=? AND id NOT IN(SELECT run FROM proposals) AND id NOT IN(SELECT fork FROM parallel_branches) AND state IN ('Blocked','Interrupted') AND EXISTS (SELECT 1 FROM automatic a JOIN policies p ON p.repo=runs.repo WHERE a.run=runs.id AND p.enabled AND p.version=a.version)",[id])?,
            _=>0,
         };
         if count == 0 {
@@ -205,17 +190,8 @@ impl Store {
         let mut db = self.0.lock().unwrap();
         let tx = db.transaction()?;
         let Some((seeded,publish))=tx.query_row("SELECT seeded,publish FROM policies JOIN projects USING(repo) WHERE repo=? AND enabled AND version=?",params![repo,version],|r|Ok((r.get::<_,bool>(0)?,r.get::<_,bool>(1)?))).optional()? else{return Ok(())};
-        use crate::workflow::local_watch::{self, Status};
-        let mut watch = local_watch::status(&tx, repo)?;
-        if matches!(watch, Status::Paused) {
-            // A resumed subscription must not consume a backlog of old PRs.
-            tx.execute("UPDATE policies SET seeded=0,error=? WHERE repo=? AND (seeded OR error IS NOT ?1)",params!["Local monitoring paused. The Claude sign-in it was started with has ended. Switch Automation to Manual, then start it again. It continues with new commits only.",repo])?;
-            return tx.commit();
-        }
         let error = if !poll.complete() {
             Some("Cannot sync pull requests. Check GitHub access.")
-        } else if matches!(watch, Status::Local { remaining: Some(0) }) {
-            Some("Daily workflow limit reached. New commits can start runs after midnight UTC.")
         } else {
             None
         };
@@ -265,12 +241,7 @@ impl Store {
                 ) else {
                     continue;
                 };
-                let trusted = (!matches!(watch, Status::Local { .. })
-                    || (branch.is_none()
-                        && i64::try_from(n).is_ok_and(|number| {
-                            crate::workflow::manual::eligible(pr, repo, number)
-                        })))
-                    && pr["draft"] != true
+                let trusted = pr["draft"] != true
                     && pr["head"]["repo"]["full_name"]
                         .as_str()
                         .is_some_and(|s| s.eq_ignore_ascii_case(repo));
@@ -321,9 +292,6 @@ impl Store {
                             .split(',')
                             .any(|name| name.eq_ignore_ascii_case(author)))
                 {
-                    continue;
-                }
-                if !watch.take_start(&tx, repo)? {
                     continue;
                 }
                 tx.execute("INSERT INTO runs(repo,number,request,state,sha,title) VALUES(?,?,?,'Queued',?,?)",params![repo,n,uuid::Uuid::new_v4().to_string(),sha,pr["title"].as_str()])?;

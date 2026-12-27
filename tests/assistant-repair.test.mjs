@@ -97,7 +97,6 @@ test("Assistant · a plan that breaks a rule goes back to the model, and the nex
   assert.equal(api.requests.length, 2);
   const { rejected } = assistantData(api.requests[1]);
   assert.match(rejected.reason, /“Push” publishes a tested change/);
-  assert.match(rejected.response, /"after":"Test"/);
   const [{ change }] = preview.groups[0].items;
   assert.deepEqual(
     change.flow.steps.map((s) => [s.id, s.yes ?? null, s.retry?.target]),
@@ -120,8 +119,8 @@ test("Assistant · a plan that stays wrong is reported after two more chances an
   const { error } = await api.ask(repo, "Break it", 400);
   assert.match(error, /“Push” publishes a tested change/);
   assert.equal(api.requests.length, 3);
-  // A refused plan is no suggestion and no part of the conversation.
-  assert.equal(api.sql("SELECT count(*) FROM assistant_messages"), "0");
+  // A refused plan is no suggestion.
+  assert.equal(api.sql("SELECT count(*) FROM assistant_changes"), "0");
   assert.equal(api.sql("SELECT max(version) FROM workflows"), "1");
 
   // The model may also explain why it does not work.

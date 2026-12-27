@@ -1,6 +1,4 @@
-// A stand-in for Lima in the test HOME. It always comes before an installed
-// one, so no test can create a real VM.
-import { mkdirSync, writeFileSync, existsSync, readFileSync } from "node:fs";
+// GitHub with the repositories that a new project can choose.
 import { createServer } from "node:http";
 import { execFileSync } from "node:child_process";
 import { join } from "node:path";
@@ -36,41 +34,22 @@ export async function setupServer(t, env = {}) {
     github.close();
     github.closeAllConnections();
   });
-  const api = await server(t, {
-    MERGEYARD_FIXTURE_URL: "http://127.0.0.1:" + github.address().port,
-    ...env,
-  });
-  const home = api.options.env.HOME;
-  const bin = join(home, ".local/bin");
-  mkdirSync(bin, { recursive: true });
-  // The VM starts slowly and then fails. Stopping it always works.
-  writeFileSync(
-    join(bin, "limactl"),
-    `#!/bin/sh
-echo "$1" >> "${home}/lima-calls"
-[ "$1" = stop ] && exit 0
-while [ ! -e "${home}/lima-go" ]; do sleep 0.1; done
-exit 1
-`,
-    { mode: 0o700 },
+  const api = await server(
+    t,
+    {
+      MERGEYARD_FIXTURE_URL: "http://127.0.0.1:" + github.address().port,
+      ...env,
+    },
+    false,
   );
   const sql = (query) =>
     execFileSync("sqlite3", [
       "-cmd",
       ".timeout 3000",
-      join(home, "mergeyard.db"),
+      join(api.options.env.MERGEYARD_HOME, "mergeyard.db"),
       query,
     ])
       .toString()
       .trim();
-  return {
-    ...api,
-    state,
-    sql,
-    failVm: () => writeFileSync(join(home, "lima-go"), ""),
-    limaCalls: () =>
-      existsSync(join(home, "lima-calls"))
-        ? readFileSync(join(home, "lima-calls"), "utf8").trim().split("\n")
-        : [],
-  };
+  return { ...api, state, sql };
 }

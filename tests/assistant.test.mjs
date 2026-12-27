@@ -137,7 +137,7 @@ test("P22A · model cannot address a second project, the server, a tool or an ap
   const injected = [
     { ...replacement, repo: b },
     { ...replacement, url: "https://other.invalid" },
-    { kind: "connections", key: "MERGEYARD_MODEL", value: "other" },
+    { kind: "connections", key: "MERGEYARD_NEW_RELIC_KEY", value: "other" },
     { kind: "approve", run: 50 },
     { kind: "acceptTrial", run: 50 },
     { kind: "sql", text: "invalid" },
@@ -173,8 +173,6 @@ test("P22A · model cannot address a second project, the server, a tool or an ap
     suggest("try", action);
     await ask(a, "try", 400);
   }
-  responses.set("bad", "not JSON");
-  await ask(a, "bad", 400);
   assert.equal((await snapshot()).cursor, before.cursor);
   await call("library/preview", { ...replacement, version: 0 }, 403);
   suggest("preview", replacement);
@@ -216,8 +214,8 @@ test("P22A · edits bind to the version seen before inference, latest suggestion
     p2 = await ask(a, "try", 200, p1.thread);
   await apply(p1.preview, 409);
   await call("connections", {
-    key: "MERGEYARD_NEW_RELIC_KEY",
-    value: "local-only-credential",
+    key: "MERGEYARD_SLACK_APP_TOKEN",
+    value: "xapp-local-only",
   });
   await apply(p2.preview, 409);
   suggest("edit one field", {
@@ -353,7 +351,9 @@ test("P22A · shared definitions propagate only to linked steps, keep local fiel
     "Existing A",
   );
   assert.doesNotMatch(
-    JSON.stringify(requests),
+    JSON.stringify(
+      requests.map((r) => ({ ...assistantData(r), rejected: undefined })),
+    ),
     /Existing B|Inspect race|Check locks|other\/second/,
   );
 });

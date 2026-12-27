@@ -14,8 +14,6 @@ pub struct Access {
     pub name: String,
     pub role: String,
     pub repo: Option<String>,
-    #[serde(skip)]
-    pub(crate) profile: String,
 }
 impl Access {
     pub fn admin(&self) -> bool {
@@ -42,7 +40,7 @@ pub fn issue(set: &Tickets, desktop: bool) -> String {
     code
 }
 use rusqlite::{OptionalExtension, params};
-fn digest(secret: &str) -> Vec<u8> {
+pub(crate) fn digest(secret: &str) -> Vec<u8> {
     ring::digest::digest(&ring::digest::SHA256, secret.as_bytes())
         .as_ref()
         .to_vec()
@@ -95,19 +93,7 @@ pub fn exchange(
                 // token, a pending approval or a console administrator's job.
                 let profile = if let Some((old, profile, false)) = prior {
                     tx.execute(
-                        "UPDATE personal_runs SET device=? WHERE device=?",
-                        params![device, old],
-                    )?;
-                    tx.execute(
                         "UPDATE manual_chains SET device=? WHERE device=?",
-                        params![device, old],
-                    )?;
-                    tx.execute(
-                        "UPDATE local_watches SET device=? WHERE device=?",
-                        params![device, old],
-                    )?;
-                    tx.execute(
-                        "UPDATE slack_agents SET device=? WHERE device=?",
                         params![device, old],
                     )?;
                     profile
@@ -138,8 +124,7 @@ pub(crate) fn lookup(db: &rusqlite::Connection, token: &str) -> rusqlite::Result
         return Ok(None);
     }
     db.prepare_cached(
-        "SELECT device,name,role,repo,coalesce(desktop.profile,device)
-         FROM devices LEFT JOIN desktop USING(device)
+        "SELECT device,name,role,repo FROM devices
          WHERE pending=0 AND digest=? AND revoked IS NULL AND expires>unixepoch()",
     )?
     .query_row([digest(token)], |r| {
@@ -148,7 +133,6 @@ pub(crate) fn lookup(db: &rusqlite::Connection, token: &str) -> rusqlite::Result
             name: r.get(1)?,
             role: r.get(2)?,
             repo: r.get(3)?,
-            profile: r.get(4)?,
         })
     })
     .optional()
@@ -227,8 +211,6 @@ pub fn filter(
                         let fields = row.as_object_mut().unwrap();
                         fields.remove("trialKey");
                         fields.remove("data");
-                        fields.remove("provider");
-                        fields.remove("personalModel");
                         fields.remove("manualChain");
                         fields.remove("canPublish");
                         if matches!(row["agent"].as_str(), Some("notify" | "approval")) {
@@ -245,8 +227,6 @@ pub fn filter(
                         row.as_object_mut().unwrap().remove("automation");
                         row.as_object_mut().unwrap().remove("excluded");
                         row.as_object_mut().unwrap().remove("graph");
-                        row.as_object_mut().unwrap().remove("localWatch");
-                        row.as_object_mut().unwrap().remove("daily");
                     }
                 }
             }

@@ -1,5 +1,5 @@
 import test from "node:test";
-import { server } from "./fixture.mjs";
+import { server, commit } from "./fixture.mjs";
 import { services } from "./connections-fixture.mjs";
 import { readFile, stat } from "node:fs/promises";
 import assert from "node:assert/strict";
@@ -8,11 +8,7 @@ import { setTimeout as delay } from "node:timers/promises";
 test("P08 — stored keys survive restart but never enter snapshots, trial uses only the read key", async (t) => {
   const auth = [];
   const mock = createServer((req, res) => {
-    auth.push([
-      req.method,
-      req.headers.authorization,
-      req.headers["x-api-key"],
-    ]);
+    auth.push([req.method, req.headers.authorization]);
     if (req.url === "/v1/messages")
       return res.end(
         JSON.stringify({ stop_reason: "end_turn", content: [{ text: "ok" }] }),
@@ -22,7 +18,7 @@ test("P08 — stored keys survive restart but never enter snapshots, trial uses 
         req.url.includes("files")
           ? [{ filename: "example", patch: "+1" }]
           : {
-              head: { sha: "main" },
+              head: { sha: commit("main"), repo: { full_name: "org/repo" } },
               base: { sha: "base" },
               title: "Sample",
               changed_files: 1,
@@ -34,7 +30,7 @@ test("P08 — stored keys survive restart but never enter snapshots, trial uses 
   t.after(() => mock.close());
   let api = await server(t, {
     MERGEYARD_FIXTURE_URL: "http://127.0.0.1:" + mock.address().port,
-    MERGEYARD_MODEL: "server-model",
+    MERGEYARD_NEW_RELIC_KEY: "from-environment",
   });
   const cookie = (await api.post("/api/v1/pair", { code: api.code })).headers
     .get("set-cookie")
@@ -44,13 +40,13 @@ test("P08 — stored keys survive restart but never enter snapshots, trial uses 
       (await api.post("/api/v1/connections", { key, value }, cookie)).status,
       status,
     );
-  await set("MERGEYARD_MODEL", "change", 409);
+  await set("MERGEYARD_NEW_RELIC_KEY", "change", 409);
+  await set("MERGEYARD_ANTHROPIC_KEY", "change", 400);
   await set("MERGEYARD_FIXTURE_URL", "x", 400);
   await set("../outside", "x", 400);
   for (const [key, value] of Object.entries({
     MERGEYARD_GITHUB_TOKEN: "private-read",
     MERGEYARD_GITHUB_WRITE_TOKEN: "private-write",
-    MERGEYARD_ANTHROPIC_KEY: "private-model",
   })) {
     await set(key, value);
     assert.equal(
@@ -74,10 +70,9 @@ test("P08 — stored keys survive restart but never enter snapshots, trial uses 
       .map((c) => c.key)
       .sort(),
     [
-      "MERGEYARD_ANTHROPIC_KEY",
       "MERGEYARD_GITHUB_TOKEN",
       "MERGEYARD_GITHUB_WRITE_TOKEN",
-      "MERGEYARD_MODEL",
+      "MERGEYARD_NEW_RELIC_KEY",
     ],
   );
   assert.deepEqual(
@@ -85,12 +80,7 @@ test("P08 — stored keys survive restart but never enter snapshots, trial uses 
       .filter((c) => !c.configured)
       .map((c) => c.key)
       .sort(),
-    [
-      "MERGEYARD_CLAUDE_TOKEN",
-      "MERGEYARD_NEW_RELIC_KEY",
-      "MERGEYARD_SLACK_APP_TOKEN",
-      "MERGEYARD_SLACK_BOT_TOKEN",
-    ],
+    ["MERGEYARD_SLACK_APP_TOKEN", "MERGEYARD_SLACK_BOT_TOKEN"],
   );
   assert.equal(
     (
@@ -107,10 +97,8 @@ test("P08 — stored keys survive restart but never enter snapshots, trial uses 
   assert.equal((await snapshot()).runs[0].state, "Done");
   assert(auth.some(([method]) => method === "GET"));
   assert(auth.some(([method]) => method === "POST"));
-  for (const [method, github, model] of auth) {
+  for (const [method, github] of auth)
     assert.equal(github, method === "GET" ? "Bearer private-read" : undefined);
-    assert.equal(model, method === "POST" ? "private-model" : undefined);
-  }
   await set("MERGEYARD_GITHUB_TOKEN", null);
   assert.equal(
     (await snapshot()).connections.find(
@@ -149,15 +137,14 @@ test("Connections — a value is tried before it replaces the saved one, and its
     readFile(api.options.env.MERGEYARD_HOME + "/" + key + ".secret", "utf8");
   const READ = "MERGEYARD_GITHUB_TOKEN",
     WRITE = "MERGEYARD_GITHUB_WRITE_TOKEN",
-    KEY = "MERGEYARD_ANTHROPIC_KEY",
-    MODEL = "MERGEYARD_MODEL",
     APP = "MERGEYARD_SLACK_APP_TOKEN",
     BOT = "MERGEYARD_SLACK_BOT_TOKEN",
     RELIC = "MERGEYARD_NEW_RELIC_KEY";
 
   await check("other", {}, 400);
+  await check("anthropic", {}, 400);
   await check("github", {}, 400);
-  await check("github", { [KEY]: "good-key" }, 400);
+  await check("github", { [RELIC]: "good-key" }, 400);
   await check("github", { [READ]: "has space" }, 400);
   await check("slack", { [APP]: "good-app" }, 400);
   assert.deepEqual(mock.calls, []);
@@ -193,25 +180,7 @@ test("Connections — a value is tried before it replaces the saved one, and its
     ["warning", "Connected as octo · Cannot read pull requests in org/closed"],
   );
 
-  let reply = await check("anthropic", { [KEY]: "good-key" });
-  assert.deepEqual(reply.models, [{ id: "model-1", name: "Model One" }]);
-  reply = await check("anthropic", { [MODEL]: "gone" });
-  assert.equal(reply.state, "rejected");
-  assert.equal(reply.models.length, 1);
-  reply = await check("anthropic", { [MODEL]: "../user" });
-  assert.equal(reply.state, "rejected");
-  assert.equal(
-    (await check("anthropic", { [MODEL]: "alias" })).state,
-    "checked",
-  );
-  assert.equal((await check("anthropic", { [MODEL]: null })).state, "checked");
-  await assert.rejects(file(MODEL));
-  assert.equal(
-    (await check("anthropic", { [KEY]: "bad-key" })).state,
-    "rejected",
-  );
-
-  reply = await check("slack", { [APP]: "bad-app", [BOT]: "good-bot" });
+  let reply = await check("slack", { [APP]: "bad-app", [BOT]: "good-bot" });
   assert.match(reply.message, /app token was rejected/);
   reply = await check("slack", { [APP]: "good-app", [BOT]: "bad-bot" });
   assert.match(reply.message, /bot token was rejected/);
@@ -243,6 +212,6 @@ test("Connections — a value is tried before it replaces the saved one, and its
   for (const call of mock.calls)
     assert.match(
       call,
-      /^(GET \/(user|repos\/|v1\/models)|POST \/(graphql|api\/(auth\.test|apps\.connections\.open))$)/,
+      /^(GET \/(user|repos\/)|POST \/(graphql|api\/(auth\.test|apps\.connections\.open))$)/,
     );
 });

@@ -1,5 +1,5 @@
 import type { ReactNode } from "react";
-import { describeAgentModel } from "./ModelChoice";
+import { describeAgentModel } from "./model";
 import {
   rulesText,
   stepFacts,

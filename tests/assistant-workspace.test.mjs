@@ -341,11 +341,12 @@ test("P24C · a shared definition is available before the first project, never a
 
 test("P24C · a proposed repository must match the administrator's complete name before the GitHub read", async (t) => {
   const checks = [];
+  let asked = 0;
   const api = await assistantServer(t, (req, res) => {
     checks.push([req.method, req.url, req.headers.authorization]);
-    if (checks.length === 1)
+    if (asked === 1)
       return res.end(JSON.stringify({ full_name: "Acme/Orders" }));
-    if (checks.length === 2)
+    if (asked === 2)
       return res.end(JSON.stringify({ full_name: "another/repository" }));
     return res.writeHead(302, { Location: "/repos/unexpected/followed" }).end();
   });
@@ -368,18 +369,21 @@ test("P24C · a proposed repository must match the administrator's complete name
     "add git@github.com:acme/orders.git",
   ].entries()) {
     api.suggest(message, create);
+    checks.length = 0;
+    asked++;
     const { preview } = await ask(api, message);
     assert.deepEqual(preview.change, { kind: "createProject", name: repo });
     assert.equal(
       preview.impact.warnings.some((w) => w.includes("could not be verified")),
       i !== 0,
     );
-    assert.equal(checks.length, i + 1);
-    assert.deepEqual(checks[i], [
-      "GET",
-      "/repos/acme/orders",
-      "Bearer private-github-key",
-    ]);
+    assert(checks.length);
+    for (const check of checks)
+      assert.deepEqual(check, [
+        "GET",
+        "/repos/acme/orders",
+        "Bearer private-github-key",
+      ]);
   }
   assert.equal((await api.snapshot()).projects.length, 0);
 });
@@ -428,40 +432,22 @@ test("P24C · only the originating administrator recovers a pending sequence and
   const { next: flow } = await api.apply(next, 200);
   assert.deepEqual(await links(), [{ repo, count: 2 }]);
   assert.equal(flow.total, 4);
-  await api.call("limit", { repo, max: 2 }, 204, api.admin2);
+  await api.call(
+    "projects",
+    { repo, revision: 1, excluded: ["dev2"] },
+    204,
+    api.admin2,
+  );
   assert.deepEqual(await links(), []);
   await api.apply(flow, 409);
   assert.equal((await api.snapshot()).projects[0].workflow, 0);
   assert.equal(api.requests.length, 1);
 });
 
-test("P24D · an unavailable model in a later group blocks the very first approval", async (t) => {
-  const api = await assistantServer(t, (_, res) => res.end("[]"));
-  const before = await api.snapshot();
-  const message = "Create acme/orders and an agent, then set up a workflow.";
-  api.responses.set(message, {
-    reply: "Ready.",
-    actions: [
-      create,
-      { ...agent, fields: { ...agent.fields, model: "unavailable" } },
-      workflow,
-    ],
-  });
-  const failure = await ask(api, message, 502);
-  assert.match(failure.error, /Edit 2 of 3.*Cannot verify the model/);
-  assert.deepEqual(api.other, ["GET /v1/models/unavailable"]);
-  assert.equal(await pending(api), null);
-  const state = await api.snapshot();
-  assert.equal(state.cursor, before.cursor);
-  assert.equal(state.projects.length, 0);
-  assert.equal(state.agents.length, 0);
-  assert.equal(api.sql("select count(*) from assistant_changes"), "0");
-});
-
-test("P24D · rehearsed runner setup and trial never reach workers or the live event stream, even after discard", async (t) => {
+test("P24D · rehearsed preparation and trial never reach workers or the live event stream, even after discard", async (t) => {
   const api = await assistantServer(t, (_, res) => res.end("[]"));
   const message =
-    "Create acme/orders and Auditor, review orders, set up a runner and try Order changes on PR #19.";
+    "Create acme/orders and Auditor, review orders, prepare its check and try Order changes on PR #19.";
   const before = await api.snapshot();
   const stream = await fetch(api.origin + "/api/v1/events", {
     headers: { cookie: api.cookie },
@@ -477,7 +463,7 @@ test("P24D · rehearsed runner setup and trial never reach workers or the live e
       create,
       agent,
       workflow,
-      { kind: "project", operation: { type: "setupRunner" } },
+      { kind: "project", operation: { type: "prepareEnvironment" } },
       {
         kind: "project",
         operation: { type: "stepTrial", step: "Order changes", number: 19 },
@@ -485,9 +471,12 @@ test("P24D · rehearsed runner setup and trial never reach workers or the live e
     ],
   });
   const { preview } = await ask(api, message);
-  assert.deepEqual(preview.later, ["Runner setup", "Step trial · PR #19"]);
+  assert.deepEqual(preview.later, [
+    "Prepare environment",
+    "Step trial · PR #19",
+  ]);
   assert.equal(preview.total, 3);
-  assert.match(preview.groups[1].reason, /runner/i);
+  assert.match(preview.groups[1].reason, /computer/i);
   assert.match(preview.groups[2].reason, /step/i);
   await api.call("changes/discard", { repo: workspace, id: preview.id });
   assert.equal(
@@ -505,7 +494,6 @@ test("P24D · rehearsed runner setup and trial never reach workers or the live e
     "projects",
     "agents",
     "workflows",
-    "runners",
     "commands",
     "runs",
     "assistant_changes",

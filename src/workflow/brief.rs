@@ -3,7 +3,7 @@
 //! are rebuilt from the run's own workflow version with the functions the run
 //! used, so nothing is stored twice. Only the branch names are kept, because
 //! GitHub alone knows them.
-use super::{StepKind, decode, prompt::UNPUSHED};
+use super::{StepKind, decode};
 use crate::{
     App,
     store::{Job, Store},
@@ -75,17 +75,11 @@ impl Store {
             return Ok(Some((job, brief)));
         };
         let request = number < 0;
-        let mut system = step.system_prompt(request);
-        // A review between a coding step and the push also reads what nobody
-        // pushed yet. A Slack request carries those changes in its subject.
-        let unpushed = step.agent == StepKind::Read
-            && !request
-            && self
-                .inherited_edits(id)
-                .is_ok_and(|edits| !super::requests::changes(&edits).0.is_empty());
-        if unpushed {
-            system.push_str(UNPUSHED);
-        }
+        let system = step.system_prompt(request);
+        // Files that earlier steps changed and nobody pushed yet.
+        let unpushed = self
+            .inherited_edits(id)
+            .is_ok_and(|edits| !edits.is_empty());
         let secrets = crate::connections::secrets();
         let clean = |text: &str| {
             secrets.iter().fold(text.to_owned(), |text, secret| {

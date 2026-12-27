@@ -25,27 +25,6 @@ pub(super) fn ids(list: &str) -> Vec<String> {
 fn labels(db: &Connection, list: &str) -> Db<Vec<String>> {
     ids(list).iter().map(|id| label(db, id)).collect()
 }
-/// The model of the server API, once it can be used.
-pub(super) fn server_model() -> Option<String> {
-    setting("MERGEYARD_ANTHROPIC_KEY")?;
-    setting("MERGEYARD_MODEL").filter(|m| !m.is_empty())
-}
-/// Who replies in a channel, as the review and Assistant name it.
-pub(super) fn source(lent: Option<&Binding>, device: Option<&str>) -> String {
-    match lent {
-        Some(account) if device.is_none_or(|d| d == account.owner()) => {
-            format!("Subscription · {}", account.describe())
-        }
-        Some(account) => format!(
-            "Another administrator’s subscription · {}",
-            account.describe()
-        ),
-        None => server_model().map_or("No model connected".to_owned(), |model| {
-            format!("Server API · {model}")
-        }),
-    }
-}
-
 /// The channels of a project. The details add what only an edit needs.
 pub(crate) fn channels(tx: &Transaction<'_>, repo: &str, detailed: bool) -> Db<Value> {
     let state = tx
@@ -64,7 +43,6 @@ pub(crate) fn channels(tx: &Transaction<'_>, repo: &str, detailed: bool) -> Db<V
         )?
         .query_map([repo], |r| {
             Ok((
-                r.get::<_, String>(0)?,
                 r.get::<_, String>(1)?,
                 json!({
                     "canAsk":r.get::<_, String>(2)?,
@@ -79,14 +57,10 @@ pub(crate) fn channels(tx: &Transaction<'_>, repo: &str, detailed: bool) -> Db<V
         })?
         .collect::<Db<Vec<_>>>()?;
     let mut linked = Vec::new();
-    for (team, id, mut channel) in rows {
+    for (id, mut channel) in rows {
         channel["channel"] = json!(label(tx, &id)?);
         for key in ["canAsk", "canApprove"] {
             channel[key] = json!(labels(tx, field(&channel, key))?);
-        }
-        if channel["agentReplies"] == true {
-            let lent = Binding::lent(tx, &team, &id)?;
-            channel["model"] = json!(source(lent.as_ref(), None));
         }
         if !detailed {
             channel.as_object_mut().unwrap().remove("instructions");

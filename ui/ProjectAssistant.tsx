@@ -1,7 +1,6 @@
 import { Markdown } from "./Markdown";
 import { useEffect, useId, useRef, useState } from "react";
 import "./project-assistant.css";
-import type { ModelSource } from "./ModelChoice";
 import { slackLabel } from "./AssistantSummary";
 
 import {
@@ -68,12 +67,8 @@ function describe({ change, impact }: ChangeDetail): string {
           " · Publication " +
           (op.publish ? "on" : "off")
         );
-      case "setupRunner":
-        return "Runner setup";
       case "prepareEnvironment":
         return "Prepare environment";
-      case "runnerLimit":
-        return "Concurrent jobs · " + op.max;
       case "assignment":
         return "Read-only task · PR #" + op.number;
       case "stepTrial":
@@ -138,7 +133,6 @@ function PlanSummary({ plan }: { plan: AssistantPlan }) {
 // Mount by device and scope. Reviews always go through the parent dialog.
 export function ProjectAssistant({
   repo,
-  source,
   close,
   preview,
   applied,
@@ -154,7 +148,6 @@ export function ProjectAssistant({
   showDraft,
 }: {
   repo: string;
-  source: ModelSource;
   close: () => void;
   preview: (
     plan: Preview,
@@ -291,15 +284,7 @@ export function ProjectAssistant({
   }
   async function send() {
     const message = text.trim();
-    if (
-      !message ||
-      restoring ||
-      unknown ||
-      pending ||
-      reviewing ||
-      !source.ready
-    )
-      return;
+    if (!message || restoring || unknown || pending || reviewing) return;
     request.current?.abort();
     const controller = new AbortController();
     request.current = controller;
@@ -318,7 +303,6 @@ export function ProjectAssistant({
         headers: { "Content-Type": "application/json" },
         body: JSON.stringify({
           message,
-          personal: source.personal,
           turn: turn.current,
           thread,
           prior: plan?.id,
@@ -661,7 +645,6 @@ export function ProjectAssistant({
             </button>
           </div>
         )}
-        {source.field(pending || reviewing || restoring)}
         <textarea
           ref={field}
           aria-label="Message"
@@ -695,17 +678,16 @@ export function ProjectAssistant({
         <div className="paSend">
           <details className="paContext">
             <summary id={sent}>
-              {source.personal ? "This program" : "The model"} receives your
-              message, recent chat and relevant app data. Omit secrets.
+              Claude Code on the project’s computer receives your message,
+              recent chat and relevant app data. Omit secrets.
             </summary>
             <p>
               MergeYard keeps the last 100 exchanges for this device and scope
-              until 30 days pass without a new one. A subscription program
-              continues its own saved session. Otherwise up to six recent
-              exchanges are shared. The assistant can read filtered details
-              about your project, workflow, draft, selected step or run, and
-              request related agents, saved steps, results and problems. New
-              chat deletes the conversation for this scope.
+              until 30 days pass without a new one. Up to six recent exchanges
+              are shared. The assistant can read filtered details about your
+              project, workflow, draft, selected step or run, and request
+              related agents, saved steps, results and problems. New chat
+              deletes the conversation for this scope.
             </p>
           </details>
           {pending ? (
@@ -715,13 +697,7 @@ export function ProjectAssistant({
           ) : (
             <button
               className="primary"
-              disabled={
-                !text.trim() ||
-                reviewing ||
-                restoring ||
-                unknown ||
-                !source.ready
-              }
+              disabled={!text.trim() || reviewing || restoring || unknown}
             >
               Send
             </button>

@@ -1,11 +1,11 @@
 import { firstTrial } from "./first-fixture.mjs";
 import { test } from "node:test";
 import assert from "node:assert/strict";
-import { addAgent, serverWithModels } from "./fixture.mjs";
+import { addAgent, server } from "./fixture.mjs";
 import { execFileSync } from "node:child_process";
 
 test("P21D · effect preview, version guard, atomic update, undo and device binding", async (t) => {
-  const api = await serverWithModels(t);
+  const api = await server(t);
   const login = async (code) =>
     (await api.post("/api/v1/pair", { code })).headers
       .get("set-cookie")

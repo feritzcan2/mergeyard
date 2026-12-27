@@ -214,6 +214,9 @@
   .agentList .agentName p {
     flex-basis: 100%;
     white-space: normal;
+    display: -webkit-box;
+    -webkit-box-orient: vertical;
+    -webkit-line-clamp: 3;
   }
   .agentList > li > span {
     display: none;
@@ -228,4 +231,9 @@
     flex-wrap: wrap;
     margin-top: 6px;
   }
+}
+.body .savedStepNew {
+  justify-content: flex-start;
+  margin: 0;
+  padding: 12px var(--gutter);
 }

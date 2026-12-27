@@ -72,6 +72,7 @@ export async function appGithub(t, route = () => undefined) {
   };
   const mock = createServer(async (req, res) => {
     let raw = "";
+    req.setEncoding("utf8");
     for await (const chunk of req) raw += chunk;
     const { pathname } = new URL(req.url, "http://localhost");
     // GitHub's own page. A person confirms there, then GitHub sends them back.

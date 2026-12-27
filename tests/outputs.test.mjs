@@ -2,8 +2,7 @@ import test from "node:test";
 import assert from "node:assert/strict";
 import { firstTrial } from "./first-fixture.mjs";
 import { assistantServer } from "./assistant-fixture.mjs";
-import { addAgent } from "./fixture.mjs";
-import { until } from "./subscription-fixture.mjs";
+import { addAgent, commit } from "./fixture.mjs";
 
 const outputs = {
   band: "string",
@@ -35,6 +34,14 @@ const check = (rules, fields) => ({
 const graph = (steps, entry = "summary") => ({ entry, steps });
 const save = (api, flow, version = 1) =>
   api.post("workflows", { repo: api.repo, version, flow });
+async function until(ready) {
+  for (let i = 0; i < 200; i++) {
+    const value = await ready();
+    if (value) return value;
+    await new Promise((r) => setTimeout(r, 50));
+  }
+  assert.fail("Timed out");
+}
 const pending = async (api, step, answer) => {
   const {
     runs: [r],
@@ -162,7 +169,7 @@ test("P25 · held data survives restart, typed checks and selected inputs use th
 
 test("P25 · bad data blocks before release, a masked field blocks even a negated any rule", async (t) => {
   const api = await firstTrial(t, undefined, {
-    decision: (n) => ({ data: n === 1 ? { tag: false } : { tag: "ghp_fake" } }),
+    decision: (n) => ({ data: n <= 4 ? { tag: false } : { tag: "ghp_fake" } }),
   });
   const a = read(api.actor, "summary", {
     outputs: { tag: "string" },
@@ -182,7 +189,7 @@ test("P25 · bad data blocks before release, a masked field blocks even a negate
   assert.equal(blocked.runs.length, 1);
   assert.equal(blocked.runs[0].answer, null);
   assert.equal(blocked.runs[0].data, null);
-  assert.match(blocked.problems[0].code, /output/);
+  assert.match(blocked.problems[0].detail, /declared data fields/);
   assert.equal(
     await api.post("runs/" + blocked.runs[0].id + "/decision", {
       decision: "resume",
@@ -278,6 +285,7 @@ test("P25 · standalone trials stay isolated and publication includes only the a
       version: 2,
       step: a.id,
       key: "manual-output-test",
+      approve: true,
     }),
     200,
   );
@@ -351,7 +359,7 @@ test("P25B · archived output names still redact on a pinned trial and linked de
     state: "open",
     draft: false,
     changed_files: 1,
-    head: { sha: "abc", repo: { full_name: repo } },
+    head: { sha: commit("abc"), repo: { full_name: repo } },
     base: { sha: "def", ref: "main" },
   };
   const api = await assistantServer(
@@ -397,7 +405,7 @@ test("P25B · archived output names still redact on a pinned trial and linked de
   const original = api.sql("SELECT body FROM workflows WHERE version=1");
   const { id } = await api.call(
     "workflow-trials",
-    { repo, version: 1, number: 7, key: crypto.randomUUID(), accounts: [] },
+    { repo, version: 1, number: 7, key: crypto.randomUUID() },
     200,
   );
   const flow = JSON.parse(original);
@@ -442,7 +450,7 @@ test("P25B · archived output names still redact on a pinned trial and linked de
     /token.*reserved credential/,
   );
 
-  await api.call("runs/" + id + "/answer", { sha: "abc", yes: true });
+  await api.call("runs/" + id + "/answer", { sha: commit("abc"), yes: true });
   await until(async () => (await api.snapshot()).runs[0]?.state === "Blocked");
   const { runs } = await api.snapshot();
   assert.equal(runs[0].step, "route");

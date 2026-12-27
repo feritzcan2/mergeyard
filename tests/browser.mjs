@@ -2,15 +2,13 @@ import { makeWorkflowExample } from "./workflow-map-fixture.mjs";
 import { assistantData, assistantServer } from "./assistant-fixture.mjs";
 import { firstTrial } from "./first-fixture.mjs";
 import { chromium } from "playwright-core";
-import { server } from "./fixture.mjs";
+import { commit, server } from "./fixture.mjs";
 import test from "node:test";
 import { createServer } from "node:http";
 import assert from "node:assert/strict";
 test("browser — pair, trial, access problem and successful retry", async (t) => {
   let fail = true;
   const mock = createServer((req, res) => {
-    if (req.url === "/v1/models/example")
-      return res.end(JSON.stringify({ type: "model", id: "example" }));
     if (req.url === "/v1/messages") {
       if (fail) res.writeHead(401);
       return res.end(
@@ -26,7 +24,10 @@ test("browser — pair, trial, access problem and successful retry", async (t) =
           ? [{ filename: "src/a.ts", patch: "+1" }]
           : {
               title: "Handle interrupted payments",
-              head: { sha: "abc" },
+              head: {
+                sha: commit("abc"),
+                repo: { full_name: "org/repo" },
+              },
               base: { sha: "def" },
               changed_files: 1,
             },
@@ -37,8 +38,6 @@ test("browser — pair, trial, access problem and successful retry", async (t) =
   t.after(() => mock.close());
   const { origin, code } = await server(t, {
     MERGEYARD_FIXTURE_URL: "http://127.0.0.1:" + mock.address().port,
-    MERGEYARD_ANTHROPIC_KEY: "test",
-    MERGEYARD_MODEL: "test",
   });
   const browser = await chromium.launch({ channel: "chrome" });
   t.after(() => browser.close());
@@ -69,32 +68,20 @@ test("browser — pair, trial, access problem and successful retry", async (t) =
   await page.getByText("Start review").click();
   await page.getByText("Blocked").first().waitFor();
   await page.getByRole("button", { name: /Problems/ }).click();
-  await page.getByText(/Review unavailable/).waitFor();
+  await page.getByText(/API Error: 401/).waitFor();
   fail = false;
   await page.getByText("Retry trial").click();
   await page.getByText("Start review").click();
   await page.getByText("Review passed.").waitFor();
   await page.screenshot({ path: "target/review.png" });
   await page.getByRole("button", { name: "Projects", exact: true }).click();
-  const environment = page.getByLabel("Execution environment for org/repo");
-  assert.equal(await environment.inputValue(), "lima");
-  const upcoming = environment.locator(
-    'optgroup[label="Coming next"] option:disabled',
-  );
-  assert.deepEqual(await upcoming.allTextContents(), [
-    "Docker",
-    "Kubernetes",
-    "Remote Runner",
-    "Local Process",
-  ]);
-  await environment.focus();
-  await environment.press("ArrowDown");
-  assert.equal(await environment.inputValue(), "lima");
+  const place = page.getByLabel("Computer for org/repo");
+  assert.equal(await place.inputValue(), "desk");
   await page.screenshot({ path: "target/projects.png" });
   const desktop = page.viewportSize();
   for (const width of [720, 390]) {
     await page.setViewportSize({ width, height: 700 });
-    assert(await environment.isVisible());
+    assert(await place.isVisible());
     assert(
       await page
         .locator(".projectSettings")
@@ -120,7 +107,8 @@ test("browser — pair, trial, access problem and successful retry", async (t) =
   await page.getByRole("button", { name: "Agents", exact: true }).click();
   await page.getByRole("button", { name: "New agent" }).click();
   await page.getByLabel("Agent name").fill("Senior .NET Developer");
-  await page.getByLabel("Model ID").fill("example");
+  await page.locator("select[name=model]").selectOption("");
+  await page.getByRole("textbox", { name: /^Model ID/ }).fill("example");
   await page.getByLabel("Expertise").fill("Review .NET for reliability");
   await page.getByLabel("Code access").selectOption("limit");
   await page.getByLabel("Directories it may change").fill("src/, tests/");
@@ -140,7 +128,7 @@ test("browser — pair, trial, access problem and successful retry", async (t) =
     ["Integrations", ["GitHub", "Slack"]],
     [
       "Administration",
-      ["Agents", "Members", "Accounts", "Connections", "Health"],
+      ["Agents", "Members", "Computers", "Connections", "Health"],
     ],
   ]) {
     const actual = await page
@@ -228,7 +216,7 @@ test("browser — pair, trial, access problem and successful retry", async (t) =
   );
   await viewer.goto(origin + "/#/health");
   await viewer.getByText("Administrator access required.").waitFor();
-  assert.equal(await viewer.getByText("Host capacity").count(), 0);
+  assert.equal(await viewer.getByText("jobs running").count(), 0);
   await page.getByRole("button", { name: "Refresh" }).click();
   await page.getByText("QA viewer").waitFor();
   page.once("dialog", (dialog) => dialog.accept());
@@ -285,7 +273,10 @@ test("P21 — review three held results together and navigate only their own cha
   const approved = complete.runs.find((r) => r.number === 31 && r.parent);
   assert.equal(calls.length, 3);
   assert.equal(posts.length, 3);
-  assert.deepEqual(posts.map((p) => p.commit_id).sort(), [...heads.values()]);
+  assert.deepEqual(
+    posts.map((p) => p.commit_id).sort(),
+    [...heads.values()].map(commit).sort(),
+  );
   assert.equal(await chain.getByRole("button").count(), 2);
   assert.match(page.url(), new RegExp("local/" + approved.id + "$"));
   await page.setViewportSize({ width: 1280, height: 800 });
@@ -769,7 +760,12 @@ test("P22D · keep suggestions across navigation, cancel late responses and reco
   await review.click();
   await modal.getByText("Wait 4 minutes").waitFor();
   assert.equal(await modal.getByText("Wait 60 minutes").count(), 0);
-  await call("limit", { repo, max: 1 }, 204, admin2);
+  await call(
+    "projects/drafts",
+    { repo, version: 0, all: false, paths: ["docs0/"] },
+    204,
+    admin2,
+  );
   await btn("Apply changes").click();
   await modal.waitFor({ state: "hidden" });
   await page
@@ -783,7 +779,12 @@ test("P22D · keep suggestions across navigation, cancel late responses and reco
   );
   await send("Add a timer");
   await review.waitFor();
-  await call("limit", { repo, max: 2 }, 204, admin2);
+  await call(
+    "projects/drafts",
+    { repo, version: 1, all: false, paths: ["docs1/"] },
+    204,
+    admin2,
+  );
   await send("One more minute");
   await page
     .getByRole("alert")

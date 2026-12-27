@@ -151,7 +151,7 @@ export function RunList({
             const kind = r.assignment
               ? "Read"
               : r.setup !== null
-                ? "Runner"
+                ? "Command"
                 : r.automatic
                   ? r.delivery || "Auto"
                   : "Trial";
@@ -161,7 +161,7 @@ export function RunList({
               (r.assignment
                 ? "Agent task"
                 : r.setup !== null
-                  ? "Runner"
+                  ? "Command"
                   : work);
             return (
               <button

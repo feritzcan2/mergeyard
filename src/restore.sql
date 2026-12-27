@@ -46,19 +46,11 @@ CREATE TABLE IF NOT EXISTS request_work(request INTEGER PRIMARY KEY REFERENCES r
 UPDATE request_work SET state='Blocked' WHERE state='Pending';
 DROP TABLE IF EXISTS request_notes;
 
--- Host resources and active leases are not part of a database snapshot.
-DELETE FROM reservations;
--- A replacement runner has no measurements. Older backups lack this table.
-DROP TABLE IF EXISTS runner_samples;
-DELETE FROM runners;
--- The scripts stay. The next machine runs the setup again.
-CREATE TABLE IF NOT EXISTS environments(repo TEXT PRIMARY KEY REFERENCES projects,version INTEGER NOT NULL,
-    setup TEXT NOT NULL,test TEXT NOT NULL,docker INTEGER NOT NULL,run INTEGER NOT NULL,updated INTEGER NOT NULL,
-    vm TEXT NOT NULL,applied INTEGER NOT NULL);
-UPDATE environments SET applied=0;
-DELETE FROM problems WHERE code='runner-docker';
-DELETE FROM retired;
-UPDATE limits SET peak=0;
+-- A computer belongs to the old installation until it is connected again.
+DROP TABLE IF EXISTS leases;
+DROP TABLE IF EXISTS project_computers;
+DROP TABLE IF EXISTS computers;
+DELETE FROM problems WHERE code='computer';
 UPDATE first_trials SET digest='archived-' || digest WHERE accepted IS NOT NULL AND digest NOT LIKE 'archived-%';
 -- Keep the Assistant audit trail, but do not transfer review grants to a new installation.
 DROP TABLE IF EXISTS reviewed_flows;

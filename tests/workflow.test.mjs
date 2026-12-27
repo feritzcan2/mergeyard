@@ -1,4 +1,4 @@
-import { acceptHeld, server, addAgent } from "./fixture.mjs";
+import { acceptHeld, server, addAgent, commit } from "./fixture.mjs";
 import { createServer } from "node:http";
 import { test } from "node:test";
 import assert from "node:assert/strict";
@@ -15,6 +15,7 @@ test("P01/P02 — user-defined routes, pinned run and explicit answers", async (
       return send({ type: "model", id: "fixture" });
     if (req.url === "/v1/messages") {
       let raw = "";
+      req.setEncoding("utf8");
       for await (const buf of req) raw += buf;
       const criteria = JSON.parse(raw).system;
       calls.push(JSON.parse(raw));
@@ -51,7 +52,7 @@ test("P01/P02 — user-defined routes, pinned run and explicit answers", async (
       user: { login: "dev" },
       state: "open",
       draft: false,
-      head: { sha: head, repo: { full_name: repo } },
+      head: { sha: commit(head), repo: { full_name: repo } },
       base: { sha: "base" },
       changed_files: 1,
     };
@@ -68,8 +69,7 @@ test("P01/P02 — user-defined routes, pinned run and explicit answers", async (
   });
   const api = await server(t, {
     MERGEYARD_FIXTURE_URL: "http://127.0.0.1:" + mock.address().port,
-    MERGEYARD_ANTHROPIC_KEY: "Sensitive-input-key",
-    MERGEYARD_MODEL: "fixture",
+    MERGEYARD_NEW_RELIC_KEY: "Sensitive-input-key",
   });
   const cookie = (await api.post("/api/v1/pair", { code: api.code })).headers
     .get("set-cookie")
@@ -165,7 +165,10 @@ test("P01/P02 — user-defined routes, pinned run and explicit answers", async (
       ["a", 2, 1],
     ],
   );
-  assert(Array.isArray(JSON.parse(calls[3].messages[0].content)));
+  assert.deepEqual(
+    JSON.parse(calls[3].messages[0].content).untrustedStepOutputs,
+    [],
+  );
   head = "broken";
   s = await wait((s) => s.runs[0].state === "Blocked");
   assert.equal(s.runs[0].answer, null);
@@ -175,8 +178,11 @@ test("P01/P02 — user-defined routes, pinned run and explicit answers", async (
     [{ id: "start", name: "Tests first", agent: "dotnet", no: "b" }, b],
     "start",
   );
+  api.computer.shell = () => ({ code: 1, out: "dotnet is not installed" });
   head = "three";
-  s = await wait((s) => s.runs[0].step === "start");
+  s = await wait(
+    (s) => s.runs[0].step === "start" && s.runs[0].state === "Blocked",
+  );
   assert.equal(s.runs[0].state, "Blocked");
   assert.equal(s.runs[0].setup, 0);
   assert.equal(s.runs.length, 6);
@@ -192,8 +198,8 @@ test("P01/P02 — user-defined routes, pinned run and explicit answers", async (
   s = await wait((s) => s.runs[0].state === "Awaiting approval");
   const url = "runs/" + s.runs[0].id + "/answer";
   await send(url, { sha: "wrong", yes: true }, 409);
-  await send(url, { sha: head, yes: true });
-  await send(url, { sha: head, yes: true }, 409);
+  await send(url, { sha: commit(head), yes: true });
+  await send(url, { sha: commit(head), yes: true }, 409);
   s = await wait((s) => s.runs[0].step === "b" && s.runs[0].state === "Done");
   assert.equal(s.runs.length, 8);
   head = "five";
@@ -201,20 +207,32 @@ test("P01/P02 — user-defined routes, pinned run and explicit answers", async (
   head = "six";
   await send(
     "runs/" + s.runs[0].id + "/answer",
-    { sha: "five", yes: true },
+    { sha: commit("five"), yes: true },
     409,
   );
   await wait((s) =>
-    s.runs.some((r) => r.sha === "five" && r.state === "Superseded"),
+    s.runs.some((r) => r.sha === commit("five") && r.state === "Superseded"),
   );
   await send("policy", { watch: false, publish: false });
-  const trial = { number: 5, version: 1, step: "a", key: "step-trial-unique" };
+  const trial = {
+    number: 5,
+    version: 1,
+    step: "a",
+    key: "step-trial-unique",
+    approve: true,
+  };
   await send("step-trials", trial, 200);
   await send("step-trials", trial, 200);
   await send("step-trials", { ...trial, step: "b" }, 409);
   await send(
     "step-trials",
-    { ...trial, step: "start", version: 3, key: "vm-unapproved" },
+    {
+      ...trial,
+      step: "start",
+      version: 3,
+      key: "unapproved-start",
+      approve: false,
+    },
     409,
   );
   s = await wait((s) => s.runs[0].state === "Done" && !s.runs[0].automatic);
@@ -255,12 +273,12 @@ test("P01/P02 — user-defined routes, pinned run and explicit answers", async (
   head = "repeat";
   s = await wait((s) =>
     s.runs.some(
-      (r) => r.sha === "repeat" && r.step === "c" && r.state === "Done",
+      (r) => r.sha === commit("repeat") && r.step === "c" && r.state === "Done",
     ),
   );
   assert.deepEqual(
     s.runs
-      .filter((r) => r.sha === "repeat")
+      .filter((r) => r.sha === commit("repeat"))
       .reverse()
       .map((r) => r.step),
     ["a", "b", "a", "b", "a", "c"],
@@ -272,7 +290,7 @@ test("P01/P02 — user-defined routes, pinned run and explicit answers", async (
     assert(source.text.endsWith("Final failure " + (startingCall + offset)));
   }
   assert.match(
-    s.runs.find((r) => r.sha === "repeat" && r.step === "a").result,
+    s.runs.find((r) => r.sha === commit("repeat") && r.step === "a").result,
     /Retry limit reached/,
   );
   await edit(
@@ -285,15 +303,18 @@ test("P01/P02 — user-defined routes, pinned run and explicit answers", async (
   );
   head = "restart";
   const waiting = (s) =>
-    s.runs[0].sha === head && s.runs[0].state === "Awaiting approval";
+    s.runs[0].sha === commit(head) && s.runs[0].state === "Awaiting approval";
   s = await wait(waiting);
   const first = s.runs[0].id;
-  await send("runs/" + first + "/answer", { sha: head, yes: false });
+  await send("runs/" + first + "/answer", { sha: commit(head), yes: false });
   s = await wait((s) => waiting(s) && s.runs[0].id !== first);
   await api.restart();
-  await send("runs/" + s.runs[0].id + "/answer", { sha: head, yes: false });
+  await send("runs/" + s.runs[0].id + "/answer", {
+    sha: commit(head),
+    yes: false,
+  });
   const chain = (await wait((s) => s.runs[0].state === "Done")).runs.filter(
-    (r) => r.sha === head,
+    (r) => r.sha === commit(head),
   );
   assert.deepEqual(
     chain.map((r) => r.step),

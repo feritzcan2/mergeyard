@@ -4,7 +4,7 @@ import assert from "node:assert/strict";
 import { chromium } from "playwright-core";
 import { addAgent, server } from "./fixture.mjs";
 import { change, channel, slack, workspace } from "./slack-fixture.mjs";
-import { connect, personal, turns } from "./subscription-fixture.mjs";
+import { execFileSync } from "node:child_process";
 import { setTimeout as delay } from "node:timers/promises";
 
 test("Slack — set up the app, choose channels and people by name, remove them again", async (t) => {
@@ -120,9 +120,9 @@ test("Slack — set up the app, choose channels and people by name, remove them 
   await page.keyboard.press("Enter");
   await page.keyboard.press("Escape");
   await form.getByRole("button", { name: "Remove Alan · Who can ask" }).click();
-  assert.equal(await form.getByLabel("Let the agent read this").count(), 0);
+  assert.equal(await form.getByLabel("Give the agent this").count(), 0);
   await form.getByLabel("Let the agent reply in Slack").check();
-  const reads = form.getByLabel("Let the agent read this project’s code");
+  const reads = form.getByLabel("Give the agent this project’s code");
   assert.equal(await reads.isChecked(), true);
   await page.screenshot({ path: "target/slack-channel.png", fullPage: true });
   assert.deepEqual(await links(), []);
@@ -142,18 +142,16 @@ test("Slack — set up the app, choose channels and people by name, remove them 
     ],
     ["C10001", "U10001", "U10002", 1, 1],
   );
-  await channels.getByText("Reads this project’s code").waitFor();
+  await channels.getByText("with a copy of this project’s code").waitFor();
 
   await button("Edit · #billing").click();
   const saves = page.getByRole("form", { name: "Settings for #billing" });
-  await saves.getByLabel("Let the agent read this project’s code").uncheck();
+  await saves.getByLabel("Give the agent this project’s code").uncheck();
   await button("Save channel").click();
   await saves.waitFor({ state: "detached" });
   await button("Edit · #billing").click();
   assert.equal(
-    await saves
-      .getByLabel("Let the agent read this project’s code")
-      .isChecked(),
+    await saves.getByLabel("Give the agent this project’s code").isChecked(),
     false,
   );
   await page.getByLabel("Accept requests from this channel").uncheck();
@@ -215,8 +213,6 @@ test("Workflow — Slack requests start a path of the map and are followed there
     MERGEYARD_FIXTURE_URL: mock.url,
     MERGEYARD_SLACK_BOT_TOKEN: "xoxb-good",
     MERGEYARD_SLACK_APP_TOKEN: "xapp-1-A1-x",
-    MERGEYARD_ANTHROPIC_KEY: "key",
-    MERGEYARD_MODEL: "model-1",
   });
   const browser = await chromium.launch({ channel: "chrome" });
   t.after(() => browser.close());
@@ -317,7 +313,6 @@ test("Workflow — Slack requests start a path of the map and are followed there
   const details = page.getByRole("group", { name: "Step 1 details" });
   await details.getByText("Ada Lovelace").waitFor();
   await details.getByText("Clarify the month").waitFor();
-  await details.getByText("model-1").waitFor();
   // Open details leave the canvas its room, and it takes what the page has left.
   const canvas = async () => (await lane.boundingBox()).height;
   assert((await canvas()) >= 320);
@@ -325,7 +320,7 @@ test("Workflow — Slack requests start a path of the map and are followed there
   assert((await canvas()) >= 600);
   await page.screenshot({ path: "target/request-lane-tall.png" });
   await page.setViewportSize({ width: 1280, height: 900 });
-  await details.getByText("Only the messages of its Slack thread").waitFor();
+  await details.getByText("Slack settings can also give it").waitFor();
   await page.screenshot({ path: "target/request-lane-details.png" });
 
   // The step changes by asking for it. The map shows the result at once.
@@ -355,7 +350,7 @@ test("Workflow — Slack requests start a path of the map and are followed there
   await review.getByLabel("I understand the change").check();
   await review.getByRole("button", { name: "Apply changes" }).click();
   await review.waitFor({ state: "detached" });
-  await details.getByText("code on the default branch").waitFor();
+  await details.getByText("a copy of the default branch").waitFor();
   await details.getByText("Ada Lovelace, Alan").waitFor();
   await page.getByRole("button", { name: "Assistant", exact: true }).click();
   await page.setViewportSize({ width: 390, height: 820 });
@@ -548,8 +543,10 @@ test("Workflow — the steps behind an approved request are proposed, drawn and 
   await page.getByText(/approved, but automation is off/).waitFor();
   await f.call("policy", { repo: "org/repo", watch: true, publish: true });
   await button("Open Requests").click();
+  api.computer.collect = () => {
+    throw new Error("The folder is gone");
+  };
   await button("Start work").click();
-  // This project has no runner, so the first step stops with its reason.
   await until((s) => s.runs.some((r) => r.state === "Blocked"));
   const run = page.getByRole("button", { name: /^Run #\d+ · Write code/ });
   await run.waitFor();
@@ -570,7 +567,7 @@ test("Workflow — the steps behind an approved request are proposed, drawn and 
   assert.deepEqual(issues, []);
 });
 
-test("Problems — a Slack request without a model says what to connect, and a retry continues it", async (t) => {
+test("Problems — a Slack request without a computer waits and says what to connect, and a retry continues it", async (t) => {
   const mock = await slack(t);
   const api = await server(t, {
     MERGEYARD_FIXTURE_URL: mock.url,
@@ -593,6 +590,15 @@ test("Problems — a Slack request without a model says what to connect, and a r
   const post = async (path, body) =>
     assert.equal((await api.post("/api/v1/" + path, body, cookie)).status, 204);
   await post("projects", { repo: "org/repo" });
+  const revoked = (value) =>
+    execFileSync("sqlite3", [
+      "-cmd",
+      ".timeout 3000",
+      api.options.env.MERGEYARD_HOME + "/mergeyard.db",
+      "UPDATE computers SET revoked=" + value,
+    ]);
+  revoked("1");
+  api.computer.disconnect();
   await post("slack/links", {
     repo: "org/repo",
     team: "T10001",
@@ -620,243 +626,39 @@ test("Problems — a Slack request without a model says what to connect, and a r
   const open = (name) =>
     page.getByRole("button", { name, exact: true }).first().click();
   await page.getByRole("button", { name: /^Problems/ }).click();
-  await page.getByText("No model is connected for this channel.").waitFor();
-  await page.screenshot({ path: "target/slack-no-model.png" });
-  await open("Slack settings");
-  await page.getByText("The agent cannot reply in #billing yet.").waitFor();
-  await page.screenshot({ path: "target/slack-no-model-settings.png" });
-
-  // Connected in the app. The key is checked by other tests, not here.
-  await post("connections", { key: "MERGEYARD_ANTHROPIC_KEY", value: "key" });
-  await post("connections", { key: "MERGEYARD_MODEL", value: "model-1" });
-  await page
-    .getByText("The agent cannot reply in #billing yet.")
-    .waitFor({ state: "detached" });
-  await page.getByText("Model: Server API · model-1").waitFor();
+  await page.getByText(/No computer is connected/).waitFor();
+  await page.screenshot({ path: "target/slack-no-computer.png" });
+  await page.goto(api.origin + "/#/projects/org%2Frepo/workflow");
+  await page.getByText("No computer connected", { exact: true }).waitFor();
+  assert.equal(mock.prompts, 0);
+  // The request goes on by itself once the computer is there.
+  revoked("NULL");
+  await page.goto(api.origin + "/#/requests");
+  await page.getByText("Waiting for reply").waitFor();
+  await page.getByText("No computer connected").waitFor({ state: "detached" });
+  // A failure names its reason, and a retry goes on.
+  mock.model = { status: 401 };
+  await mock.event("events_api", {
+    type: "event_callback",
+    team_id: "T10001",
+    event_id: "ev2",
+    event: {
+      type: "app_mention",
+      channel: "C10001",
+      user: "U10001",
+      ts: "200.001",
+      text: "<@UBOT01> Another export",
+    },
+  });
   const snap = async () =>
     (
       await fetch(api.origin + "/api/v1/snapshot", { headers: { cookie } })
     ).json();
-  // Every failure of the model names its own way out.
-  for (const [model, text] of [
-    [{ status: 401 }, /rejected the API key/],
-    [{ status: 404 }, /does not know the default model/],
-    [{ status: 429 }, /rate limit/],
-    [{ status: 400 }, /model call failed/],
-    [{ stop: "max_tokens" }, /cut off/],
-    [{ stop: "refusal" }, /declined this request/],
-    [{ text: "Which month?" }, /unexpected format/],
-  ]) {
-    mock.model = model;
-    const [request] = (await snap()).requests;
-    await post("slack/requests/" + request.id + "/retry", {
-      revision: request.revision,
-    });
-    let found = "";
-    for (let i = 0; i < 100 && !text.test(found); i++) {
-      await delay(60);
-      found = (await snap()).problems.map((p) => p.detail).join();
-    }
-    assert.match(found, text);
-  }
-  mock.model = undefined;
   await page.getByRole("button", { name: /^Problems/ }).click();
+  await page.getByText(/API Error: 401/).waitFor();
+  mock.model = undefined;
   await open("Open Requests");
   await open("Retry agent");
-  await page.getByText("Waiting for reply").waitFor();
-  await page.getByText("Which month?").waitFor();
+  await page.getByText("Waiting for reply").nth(1).waitFor();
   assert.equal((await snap()).problems.length, 0);
 });
-
-if (process.platform === "darwin")
-  test("Slack — a channel answers with the subscription its administrator lends, and with nothing else", async (t) => {
-    const mock = await slack(t);
-    const api = await personal(t, {
-      MERGEYARD_FIXTURE_URL: mock.url,
-      MERGEYARD_SLACK_BOT_TOKEN: "xoxb-good",
-      MERGEYARD_SLACK_APP_TOKEN: "xapp-1-A1-x",
-      MERGEYARD_ANTHROPIC_KEY: undefined,
-      MERGEYARD_MODEL: undefined,
-    });
-    const agent = await connect(api, "claude");
-    const reply = (kind, text) =>
-      api.mode("reply:" + JSON.stringify({ kind, text }));
-    reply("question", "Which month?");
-    const link = {
-      repo: "org/repo",
-      team: "T10001",
-      channel: "C10001",
-      requesters: "U10001",
-      approvers: "U10002",
-      prompt: "Clarify the month",
-      enabled: true,
-      respond: true,
-      join: true,
-    };
-    await api.call("projects", { repo: "org/repo" });
-    await api.call("slack/links", link);
-    const snap = async () =>
-      (
-        await fetch(api.origin + "/api/v1/snapshot", {
-          headers: { cookie: api.cookie },
-        })
-      ).json();
-    const state = async (wanted) => {
-      let last;
-      for (let i = 0; i < 200; i++) {
-        last = await snap();
-        if (last.requests[0]?.state === wanted) return last;
-        await delay(60);
-      }
-      assert.fail(JSON.stringify([last.requests, last.problems]));
-    };
-    const say = (ts, text, extra) =>
-      mock.event("events_api", {
-        type: "event_callback",
-        team_id: "T10001",
-        event_id: "ev" + ts,
-        event: { channel: "C10001", user: "U10001", ts, text, ...extra },
-      });
-    // A connected account is not used until someone chooses it.
-    await say("100.001", "<@UBOT01> Export invoices", { type: "app_mention" });
-    await state("Blocked");
-    assert.deepEqual(turns(api), []);
-
-    const browser = await chromium.launch({ channel: "chrome" });
-    t.after(() => browser.close());
-    const page = await browser.newPage({
-      viewport: { width: 1280, height: 900 },
-    });
-    page.setDefaultTimeout(8000);
-    const [name, value] = api.cookie.split("=");
-    await page
-      .context()
-      .addCookies([
-        { url: api.origin, name, value, httpOnly: true, sameSite: "Strict" },
-      ]);
-    await page.goto(api.origin);
-    const button = (name) => page.getByRole("button", { name, exact: true });
-    await page.getByRole("button", { name: /^Problems/ }).click();
-    await button("Slack settings").click();
-    await button("Edit · #billing").click();
-    const form = page.getByRole("form", { name: "Settings for #billing" });
-    await form.getByText("Choose your subscription").waitFor();
-    await form.getByLabel("Use").selectOption("claude");
-    await form.getByText("Everyone who can ask here uses this").waitFor();
-    await form.getByLabel("Use").scrollIntoViewIfNeeded();
-    await page.screenshot({ path: "target/slack-subscription.png" });
-    await button("Save channel").click();
-    await page
-      .getByText("Model: Claude subscription (Claude Code) · default")
-      .waitFor();
-    await page.getByRole("tab", { name: "Requests" }).click();
-    await button("Retry agent").click();
-    let s = await state("Waiting for reply");
-    assert.equal(s.problems.length, 0);
-    assert.equal(mock.posted[0].blocks[0].text.text, "Which month?");
-    assert.match(turns(api)[0].instructions, /Clarify the month/);
-    assert.match(turns(api)[0].input, /Export invoices/);
-    reply("definition", "Export last month’s invoices.");
-    await say("100.002", "Last month", {
-      type: "message",
-      thread_ts: "100.001",
-    });
-    s = await state("Awaiting approval");
-    assert.equal(s.requests[0].reply, "Export last month’s invoices.");
-
-    // The choice is still there on the next edit, and the map names it.
-    await page.goto(api.origin + "/#/projects/org%2Frepo/workflow");
-    await button("Step 1: Define").click();
-    await page
-      .getByRole("group", { name: "Step 1 details" })
-      .getByText("Claude subscription (Claude Code) · default")
-      .waitFor();
-    assert.equal(await page.getByText("No model connected").count(), 0);
-    await page
-      .getByRole("navigation", { name: "Integrations" })
-      .getByRole("button", { name: "Slack" })
-      .click();
-    await page.getByRole("tab", { name: "Configuration" }).click();
-    await button("Edit · #billing").click();
-    assert.equal(await form.getByLabel("Use").inputValue(), "claude");
-    await button("Save channel").click();
-    await form.waitFor({ state: "detached" });
-    assert.equal((await snap()).links[0].provider, "claude");
-    assert(!JSON.stringify(await snap()).includes(agent.identity));
-
-    // Another administrator cannot lend this account, nor keep it when they
-    // change who may ask.
-    await api.call("slack/links", { ...link, agent }, 400, api.admin2);
-    assert.equal((await snap()).links[0].provider, "claude");
-    await api.call("slack/links", { ...link, respond: false, agent });
-    assert.equal((await snap()).links[0].provider, null);
-    await api.call("slack/links", { ...link, agent });
-    await api.call(
-      "slack/links",
-      { ...link, requesters: "U10001,U10002" },
-      204,
-      api.admin2,
-    );
-    assert.equal((await snap()).links[0].provider, null);
-
-    // A new sign-in does not take over the channel by itself. One decision
-    // lends it, and the request that had stopped continues.
-    await api.call("slack/links", { ...link, agent });
-    assert.equal((await snap()).links[0].lapsed, false);
-    const earlier = "f".repeat(64);
-    api.sql(
-      "UPDATE slack_agents SET choice=json_set(choice,'$.identity','" +
-        earlier +
-        "')",
-    );
-    assert.equal((await snap()).links[0].lapsed, true);
-    await say("150.001", "<@UBOT01> After the sign-in", {
-      type: "app_mention",
-    });
-    s = await state("Blocked");
-    assert.match(s.problems[0].detail, /sign-in.*Use current sign-in/);
-    const note = page
-      .getByRole("status")
-      .filter({ hasText: "cannot reply in" });
-    await note.getByText("Everyone who can ask there").waitFor();
-    await page.getByText("Agent cannot reply, its sign-in").waitFor();
-    await page.getByRole("tab", { name: "Requests" }).click();
-    await note.getByRole("button").waitFor();
-    await page.screenshot({ path: "target/slack-lapsed.png" });
-    const account = { team: link.team, channel: link.channel, agent };
-    await api.call("slack/links/account", account, 400, api.admin2);
-    await api.call(
-      "slack/links/account",
-      { ...account, agent: { ...agent, model: "opus" } },
-      409,
-    );
-    await api.call(
-      "slack/links/account",
-      { ...account, agent: { ...agent, identity: earlier } },
-      400,
-    );
-    reply("question", "Which quarter?");
-    await note.getByRole("button", { name: "Use current sign-in" }).click();
-    s = await state("Waiting for reply");
-    assert.equal(s.problems.length, 0);
-    assert.equal(s.links[0].lapsed, false);
-    assert.equal(s.links[0].requesters, link.requesters);
-    await note.waitFor({ state: "detached" });
-
-    // A signed-out account stops the agent. The server API is no fallback.
-    await api.call("connections", {
-      key: "MERGEYARD_ANTHROPIC_KEY",
-      value: "key",
-    });
-    await api.call("connections", { key: "MERGEYARD_MODEL", value: "model-1" });
-    await api.action("claude", "disconnect");
-    assert.equal((await snap()).links[0].lapsed, true);
-    await note.getByRole("button", { name: "Use current sign-in" }).click();
-    await note.getByText("Sign in under Accounts on this Mac first").waitFor();
-    await say("200.001", "<@UBOT01> Another one", { type: "app_mention" });
-    await state("Blocked");
-    assert.equal(mock.prompts, 0);
-    await api.call("slack/links/remove", { team: "T10001", channel: "C10001" });
-    assert.equal(api.sql("SELECT count(*) FROM slack_agents").trim(), "0");
-    api.original();
-  });

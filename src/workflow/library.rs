@@ -1,11 +1,7 @@
 // Materialize shared settings when saving. Existing bindings keep their version.
 // Clients can select an identity, but never supply its model or permissions.
-use super::{Flow, Step, StepKind, decode, subflows};
-use crate::{
-    agents::Agent,
-    changes::{self, Problem},
-    subscriptions::Binding,
-};
+use super::{Step, StepKind, decode, subflows};
+use crate::{agents::Agent, changes::Problem};
 use rusqlite::{OptionalExtension, Transaction, params};
 use serde::{Deserialize, Serialize};
 
@@ -24,45 +20,6 @@ impl Step {
     }
     pub fn model(&self) -> Option<String> {
         self.identity.as_ref().map(|a| a.config.model.clone())
-    }
-    /// A review that uses an account signed in on this Mac. Code is written in
-    /// the project VM with its own token and needs no device.
-    pub(crate) fn personal_agent(&self) -> Option<&Agent> {
-        if self.agent != StepKind::Read {
-            return None;
-        }
-        let config = &self.identity.as_ref()?.config;
-        (!config.provider.is_server()).then_some(config)
-    }
-
-    /// Claude Code writes the change itself, inside the project VM.
-    pub(crate) fn runs_claude(&self) -> bool {
-        self.agent == StepKind::Write
-            && self
-                .identity
-                .as_ref()
-                .is_some_and(|a| a.config.provider == crate::agents::Provider::Claude)
-    }
-
-    // A server Agent may still be tried with an explicitly chosen personal
-    // account. A personal Agent requires its exact program and model.
-    pub(crate) fn check_provider(&self, selected: Option<&Binding>) -> changes::Result<()> {
-        if self.agent != StepKind::Read && selected.is_some() {
-            return Err(Problem::conflict(
-                "Only read-only AI steps can use a personal subscription.",
-            ));
-        }
-        if let Some(agent) = self.personal_agent()
-            && !selected.is_some_and(|b| b.matches_agent(agent))
-        {
-            return Err(Problem::conflict(format!(
-                "“{}” requires {} · {}. Connect your own account on this Mac and choose that source for the trial.",
-                self.name,
-                agent.provider.title(),
-                agent.model
-            )));
-        }
-        Ok(())
     }
     pub fn has_required_actor(&self) -> bool {
         matches!(self.agent, StepKind::Read | StepKind::Write) == self.actor.is_some()
@@ -137,56 +94,6 @@ impl Step {
     }
 }
 
-impl Flow {
-    // Check the materialized identities, including linked saved steps, inside
-    // the same transaction that writes a new workflow or enables its triggers.
-    pub(crate) fn check_monitoring(&self, repo: &str) -> changes::Result<()> {
-        for step in &self.steps {
-            if let Some(agent) = step.personal_agent() {
-                return Err(Problem::conflict(format!(
-                    "{repo} · “{}” requires {} · {}. Use a manual request, or start Claude Code automation in Projects on this Mac. Use a Server API agent for server automation.",
-                    step.name,
-                    agent.provider.title(),
-                    agent.model
-                )));
-            }
-        }
-        Ok(())
-    }
-
-    pub(super) fn check_policy(&self, tx: &Transaction<'_>, repo: &str) -> changes::Result<()> {
-        // A reviewed change has already ended it. See `local_watch::end`.
-        if super::local_watch::active(tx, repo)? {
-            return Err(Problem::conflict(format!(
-                "{repo} · Switch Automation to Manual before changing a workflow that uses this Mac’s account. Re-enable it after reviewing the new version."
-            )));
-        }
-        if !self.steps.iter().any(|s| s.personal_agent().is_some()) {
-            return Ok(());
-        }
-        if tx.query_row(
-            "SELECT EXISTS(SELECT 1 FROM policies WHERE repo=? AND enabled)",
-            [repo],
-            |r| r.get(0),
-        )? {
-            self.check_monitoring(repo)?;
-        }
-        if let Some(step) = self
-            .steps
-            .iter()
-            .find(|s| s.publish && s.personal_agent().is_some())
-        {
-            return Err(Problem::conflict(format!(
-                "“{}” uses a personal subscription. Turn off publishing for this read-only step.",
-                step.name
-            )));
-        }
-        Ok(())
-    }
-}
-
-pub(crate) const STOPS: &str = "Stops project monitoring.";
-
 // A failed resolution rolls back all earlier workflow versions and the edit.
 pub(crate) fn propagate(
     tx: &Transaction<'_>,
@@ -248,7 +155,7 @@ pub(crate) fn propagate(
             let previous_key = old
                 .map(|s| super::trials::digest(tx, &repo, s, &previous))
                 .transpose()?;
-            if step.personal_agent().is_none() && super::trials::requires_trial(step,false,false)
+            if super::trials::requires_trial(step,false,false)
                 && previous_key.as_ref() != Some(&key)
                 && !tx.query_row(
                     "SELECT EXISTS(SELECT 1 FROM first_trials WHERE repo=? AND digest=? AND accepted IS NOT NULL)",
@@ -265,10 +172,6 @@ pub(crate) fn propagate(
             }
         }
         if !changed.steps.is_empty() {
-            if super::local_watch::end(tx, &repo, impact)? {
-                impact.separate(STOPS);
-            }
-            flow.check_policy(tx, &repo)?;
             if !flow.valid() {
                 return Err(Problem::conflict(format!(
                     "The edit would make the workflow in {repo} invalid."

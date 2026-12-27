@@ -1,10 +1,10 @@
 //! Provider-independent application reads. There is deliberately no generic
 //! resource, repository, SQL, file, URL, command or credential argument.
 use super::{
-    Answer, App, Flow, Message, Problem, Result, Scope, WORKSPACE, changes, intent, review,
-    server_reply, workflow,
+    Answer, App, Flow, INSTRUCTIONS, Message, Problem, Result, Scope, WORKSPACE, changes, intent,
+    workflow,
 };
-use crate::{projects, slack::brief};
+use crate::{computers::Tools, projects, runner::desk::Question, slack::brief};
 use rusqlite::{OptionalExtension, Transaction, params};
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
@@ -13,11 +13,6 @@ use std::{
     time::{Duration, Instant},
 };
 
-const ROUNDS: usize = 3;
-const BATCH: usize = 4;
-// Chances to repair a response that does not follow the format or whose plan
-// breaks a rule of the workflow.
-const REPAIRS: usize = 2;
 const MAX_CONTEXT: usize = 64 * 1024;
 const MAX_RESULT: usize = 12 * 1024;
 
@@ -230,16 +225,6 @@ fn bounded(mut value: Value, limit: usize, secrets: &[String]) -> (Value, bool) 
     )
 }
 
-enum Response {
-    Read(Batch),
-    Finish(Answer),
-}
-#[derive(Deserialize)]
-#[serde(deny_unknown_fields)]
-struct Batch {
-    reads: Vec<Read>,
-}
-
 #[derive(Deserialize, Serialize)]
 #[serde(tag = "view", rename_all = "camelCase", deny_unknown_fields)]
 enum Read {
@@ -272,6 +257,10 @@ enum Read {
     SavedStep {
         name: String,
     },
+    Templates {},
+    Template {
+        name: String,
+    },
     Projects {
         #[serde(default)]
         offset: u16,
@@ -302,37 +291,6 @@ fn invalid() -> Problem {
         "Assistant returned an unsupported request or suggestion. Nothing was changed.",
     )
 }
-// The reason goes back to the model, so it names the exact field.
-fn interpret(text: &str) -> std::result::Result<Response, String> {
-    if text.len() > 64 * 1024 {
-        return Err("The response is longer than 64 KiB.".into());
-    }
-    let value: Value = serde_json::from_str(review::json_body(text)).map_err(|e| {
-        format!("The response must be exactly one JSON object and no other text. {e}")
-    })?;
-    if value.get("reads").is_some() {
-        let batch: Batch =
-            serde_json::from_value(value).map_err(|e| format!("Invalid read. {e}"))?;
-        if !(1..=BATCH).contains(&batch.reads.len()) {
-            return Err(format!("Request 1 to {BATCH} reads at a time."));
-        }
-        return Ok(Response::Read(batch));
-    }
-    let list = value.get("actions").and_then(Value::as_array).cloned();
-    let answer: Answer = serde_json::from_value(value).map_err(|e| {
-        let at = list.iter().flatten().enumerate().find_map(|(i, action)| {
-            serde_json::from_value::<intent::Intent>(action.clone())
-                .err()
-                .map(|e| format!("Invalid entry {i} in actions. {e}"))
-        });
-        at.unwrap_or_else(|| format!("Invalid answer. {e}"))
-    })?;
-    if answer.reply.trim().is_empty() || answer.reply.len() > 16_000 {
-        return Err("The reply must have 1 to 16000 bytes.".into());
-    }
-    Ok(Response::Finish(answer))
-}
-
 pub(super) struct Turn<'a> {
     pub app: &'a App,
     pub key: &'a (String, String),
@@ -407,7 +365,6 @@ impl Turn<'_> {
         rehearsal: &super::Rehearsal<'_>,
         draft: Option<&Flow>,
         secrets: &[String],
-        held: &mut super::chat::Held,
     ) -> Result<super::Outcome> {
         let super::Rehearsal { scope, input, .. } = *rehearsal;
         let (version, saved, mut data) = self.checked(scope, input, |tx, history| {
@@ -415,9 +372,7 @@ impl Turn<'_> {
             let mut data = json!({
                 "scope": scope.repo,
                 "history": history,
-                "newAgentProvider": scope.personal.as_ref().map_or("server", |b| b.agent_defaults().0),
                 "pending": input.prior.is_some(),
-                "results": [],
             });
             if scope.repo != WORKSPACE {
                 data["version"] = json!(version);
@@ -460,129 +415,84 @@ impl Turn<'_> {
         if let Some(id) = data.get_mut("lastEdited") {
             scrub(id, secrets);
         }
-        let mut round = 0;
-        let mut repairs = 0;
-        // A continued session already has everything before this.
-        let mut sent = None;
-        loop {
-            data["readsLeft"] = json!(ROUNDS - round);
-            let block = format!("UNTRUSTED_DATA_JSON\n{data}");
-            if block.len() > MAX_CONTEXT {
-                return Err(Problem::invalid(
-                    "This request needs too much context. Narrow the question.",
-                ));
-            }
-            // Keep the system instructions static on both transports. No CLI
-            // tools, native provider callbacks or server fallback are needed.
-            let text = if let Some(binding) = &scope.personal {
-                let mut fresh = data.clone();
-                let fields = fresh.as_object_mut().unwrap();
-                fields.remove("history");
-                if let Some(count) = sent {
-                    fields.retain(|key, _| {
-                        matches!(key.as_str(), "scope" | "readsLeft" | "results" | "rejected")
-                    });
-                    fields["results"].as_array_mut().unwrap().drain(..count);
-                    if let Some(rejected) = fields.get_mut("rejected") {
-                        rejected.as_object_mut().unwrap().remove("response");
-                    }
-                }
-                sent = Some(data["results"].as_array().unwrap().len());
-                let next = format!("{}\n\nUNTRUSTED_DATA_JSON\n{fresh}", input.message);
-                let full = format!("{}\n\n{block}", input.message);
-                held.ask(binding, &self.app.db, &next, &full)
-                    .await
-                    .map_err(|e| Problem::upstream(format!("{} · {e}", binding.title())))?
+        let block = format!("UNTRUSTED_DATA_JSON\n{data}");
+        if block.len() > MAX_CONTEXT {
+            return Err(Problem::invalid(
+                "This request needs too much context. Narrow the question.",
+            ));
+        }
+        let desk = self
+            .app
+            .db
+            .desk(if scope.repo == WORKSPACE {
+                ""
             } else {
-                server_reply(&input.message, &block).await?
-            };
-            let mut reject = |data: &mut Value, reason: &str| {
-                if repairs == REPAIRS {
-                    return false;
-                }
-                repairs += 1;
-                data.as_object_mut().unwrap().remove("rejected");
-                let room = MAX_CONTEXT.saturating_sub(data.to_string().len() + 4096);
-                let previous = mask(&text, secrets);
-                data["rejected"] = json!({"reason":clip(&mask(reason, secrets), 600)});
-                // Escaping can at most double ordinary text.
-                if previous.len() * 2 < room {
-                    data["rejected"]["response"] = json!(previous);
-                }
-                true
-            };
-            let batch = match interpret(&text) {
-                Err(reason) => {
-                    if reject(&mut data, &reason) {
-                        continue;
-                    }
-                    let reason = clip(&mask(&reason, secrets), 600);
-                    return Err(Problem::invalid(format!(
-                        "Assistant returned an unsupported request or suggestion. Nothing was changed. {reason}"
-                    )));
-                }
-                Ok(Response::Finish(answer)) => {
-                    self.checked(scope, input, |_, _| {
-                        if partial_workflow && answer.action.iter().chain(&answer.actions)
-                            .any(|a| matches!(a, intent::Intent::Workflow { .. }))
-                        {
-                            return Err(Problem::invalid(
-                                "Assistant only received part of the workflow or draft because it exceeded the context limit. It cannot safely replace the whole workflow. Ask for edits to specific steps instead."
-                            ));
-                        }
-                        Ok(())
-                    })?;
-                    match rehearsal.run(answer, read_diagnostics).await {
-                        Err(problem)
-                            if problem.is_invalid() && reject(&mut data, &problem.to_string()) =>
-                        {
-                            continue;
-                        }
-                        outcome => return outcome,
-                    }
-                }
-                Ok(Response::Read(batch)) if round < ROUNDS => {
-                    data.as_object_mut().unwrap().remove("rejected");
-                    batch
-                }
-                Ok(Response::Read(_)) => {
-                    return Err(Problem::invalid(
-                        "Assistant reached the application read limit. Ask a narrower question.",
-                    ));
-                }
-            };
-            if batch.reads.iter().any(|r| matches!(r, Read::Slack {})) {
-                // Names the channels that can be linked. Without an answer
-                // from Slack, the saved settings are still there.
-                let _ = crate::slack::directory::load(false).await;
+                &scope.repo
+            })
+            .map_err(Problem::conflict)?;
+        let mut tools = Tools::open(serde_json::from_str(TOOLS).expect("valid tools"));
+        let work = desk.ask(Question {
+            repo: &scope.repo,
+            code: scope.repo != WORKSPACE,
+            system: INSTRUCTIONS,
+            prompt: format!("{}\n\n{block}", input.message),
+            seconds: TIME,
+            tools: tools.token(),
+        });
+        let mut work = std::pin::pin!(work);
+        // The last plan that the agent proposed.
+        let mut proposed = json!([]);
+        let answer = |reply: String, actions: &Value| -> std::result::Result<Answer, String> {
+            let actions = actions.as_array().ok_or("actions must be a list.")?;
+            let actions = actions
+                .iter()
+                .enumerate()
+                .map(|(i, action)| {
+                    serde_json::from_value::<intent::Intent>(action.clone())
+                        .map_err(|e| format!("Invalid entry {i} in actions. {e}"))
+                })
+                .collect::<std::result::Result<Vec<_>, _>>()?;
+            if actions.len() > 32 {
+                return Err("Use at most 32 actions.".into());
             }
-            self.checked(scope, input, |tx, _| {
-                let source = Source {
-                    tx,
-                    repo: &scope.repo,
-                    version,
-                    saved: saved.as_ref(),
-                    draft,
-                    input,
-                };
-                for request in batch.reads {
-                    let query = json!(&request);
-                    if super::protected(&query, secrets) {
-                        return Err(invalid());
+            Ok(Answer { reply, actions })
+        };
+        let text = loop {
+            let call = tokio::select! {
+                text = &mut work => break text.map_err(Problem::upstream)?,
+                call = tools.next() => call,
+            };
+            // Nothing can come of this turn once its settings changed.
+            self.checked(scope, input, |_, _| Ok(()))?;
+            let result = match call.name.as_str() {
+                "read" => {
+                    if call.input["view"] == "slack" {
+                        // Names the channels that can be linked. Without an
+                        // answer from Slack, the saved settings are still there.
+                        let _ = crate::slack::directory::load(false).await;
                     }
-                    let remaining = MAX_CONTEXT
-                        .saturating_sub(data.to_string().len() + query.to_string().len() + 1024);
-                    let workflow = matches!(
-                        request,
-                        Read::Workflow {} | Read::Draft {} | Read::Step { .. }
-                    );
-                    let item = if remaining < 512 {
-                        partial_workflow |= workflow;
-                        json!({"error":"Context limit. Use available results."})
-                    } else {
-                        let (result, cut) =
-                            bounded(source.read(&request)?, remaining.min(MAX_RESULT), secrets);
-                        partial_workflow |= cut && workflow;
+                    self.checked(scope, input, |tx, _| {
+                        let request: Read = match serde_json::from_value(call.input.clone()) {
+                            Ok(request) => request,
+                            Err(e) => return Ok(Err(format!("Invalid read. {e}"))),
+                        };
+                        if super::protected(&call.input, secrets) {
+                            return Err(invalid());
+                        }
+                        let source = Source {
+                            tx,
+                            repo: &scope.repo,
+                            version,
+                            saved: saved.as_ref(),
+                            draft,
+                            input,
+                        };
+                        let (result, cut) = bounded(source.read(&request)?, MAX_RESULT, secrets);
+                        partial_workflow |= cut
+                            && matches!(
+                                request,
+                                Read::Workflow {} | Read::Draft {} | Read::Step { .. }
+                            );
                         read_diagnostics |= matches!(
                             request,
                             Read::Run { .. }
@@ -590,15 +500,55 @@ impl Turn<'_> {
                                 | Read::Requests { .. }
                                 | Read::Request { .. }
                         );
-                        json!({"request":query,"data":result})
-                    };
-                    data["results"].as_array_mut().unwrap().push(item);
+                        Ok(Ok(result.to_string()))
+                    })
                 }
-                Ok(())
-            })?;
-            round += 1;
+                "propose" => {
+                    let actions = call.input["actions"].clone();
+                    match answer(String::new(), &actions) {
+                        Err(reason) => Ok(Err(reason)),
+                        Ok(_) if partial_workflow && replaces(&actions) => Ok(Err(PARTIAL.into())),
+                        // The rehearsal leaves nothing behind.
+                        Ok(plan) => rehearsal.run(plan, read_diagnostics).await.map(|outcome| {
+                            proposed = actions;
+                            Ok(if outcome.plan.is_some() || outcome.local_display {
+                                "Accepted. The operator sees this plan next to your last message and decides. Nothing is changed yet.".to_owned()
+                            } else {
+                                format!("Not ready. {}", outcome.reply.trim())
+                            })
+                        }),
+                    }
+                }
+                other => Ok(Err(format!("There is no tool {other}."))),
+            };
+            // The agent can correct a refused call.
+            let result = result.unwrap_or_else(|problem| Err(problem.to_string()));
+            call.answer(result.map_err(|reason| clip(&mask(&reason, secrets), 2000)));
+        };
+        self.checked(scope, input, |_, _| Ok(()))?;
+        let mut reply = clip(text.trim(), 16_000);
+        if reply.is_empty() {
+            reply = "Please review this suggestion.".into();
         }
+        rehearsal
+            .run(
+                answer(reply, &proposed).map_err(Problem::invalid)?,
+                read_diagnostics,
+            )
+            .await
     }
+}
+
+/// How long Assistant may work on one message.
+const TIME: u64 = 1500;
+const TOOLS: &str = include_str!("tools.json");
+const PARTIAL: &str = "You only received part of the workflow or draft because it is too long. Do not replace the whole workflow. Edit specific steps instead.";
+fn replaces(actions: &Value) -> bool {
+    actions
+        .as_array()
+        .into_iter()
+        .flatten()
+        .any(|a| a["kind"] == "workflow")
 }
 
 // Initial context is a map of the current graph, not its scripts and prompts.
@@ -731,21 +681,20 @@ impl Source<'_, '_> {
         match request {
             Read::Overview {} if project => {
                 let mut status = tx.query_row(
-                    "SELECT coalesce(a.enabled,0),p.publish,coalesce(l.maximum,3),r.state,
+                    "SELECT coalesce(a.enabled,0),p.publish,(SELECT computer FROM project_computers WHERE repo=p.repo),
                             (SELECT count(*) FROM runs WHERE repo=p.repo AND state='Blocked'),
                             (SELECT count(*) FROM runs WHERE repo=p.repo AND state='Queued'),
                             (SELECT count(*) FROM problems WHERE repo=p.repo),d.paths,
                             (SELECT excluded FROM scopes WHERE repo=p.repo ORDER BY revision DESC LIMIT 1)
-                       FROM projects p LEFT JOIN policies a USING(repo) LEFT JOIN limits l USING(repo)
-                       LEFT JOIN runners r USING(repo) LEFT JOIN draft_policy d USING(repo) WHERE p.repo=?",
+                       FROM projects p LEFT JOIN policies a USING(repo) LEFT JOIN draft_policy d USING(repo) WHERE p.repo=?",
                     [repo], |r| {
-                        let paths = r.get::<_, Option<String>>(7)?.map(|s| serde_json::from_str::<Vec<String>>(&s))
+                        let paths = r.get::<_, Option<String>>(6)?.map(|s| serde_json::from_str::<Vec<String>>(&s))
                             .transpose().map_err(|_| rusqlite::Error::InvalidQuery)?;
-                        let excluded = r.get::<_,Option<String>>(8)?.unwrap_or_default();
+                        let excluded = r.get::<_,Option<String>>(7)?.unwrap_or_default();
                         Ok(json!({
                             "watch":r.get::<_,bool>(0)?, "publish":r.get::<_,bool>(1)?,
-                            "runnerLimit":r.get::<_,i64>(2)?, "runner":r.get::<_,Option<String>>(3)?,
-                            "blocked":r.get::<_,i64>(4)?, "queued":r.get::<_,i64>(5)?, "problems":r.get::<_,i64>(6)?,
+                            "computerChosen":r.get::<_,Option<String>>(2)?.is_some(),
+                            "blocked":r.get::<_,i64>(3)?, "queued":r.get::<_,i64>(4)?, "problems":r.get::<_,i64>(5)?,
                             "draftAll":paths.is_none(), "draftPaths":paths,
                             "excludedDevelopers":excluded.split(',').filter(|s| !s.is_empty()).collect::<Vec<_>>(),
                         }))
@@ -754,18 +703,15 @@ impl Source<'_, '_> {
                 // Null means that no agent has prepared this project yet.
                 status["environment"] = tx
                     .query_row(
-                        "SELECT setup,test,docker FROM environments WHERE repo=?",
+                        "SELECT test FROM environments WHERE repo=?",
                         [repo],
                         |r| {
-                            Ok(json!({"setup":r.get::<_, String>(0)?,"check":r.get::<_, String>(1)?,
-                                "docker":r.get::<_, bool>(2)?}))
+                            Ok(json!({"check":r.get::<_, String>(0)?}))
                         },
                     )
                     .optional()?
                     .unwrap_or_default();
-                status["codingSignIn"] =
-                    json!(crate::review::setting(crate::connections::CLAUDE_TOKEN).is_some());
-                status["macAccount"] = json!(crate::workflow::local_watch::active(tx, repo)?);
+                status["computers"] = json!(crate::computers::connected().len());
                 status["autoPublish"] = json!(projects::publishes_drafts(tx, repo)?);
                 status["branchPush"] = json!(projects::push_mode(tx, repo)?);
                 status["actionsFiles"] = json!(projects::allows_automation(tx, repo)?);
@@ -822,6 +768,8 @@ impl Source<'_, '_> {
                 let step = serde_json::from_str(&body).map_err(|_| invalid())?;
                 Ok(json!({"name":name,"version":version,"step":step_data(tx, &step, true)?}))
             }
+            Read::Templates {} => Ok(crate::templates::names()),
+            Read::Template { name } => Ok(crate::templates::show(name)),
             Read::Runs { offset } if project => list(
                 "SELECT json_object('id',r.id,'number',iif(r.number<0,NULL,r.number),'slackRequest',iif(r.number<0,-r.number,NULL),'state',r.state,'workflow',b.workflow,'step',b.step)
                    FROM runs r LEFT JOIN bindings b ON b.run=r.id WHERE r.repo=?1 ORDER BY r.id DESC LIMIT 21 OFFSET ?2", *offset),

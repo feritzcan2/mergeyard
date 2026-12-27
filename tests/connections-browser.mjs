@@ -42,7 +42,7 @@ test("Connections — one row per service, forms open in place and removals expl
         .sort(),
     );
   await region.waitFor();
-  assert.equal(await region.getByRole("listitem").count(), 2);
+  assert.equal(await region.getByRole("listitem").count(), 1);
   assert.equal(await region.locator("input").count(), 0);
   await row("New Relic").getByText("Managed by server environment").waitFor();
   assert.equal(await row("New Relic").getByRole("button").count(), 1);
@@ -53,41 +53,15 @@ test("Connections — one row per service, forms open in place and removals expl
   // A rejected key is explained in the form and not saved.
   const save = (name) =>
     row(name).getByRole("button", { name: "Save and check" }).click();
-  await button("Connect · Anthropic API").click();
-  await page.getByLabel("API key", { exact: true }).fill("bad-key");
-  await save("Anthropic API");
-  await page.getByText("Anthropic rejected the API key").waitFor();
-  assert.deepEqual(await stored(), ["MERGEYARD_NEW_RELIC_KEY"]);
-
-  // The first key brings the model list, and the form waits for a choice.
-  await page.getByLabel("API key", { exact: true }).fill("test-key");
-  await save("Anthropic API");
-  await page.getByText("Key saved. Choose a default model.").waitFor();
-  await page.getByLabel("Default model").selectOption("model-1");
-  const toggle = await button("Manage · Anthropic API").boundingBox();
-  const form = await row("Anthropic API").locator("form").boundingBox();
-  assert(form.y >= toggle.y + toggle.height, "The form opens below its row");
-  await page.screenshot({ path: "target/connections-form.png" });
-  await save("Anthropic API");
-  await page.getByText("Default model · model-1").waitFor();
-  await page.waitForFunction(
-    () =>
-      document.activeElement?.getAttribute("aria-label") ===
-      "Manage · Anthropic API",
-  );
-  // Reopening lists the models for the saved key.
-  await button("Manage · Anthropic API").click();
-  await row("Anthropic API").getByRole("combobox").waitFor();
-  assert.equal(
-    await page.getByLabel("API key", { exact: true }).inputValue(),
-    "",
-  );
-  await page.getByLabel("Default model").selectOption("");
-  await save("Anthropic API");
-  await row("Anthropic API").getByText("No default model").waitFor();
-
   // GitHub has a page of its own, which starts with the open form.
   await button("GitHub").click();
+  mock.revoked = true;
+  await page.getByLabel("Read-only token").fill("bad");
+  await save("GitHub");
+  await row("GitHub").getByRole("alert").waitFor();
+  assert.deepEqual(await stored(), ["MERGEYARD_NEW_RELIC_KEY"]);
+  mock.revoked = false;
+  await page.screenshot({ path: "target/connections-form.png" });
   await page.getByLabel("Read-only token").fill("read");
   await page.getByLabel("Publication token (optional)").fill("write");
   mock.down = true;

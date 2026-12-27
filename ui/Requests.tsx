@@ -1,5 +1,3 @@
-import { useState } from "react";
-import { describeAgentModel, type PersonalAccount } from "./ModelChoice";
 import { count } from "./ServerConnections";
 import { Empty } from "./Shell";
 
@@ -14,23 +12,7 @@ export type Link = {
   respond: number;
   /** The agent may read the project's code before it answers. */
   code: number;
-  /** A subscription that `owner`, a device, lent to this channel. */
-  provider: "claude" | "codex" | null;
-  model: string | null;
-  owner: string | null;
-  /** The sign-in it was lent has ended since. */
-  lapsed?: boolean;
 };
-/** Which model replies in a channel. Empty when none is connected. */
-export const replier = (link: Link, server?: string) =>
-  link.provider
-    ? describeAgentModel({
-        provider: link.provider,
-        model: link.model ?? "default",
-      })
-    : server
-      ? describeAgentModel({ model: server })
-      : "";
 export type Intake = {
   names?: { id: string; name: string }[];
   slack?: { team: string; state: string }[];
@@ -76,81 +58,6 @@ export function plain(text: string, name: ReturnType<typeof slackNames>) {
     .replace(/&gt;/g, ">")
     .replace(/&amp;/g, "&")
     .trim();
-}
-type Send = (
-  path: string,
-  body: unknown,
-  done: () => void,
-  conflict: undefined,
-  failed: (reason: string) => void,
-) => void;
-/**
- * A new sign-in never takes over a channel by itself, because everyone who can
- * ask there uses it. One decision lends it and continues what had stopped.
- */
-export function Lapsed({
-  links,
-  names,
-  device,
-  busy,
-  send,
-}: {
-  links: Link[];
-  names: Intake["names"];
-  device: string;
-  busy: boolean;
-  send: Send;
-}) {
-  const [error, setError] = useState("");
-  const ended = links.filter((l) => l.enabled && l.respond && l.lapsed);
-  const name = slackNames(names);
-  async function renew(link: Link) {
-    setError("");
-    const accounts: PersonalAccount[] = await fetch("/api/v1/subscriptions")
-      .then(async (r) => (r.ok ? (await r.json()).accounts : []))
-      .catch(() => []);
-    const account = accounts.find((a) => a.provider === link.provider);
-    if (account?.state !== "connected" || !account.identity)
-      return setError("Sign in under Accounts on this Mac first.");
-    const { provider, identity } = account;
-    send(
-      "slack/links/account",
-      {
-        team: link.team,
-        channel: link.channel,
-        agent: { provider, identity, model: link.model ?? "default" },
-      },
-      () => {},
-      undefined,
-      setError,
-    );
-  }
-  return ended.map((link) => {
-    const channel = name.channel(link.channel);
-    const own = link.owner === device;
-    return (
-      <div className="slackNote" role="status" key={link.team + link.channel}>
-        <span>
-          The agent cannot reply in {channel}, because the{" "}
-          {link.provider === "codex" ? "ChatGPT" : "Claude"} sign-in it used has
-          ended.{" "}
-          {own
-            ? "Everyone who can ask there will use the current one and its limits."
-            : "The administrator who lent it can renew it, or choose another model under Configuration."}
-          {error && <b role="alert"> {error}</b>}
-        </span>
-        {own && (
-          <button
-            className="primary"
-            disabled={busy}
-            onClick={() => void renew(link)}
-          >
-            Use current sign-in
-          </button>
-        )}
-      </div>
-    );
-  });
 }
 type Props = Intake & {
   /** Why a request or its work does not continue. */

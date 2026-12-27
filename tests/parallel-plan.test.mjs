@@ -1,3 +1,4 @@
+import { commit } from "./fixture.mjs";
 import test from "node:test";
 import assert from "node:assert/strict";
 import { setTimeout as delay } from "node:timers/promises";
@@ -128,7 +129,8 @@ test("P25 · one Assistant message resolves a shared parallel risk check and its
   assert.equal(actor.name, agent.name);
   assert.deepEqual(actor.agent, {
     ...agent.fields,
-    model: "fixture",
+    provider: "claude",
+    model: "default",
     draftPaths: [],
   });
   assert.equal(shared.name, subflow.name);
@@ -266,7 +268,7 @@ test("P25 · manual trials use all three results and route on numeric risk indep
         draft: false,
         title: "Handle refunds",
         changed_files: 1,
-        head: { sha: "abc", repo: { full_name: repo } },
+        head: { sha: commit("abc"), repo: { full_name: repo } },
         base: { sha: "def", ref: "main" },
       };
       res.end(
@@ -298,7 +300,6 @@ test("P25 · manual trials use all three results and route on numeric risk indep
         number: 8,
         version: 1,
         key: crypto.randomUUID(),
-        accounts: [],
       },
       200,
     );
@@ -316,7 +317,9 @@ test("P25 · manual trials use all three results and route on numeric risk indep
     assert.equal(byStep.check__high?.state, "Done", JSON.stringify(runs));
     assert.equal(runs.length, risk === 7 ? 7 : 6);
     assert.ok(
-      runs.every((r) => r.version === 1 && r.sha === "abc" && !r.automatic),
+      runs.every(
+        (r) => r.version === 1 && r.sha === commit("abc") && !r.automatic,
+      ),
     );
     assert.equal(byStep.check__summary.joinedFork, id);
     assert.deepEqual(byStep.check__summary.data, { risk });

@@ -213,13 +213,6 @@
 .autoReview p[role="alert"] {
   color: var(--warn);
 }
-.autoReview .dailyStarts {
-  display: flex;
-  align-items: center;
-  flex-wrap: wrap;
-  gap: 8px;
-  margin: 12px 0;
-}
 .autoReview .autoActions {
   display: flex;
   flex-wrap: wrap;
@@ -254,24 +247,4 @@
   .settings .autoReview {
     margin-left: 0;
   }
-}
-
-.retired {
-  padding: 12px var(--gutter);
-}
-.retired p {
-  margin: 0;
-}
-.retired ul {
-  margin: 8px 0 0;
-  padding: 0;
-  list-style: none;
-}
-.retired li {
-  display: flex;
-  align-items: center;
-  flex-wrap: wrap;
-  gap: 4px 12px;
-  padding: 5px 0;
-  overflow-wrap: anywhere;
 }

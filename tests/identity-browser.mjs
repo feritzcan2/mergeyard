@@ -382,7 +382,7 @@ async function verify(t, webview) {
     assert.equal(result.state, "Done", result.result);
     const call = api.requests.at(-1);
     assert.ok(call.system.includes("Expertise: " + role + "\nTask: " + task));
-    assert.equal(call.model, "fixture");
+    assert.equal(call.model, "default");
   }
   assert.equal(api.requests.length, 6);
   assert.equal((await api.snapshot()).runs.length, 3);

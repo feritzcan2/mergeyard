@@ -1,5 +1,4 @@
 pub(crate) mod brief;
-mod code;
 pub(crate) mod directory;
 pub(crate) mod edit;
 mod history;
@@ -12,7 +11,6 @@ use crate::{
     connections::setting,
     review::endpoint,
     store::Store,
-    subscriptions::{Binding, Choice},
 };
 use axum::{Json, extract::State, http::StatusCode};
 use futures_util::{SinkExt, StreamExt};
@@ -35,14 +33,12 @@ pub struct Link {
     enabled: bool,
     #[serde(default)]
     respond: bool,
-    /// The agent may look up files of the project before it answers.
+    /// The agent gets a copy of the project's default branch.
     #[serde(default)]
     code: bool,
     /// The administrator agreed that the bot joins this public channel.
     #[serde(default)]
     join: bool,
-    /// A personal account on this Mac that answers instead of the server API.
-    agent: Option<Choice>,
 }
 fn valid_id(id: &str, prefix: &str) -> bool {
     (2..=32).contains(&id.len())
@@ -135,25 +131,15 @@ impl Check {
     }
 }
 const TAKEN: &str = "This channel is linked to another project. Remove it there first.";
-pub async fn link(
-    State(app): State<App>,
-    axum::Extension(actor): axum::Extension<crate::Access>,
-    Json(mut data): Json<Link>,
-) -> changes::Result<StatusCode> {
+pub async fn link(State(app): State<App>, Json(data): Json<Link>) -> changes::Result<StatusCode> {
     data.validate()?;
-    let grant = data
-        .agent
-        .take()
-        .filter(|_| data.respond)
-        .map(|choice| choice.bind(&app, &actor))
-        .transpose()?;
     let names = match data.check() {
         Some(check) => check.run().await?,
         None => Vec::new(),
     };
     let mut conn = app.db.0.lock().unwrap();
     let tx = conn.transaction()?;
-    if !configure(&tx, &data, grant.as_ref())? {
+    if !configure(&tx, &data)? {
         return Err(Problem::conflict(TAKEN));
     }
     directory::remember(&tx, &names)?;
@@ -185,7 +171,6 @@ fn forget_channel(tx: &rusqlite::Transaction<'_>, team: &str, channel: &str) -> 
     let key = params![team, channel];
     tx.execute("DELETE FROM responders WHERE team=? AND channel=?", key)?;
     tx.execute("DELETE FROM slack_code WHERE team=? AND channel=?", key)?;
-    Binding::lend(None, tx, team, channel)?;
     tx.execute(
         "DELETE FROM problems WHERE code='slack-history-'||?2
          AND repo=(SELECT repo FROM slack_links WHERE team=?1 AND channel=?2)",
@@ -195,14 +180,13 @@ fn forget_channel(tx: &rusqlite::Transaction<'_>, team: &str, channel: &str) -> 
     sync_problems(tx)?;
     Ok(found)
 }
-/// Without replies the agent has neither an account nor access to code.
-fn configure(tx: &rusqlite::Transaction<'_>, d: &Link, grant: Option<&Binding>) -> Db<bool> {
+/// Without replies the agent has no access to code.
+fn configure(tx: &rusqlite::Transaction<'_>, d: &Link) -> Db<bool> {
     if tx.execute("INSERT INTO slack_links(repo,team,channel,requesters,approvers,prompt,enabled)
         SELECT repo,?2,?3,?4,?5,?6,?7 FROM projects WHERE repo=?1
         ON CONFLICT(team,channel) DO UPDATE SET requesters=excluded.requesters,approvers=excluded.approvers,prompt=excluded.prompt,oldest=CASE WHEN slack_links.enabled=0 THEN unixepoch() ELSE slack_links.oldest END,enabled=excluded.enabled WHERE slack_links.repo=excluded.repo",
         params![d.repo,d.team,d.channel,d.requesters,d.approvers,d.prompt,d.enabled])?!=1{return Ok(false)}
     let key = params![d.team, d.channel];
-    Binding::lend(grant.filter(|_| d.respond), tx, &d.team, &d.channel)?;
     tx.execute(
         if d.respond && d.code {
             "INSERT OR IGNORE INTO slack_code(team,channel) VALUES(?,?)"

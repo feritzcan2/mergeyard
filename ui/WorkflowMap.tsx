@@ -9,7 +9,7 @@ import {
 import type { Graph, Step } from "./Workflow";
 import { settledAt, type Lane } from "./RequestLane";
 import { executions, subject, type RunLink } from "./RunChain";
-import { describeAgentModel } from "./ModelChoice";
+import { describeAgentModel } from "./model";
 import "./workflow-map.css";
 
 export function mergeTriggers(graph: Graph) {
@@ -165,7 +165,7 @@ function Owner({
           ) : kind === "write" ? (
             <i
               className="write"
-              title="Runs in the project VM. Pushes nothing."
+              title="Runs on the project’s computer. Pushes nothing."
             >
               Write
             </i>

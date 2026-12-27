@@ -1,8 +1,8 @@
-import { server, serverWithModels, approveDefinition } from "./fixture.mjs";
+import { server, approveDefinition, commit } from "./fixture.mjs";
 import { test } from "node:test";
 import assert from "node:assert/strict";
 test("P21A — identities have scoped draft permissions and stable IDs across edits", async (t) => {
-  const api = await serverWithModels(t);
+  const api = await server(t);
   const cookie = (await api.post("/api/v1/pair", { code: api.code })).headers
     .get("set-cookie")
     .split(";")[0];
@@ -24,7 +24,7 @@ test("P21A — identities have scoped draft permissions and stable IDs across ed
       status,
     );
   const create = { name, agent, version: 0 };
-  await put({ ...create, agent: { ...agent, model: "unavailable" } }, 502);
+  await put({ ...create, agent: { ...agent, provider: "codex" } }, 400);
   assert.deepEqual(await list(), []);
   for (const path of ["../", "/", "src", "src//", "src/.git/", "src/../"])
     await put({ ...create, agent: { ...agent, draftPaths: [path] } }, 400);
@@ -32,7 +32,7 @@ test("P21A — identities have scoped draft permissions and stable IDs across ed
   await put(create);
   await put(create, 409);
   const [{ id, body }] = await list();
-  assert.deepEqual(JSON.parse(body), agent);
+  assert.deepEqual(JSON.parse(body), { provider: "claude", ...agent });
   const change = { id, name, version: 1, agent: { ...agent, draftPaths: [] } };
   await put(change);
   await put(change, 409);
@@ -66,6 +66,7 @@ test("P21B — shared edits atomically refresh two current graphs and preserve t
       return send({ type: "model", id: "second" });
     if (req.url === "/v1/messages") {
       let raw = "";
+      req.setEncoding("utf8");
       for await (const buf of req) raw += buf;
       calls.push(JSON.parse(raw));
       if (calls.length === 1) await new Promise((r) => (release = r));
@@ -80,7 +81,10 @@ test("P21B — shared edits atomically refresh two current graphs and preserve t
         : {
             title: "PR",
             state: "open",
-            head: { sha: "one" },
+            head: {
+              sha: commit("one"),
+              repo: { full_name: /repos\/([^/]+\/[^/]+)/.exec(req.url)[1] },
+            },
             base: { sha: "base" },
             changed_files: 1,
           },
@@ -94,8 +98,7 @@ test("P21B — shared edits atomically refresh two current graphs and preserve t
   });
   const api = await server(t, {
     MERGEYARD_FIXTURE_URL: "http://127.0.0.1:" + mock.address().port,
-    MERGEYARD_ANTHROPIC_KEY: "fixture",
-    MERGEYARD_MODEL: "fallback",
+    MERGEYARD_NEW_RELIC_KEY: "fixture",
   });
   const cookie = (await api.post("/api/v1/pair", { code: api.code })).headers
     .get("set-cookie")
@@ -176,15 +179,10 @@ test("P21B — shared edits atomically refresh two current graphs and preserve t
         key: "shared-trial-key-" + version,
         version,
         step: "check",
-        approve: false,
+        approve: true,
       },
       200,
     );
-  await post(
-    "agents",
-    { id, name, version: 1, agent: { ...agent, model: "unavailable" } },
-    502,
-  );
   const preview = await (
     await api.post("/api/v1/workflows/preview", { repo: "org/a", step }, cookie)
   ).json();
@@ -249,7 +247,7 @@ test("P21B — shared edits atomically refresh two current graphs and preserve t
 });
 
 test("P21B — local targets stay local when shared settings change", async (t) => {
-  const api = await serverWithModels(t);
+  const api = await server(t);
   const cookie = (await api.post("/api/v1/pair", { code: api.code })).headers
     .get("set-cookie")
     .split(";")[0];
@@ -300,7 +298,7 @@ test("P21B — local targets stay local when shared settings change", async (t) 
 });
 
 test("P21C — draft scope is the intersection of project, identity and selected file", async (t) => {
-  const api = await serverWithModels(t);
+  const api = await server(t);
   const cookie = (await api.post("/api/v1/pair", { code: api.code })).headers
     .get("set-cookie")
     .split(";")[0];
@@ -367,7 +365,10 @@ test("P21C — draft scope is the intersection of project, identity and selected
   const [p] = (await snapshot()).projects;
   assert.equal(p.draftVersion, 1);
   assert.deepEqual(JSON.parse(p.draftPaths), ["src/code/", "docs/"]);
-  assert.deepEqual(JSON.parse(p.graph).steps[0].identity.config, agent);
+  assert.deepEqual(JSON.parse(p.graph).steps[0].identity.config, {
+    provider: "claude",
+    ...agent,
+  });
   await policy(1, []);
   for (const number of [10, 11, 12])
     await post(
@@ -401,7 +402,7 @@ test("P21C — draft scope is the intersection of project, identity and selected
 });
 
 test("a full repository agent needs no path, and project settings still decide", async (t) => {
-  const api = await serverWithModels(t);
+  const api = await server(t);
   const cookie = (await api.post("/api/v1/pair", { code: api.code })).headers
     .get("set-cookie")
     .split(";")[0];
@@ -480,7 +481,9 @@ test("a full repository agent needs no path, and project settings still decide",
 });
 
 test("P21C — one agent supplies four task prompts, credentials never appear in preview", async (t) => {
-  const api = await serverWithModels(t);
+  const api = await server(t, {
+    MERGEYARD_NEW_RELIC_KEY: "fixture-private-value",
+  });
   const cookie = (await api.post("/api/v1/pair", { code: api.code })).headers
     .get("set-cookie")
     .split(";")[0];
@@ -555,7 +558,7 @@ test("P21C — one agent supplies four task prompts, credentials never appear in
           (step.path ? "\nOnly file you may submit: " + step.path : ""),
       ),
     );
-    assert.equal(/run_command/.test(view.system), !!step.path);
+    assert.equal(/Handing in your work/.test(view.system), !!step.path);
     if (step.path) assert(JSON.parse(view.content).pullRequest);
     else assert.match(view.content, /PR diff/);
   }

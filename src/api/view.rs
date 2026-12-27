@@ -89,9 +89,6 @@ pub(crate) fn dashboard(
         for &(name, sql) in ADMIN {
             if include(name) {
                 result[name] = rows(db, sql, [])?;
-                if name == "links" {
-                    lapsed(db, &mut result[name])?;
-                }
             }
         }
         if include("connections") {
@@ -100,7 +97,9 @@ pub(crate) fn dashboard(
             result["connectionChecks"] = crate::connections::check::results();
         }
         // A manual refresh without a database change still refreshes host health.
+        // Whether a computer is online is part of the server's state.
         if include("server")
+            || include("computers")
             || include("problems")
             || !changes.runs.is_empty()
             || since == Some(cursor)
@@ -122,9 +121,7 @@ pub(crate) fn dashboard(
     // Linking a channel gives the workflow its first steps.
     if include("projects") || include("links") {
         result["projects"] = rows(db, PROJECTS, [viewer])?;
-        let trusted = crate::review::setting("MERGEYARD_TRUSTED_DOCKER_REPO");
         for project in result["projects"].as_array_mut().unwrap() {
-            project["docker"] = json!(trusted.as_deref() == project["repo"].as_str());
             if let Some(graph) = crate::workflow::requests::shown(db, project)? {
                 project["graph"] = json!(graph);
             }
@@ -182,9 +179,8 @@ const ADMIN: &[(&str, &str)] = &[
     (
         "links",
         "SELECT l.*,EXISTS(SELECT 1 FROM responders s WHERE s.team=l.team AND s.channel=l.channel) AS respond,
-         EXISTS(SELECT 1 FROM slack_code c WHERE c.team=l.team AND c.channel=l.channel) AS code,
-            json_extract(a.choice,'$.provider') AS provider,json_extract(a.choice,'$.model') AS model,a.device AS owner
-         FROM slack_links l LEFT JOIN slack_agents a ON a.team=l.team AND a.channel=l.channel ORDER BY repo,l.channel",
+         EXISTS(SELECT 1 FROM slack_code c WHERE c.team=l.team AND c.channel=l.channel) AS code
+         FROM slack_links l ORDER BY repo,l.channel",
     ),
     (
         "requests",
@@ -198,15 +194,14 @@ const ADMIN: &[(&str, &str)] = &[
          FROM requests r ORDER BY id DESC LIMIT 100",
     ),
     (
-        "retired",
-        "SELECT repo,vm,created FROM retired ORDER BY created DESC",
+        "computers",
+        "SELECT id,name,slots,seen,info,(SELECT count(*) FROM leases WHERE computer=id) AS jobs
+         FROM computers WHERE pending=0 AND revoked IS NULL ORDER BY name",
     ),
 ];
 
 const PROJECTS: &str = "SELECT repo,publish,enabled,seeded,error,
     (SELECT name FROM project_names WHERE repo=projects.repo) AS name,
-    EXISTS(SELECT 1 FROM local_watches WHERE repo=projects.repo) AS localWatch,
-    (SELECT daily FROM local_watches WHERE repo=projects.repo) AS daily,
     (SELECT paths FROM draft_policy WHERE repo=projects.repo) AS draftPaths,
     coalesce((SELECT version FROM draft_policy WHERE repo=projects.repo),0) AS draftVersion,
     coalesce((SELECT auto_publish FROM code_policy WHERE repo=projects.repo),0) AS autoPublish,
@@ -216,14 +211,15 @@ const PROJECTS: &str = "SELECT repo,publish,enabled,seeded,error,
     (SELECT body FROM workflows WHERE repo=projects.repo ORDER BY version DESC LIMIT 1) AS graph,
     coalesce((SELECT max(revision) FROM scopes WHERE repo=projects.repo),1) AS revision,
     coalesce((SELECT excluded FROM scopes WHERE repo=projects.repo ORDER BY revision DESC LIMIT 1),'') AS excluded,
-    (SELECT json_object('setup',setup,'test',test,'docker',docker,'run',run,'updated',updated)
+    (SELECT json_object('test',test,'run',run,'updated',updated)
       FROM environments WHERE repo=projects.repo AND ?1 IS NULL) AS environment,
-    runners.state AS runner, coalesce(maximum,3) AS slots,peak
-    FROM projects LEFT JOIN limits USING(repo) LEFT JOIN policies USING(repo) LEFT JOIN runners USING(repo)
+    (SELECT computer FROM project_computers WHERE repo=projects.repo AND ?1 IS NULL) AS computer
+    FROM projects LEFT JOIN policies USING(repo)
     WHERE ?1 IS NULL OR repo=?1 ORDER BY repo";
 const PROBLEMS: &str = "SELECT p.*,(SELECT kind FROM assignments WHERE run=r.id) AS assignment,
     r.number,i.label,i.step,i.workflow AS version,
-    coalesce(i.agent,(SELECT 'prepare' FROM preparations WHERE run=r.id)) AS agent,i.push,(SELECT setup FROM commands WHERE run=r.id) AS setup,
+    coalesce(i.agent,(SELECT 'prepare' FROM preparations WHERE run=r.id)) AS agent,i.push,CASE WHEN EXISTS(SELECT 1 FROM asks WHERE run=r.id) OR EXISTS(SELECT 1 FROM preparations WHERE run=r.id)
+        OR (SELECT agent FROM step_info WHERE run_id=r.id) NOT IN ('command','dotnet') THEN NULL ELSE (SELECT setup FROM commands WHERE run=r.id) END AS setup,
     EXISTS(SELECT 1 FROM automatic WHERE run=r.id) AS automatic,
     (SELECT state FROM effects WHERE run=r.id) AS delivery
     FROM problems p LEFT JOIN runs r ON r.id=p.run LEFT JOIN step_info i ON i.run_id=p.run
@@ -233,8 +229,6 @@ const PROBLEMS: &str = "SELECT p.*,(SELECT kind FROM assignments WHERE run=r.id)
 const RUNS: &str = "SELECT id,repo,number,title,sha,state,result,created,updated,
     (SELECT data FROM step_outputs WHERE run=id AND ?1 IS NULL) AS data,
     (SELECT root FROM manual_chains WHERE run=id AND ?1 IS NULL) AS manualChain,
-    (SELECT json_extract(choice,'$.provider') FROM personal_runs WHERE run=id AND ?1 IS NULL) AS provider,
-    (SELECT json_extract(choice,'$.model') FROM personal_runs WHERE run=id AND ?1 IS NULL) AS personalModel,
     (SELECT kind FROM assignments WHERE run=id) AS assignment,
     (SELECT question FROM assignments WHERE run=id) AS question,
     (SELECT version FROM assignments WHERE run=id) AS helper_version,
@@ -254,9 +248,8 @@ const RUNS: &str = "SELECT id,repo,number,title,sha,state,result,created,updated
     (SELECT answer FROM first_trials WHERE run=id AND accepted IS NULL) AS trialAnswer,
     (SELECT digest FROM first_trials WHERE run=id AND accepted IS NULL) AS trialKey,
     (SELECT publish FROM automatic WHERE run=id) AS canPublish,
-    (SELECT memory FROM reservations WHERE run=id) AS memory,
-    (SELECT cpu FROM reservations WHERE run=id) AS cpu,
-    (SELECT setup FROM commands WHERE run=id) AS setup,
+    CASE WHEN EXISTS(SELECT 1 FROM asks WHERE run=runs.id) OR EXISTS(SELECT 1 FROM preparations WHERE run=runs.id)
+        OR (SELECT agent FROM step_info WHERE run_id=runs.id) NOT IN ('command','dotnet') THEN NULL ELSE (SELECT setup FROM commands WHERE run=runs.id) END AS setup,
     (SELECT state FROM effects WHERE run=id) AS delivery,
     EXISTS(SELECT 1 FROM automatic WHERE run=id) AS automatic
     FROM runs WHERE id IN (SELECT value FROM json_each(?2))
@@ -264,21 +257,11 @@ const RUNS: &str = "SELECT id,repo,number,title,sha,state,result,created,updated
         AND (?3 IS NULL OR repo=?3)
     ORDER BY id DESC";
 
-fn lapsed(db: &Connection, links: &mut Value) -> Result<()> {
-    for link in links.as_array_mut().into_iter().flatten() {
-        let key = |name| link[name].as_str().unwrap_or_default();
-        let lent = crate::subscriptions::Binding::lent(db, key("team"), key("channel"))?;
-        link["lapsed"] = json!(lent.is_some_and(|account| !account.valid(db)));
-    }
-    Ok(())
-}
-
 fn server(db: &Connection) -> Result<Value> {
-    let (ram, cores) = crate::platform::resources();
     let (pending, active, waiting, slots) = db.query_row(
         "SELECT count(*) FILTER(WHERE state='Queued'),
                 count(*) FILTER(WHERE state IN ('Preparing','Reviewing','Sending','Publishing')),
-                count(*) FILTER(WHERE state='Waiting'), (SELECT count(*) FROM reservations)
+                count(*) FILTER(WHERE state='Waiting'), (SELECT count(*) FROM leases)
          FROM runs WHERE state IN ('Queued','Preparing','Reviewing','Sending','Publishing','Waiting')",
         [],
         |r| Ok((r.get::<_,i64>(0)?, r.get::<_,i64>(1)?, r.get::<_,i64>(2)?, r.get::<_,i64>(3)?)),
@@ -295,8 +278,6 @@ fn server(db: &Connection) -> Result<Value> {
         .query_map([], |r| Ok((r.get::<_, String>(0)?, r.get::<_, i64>(1)?)))?
         .collect::<rusqlite::Result<std::collections::BTreeMap<_, _>>>()?;
     Ok(json!({
-        "personalModels": crate::subscriptions::Choice::supported(),
-        "runnerIssue": crate::runner::issue(),
         "draining": crate::draining(),
         "sync": sync,
         "free": crate::platform::free_mib(),
@@ -305,9 +286,7 @@ fn server(db: &Connection) -> Result<Value> {
         "version": env!("CARGO_PKG_VERSION"),
         "os": std::env::consts::OS,
         "arch": std::env::consts::ARCH,
-        "ram": ram,
-        "cores": cores,
-        "capacity": crate::runner::capacity(),
+        "online": crate::computers::connected(),
         "pending": pending,
         "active": active,
         "waiting": waiting,

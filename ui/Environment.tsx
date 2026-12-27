@@ -1,9 +1,9 @@
 import type { Run, Snapshot } from "./app";
 import { Field, Settings } from "./Field";
 
-type Saved = { setup: string; test: string; docker: number; updated: number };
+type Saved = { test: string; updated: number };
 
-/** The project's own tools and check, which Claude Code found out. */
+/** The project's own check, which Claude Code found out. */
 export function Environment({
   project: p,
   busy,
@@ -25,13 +25,13 @@ export function Environment({
       ["Queued", "Preparing"].includes(r.state),
   );
   return (
-    <Settings title="Tools and tests">
+    <Settings title="Build and tests">
       <div className="field">
         <span>Status</span>
         <output>
           {active
             ? active.state === "Queued"
-              ? "Waiting for the runner"
+              ? "Waiting for the computer"
               : "Claude Code is preparing it now"
             : saved?.test
               ? "Prepared " +
@@ -40,20 +40,13 @@ export function Environment({
         </output>
       </div>
       <p>
-        Claude Code installs what the project needs in its VM, runs the build
-        and tests, and saves the scripts that worked.
+        Claude Code finds out how the project is built and tested on its
+        computer, and saves the script that worked. Steps with{" "}
+        <code>@check</code> run it.
       </p>
-      {saved && (
-        <details>
-          <summary>Setup script</summary>
-          <pre>{saved.setup || "Nothing to install."}</pre>
-        </details>
-      )}
       {saved?.test && (
         <details>
-          <summary>
-            {saved.docker ? "Test script, uses Docker" : "Test script"}
-          </summary>
+          <summary>Test script</summary>
           <pre>{saved.test}</pre>
         </details>
       )}

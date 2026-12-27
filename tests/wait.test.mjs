@@ -133,7 +133,6 @@ test("P21 · timer survives restart, follows its original route once and never c
   assert.ok(
     due * 1000 > Date.now() + 45000 && due * 1000 <= Date.now() + 61000,
   );
-  assert.equal(sql("SELECT count(*) FROM reservations"), "0");
   assert.equal(sql("SELECT count(*) FROM first_trials"), "0");
   await post("runs/" + two.id + "/cancel", {});
   heads.set(3, pr(3, "e"));

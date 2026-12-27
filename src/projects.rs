@@ -2,7 +2,7 @@ use crate::{
     App,
     changes::Problem,
     connections::{check, setting},
-    store::{Store, Trial},
+    store::Store,
 };
 use axum::{Json, extract::State, http::StatusCode};
 use rusqlite::{OptionalExtension, params};
@@ -79,30 +79,28 @@ pub async fn save(State(app): State<App>, Json(p): Json<Project>) -> StatusCode 
     }
 }
 
-/// A new project from the setup wizard, together with its VM.
+/// A new project from the setup wizard.
 #[derive(Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct Setup {
     name: String,
     repo: String,
-    key: String,
-    approve: bool,
 }
 impl Store {
-    // One transaction: the wizard never leaves a project without its VM job.
-    fn setup_project(&self, input: Setup) -> crate::changes::Result<i64> {
+    // One transaction: the wizard never leaves a project without its name.
+    fn setup_project(&self, input: Setup) -> crate::changes::Result<()> {
         let mut db = self.0.lock().unwrap();
         let tx = db.transaction()?;
-        // A repeated request after a lost answer returns the same job.
-        if let Some(id) = tx
+        // A repeated request after a lost answer changes nothing.
+        let known = tx
             .query_row(
-                "SELECT id FROM runs JOIN commands ON run=id WHERE request=? AND repo=? AND setup",
-                params![input.key, input.repo],
-                |r| r.get(0),
+                "SELECT name FROM project_names WHERE repo=?",
+                [&input.repo],
+                |r| r.get::<_, String>(0),
             )
-            .optional()?
-        {
-            return Ok(id);
+            .optional()?;
+        if known.as_deref() == Some(input.name.trim()) {
+            return Ok(());
         }
         let project = Project {
             repo: input.repo.clone(),
@@ -118,40 +116,25 @@ impl Store {
             "INSERT INTO project_names(repo,name) VALUES(?,?)",
             params![input.repo, input.name.trim()],
         )?;
-        let job = crate::runner::Request {
-            trial: Trial {
-                repo: input.repo,
-                number: 0,
-                key: input.key,
-            },
-            setup: true,
-            approve: true,
-            docker: false,
-            rebuild: false,
-        };
-        let id = Self::command_in(&tx, job, None)?
-            .ok_or_else(|| Problem::conflict("Could not start the VM. Try again."))?;
         tx.commit()?;
-        Ok(id)
+        Ok(())
     }
 }
 pub async fn setup(
     State(app): State<App>,
     Json(input): Json<Setup>,
-) -> crate::changes::Result<Json<Value>> {
+) -> crate::changes::Result<StatusCode> {
     let name = input.name.trim();
     if name.is_empty() || name.chars().count() > 80 || name.chars().any(char::is_control) {
         return Err(Problem::invalid(
             "Enter a project name of up to 80 characters.",
         ));
     }
-    if !valid_repo(&input.repo) || !(8..=128).contains(&input.key.len()) {
+    if !valid_repo(&input.repo) {
         return Err(Problem::invalid("Choose a GitHub repository."));
     }
-    if !input.approve {
-        return Err(Problem::invalid("Confirm the VM for this project."));
-    }
-    Ok(Json(json!({"id":app.db.setup_project(input)?})))
+    app.db.setup_project(input)?;
+    Ok(StatusCode::NO_CONTENT)
 }
 
 /// The repositories that the GitHub App and the saved read-only token can list,

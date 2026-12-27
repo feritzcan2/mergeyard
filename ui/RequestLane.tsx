@@ -1,5 +1,5 @@
 import type { ReactNode } from "react";
-import { replier, slackNames, type Intake, type Link } from "./Requests";
+import { slackNames, type Intake, type Link } from "./Requests";
 import type { Graph } from "./Workflow";
 import "./request-lane.css";
 
@@ -10,8 +10,8 @@ type Tone = "ok" | "live" | "waiting" | "bad" | "";
 type Props = Pick<Intake, "links" | "requests" | "names"> & {
   repo: string;
   connected: boolean;
-  /** The server's default model, once it can be used. */
-  model?: string;
+  /** Whether the project’s computer can take work now. */
+  ready: boolean;
   open: () => void;
   settings: () => void;
 };
@@ -75,7 +75,7 @@ export function requestLane({
   requests = [],
   names,
   connected,
-  model,
+  ready,
   open,
   settings,
 }: Props): Lane | undefined {
@@ -85,7 +85,6 @@ export function requestLane({
   const active = linked.filter((l) => l.enabled);
   const shown = active.length ? active : linked;
   const replies = active.some((l) => l.respond);
-  const silent = active.some((l) => l.respond && !replier(l, model));
   const placed = requests.flatMap((r) => {
     const link =
       r.repo === repo &&
@@ -125,7 +124,8 @@ export function requestLane({
             : replies
               ? "Channel agent"
               : "Replies are off",
-        problem: at === "define" && silent ? "No model connected" : "",
+        problem:
+          at === "define" && replies && !ready ? "No computer connected" : "",
         counts: [...counts.values()],
       };
     },
@@ -161,20 +161,13 @@ export function requestLane({
             ],
             ["Task", each((l) => l.prompt)],
             [
-              "Model",
-              replies &&
-                each((l) =>
-                  l.respond
-                    ? replier(l, model) || "Not connected"
-                    : "Replies are off",
-                ),
-            ],
-            [
-              "Reads",
+              "Agent",
               each((l) =>
                 l.respond && l.code
-                  ? "Its Slack thread and this project’s code on the default branch."
-                  : "Only the messages of its Slack thread. Ask Assistant or use Slack settings to let it read this project’s code.",
+                  ? "Claude Code on the project’s computer, with its Slack thread and a copy of the default branch."
+                  : l.respond
+                    ? "Claude Code on the project’s computer, with its Slack thread. Slack settings can also give it this project’s code."
+                    : "Replies are off.",
               ),
             ],
           ],

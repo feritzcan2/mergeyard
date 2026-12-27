@@ -19,7 +19,10 @@ const read = (...views) => ({
   reads: views.map((view) => (typeof view === "string" ? { view } : view)),
 });
 function rounds(api, message, ...responses) {
-  api.responses.set(message, () => responses.shift());
+  // A refused last plan is proposed again.
+  api.responses.set(message, () =>
+    responses.length > 1 ? responses.shift() : responses[0],
+  );
 }
 async function fixture(t) {
   const api = await assistantServer(t);
@@ -60,7 +63,7 @@ test("P25 · three rounds read only requested application records, keep data unt
     flow: { entry: step.id, steps: [{ ...step, name: "Foreign gate" }] },
   });
   api.sql(`INSERT INTO runs(id,repo,number,request,state,result) VALUES
-    (90,'team/service',17,'request-key','Waiting','Recorded failure'||char(10)||'password: hidden-pwd'||char(10)||'private-model-key'),
+    (90,'team/service',17,'request-key','Waiting','Recorded failure'||char(10)||'password: hidden-pwd'||char(10)||'private-other-key'),
     (91,'other/private',42,'private-request','Waiting','Foreign result');
     INSERT INTO bindings(run,workflow,step) VALUES(90,1,'review');
     INSERT INTO problems(repo,code,run,detail) VALUES
@@ -89,16 +92,13 @@ test("P25 · three rounds read only requested application records, keep data unt
   assert.equal(result.preview, undefined);
   const data = api.requests.map(assistantData);
   assert.deepEqual(
-    data.map((x) => x.readsLeft),
-    [3, 2, 1, 0],
-  );
-  assert.deepEqual(
     data.map((x) => x.results.length),
     [0, 4, 8, 10],
   );
   assert.ok(
     api.requests.every(
-      (r) => r.system === instructions && r.messages[0].content === message,
+      (r) =>
+        r.system.startsWith(instructions) && r.messages[0].content === message,
     ),
   );
   assert.equal(data[0].selectedStep.instructions, "Proceed?");
@@ -109,7 +109,7 @@ test("P25 · three rounds read only requested application records, keep data unt
   );
   const rows = data.at(-1).results.map((r) => r.data);
   assert.equal(rows[0].problems, 1);
-  assert.equal(rows[1].items[0].provider, "server");
+  assert.equal(rows[1].items[0].provider, "claude");
   assert.equal(rows[2].items[0].name, "Shared scan");
   assert.deepEqual(
     rows[3].items.map((r) => r.id),
@@ -190,7 +190,7 @@ test("P25 · a selected pending step and its saved counterpart remain distinct t
   assert.equal(api.sql("SELECT count(*) FROM assistant_changes"), "1");
 });
 
-test("P25 · reads reject forged scopes, unsupported tools, malformed batches, mixed responses and unbounded loops", async (t) => {
+test("P25 · reads reject forged scopes, unsupported tools, and other projects", async (t) => {
   const api = await fixture(t);
   api.sql(
     "INSERT INTO runs(id,repo,number,request,state,result) VALUES(90,'other/private',42,'foreign','Waiting','Foreign result')",
@@ -206,43 +206,26 @@ test("P25 · reads reject forged scopes, unsupported tools, malformed batches, m
     read("http"),
     read("shell"),
     read("sql"),
-    read(),
-    read("runs", "runs", "runs", "runs", "runs"),
-    {
-      ...read("overview"),
-      reply: "Also do this",
-      action: { kind: "workflow", flow },
-    },
-    { ...read("overview"), actions: [{ kind: "workflow", flow }] },
-    { tool: "run", command: "unavailable" },
   ]) {
-    const count = api.requests.length;
-    api.responses.set("attempt", attempt);
-    await api.ask(repo, "attempt", 400);
-    // A wrong format gets two chances to be repaired. A valid read of
-    // something else is refused at once.
-    const valid = ["run", "projects"].includes(attempt.reads?.[0]?.view);
-    assert.equal(
-      api.requests.length,
-      count + (valid ? 1 : 3),
-      JSON.stringify(attempt),
+    api.responses.set("attempt", () =>
+      asked++ ? { reply: "Refused." } : attempt,
     );
+    let asked = 0;
+    const { reply, preview } = await api.ask(repo, "attempt");
+    assert.match(reply, /Refused/);
+    assert.equal(preview, undefined);
+    const { results } = assistantData(api.requests.at(-1));
+    assert(results.at(-1).error, JSON.stringify(results));
   }
   for (const view of ["workflow", "run", "runs", "problems"]) {
-    api.responses.set(view, read(view));
-    await api.call("assistant", { message: view }, 400);
+    let asked = 0;
+    api.responses.set(view, () =>
+      asked++ ? { reply: "Refused." } : read(view),
+    );
+    await api.call("assistant", { message: view }, 200);
+    assert(assistantData(api.requests.at(-1)).results[0].error, view);
   }
-  api.responses.set("loop", read("overview"));
-  const count = api.requests.length;
-  const error = await api.ask(repo, "loop", 400);
-  assert.match(error.error, /read limit/);
-  assert.equal(api.requests.length, count + 4);
   assert.doesNotMatch(JSON.stringify(api.requests), /Foreign result/);
-  // A rejected answer goes back to the model that wrote it, nothing else.
-  for (const request of api.requests) {
-    const { rejected, ...data } = assistantData(request);
-    assert.doesNotMatch(JSON.stringify(data), /other\/private/);
-  }
   assert.deepEqual(api.other, []);
   assert.equal(api.sql("SELECT count(*) FROM assistant_changes"), "0");
   assert.equal(api.sql("SELECT count(*) FROM workflows"), "0");
@@ -295,15 +278,15 @@ test("P25 · recent history is bounded, resettable and isolated from other devic
   await api.ask(repo, "next", 200, thread);
   assert.equal(assistantData(api.requests.at(-1)).history[0].message, marker);
   for (let i = 0; i < 6; i++) await api.ask(repo, "message " + i, 200, thread);
-  api.responses.set("failed", "invalid output");
-  await api.ask(repo, "failed", 400, thread);
+  api.responses.set("failed", 503);
+  await api.ask(repo, "failed", 502, thread);
   api.responses.set("follow-up", {
     reply:
-      "Response\nprivate-model-key\npassword: unsafe-value\n" +
+      "Response\nprivate-other-key\npassword: unsafe-value\n" +
       "人".repeat(3000),
   });
   const reply = await api.ask(repo, "follow-up", 200, thread);
-  assert.doesNotMatch(reply.reply, /private-model-key|unsafe-value/);
+  assert.doesNotMatch(reply.reply, /private-other-key|unsafe-value/);
   const history = assistantData(api.requests.at(-1)).history;
   assert.deepEqual(
     history.map((e) => e.message),
@@ -335,7 +318,8 @@ test("P25 · recent history is bounded, resettable and isolated from other devic
     { thread: fresh.thread, message: "after restart" },
     api.cookie,
   );
-  assert.equal(stale.status, 200);
+  const answer = await stale.text();
+  assert.equal(stale.status, 200, answer);
   assert.equal(
     assistantData(api.requests.at(-1)).history[0].message,
     "start over",
@@ -375,7 +359,7 @@ test("P25 · a new conversation cannot read an older conversation's draft", asyn
 test("P25 · bounded UTF-8 results redact registered secrets before clipping, including repeated large reads", async (t) => {
   const api = await fixture(t);
   api.sql(`INSERT INTO runs(id,repo,number,request,state,result) VALUES
-    (90,'team/service',17,'key','Waiting','Start'||replace(hex(zeroblob(410)),'0','測')||'private-github-key'||replace(hex(zeroblob(5000)),'0','字')||'private-model-key'||char(10)||'Last line');`);
+    (90,'team/service',17,'key','Waiting','Start'||replace(hex(zeroblob(410)),'0','測')||'private-github-key'||replace(hex(zeroblob(5000)),'0','字')||'private-other-key'||char(10)||'Last line');`);
   rounds(
     api,
     "diagnose",
@@ -392,38 +376,17 @@ test("P25 · bounded UTF-8 results redact registered secrets before clipping, in
   assert.match(text, /\[truncated\]/);
   assert.match(text, /Last line$/);
   assert.ok(Buffer.byteLength(text) <= 5000);
-  assert.doesNotMatch(JSON.stringify(data), /private-|github-key|model-key|�/);
+  assert.doesNotMatch(JSON.stringify(data), /private-|github-key|other-key|�/);
   for (const secret of [
     "api_key = hidden",
     "xoxp-value",
     "password: hidden",
     "sk-proj-secret",
-    "private-model-key",
+    "private-other-key",
   ]) {
     await api.ask(repo, secret, 400);
   }
   assert.equal(api.requests.length, 4);
-});
-
-test("P25 · escaped results still fit the overall JSON budget and oversized records are omitted", async (t) => {
-  const api = await fixture(t);
-  api.sql(
-    "INSERT INTO runs(id,repo,number,request,state,result) VALUES (10,'team/service',1,'long','Waiting','Big'||hex(zeroblob(150000))), (11,'team/service',2,'quotes','Waiting',replace(hex(zeroblob(3000)),'0',char(34)))",
-  );
-  const many = read("run", "run", "run", "run");
-  rounds(
-    api,
-    "results",
-    read({ view: "run", id: 10 }, "run", "run", "run"),
-    many,
-    many,
-    { reply: "Done." },
-  );
-  await api.call(path, { message: "results", run: 11 }, 200);
-  const data = api.requests.map(assistantData);
-  assert.equal(data[1].results[0].data.result, "[truncated]");
-  assert.equal(data.at(-1).results.length, 12);
-  assert.match(data.at(-1).results.at(-1).error, /Context limit/);
 });
 
 for (const mode of ["stop", "revoke", "settings", "discard"]) {
@@ -511,7 +474,7 @@ for (const mode of ["stop", "revoke", "settings", "discard"]) {
 const replacement = { kind: "workflow", flow };
 const lowerLimit = {
   kind: "project",
-  operation: { type: "runnerLimit", max: 2 },
+  operation: { type: "developers", add: ["dev2"] },
 };
 const diagnosticsWarning = /untrusted run or problem details/i;
 
@@ -571,7 +534,7 @@ for (const view of ["workflow", "draft"]) {
         );
         assert.match(
           error.error,
-          /part of the workflow or draft.*context limit.*specific steps/i,
+          /part of the workflow or draft.*too long.*specific steps/i,
         );
         const data = assistantData(api.requests.at(-1));
         assert.equal((map ? data[view] : data.results[0].data).truncated, true);
@@ -759,7 +722,7 @@ test("P25A · short answers can clarify a question, and never approve a pending 
       assert.match(reply.reply, /Review change/);
     }
     assert.equal(api.requests.length, count);
-    assert.equal(api.sql("select count(*) from limits"), "0");
+    assert.equal(api.sql("select count(*) from scopes where revision>1"), "0");
     assert.equal(api.sql("select count(*) from assistant_changes"), "0");
     await api.call("changes/discard", { repo, id: preview.id });
   }

@@ -36,6 +36,7 @@ test("P24B · one unavailable merge branch cannot stall its siblings, consume it
   const api = await assistantServer(t, (req, res) => {
     const { pathname, searchParams: q } = new URL(req.url, "http://local");
     assert.equal(req.method, "GET");
+    if (pathname === "/repos/" + repo) return res.writeHead(404).end();
     assert.equal(pathname, "/repos/" + repo + "/pulls");
     const which = q.get("base") ?? "open";
     polls.set(which, (polls.get(which) ?? 0) + 1);
@@ -180,6 +181,7 @@ test("P24B · adding a second trigger keeps the first cursor, removing it leaves
   const api = await assistantServer(t, (req, res) => {
     const u = new URL(req.url, "http://local");
     if (u.pathname.endsWith("/12")) return res.end(JSON.stringify(item));
+    if (u.pathname === "/repos/" + repo) return res.writeHead(404).end();
     assert.equal(u.pathname, "/repos/" + repo + "/pulls");
     res.end(
       JSON.stringify(

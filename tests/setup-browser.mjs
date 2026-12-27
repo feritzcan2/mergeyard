@@ -1,8 +1,19 @@
 // Optional browser exercise for the project setup wizard.
 import test from "node:test";
 import assert from "node:assert/strict";
+import { spawn } from "node:child_process";
+import { once } from "node:events";
+import { mkdtempSync, rmSync } from "node:fs";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
 import { chromium } from "playwright-core";
 import { setupServer } from "./setup-fixture.mjs";
+
+const binary = join(
+  process.env.CARGO_TARGET_DIR || "target",
+  "debug",
+  "mergeyard",
+);
 
 async function open(t, env) {
   const api = await setupServer(t, env);
@@ -30,9 +41,9 @@ async function open(t, env) {
   return { api, page, button, heading, fits };
 }
 
-test("Setup — the first visit starts in the wizard and ends with an active VM", async (t) => {
+test("Setup — the first visit starts in the wizard and ends with a connected computer", async (t) => {
   const { api, page, button, heading, fits } = await open(t);
-  const next = button("Continue");
+  const next = button("Create project");
   await next.click();
   await page.getByText("Enter a project name.").waitFor();
   await page.getByLabel("Project name").fill("Payments");
@@ -53,71 +64,73 @@ test("Setup — the first visit starts in the wizard and ends with an active VM"
   assert.equal(await page.getByLabel("Project name").inputValue(), "Payments");
   assert.equal(await page.locator(".setup > [role=alert]").count(), 0);
   await page.screenshot({ path: "target/setup-project.png" });
-  await next.click();
-
-  // Without an agent account there is no way on.
-  await heading("Connect an agent account").waitFor();
-  await page.getByText("Connect one account to continue.").waitFor();
-  assert(await next.isDisabled());
-  await page.screenshot({ path: "target/setup-account.png" });
-  await page.evaluate(() =>
-    fetch("/api/v1/connections", {
-      method: "POST",
-      headers: { "Content-Type": "application/json" },
-      body: JSON.stringify({ key: "MERGEYARD_ANTHROPIC_KEY", value: "k" }),
-    }),
-  );
-  await page.getByText("An agent account is connected.").waitFor();
-  await next.click();
-
-  await heading("Activate the virtual machine").waitFor();
   assert.equal(api.sql("SELECT count(*) FROM projects"), "0");
-  await page.screenshot({ path: "target/setup-vm.png" });
-  await button("Create project and activate VM").click();
-  await page.getByText("Setting up the VM…").waitFor();
-  assert(await button("Open project").isDisabled());
+  await next.click();
+
+  // The computer runs the command that the page shows.
+  await heading("Connect a computer").waitFor();
   assert.match(page.url(), /#\/setup\?project=acme%2Fpayments$/);
   await page.reload();
-  await page.getByText("Setting up the VM…").waitFor();
-  await page.screenshot({ path: "target/setup-progress.png" });
-
-  // A failed start can be repeated.
-  api.failVm();
-  await page.getByText("The VM is not active").waitFor();
+  await heading("Connect a computer").waitFor();
+  await button("Create command").click();
+  const command = page.getByLabel("Run this command in its terminal");
+  const [name, ...args] = (await command.inputValue()).split(" ");
+  assert.equal(name, "mergeyard");
+  assert.equal(args.at(-1), "acme/payments");
+  await page.screenshot({ path: "target/setup-computer.png" });
   await page.setViewportSize({ width: 390, height: 820 });
   await fits();
-  await page.screenshot({ path: "target/setup-failed-390.png" });
-  await button("Try again").click();
-  await page
-    .locator(".setupState")
-    .filter({ hasText: "The VM is not active" })
-    .waitFor();
-  for (let i = 0; i < 100; i++) {
-    if (
-      api.sql("SELECT count(*) FROM runs WHERE state='Blocked'") === "2" &&
-      api.sql("SELECT state FROM runners") !== "Busy"
-    )
-      break;
-    await page.waitForTimeout(100);
-  }
-  assert.equal(api.sql("SELECT count(*) FROM runs WHERE state='Blocked'"), "2");
-  // Only the end of a successful setup is simulated.
-  api.sql(
-    "BEGIN; UPDATE runners SET state='Stopped'; UPDATE runs SET state='Done',result='Ready' WHERE id=(SELECT max(id) FROM runs); COMMIT;",
-  );
-  await heading("Payments is ready").waitFor();
+  await page.screenshot({ path: "target/setup-computer-390.png" });
   await page.setViewportSize({ width: 1280, height: 860 });
+  const home = mkdtempSync(join(tmpdir(), "mergeyard-computer-"));
+  const start = (...args) =>
+    spawn(binary, args, {
+      env: { HOME: home, SHELL: "/bin/sh", PATH: "/usr/bin:/bin" },
+      stdio: "ignore",
+    });
+  let program = start(...args);
+  t.after(async () => {
+    program.kill();
+    rmSync(home, { recursive: true, force: true });
+  });
+  await heading("Payments is ready").waitFor();
   await page.screenshot({ path: "target/setup-ready.png" });
   await button("Open project").click();
   await heading("Payments").waitFor();
   await page.getByText("acme/payments", { exact: true }).first().waitFor();
   await page.screenshot({ path: "target/setup-opened.png" });
+
+  // Its page says what is missing there and when it is gone.
+  await button("Computers").click();
+  const list = page.getByRole("region", { name: "Computers" });
+  await list.getByText("Install claude on this computer.").waitFor();
+  await list.getByLabel(/^Jobs at once/).selectOption("5");
+  await list
+    .getByLabel(/^Jobs at once/)
+    .and(page.locator("select"))
+    .waitFor();
+  await page.screenshot({ path: "target/computers.png" });
+  program.kill();
+  await list.getByText(/^Offline/).waitFor();
+  await button("Projects").click();
+  await page.getByText(/^Work waits until MergeYard runs again/).waitFor();
+  program = start("connect");
+  await page.getByText(/^Work waits until/).waitFor({ state: "detached" });
+  assert.equal(api.sql("SELECT slots FROM computers"), "5");
+  await button("Computers").click();
+  await page.setViewportSize({ width: 390, height: 820 });
+  assert(await list.evaluate((e) => e.scrollWidth <= e.clientWidth));
+  await page.screenshot({ path: "target/computers-390.png" });
+  page.once("dialog", (dialog) => dialog.accept());
+  await list.getByRole("button", { name: /^Remove/ }).click();
+  await list.getByText("No computer is connected yet.").waitFor();
+  if (program.exitCode === null) await once(program, "exit");
+  assert.equal(program.exitCode, 1);
 });
 
 test("Setup — later projects use the same wizard, and it can be left", async (t) => {
   const { api, page, button, heading, fits } = await open(t, {
     MERGEYARD_GITHUB_TOKEN: "github-token",
-    MERGEYARD_ANTHROPIC_KEY: "k",
   });
   api.sql("INSERT INTO projects(repo) VALUES('acme/payments')");
   await page.evaluate(() =>
@@ -138,7 +151,7 @@ test("Setup — later projects use the same wizard, and it can be left", async (
   await page
     .getByLabel("Git repository")
     .fill("https://github.com/Acme/Payments");
-  await button("Continue").click();
+  await button("Create project").click();
   await page.getByText("Acme/Payments already has a project.").waitFor();
   await page.setViewportSize({ width: 390, height: 820 });
   await fits();
@@ -146,66 +159,4 @@ test("Setup — later projects use the same wizard, and it can be left", async (
   await button("Cancel").click();
   await heading("acme/lib-1").waitFor();
   assert.equal(api.sql("SELECT count(*) FROM projects"), "2");
-});
-
-test("Setup — a VM waiting for another project's VM explains why, then starts", async (t) => {
-  const { api, page, button, fits } = await open(t, {
-    MERGEYARD_ANTHROPIC_KEY: "k",
-  });
-  const add = (repo, name) =>
-    page.evaluate(
-      async (body) => {
-        const response = await fetch("/api/v1/projects/setup", {
-          method: "POST",
-          headers: { "Content-Type": "application/json" },
-          body: JSON.stringify(body),
-        });
-        if (!response.ok) throw Error(await response.text());
-      },
-      { repo, name, key: crypto.randomUUID(), approve: true },
-    );
-  const capacity = await page.evaluate(
-    async () =>
-      (await (await fetch("/api/v1/snapshot")).json()).server.capacity,
-  );
-  // Fill every place on this host. The stub keeps these VMs starting.
-  for (let i = 0; i < capacity; i++) await add("acme/busy-" + i, "Busy " + i);
-  for (let i = 0; i < 100; i++) {
-    if (
-      api.sql("SELECT count(*) FROM runners WHERE state='Busy'") ===
-      String(capacity)
-    )
-      break;
-    await page.waitForTimeout(100);
-  }
-  await add("acme/next", "Next");
-  await page.goto(api.origin + "/#/setup?project=acme%2Fnext");
-  await page.reload();
-  const state = page.locator(".setupState");
-  await state.getByText("Waiting for another project’s VM to stop").waitFor();
-  await state.getByText(/In use now: Busy 0\b.*\.$/).waitFor();
-  await state
-    .getByText(/that VM stops and this one starts by itself/)
-    .waitFor();
-  assert(await button("Open project").isDisabled());
-  await page.screenshot({ path: "target/setup-shared.png" });
-
-  // Leaving the wizard keeps two ways back to it.
-  await button("Runs").click();
-  await state.waitFor({ state: "detached" });
-  await page.screenshot({ path: "target/setup-left.png" });
-  await button("Set up Next").click();
-  await state.waitFor();
-  assert.match(page.url(), /#\/setup\?project=acme%2Fnext$/);
-  await button("Projects").click();
-  await button("Continue setup").waitFor();
-  await page.screenshot({ path: "target/setup-continue.png" });
-  await button("Continue setup").click();
-  await state.waitFor();
-  await page.setViewportSize({ width: 390, height: 820 });
-  await fits();
-  // Once the others end, this one gets its turn without any action. The stub
-  // then fails it too.
-  api.failVm();
-  await page.getByText("The VM is not active").waitFor();
 });

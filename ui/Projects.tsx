@@ -1,6 +1,7 @@
 import { useState } from "react";
-import type { Run, Snapshot } from "./app";
+import type { Snapshot } from "./app";
 import { Automation } from "./Automation";
+import { computerOf, isOnline } from "./Computers";
 import { DraftPolicy } from "./DraftPolicy";
 import { Environment } from "./Environment";
 import { Field, Settings } from "./Field";
@@ -23,27 +24,33 @@ function watching(p: Project) {
     : "Runs on new commits";
 }
 
-const runners: Record<string, string> = {
-  New: "Starting",
-  Stopped: "Idle",
-  Failed: "Failed",
-  Busy: "Running a job",
-};
-const runnerText = (p: Project) =>
-  p.runner ? (runners[p.runner] ?? p.runner) : "Not created";
+/** The computer of a project, and why its jobs cannot run there now. */
+function place(snapshot: Snapshot, p: Project) {
+  const computer = computerOf(snapshot, p.computer);
+  if (!computer)
+    return {
+      text: snapshot.computers?.length ? "Not chosen" : "Not connected",
+      bad: true,
+    };
+  const online = isOnline(snapshot, computer.id);
+  return {
+    computer,
+    text: computer.name + (online ? "" : " · Offline"),
+    bad: !online,
+  };
+}
 
 /** Every project on one line, for comparing them. */
 export function ProjectList({
-  projects,
-  problems,
+  snapshot,
   admin,
   open,
 }: {
-  projects: Project[];
-  problems: { repo: string }[];
+  snapshot: Snapshot;
   admin: boolean;
   open: (repo: string) => void;
 }) {
+  const { projects, problems } = snapshot;
   return (
     <div className="projectTable">
       <table>
@@ -51,12 +58,13 @@ export function ProjectList({
           <tr>
             <th>Project</th>
             <th>Automation</th>
-            {admin && <th>Runner</th>}
+            {admin && <th>Computer</th>}
             <th>Problems</th>
           </tr>
         </thead>
         <tbody>
           {projects.map((p) => {
+            const at = place(snapshot, p);
             const issues = problems.filter((x) => x.repo === p.repo).length;
             return (
               <tr key={p.repo}>
@@ -80,10 +88,10 @@ export function ProjectList({
                 </td>
                 {admin && (
                   <td
-                    data-label="Runner"
-                    className={p.runner === "Failed" ? "bad" : undefined}
+                    data-label="Computer"
+                    className={at.bad ? "bad" : undefined}
                   >
-                    {runnerText(p)}
+                    {at.text}
                   </td>
                 )}
                 <td className={issues ? "bad" : undefined}>{issues || ""}</td>
@@ -149,8 +157,7 @@ function SkippedAuthors({
 /** The settings of one project. */
 export function ProjectDetail({
   project: p,
-  problems,
-  runs,
+  snapshot,
   openRun,
   busy,
   send,
@@ -158,12 +165,10 @@ export function ProjectDetail({
   showRuns,
   showProblems,
   showFlow,
-  setup,
-  resume,
+  showComputers,
 }: {
   project: Project;
-  problems: number;
-  runs: Run[];
+  snapshot: Snapshot;
   openRun: (id: number) => void;
   busy: boolean;
   send: Send;
@@ -171,10 +176,11 @@ export function ProjectDetail({
   showRuns: () => void;
   showProblems: () => void;
   showFlow: (repo: string) => void;
-  setup: () => void;
-  /** Returns to the setup wizard while its VM has never been ready. */
-  resume?: () => void;
+  showComputers: () => void;
 }) {
+  const problems = snapshot.problems.filter((x) => x.repo === p.repo).length;
+  const computers = snapshot.computers ?? [];
+  const at = place(snapshot, p);
   return (
     <div className="projectSettings">
       <div className="projectBar">
@@ -195,11 +201,6 @@ export function ProjectDetail({
           </button>
         )}
         <button onClick={showRuns}>View runs</button>
-        {resume && (
-          <button className="primary" onClick={resume}>
-            Continue setup
-          </button>
-        )}
       </div>
       <Automation
         key={[p.repo, p.workflow, p.enabled, p.publish].join(":")}
@@ -210,69 +211,51 @@ export function ProjectDetail({
       >
         <SkippedAuthors key={p.revision} project={p} busy={busy} send={send} />
       </Automation>
-      <Settings title="Runner">
-        <div className="field">
-          <span>Status</span>
-          <output className={p.runner === "Failed" ? "bad" : undefined}>
-            {runnerText(p)}
-          </output>
-        </div>
-        <Field label="Environment">
-          <select
-            aria-label={"Execution environment for " + p.repo}
-            defaultValue="lima"
-          >
-            <option value="lima">Lima VM</option>
-            <optgroup label="Coming next" disabled>
-              {["Docker", "Kubernetes", "Remote Runner", "Local Process"].map(
-                (method) => (
-                  <option key={method} disabled>
-                    {method}
-                  </option>
-                ),
-              )}
-            </optgroup>
-          </select>
-        </Field>
-        {p.runner && (
-          <Field label="Parallel jobs">
+      <Settings title="Computer">
+        {computers.length > 0 && (
+          <Field label="Runs on">
             <select
-              aria-label={"Parallel jobs for " + p.repo}
-              value={p.slots}
+              aria-label={"Computer for " + p.repo}
+              disabled={busy}
+              value={at.computer?.id ?? ""}
               onChange={(e) =>
                 void send(
-                  "limit",
-                  { repo: p.repo, max: Number(e.target.value) },
+                  "projects/computer",
+                  { repo: p.repo, computer: e.target.value },
                   () => {},
                 )
               }
             >
-              <option value="3">Auto, up to 3</option>
-              <option value="2">Up to 2</option>
-              <option value="1">One at a time</option>
+              {!at.computer && <option value="">Choose a computer</option>}
+              {computers.map((c) => (
+                <option key={c.id} value={c.id}>
+                  {c.name}
+                  {isOnline(snapshot, c.id) ? "" : " · Offline"}
+                </option>
+              ))}
             </select>
           </Field>
         )}
-        {!p.runner && (
-          <p>Needed for commands, tests and code changes. Not for reviews.</p>
+        {at.bad && (
+          <p className="bad" role="status">
+            {!computers.length
+              ? "No computer is connected. Work of this project waits until one is there."
+              : !at.computer
+                ? "Work of this project waits until you choose a computer."
+                : "Work waits until MergeYard runs again on this computer."}
+          </p>
         )}
-        <button disabled={busy || p.runner === "Busy"} onClick={setup}>
-          {p.runner === "Failed"
-            ? "Rebuild runner"
-            : p.runner
-              ? "Run setup again"
-              : "Create runner"}
+        <button onClick={showComputers}>
+          {computers.length ? "Open Computers" : "Connect computer"}
         </button>
       </Settings>
-      {p.runner && (
-        <Environment
-          runs={runs}
-          openRun={openRun}
-          project={p}
-          busy={busy}
-          send={send}
-        />
-      )}
+      <Environment
+        runs={snapshot.runs}
+        openRun={openRun}
+        project={p}
+        busy={busy}
+        send={send}
+      />
       <DraftPolicy
         project={p}
         key={"drafts:" + p.draftVersion}
@@ -280,33 +263,5 @@ export function ProjectDetail({
         send={send}
       />
     </div>
-  );
-}
-
-/** Disks kept from replaced runners. Rarely needed, so they stay folded. */
-export function RetiredRunners({
-  retired,
-}: {
-  retired: NonNullable<Snapshot["retired"]>;
-}) {
-  if (!retired.length) return null;
-  return (
-    <details className="retired">
-      <summary>
-        {retired.length === 1
-          ? "1 retired VM"
-          : retired.length + " retired VMs"}
-      </summary>
-      <p>Stopped, with their disks kept for inspection.</p>
-      <ul>
-        {retired.map((v) => (
-          <li key={v.vm}>
-            <span>{v.repo}</span>
-            <code>{v.vm}</code>
-            <time>{new Date(v.created * 1000).toLocaleString()}</time>
-          </li>
-        ))}
-      </ul>
-    </details>
   );
 }

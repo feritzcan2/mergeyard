@@ -23,9 +23,7 @@ pub struct Health {
 
 impl Health {
     pub fn degraded(&self) -> bool {
-        self.failures.load(Ordering::Acquire) > 0
-            || self.db.0.is_poisoned()
-            || crate::runner::halted()
+        self.failures.load(Ordering::Acquire) > 0 || self.db.0.is_poisoned()
     }
 
     pub fn response(&self) -> (StatusCode, Json<Value>) {

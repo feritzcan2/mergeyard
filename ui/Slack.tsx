@@ -15,18 +15,7 @@ import {
   type Service,
   type Status,
 } from "./ServerConnections";
-import {
-  ModelChoice,
-  type PersonalAccount,
-  type PersonalChoice,
-} from "./ModelChoice";
-import {
-  Lapsed,
-  replier,
-  slackNames,
-  type Intake,
-  type Link,
-} from "./Requests";
+import { slackNames, type Intake, type Link } from "./Requests";
 import "./slack.css";
 
 const APP = "MERGEYARD_SLACK_APP_TOKEN";
@@ -47,16 +36,11 @@ type Directory = {
 };
 type Contact = { repo: string; login: string; team: string; member: string };
 type Props = {
-  /** This administrator's device, which owns the subscriptions it lends. */
-  device: string;
   connections: Connection[];
   checks: ConnectionChecks;
   slack?: { team: string; state: string };
   links: Link[];
   names: Intake["names"];
-  /** The server's default model, once it can be used. */
-  model?: string;
-  openConnections: () => void;
   contacts: Contact[];
   projects: { repo: string }[];
   busy: boolean;
@@ -217,13 +201,6 @@ export function SlackSettings(props: Props) {
           )}
         </div>
       )}
-      <Lapsed
-        links={links}
-        names={props.names}
-        device={props.device}
-        busy={props.busy}
-        send={props.send}
-      />
       <Channels
         {...shared}
         links={links}
@@ -378,11 +355,8 @@ type Shared = Omit<Props, "names"> & {
 };
 
 function Channels(props: Shared & { reload?: () => void }) {
-  const { links, projects, names, busy, send, reload, team, model } = props;
+  const { links, projects, names, busy, send, reload, team } = props;
   const title = useId();
-  const silent = links.filter(
-    (l) => l.enabled && l.respond && !replier(l, model),
-  );
   // "+" adds a channel. Otherwise the channel whose row is open.
   const [open, setOpen] = useState<string>();
   const [removing, setRemoving] = useState<string>();
@@ -422,17 +396,6 @@ function Channels(props: Shared & { reload?: () => void }) {
           </button>
         </div>
       </div>
-      {silent.length > 0 && (
-        <div className="slackNote" role="status">
-          <span>
-            The agent cannot reply in{" "}
-            {silent.map((l) => names.channel(l.channel)).join(", ")} yet. Edit
-            the channel to use your subscription, or add an Anthropic API key
-            and a default model in Connections.
-          </span>
-          <button onClick={props.openConnections}>Open Connections</button>
-        </div>
-      )}
       <ul role="list">
         {open === "+" && (
           <li>
@@ -462,23 +425,18 @@ function Channels(props: Shared & { reload?: () => void }) {
                 <h3>
                   {channel} <span>{link.repo}</span>
                 </h3>
-                <p
-                  className={
-                    "subsState " + (link.enabled && !link.lapsed ? "ok" : "")
-                  }
-                >
+                <p className={"subsState " + (link.enabled ? "ok" : "")}>
                   {!link.enabled
                     ? "Paused"
-                    : link.respond && link.lapsed
-                      ? "Agent cannot reply, its sign-in has ended"
-                      : link.respond
-                        ? "Agent replies in Slack"
-                        : "Records requests, no replies"}
+                    : link.respond
+                      ? "Agent replies in Slack"
+                      : "Records requests, no replies"}
                 </p>
                 {!!link.respond && (
                   <p>
-                    Model: {replier(link, model) || "Not connected"}
-                    {!!link.code && " · Reads this project’s code"}
+                    {link.code
+                      ? "Claude Code, with a copy of this project’s code"
+                      : "Claude Code, without this project’s code"}
                   </p>
                 )}
                 <p>
@@ -561,8 +519,6 @@ function ChannelForm({
   directory,
   names,
   team,
-  model,
-  device,
   busy,
   error,
   save,
@@ -578,46 +534,13 @@ function ChannelForm({
   const [approvers, setApprovers] = useState(ids(link?.approvers ?? ""));
   const [tried, setTried] = useState(false);
   const [respond, setRespond] = useState(!!link?.respond);
-  const lent = !!link?.provider && link.owner === device;
-  const [agent, setAgent] = useState<PersonalChoice>();
-  const [accounts, setAccounts] = useState<PersonalAccount[]>();
-  useEffect(() => {
-    if (!respond) return;
-    const controller = new AbortController();
-    // A server without personal subscriptions has no such address.
-    fetch("/api/v1/subscriptions", { signal: controller.signal })
-      .then(async (r) => (r.ok ? (await r.json()).accounts : []))
-      .catch(() => [])
-      .then((list: PersonalAccount[]) => {
-        if (controller.signal.aborted) return;
-        setAccounts(list);
-        if (lent && link.provider)
-          setAgent({
-            provider: link.provider,
-            model: link.model ?? "default",
-            identity:
-              list.find((a) => a.provider === link.provider)?.identity ?? "",
-          });
-      });
-    return () => controller.abort();
-  }, [respond]);
-  const usable = accounts?.some(
-    (a) =>
-      a.provider === agent?.provider &&
-      a.state === "connected" &&
-      a.identity === agent.identity,
-  );
   const gap = !chosen.length
     ? "Choose a channel."
     : !requesters.length
       ? "Choose who can ask."
       : !approvers.length
         ? "Choose who can approve."
-        : respond && !accounts
-          ? "Still loading your subscriptions. Try again."
-          : respond && agent && !usable
-            ? "Choose a connected subscription or Server API."
-            : "";
+        : "";
   const channel = directory?.channels?.items.find((c) => c.id === chosen[0]);
   const joins = !!channel && !channel.private && !channel.member;
   return (
@@ -641,10 +564,6 @@ function ChannelForm({
           enabled: data.has("enabled"),
           respond,
           code: data.has("code"),
-          agent:
-            respond && agent
-              ? { ...agent, model: agent.model.trim() || "default" }
-              : undefined,
           join: joins && data.has("enabled"),
         });
       }}
@@ -726,40 +645,14 @@ function ChannelForm({
             type="checkbox"
             defaultChecked={!link?.respond || !!link.code}
           />
-          Let the agent read this project’s code
+          Give the agent this project’s code
           <small>
-            It looks up files on the default branch before it asks or defines.
-            It cannot change code or run commands. Everyone in the channel can
-            read its replies.
+            It gets a copy of the default branch before it asks or defines. The
+            agent is Claude Code on the project’s computer, with that user’s
+            rights, whether this is on or off. Everyone in the channel can read
+            its replies, so only add people you trust to ask.
           </small>
         </label>
-      )}
-      {respond && accounts && (
-        <div className="slackModel">
-          {(accounts.length > 0 || agent) && (
-            <ModelChoice
-              accounts={accounts}
-              value={agent}
-              onChange={setAgent}
-              disabled={busy}
-              purpose="Everyone who can ask here uses this account and its limits, while MergeYard runs on this Mac"
-            />
-          )}
-          {!agent && !model && (
-            <p>
-              Server API has no Anthropic API key and default model yet
-              {accounts.some((a) => a.state === "connected")
-                ? ". Choose your subscription, or add them in Connections."
-                : ". Add them in Connections."}
-            </p>
-          )}
-          {!!link?.provider && !lent && (
-            <p>
-              Another administrator’s subscription replies now. Saving replaces
-              it with your choice here.
-            </p>
-          )}
-        </div>
       )}
       <label className="slackCheck">
         <input

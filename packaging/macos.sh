@@ -39,16 +39,6 @@ cat > "$dir/Info.plist" <<PLIST
 PLIST
 identity=${MERGEYARD_SIGN_IDENTITY:--}
 codesign --force --options runtime --sign "$identity" "$dir/MacOS/mergeyard-engine"
-lima_root=${LIMA_PREFIX:-/opt/homebrew/opt/lima}
-lima="$dir/Resources/lima"
-mkdir -p "$lima/bin" "$lima/share/lima"
-install -m 755 "$lima_root/bin/limactl" "$lima/bin/limactl"
-cp "$lima_root/LICENSE" "$lima_root/NOTICE" "$lima"
-cp "$lima_root/share/lima/lima-guestagent.Linux-aarch64.gz" "$lima/share/lima/"
-"$lima/bin/limactl" --version
-shasum -a 256 "$lima/bin/limactl" "$lima/share/lima/lima-guestagent.Linux-aarch64.gz"
-cp -R "$lima_root/share/lima/templates" "$lima/share/lima/"
-codesign --force --options runtime --entitlements packaging/lima.plist --sign "$identity" "$lima/bin/limactl"
 codesign --force --options runtime --sign "$identity" "$stage/MergeYard.app"
 codesign --verify --deep --strict "$stage/MergeYard.app"
 if [[ -e "$app" ]]; then mv "$app" "$stage/previous.app"; fi

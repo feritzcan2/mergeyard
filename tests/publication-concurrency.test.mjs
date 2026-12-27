@@ -21,6 +21,7 @@ async function fixture(t, handle, timeoutMs, env) {
     res.once("close", () => active.delete(repo));
     calls.push(repo);
     let raw = "";
+    req.setEncoding("utf8");
     for await (const part of req) raw += part;
     handle({
       repo,

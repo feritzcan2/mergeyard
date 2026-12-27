@@ -1,4 +1,4 @@
-import { acceptHeld, server, addAgent } from "./fixture.mjs";
+import { acceptHeld, server, addAgent, commit } from "./fixture.mjs";
 import test from "node:test";
 import { createServer } from "node:http";
 import assert from "node:assert/strict";
@@ -16,7 +16,7 @@ test("P03 P09 P14 — opt-in, restart after posting, cancellation and head race"
     const pr = {
       number: 1,
       user: { login: "alice" },
-      head: { sha: head, repo: { full_name: "org/repo" } },
+      head: { sha: commit(head), repo: { full_name: "org/repo" } },
       title: "PR",
       base: { sha: "main" },
       state: "open",
@@ -32,6 +32,7 @@ test("P03 P09 P14 — opt-in, restart after posting, cancellation and head race"
       return send({ type: "model", id: "fixture" });
     if (req.url === "/v1/messages") {
       let input = "";
+      req.setEncoding("utf8");
       for await (const buf of req) input += buf;
       if (pending) return;
       if (change) head = "new";
@@ -52,6 +53,7 @@ test("P03 P09 P14 — opt-in, restart after posting, cancellation and head race"
     if (req.url.includes("/reviews")) {
       if (req.method === "GET") return send(posts);
       let raw = "";
+      req.setEncoding("utf8");
       for await (const part of req) raw += part;
       if (head === "lost") {
         lost++;
@@ -75,7 +77,7 @@ test("P03 P09 P14 — opt-in, restart after posting, cancellation and head race"
         pr,
         { ...pr, number: 12, user: { login: "BOB" } },
         { ...pr, number: 13, user: null },
-        { ...pr, number: 8, head: { ...pr.head, sha: "initial" } },
+        { ...pr, number: 8, head: { ...pr.head, sha: commit("initial") } },
         { ...pr, number: 9, draft: true },
         {
           ...pr,
@@ -96,8 +98,7 @@ test("P03 P09 P14 — opt-in, restart after posting, cancellation and head race"
     MERGEYARD_FIXTURE_URL: "http://127.0.0.1:" + mock.address().port,
     MERGEYARD_GITHUB_TOKEN: "test",
 
-    MERGEYARD_ANTHROPIC_KEY: "test",
-    MERGEYARD_MODEL: "test",
+    MERGEYARD_NEW_RELIC_KEY: "test",
   });
   const pair = async () =>
     (await api.post("/api/v1/pair", { code: api.code })).headers
@@ -167,18 +168,17 @@ test("P03 P09 P14 — opt-in, restart after posting, cancellation and head race"
   cookie = await pair();
   const first = await wait((s) => s.runs[0].delivery === "Published");
   assert.equal(first.runs.length, 2);
-  assert.equal(posts[0].commit_id, "second");
+  assert.equal(posts[0].commit_id, commit("second"));
   assert.equal(posts[0].event, "COMMENT");
   assert.doesNotMatch(posts[0].body, /@|\x60\x60\x60suggestion/);
-  assert.match(posts[0].body, /not reviewed/);
   pending = true;
   head = "third";
-  const current = await wait((s) => s.runs[0].state === "Reviewing");
+  const current = await wait((s) => s.runs[0].state === "Preparing");
   assert.equal(current.runs[0].scope, 1);
   await send("projects", { repo, revision: 1, excluded: ["Bob", "CAROL"] });
   const edited = await wait((s) => s.projects[0].revision === 2);
   assert.equal(edited.runs[0].scope, 1);
-  assert.equal(edited.runs[0].state, "Reviewing");
+  assert.equal(edited.runs[0].state, "Preparing");
   assert.equal(edited.projects[0].excluded, "bob,carol");
   assert.equal(
     (
@@ -200,7 +200,9 @@ test("P03 P09 P14 — opt-in, restart after posting, cancellation and head race"
   change = false;
   await send("policy", { repo, watch: true, publish: false });
   head = "private";
-  await wait((s) => s.runs[0].sha === "private" && s.runs[0].state === "Done");
+  await wait(
+    (s) => s.runs[0].sha === commit("private") && s.runs[0].state === "Done",
+  );
   assert.equal(posts.length, 1);
   await send("policy", { repo, watch: true, publish: true });
   head = "lost";

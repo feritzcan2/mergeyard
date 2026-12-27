@@ -202,7 +202,7 @@ export function Changes({
 
 type Entry = {
   id: number;
-  kind: "command" | "root" | "docker" | "submit" | "note" | "tool";
+  kind: "command" | "submit" | "note" | "tool";
   title: string;
   body: string | null;
   ok: boolean | null;
@@ -211,8 +211,6 @@ type Entry = {
 };
 const labels = {
   command: "",
-  root: "root",
-  docker: "Docker",
   submit: "Submit",
   note: "",
   tool: "",
