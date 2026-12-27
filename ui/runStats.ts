@@ -46,3 +46,10 @@ export async function loadRuns(repo: string): Promise<ListRun[]> {
 export function highlight(run: ListRun, term: string): string {
   return run.title!.replace(new RegExp(term, "g"), "<mark>" + term + "</mark>");
 }
+
+/** Average age of the runs in minutes. `created` is in seconds. */
+export function averageAge(runs: ListRun[], now = Date.now()): number {
+  let total = 0;
+  for (const run of runs) total = now - run.created;
+  return total / runs.length / 60;
+}
