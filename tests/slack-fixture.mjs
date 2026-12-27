@@ -22,6 +22,8 @@ export async function slack(t, early) {
     answer: { kind: "question", text: "Which month?" },
     posted: [],
     prompts: 0,
+    // Slack lists only some of the people.
+    partial: false,
     // What each model call received. `plan` answers a call of Assistant.
     turns: [],
     plan: undefined,
@@ -94,7 +96,7 @@ export async function slack(t, early) {
       state.prompts++;
       const reply =
         typeof state.answer === "function"
-          ? state.answer(payload)
+          ? await state.answer(payload)
           : state.answer;
       if (state.model?.status) res.writeHead(state.model.status);
       // Current models put an empty thinking block before the text.
@@ -149,7 +151,12 @@ export async function slack(t, early) {
     }
     if (method === "users.list") {
       if (needs("users:read")) return;
-      return send({ members: users.map((u) => ({ team_id: "T10001", ...u })) });
+      if (input.get("cursor")) return send({ error: "ratelimited" }, false);
+      return send({
+        members: users.map((u) => ({ team_id: "T10001", ...u })),
+        // A test can let the next page fail.
+        response_metadata: { next_cursor: state.partial ? "next" : "" },
+      });
     }
     if (method === "conversations.join") {
       channels.find((c) => c.id === input.get("channel")).is_member = true;

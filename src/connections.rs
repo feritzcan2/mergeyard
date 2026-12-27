@@ -88,5 +88,10 @@ pub(crate) fn store(
         rusqlite::params![device, key, value.is_none()],
     )
     .map_err(std::io::Error::other)?;
+    if managed(key) {
+        // An integration can bring an agent, and take it along.
+        crate::agents::supply(db, &crate::integrations::Integration::connected())
+            .map_err(std::io::Error::other)?;
+    }
     Ok(())
 }

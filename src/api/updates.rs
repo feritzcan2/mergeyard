@@ -35,6 +35,8 @@ pub(crate) fn install(db: &Connection) -> Result<()> {
         ("defaultAgent", "default_agent", ""),
         ("profiles", "profiles", ""),
         ("contacts", "contacts", ""),
+        ("searches", "searches", ""),
+        ("helpers", "helpers", ""),
         ("slack", "slack_status", ""),
         ("links", "slack_links responders slack_code", ""),
         ("names", "slack_names", ""),

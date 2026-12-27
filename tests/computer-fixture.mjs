@@ -129,7 +129,15 @@ export async function computer(t, api) {
     const content = at < 0 ? turn.prompt : turn.prompt.slice(at + 1);
     const text = await model(turn, [{ role: "user", content }], stop);
     if (turn.tools) {
-      const reply = await use(turn, "reply", JSON.parse(text));
+      const { use: calls, ...answer } = JSON.parse(text);
+      // The model of a test can name the tools and their input itself.
+      if (calls) {
+        state.used = [];
+        for (const [name, input] of calls)
+          state.used.push(await use(turn, name, input));
+        return text;
+      }
+      const reply = await use(turn, "reply", answer);
       if (reply.failed) throw new Error(reply.text);
     }
     return text;

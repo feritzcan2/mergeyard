@@ -4,6 +4,7 @@ pub(crate) mod directory;
 pub(crate) mod edit;
 mod history;
 pub mod notify;
+pub(crate) mod people;
 pub(crate) mod progress;
 pub mod replies;
 use crate::{

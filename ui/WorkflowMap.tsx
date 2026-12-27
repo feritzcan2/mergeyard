@@ -40,6 +40,8 @@ type Props = {
   lane?: Lane;
   /** Why approved requests cannot continue to the next steps now. */
   held?: string;
+  /** The agent that finds authors in Slack who are not linked yet. */
+  finder?: string;
 };
 const paths = {
   slack: "M10 3 8 21M16 3l-2 18M4 8.5h17M3 15.5h17",
@@ -87,7 +89,16 @@ function subjectOf(s: Step) {
     : "";
 }
 
-function Owner({ step: s, who }: { step: Step; who?: string }) {
+function Owner({
+  step: s,
+  who,
+  finder,
+}: {
+  step: Step;
+  who?: string;
+  /** The agent that finds the person this message is for. */
+  finder?: string;
+}) {
   const kind = s.type;
   const hub = github(s);
   const ai = kind === "read" || kind === "write";
@@ -147,6 +158,20 @@ function Owner({ step: s, who }: { step: Step; who?: string }) {
           title={does}
         >
           {does}
+        </span>
+      )}
+      {finder && kind === "notify" && (
+        <span className="line-tools">
+          <i
+            className="finds"
+            title={
+              "If the author is not linked to a Slack account yet, " +
+              finder +
+              " looks for them first."
+            }
+          >
+            Agent finds new people
+          </i>
         </span>
       )}
       {ai && (
@@ -216,7 +241,12 @@ function Activity({
     [retrying.length, "retrying", "live"],
     [active.length, step.type === "read" ? "checking" : "running", "live"],
     [runs.filter((r) => r.state === "Queued").length, "queued", ""],
-    [runs.filter((r) => r.state === "Waiting").length, "waiting", ""],
+    // A message waits only while the agent looks for the person.
+    [
+      runs.filter((r) => r.state === "Waiting").length,
+      step.type === "notify" ? "finding the author in Slack" : "waiting",
+      step.type === "notify" ? "live" : "",
+    ],
     [runs.filter(asks).length, "need review", "waiting"],
     [runs.filter(blocked).length, "blocked", "bad"],
   ] as const;
@@ -383,6 +413,7 @@ export function WorkflowMap({
   selectRun,
   lane: channels,
   held,
+  finder,
 }: Props) {
   const mapId = useId();
   const earlier = runs.filter(
@@ -570,7 +601,11 @@ export function WorkflowMap({
                     Join · All {fork.branches?.length} branches
                   </span>
                 )}
-                <Owner step={s} who={settled?.who} />
+                <Owner
+                  step={s}
+                  who={settled?.who}
+                  finder={slack ? undefined : finder}
+                />
                 {parallel && (
                   <span className="line-join">
                     {s.branches?.length} branches

@@ -519,7 +519,8 @@
   color: var(--ok);
   background: rgba(109, 187, 140, 0.11);
 }
-.wfMap .line-tools > .hub.off {
+.wfMap .line-tools > .hub.off,
+.wfMap .line-tools > .finds {
   color: var(--dim);
   background: rgba(162, 162, 168, 0.12);
 }
