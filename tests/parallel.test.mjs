@@ -347,9 +347,9 @@ for (const action of [
   );
 }
 
-for (const oversized of [false, true]) {
+for (const conflict of [false, true]) {
   test(
-    oversized
+    conflict
       ? "P25 · a permanent nested draft failure closes the enclosing fork and its siblings"
       : "P25 · one branch may continue a pre-fork edit without duplicating it",
     async (t) => {
@@ -414,7 +414,17 @@ for (const oversized of [false, true]) {
         assert.equal(state, "Blocked");
         const edits = [
           ...drafts(id),
-          { actor, path, before, after, source: "hash" },
+          ...(conflict && step !== "prefix"
+            ? [
+                {
+                  actor,
+                  path: "src/shared.rs",
+                  mode: "100644",
+                  base: null,
+                  content: btoa(after),
+                },
+              ]
+            : [{ actor, path, before, after, source: "hash" }]),
         ];
         api.sql(`BEGIN;
         INSERT OR REPLACE INTO drafts(run,body) VALUES(${id},'${JSON.stringify(edits)}');
@@ -425,21 +435,11 @@ for (const oversized of [false, true]) {
         await api.call("runs/" + id + "/accept-trial", { sha });
       };
       await promote("prefix", "src/a.rs", "old", "middle");
-      await promote(
-        "right",
-        "src/b.rs",
-        "other",
-        oversized ? "b".repeat(33000) : "change",
-      );
-      await promote(
-        "left",
-        "src/a.rs",
-        "middle",
-        oversized ? "a".repeat(33000) : "new",
-      );
+      await promote("right", "src/b.rs", "other", "change");
+      await promote("left", "src/a.rs", "middle", "new");
       const result = await api.snapshot();
       const inner = byStep(result, "inner");
-      if (oversized) {
+      if (conflict) {
         assert.equal(inner.state, "Blocked");
         assert.ok(result.problems.some((p) => p.run === inner.id));
         assert.equal(byStep(result, "inside"), undefined);

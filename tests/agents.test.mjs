@@ -26,7 +26,7 @@ test("P21A — identities have scoped draft permissions and stable IDs across ed
   const create = { name, agent, version: 0 };
   await put({ ...create, agent: { ...agent, model: "unavailable" } }, 502);
   assert.deepEqual(await list(), []);
-  for (const path of ["../", "/", "src", "secrets/", "src/.github/", "src/../"])
+  for (const path of ["../", "/", "src", "src//", "src/.git/", "src/../"])
     await put({ ...create, agent: { ...agent, draftPaths: [path] } }, 400);
   await put({ ...create, agent: { ...agent, publish: true } }, 422);
   await put(create);
@@ -400,6 +400,85 @@ test("P21C — draft scope is the intersection of project, identity and selected
   await save(1, "tests/foo.cs", 204);
 });
 
+test("a full repository agent needs no path, and project settings still decide", async (t) => {
+  const api = await serverWithModels(t);
+  const cookie = (await api.post("/api/v1/pair", { code: api.code })).headers
+    .get("set-cookie")
+    .split(";")[0];
+  const snapshot = async () =>
+    await (
+      await fetch(api.origin + "/api/v1/snapshot", { headers: { cookie } })
+    ).json();
+  const post = async (path, data, status = 204) =>
+    assert.equal(
+      (await api.post("/api/v1/" + path, data, cookie)).status,
+      status,
+      JSON.stringify(data),
+    );
+  const repo = "org/free";
+  await post("projects", { repo });
+  const agent = { model: "fixture", expertise: "Developer", draftPaths: [] };
+  const create = (name, extra, status) =>
+    post("agents", { version: 0, name, agent: { ...agent, ...extra } }, status);
+  await create("Both", { fullRepository: true, draftPaths: ["src/"] }, 400);
+  await create(
+    "Personal",
+    { fullRepository: true, provider: "claude", model: "default" },
+    400,
+  );
+  await create("Reader", {});
+  await create("Developer", { fullRepository: true });
+  const { agents } = await snapshot();
+  const id = (name) => agents.find((a) => a.name === name).id;
+  const save = (version, step, status) =>
+    post(
+      "workflows",
+      {
+        repo,
+        version,
+        flow: {
+          entry: "w",
+          steps: [
+            {
+              id: "w",
+              name: "Build it",
+              agent: "write",
+              instructions: "Do the work",
+              ...step,
+            },
+          ],
+        },
+      },
+      status,
+    );
+  await save(0, { actor: id("Developer") }, 409);
+  const access = (version, more, status) =>
+    post(
+      "projects/drafts",
+      { repo, version, all: true, paths: [], ...more },
+      status,
+    );
+  await access(0, { autoPublish: true });
+  await save(0, { actor: id("Reader") }, 409);
+  await save(0, { actor: id("Developer"), timeLimit: 2 }, 400);
+  await save(0, { actor: id("Developer"), tokenLimit: 10 }, 400);
+  await save(0, { actor: id("Developer"), path: "a/../b" }, 400);
+  await save(0, {
+    actor: id("Developer"),
+    timeLimit: 60,
+    tokenLimit: 1000000,
+  });
+  // GitHub Actions files need their own project setting.
+  const ci = { actor: id("Developer"), path: ".github/workflows/ci.yml" };
+  await save(1, ci, 409);
+  // Omitted settings keep their value.
+  await access(1, { automation: true });
+  await save(1, ci);
+  const [p] = (await snapshot()).projects;
+  assert.deepEqual([p.autoPublish, p.automation], [1, 1]);
+  assert.equal(JSON.parse(p.graph).steps[0].path, ci.path);
+});
+
 test("P21C — one agent supplies four task prompts, credentials never appear in preview", async (t) => {
   const api = await serverWithModels(t);
   const cookie = (await api.post("/api/v1/pair", { code: api.code })).headers
@@ -472,10 +551,12 @@ test("P21C — one agent supplies four task prompts, credentials never appear in
         "Expertise: C# expert\nTask: " +
           step.instructions +
           "\nSuccess criteria: " +
-          step.criteria,
+          step.criteria +
+          (step.path ? "\nOnly file you may submit: " + step.path : ""),
       ),
     );
-    if (step.path) assert.equal(JSON.parse(view.content).path, step.path);
+    assert.equal(/run_command/.test(view.system), !!step.path);
+    if (step.path) assert(JSON.parse(view.content).pullRequest);
     else assert.match(view.content, /PR diff/);
   }
   const masked = await send(

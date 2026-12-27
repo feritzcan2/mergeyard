@@ -78,6 +78,12 @@ systemd-detect-virt"#,
         }
         Lima::run(name, args, input).await
     }
+    async fn fetch(name: &str, args: &[&str]) -> Result<(i32, String), String> {
+        if name != "probe" {
+            return Err("The test accepts only the pre-created probe.".into());
+        }
+        Lima::fetch(name, args).await
+    }
     async fn expose(name: &str, port: u16) -> Result<Self::Tunnel, String> {
         if name != "probe" {
             return Err("The test accepts only the pre-created probe.".into());

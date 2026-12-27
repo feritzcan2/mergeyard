@@ -45,7 +45,7 @@ The installer updates the binary without restarting an active service. Stop afte
 
 ## First project
 
-1. Configure a read-only GitHub token and a model in Connections. Local credential files are readable by the service account. Use a separate Slack app for each installation.
+1. Configure a read-only GitHub token and a model in Connections. **Save and check** asks the service before replacing a saved value. Local credential files are readable by the service account. Set up Slack under **Integrations → Slack**. It creates the Slack app with its permissions, then links channels and people by name. Use a separate Slack app for each installation.
 2. Add the repository under Projects and open its Workflow. Describe the trigger, steps and Yes/No destinations in Assistant. Select **Discuss this step** to focus a request. You can refine an unsaved workflow over several messages. Each message goes to your configured model. Names, the selected step and pending suggestions are resolved locally. Keep credentials out of messages.
 3. Choose **Review change** to inspect and confirm the full proposal. Shared Agent and saved step changes reach every linked workflow. Running jobs keep their original definitions. A pending suggestion stays available on that device for 30 minutes of inactivity or until the service restarts.
 4. Ask Assistant to try a step on a specific PR. Trials never advance the workflow or publish results. Commands run repository code in a VM. Use trusted repositories only. Docker jobs have root-equivalent access inside the VM.
@@ -115,6 +115,8 @@ Use a dedicated checkout with at least 12 GiB of host RAM, Lima, and either Appl
 bash tests/guest.sh
 MERGEYARD_TEST_DOCKER=1 MERGEYARD_TEST_TRUST=1 node --test tests/runner.mjs
 node --test tests/slots.mjs
+node --test tests/coder.mjs
+node --test tests/fixer.mjs
 MERGEYARD_WORKFLOW=proposal node --test tests/runner.mjs
 ```
 
@@ -139,4 +141,4 @@ The second command requires an idle Apple Silicon Mac with capacity for one 8 Gi
 
 ### Packaging
 
-On Mac use `MERGEYARD_SIGN_IDENTITY="Apple Development" bash packaging/dmg.sh` with Xcode tools and Lima installed. On Linux run `bash packaging/linux.sh` after the native release build. Artifacts are under target/release. See docs/progress.md for verification scope.
+On Mac use `MERGEYARD_SIGN_IDENTITY="Apple Development" bash packaging/dmg.sh` with Xcode tools and Lima installed. On Linux run `bash packaging/linux.sh` after the native release build. Artifacts are under target/release.

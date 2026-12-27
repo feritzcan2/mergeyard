@@ -544,7 +544,7 @@ test("P25 · Agent draft access, project draft access and a write workflow stay 
   );
   assert.match(preview.groups[1].reason, /draft/);
   assert.match(preview.groups[2].reason, /draft/);
-  assert.match(preview.groups[3].reason, /draft/);
+  assert.match(preview.groups[3].reason, /writes code/);
   const draft = preview.groups[3].items[0].change;
   const { next: agentPlan, createdProject } = await api.apply(preview, 200);
   assert.equal(createdProject, repo);

@@ -5,22 +5,34 @@ export HOME=$PWD
 export DOTNET_CLI_TELEMETRY_OPTOUT=1 DOTNET_NOLOGO=1 DOTNET_ROOT=/opt/mergeyard/dotnet
 IFS= read -r relay
 IFS= read -r script
-IFS= read -r edits
+IFS= read -r size
+head -c "$size" > "$HOME/changes.json"
 mkdir source
 cd source
 tar --exclude='*/._*' --no-same-owner --no-same-permissions -xzf - --strip-components=1
-if [[ "$edits" != '[]' ]]; then
-    CHANGES="$edits" python3 - <<'PYEDIT'
-import hashlib, json, os, pathlib, stat
-for change in json.loads(os.environ["CHANGES"]):
+if [[ "$(cat "$HOME/changes.json")" != '[]' ]]; then
+    python3 - "$HOME/changes.json" <<'PYEDIT'
+import base64, hashlib, json, pathlib, stat, sys
+for change in json.loads(pathlib.Path(sys.argv[1]).read_text("utf8")):
     parts = change["path"].split("/")
     path = pathlib.Path.cwd()
     for part in parts:
-        if not part or part.startswith("."):
+        if part in ("", ".", "..") or part.lower() == ".git":
             raise SystemExit("Invalid draft path")
         path = path / part
         if path.is_symlink():
             raise SystemExit("Refusing to edit a symbolic link")
+    if "source" not in change:
+        # A complete file. The engine pinned the same commit for both jobs.
+        if path.is_file() != (change["base"] is not None) or path.is_dir():
+            raise SystemExit("Archive source differs from the proposed file")
+        if change["content"] is None:
+            path.unlink()
+            continue
+        path.parent.mkdir(parents=True, exist_ok=True)
+        path.write_bytes(base64.b64decode(change["content"], validate=True))
+        path.chmod(0o755 if change["mode"] == "100755" else 0o644)
+        continue
     info = path.stat()
     if not stat.S_ISREG(info.st_mode) or info.st_nlink != 1 or info.st_size > 160000:
         raise SystemExit("Expected a single regular source file")
@@ -40,7 +52,6 @@ for change in json.loads(os.environ["CHANGES"]):
     path.write_bytes(source.replace(before, after, 1).encode("utf8"))
 PYEDIT
 fi
-if [[ ${2:-} == edit ]]; then exit 0; fi
 if [[ ! -d .git ]]; then
     echo 'Source archive without Git history. GitVersionEnabled=false for this test build.'
     export GitVersionEnabled=false

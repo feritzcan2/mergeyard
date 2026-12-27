@@ -1,3 +1,4 @@
+import { Markdown } from "./Markdown";
 import { useEffect, useId, useRef, useState } from "react";
 import "./project-assistant.css";
 import type { ModelSource } from "./ModelChoice";
@@ -561,7 +562,11 @@ export function ProjectAssistant({
           ) : (
             <div key={n} className={"paLine pa-" + line.from}>
               <h3>{line.from === "you" ? "You" : "Assistant"}</h3>
-              <p>{line.text}</p>
+              {line.from === "you" ? (
+                <p>{line.text}</p>
+              ) : (
+                <Markdown text={line.text} />
+              )}
             </div>
           ),
         )}

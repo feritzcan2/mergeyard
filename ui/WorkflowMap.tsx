@@ -43,6 +43,7 @@ const descriptions = {
 };
 
 const paths = {
+  slack: "M10 3 8 21M16 3l-2 18M4 8.5h17M3 15.5h17",
   open: "M6 4a2 2 0 1 1-4 0 2 2 0 0 1 4 0ZM6 18a2 2 0 1 1-4 0 2 2 0 0 1 4 0Zm14 0a2 2 0 1 1-4 0 2 2 0 0 1 4 0ZM4 6v10M18 16V9a5 5 0 0 0-5-5h-2m3-3-3 3 3 3",
   merge:
     "M7 6a2.5 2.5 0 1 1 0-5 2.5 2.5 0 0 1 0 5Zm0 16a2.5 2.5 0 1 1 0-5 2.5 2.5 0 0 1 0 5ZM7 6v11m10-7a2.5 2.5 0 1 1 0-5 2.5 2.5 0 0 1 0 5ZM17 10c0 5-10 3-10 7",
@@ -58,7 +59,7 @@ const paths = {
   check: "M2 12h5l4-8 4 16 3-8h4",
   retry: "M20 5v5h-5m5 0a8 8 0 1 0-1 7",
 };
-function Icon({ name }: { name: keyof typeof paths }) {
+export function Icon({ name }: { name: keyof typeof paths }) {
   return (
     <svg
       viewBox="0 0 24 24"
@@ -96,7 +97,9 @@ function Owner({ step: s, color }: { step: Step; color: number }) {
           " · " +
           s.condition.rules.length +
           (s.condition.rules.length === 1 ? " rule" : " rules")
-        : descriptions[kind];
+        : s.pushToBranch
+          ? "Push to PR branch"
+          : descriptions[kind];
   return (
     <>
       <span className="line-who">
@@ -136,7 +139,10 @@ function Owner({ step: s, color }: { step: Step; color: number }) {
               <Icon name="box" /> Run Commands
             </i>
           ) : kind === "write" ? (
-            <i className="write" title="Draft only">
+            <i
+              className="write"
+              title="Runs in the project VM. Pushes nothing."
+            >
               Write
             </i>
           ) : (
@@ -263,7 +269,7 @@ function recent(runs: MapRun[], version: number, branch?: string) {
   return byStep;
 }
 type Path = "yes" | "no" | "next" | "start" | "join";
-function way(route: Path, ...leads: ReactNode[]) {
+export function way(route: Path, ...leads: ReactNode[]) {
   return (
     <li className="line-way" data-route={route}>
       {(route === "yes" || route === "no") && (

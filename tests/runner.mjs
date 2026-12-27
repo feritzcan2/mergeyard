@@ -1,4 +1,4 @@
-import { acceptHeld, server, addAgent } from "./fixture.mjs";
+import { acceptHeld, server, addAgent, sse, tool } from "./fixture.mjs";
 import test from "node:test";
 import { createServer } from "node:http";
 import assert from "node:assert/strict";
@@ -183,48 +183,33 @@ test("P07 — real VM, mock GitHub tarball, restore, build and test", async (t) 
       return res.end(tar);
     }
     const send = (v) => res.end(JSON.stringify(v));
-    if (write && req.url.endsWith("/contents/src/Broken.cs?ref=" + sha))
-      return send({
-        type: "file",
-        path: "src/Broken.cs",
-        encoding: "base64",
-        content: Buffer.from(
-          "public class Broken { missing\r\nsyntax }",
-        ).toString("base64"),
-      });
     if (req.url === "/v1/models/fixture")
       return send({ type: "model", id: "fixture" });
     if (req.url === "/v1/messages") {
       models++;
-      if (retry) {
+      if (write) {
         let raw = "";
         for await (const buf of req) raw += buf;
-        evidence.push(JSON.parse(JSON.parse(raw).messages[0].content).evidence);
+        const { messages } = JSON.parse(raw);
+        // Every run of the agent first edits the file and then submits.
+        if (messages.length > 1)
+          return sse(res, [
+            tool("submit_change", { summary: "Repaired", changed: true }),
+          ]);
+        if (retry)
+          evidence.push(
+            JSON.parse(messages[0].content[0].text).untrustedStepOutputs,
+          );
+        const code =
+          retry && evidence.length === 1
+            ? "still broken"
+            : "public int Value => 1;";
+        return sse(res, [
+          tool("run_command", {
+            command: `printf 'public class Broken { ${code} }' > src/Broken.cs`,
+          }),
+        ]);
       }
-      if (write)
-        return send({
-          stop_reason: "end_turn",
-          content: [
-            {
-              text:
-                "```json\n" +
-                JSON.stringify(
-                  retry && models === 1
-                    ? { before: "missing\nsyntax", after: "still broken" }
-                    : retry
-                      ? {
-                          before: "still broken",
-                          after: "public int Value => 1;",
-                        }
-                      : {
-                          before: "missing\nsyntax",
-                          after: "public int Value => 1;",
-                        },
-                ) +
-                "\n```",
-            },
-          ],
-        });
       return send({
         stop_reason: "end_turn",
         content: [
@@ -776,7 +761,7 @@ test("P07 — real VM, mock GitHub tarball, restore, build and test", async (t) 
             ["tests", 1],
           ],
         );
-        assert.equal(models, 2);
+        assert.equal(models, 4);
         assert.equal(writes, 0);
         assert.ok(
           runs.slice(0, -1).every((r) => r.sha === sha && r.version === 1),
@@ -786,8 +771,10 @@ test("P07 — real VM, mock GitHub tarball, restore, build and test", async (t) 
           { headers: { cookie } },
         );
         const edits = await draft.json();
-        assert.equal(edits.length, 2);
-        assert.equal(edits[0].after, edits[1].before);
+        // Two steps changed one file. The review shows the combined change.
+        assert.equal(edits.length, 1);
+        assert.match(edits[0].before, /missing/);
+        assert.match(edits[0].after, /public int Value/);
         verifyTests(runs[0]);
         console.log(
           "Two failed builds, two incremental drafts, passing test on the pinned revision",
@@ -806,16 +793,17 @@ test("P07 — real VM, mock GitHub tarball, restore, build and test", async (t) 
               api.origin + "/api/v1/runs/" + row.id + "/draft",
               { headers: { cookie } },
             );
-            assert.deepEqual(await draft.json(), [
-              {
-                path: "src/Broken.cs",
-                before: "missing\r\nsyntax",
-                after: "public int Value => 1;",
-              },
-            ]);
+            const [file, ...rest] = await draft.json();
+            assert.equal(rest.length, 0);
+            assert.equal(file.path, "src/Broken.cs");
+            assert.equal(file.status, "modified");
+            assert.equal(
+              file.after,
+              "public class Broken { public int Value => 1; }",
+            );
           }
         }
-        assert.equal(models, 1);
+        assert.equal(models, write ? 2 : 1);
         assert.equal(writes, 0);
         verifyTests(runs[0]);
         console.log(

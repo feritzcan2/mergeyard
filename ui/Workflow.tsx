@@ -1,5 +1,5 @@
 import { draftPaths, type ProjectAccess } from "./DraftPolicy";
-import { config, type AgentRow } from "./Agents";
+import { canDraft, config, describeAccess, type AgentRow } from "./Agents";
 import { describeAgentModel, type AgentModel } from "./ModelChoice";
 import { useMemo, useState, type ReactNode } from "react";
 import "./workflow.css";
@@ -70,6 +70,10 @@ export type Step = {
     region: string;
   };
   path?: string;
+  timeLimit?: number;
+  tokenLimit?: number;
+  startFrom?: string;
+  pushToBranch?: boolean;
   instructions: string;
   criteria?: string;
   project: string;
@@ -99,10 +103,12 @@ type Props = {
   onDiscuss: (step?: Step, trigger?: string) => void;
   assistantOpen: boolean;
   settings: () => void;
+  /** What starts outside the workflow and is shown above it. */
+  children?: ReactNode;
 };
 export const kinds: Record<Step["agent"], string> = {
   read: "AI review · Analyze PR",
-  write: "AI draft · Edit a file",
+  write: "Coding agent · Change code",
   command: "Run command · Custom script",
   dotnet: "Run command · .NET tests",
   approval: "Human approval · Admin decision",
@@ -114,6 +120,13 @@ export const kinds: Record<Step["agent"], string> = {
   notify: "Notification · Slack DM to PR author",
   proposal: "Action · Open draft PR",
 };
+export const kindOf = (step: Step) =>
+  step.pushToBranch ? "Action · Push to PR branch" : kinds[step.agent];
+/** Where a coding agent's copy of the code comes from. */
+export const startOf = (step: Step) =>
+  step.startFrom === "@target"
+    ? "The PR's target branch"
+    : step.startFrom || "The PR's own branch";
 export function rulesText(step: Step, steps: Step[]) {
   if (!step.condition) return "";
   const { mode, rules } = step.condition;
@@ -199,6 +212,7 @@ export function Workflow({
   settings,
   onDiscuss,
   assistantOpen,
+  children,
 }: Props) {
   const graph = useMemo<Graph>(() => {
     try {
@@ -214,13 +228,24 @@ export function Workflow({
   function denied(step: Step) {
     if ((step.agent === "read" || step.agent === "write") && !step.actor)
       return "No agent is chosen for this AI step.";
-    if (step.agent !== "write" || !step.path) return "";
-    const path = step.path;
-    if (allowed && !allowed.some((dir) => path.startsWith(dir)))
-      return "Project draft access excludes this file.";
+    if (step.agent !== "write") return "";
+    const path = step.path ?? "";
+    if (
+      allowed &&
+      !(path ? allowed.some((dir) => path.startsWith(dir)) : allowed.length)
+    )
+      return path
+        ? "Project draft access excludes this file."
+        : "Project draft access is read only.";
     const actor = agentOf(step);
-    if (!actor || !config(actor).draftPaths.some((dir) => path.startsWith(dir)))
-      return "The agent cannot draft changes in this directory.";
+    const own = actor && config(actor);
+    if (!own || !canDraft(own)) return "This agent is read only.";
+    if (
+      path &&
+      !own.fullRepository &&
+      !own.draftPaths.some((dir) => path.startsWith(dir))
+    )
+      return "The agent cannot change files in this directory.";
     return "";
   }
   /** What the step may read, run or publish, in plain sentences. */
@@ -236,21 +261,19 @@ export function Workflow({
         ];
       case "write":
         return [
-          "Drafts an edit to " +
-            (step.path || "a file") +
-            ". Nothing is pushed.",
+          "Works on its own copy of the code in the project VM. It can run any command there and use the internet, but not your local network.",
+          step.path
+            ? "Can submit changes to " + step.path + " only."
+            : "Can submit changes to every file that the project and the agent allow.",
+          "Has no access to the GitHub token or the model key. This step pushes nothing.",
           "Project draft access: " +
             (allowed === null
-              ? "supported files"
+              ? "all files"
               : allowed.length
                 ? allowed.join(", ")
                 : "read only") +
             ".",
-          "Agent draft access: " +
-            (actor && config(actor).draftPaths.length
-              ? config(actor).draftPaths.join(", ")
-              : "none") +
-            ".",
+          "Agent: " + (actor ? describeAccess(config(actor)) : "none") + ".",
         ];
       case "command":
       case "dotnet":
@@ -273,8 +296,19 @@ export function Workflow({
           "Sends a Slack DM to the PR author when project publication is on.",
         ];
       case "proposal":
+        if (step.pushToBranch)
+          return [
+            !p.branchPush
+              ? "This project does not allow pushes to pull request branches yet. Change it under Draft access in Projects."
+              : p.branchPush === 2
+                ? "Adds a commit to the pull request branch without approval once the tests pass. Publication must be on."
+                : "Adds a commit to the pull request branch after an administrator approves the change. Publication must be on.",
+            "Never forces a push and never writes to forks or the default branch. The new commit starts this workflow again. One pull request receives at most 3 fixes.",
+          ];
         return [
-          "Opens a draft PR after an administrator approves the changes. Publication must be on.",
+          p.autoPublish
+            ? "Opens a draft PR without approval once the tests pass. Publication must be on."
+            : "Opens a draft PR after an administrator approves the changes. Publication must be on.",
         ];
       case "deployment":
         return ["Reads deployment status from GitHub for the exact commit."];
@@ -289,7 +323,7 @@ export function Workflow({
     const actor = agentOf(step);
     const ai = step.agent === "read" || step.agent === "write";
     const rows: [string, ReactNode][] = [
-      ["Step type", kinds[step.agent]],
+      ["Step type", kindOf(step)],
       ...stepFacts(step, graph.steps, join),
       ["Yes when", step.condition && <p>{rulesText(step, graph.steps)}</p>],
       [
@@ -313,7 +347,20 @@ export function Workflow({
               ? "Unavailable agent"
               : "Not chosen"),
       ],
-      ["Source path", step.agent === "write" && <code>{step.path}</code>],
+      ["Starts from", step.agent === "write" && startOf(step)],
+      [
+        "Only file",
+        step.agent === "write" && step.path && <code>{step.path}</code>,
+      ],
+      [
+        "Limits",
+        step.agent === "write" &&
+          (step.timeLimit ?? 180) +
+            " minutes" +
+            (step.tokenLimit
+              ? " · " + step.tokenLimit.toLocaleString("en") + " model tokens"
+              : ""),
+      ],
       [
         step.agent === "command"
           ? "Command"
@@ -399,15 +446,13 @@ export function Workflow({
             </dd>
           </div>
         </dl>
-        {(step.agent === "read" || step.agent === "write") &&
-          !problem &&
-          (step.agent === "read" || step.path) && (
-            <PromptPreview
-              key={JSON.stringify([step, p.draftVersion, actor?.version])}
-              step={step}
-              repo={p.repo}
-            />
-          )}
+        {(step.agent === "read" || step.agent === "write") && !problem && (
+          <PromptPreview
+            key={JSON.stringify([step, p.draftVersion, actor?.version])}
+            step={step}
+            repo={p.repo}
+          />
+        )}
         <div className="wfActions">
           {run && (
             <button
@@ -446,6 +491,7 @@ export function Workflow({
         )}
         <button onClick={settings}>Project settings</button>
       </div>
+      {children}
       {!graph.steps.length ? (
         <div className="wfBlank">
           <h3>No workflow yet</h3>

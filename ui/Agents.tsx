@@ -17,14 +17,72 @@ export type AgentRow = {
 export type AgentConfig = AgentModel & {
   expertise: string;
   draftPaths: string[];
+  fullRepository?: boolean;
 };
+export const canDraft = (c: AgentConfig) =>
+  !!c.fullRepository || c.draftPaths.length > 0;
+export const describeAccess = (c: AgentConfig) =>
+  c.fullRepository
+    ? "Can change the full repository"
+    : c.draftPaths.length
+      ? "Can change " + c.draftPaths.join(", ")
+      : "Read only";
 export type AgentProps = {
   agents: AgentRow[];
   model?: string;
   local?: boolean;
   busy: boolean;
   send: (path: string, data: unknown, done: () => void) => void;
+  runs?: AgentRun[];
+  projects?: { repo: string; workflow: number; graph: string | null }[];
 };
+type AgentRun = {
+  repo: string;
+  step: string | null;
+  version: number | null;
+  state: string;
+  created: number;
+};
+const working = ["Queued", "Preparing", "Reviewing", "Sending"];
+function ago(seconds: number) {
+  const span = Math.max(0, Date.now() / 1000 - seconds);
+  const units: [number, string][] = [
+    [86400, "day"],
+    [3600, "hour"],
+    [60, "minute"],
+  ];
+  for (const [size, word] of units) {
+    const n = Math.floor(span / size);
+    if (n >= 1) return n + " " + word + (n === 1 ? "" : "s") + " ago";
+  }
+  return "Just now";
+}
+// Recent runs of each agent, found through the steps of saved workflows.
+function activity(props: AgentProps) {
+  const owner = new Map<string, string>();
+  for (const p of props.projects ?? []) {
+    if (!p.graph) continue;
+    try {
+      for (const step of JSON.parse(p.graph).steps ?? [])
+        if (step?.identity?.name)
+          owner.set(
+            p.repo + "\n" + p.workflow + "\n" + step.id,
+            step.identity.name,
+          );
+    } catch {}
+  }
+  const seen = new Map<string, { runs: number; last: number; busy: boolean }>();
+  for (const r of props.runs ?? []) {
+    const name = r.step && owner.get(r.repo + "\n" + r.version + "\n" + r.step);
+    if (!name) continue;
+    const entry = seen.get(name) ?? { runs: 0, last: 0, busy: false };
+    entry.runs++;
+    entry.last = Math.max(entry.last, r.created);
+    entry.busy ||= working.includes(r.state);
+    seen.set(name, entry);
+  }
+  return seen;
+}
 export function config(a: AgentRow): AgentConfig {
   return JSON.parse(a.body);
 }
@@ -43,6 +101,13 @@ export function AgentEditor({
   const initial = original?.provider ?? "server";
   const [provider, setProvider] = useState<AgentProvider>(initial);
   const personal = provider !== "server";
+  const [access, setAccess] = useState(
+    original?.fullRepository
+      ? "full"
+      : original?.draftPaths.length
+        ? "limit"
+        : "none",
+  );
   return (
     <form
       className="agentEdit"
@@ -59,6 +124,7 @@ export function AgentEditor({
             .map((x) => x.trim())
             .filter(Boolean)
             .map((x) => (x.endsWith("/") ? x : x + "/")),
+          ...(!personal && access === "full" ? { fullRepository: true } : {}),
         };
         const name = read("name");
         send(
@@ -131,15 +197,27 @@ export function AgentEditor({
       ) : (
         <>
           <label>
-            Draft directories
-            <input
-              name="paths"
-              defaultValue={original?.draftPaths.join(", ")}
-              placeholder="src/, tests/"
-            />
+            Code access
+            <select value={access} onChange={(e) => setAccess(e.target.value)}>
+              <option value="none">Read only</option>
+              <option value="limit">Selected directories</option>
+              <option value="full">Full repository</option>
+            </select>
           </label>
+          {access === "limit" && (
+            <label>
+              Directories it may change
+              <input
+                name="paths"
+                required
+                defaultValue={original?.draftPaths.join(", ")}
+                placeholder="src/, tests/"
+              />
+            </label>
+          )}
           <small>
-            Leave blank for read-only access. Drafts cannot publish code.
+            Project draft access still applies. The agent never receives the
+            GitHub token or the model key.
           </small>
         </>
       )}
@@ -238,6 +316,7 @@ function Burst() {
 export function Agents(props: AgentProps) {
   const [edit, set] = useState<AgentRow | "new" | null>(null);
   const count = props.agents.length;
+  const seen = activity(props);
   return (
     <>
       <div className="bar agentBar">
@@ -257,95 +336,103 @@ export function Agents(props: AgentProps) {
           close={() => set(null)}
         />
       )}
-      {!edit && !count && (
-        <article>
-          Set a model and expertise once. Choose a different task in each
-          workflow step.
-        </article>
-      )}
-      {count > 0 && (
-        <ul className="agentList" role="list">
-          <li className="agentCols" aria-hidden="true">
-            <span>Agent</span>
-            <span>Access</span>
-            <span>Model</span>
-            <span>Version</span>
-            <span />
+      <ul className="agentList" role="list">
+        <li className="agentCols" aria-hidden="true">
+          <span>Agent</span>
+          <span>Status</span>
+          <span>Access</span>
+          <span>Runtime</span>
+          <span>Model</span>
+          <span>Last active</span>
+          <span className="agentRuns">Runs</span>
+          <span />
+        </li>
+        {!edit && !count && (
+          <li className="agentNone">
+            No agents yet. Set a model and expertise once. Choose a different
+            task in each workflow step.
           </li>
-          {props.agents.map((a) => {
-            const c = config(a);
-            const model = describeAgentModel(c);
-            const access = c.draftPaths.length
-              ? "Drafts in " + c.draftPaths.join(", ")
-              : "Read only";
-            return (
-              <li key={a.id}>
-                <div className="agentName">
-                  <span className={tint(a.name)} aria-hidden="true">
-                    <Bot />
-                  </span>
-                  <h3>
-                    {a.name}
-                    <span> · v{a.version}</span>
-                  </h3>
-                  <p title={c.expertise}>{c.expertise}</p>
-                </div>
-                <span className="agentAccess" title={access}>
-                  {access}
+        )}
+        {props.agents.map((a) => {
+          const c = config(a);
+          const model = describeAgentModel(c);
+          const access = describeAccess(c);
+          const runtime =
+            c.provider === "claude"
+              ? "Claude Code"
+              : c.provider === "codex"
+                ? "Codex"
+                : "Server API";
+          const use = seen.get(a.name);
+          return (
+            <li key={a.id}>
+              <div className="agentName">
+                <span className={tint(a.name)} aria-hidden="true">
+                  <Bot />
                 </span>
-                <span className="agentModel" title={model} aria-label={model}>
-                  {(c.provider === "claude" || /^claude/i.test(c.model)) && (
-                    <Burst />
-                  )}
-                  {c.provider === "claude"
-                    ? "Claude"
-                    : c.provider === "codex"
-                      ? "ChatGPT"
-                      : "Server API"}{" "}
-                  · {c.model}
-                </span>
-                <span className="agentVersion">v{a.version}</span>
-                <div className="agentActions">
-                  <button disabled={!!edit} onClick={() => set(a)}>
-                    Edit
-                  </button>
-                  {!!a.canUndo && (
-                    <button
-                      disabled={props.busy || !!edit}
-                      onClick={() =>
-                        props.send(
-                          "library/previous",
-                          { kind: "agent", key: a.id, version: a.version },
-                          () => {},
-                        )
-                      }
-                    >
-                      Restore previous agent
-                    </button>
-                  )}
+                <h3>
+                  {a.name}
+                  <span> · v{a.version}</span>
+                </h3>
+                <p title={c.expertise}>{c.expertise}</p>
+              </div>
+              <span>
+                <b className={"agentStatus" + (use?.busy ? " on" : "")}>
+                  {use?.busy ? "Working" : "Idle"}
+                </b>
+              </span>
+              <span title={access}>{access}</span>
+              <span className="agentModel" title={model} aria-label={model}>
+                {(c.provider === "claude" || /^claude/i.test(c.model)) && (
+                  <Burst />
+                )}
+                {runtime}
+              </span>
+              <span title={c.model}>
+                {!c.model || c.model === "default" ? "—" : c.model}
+              </span>
+              <span>{use ? ago(use.last) : "—"}</span>
+              <span className="agentRuns">{use?.runs ?? 0}</span>
+              <div className="agentActions">
+                <button disabled={!!edit} onClick={() => set(a)}>
+                  Edit
+                </button>
+                {!!a.canUndo && (
                   <button
                     disabled={props.busy || !!edit}
                     onClick={() =>
                       props.send(
-                        "agents",
-                        {
-                          id: a.id,
-                          name: a.name,
-                          version: a.version,
-                          remove: true,
-                        },
+                        "library/previous",
+                        { kind: "agent", key: a.id, version: a.version },
                         () => {},
                       )
                     }
                   >
-                    Remove
+                    Restore previous agent
                   </button>
-                </div>
-              </li>
-            );
-          })}
-        </ul>
-      )}
+                )}
+                <button
+                  disabled={props.busy || !!edit}
+                  onClick={() =>
+                    props.send(
+                      "agents",
+                      {
+                        id: a.id,
+                        name: a.name,
+                        version: a.version,
+                        remove: true,
+                      },
+                      () => {},
+                    )
+                  }
+                >
+                  Remove
+                </button>
+              </div>
+            </li>
+          );
+        })}
+      </ul>
     </>
   );
 }

@@ -26,6 +26,7 @@ export function Sidebar({
   draft = false,
   groups = [
     { label: "Workspace", items: [0, 1, 6, 4, 2] },
+    { label: "Integrations", items: [9] },
     { label: "Administration", items: [7, 3, 5, 8] },
   ],
   connected,

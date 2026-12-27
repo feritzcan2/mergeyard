@@ -7,6 +7,7 @@ mod assistant;
 mod capacity;
 mod changes;
 mod checks;
+mod coder;
 mod connections;
 mod edits;
 mod feed;
@@ -268,12 +269,16 @@ where
         )
         .route("/api/v1/slack/contacts", post(slack::notify::link))
         .route("/api/v1/slack/links", post(slack::link))
+        .route("/api/v1/slack/links/remove", post(slack::unlink))
+        .route("/api/v1/slack/directory", get(slack::directory::show))
         .route("/api/v1/connections", post(connections::change))
+        .route("/api/v1/connections/check", post(connections::check::check))
         .route("/api/v1/snapshot", get(api::snapshot))
         .route("/api/v1/updates", get(api::updates))
         .route("/api/v1/events", get(api::events))
         .route("/api/v1/runs/{id}", get(api::run))
         .route("/api/v1/runs/{id}/draft", get(api::draft))
+        .route("/api/v1/runs/{id}/activity", get(api::activity))
         .route("/api/v1/runs/{id}/answer", post(workflow::answer))
         .route("/api/v1/runs/{id}/decision", post(api::decision))
         .route("/api/v1/step-trials", post(workflow::trial))

@@ -215,9 +215,17 @@ pub async fn guest(args: &[&str], input: Vec<u8>) -> Result<String, String> {
     if status == 0 { Ok(out) } else { Err(out) }
 }
 pub async fn guest_status(args: &[&str], input: Vec<u8>) -> Result<(i32, String), String> {
+    guest_output(args, input, 65536).await
+}
+/// Keeps the end of a longer output. A complete result needs a large limit.
+pub async fn guest_output(
+    args: &[&str],
+    input: Vec<u8>,
+    limit: usize,
+) -> Result<(i32, String), String> {
     use std::process::Stdio;
     use tokio::io::AsyncReadExt;
-    async fn tail(mut pipe: impl AsyncReadExt + Unpin) -> io::Result<String> {
+    async fn tail(mut pipe: impl AsyncReadExt + Unpin, limit: usize) -> io::Result<String> {
         let mut bytes = Vec::new();
         let mut buffer = [0; 8192];
         loop {
@@ -226,8 +234,8 @@ pub async fn guest_status(args: &[&str], input: Vec<u8>) -> Result<(i32, String)
                 break;
             }
             bytes.extend_from_slice(&buffer[..len]);
-            if bytes.len() > 65536 {
-                bytes.drain(..32768);
+            if bytes.len() > limit {
+                bytes.drain(..limit / 2);
             }
         }
         Ok(String::from_utf8_lossy(&bytes).into_owned())
@@ -242,10 +250,12 @@ pub async fn guest_status(args: &[&str], input: Vec<u8>) -> Result<(i32, String)
     let mut stdin = child.stdin.take().unwrap();
     let out = child.stdout.take().unwrap();
     let err = child.stderr.take().unwrap();
-    let (status, stdout, stderr, write) =
-        tokio::join!(child.wait(), tail(out), tail(err), async move {
-            stdin.write_all(&input).await
-        });
+    let (status, stdout, stderr, write) = tokio::join!(
+        child.wait(),
+        tail(out, limit),
+        tail(err, 65536),
+        async move { stdin.write_all(&input).await }
+    );
     let stdout = stdout.unwrap_or_default();
     let stderr = stderr.unwrap_or_default();
     let code = status

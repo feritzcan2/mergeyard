@@ -150,3 +150,42 @@ export async function acceptHeld(api, cookie, runs) {
   );
   return true;
 }
+
+// A streamed Messages API response, as the coding agent requests it.
+export function sse(res, content, stop = "tool_use") {
+  const events = [
+    { type: "message_start", message: { usage: { input_tokens: 10 } } },
+  ];
+  content.forEach((block, index) => {
+    const tool = block.type === "tool_use";
+    const start = tool ? { ...block, input: {} } : { ...block, text: "" };
+    const delta = tool
+      ? { type: "input_json_delta", partial_json: JSON.stringify(block.input) }
+      : { type: "text_delta", text: block.text };
+    events.push(
+      { type: "content_block_start", index, content_block: start },
+      { type: "content_block_delta", index, delta },
+      { type: "content_block_stop", index },
+    );
+  });
+  events.push(
+    {
+      type: "message_delta",
+      delta: { stop_reason: stop },
+      usage: { output_tokens: 5 },
+    },
+    { type: "message_stop" },
+  );
+  res.setHeader("content-type", "text/event-stream");
+  res.end(
+    events
+      .map((e) => "event: " + e.type + "\ndata: " + JSON.stringify(e) + "\n\n")
+      .join(""),
+  );
+}
+export const tool = (name, input) => ({
+  type: "tool_use",
+  id: "toolu_" + Math.random().toString(36).slice(2),
+  name,
+  input,
+});

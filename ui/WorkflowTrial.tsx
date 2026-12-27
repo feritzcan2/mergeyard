@@ -25,7 +25,7 @@ const unsupported: Record<Step["agent"], string> = {
   approval: "",
   command: "runs a command",
   dotnet: "runs .NET tests",
-  write: "drafts file changes",
+  write: "changes code",
   proposal: "opens a draft pull request",
   notify: "sends a Slack message",
   wait: "uses a timer",

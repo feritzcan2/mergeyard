@@ -9,6 +9,7 @@ use rusqlite::{OptionalExtension, params};
 use serde::Deserialize;
 use std::time::Duration;
 
+mod agent;
 #[cfg(all(test, target_os = "linux", debug_assertions))]
 mod kvm_test;
 mod lima;
@@ -33,6 +34,11 @@ trait Machine: Send + Sync + 'static {
         args: &[&str],
         input: Vec<u8>,
     ) -> impl Future<Output = Result<(i32, String), String>> + Send;
+    /// A complete, possibly large result.
+    fn fetch(
+        name: &str,
+        args: &[&str],
+    ) -> impl Future<Output = Result<(i32, String), String>> + Send;
     fn expose(name: &str, port: u16) -> impl Future<Output = Result<Self::Tunnel, String>> + Send;
 }
 pub fn issue() -> Option<&'static str> {
@@ -50,6 +56,7 @@ impl Task {
             name: &self.vm,
             id: self.job.id,
             docker: false,
+            workspace: false,
             budget: self.budget,
         }
     }
@@ -321,6 +328,12 @@ impl Store {
             params![vm, profile],
             |row| row.get(0),
         )?;
+        // A coding agent starts with one small share, so that several can work
+        // side by side. It gets the whole machine when it needs root or Docker.
+        let peak = match &step {
+            Some(s) if s.agent == crate::workflow::StepKind::Write && peak == 0 => 1024,
+            _ => peak,
+        };
         let budget = limits.job(peak, setup || docker || exclusive);
         if !limits.available(&active, budget, max) {
             let reason = if budget.exclusive || active.iter().any(|b| b.exclusive) {
@@ -404,6 +417,29 @@ impl Store {
         tx.execute("INSERT INTO events(run) VALUES(?)", [task.job.id])?;
         tx.commit()
     }
+    /// Take the whole VM for a running job. New jobs wait at once, running
+    /// ones finish first. Only one job can hold or wait for this at a time, so
+    /// two agents can never block each other.
+    fn claim_machine(&self, id: i64) -> rusqlite::Result<bool> {
+        self.0
+            .lock()
+            .unwrap()
+            .execute(
+                "UPDATE reservations SET exclusive=1 WHERE run=?1 AND NOT EXISTS(
+             SELECT 1 FROM reservations o JOIN runs r ON r.id=o.run
+             WHERE o.exclusive AND o.run<>?1 AND r.repo=(SELECT repo FROM runs WHERE id=?1))",
+                [id],
+            )
+            .map(|n| n == 1)
+    }
+    fn machine_is_free(&self, id: i64) -> rusqlite::Result<bool> {
+        self.0.lock().unwrap().query_row(
+            "SELECT NOT EXISTS(SELECT 1 FROM reservations o JOIN runs r ON r.id=o.run
+             WHERE o.run<>?1 AND r.repo=(SELECT repo FROM runs WHERE id=?1))",
+            [id],
+            |r| r.get(0),
+        )
+    }
     fn wait_for_host(&self, issue: Option<&str>) -> rusqlite::Result<()> {
         let mut db = self.0.lock().unwrap();
         let tx = db.transaction()?;
@@ -465,7 +501,8 @@ impl Store {
         Ok(())
     }
 }
-async fn revision(db: &Store, job: &Job) -> Result<(String, Client), String> {
+/// The pinned commit, a client and the pull request's target branch.
+async fn revision(db: &Store, job: &Job) -> Result<(String, Client, String), String> {
     let github = endpoint("https://api.github.com");
     let client = Client::builder()
         .user_agent("MergeYard")
@@ -532,12 +569,71 @@ async fn revision(db: &Store, job: &Job) -> Result<(String, Client), String> {
         db.0.lock().unwrap().execute("UPDATE runs SET state='Superseded',result='The pull request changed. This step no longer applies.' WHERE id=? AND state='Preparing'",[job.id]).map_err(|_|"Cannot update test run")?;
         return Err("Outdated workflow revision".into());
     }
-    Ok((sha.to_owned(), client))
+    let target = pr["base"]["ref"].as_str().unwrap_or_default().to_owned();
+    Ok((sha.to_owned(), client, target))
 }
-async fn archive(db: &Store, job: &Job) -> Result<(String, Vec<u8>), String> {
-    let (sha, client) = revision(db, job).await?;
+/// Where the code comes from when a step does not start from the pull request.
+/// The first coding step pins the commit for everything that follows it.
+async fn start(
+    db: &Store,
+    task: &Task,
+    client: &Client,
+    target: &str,
+) -> Result<Option<String>, String> {
+    let id = task.job.id;
+    if let Some((_, sha)) = db.start(id).map_err(|_| Store::STATUS_ERROR)? {
+        return Ok(Some(sha));
+    }
+    let Some(step) = task.step.as_ref().filter(|s| !s.start.is_empty()) else {
+        return Ok(None);
+    };
+    let branch = if step.start == crate::workflow::TARGET {
+        target
+    } else {
+        &step.start
+    };
+    let mut request = client.get(format!(
+        "{}/repos/{}/git/ref/heads/{branch}",
+        endpoint("https://api.github.com"),
+        task.job.repo
+    ));
+    if let Some(token) = setting("MERGEYARD_GITHUB_TOKEN") {
+        request = request.bearer_auth(token);
+    }
+    let found = read(request, GITHUB).await.map_err(|_| {
+        format!("Cannot read the starting branch “{branch}”. Check its name in the workflow.")
+    })?;
+    let sha = found["object"]["sha"]
+        .as_str()
+        .filter(|s| s.len() == 40 && s.bytes().all(|b| b.is_ascii_hexdigit()))
+        .ok_or("Invalid starting commit")?;
+    db.0.lock()
+        .unwrap()
+        .execute(
+            "INSERT INTO starts(run,branch,sha) VALUES(?,?,?)",
+            params![id, branch, sha],
+        )
+        .map_err(|_| "Cannot save the starting commit")?;
+    Ok(Some(sha.to_owned()))
+}
+impl Store {
+    pub(crate) fn start(&self, run: i64) -> rusqlite::Result<Option<(String, String)>> {
+        self.0
+            .lock()
+            .unwrap()
+            .query_row("SELECT branch,sha FROM starts WHERE run=?", [run], |r| {
+                Ok((r.get(0)?, r.get(1)?))
+            })
+            .optional()
+    }
+}
+async fn archive(db: &Store, task: &Task) -> Result<(String, Vec<u8>), String> {
+    let job = &task.job;
+    let (sha, client, target) = revision(db, job).await?;
+    let source = start(db, task, &client, &target).await?;
+    let source = source.as_deref().unwrap_or(&sha);
     let github = endpoint("https://api.github.com");
-    let mut request = client.get(format!("{github}/repos/{}/tarball/{sha}", job.repo));
+    let mut request = client.get(format!("{github}/repos/{}/tarball/{source}", job.repo));
     if let Some(token) = setting("MERGEYARD_GITHUB_TOKEN") {
         request = request.bearer_auth(token)
     }
@@ -589,7 +685,7 @@ async fn execute<M: Machine>(
     }
     linux::disk::<M>(name).await?;
     db.progress(id, "Fetching the pull request commit")?;
-    let (sha, mut input) = archive(db, &t.job).await?;
+    let (sha, mut input) = archive(db, t).await?;
     let pinned = db.0.lock()
         .unwrap()
         .execute(
@@ -606,23 +702,14 @@ async fn execute<M: Machine>(
         return Err("Run no longer active".into());
     }
     let step = &t.step;
-    let mut edits = db.inherited_edits(id)?;
+    let edits = db.inherited_edits(id)?;
     db.check_draft(&t.job.repo, &edits)?;
-    let writer = step
+    let changes = crate::edits::guest_changes(&edits)?;
+    if let Some(s) = step
         .as_ref()
-        .filter(|s| s.agent == crate::workflow::StepKind::Write);
-    if let Some(s) = writer {
-        db.check_draft_access(&t.job.repo, s.actor.as_deref(), &s.path)?;
-        db.progress(id, "Preparing a source change")?;
-        let evidence = db
-            .inputs(id, s)
-            .map_err(|e| crate::workflow::inputs::input_error(e).1)?;
-        edits.push(crate::edits::propose(&t.job, s, &sha, &edits, &evidence).await?);
-    }
-    db.check_draft(&t.job.repo, &edits)?;
-    let changes = serde_json::to_string(&edits).map_err(|_| "Invalid change set")?;
-    if changes.len() > 64000 {
-        return Err("The change set exceeds 64 KB.".into());
+        .filter(|s| s.agent == crate::workflow::StepKind::Write)
+    {
+        return agent::work::<M>(db, t, unit, s, &sha, edits, changes, input).await;
     }
     let command = step
         .as_ref()
@@ -632,7 +719,7 @@ async fn execute<M: Machine>(
     if !command.is_empty() {
         db.progress(id, "Running configured command")?;
     }
-    let relay = if writer.is_none() && command.is_empty() {
+    let relay = if command.is_empty() {
         crate::feed::open(&t.job.repo).await?
     } else {
         None
@@ -656,8 +743,14 @@ async fn execute<M: Machine>(
         return Err("Expected a relative test project path".into());
     }
     // Never place the private relay capability in the systemd description or argv.
-    let header = format!("{feed}\n{}\n{changes}\n", serde_json::json!(command));
-    input.splice(..0, header.bytes());
+    let mut header = format!(
+        "{feed}\n{}\n{}\n",
+        serde_json::json!(command),
+        changes.len()
+    )
+    .into_bytes();
+    header.extend(changes);
+    input.splice(..0, header);
     let redact = |text: String| match feed.split('/').nth(3) {
         Some(secret) if !secret.is_empty() => text.replace(secret, "[private-feed]"),
         _ => text,
@@ -668,26 +761,18 @@ async fn execute<M: Machine>(
         return Err(DOCKER_WAIT.into());
     }
     let (code, out) = unit
-        .execute::<M>(&target, writer.is_some(), t.isolated_trial, input)
+        .execute::<M>(&target, t.isolated_trial, input)
         .await
         .map_err(redact)?;
     // A long-running check may have raced a push. Re-read before any
     // decision or draft can enter the next step.
     if step.is_some() && matches!(code, 0 | 10) {
-        let (current, _) = revision(db, &t.job).await?;
+        let (current, ..) = revision(db, &t.job).await?;
         if current != sha {
             return Err("The PR changed during the trial. Retry on the new revision.".into());
         }
     }
     match code {
-        0 if writer.is_some() => {
-            db.check_draft(&t.job.repo, &edits)?;
-            db.save_edits(id, &edits)?;
-            Ok((
-                "Draft applied in the VM. No changes were published.".into(),
-                true,
-            ))
-        }
         0 => Ok((redact(out), true)),
         10 => Ok((redact(out), false)),
         other => Err(format!(
@@ -699,8 +784,14 @@ async fn execute<M: Machine>(
 async fn run_slot<M: Machine>(db: Store, task: Task) -> bool {
     let id = task.job.id;
     let mut unit = task.unit();
+    // A coding agent has its own limit and ends by itself. This only covers
+    // the time around it.
+    let limit = match &task.step {
+        Some(s) if s.agent == crate::workflow::StepKind::Write => agent::limit(s).as_secs() + 2400,
+        _ => 2400,
+    };
     let mut result = tokio::select! {
-      value=tokio::time::timeout(Duration::from_secs(2400),execute::<M>(&db,&task,&mut unit))=>value.unwrap_or_else(|_|Err("Runner timed out".into())),
+      value=tokio::time::timeout(Duration::from_secs(limit),execute::<M>(&db,&task,&mut unit))=>value.unwrap_or_else(|_|Err("Runner timed out".into())),
       stopped = db.wait_until_inactive(id, Duration::from_millis(200)) => match stopped {
           Ok(()) => Err("Cancelled".into()),
           Err(_) => Err(Store::STATUS_ERROR.into()),
@@ -1036,6 +1127,9 @@ mod machine_tests {
         }
         async fn stop(name: &str) -> bool {
             name != "stuck"
+        }
+        async fn fetch(_: &str, _: &[&str]) -> Result<(i32, String), String> {
+            Err("Nothing to read".into())
         }
         async fn expose(_: &str, _: u16) -> Result<(), String> {
             Err("No tunnel".into())

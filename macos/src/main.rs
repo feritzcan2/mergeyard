@@ -98,7 +98,13 @@ fn main() {
         let allowed = origin.clone();
         WebviewWindowBuilder::new(app,"main",WebviewUrl::External(url))
           .title(if update {"MergeYard — Update pending. Stop the server in Health, then reopen the app."} else {"MergeYard"}).inner_size(1240.,820.).min_inner_size(720.,500.)
-          .on_navigation(move |next|next.origin()==allowed)
+          .on_navigation(move |next|{
+             // Slack's app settings open in the browser, never in this window.
+             if next.scheme()=="https" && next.host_str()==Some("api.slack.com") {
+               let _=Command::new("/usr/bin/open").arg(next.as_str()).spawn();
+             }
+             next.origin()==allowed
+          })
           .initialization_script("window.mergeyardReady = new Promise(resolve => window.finishPair = resolve)")
           .on_page_load(move |view,payload|{
              if payload.url().origin()!=origin || !matches!(payload.event(),tauri::webview::PageLoadEvent::Finished){return}

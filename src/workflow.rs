@@ -92,6 +92,30 @@ pub struct Step {
     pub publish: bool,
     #[serde(default)]
     pub exclusive: bool,
+    /// Minutes a coding agent may work.
+    #[serde(default, rename = "timeLimit", skip_serializing_if = "Option::is_none")]
+    pub time_limit: Option<u32>,
+    /// Model tokens a coding agent may use, without cache reads.
+    #[serde(
+        default,
+        rename = "tokenLimit",
+        skip_serializing_if = "Option::is_none"
+    )]
+    pub token_limit: Option<u64>,
+    /// Branch a coding agent starts from. Empty means the pull request.
+    #[serde(
+        default,
+        rename = "startFrom",
+        skip_serializing_if = "String::is_empty"
+    )]
+    pub start: String,
+    /// Add the tested change to the pull request branch, not to a draft PR.
+    #[serde(
+        default,
+        rename = "pushToBranch",
+        skip_serializing_if = "std::ops::Not::not"
+    )]
+    pub push: bool,
     pub yes: Option<String>,
     pub no: Option<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -273,6 +297,13 @@ impl Flow {
                 && !s.criteria.contains('\0')
                 && (s.criteria.is_empty() || matches!(s.agent, StepKind::Read | StepKind::Write))
                 && (s.agent == StepKind::Wait || s.delay.is_none())
+                && (s.agent == StepKind::Write
+                    || (s.time_limit.is_none() && s.token_limit.is_none() && s.start.is_empty()))
+                && (s.start.is_empty() || valid_start(&s.start))
+                && (s.agent == StepKind::Proposal || !s.push)
+                && s.time_limit.is_none_or(|n| (5..=720).contains(&n))
+                && s.token_limit
+                    .is_none_or(|n| (50_000..=100_000_000).contains(&n))
                 && (s.agent == StepKind::Condition || s.condition.is_none())
                 && (s.agent == StepKind::Parallel || (s.branches.is_empty() && s.join.is_none()))
                 && match s.agent {
@@ -328,7 +359,7 @@ impl Flow {
                         !s.publish
                             && s.project.is_empty()
                             && !s.instructions.trim().is_empty()
-                            && crate::edits::source_path(&s.path)
+                            && (s.path.is_empty() || crate::edits::safe_path(&s.path))
                     }
                     StepKind::Read => s.project.is_empty(),
                     StepKind::Command => {
@@ -379,7 +410,39 @@ impl Flow {
                 "Select only previous results that are available on every path to the receiving AI step.",
             ));
         }
+        self.validate_starts()?;
         self.validate_retries()
+    }
+    // Later steps build, test and publish on the commit where the coding
+    // began. One path can therefore have a single starting branch.
+    fn validate_starts(&self) -> Result<(), Problem> {
+        let layout = self.parallel_layout()?;
+        for step in self.steps.iter().filter(|s| s.agent == StepKind::Write) {
+            if !step.start.is_empty() && layout.get(step.id.as_str()).is_some_and(|s| s.is_some()) {
+                return Err(Problem::invalid(format!(
+                    "Move “{}” out of the parallel branch, or let it start from the pull request.",
+                    step.name
+                )));
+            }
+            for next in self.reachable(step.routes(), None) {
+                let Some(next) = self.find(next) else {
+                    continue;
+                };
+                if next.agent == StepKind::Write && next.start != step.start {
+                    return Err(Problem::invalid(format!(
+                        "“{}” and “{}” are on the same path. Let them start from the same branch.",
+                        step.name, next.name
+                    )));
+                }
+                if next.push && !step.start.is_empty() {
+                    return Err(Problem::invalid(format!(
+                        "“{}” starts from another branch, so “{}” cannot push to the pull request. Open a draft PR instead.",
+                        step.name, next.name
+                    )));
+                }
+            }
+        }
+        Ok(())
     }
     fn validate_retries(&self) -> Result<(), Problem> {
         let mut bound = self.steps.len();
@@ -443,6 +506,19 @@ impl Step {
             .chain(self.retry.as_ref().map(|r| r.target.as_str()))
     }
 }
+/// The pull request's target branch, whatever its name is.
+pub(crate) const TARGET: &str = "@target";
+fn valid_start(s: &str) -> bool {
+    s == TARGET
+        || (s.len() <= 200
+            && !s.starts_with(['-', '/', '.'])
+            && !s.ends_with(['/', '.'])
+            && !s.starts_with("refs/")
+            && !s.contains("..")
+            && !s.contains("//")
+            && s.bytes()
+                .all(|b| b.is_ascii_alphanumeric() || b"._/-".contains(&b)))
+}
 pub fn valid_target(s: &str) -> bool {
     s.len() <= 512
         && s.ends_with(".csproj")
@@ -493,7 +569,7 @@ pub(crate) fn save_in(
     for s in &mut flow.steps {
         if !s.resolve(tx, true)?
             || !s.has_required_actor()
-            || (s.agent == StepKind::Write && !crate::projects::allows_draft(tx, repo, &s.path)?)
+            || (s.agent == StepKind::Write && !crate::projects::allows_step(tx, repo, &s.path)?)
         {
             return Ok(0);
         }
@@ -546,8 +622,7 @@ pub(crate) fn refresh_draft_problem(tx: &Transaction<'_>, repo: &str) -> rusqlit
     let mut count = 0;
     if let Some(body) = body {
         for step in decode(body)?.steps {
-            if step.agent == StepKind::Write
-                && !crate::projects::allows_draft(tx, repo, &step.path)?
+            if step.agent == StepKind::Write && !crate::projects::allows_step(tx, repo, &step.path)?
             {
                 count += 1;
             }
@@ -598,6 +673,10 @@ fn bind(
         "INSERT INTO merged SELECT ?,branch FROM merged WHERE run=?",
         params![id, parent],
     )?;
+    tx.execute(
+        "INSERT INTO starts SELECT ?,branch,sha FROM starts WHERE run=?",
+        params![id, parent],
+    )?;
     if let Some(c) = &step.check
         && matches!(step.agent, StepKind::Deployment | StepKind::Newrelic)
     {
@@ -624,7 +703,7 @@ fn bind(
     }
     trials::register(tx, id, step, flow)?;
     if step.agent == StepKind::Proposal {
-        crate::proposal::bind(tx, id)?;
+        crate::proposal::bind(tx, id, step.push)?;
     }
     if step.agent == StepKind::Approval {
         tx.execute(
@@ -645,7 +724,7 @@ fn bind(
                 r.get::<_, String>(0)
             })?;
             if let Err(reason) =
-                crate::edits::check_access(tx, &repo, step.actor.as_deref(), &step.path)
+                crate::edits::check_step(tx, &repo, step.actor.as_deref(), &step.path)
             {
                 tx.execute(
                     "UPDATE runs SET state='Blocked',result=? WHERE id=?",

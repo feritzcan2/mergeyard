@@ -75,12 +75,71 @@ pub async fn save(State(app): State<App>, Json(p): Json<Project>) -> StatusCode 
 // No row preserves existing project behavior. An explicit empty allow-list
 // revokes all drafts, including previously approved but unpublished edits.
 #[derive(Deserialize)]
-#[serde(deny_unknown_fields)]
+#[serde(deny_unknown_fields, rename_all = "camelCase")]
 pub struct DraftPolicy {
     pub(crate) repo: String,
     pub(crate) version: i64,
     pub(crate) all: bool,
     pub(crate) paths: Vec<String>,
+    // Omitted settings keep their current value.
+    #[serde(default)]
+    pub(crate) auto_publish: Option<bool>,
+    #[serde(default)]
+    pub(crate) automation: Option<bool>,
+    #[serde(default)]
+    pub(crate) branch_push: Option<PushMode>,
+}
+/// May tested changes go to the pull request's own branch?
+#[derive(Clone, Copy, Deserialize, PartialEq)]
+#[serde(rename_all = "lowercase")]
+pub(crate) enum PushMode {
+    Off,
+    Ask,
+    Auto,
+}
+pub(crate) fn push_mode(db: &rusqlite::Connection, repo: &str) -> rusqlite::Result<PushMode> {
+    let mode = db.query_row(
+        "SELECT coalesce((SELECT mode FROM push_policy WHERE repo=?),0)",
+        [repo],
+        |r| r.get::<_, i64>(0),
+    )?;
+    Ok(match mode {
+        1 => PushMode::Ask,
+        2 => PushMode::Auto,
+        _ => PushMode::Off,
+    })
+}
+fn code_setting(db: &rusqlite::Connection, repo: &str, column: &str) -> rusqlite::Result<bool> {
+    db.query_row(
+        &format!("SELECT coalesce((SELECT {column} FROM code_policy WHERE repo=?),0)"),
+        [repo],
+        |r| r.get(0),
+    )
+}
+/// May a change include files that GitHub Actions runs with secrets?
+pub(crate) fn allows_automation(db: &rusqlite::Connection, repo: &str) -> rusqlite::Result<bool> {
+    code_setting(db, repo, "automation")
+}
+/// May a tested change open its draft PR without an administrator?
+pub(crate) fn publishes_drafts(db: &rusqlite::Connection, repo: &str) -> rusqlite::Result<bool> {
+    code_setting(db, repo, "auto_publish")
+}
+/// A step without a selected file needs at least one allowed directory.
+pub(crate) fn allows_step(
+    db: &rusqlite::Connection,
+    repo: &str,
+    path: &str,
+) -> rusqlite::Result<bool> {
+    if !path.is_empty() {
+        return Ok(allows_draft(db, repo, path)?
+            && (!crate::edits::automation_path(path) || allows_automation(db, repo)?));
+    }
+    db.query_row(
+        "SELECT EXISTS(SELECT 1 FROM projects p LEFT JOIN draft_policy d USING(repo)
+        WHERE p.repo=? AND (d.paths IS NULL OR json_array_length(d.paths)>0))",
+        [repo],
+        |r| r.get(0),
+    )
 }
 pub(crate) fn allows_draft(
     db: &rusqlite::Connection,
@@ -99,13 +158,29 @@ pub(crate) fn allows_draft(
 impl DraftPolicy {
     pub(crate) fn save(&self, tx: &rusqlite::Transaction<'_>) -> rusqlite::Result<bool> {
         let paths = (!self.all).then(|| serde_json::to_string(&self.paths).unwrap());
-        Ok(tx.execute(
+        if tx.execute(
             "INSERT INTO draft_policy(repo,version,paths)
             SELECT repo,?2+1,?3 FROM projects WHERE repo=?1
               AND coalesce((SELECT version FROM draft_policy WHERE repo=?1),0)=?2
             ON CONFLICT(repo) DO UPDATE SET paths=excluded.paths,version=excluded.version",
             params![self.repo, self.version, paths],
-        )? == 1)
+        )? != 1
+        {
+            return Ok(false);
+        }
+        tx.execute(
+            "INSERT INTO code_policy(repo,auto_publish,automation) VALUES(?1,coalesce(?2,0),coalesce(?3,0))
+             ON CONFLICT(repo) DO UPDATE SET auto_publish=coalesce(?2,auto_publish),automation=coalesce(?3,automation)",
+            params![self.repo, self.auto_publish, self.automation],
+        )?;
+        if let Some(mode) = self.branch_push {
+            tx.execute(
+                "INSERT INTO push_policy(repo,mode) VALUES(?1,?2)
+                 ON CONFLICT(repo) DO UPDATE SET mode=excluded.mode",
+                params![self.repo, mode as i64],
+            )?;
+        }
+        Ok(true)
     }
 }
 pub async fn drafts(State(app): State<App>, Json(policy): Json<DraftPolicy>) -> StatusCode {

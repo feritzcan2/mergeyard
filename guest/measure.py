@@ -21,9 +21,11 @@ while job.poll() is None:
         pass  # The cgroup only exists while the service is running.
     time.sleep(0.25)
 if job.returncode == 0 and peak:
+    path = pathlib.Path("/run/" + unit + ".peak")
     try:
-        with open("/run/" + unit + ".peak", "w") as result:
-            print((peak + 1048575) // 1048576, file=result)
-    except OSError:
+        # A coding job runs many commands in turn. Keep the largest one.
+        before = int(path.read_text()) if path.exists() else 0
+        path.write_text("%d\n" % max(before, (peak + 1048575) // 1048576))
+    except (OSError, ValueError):
         pass  # Scheduling telemetry must never change the exit status.
 sys.exit(job.returncode if job.returncode >= 0 else 1)

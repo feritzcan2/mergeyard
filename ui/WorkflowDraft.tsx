@@ -1,6 +1,13 @@
 import type { ReactNode } from "react";
 import { describeAgentModel } from "./ModelChoice";
-import { rulesText, stepFacts, kinds, type Graph, type Step } from "./Workflow";
+import {
+  rulesText,
+  stepFacts,
+  kindOf,
+  startOf,
+  type Graph,
+  type Step,
+} from "./Workflow";
 import { WorkflowMap, mergeTriggers } from "./WorkflowMap";
 import "./workflow-draft.css";
 
@@ -85,7 +92,7 @@ export function WorkflowDraft({ flow, version, repo, discuss }: Props) {
     const code = step.agent === "command" || step.agent === "newrelic";
     const text = step.instructions?.trim();
     const rows: [string, ReactNode][] = [
-      ["Step type", kinds[step.agent]],
+      ["Step type", kindOf(step)],
       ...stepFacts(step, flow.steps),
       ["Yes when", step.condition && <p>{rulesText(step, flow.steps)}</p>],
       [
@@ -97,7 +104,17 @@ export function WorkflowDraft({ flow, version, repo, discuss }: Props) {
               describeAgentModel(step.identity.config)
             : "No agent chosen"),
       ],
-      ["File", step.agent === "write" && step.path],
+      ["Starts from", step.agent === "write" && startOf(step)],
+      ["Only file", step.agent === "write" && step.path],
+      [
+        "Limits",
+        step.agent === "write" &&
+          (step.timeLimit ?? 180) +
+            " minutes" +
+            (step.tokenLimit
+              ? " · " + step.tokenLimit.toLocaleString("en") + " model tokens"
+              : ""),
+      ],
       [
         step.agent === "command"
           ? "Command"

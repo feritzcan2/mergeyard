@@ -530,6 +530,7 @@ test("P24C · every screen opens the same scoped assistant, changing scope resto
     "Runs",
     "Problems",
     "Requests",
+    "Slack",
     "Connections",
     "Agents",
     "Health",

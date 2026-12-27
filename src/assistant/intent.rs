@@ -788,6 +788,9 @@ impl Intent {
                         "criteria",
                         "outputs",
                         "exclusive",
+                        "timeLimit",
+                        "tokenLimit",
+                        "startFrom",
                     ]
                     .iter()
                     .any(|key| fields.contains_key(*key))
@@ -918,6 +921,9 @@ impl Intent {
                                 | "criteria"
                                 | "outputs"
                                 | "exclusive"
+                                | "timeLimit"
+                                | "tokenLimit"
+                                | "startFrom"
                                 | "project"
                                 | "path"
                         )

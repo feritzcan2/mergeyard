@@ -210,9 +210,9 @@ fn cancelled_and_failed_attempts_do_not_lower_the_estimate() {
 fn draft_prompts_and_policy_changes_do_not_reset_the_vm_estimate() {
     let store = queue();
     for (version, task, path, estimate) in [
-        (4, "Fix", "src/Code.cs", 6144),
-        (5, "Update", "src/Code.cs", 2048),
-        (6, "Update", "src/Other.cs", 6144),
+        (4, "Fix", "src/Code.cs", 2048),
+        (5, "Update", "src/Code.cs", 3000),
+        (6, "Update", "src/Other.cs", 2048),
     ] {
         let flow = serde_json::json!({"entry":"s","steps":[{"id":"s","agent":"write","path":path,"name":"Draft","instructions":task}]});
         {
@@ -233,6 +233,6 @@ fn draft_prompts_and_policy_changes_do_not_reset_the_vm_estimate() {
         push(&store, version, "s", true);
         let t = reserve(&store).unwrap();
         assert_eq!(t.budget.memory, estimate);
-        store.release(&t, Some(750)).unwrap();
+        store.release(&t, Some(2000)).unwrap();
     }
 }

@@ -5,6 +5,8 @@ import {
   type AgentConfig,
   type AgentRow,
   type AgentProps,
+  canDraft,
+  describeAccess,
 } from "./Agents";
 import { describeAgentModel } from "./ModelChoice";
 import type { Graph, Profile, Step } from "./Workflow";
@@ -308,11 +310,7 @@ export function Definition({
       <>
         <b>{describeAgentModel(a)}</b>
         <pre>{a.expertise}</pre>
-        <small>
-          {a.draftPaths.length
-            ? "Drafts in " + a.draftPaths.join(", ")
-            : "Read only"}
-        </small>
+        <small>{describeAccess(a)}</small>
       </>
     );
   if (s)
@@ -324,7 +322,7 @@ export function Definition({
             : s.agent === "command"
               ? "VM command"
               : s.agent === "write"
-                ? "AI draft"
+                ? "Coding agent"
                 : "AI review"}
         </b>
         {s.actor && (
@@ -392,9 +390,7 @@ export function SavedSteps({
                     <option
                       key={a.id}
                       value={a.id}
-                      disabled={
-                        source.agent === "write" && !c.draftPaths.length
-                      }
+                      disabled={source.agent === "write" && !canDraft(c)}
                     >
                       {a.name} · v{a.version} · {describeAgentModel(c)}
                     </option>

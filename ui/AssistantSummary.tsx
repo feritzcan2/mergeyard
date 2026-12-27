@@ -2,7 +2,7 @@ import { mergeTriggers, WorkflowMap } from "./WorkflowMap";
 import { describeAgentModel } from "./ModelChoice";
 import type { Impact } from "./LibraryImpact";
 import type { SubflowChange } from "./Shared";
-import { rulesText, kinds, type Graph, type Step } from "./Workflow";
+import { rulesText, kindOf, startOf, type Graph, type Step } from "./Workflow";
 
 type Operation =
   | { type: "automation"; watch: boolean; publish: boolean }
@@ -179,7 +179,7 @@ export function AssistantSummary({
       <strong>
         {i + 1}. {s.name}
       </strong>
-      <small>{kinds[s.agent]}</small>
+      <small>{kindOf(s)}</small>
       {s.condition && <pre>{rulesText(s, steps)}</pre>}
       {s.identity && (
         <p>
@@ -199,6 +199,7 @@ export function AssistantSummary({
       )}
       {s.instructions && <pre>{s.instructions}</pre>}
       {s.criteria && <p>Yes when · {s.criteria}</p>}
+      {s.startFrom && <p>Starts from · {startOf(s)}</p>}
       {s.path && <p>Source · {s.path}</p>}
       {s.project && <p>Test project · {s.project}</p>}
       {s.delayMinutes && (

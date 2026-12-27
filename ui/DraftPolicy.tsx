@@ -1,6 +1,13 @@
 import { useState } from "react";
 import type { AgentProps } from "./Agents";
-export type ProjectAccess = { draftPaths: string | null; draftVersion: number };
+export type ProjectAccess = {
+  draftPaths: string | null;
+  draftVersion: number;
+  autoPublish?: number;
+  /** 0 off, 1 with approval, 2 automatic */
+  branchPush?: number;
+  automation?: number;
+};
 export function draftPaths(p: ProjectAccess): string[] | null {
   return p.draftPaths == null ? null : JSON.parse(p.draftPaths);
 }
@@ -21,17 +28,27 @@ export function DraftPolicy({
         Draft access ·{" "}
         {paths === null
           ? p.draftVersion
-            ? "Supported files"
-            : "Supported files (legacy setting)"
+            ? "All files"
+            : "All files (legacy setting)"
           : paths.length
             ? paths.join(", ")
             : "Read only"}
+        {p.autoPublish ? " · Opens draft PRs automatically" : ""}
+        {p.branchPush === 2
+          ? " · Pushes to PR branches automatically"
+          : p.branchPush
+            ? " · Pushes to PR branches after approval"
+            : ""}
       </summary>
       <form
         className="scopeForm"
         onSubmit={(e) => {
           e.preventDefault();
-          const dirs = String(new FormData(e.currentTarget).get("dirs") ?? "")
+          const data = new FormData(e.currentTarget);
+          const autoPublish = data.get("publishing") === "auto";
+          const automation = data.has("automation");
+          const branchPush = String(data.get("branchPush"));
+          const dirs = String(data.get("dirs") ?? "")
             .split(",")
             .map((d) => d.trim())
             .filter(Boolean)
@@ -42,9 +59,11 @@ export function DraftPolicy({
               ? []
               : JSON.parse(p.graph)
                   .steps.filter(
-                    (s: { agent: string; path: string }) =>
+                    (s: { agent: string; path?: string }) =>
                       s.agent === "write" &&
-                      !dirs.some((d) => s.path.startsWith(d)),
+                      (s.path
+                        ? !dirs.some((d) => s.path!.startsWith(d))
+                        : !dirs.length),
                   )
                   .map((s: { name: string }) => s.name);
           if (
@@ -60,6 +79,26 @@ export function DraftPolicy({
             )
           )
             return;
+          if (
+            autoPublish &&
+            !p.autoPublish &&
+            !confirm(
+              "Open draft PRs in " +
+                p.repo +
+                " without your approval? Each change must still pass the workflow's tests. A new branch can start repository CI with access to secrets.",
+            )
+          )
+            return;
+          if (
+            branchPush === "auto" &&
+            p.branchPush !== 2 &&
+            !confirm(
+              "Push tested changes to pull request branches in " +
+                p.repo +
+                " without your approval? Each push can start repository CI with access to secrets. One pull request receives at most 3 fixes.",
+            )
+          )
+            return;
           send(
             "projects/drafts",
             {
@@ -67,6 +106,9 @@ export function DraftPolicy({
               version: p.draftVersion,
               all: mode === "all",
               paths: dirs,
+              autoPublish,
+              automation,
+              branchPush,
             },
             () => {},
           );
@@ -77,7 +119,7 @@ export function DraftPolicy({
           <select value={mode} onChange={(e) => choose(e.target.value)}>
             <option value="none">Read only</option>
             <option value="limit">Selected directories</option>
-            <option value="all">All supported source files</option>
+            <option value="all">All files</option>
           </select>
         </label>
         {mode === "limit" && (
@@ -91,9 +133,39 @@ export function DraftPolicy({
             />
           </label>
         )}
+        <label>
+          <input
+            type="checkbox"
+            name="automation"
+            defaultChecked={!!p.automation}
+          />{" "}
+          Allow changes to GitHub Actions files
+        </label>
+        <label>
+          Draft PRs, after the tests pass
+          <select
+            name="publishing"
+            defaultValue={p.autoPublish ? "auto" : "ask"}
+          >
+            <option value="ask">Wait for my approval</option>
+            <option value="auto">Open the draft PR automatically</option>
+          </select>
+        </label>
+        <label>
+          Pushes to the pull request&apos;s own branch
+          <select
+            name="branchPush"
+            defaultValue={["off", "ask", "auto"][p.branchPush ?? 0]}
+          >
+            <option value="off">Not allowed</option>
+            <option value="ask">Wait for my approval</option>
+            <option value="auto">Push after the tests pass</option>
+          </select>
+        </label>
         <small>
-          Each agent is still limited to its own directories. Revoking access
-          also blocks pending drafts. Publishing requires separate approval.
+          Each agent is still limited to its own access. Revoking access also
+          blocks pending drafts. GitHub Actions files can use repository
+          secrets. Only people merge.
         </small>
         <button disabled={busy}>Save draft access</button>
       </form>

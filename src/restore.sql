@@ -22,6 +22,11 @@ DELETE FROM problems WHERE code IN ('subscription-claude','subscription-codex');
 DROP TABLE personal_runs;
 UPDATE devices SET revoked=unixepoch() WHERE revoked IS NULL;
 UPDATE projects SET publish=0;
+-- Older backups do not have this table.
+CREATE TABLE IF NOT EXISTS code_policy(repo TEXT PRIMARY KEY REFERENCES projects,auto_publish INTEGER NOT NULL DEFAULT 0,automation INTEGER NOT NULL DEFAULT 0);
+UPDATE code_policy SET auto_publish=0;
+CREATE TABLE IF NOT EXISTS push_policy(repo TEXT PRIMARY KEY REFERENCES projects,mode INTEGER NOT NULL);
+DELETE FROM push_policy;
 UPDATE policies SET enabled=0, seeded=0, version=version+1;
 -- Re-enabling a policy recreates the window at that moment.
 DELETE FROM merge_watch;

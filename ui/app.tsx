@@ -3,6 +3,11 @@ import { RunList } from "./RunList";
 import { repositorySlug } from "./repository";
 import { RunChain } from "./RunChain";
 import { Subscriptions } from "./Subscriptions";
+import {
+  ServerConnections,
+  type Connection,
+  type ConnectionChecks,
+} from "./ServerConnections";
 import { useModelChoice } from "./ModelChoice";
 import { WorkflowDraft } from "./WorkflowDraft";
 import {
@@ -14,9 +19,12 @@ import {
 import { useLibrary, SavedSteps, workflowDraft } from "./Shared";
 import { TrialReview } from "./TrialReview";
 import { DraftPolicy } from "./DraftPolicy";
+import { Activity, Changes } from "./Changes";
 import { Agents, type AgentRow } from "./Agents";
 import { Brand, Sidebar, Toolbar, Empty } from "./Shell";
 import { Requests, type Intake } from "./Requests";
+import { SlackSettings } from "./Slack";
+import { RequestLane } from "./RequestLane";
 import { pages as names, route } from "./routes";
 import { Workflow, type Profile, type Graph } from "./Workflow";
 import { useWorkspace } from "./workspace";
@@ -30,62 +38,9 @@ declare global {
     mergeyardReady?: Promise<void>;
   }
 }
-function Draft({ id, approve }: { id: number; approve?: () => void }) {
-  const [changes, setChanges] = useState<
-    { path: string; before: string; after: string }[]
-  >([]);
-  const [error, setError] = useState(false);
-  useEffect(() => {
-    const controller = new AbortController();
-    fetch("/api/v1/runs/" + id + "/draft", {
-      cache: "no-store",
-      signal: controller.signal,
-    })
-      .then(async (res) => {
-        if (!res.ok) throw Error();
-        setChanges(await res.json());
-      })
-      .catch(() => {
-        if (!controller.signal.aborted) setError(true);
-      });
-    return () => controller.abort();
-  }, [id]);
-  if (error)
-    return (
-      <p role="alert">Could not load the draft. Reopen this run to retry.</p>
-    );
-  return changes.length ? (
-    <section>
-      <h2>Draft changes</h2>
-      {changes.map((change, index) => (
-        <div key={index}>
-          <strong>{change.path}</strong>
-          <p>Before</p>
-          <pre>{change.before}</pre>
-          <p>After</p>
-          <pre>{change.after}</pre>
-        </div>
-      ))}
-      {approve && (
-        <button
-          className="primary"
-          onClick={() => {
-            if (
-              confirm(
-                "Create a branch and open a draft PR? This may trigger repository CI with access to secrets.",
-              )
-            )
-              approve();
-          }}
-        >
-          Approve and open draft PR
-        </button>
-      )}
-    </section>
-  ) : null;
-}
 type BoundStep = {
   agent: string | null;
+  push?: number | null;
   label: string | null;
   step: string | null;
   version: number | null;
@@ -169,13 +124,8 @@ export type Snapshot = Intake & {
     slots: number;
   };
   contacts?: { repo: string; login: string; team: string; member: string }[];
-  connections?: {
-    key: string;
-    label: string;
-    configured: boolean;
-    managed: boolean;
-    model: string | null;
-  }[];
+  connections?: Connection[];
+  connectionChecks?: ConnectionChecks;
   devices?: Device[];
   retired?: { repo: string; vm: string; created: number }[];
   cursor: number;
@@ -189,6 +139,9 @@ export type Snapshot = Intake & {
     graph: string | null;
     draftPaths: string | null;
     draftVersion: number;
+    autoPublish?: number;
+    branchPush?: number;
+    automation?: number;
     excluded?: string;
     publish: number;
     error: string | null;
@@ -214,6 +167,7 @@ const paths = [
   "M4 3h16v13H9l-5 5zM8 8h8M8 12h5",
   "M5 6h14v14H5zM12 2v4M9 10v3m6-3v3M2 9v8m20-8v8",
   "M2 12h5l3-8 4 16 3-8h5",
+  "M10 3 8 21M16 3l-2 18M4 8.5h17M3 15.5h17",
 ];
 function Icon({ n }: { n: number }) {
   return (
@@ -417,18 +371,16 @@ function Workspace({
             : path.endsWith("/decision") && res.status === 502
               ? "Could not read the full Slack conversation. Check bot identity and history permissions."
               : path === "slack/contacts"
-                ? "Check the GitHub username, Slack workspace and member IDs, bot access and existing links."
-                : path === "slack/links"
-                  ? "Check the connected workspace, bot channel membership, and Slack user IDs."
-                  : res.status === 409
-                    ? ["profiles", "agents"].includes(path)
-                      ? "Check for name conflicts, linked steps, changed permissions or a newer version."
-                      : path === "policy"
-                        ? "Save a workflow before enabling automation."
-                        : path.endsWith("/decision")
-                          ? "Check that the runner is ready and the original automation policy is still active."
-                          : "This request has changed. Check its current status."
-                    : "Could not save this request. Check the details and try again.",
+                ? "Check the GitHub username, the Slack account and existing links. Each account can be linked once per project."
+                : res.status === 409
+                  ? ["profiles", "agents"].includes(path)
+                    ? "Check for name conflicts, linked steps, changed permissions or a newer version."
+                    : path === "policy"
+                      ? "Save a workflow before enabling automation."
+                      : path.endsWith("/decision")
+                        ? "Check that the runner is ready and the original automation policy is still active."
+                        : "This request has changed. Check its current status."
+                  : "Could not save this request. Check the details and try again.",
         );
       const value = res.status === 204 ? null : await res.json();
       if (signal.aborted) return;
@@ -910,7 +862,7 @@ function Workspace({
                     Retry task
                   </button>
                 ) : p.code.startsWith("unlinked-") ? (
-                  <button onClick={() => go(2)}>Open Projects</button>
+                  <button onClick={() => go(9)}>Open Slack</button>
                 ) : p.code.startsWith("notice-") ? (
                   <div className="buttons">
                     <button
@@ -968,7 +920,7 @@ function Workspace({
                     ))}
                   </div>
                 ) : p.code.startsWith("slack-") ? (
-                  <button onClick={() => go(6)}>Open Requests</button>
+                  <button onClick={() => go(9)}>Open Slack</button>
                 ) : p.code === "runner-quarantine" ||
                   p.code === "runner-docker" ? (
                   <button onClick={() => go(2)}>Open Projects</button>
@@ -984,7 +936,9 @@ function Workspace({
                       onClick={() => {
                         if (
                           confirm(
-                            "Check GitHub first, then retry creating the approved draft if it is missing?",
+                            p.push
+                              ? "Check GitHub first, then push the tested commit if it is missing?"
+                              : "Check GitHub first, then retry creating the approved draft if it is missing?",
                           )
                         )
                           send(
@@ -994,7 +948,7 @@ function Workspace({
                           );
                       }}
                     >
-                      Retry approved draft
+                      {p.push ? "Retry push" : "Retry approved draft"}
                     </button>
                     <button
                       onClick={() =>
@@ -1289,73 +1243,6 @@ function Workspace({
                         <button disabled={busy}>Save scope</button>
                       </form>
                     </details>
-                    <details>
-                      <summary>Slack recipients</summary>
-                      {snapshot.contacts
-                        ?.filter((c) => c.repo === p.repo)
-                        .map((c) => (
-                          <p key={c.login}>
-                            {c.login} → {c.team} / {c.member}{" "}
-                            <button
-                              disabled={busy}
-                              onClick={() =>
-                                send(
-                                  "slack/contacts",
-                                  { ...c, remove: true },
-                                  () => {},
-                                )
-                              }
-                            >
-                              Unlink
-                            </button>
-                          </p>
-                        ))}
-                      <form
-                        className="scopeForm"
-                        onSubmit={(e) => {
-                          e.preventDefault();
-                          const form = e.currentTarget;
-                          const f = new FormData(form);
-                          const login = f.get("login"),
-                            team = f.get("team"),
-                            member = f.get("member");
-                          if (
-                            confirm(
-                              "Send future notifications for " +
-                                login +
-                                " to " +
-                                team +
-                                " / " +
-                                member +
-                                "?",
-                            )
-                          )
-                            send(
-                              "slack/contacts",
-                              { repo: p.repo, login, team, member },
-                              () => form.reset(),
-                            );
-                        }}
-                      >
-                        <label>
-                          GitHub username
-                          <input name="login" required />
-                        </label>
-                        <label>
-                          Slack workspace ID
-                          <input name="team" required placeholder="T…" />
-                        </label>
-                        <label>
-                          Slack member ID
-                          <input name="member" required placeholder="U…" />
-                        </label>
-                        <small>
-                          Verify both accounts belong to the same person. Each
-                          account can be linked once per project.
-                        </small>
-                        <button disabled={busy}>Link accounts</button>
-                      </form>
-                    </details>
                   </>
                 )}
               </article>
@@ -1372,6 +1259,8 @@ function Workspace({
             <Agents
               local={snapshot.server?.personalModels}
               agents={snapshot.agents ?? []}
+              runs={runs}
+              projects={projects}
               busy={busy}
               model={
                 snapshot.connections?.find((c) => c.model)?.model ?? undefined
@@ -1490,11 +1379,26 @@ function Workspace({
             </article>
           </>
         )}
+        {page === 9 && admin && (
+          <SlackSettings
+            connections={snapshot.connections ?? []}
+            checks={snapshot.connectionChecks ?? {}}
+            slack={snapshot.slack?.[0]}
+            links={snapshot.links ?? []}
+            names={snapshot.names}
+            contacts={snapshot.contacts ?? []}
+            projects={projects}
+            busy={busy}
+            send={send}
+            refresh={refresh}
+            signedOut={signOut}
+          />
+        )}
         {page === 6 && admin && (
           <Requests
             {...snapshot}
             busy={busy}
-            connections={() => go(5)}
+            settings={() => go(9)}
             retry={(id, revision, resend = false) =>
               send(
                 "slack/requests/" + id + "/retry",
@@ -1502,88 +1406,18 @@ function Workspace({
                 () => {},
               )
             }
-            save={(data, done) => send("slack/links", data, done)}
           />
         )}
         {page === 5 && admin && (
           <>
             <Subscriptions signedOut={signOut} loaded={source.loaded} />
-            <div className="bar">Server connections</div>
-            <article>
-              <div>
-                <h3>Access for this server</h3>
-                <p>
-                  Use a read-only GitHub token for reviews. Publication requires
-                  a separate token and explicit permission in the project and
-                  workflow. Saved credentials are stored in owner-only files on
-                  this server. Each applies to all configured projects.
-                </p>
-                <p>
-                  Use a dedicated Slack app. Sharing one with another
-                  installation can send requests to the wrong server.
-                </p>
-              </div>
-            </article>
-            {snapshot.connections?.map((c) => (
-              <article key={c.key}>
-                <div>
-                  <h3>{c.label}</h3>
-                  <small>
-                    {c.managed
-                      ? "Managed by server environment"
-                      : c.configured
-                        ? "Saved"
-                        : "Not configured"}{" "}
-                    {c.model || ""}
-                  </small>
-                </div>
-                {!c.managed && (
-                  <form
-                    className="projectForm"
-                    onSubmit={(e) => {
-                      e.preventDefault();
-                      const f = e.currentTarget;
-                      send(
-                        "connections",
-                        {
-                          key: c.key,
-                          value: String(new FormData(f).get("value")).trim(),
-                        },
-                        () => f.reset(),
-                      );
-                    }}
-                  >
-                    <input
-                      required
-                      aria-label={c.label}
-                      type={c.key === "MERGEYARD_MODEL" ? "text" : "password"}
-                      autoComplete="off"
-                      name="value"
-                      placeholder={
-                        c.configured ? "Replace value" : "Enter value"
-                      }
-                    />
-                    <button disabled={busy}>Save</button>
-                    {c.configured && (
-                      <button
-                        type="button"
-                        disabled={busy}
-                        onClick={() => {
-                          if (confirm("Disconnect " + c.label + "?"))
-                            send(
-                              "connections",
-                              { key: c.key, value: null },
-                              () => {},
-                            );
-                        }}
-                      >
-                        Disconnect
-                      </button>
-                    )}
-                  </form>
-                )}
-              </article>
-            ))}
+            <ServerConnections
+              connections={snapshot.connections ?? []}
+              checks={snapshot.connectionChecks ?? {}}
+              projects={projects}
+              refresh={refresh}
+              signedOut={signOut}
+            />
           </>
         )}
         {page === 4 && admin && (
@@ -1712,7 +1546,25 @@ function Workspace({
                         ?.focus(),
                     );
                   }}
-                />
+                >
+                  <RequestLane
+                    repo={workflowProject.repo}
+                    links={snapshot.links}
+                    requests={snapshot.requests}
+                    names={snapshot.names}
+                    connected={snapshot.slack?.[0]?.state === "Connected"}
+                    model={
+                      (snapshot.connections?.some(
+                        (c) =>
+                          c.key === "MERGEYARD_ANTHROPIC_KEY" && c.configured,
+                      ) &&
+                        snapshot.connections.find((c) => c.model)?.model) ||
+                      undefined
+                    }
+                    open={() => go(6)}
+                    settings={() => go(9)}
+                  />
+                </Workflow>
               </div>
             )}
           </div>
@@ -1978,14 +1830,22 @@ function Workspace({
               ) : (
                 <pre>{current.result || "Waiting for the step…"}</pre>
               )}
+              {admin && current.agent === "write" && (
+                <Activity
+                  key={"activity" + current.id}
+                  id={current.id}
+                  active={current.state === "Preparing"}
+                />
+              )}
               {admin &&
                 current.step &&
                 (current.state === "Done" ||
                   current.state === "Trial ready" ||
                   current.state === "Awaiting approval") && (
-                  <Draft
+                  <Changes
                     key={current.id}
                     id={current.id}
+                    push={!!current.push}
                     approve={
                       current.agent === "proposal" &&
                       current.state === "Awaiting approval"
@@ -2035,7 +1895,9 @@ function Workspace({
                         }
                       >
                         {current.agent === "proposal"
-                          ? "Decline draft"
+                          ? current.push
+                            ? "Decline change"
+                            : "Decline draft"
                           : yes
                             ? "Yes"
                             : "No"}
@@ -2089,7 +1951,11 @@ function Workspace({
                     send("runs/" + current.id + "/cancel", {}, () => {})
                   }
                 >
-                  {current.manualChain ? "Cancel trial" : "Cancel"}
+                  {current.manualChain
+                    ? "Cancel trial"
+                    : current.agent === "write" && current.state === "Preparing"
+                      ? "Stop agent"
+                      : "Cancel"}
                 </button>
               ) : current.assignment ? (
                 ["Blocked", "Interrupted"].includes(current.state) && (
@@ -2216,7 +2082,7 @@ function Workspace({
             ) : testStep ? (
               <p>
                 {testStep.write
-                  ? "Send the selected source file to the model and apply its draft in a private VM workspace."
+                  ? "Let the agent work on a private copy of the pull request in the project VM. It can run commands, use the internet and send code to the model."
                   : testStep.custom
                     ? "Run the configured command in a private VM workspace without network access."
                     : testStep.approve

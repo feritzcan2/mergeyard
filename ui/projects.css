@@ -133,3 +133,8 @@
   flex-wrap: wrap;
   margin: 8px 0;
 }
+
+.scopeForm label:has(> input[type="checkbox"]) {
+  display: block;
+  margin: 4px 0 8px;
+}

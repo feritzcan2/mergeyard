@@ -287,3 +287,26 @@ aside nav .draftDot {
   max-width: 60%;
   text-overflow: ellipsis;
 }
+
+.assistant .paLog .markdown > * + * {
+  margin-top: 10px;
+}
+.assistant .paLog .markdown ul,
+.assistant .paLog .markdown ol {
+  margin: 0;
+  padding-left: 20px;
+}
+.assistant .paLog .markdown > * + ul,
+.assistant .paLog .markdown > * + ol {
+  margin-top: 6px;
+}
+.assistant .paLog .markdown li + li {
+  margin-top: 4px;
+}
+.assistant .paLog .markdown li,
+.assistant .paLog .markdown code {
+  overflow-wrap: anywhere;
+}
+.assistant .paLog .markdown pre {
+  overflow-x: auto;
+}

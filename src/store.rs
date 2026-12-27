@@ -48,6 +48,9 @@ impl Store {
           CREATE INDEX IF NOT EXISTS run_state ON runs(state);
           CREATE TABLE IF NOT EXISTS github_sync(repo TEXT PRIMARY KEY,success INTEGER);
           CREATE TABLE IF NOT EXISTS draft_policy(repo TEXT PRIMARY KEY REFERENCES projects,version INTEGER NOT NULL,paths TEXT);
+          CREATE TABLE IF NOT EXISTS code_policy(repo TEXT PRIMARY KEY REFERENCES projects,auto_publish INTEGER NOT NULL DEFAULT 0,automation INTEGER NOT NULL DEFAULT 0);
+          CREATE TABLE IF NOT EXISTS agent_activity(id INTEGER PRIMARY KEY,run INTEGER NOT NULL REFERENCES runs,kind TEXT NOT NULL,title TEXT NOT NULL,body TEXT,ok INTEGER,created INTEGER NOT NULL DEFAULT(unixepoch()),finished INTEGER);
+          CREATE INDEX IF NOT EXISTS agent_activity_run ON agent_activity(run);
           CREATE TRIGGER IF NOT EXISTS new_project_drafts AFTER INSERT ON projects BEGIN
             INSERT INTO draft_policy VALUES(new.repo,0,'[]'); END;
           CREATE TABLE IF NOT EXISTS agents(id TEXT PRIMARY KEY,name TEXT UNIQUE COLLATE NOCASE NOT NULL,version INTEGER NOT NULL,body TEXT NOT NULL);
@@ -99,6 +102,7 @@ impl Store {
           CREATE TABLE IF NOT EXISTS contacts(id INTEGER PRIMARY KEY AUTOINCREMENT,repo TEXT NOT NULL REFERENCES projects,account INTEGER NOT NULL,login TEXT NOT NULL,team TEXT NOT NULL,member TEXT NOT NULL,UNIQUE(repo,account),UNIQUE(repo,login),UNIQUE(repo,team,member));
           CREATE TABLE IF NOT EXISTS notices(run INTEGER PRIMARY KEY,team TEXT NOT NULL,member TEXT NOT NULL,marker TEXT UNIQUE,channel TEXT,ts TEXT,bot TEXT,missing INTEGER DEFAULT 0);
           CREATE TABLE IF NOT EXISTS slack_status(id INTEGER PRIMARY KEY,state TEXT,team TEXT);
+          CREATE TABLE IF NOT EXISTS slack_names(id TEXT PRIMARY KEY,name TEXT NOT NULL);
           CREATE TABLE IF NOT EXISTS slack_links(repo TEXT REFERENCES projects,team TEXT,channel TEXT,requesters TEXT,approvers TEXT,prompt TEXT,enabled INTEGER,oldest INTEGER DEFAULT(unixepoch()),PRIMARY KEY(team,channel));
           CREATE TABLE IF NOT EXISTS requests(id INTEGER PRIMARY KEY,repo TEXT REFERENCES projects,team TEXT,channel TEXT,thread TEXT,author TEXT,prompt TEXT,state TEXT,revision INTEGER DEFAULT 0,UNIQUE(team,channel,thread));
           CREATE TABLE IF NOT EXISTS request_activity(request INTEGER PRIMARY KEY REFERENCES requests,touched INTEGER DEFAULT(unixepoch()));
@@ -155,13 +159,16 @@ impl Store {
           CREATE TABLE IF NOT EXISTS connection_log(device TEXT,key TEXT,removed INTEGER,created INTEGER DEFAULT(unixepoch()));
           CREATE TABLE IF NOT EXISTS senders(run INTEGER PRIMARY KEY REFERENCES runs,actor INTEGER NOT NULL);
           CREATE TABLE IF NOT EXISTS effects(run INTEGER PRIMARY KEY,marker TEXT UNIQUE NOT NULL,state TEXT NOT NULL,remote INTEGER);
-          CREATE VIEW IF NOT EXISTS step_info AS SELECT b.run AS run_id,b.workflow,b.step,json_extract(j.value,'$.agent') AS agent,json_extract(j.value,'$.name') AS label FROM bindings b JOIN runs r ON r.id=b.run JOIN workflows w ON w.repo=r.repo AND w.version=b.workflow JOIN json_each(w.body,'$.steps') j ON json_extract(j.value,'$.id')=b.step;
+          DROP VIEW IF EXISTS step_info;
+          CREATE VIEW step_info AS SELECT b.run AS run_id,b.workflow,b.step,json_extract(j.value,'$.agent') AS agent,json_extract(j.value,'$.name') AS label,coalesce(json_extract(j.value,'$.pushToBranch'),0) AS push FROM bindings b JOIN runs r ON r.id=b.run JOIN workflows w ON w.repo=r.repo AND w.version=b.workflow JOIN json_each(w.body,'$.steps') j ON json_extract(j.value,'$.id')=b.step;
           CREATE TABLE IF NOT EXISTS events(seq INTEGER PRIMARY KEY AUTOINCREMENT,run INTEGER,created INTEGER NOT NULL DEFAULT(unixepoch()));
           CREATE TRIGGER IF NOT EXISTS added AFTER INSERT ON runs BEGIN INSERT INTO events(run) VALUES(new.id); END;
           CREATE TRIGGER IF NOT EXISTS changed AFTER UPDATE ON runs BEGIN INSERT INTO events(run) VALUES(new.id); END;
           CREATE TABLE IF NOT EXISTS merge_watch(repo TEXT NOT NULL,branch TEXT NOT NULL,since INTEGER NOT NULL,PRIMARY KEY(repo,branch));
           CREATE TABLE IF NOT EXISTS merge_seen(repo TEXT,number INTEGER,sha TEXT,PRIMARY KEY(repo,number,sha));
           CREATE TABLE IF NOT EXISTS merged(run INTEGER PRIMARY KEY,branch TEXT NOT NULL);
+          CREATE TABLE IF NOT EXISTS starts(run INTEGER PRIMARY KEY,branch TEXT NOT NULL,sha TEXT NOT NULL);
+          CREATE TABLE IF NOT EXISTS push_policy(repo TEXT PRIMARY KEY REFERENCES projects,mode INTEGER NOT NULL);
           CREATE TABLE IF NOT EXISTS checks(run INTEGER PRIMARY KEY,due INTEGER NOT NULL,deadline INTEGER NOT NULL,trial_base TEXT);
 
           CREATE TABLE IF NOT EXISTS decisions(id INTEGER PRIMARY KEY,run INTEGER,decision TEXT,created INTEGER DEFAULT(unixepoch()));

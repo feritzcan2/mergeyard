@@ -77,6 +77,9 @@ impl Step {
             self.actor = source.actor;
             self.instructions = source.instructions;
             self.criteria = source.criteria;
+            self.time_limit = source.time_limit;
+            self.token_limit = source.token_limit;
+            self.start = source.start;
             self.outputs = source.outputs;
             // Source files and build targets belong to the repository.
             self.exclusive = source.exclusive;
@@ -105,11 +108,7 @@ impl Step {
             let config: Agent =
                 serde_json::from_str(&body).map_err(|_| rusqlite::Error::InvalidQuery)?;
             if self.agent == StepKind::Write
-                && (!config.provider.is_server()
-                    || !config
-                        .draft_paths
-                        .iter()
-                        .any(|dir| self.path.starts_with(dir)))
+                && (!config.provider.is_server() || !config.can_change(&self.path))
             {
                 return Ok(false);
             }

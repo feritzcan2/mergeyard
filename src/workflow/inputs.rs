@@ -3,6 +3,7 @@ use super::{
     outputs::{self, Data, Schema},
 };
 use crate::store::Store;
+use rusqlite::OptionalExtension;
 use serde_json::{Value, json};
 use std::collections::{HashMap, HashSet};
 
@@ -177,7 +178,21 @@ impl Store {
     }
 
     pub fn inputs(&self, id: i64, step: &Step) -> rusqlite::Result<Vec<Value>> {
-        if step.inputs.is_empty() {
+        let mut sources = step.inputs.clone();
+        // A coding agent always learns why the previous step answered No.
+        if step.agent == super::StepKind::Write {
+            let failed = self.read(|db| {
+                db.query_row(
+                    "SELECT p.step FROM bindings b JOIN bindings p ON p.run=b.parent
+                     WHERE b.run=? AND p.answer=0 AND p.workflow=b.workflow",
+                    [id],
+                    |r| r.get::<_, String>(0),
+                )
+                .optional()
+            })?;
+            sources.extend(failed.filter(|s| !step.inputs.contains(s)));
+        }
+        if sources.is_empty() {
             return Ok(vec![]);
         }
         let secrets = crate::connections::secrets();
@@ -191,11 +206,9 @@ impl Store {
             if trial {
                 return Ok(None);
             }
-            Self::earlier_results_in(db, id, step.inputs.iter().map(String::as_str), &secrets)
-                .map(Some)
+            Self::earlier_results_in(db, id, sources.iter().map(String::as_str), &secrets).map(Some)
         })?;
-        Ok(step
-            .inputs
+        Ok(sources
             .iter()
             .map(|source| match &results {
                 Some(data) => json!(data[source.as_str()]),

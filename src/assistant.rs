@@ -622,10 +622,13 @@ pub fn workflow_change(
                 impact.separate("Changes a step that executes repository code.")
             }
             StepKind::Notify => impact.separate("Changes a step that can send Slack messages."),
+            StepKind::Proposal if s.push => {
+                impact.separate("Changes a step that can push to the pull request branch.")
+            }
             StepKind::Proposal => {
                 impact.separate("Changes a step that can open a draft pull request.")
             }
-            StepKind::Write => impact.separate("Changes a step that drafts code."),
+            StepKind::Write => impact.separate("Changes a step that writes code."),
             _ if s.publish => impact.separate("Changes a step that can publish a GitHub review."),
             _ => (),
         }
@@ -672,14 +675,32 @@ pub fn workflow_change(
             StepKind::Notify if changed_content => {
                 warn("Can send a Slack direct message to the mapped PR author.")
             }
-            StepKind::Proposal if changed_kind => {
-                warn("Can open a draft PR following human approval.")
-            }
+            StepKind::Proposal if s.push && !before.is_some_and(|p| p.push) => warn(
+                "Can push a commit to the pull request branch. The project must allow it under Draft access. The new commit starts the workflow again.",
+            ),
+            StepKind::Proposal if changed_kind || before.is_some_and(|p| p.push != s.push) => warn(
+                "Can open a draft PR after human approval, or automatically if the project allows it.",
+            ),
             StepKind::Write
                 if changed_kind
-                    || before.is_some_and(|p| p.path != s.path || p.actor != s.actor) =>
+                    || before.is_some_and(|p| {
+                        p.path != s.path
+                            || p.actor != s.actor
+                            || p.time_limit != s.time_limit
+                            || p.token_limit != s.token_limit
+                            || p.start != s.start
+                    }) =>
             {
-                warn("Can generate a code change within the current draft permissions.")
+                warn(
+                    "Runs a coding agent with internet access in the project VM. It can change files within the current draft permissions.",
+                );
+                if !s.start.is_empty() {
+                    impact.warnings.push(format!(
+                        "{} · Starts from {}, not from the pull request. A draft PR will target that branch.",
+                        s.name,
+                        if s.start == workflow::TARGET { "the pull request's target branch" } else { &s.start }
+                    ));
+                }
             }
             _ => (),
         }

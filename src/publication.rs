@@ -158,7 +158,7 @@ impl Store {
     // draft, then poll. Recovery must also work with monitoring disabled.
     fn publication_projects(&self) -> Result<Vec<Project>> {
         let db = self.0.lock().unwrap();
-        db.prepare(
+        db.prepare(&format!(
             "SELECT repo,max(version),min(run) FROM (
             SELECT repo,version,NULL AS run FROM policies
               WHERE enabled AND EXISTS(SELECT 1 FROM workflows WHERE repo=policies.repo)
@@ -166,8 +166,10 @@ impl Store {
               WHERE e.state IN ('Pending','Sending','Recheck')
             UNION ALL SELECT repo,NULL,run FROM proposals JOIN automatic USING(run) JOIN drafts USING(run)
               WHERE stage IN ('Pending','Commit','Ref','Pull','Lookup','Retry')
+            UNION ALL SELECT r.repo,NULL,r.id {}
           ) GROUP BY repo ORDER BY repo",
-        )?
+            crate::proposal::AUTOMATIC
+        ))?
         .query_map([], |r| {
             Ok(Project {
                 repo: r.get(0)?,
@@ -278,7 +280,7 @@ impl Store {
                 if !trusted {
                     continue;
                 }
-                if tx.query_row("SELECT EXISTS(SELECT 1 FROM proposals WHERE repo=? AND (branch=? OR tip=? OR remote=?))",params![repo,pr["head"]["ref"].as_str(),sha,n],|r|r.get::<_,bool>(0))?{continue}
+                if tx.query_row("SELECT EXISTS(SELECT 1 FROM proposals WHERE repo=? AND (branch=? OR (tip=? AND (target<>?2 OR remote IS NOT NULL)) OR remote=?))",params![repo,pr["head"]["ref"].as_str(),sha,n],|r|r.get::<_,bool>(0))?{continue}
                 let (sha, base) = if branch.is_some() {
                     let Some(tip) = pr["merge_commit_sha"]
                         .as_str()

@@ -53,6 +53,9 @@ pub struct Agent {
     pub expertise: String,
     // Empty grants read-only access. Directories include the trailing separator.
     pub draft_paths: Vec<String>,
+    // Every file the project allows, instead of a list of directories.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub full_repository: bool,
 }
 pub(crate) fn valid_paths(dirs: &[String]) -> bool {
     let mut paths = HashSet::new();
@@ -60,7 +63,8 @@ pub(crate) fn valid_paths(dirs: &[String]) -> bool {
         && dirs.iter().all(|path| {
             path.ends_with('/')
                 && paths.insert(path)
-                && crate::edits::source_path(&format!("{path}file.rs"))
+                && crate::edits::safe_path(path.trim_end_matches('/'))
+                && !path.ends_with("//")
         })
 }
 
@@ -79,6 +83,13 @@ impl Agent {
             && self.expertise.len() <= 8000
             && !self.expertise.contains('\0')
             && valid_paths(&self.draft_paths)
+            && (!self.full_repository || self.draft_paths.is_empty())
+    }
+    pub(crate) fn can_change(&self, path: &str) -> bool {
+        if path.is_empty() {
+            return self.full_repository || !self.draft_paths.is_empty();
+        }
+        self.full_repository || self.draft_paths.iter().any(|dir| path.starts_with(dir))
     }
 }
 
@@ -111,7 +122,7 @@ impl Edit {
                     "Personal subscriptions are available only on a local Mac. Choose Server API for a hosted workspace.",
                 ));
             }
-            if !agent.draft_paths.is_empty() {
+            if agent.can_change("") {
                 return Err(Problem::invalid(
                     "Personal agents are read-only. Clear the draft directories or choose Server API.",
                 ));
@@ -192,11 +203,7 @@ impl Edit {
                     "That agent name is already in use or the agent has changed.",
                 ));
             }
-            if self
-                .agent
-                .as_ref()
-                .is_some_and(|a| !a.draft_paths.is_empty())
-            {
+            if self.agent.as_ref().is_some_and(|a| a.can_change("")) {
                 impact.separate("Grants the new Agent permission to draft code.");
             }
             return Ok(());
@@ -234,9 +241,15 @@ impl Edit {
                 let added = next
                     .draft_paths
                     .iter()
-                    .filter(|p| !old.draft_paths.iter().any(|d| p.starts_with(d)))
+                    .filter(|p| !old.can_change(p))
                     .cloned()
                     .collect::<Vec<_>>();
+                if next.full_repository && !old.full_repository {
+                    impact.separate("Expands Agent draft permissions.");
+                    impact.warnings.push(
+                        "The Agent can change every file the project allows. Project restrictions still apply.".into(),
+                    );
+                }
                 if !added.is_empty() {
                     impact.separate("Expands Agent draft permissions.");
                     impact.warnings.push(format!(

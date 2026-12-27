@@ -97,10 +97,12 @@ test("P08 — project scope, viewer denial and revocation of a live stream", asy
     "profiles",
     "slack/contacts",
     "slack/links",
+    "slack/links/remove",
     "workflows",
     "workflows/preview",
     "step-trials",
     "connections",
+    "connections/check",
     "runs/1/answer",
     "runs/1/accept-trial",
     "projects",
@@ -116,6 +118,7 @@ test("P08 — project scope, viewer denial and revocation of a live stream", asy
     assert.equal((await post("/api/v1/" + path, {}, cookie)).status, 403, path);
   }
   assert.equal((await read("runs/1/draft")).status, 403);
+  assert.equal((await read("slack/directory")).status, 403);
   const stream = await read("events");
   const reader = stream.body.getReader();
   await reader.read();

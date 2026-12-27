@@ -211,7 +211,7 @@ test("Updates · sparse collections include deletion, device invitation, setting
   );
   await expect("agents", "profiles");
   await post("connections", { key: "MERGEYARD_MODEL", value: "stub-model" });
-  await expect("connections");
+  await expect("connections", "connectionChecks");
   sql(
     "insert into contacts(repo,account,login,team,member) values('org/a',1,'test','t','user');" +
       "insert into requests(id,repo,team,channel,thread) values(1,'org/a','t','c','th');" +

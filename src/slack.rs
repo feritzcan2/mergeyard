@@ -1,7 +1,14 @@
+pub(crate) mod directory;
 mod history;
 pub mod notify;
 pub mod replies;
-use crate::{App, connections::setting, review::endpoint, store::Store};
+use crate::{
+    App,
+    changes::{self, Problem},
+    connections::setting,
+    review::endpoint,
+    store::Store,
+};
 use axum::{Json, extract::State, http::StatusCode};
 use futures_util::{SinkExt, StreamExt};
 use rusqlite::{OptionalExtension, params};
@@ -23,6 +30,9 @@ pub struct Link {
     enabled: bool,
     #[serde(default)]
     respond: bool,
+    /// The administrator agreed that the bot joins this public channel.
+    #[serde(default)]
+    join: bool,
 }
 fn valid_id(id: &str, prefix: &str) -> bool {
     (2..=32).contains(&id.len())
@@ -37,54 +47,97 @@ fn valid_people(list: &str) -> bool {
 fn allows(list: &str, user: &str) -> bool {
     list.split(',').any(|u| u.trim() == user)
 }
-pub async fn link(State(app): State<App>, Json(data): Json<Link>) -> StatusCode {
-    if !valid_id(&data.team, "T")
-        || !valid_id(&data.channel, "CG")
-        || !valid_people(&data.requesters)
-        || !valid_people(&data.approvers)
-        || data.prompt.trim().is_empty()
-        || data.prompt.len() > 4000
-    {
-        return StatusCode::BAD_REQUEST;
+pub async fn link(State(app): State<App>, Json(data): Json<Link>) -> changes::Result<StatusCode> {
+    if !valid_id(&data.team, "T") || !valid_id(&data.channel, "CG") {
+        return Err(Problem::invalid("Choose a Slack channel."));
     }
+    if !valid_people(&data.requesters) || !valid_people(&data.approvers) {
+        return Err(Problem::invalid(
+            "Choose at least one person who can ask and one who can approve.",
+        ));
+    }
+    if data.prompt.trim().is_empty() || data.prompt.len() > 4000 {
+        return Err(Problem::invalid(
+            "Enter instructions of up to 4,000 characters.",
+        ));
+    }
+    let mut names = Vec::new();
     if data.enabled
         && let Some(token) = setting("MERGEYARD_SLACK_BOT_TOKEN")
     {
-        let Ok(client) = reqwest::Client::builder()
+        let client = reqwest::Client::builder()
             .redirect(reqwest::redirect::Policy::none())
             .timeout(Duration::from_secs(10))
             .build()
-        else {
-            return StatusCode::BAD_GATEWAY;
-        };
+            .map_err(|_| Problem::upstream("Could not contact Slack."))?;
         let auth = client
             .post(format!("{}/api/auth.test", endpoint("https://slack.com")))
             .bearer_auth(&token);
-        let Ok(auth) = crate::review::read(auth, ("slack", "Slack unavailable")).await else {
-            return StatusCode::BAD_GATEWAY;
-        };
+        let auth = crate::review::read(auth, ("slack", "Slack unavailable"))
+            .await
+            .map_err(|_| Problem::upstream("Could not reach Slack. Try again."))?;
         if auth["ok"] != true || auth["team_id"] != data.team {
-            return StatusCode::CONFLICT;
+            return Err(Problem::conflict(
+                "This channel belongs to another workspace than the connected bot.",
+            ));
+        }
+        if data.join {
+            directory::call(
+                &client,
+                &token,
+                "conversations.join",
+                &[("channel", &data.channel)],
+            )
+            .await
+            .map_err(|fail| Problem::unprocessable(fail.message()))?;
+            directory::forget();
         }
         let people = format!("{},{}", data.requesters, data.approvers);
-        if !matches!(
-            tokio::time::timeout(
-                Duration::from_secs(25),
-                history::verify(&client, &token, &data.channel, &people)
-            )
-            .await,
-            Ok(Ok(()))
-        ) {
-            return StatusCode::UNPROCESSABLE_ENTITY;
-        }
+        names = tokio::time::timeout(
+            Duration::from_secs(25),
+            history::verify(&client, &token, &data.channel, &people),
+        )
+        .await
+        .map_err(|_| Problem::unprocessable("Slack took too long to answer. Try again."))?
+        .map_err(Problem::unprocessable)?;
     }
-    match configure(&app.db, data) {
-        Ok(true) => StatusCode::NO_CONTENT,
-        Ok(false) => StatusCode::CONFLICT,
-        Err(_) => StatusCode::INTERNAL_SERVER_ERROR,
+    if configure(&app.db, data, &names)? {
+        Ok(StatusCode::NO_CONTENT)
+    } else {
+        Err(Problem::conflict(
+            "This channel is linked to another project. Remove it there first.",
+        ))
     }
 }
-fn configure(db: &Store, d: Link) -> Db<bool> {
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct Unlink {
+    team: String,
+    channel: String,
+}
+/// Earlier requests stay in the list. The bot stays in the channel.
+pub async fn unlink(
+    State(app): State<App>,
+    Json(data): Json<Unlink>,
+) -> changes::Result<StatusCode> {
+    let mut conn = app.db.0.lock().unwrap();
+    let tx = conn.transaction()?;
+    let key = params![data.team, data.channel];
+    tx.execute("DELETE FROM responders WHERE team=? AND channel=?", key)?;
+    tx.execute(
+        "DELETE FROM problems WHERE code='slack-history-'||?2
+         AND repo=(SELECT repo FROM slack_links WHERE team=?1 AND channel=?2)",
+        key,
+    )?;
+    if tx.execute("DELETE FROM slack_links WHERE team=? AND channel=?", key)? == 0 {
+        return Err(Problem::conflict("This channel is no longer linked."));
+    }
+    sync_problems(&tx)?;
+    tx.execute("INSERT INTO events(run) VALUES(NULL)", [])?;
+    tx.commit()?;
+    Ok(StatusCode::NO_CONTENT)
+}
+fn configure(db: &Store, d: Link, names: &[(String, String)]) -> Db<bool> {
     let mut conn = db.0.lock().unwrap();
     let tx = conn.transaction()?;
     if tx.execute("INSERT INTO slack_links(repo,team,channel,requesters,approvers,prompt,enabled)
@@ -92,6 +145,7 @@ fn configure(db: &Store, d: Link) -> Db<bool> {
         ON CONFLICT(team,channel) DO UPDATE SET requesters=excluded.requesters,approvers=excluded.approvers,prompt=excluded.prompt,oldest=CASE WHEN slack_links.enabled=0 THEN unixepoch() ELSE slack_links.oldest END,enabled=excluded.enabled WHERE slack_links.repo=excluded.repo",
         params![d.repo,d.team,d.channel,d.requesters,d.approvers,d.prompt,d.enabled])?!=1{return Ok(false)}
     tx.execute("INSERT INTO events(run) VALUES(NULL)", [])?;
+    directory::remember(&tx, names)?;
     if d.respond {
         tx.execute("INSERT OR IGNORE INTO responders(team,channel,after_id) SELECT ?,?,coalesce(max(id),0) FROM requests",params![d.team,d.channel])?;
     } else {

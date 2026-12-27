@@ -93,6 +93,7 @@ pub(crate) fn dashboard(
         }
         if include("connections") {
             result["connections"] = crate::connections::summary();
+            result["connectionChecks"] = crate::connections::check::results();
         }
         // A manual refresh without a database change still refreshes host health.
         if include("server")
@@ -169,6 +170,7 @@ const ADMIN: &[(&str, &str)] = &[
         "SELECT repo,login,team,member FROM contacts ORDER BY repo,login",
     ),
     ("slack", "SELECT state,team FROM slack_status"),
+    ("names", "SELECT id,name FROM slack_names"),
     (
         "links",
         "SELECT l.*,EXISTS(SELECT 1 FROM responders s WHERE s.team=l.team AND s.channel=l.channel) AS respond FROM slack_links l ORDER BY repo,channel",
@@ -193,6 +195,9 @@ const PROJECTS: &str = "SELECT repo,publish,enabled,seeded,error,
     (SELECT daily FROM local_watches WHERE repo=projects.repo) AS daily,
     (SELECT paths FROM draft_policy WHERE repo=projects.repo) AS draftPaths,
     coalesce((SELECT version FROM draft_policy WHERE repo=projects.repo),0) AS draftVersion,
+    coalesce((SELECT auto_publish FROM code_policy WHERE repo=projects.repo),0) AS autoPublish,
+    coalesce((SELECT automation FROM code_policy WHERE repo=projects.repo),0) AS automation,
+    coalesce((SELECT mode FROM push_policy WHERE repo=projects.repo),0) AS branchPush,
     coalesce((SELECT max(version) FROM workflows WHERE repo=projects.repo),0) AS workflow,
     (SELECT body FROM workflows WHERE repo=projects.repo ORDER BY version DESC LIMIT 1) AS graph,
     coalesce((SELECT max(revision) FROM scopes WHERE repo=projects.repo),1) AS revision,
@@ -201,7 +206,7 @@ const PROJECTS: &str = "SELECT repo,publish,enabled,seeded,error,
     FROM projects LEFT JOIN limits USING(repo) LEFT JOIN policies USING(repo) LEFT JOIN runners USING(repo)
     WHERE ?1 IS NULL OR repo=?1 ORDER BY repo";
 const PROBLEMS: &str = "SELECT p.*,(SELECT kind FROM assignments WHERE run=r.id) AS assignment,
-    r.number,i.label,i.step,i.workflow AS version,i.agent,(SELECT setup FROM commands WHERE run=r.id) AS setup,
+    r.number,i.label,i.step,i.workflow AS version,i.agent,i.push,(SELECT setup FROM commands WHERE run=r.id) AS setup,
     EXISTS(SELECT 1 FROM automatic WHERE run=r.id) AS automatic,
     (SELECT state FROM effects WHERE run=r.id) AS delivery
     FROM problems p LEFT JOIN runs r ON r.id=p.run LEFT JOIN step_info i ON i.run_id=p.run
@@ -220,6 +225,7 @@ const RUNS: &str = "SELECT id,repo,number,title,sha,state,result,created,updated
     (SELECT branch FROM merged WHERE run=id) AS merged,
     (SELECT label FROM step_info WHERE run_id=id) AS label,
     (SELECT agent FROM step_info WHERE run_id=id) AS agent,
+    (SELECT push FROM step_info WHERE run_id=id) AS push,
     (SELECT revision FROM run_scope WHERE run=id) AS scope,
     (SELECT workflow FROM bindings WHERE run=id) AS version,
     coalesce((SELECT parent FROM bindings WHERE run=id),

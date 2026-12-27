@@ -85,7 +85,12 @@ impl Flow {
         // A branch inherits a common draft. Sibling branches may append
         // edits only to separate files, including inside nested forks.
         let mut writers = HashMap::new();
-        for step in self.steps.iter().filter(|s| s.agent == StepKind::Write) {
+        // Without a selected file the overlap is only known at the join.
+        for step in self
+            .steps
+            .iter()
+            .filter(|s| s.agent == StepKind::Write && !s.path.is_empty())
+        {
             let mut cursor = step.id.as_str();
             while let Some(Some(s)) = layout.get(cursor) {
                 if writers
@@ -223,8 +228,7 @@ fn arrive(
         return Ok(());
     }
     if !merge_drafts(tx, fork)? {
-        let message =
-            "Parallel drafts cannot be combined safely within 64 KB. Adjust the workflow.";
+        let message = "Parallel steps changed the same file or produced too large a change. Adjust the workflow.";
         // The tips are final, so retrying cannot change this merge. Retire
         // any enclosing group via stop_parallel, then keep the failing fork
         // and its diagnostic visible in the same transaction.
@@ -277,7 +281,7 @@ fn merge_drafts(tx: &Transaction<'_>, fork: i64) -> rusqlite::Result<bool> {
         if branch[prefix..].iter().any(|change| {
             edits[prefix..]
                 .iter()
-                .any(|previous| previous.path.eq_ignore_ascii_case(&change.path))
+                .any(|previous| previous.path().eq_ignore_ascii_case(change.path()))
         }) {
             return Ok(false);
         }
@@ -285,7 +289,7 @@ fn merge_drafts(tx: &Transaction<'_>, fork: i64) -> rusqlite::Result<bool> {
     }
     if edits.len() > prefix {
         let body = serde_json::to_string(&edits).map_err(|_| Error::InvalidQuery)?;
-        if body.len() > 64_000 {
+        if !crate::edits::fits(&body) {
             return Ok(false);
         }
         tx.execute(
@@ -300,7 +304,7 @@ fn merge_drafts(tx: &Transaction<'_>, fork: i64) -> rusqlite::Result<bool> {
 mod tests {
     use super::*;
     use crate::{
-        edits::Edit,
+        edits::{Edit, FileEdit},
         store::{Job, Store},
         workflow,
     };
@@ -319,13 +323,14 @@ mod tests {
     }
 
     fn edit(path: &str, size: usize) -> Edit {
-        Edit {
+        Edit::File(FileEdit {
             actor: None,
             path: path.into(),
-            source: "hash".into(),
-            before: "old".into(),
-            after: "y".repeat(size),
-        }
+            mode: "100644".into(),
+            base: None,
+            content: Some("y".repeat(size)),
+            before: None,
+        })
     }
 
     // Simulate already validated draft artifacts. No runner or remote is used.
@@ -359,7 +364,7 @@ mod tests {
     fn finish(db: &Store, id: i64, extra: Edit) {
         let mut edits = db.inherited_edits(id).unwrap();
         assert_eq!(edits.len(), 1);
-        assert_eq!(edits[0].path, "src/shared.rs");
+        assert_eq!(edits[0].path(), "src/shared.rs");
         edits.push(extra);
         db.save_edits(id, &edits).unwrap();
         let mut connection = db.0.lock().unwrap();
@@ -387,7 +392,7 @@ mod tests {
         assert_eq!(db.merged_branch(4).unwrap().as_deref(), Some("main"));
         let joined = db.inherited_edits(4).unwrap();
         assert_eq!(
-            joined.iter().map(|e| e.path.as_str()).collect::<Vec<_>>(),
+            joined.iter().map(|e| e.path()).collect::<Vec<_>>(),
             ["src/shared.rs", "src/a.rs", "src/b.rs"]
         );
         let runs = db.snapshot(None).unwrap()["runs"].clone();
@@ -406,11 +411,11 @@ mod tests {
         assert!(!flow.valid());
         for path in ["src/A.rs", "src/b.rs"] {
             let db = draft_store();
-            finish(&db, 2, edit("src/a.rs", 33_000));
+            finish(&db, 2, edit("src/a.rs", 13_000_000));
             finish(
                 &db,
                 3,
-                edit(path, if path == "src/b.rs" { 33_000 } else { 1 }),
+                edit(path, if path == "src/b.rs" { 13_000_000 } else { 1 }),
             );
             let snapshot = db.snapshot(None).unwrap();
             assert_eq!(snapshot["runs"].as_array().unwrap().len(), 3);

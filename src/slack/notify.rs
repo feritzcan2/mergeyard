@@ -18,11 +18,11 @@ pub struct Contact {
 }
 const ACCOUNT: Issue = (
     "recipient",
-    "Check the Slack workspace, bot permissions and active member in Projects.",
+    "Check the Slack workspace, bot permissions and active member in Slack settings.",
 );
 const LINK: Issue = (
     "recipient",
-    "Link this PR author's GitHub account to a Slack member in Projects.",
+    "Link this PR author's GitHub account to a Slack member in Slack settings.",
 );
 async fn verify(client: &Client, token: &str, team: &str, member: &str) -> Result<String, Issue> {
     let auth = read(
@@ -153,7 +153,7 @@ pub async fn deliver(
         let mut conn = db.0.lock().unwrap();
         let tx = conn.transaction().map_err(|_| STORAGE)?;
         if tx.execute("UPDATE runs SET state='Skipped',result='No Slack account linked for the PR author.' WHERE id=? AND state='Reviewing'",[job.id]).map_err(|_|STORAGE)?==1 && pr["user"]["type"]!="Bot"{
-          tx.execute("INSERT INTO problems(repo,code,detail,run) SELECT ?, 'unlinked-'||lower(author),'No notification sent. Link '||author||' in Projects for future notifications.',run FROM run_scope WHERE run=? ON CONFLICT(repo,code) DO UPDATE SET hits=hits+1,run=excluded.run",params![job.repo,job.id]).map_err(|_|STORAGE)?;
+          tx.execute("INSERT INTO problems(repo,code,detail,run) SELECT ?, 'unlinked-'||lower(author),'No notification sent. Link '||author||' in Slack settings for future notifications.',run FROM run_scope WHERE run=? ON CONFLICT(repo,code) DO UPDATE SET hits=hits+1,run=excluded.run",params![job.repo,job.id]).map_err(|_|STORAGE)?;
         }
         tx.commit().map_err(|_| STORAGE)?;
         return Ok(("Skipped".into(), false));

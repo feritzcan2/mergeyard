@@ -38,6 +38,9 @@ impl Problem {
     pub fn conflict(reason: impl Into<String>) -> Self {
         Self(StatusCode::CONFLICT, reason.into())
     }
+    pub fn unprocessable(reason: impl Into<String>) -> Self {
+        Self(StatusCode::UNPROCESSABLE_ENTITY, reason.into())
+    }
     pub fn upstream(reason: impl Into<String>) -> Self {
         Self(StatusCode::BAD_GATEWAY, reason.into())
     }

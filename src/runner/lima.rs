@@ -82,6 +82,11 @@ impl Machine for Lima {
         command.extend_from_slice(args);
         platform::guest_status(&command, input).await
     }
+    async fn fetch(name: &str, args: &[&str]) -> Result<(i32, String), String> {
+        let mut command = vec!["shell", "--workdir", "/", name];
+        command.extend_from_slice(args);
+        platform::guest_output(&command, vec![], 32 * 1024 * 1024).await
+    }
     async fn expose(name: &str, port: u16) -> Result<Self::Tunnel, String> {
         platform::forward(name, port).await
     }

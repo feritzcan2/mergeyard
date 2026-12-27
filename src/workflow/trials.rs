@@ -39,9 +39,12 @@ pub(crate) fn digest(tx: &Transaction<'_>, repo: &str, s: &Step, flow: &Flow) ->
             r.get::<_, bool>(0)
         })?;
     let prompt =
-        matches!(s.agent, StepKind::Read | StepKind::Write).then_some(super::prompt::VERSION);
+        matches!(s.agent, StepKind::Read | StepKind::Write).then(|| super::prompt::version(s));
     // Keep existing proofs for steps whose input contract did not change.
     let mut settings = json!([definition, scope, publishing, prompt]);
+    if s.agent == StepKind::Write && crate::projects::allows_automation(tx, repo)? {
+        settings.as_array_mut().unwrap().push(json!("automation"));
+    }
     let schemas = flow.input_schemas(s);
     if !schemas.is_empty() {
         settings.as_array_mut().unwrap().push(json!(schemas));
@@ -139,7 +142,7 @@ pub(super) fn promote(tx: &Transaction<'_>, job: &Job, device: &str, pr: &Value)
             serde_json::from_str(&body).map_err(|_| rusqlite::Error::InvalidQuery)?;
         for edit in drafts {
             if let Err(reason) =
-                crate::edits::check_access(tx, &job.repo, edit.actor.as_deref(), &edit.path)
+                crate::edits::check_access(tx, &job.repo, edit.actor(), edit.path())
             {
                 return obsolete(reason);
             }

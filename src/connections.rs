@@ -4,6 +4,8 @@ use serde::Deserialize;
 use serde_json::{Value, json};
 use std::env;
 
+pub mod check;
+
 const FIELDS: [(&str, &str); 7] = [
     (
         "MERGEYARD_NEW_RELIC_KEY",
@@ -65,21 +67,11 @@ pub async fn change(
     if environment(&input.key).is_some() {
         return StatusCode::CONFLICT;
     }
-    if input
-        .value
-        .as_deref()
-        .is_some_and(|s| s.is_empty() || s.len() > 4096 || !s.bytes().all(|c| c.is_ascii_graphic()))
-    {
+    if !valid(input.value.as_deref()) {
         return StatusCode::BAD_REQUEST;
     }
     let db = app.db.0.lock().unwrap();
-    if platform::save_private(&input.key, input.value.as_deref()).is_err()
-        || db
-            .execute(
-                "INSERT INTO connection_log(device,key,removed) VALUES(?,?,?)",
-                rusqlite::params![actor.device, input.key, input.value.is_none()],
-            )
-            .is_err()
+    if store(&db, &actor.device, &input.key, input.value.as_deref()).is_err()
         || db
             .execute("INSERT INTO events(run) VALUES(NULL)", [])
             .is_err()
@@ -87,4 +79,22 @@ pub async fn change(
         return StatusCode::INTERNAL_SERVER_ERROR;
     }
     StatusCode::NO_CONTENT
+}
+fn valid(value: Option<&str>) -> bool {
+    value
+        .is_none_or(|s| !s.is_empty() && s.len() <= 4096 && s.bytes().all(|c| c.is_ascii_graphic()))
+}
+fn store(
+    db: &rusqlite::Connection,
+    device: &str,
+    key: &str,
+    value: Option<&str>,
+) -> std::io::Result<()> {
+    platform::save_private(key, value)?;
+    db.execute(
+        "INSERT INTO connection_log(device,key,removed) VALUES(?,?,?)",
+        rusqlite::params![device, key, value.is_none()],
+    )
+    .map_err(std::io::Error::other)?;
+    Ok(())
 }

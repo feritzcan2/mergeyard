@@ -1,66 +1,33 @@
-use crate::{
-    review::{GITHUB, endpoint, read, setting},
-    store::{Job, Store},
-    workflow::Step,
-};
-use reqwest::Client;
+use crate::store::Store;
+use base64::{Engine, engine::general_purpose::STANDARD};
 use rusqlite::{OptionalExtension, params};
 use serde::{Deserialize, Serialize};
-use serde_json::json;
-use std::time::Duration;
+use serde_json::{Value, json};
+use std::collections::HashMap;
 
-// Only exact operator-selected source paths can be edited. The model never
-// chooses a destination, executes commands, or receives publication credentials.
-pub fn source_path(path: &str) -> bool {
-    path.len() <= 300
-        && path.split('/').all(|segment| {
-            !segment.is_empty()
-                && !segment.starts_with('.')
-                && segment
-                    .bytes()
-                    .all(|c| c.is_ascii_alphanumeric() || b"._-".contains(&c))
-                && !matches!(
-                    segment.to_ascii_lowercase().as_str(),
-                    "vendor"
-                        | "node_modules"
-                        | "secrets"
-                        | "credentials"
-                        | "bin"
-                        | "obj"
-                        | "target"
-                )
-        })
-        && path.rsplit_once('.').is_some_and(|(_, ext)| {
-            matches!(
-                ext,
-                "cs" | "fs"
-                    | "rs"
-                    | "ts"
-                    | "tsx"
-                    | "js"
-                    | "jsx"
-                    | "go"
-                    | "py"
-                    | "java"
-                    | "kt"
-                    | "swift"
-                    | "rb"
-                    | "cpp"
-                    | "h"
-                    | "c"
-                    | "vue"
-                    | "css"
-            )
+pub(crate) const MAX_FILES: usize = 100;
+// Every file is stored once with its new content and, for review, the old one.
+const MAX_BODY: usize = 24 * 1024 * 1024;
+const MAX_REVIEW: usize = 512 * 1024;
+
+/// A repository path that is safe to name in a commit. Permission is separate.
+pub fn safe_path(path: &str) -> bool {
+    !path.is_empty()
+        && path.len() <= 1000
+        && !path.chars().any(|c| c.is_control() || matches!(c,'\u{061c}'|'\u{200e}'|'\u{200f}'|'\u{202a}'..='\u{202e}'|'\u{2066}'..='\u{2069}'))
+        && path.split('/').all(|part| {
+            !matches!(part, "" | "." | "..") && !part.eq_ignore_ascii_case(".git")
         })
 }
-#[derive(Serialize, Deserialize)]
-#[serde(deny_unknown_fields)]
-struct Replacement {
-    before: String,
-    after: String,
+/// Files that run with repository secrets in GitHub Actions.
+pub fn automation_path(path: &str) -> bool {
+    let path = path.to_ascii_lowercase();
+    path.starts_with(".github/workflows/") || path.starts_with(".github/actions/")
 }
-#[derive(Serialize, Deserialize, PartialEq)]
-pub struct Edit {
+
+/// One replacement, as stored by earlier versions. Pending drafts still use it.
+#[derive(Clone, Serialize, Deserialize, PartialEq)]
+pub struct TextEdit {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub actor: Option<String>,
     pub path: String,
@@ -68,14 +35,155 @@ pub struct Edit {
     pub after: String,
     pub source: String,
 }
+/// The complete new state of one file, collected by the engine from the VM.
+#[derive(Clone, Serialize, Deserialize, PartialEq)]
+pub struct FileEdit {
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub actor: Option<String>,
+    pub path: String,
+    pub mode: String,
+    /// Git blob before this change. None adds the file.
+    pub base: Option<String>,
+    /// Base64. None deletes the file.
+    pub content: Option<String>,
+    /// Base64 of the previous text for review only. Large files omit it.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub before: Option<String>,
+}
+#[derive(Clone, Serialize, Deserialize, PartialEq)]
+#[serde(untagged)]
+pub enum Edit {
+    Text(TextEdit),
+    File(FileEdit),
+}
+impl Edit {
+    pub fn path(&self) -> &str {
+        match self {
+            Self::Text(e) => &e.path,
+            Self::File(e) => &e.path,
+        }
+    }
+    pub fn actor(&self) -> Option<&str> {
+        match self {
+            Self::Text(e) => e.actor.as_deref(),
+            Self::File(e) => e.actor.as_deref(),
+        }
+    }
+}
+impl FileEdit {
+    pub fn bytes(&self) -> Result<Option<Vec<u8>>, &'static str> {
+        self.content
+            .as_ref()
+            .map(|c| {
+                STANDARD
+                    .decode(c)
+                    .map_err(|_| "Invalid file in the change.")
+            })
+            .transpose()
+    }
+}
+/// The object ID Git gives this content.
+pub fn blob_id(data: &[u8]) -> String {
+    use ring::digest::{Context, SHA1_FOR_LEGACY_USE_ONLY};
+    let mut hash = Context::new(&SHA1_FOR_LEGACY_USE_ONLY);
+    hash.update(format!("blob {}\0", data.len()).as_bytes());
+    hash.update(data);
+    hash.finish()
+        .as_ref()
+        .iter()
+        .map(|b| format!("{b:02x}"))
+        .collect()
+}
+/// Input for the guest. Review copies stay on the host.
+pub fn guest_changes(edits: &[Edit]) -> Result<Vec<u8>, String> {
+    let list = edits
+        .iter()
+        .map(|e| match e {
+            Edit::Text(e) => json!(e),
+            Edit::File(e) => {
+                json!({"path":e.path,"mode":e.mode,"base":e.base,"content":e.content})
+            }
+        })
+        .collect::<Vec<_>>();
+    serde_json::to_vec(&list).map_err(|_| "Invalid change set".into())
+}
+fn shown(data: Option<&str>) -> (Option<String>, bool) {
+    let Some(raw) = data.and_then(|d| STANDARD.decode(d).ok()) else {
+        return (None, data.is_none());
+    };
+    if raw.len() > MAX_REVIEW || raw.contains(&0) {
+        return (None, false);
+    }
+    match String::from_utf8(raw) {
+        Ok(text) => (Some(text), true),
+        Err(_) => (None, false),
+    }
+}
+fn test_path(path: &str) -> bool {
+    let (dirs, name) = path.rsplit_once('/').unwrap_or(("", path));
+    let stem = name.split('.').next().unwrap_or(name);
+    dirs.to_ascii_lowercase().split('/').any(|d| {
+        matches!(d, "test" | "tests" | "__tests__" | "spec" | "specs") || d.ends_with(".tests")
+    }) || ["Test", "Tests", "_test", "_spec"]
+        .iter()
+        .any(|end| stem.ends_with(end))
+        || stem.starts_with("test_")
+        || name.contains(".test.")
+        || name.contains(".spec.")
+}
+/// One entry per file for review, folding the edits of successive steps.
+pub fn review(edits: &[Edit]) -> Vec<Value> {
+    let mut files = Vec::<FileEdit>::new();
+    let mut index = HashMap::new();
+    let mut out = Vec::new();
+    for edit in edits {
+        match edit {
+            Edit::Text(e) => out.push(json!({"path":e.path,"status":"modified","before":e.before,
+                "after":e.after,"partial":true,"test":test_path(&e.path)})),
+            Edit::File(e) => match index.get(&e.path) {
+                Some(&at) => {
+                    let last: &mut FileEdit = &mut files[at];
+                    last.content = e.content.clone();
+                    last.mode = e.mode.clone();
+                }
+                None => {
+                    index.insert(e.path.clone(), files.len());
+                    files.push(e.clone());
+                }
+            },
+        }
+    }
+    for e in files {
+        let unchanged = match (&e.base, e.bytes()) {
+            (None, Ok(None)) => true,
+            (Some(base), Ok(Some(data))) => *base == blob_id(&data),
+            _ => false,
+        };
+        let (before, old_text) = shown(e.before.as_deref());
+        let (after, new_text) = shown(e.content.as_deref());
+        // A missing review copy of an existing file is not an empty file.
+        let old_text = old_text && (e.base.is_none() || before.is_some());
+        out.push(json!({"path":e.path,
+            "status":if e.base.is_none(){"added"}else if e.content.is_none(){"deleted"}else{"modified"},
+            "executable":e.mode=="100755","modeOnly":unchanged,
+            "before":before,"after":after,"text":old_text && new_text,"test":test_path(&e.path)}));
+    }
+    out
+}
+
 pub(crate) fn check_access(
     db: &rusqlite::Connection,
     repo: &str,
     actor: Option<&str>,
     path: &str,
 ) -> Result<(), &'static str> {
-    if !source_path(path) {
-        return Err("Protected draft path.");
+    if !safe_path(path) {
+        return Err("Invalid file path.");
+    }
+    if automation_path(path) && !crate::projects::allows_automation(db, repo).unwrap_or(false) {
+        return Err(
+            "This project does not allow changes to GitHub Actions files. An administrator can allow them in Projects.",
+        );
     }
     if !crate::projects::allows_draft(db, repo, path).unwrap_or(false) {
         return Err(
@@ -84,11 +192,39 @@ pub(crate) fn check_access(
     }
     if let Some(id) = actor {
         let permitted=db.query_row(
-              "SELECT EXISTS(SELECT 1 FROM agents a,json_each(a.body,'$.draftPaths') d WHERE a.id=?1 AND instr(?2,d.value)=1)",
+              "SELECT EXISTS(SELECT 1 FROM agents a WHERE a.id=?1 AND (json_extract(a.body,'$.fullRepository')=1
+                 OR EXISTS(SELECT 1 FROM json_each(a.body,'$.draftPaths') d WHERE instr(?2,d.value)=1)))",
               params![id,path],|row|row.get::<_,bool>(0)).unwrap_or(false);
         if !permitted {
             return Err("This agent no longer has draft access to the selected file.");
         }
+    }
+    Ok(())
+}
+/// Without a selected file the agent works in the area it is allowed to change.
+/// Each file is checked again when the change is submitted.
+pub(crate) fn check_step(
+    db: &rusqlite::Connection,
+    repo: &str,
+    actor: Option<&str>,
+    path: &str,
+) -> Result<(), &'static str> {
+    if !path.is_empty() {
+        return check_access(db, repo, actor, path);
+    }
+    if !crate::projects::allows_step(db, repo, path).unwrap_or(false) {
+        return Err("This project does not allow code changes. Check Draft access in Projects.");
+    }
+    let permitted = db
+        .query_row(
+            "SELECT EXISTS(SELECT 1 FROM agents WHERE id=?1 AND (json_extract(body,'$.fullRepository')=1
+               OR json_array_length(body,'$.draftPaths')>0))",
+            [actor],
+            |row| row.get::<_, bool>(0),
+        )
+        .unwrap_or(false);
+    if !permitted {
+        return Err("This agent is read-only. Allow directories or the full repository in Agents.");
     }
     Ok(())
 }
@@ -103,7 +239,7 @@ impl Store {
     }
     pub fn check_draft(&self, repo: &str, edits: &[Edit]) -> Result<(), &'static str> {
         for e in edits {
-            self.check_draft_access(repo, e.actor.as_deref(), &e.path)?
+            self.check_draft_access(repo, e.actor(), e.path())?
         }
         Ok(())
     }
@@ -125,8 +261,8 @@ impl Store {
             return Ok(());
         }
         let body = serde_json::to_string(edits).map_err(|_| "Invalid edits")?;
-        if body.len() > 64000 {
-            return Err("The change set exceeds 64 KB.".into());
+        if body.len() > MAX_BODY {
+            return Err("The combined changes of these steps are too large.".into());
         }
         self.0
             .lock()
@@ -147,108 +283,67 @@ pub fn fingerprint(text: &str) -> String {
         .map(|b| format!("{b:02x}"))
         .collect()
 }
-pub async fn propose(
-    job: &Job,
-    step: &Step,
-    sha: &str,
-    prior: &[Edit],
-    evidence: &[serde_json::Value],
-) -> Result<Edit, String> {
-    if !source_path(&step.path) {
-        return Err("Protected source path".into());
-    }
-    let client = Client::builder()
-        .user_agent("MergeYard")
-        .redirect(reqwest::redirect::Policy::none())
-        .timeout(Duration::from_secs(90))
-        .build()
-        .map_err(|_| "Cannot start client")?;
-    let mut get = client
-        .get(format!(
-            "{}/repos/{}/contents/{}",
-            endpoint("https://api.github.com"),
-            job.repo,
-            step.path
-        ))
-        .query(&[("ref", sha)]);
-    if let Some(key) = setting("MERGEYARD_GITHUB_TOKEN") {
-        get = get.bearer_auth(key)
-    }
-    let file = read(get, GITHUB).await.map_err(|e| e.1)?;
-    if file["type"] != "file" || file["path"] != step.path || file["encoding"] != "base64" {
-        return Err("Choose an existing source file".into());
-    }
-    use base64::{Engine, engine::general_purpose::STANDARD};
-    let raw = STANDARD
-        .decode(
-            file["content"]
-                .as_str()
-                .ok_or("Missing source")?
-                .replace(['\n', '\r'], ""),
-        )
-        .map_err(|_| "Invalid source")?;
-    if raw.len() > 96000 {
-        return Err("Select a source file under 96 KB".into());
-    }
-    let mut source = String::from_utf8(raw).map_err(|_| "Expected UTF-8 source")?;
-    for edit in prior.iter().filter(|e| e.path == step.path) {
-        if source.matches(&edit.before).count() != 1 {
-            return Err("Prior edit no longer applies".into());
-        }
-        source = source.replacen(&edit.before, &edit.after, 1);
-    }
-    let prompt = step.context(json!(source), evidence.to_vec());
-    let system = step.system_prompt();
-    let response=read(client.post(format!("{}/v1/messages",endpoint("https://api.anthropic.com")))
-        .header("anthropic-version","2023-06-01").header("x-api-key",setting("MERGEYARD_ANTHROPIC_KEY").ok_or("Missing model connection")?)
-        .json(&json!({"model":step.model().or_else(||setting("MERGEYARD_MODEL")).ok_or("Missing model")?,"max_tokens":4096,"system":system,"messages":[{"role":"user","content":prompt.to_string()}]})),
-        ("model","Cannot generate the edit")).await.map_err(|e|e.1)?;
-    if response["stop_reason"] != "end_turn" {
-        return Err("Incomplete model response".into());
-    }
-    let raw = response["content"][0]["text"]
-        .as_str()
-        .ok_or("Missing edit")?;
-    let mut edit: Replacement = serde_json::from_str(crate::review::json_body(raw))
-        .map_err(|_| "Expected one structured replacement")?;
-    if source.contains("\r\n") && !source.replace("\r\n", "").contains('\n') {
-        for text in [&mut edit.before, &mut edit.after] {
-            *text = text.replace("\r\n", "\n").replace('\n', "\r\n");
-        }
-    }
-    if edit.before.trim().is_empty()
-        || edit.before == edit.after
-        || source.matches(&edit.before).count() != 1
-        || edit.after.contains('\0')
-        || edit.after.chars().chain(edit.before.chars()).any(|c|matches!(c,'\u{061c}'|'\u{200e}'|'\u{200f}'|'\u{202a}'..='\u{202e}'|'\u{2066}'..='\u{2069}'))
-    {
-        return Err("The proposed replacement is ambiguous or unchanged".into());
-    }
-    Ok(Edit {
-        actor: step.actor.clone(),
-        source: fingerprint(&source),
-        path: step.path.clone(),
-        before: edit.before,
-        after: edit.after,
-    })
+pub(crate) fn fits(body: &str) -> bool {
+    body.len() <= MAX_BODY
 }
 #[cfg(test)]
 mod tests {
+    use super::*;
     #[test]
-    fn allow_only_explicit_sources() {
+    fn paths_stay_inside_the_repository_and_actions_files_are_separate() {
         for file in [
+            "",
             "../a.cs",
-            "src/.github/action.ts",
-            "secret.env",
             "/etc/test.py",
-            "dir/a.sh",
-            "vendor/x.rs",
-            "a\\b.ts",
             "./foo.js",
             "x/../y.cs",
+            "a//b",
+            "src/.git/config",
+            ".GIT/hooks/post-commit",
+            "a\nb",
+            "a\u{202e}b",
         ] {
-            assert!(!super::source_path(file))
+            assert!(!safe_path(file), "{file:?}")
         }
-        assert!(super::source_path("src/customer/Price.cs"))
+        for file in [
+            "src/customer/Price.cs",
+            ".env.example",
+            "Dockerfile",
+            "docs/ölçüm notu.md",
+        ] {
+            assert!(safe_path(file), "{file:?}")
+        }
+        assert!(automation_path(".github/Workflows/ci.yml"));
+        assert!(!automation_path(".github/CODEOWNERS"));
+    }
+    #[test]
+    fn stored_replacements_and_files_share_one_draft() {
+        let raw = r#"[{"path":"a.cs","before":"old","after":"new","source":"x"},
+            {"path":"b.txt","mode":"100644","base":null,"content":"aGk="},
+            {"path":"b.txt","mode":"100755","base":"y","content":"aG8="},
+            {"path":"c.txt","mode":"000000","base":"z","content":null,"before":"YQ=="}]"#;
+        let edits: Vec<Edit> = serde_json::from_str(raw).unwrap();
+        assert!(matches!(edits[0], Edit::Text(_)) && matches!(edits[1], Edit::File(_)));
+        let list = review(&edits);
+        assert_eq!(list.len(), 3);
+        assert_eq!(
+            (
+                list[1]["status"].as_str(),
+                list[1]["after"].as_str(),
+                list[1]["executable"].as_bool()
+            ),
+            (Some("added"), Some("ho"), Some(true))
+        );
+        assert_eq!(
+            (list[2]["status"].as_str(), list[2]["before"].as_str()),
+            (Some("deleted"), Some("a"))
+        );
+        let guest = String::from_utf8(guest_changes(&edits).unwrap()).unwrap();
+        assert!(guest.contains("\"base\":null") && !guest.contains("YQ=="));
+        // Known value from git hash-object.
+        assert_eq!(
+            blob_id(b"hello\n"),
+            "ce013625030ba8dba906f756967f9e9ca394464a"
+        );
     }
 }

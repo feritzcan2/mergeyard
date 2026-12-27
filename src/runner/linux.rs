@@ -17,6 +17,15 @@ pub(super) async fn start<M: Machine>(name: &str) -> Result<(), String> {
 printf '[Slice]\nCPUQuota=%s%%\n' "$1" > /run/systemd/system/mergeyardjobs.slice
 systemctl daemon-reload
 systemctl start mergeyardjobs.slice
+# No job runs yet. Remove what a coding job left behind when its VM stopped.
+if [ -e /var/lib/mergeyard-jobs/docker ]; then
+  docker ps -aq | xargs -r docker rm -fv >/dev/null
+  docker volume ls -q | xargs -r docker volume rm -f >/dev/null
+  docker network ls -q --filter type=custom | xargs -r docker network rm >/dev/null
+  dpkg --configure -a >/dev/null 2>&1 || true
+fi
+rm -rf /var/lib/mergeyard-jobs
+for user in $(getent passwd | sed -n 's/^\(myjob[0-9]*\):.*/\1/p'); do userdel "$user"; done
 "#,
             "slice",
             &(M::LIMITS.cpu * 100).to_string(),
@@ -55,6 +64,13 @@ pub(super) struct Unit<'a> {
     pub id: i64,
     pub docker: bool,
     pub budget: Budget,
+    pub workspace: bool,
+}
+pub(super) struct Command<'a> {
+    pub line: &'a str,
+    pub seconds: u64,
+    pub root: bool,
+    pub docker: bool,
 }
 impl Unit<'_> {
     // Cleanup must compare Docker state only after the baseline is complete.
@@ -75,7 +91,6 @@ impl Unit<'_> {
     pub async fn execute<M: Machine>(
         &self,
         target: &str,
-        writer: bool,
         isolated_trial: bool,
         input: Vec<u8>,
     ) -> Result<(i32, String), String> {
@@ -98,7 +113,7 @@ impl Unit<'_> {
             "DynamicUser=yes",
             "-p",
             "PrivateTmp=yes",
-            "-p",if writer || isolated_trial{"PrivateNetwork=yes"}else{"PrivateNetwork=no"},
+            "-p",if isolated_trial{"PrivateNetwork=yes"}else{"PrivateNetwork=no"},
             "-p",
             "ProtectHome=yes",
             "-p","ProtectProc=invisible",
@@ -123,11 +138,160 @@ impl Unit<'_> {
             include_str!("../../guest/test.sh"),
             "test",
             target,
-            if writer {"edit"}else{"run"},
         ],
         input,
     )
 .await
+    }
+    fn guest<'a>(&self, action: &'a str, id: &'a str) -> [&'a str; 7] {
+        let script = include_str!("../../guest/workspace.py");
+        ["sudo", "python3", "-I", "-c", script, action, id]
+    }
+    /// Unpack a separate copy of the repository for this job.
+    pub async fn open_workspace<M: Machine>(
+        &mut self,
+        changes: Vec<u8>,
+        archive: Vec<u8>,
+    ) -> Result<(), String> {
+        let mut input = format!("{}\n", changes.len()).into_bytes();
+        input.extend(changes);
+        input.extend(archive);
+        self.workspace = true;
+        let id = self.id.to_string();
+        checked::<M>(self.name, &self.guest("open", &id), input).await?;
+        Ok(())
+    }
+    /// Root and Docker share the machine, so the caller holds it exclusively.
+    pub async fn prepare_shared<M: Machine>(&mut self) -> Result<(), String> {
+        checked::<M>(
+            self.name,
+            &[
+                "sudo",
+                "bash",
+                "-ec",
+                "touch /var/lib/mergeyard-jobs/docker",
+            ],
+            vec![],
+        )
+        .await?;
+        checked::<M>(
+            self.name,
+            &["sudo", "bash", "-s"],
+            include_bytes!("../../guest/network.sh").to_vec(),
+        )
+        .await?;
+        self.prepare_docker::<M>().await
+    }
+    /// None means the unit was stopped from outside, usually for its memory.
+    pub async fn command<M: Machine>(
+        &self,
+        command: &Command<'_>,
+    ) -> Result<Option<(i32, String)>, String> {
+        let unit = format!("mergeyard-{}", self.id);
+        let home = format!("/var/lib/mergeyard-jobs/{}", self.id);
+        let seconds = command.seconds.to_string();
+        let user = format!("User=myjob{}", self.id);
+        // Containers need their own half of the machine.
+        let memory = format!(
+            "MemoryMax={}M",
+            if command.docker {
+                self.budget.memory / 2
+            } else {
+                self.budget.memory
+            }
+        );
+        let quota = format!(
+            "CPUQuota={}%",
+            M::LIMITS.cpu * if command.docker { 50 } else { 100 }
+        );
+        let weight = format!("CPUWeight={}", self.budget.cpu * 100);
+        let runtime = format!("RuntimeMaxSec={}", command.seconds + 30);
+        let directory = format!("WorkingDirectory={home}/source");
+        let writable = format!("ReadWritePaths={home}");
+        let temporary = format!("BindPaths={home}/tmp:/tmp {home}/tmp:/var/tmp");
+        let mut properties = vec![
+            memory.as_str(),
+            &quota,
+            &weight,
+            &runtime,
+            &directory,
+            "TimeoutStopSec=5",
+            "IPAddressDeny=10.0.0.0/8 172.16.0.0/12 192.168.0.0/16 169.254.0.0/16 fc00::/7 fe80::/10",
+        ];
+        if command.root {
+            properties.push("CapabilityBoundingSet=~CAP_NET_ADMIN CAP_SYS_MODULE CAP_SYS_BOOT CAP_SYS_RAWIO CAP_BPF");
+        } else {
+            properties.extend([
+                user.as_str(),
+                &writable,
+                &temporary,
+                "ProtectSystem=strict",
+                "ProtectHome=yes",
+                "ProtectProc=invisible",
+                "NoNewPrivileges=yes",
+                "ProtectKernelTunables=yes",
+                if command.docker {
+                    "SupplementaryGroups=docker"
+                } else {
+                    "PrivateDevices=yes"
+                },
+            ]);
+        }
+        let mut args = vec![
+            "sudo",
+            "python3",
+            "-I",
+            "-c",
+            include_str!("../../guest/measure.py"),
+            "--expand-environment=no",
+            "--quiet",
+            "--collect",
+            "--pipe",
+            "--wait",
+            "--unit",
+            &unit,
+            "--slice=mergeyardjobs.slice",
+        ];
+        for property in properties {
+            args.extend(["-p", property]);
+        }
+        args.extend([
+            "/bin/bash",
+            "-c",
+            include_str!("../../guest/agent.sh"),
+            "agent",
+            &home,
+            &seconds,
+        ]);
+        let (code, out) = M::run(self.name, &args, command.line.into()).await?;
+        if command.root || command.docker {
+            let id = self.id.to_string();
+            checked::<M>(self.name, &self.guest("own", &id), vec![]).await?;
+        }
+        let result = out.split_once('\n').and_then(|(first, rest)| {
+            Some((
+                first.strip_prefix("status=")?.parse().ok()?,
+                rest.to_owned(),
+            ))
+        });
+        Ok(result.filter(|_| code == 0))
+    }
+    /// The changed files, or the reason why they cannot be submitted.
+    pub async fn collect<M: Machine>(&self) -> Result<Result<String, String>, String> {
+        let id = self.id.to_string();
+        let (code, out) = M::fetch(self.name, &self.guest("collect", &id)).await?;
+        match code {
+            0 => Ok(Ok(out)),
+            3 => Ok(Err(out
+                .lines()
+                .find_map(|l| l.strip_prefix("workspace: "))
+                .unwrap_or("The change could not be read.")
+                .to_owned())),
+            _ => Err(format!(
+                "Could not read the changes from the runner.\n{}",
+                out.chars().take(600).collect::<String>()
+            )),
+        }
     }
     pub async fn cleanup<M: Machine>(&self) -> Result<String, String> {
         let script = r#"set -eu
@@ -140,7 +304,14 @@ if [[ -f "/run/$unit.peak" ]]; then
     printf "working-set=%s\n" "$(cat "/run/$unit.peak")"
     unlink "/run/$unit.peak"
 fi
-if [ "$2" = docker ]; then
+if [ "$2" = agent-docker ]; then
+  # An agent can leave services running. They end with its job.
+  before="/run/${unit%.service}.before"
+  docker ps -aq | sort | comm -13 "$before" - | xargs -r docker rm -fv >/dev/null || true
+  docker volume ls -q | sort | comm -13 "$before" - | xargs -r docker volume rm -f >/dev/null || true
+  docker network ls -q --filter type=custom | sort | comm -13 "$before" - | xargs -r docker network rm >/dev/null || true
+fi
+if [[ "$2" = *docker ]]; then
   for i in {1..75}; do
     set -o pipefail
     remaining=$({ docker ps -aq && docker volume ls -q && docker network ls -q --filter type=custom; } | sort | comm -13 "/run/${unit%.service}.before" -)
@@ -150,7 +321,7 @@ if [ "$2" = docker ]; then
   echo "Remaining Docker resources: ${remaining:0:1024}" >&2
   exit 1
 fi"#;
-        tokio::time::timeout(
+        let status = tokio::time::timeout(
             Duration::from_secs(95),
             checked::<M>(
                 self.name,
@@ -161,12 +332,26 @@ fi"#;
                     script,
                     "cleanup",
                     &format!("mergeyard-{}.service", self.id),
-                    if self.docker { "docker" } else { "normal" },
+                    match (self.docker, self.workspace) {
+                        (true, true) => "agent-docker",
+                        (true, false) => "docker",
+                        _ => "normal",
+                    },
                 ],
                 vec![],
             ),
         )
         .await
-        .unwrap_or_else(|_| Err("Cleanup timed out".into()))
+        .unwrap_or_else(|_| Err("Cleanup timed out".into()))?;
+        if self.workspace {
+            let id = self.id.to_string();
+            tokio::time::timeout(
+                Duration::from_secs(300),
+                checked::<M>(self.name, &self.guest("close", &id), vec![]),
+            )
+            .await
+            .unwrap_or_else(|_| Err("Cleanup timed out".into()))?;
+        }
+        Ok(status)
     }
 }

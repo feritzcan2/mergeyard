@@ -329,7 +329,7 @@ impl Operation {
                 } else {
                     adjust(old.as_ref().unwrap(), add, remove, *clear)?
                 };
-                let unrestricted = || vec!["All source directories".to_string()];
+                let unrestricted = || vec!["All files".to_string()];
                 impact.lists = Some([
                     old.unwrap_or_else(unrestricted),
                     if *all { unrestricted() } else { paths.clone() },
@@ -339,6 +339,9 @@ impl Operation {
                     version,
                     all: *all,
                     paths: paths.clone(),
+                    auto_publish: None,
+                    automation: None,
+                    branch_push: None,
                 };
                 if !policy.valid() {
                     return Err(invalid());

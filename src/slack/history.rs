@@ -20,29 +20,42 @@ pub(super) async fn get(
         Err(())
     }
 }
+/// Returns the names of the channel and its people. The error tells an
+/// administrator what to correct.
 pub async fn verify(
     client: &reqwest::Client,
     token: &str,
     channel: &str,
     users: &str,
-) -> Result<(), ()> {
-    let data = get(client, token, "conversations.info", &[("channel", channel)]).await?;
-    if data["channel"]["id"] != channel
-        || data["channel"]["is_member"] != true
-        || data["channel"]["is_archived"] == true
-    {
-        return Err(());
+) -> Result<Vec<(String, String)>, String> {
+    let data = get(client, token, "conversations.info", &[("channel", channel)])
+        .await
+        .map_err(|_| format!("Slack does not show channel {channel} to the bot. Invite the bot to it or check its permissions."))?;
+    if data["channel"]["id"] != channel || data["channel"]["is_archived"] == true {
+        return Err(format!("Channel {channel} is archived or unavailable."));
+    }
+    if data["channel"]["is_member"] != true {
+        return Err("The bot is not in this channel. Invite it in Slack, then save again.".into());
+    }
+    let mut names = Vec::new();
+    if let Some(name) = crate::connections::check::name(&data["channel"]["name"]) {
+        names.push((channel.to_owned(), name));
     }
     for id in users.split(',').map(str::trim).collect::<BTreeSet<_>>() {
-        let data = get(client, token, "users.info", &[("user", id)]).await?;
-        if data["user"]["id"] != id
-            || data["user"]["deleted"] == true
-            || data["user"]["is_bot"] == true
-        {
-            return Err(());
+        let person = get(client, token, "users.info", &[("user", id)])
+            .await
+            .unwrap_or_default();
+        let user = &person["user"];
+        if user["id"] != id || user["deleted"] == true || user["is_bot"] == true {
+            return Err(format!(
+                "Slack could not confirm {id} as an active person. Remove them or check the bot’s permissions."
+            ));
+        }
+        if let Some(name) = directory::person_name(user) {
+            names.push((id.to_owned(), name));
         }
     }
-    Ok(())
+    Ok(names)
 }
 struct Channel<'a> {
     db: &'a Store,
@@ -144,12 +157,14 @@ pub async fn catch_up(
             oldest: format!("{oldest}.000000"),
             until: format!("{now}.000000"),
         };
-        let verified = verify(client, token, &c.channel, &users).await.is_ok();
+        let names = verify(client, token, &c.channel, &users).await;
+        let verified = names.is_ok();
         let success = verified && c.backfill().await.is_ok();
         let mut conn = db.0.lock().unwrap();
         let tx = conn.transaction()?;
         let code = format!("slack-history-{}", c.channel);
         if tx.execute("UPDATE slack_links SET oldest=? WHERE team=? AND channel=? AND oldest=? AND enabled AND requesters||','||approvers=?",params![if success{now.max(oldest)}else{oldest},team,c.channel,oldest,users])?==0{continue}
+        directory::remember(&tx, &names.unwrap_or_default())?;
         let changed = if success {
             tx.execute(
                 "DELETE FROM problems WHERE repo=? AND code=?",

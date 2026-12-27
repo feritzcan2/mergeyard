@@ -36,7 +36,10 @@ test("P23A · sign-in, cancel, account choice, reload and disconnect", async (t)
   await button("Cancel sign-in" + claude)
     .click()
     .catch(async (err) => {
-      console.error(await page.locator(".subs").innerText(), api.events());
+      console.error(
+        await page.locator(".subs").first().innerText(),
+        api.events(),
+      );
       throw err;
     });
   await button("Sign in" + claude).waitFor();
@@ -56,7 +59,10 @@ test("P23A · sign-in, cancel, account choice, reload and disconnect", async (t)
   await page.setViewportSize({ width: 390, height: 820 });
   await page.screenshot({ path: "target/subscriptions-390.png" });
   assert(
-    await page.locator(".subs").evaluate((e) => e.scrollWidth <= e.clientWidth),
+    await page
+      .locator(".subs")
+      .first()
+      .evaluate((e) => e.scrollWidth <= e.clientWidth),
   );
   await button("Use this account" + codex).click();
   await button("Use this account" + codex).waitFor({ state: "detached" });

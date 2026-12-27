@@ -99,7 +99,8 @@ test("browser — pair, trial, access problem and successful retry", async (t) =
   await page.getByLabel("Agent name").fill("Senior .NET Developer");
   await page.getByLabel("Model ID").fill("example");
   await page.getByLabel("Expertise").fill("Review .NET for reliability");
-  await page.getByLabel("Draft directories").fill("src/, tests/");
+  await page.getByLabel("Code access").selectOption("limit");
+  await page.getByLabel("Directories it may change").fill("src/, tests/");
   await page.getByRole("button", { name: "Create agent" }).click();
   await page.getByText("Senior .NET Developer · v1").waitFor();
   await page.screenshot({ path: "target/agents.png" });
@@ -113,6 +114,7 @@ test("browser — pair, trial, access problem and successful retry", async (t) =
   );
   for (const [group, pages] of [
     ["Workspace", ["Runs", "Problems", "Requests", "Workflow", "Projects"]],
+    ["Integrations", ["Slack"]],
     ["Administration", ["Agents", "Members", "Connections", "Health"]],
   ]) {
     const actual = await page
@@ -131,25 +133,39 @@ test("browser — pair, trial, access problem and successful retry", async (t) =
   await page.getByText("Start task").click();
   await page.getByText("Review passed.").waitFor();
   await page.getByLabel("Close", { exact: true }).click();
-  await page.getByRole("button", { name: "Requests", exact: true }).click();
-  await page.getByText("Link channel").click();
-  for (const [label, value] of [
-    ["Workspace ID", "T100"],
-    ["Channel ID", "C200"],
-    ["Requester IDs", "U1,U2"],
-    ["Approver IDs", "U3"],
-    ["Agent instructions", "Clarify acceptance criteria"],
-  ])
-    await page.getByLabel(label).fill(value);
-  await page.getByText("Save channel").click();
-  await page.getByText("org/repo · C200").waitFor();
+  // A channel linked earlier, whose workspace is no longer connected.
+  assert.equal(
+    await page.evaluate(
+      async (link) =>
+        (
+          await fetch("/api/v1/slack/links", {
+            method: "POST",
+            headers: { "Content-Type": "application/json" },
+            body: JSON.stringify(link),
+          })
+        ).status,
+      {
+        repo: "org/repo",
+        team: "T100",
+        channel: "C200",
+        requesters: "U1,U2",
+        approvers: "U3",
+        prompt: "Clarify acceptance criteria",
+        enabled: true,
+      },
+    ),
+    204,
+  );
   await page.getByRole("button", { name: /Problems/ }).click();
   await page.getByText(/Slack requests are offline/).waitFor();
-  await page.getByText("Open Requests").click();
-  await page.getByText("Configure", { exact: true }).click();
-  await page.getByLabel("Enable intake").uncheck();
+  await page.getByText("Open Slack").click();
+  await page.getByRole("heading", { name: "C200 org/repo" }).waitFor();
+  await page.getByRole("button", { name: "Edit · C200" }).click();
+  await page.getByLabel("Accept requests from this channel").uncheck();
   await page.getByText("Save channel").click();
-  await page.getByText(/T100 · Paused/).waitFor();
+  await page.getByText("Paused", { exact: true }).waitFor();
+  await page.getByRole("button", { name: "Requests", exact: true }).click();
+  await page.getByText("Slack settings").waitFor();
   await page.screenshot({ path: "target/requests.png" });
   await page.getByRole("button", { name: "Members" }).click();
   await page.getByLabel("Viewer name").fill("QA viewer");
@@ -299,7 +315,8 @@ test("P21D · review a shared edit, respect local edits in another tab and resto
   const modal = page.getByRole("dialog", { name: "Review library change" });
   await btn("Edit").click();
   await page.getByLabel("Expertise").fill("Identify duplicate invoices.");
-  await page.getByLabel("Draft directories").fill("src/");
+  await page.getByLabel("Code access").selectOption("limit");
+  await page.getByLabel("Directories it may change").fill("src/");
   await btn("Save agent").click();
   await modal.getByText("org/analytics", { exact: true }).waitFor();
   await modal.getByText(repo, { exact: true }).waitFor();
