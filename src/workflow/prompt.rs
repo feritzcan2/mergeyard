@@ -8,6 +8,9 @@ use serde_json::{Value, json};
 pub(super) fn version(step: &Step) -> u32 {
     if step.agent == StepKind::Write { 2 } else { 1 }
 }
+/// For a review between a coding step and the push.
+pub(crate) const UNPUSHED: &str = "\n\"diff\" is the pull request as it is on GitHub. \"unpushedChanges\" holds what earlier steps of this workflow changed on top of it, each file with its text before and after around the changed lines. Judge the pull request with these changes applied. A problem that they solve is solved.";
+
 impl Step {
     /// The rules of this step. A Slack `request` replaces the pull request.
     pub fn system_prompt(&self, request: bool) -> String {

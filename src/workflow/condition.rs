@@ -2,10 +2,10 @@
 //! No expression evaluation, model, command execution or side effects.
 use super::{Flow, Step, StepKind, outputs::OutputType};
 use crate::{
-    review::{GITHUB, Issue, STORAGE, read},
+    github::Pull,
+    review::{Issue, STORAGE},
     store::Store,
 };
-use reqwest::RequestBuilder;
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
 use std::collections::HashSet;
@@ -219,7 +219,7 @@ impl Condition {
         db: &Store,
         id: i64,
         pr: &Value,
-        gh: impl Fn(&str) -> RequestBuilder,
+        pull: &Pull<'_>,
     ) -> Result<(String, bool), Issue> {
         let paths = if let Some(paths) = pr["paths"].as_array() {
             // A Slack request has no pull request. These are its changes so far.
@@ -238,8 +238,9 @@ impl Condition {
             let mut seen = HashSet::new();
             let mut paths = Vec::new();
             for page in 1..=expected.div_ceil(100) {
-                let response =
-                    read(gh(&format!("/files?per_page=100&page={page}")), GITHUB).await?;
+                let response = pull
+                    .read(&format!("/files?per_page=100&page={page}"))
+                    .await?;
                 for file in response.as_array().ok_or(INCOMPLETE)? {
                     let path = file["filename"]
                         .as_str()
@@ -263,7 +264,7 @@ impl Condition {
             if seen.len() as u64 != expected {
                 return Err(INCOMPLETE);
             }
-            let current = read(gh(""), GITHUB).await?;
+            let current = pull.read("").await?;
             for key in [
                 "/head/sha",
                 "/head/ref",

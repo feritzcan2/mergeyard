@@ -1,6 +1,8 @@
 //! One explicit local request, in a new directory. No tool or approval loop.
 //! The program sees its own sign-in and the supplied text, never the checkout.
-use super::{Account, Command, FAILED, Profile, Provider, Result, Stdio, TOOL_PATH, UNSAFE, Work};
+use super::{
+    Account, Command, FAILED, Profile, Provider, Result, Stdio, TOKEN_ENV, TOOL_PATH, UNSAFE, Work,
+};
 use serde_json::{Value, json};
 use std::{
     env, fs,
@@ -38,14 +40,10 @@ impl Profile {
             cmd.env("HOME", home);
         }
         // HOME in the sandbox policy below is the private turn directory.
-        // Claude can use macOS Keychain without gaining filesystem access
-        // to the login user's home or other application profiles.
         let exe = self.program.canonicalize().map_err(|_| FAILED)?;
-        let keychain = match &self.keychain {
-            Some((program, path)) if *program == exe => path.as_path(),
-            Some(_) => return Err(UNSAFE),
-            None => Path::new("/dev/null"),
-        };
+        if self.verified.as_ref().is_some_and(|path| *path != exe) {
+            return Err(UNSAFE);
+        }
         let mut package = exe.clone();
         let mut native = exe.clone();
         if self.provider == Provider::Codex && exe.ends_with("@openai/codex/bin/codex.js") {
@@ -63,11 +61,6 @@ impl Profile {
         let node = env::split_paths(TOOL_PATH)
             .find_map(|dir| dir.join("node").canonicalize().ok())
             .unwrap_or_else(|| exe.clone());
-        let security = if self.provider == Provider::Claude {
-            Path::new("/usr/bin/security")
-        } else {
-            &exe
-        };
         cmd.arg("/usr/bin/sandbox-exec");
         for (key, path) in [
             ("PROGRAM", &self.program as &Path),
@@ -75,8 +68,6 @@ impl Profile {
             ("NODE", &node),
             ("PACKAGE", &package),
             ("CODEX_NATIVE", &native),
-            ("SECURITY", security),
-            ("LOGIN_KEYCHAIN", keychain),
             ("HOME", home),
             ("CONFIG", &self.dir),
         ] {
@@ -84,7 +75,7 @@ impl Profile {
                 .arg(format!("{key}={}", path.to_str().ok_or(UNSAFE)?));
         }
         cmd.args(["-p", include_str!("personal.sb")])
-            .arg(if self.keychain.is_some() {
+            .arg(if self.verified.is_some() {
                 &exe
             } else {
                 &self.program
@@ -135,7 +126,7 @@ impl Profile {
                 (home, work)
             }
         };
-        self.keychain = self.claude_keychain(&work.0).await?;
+        self.verified = self.signed_claude(&work.0).await?;
         let verify = |a: Account| {
             if self.confirmed(&a) && a.identity == expected {
                 Ok(())
@@ -145,9 +136,12 @@ impl Profile {
         };
         // Both account checks must see exactly the same HOME, sandbox,
         // configuration and working directory as the actual request.
-        let current = || self.account_in(&work.0, Some(&home.0));
+        let current = || self.account_in(&work.0, Some(&home.0), self.token());
         verify(current().await?.ok_or(UNREADABLE)?)?;
-        let command = self.isolated(&home.0, &work.0)?;
+        let mut command = self.isolated(&home.0, &work.0)?;
+        if let Some(token) = self.token() {
+            command.env(TOKEN_ENV, token);
+        }
         let result = match self.provider {
             Provider::Claude => {
                 let session = id.as_deref().and_then(Option::as_deref);

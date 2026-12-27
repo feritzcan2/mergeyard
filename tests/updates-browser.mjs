@@ -144,7 +144,7 @@ test("historical links and in-app navigation read one exact run outside the rece
   for (const id of [1, 206]) {
     await link(id, "org/two");
     await missing(page).waitFor();
-    assert.equal(await page.locator(".drawer").count(), 0);
+    assert.equal(await page.locator(".runPage").count(), 0);
     await link(id, "org/one");
     await heading(page, id).waitFor();
   }
@@ -154,7 +154,7 @@ test("historical links and in-app navigation read one exact run outside the rece
     "INSERT INTO runs(id,repo,number,request,state,title) VALUES(999,'org/one',12,'later','Done','Arrived later')",
   );
   await page.getByText("Arrived later").waitFor();
-  assert.equal(await page.locator(".drawer").count(), 0);
+  assert.equal(await page.locator(".runPage").count(), 0);
   assert.equal(snapshots(), 1);
 });
 
@@ -219,7 +219,7 @@ test("shared cookie changes discard delayed admin details and sign-out clears bo
   await button(second, "Sign out").click();
   for (const page of [first, second]) {
     await page.getByLabel("Pairing code").waitFor();
-    assert.equal(await page.locator(".drawer, .runRow").count(), 0);
+    assert.equal(await page.locator(".runPage, .runRow").count(), 0);
   }
 });
 

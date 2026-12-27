@@ -1,5 +1,5 @@
 import { useMemo } from "react";
-import { subject } from "./RunChain";
+import { Mark, mark, subject } from "./RunChain";
 import "./run-list.css";
 
 export type ListRun = {
@@ -12,6 +12,7 @@ export type ListRun = {
   created: number;
   assignment: string | null;
   label: string | null;
+  agent: string | null;
   setup: number | null;
   automatic: number;
   delivery: string | null;
@@ -25,39 +26,6 @@ type Props = {
   current?: number;
   open: (id: number) => void;
 };
-
-const live = ["Preparing", "Reviewing", "Sending"];
-const held = ["Trial ready", "Awaiting approval", "Waiting", "Uncertain"];
-const bad = ["Blocked", "Failed"];
-function mark(r: ListRun) {
-  if (r.answer === 0 || bad.includes(r.state)) return "no";
-  if (held.includes(r.state)) return "held";
-  if (live.includes(r.state)) return "live";
-  if (r.answer === 1 || ["Passed", "Done", "Published"].includes(r.state))
-    return "yes";
-  return "idle";
-}
-const shapes = {
-  yes: "m5 8.2 2 2 4-4.4",
-  no: "M5 8h6",
-  idle: "M5 8h6",
-  live: "",
-  held: "",
-};
-function Mark({ kind }: { kind: keyof typeof shapes }) {
-  return (
-    <span className={"runMark " + kind} aria-hidden="true">
-      <svg viewBox="0 0 16 16">
-        <circle cx="8" cy="8" r="6.25" />
-        {kind === "held" && (
-          <path className="half" d="M8 1.75a6.25 6.25 0 0 0 0 12.5Z" />
-        )}
-        {kind === "live" && <circle className="dot" cx="8" cy="8" r="2.5" />}
-        {shapes[kind] && <path d={shapes[kind]} />}
-      </svg>
-    </span>
-  );
-}
 
 const two = (n: number) => String(n).padStart(2, "0");
 const dayKey = (d: Date) =>
@@ -111,11 +79,13 @@ export function RunList({ runs, projects, current, open }: Props) {
             const work =
               r.assignment ||
               r.label ||
-              (r.setup === null
-                ? "PR review"
-                : r.setup
-                  ? "Setup"
-                  : "Unit tests");
+              (r.agent === "prepare"
+                ? "Prepare environment"
+                : r.setup === null
+                  ? "PR review"
+                  : r.setup
+                    ? "Setup"
+                    : "Unit tests");
             const kind = r.assignment
               ? "Read"
               : r.setup !== null

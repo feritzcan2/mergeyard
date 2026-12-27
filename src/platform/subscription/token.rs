@@ -1,7 +1,6 @@
-//! A separate, model-only token for Claude Code in a project VM. The official
-//! program creates it after one browser sign-in. The account that is connected
-//! on this Mac is neither read nor changed.
-use super::{FAILED, PROFILE, Profile, Provider, Result, Stdio, Work, private};
+//! The model-only token for Claude Code on this Mac and in the project VMs.
+//! The official program creates it after one browser sign-in.
+use super::{FAILED, Profile, Result, Stdio, Work};
 use tokio::io::AsyncReadExt;
 
 const PREFIX: &str = "sk-ant-oat";
@@ -17,22 +16,14 @@ fn find(output: &str) -> Option<&str> {
 }
 
 impl Profile {
-    pub async fn coding_token(mut self) -> Result<String> {
-        if self.provider != Provider::Claude {
-            return Err(FAILED);
-        }
-        let parent = self.root.parent().ok_or(PROFILE)?;
-        private(parent.parent().ok_or(PROFILE)?)?;
-        private(parent)?;
-        private(&self.root)?;
-        let work = Work::new(&self.root)?;
+    pub(super) async fn setup_token(&self, work: &Work) -> Result<String> {
         // An empty configuration of its own. It is deleted with this value.
         let config = Work::new(&self.root)?;
-        self.dir.clone_from(&config.0);
         let exe = self.signed_claude(&work.0).await?;
         // The program needs a terminal, wide enough to keep the token on one line.
         let mut child = self
             .launcher(&work.0)
+            .env("CLAUDE_CONFIG_DIR", &config.0)
             .env("TERM", "xterm-256color")
             .args([
                 "/usr/bin/script",

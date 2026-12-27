@@ -1,7 +1,8 @@
-import { useEffect, useState } from "react";
+import { useEffect, useState, type ReactNode } from "react";
 import type { PersonalAccount } from "./ModelChoice";
+import { settledAt } from "./RequestLane";
 import type { Graph, Step } from "./Workflow";
-import { Stop } from "./Stop";
+import { Field, Settings } from "./Field";
 
 type Project = {
   repo: string;
@@ -14,6 +15,8 @@ type Project = {
 };
 
 type Props = {
+  /** Settings that belong with it, such as whose commits to skip. */
+  children?: ReactNode;
   project: Project;
   busy: boolean;
   showFlow: (project: string) => void;
@@ -38,6 +41,23 @@ const local = new Set<Step["agent"]>([
   "proposal",
   "define",
 ]);
+/** What starts runs, and whether someone approves a Slack request first. */
+function triggers(raw: string | null) {
+  try {
+    const graph = JSON.parse(raw ?? "") as Graph;
+    const define = graph.steps.find((s) => s.id === graph.slack);
+    const next = graph.steps.find((s) => s.id === define?.yes);
+    const gate = next && settledAt(graph, next.id) === "gate";
+    return {
+      pulls: !!graph.entry,
+      requests: gate
+        ? (next.yes || next.no) && "approved"
+        : next && ("asked" as const),
+    };
+  } catch {
+    return { pulls: true };
+  }
+}
 function localPlan(raw: string | null) {
   if (!raw) return;
   try {
@@ -74,13 +94,20 @@ function localPlan(raw: string | null) {
   }
 }
 
-export function Automation({ project: p, busy, showFlow, send }: Props) {
+export function Automation({
+  project: p,
+  busy,
+  send,
+  showFlow,
+  children,
+}: Props) {
   const saved = p.publish ? "publish" : p.enabled ? "watch" : "off";
   const [mode, choose] = useState<string>();
   const [error, fail] = useState("");
   const [account, setAccount] = useState<PersonalAccount>();
   const [attempt, retry] = useState(0);
   const plan = localPlan(p.graph);
+  const starts = triggers(p.graph);
   const [daily, limit] = useState(0);
   const starting = mode === "watch" || mode === "publish";
   const needsAccount = starting && typeof plan === "object";
@@ -150,46 +177,44 @@ export function Automation({ project: p, busy, showFlow, send }: Props) {
     );
   }
   return (
-    <Stop
-      title="Automation"
-      tone={p.enabled ? "on" : "off"}
-      detail={
-        <>
-          {p.workflow
-            ? "Workflow v" + p.workflow
-            : "Save a workflow to enable automatic runs."}
-          {!!p.localWatch && " · Claude Code on this Mac"}
-          {!!p.daily && " · Up to " + p.daily + " workflows/day"}
-        </>
-      }
-      controls={
-        <>
-          {(!!p.workflow || !!p.enabled) && (
-            <select
-              disabled={busy}
-              aria-label={"Automation for " + p.repo}
-              value={mode ?? saved}
-              onChange={(e) => select(e.target.value)}
-            >
-              <option value="off">Manual</option>
-              <option value="watch">Run workflow</option>
-              <option
-                value="publish"
-                disabled={
-                  typeof plan === "string" ||
-                  (typeof plan === "object" && !plan.publishes)
-                }
-              >
-                Workflow + publication
-              </option>
-            </select>
-          )}
+    <Settings title="Automation">
+      <div className="field">
+        <span>Workflow</span>
+        <div>
+          <output>{p.workflow ? "v" + p.workflow : "None saved"}</output>
           <button onClick={() => showFlow(p.repo)}>
             {p.workflow ? "Open workflow" : "Describe workflow"}
           </button>
-        </>
-      }
-    >
+        </div>
+      </div>
+      {p.workflow || p.enabled ? (
+        <Field label="New commits">
+          <select
+            disabled={busy}
+            aria-label={"Automation for " + p.repo}
+            value={mode ?? saved}
+            onChange={(e) => select(e.target.value)}
+          >
+            <option value="off">Manual</option>
+            <option value="watch">Run workflow</option>
+            <option
+              value="publish"
+              disabled={
+                typeof plan === "string" ||
+                (typeof plan === "object" && !plan.publishes)
+              }
+            >
+              Workflow + publication
+            </option>
+          </select>
+        </Field>
+      ) : null}
+      {!!p.localWatch && (
+        <p>
+          Workflow v{p.workflow} · Claude Code on this Mac
+          {!!p.daily && " · Up to " + p.daily + " workflows/day"}
+        </p>
+      )}
       {mode && (
         <div className="autoReview" role="group" aria-label="Review automation">
           {mode === "off" ? (
@@ -264,10 +289,19 @@ export function Automation({ project: p, busy, showFlow, send }: Props) {
                   </label>
                 </>
               )}
-              <p>
-                New pull requests and new commits start runs. For an already
-                open PR, use <b>Try workflow</b> or push a new commit.
-              </p>
+              {starts.pulls && (
+                <p>
+                  New pull requests and new commits start runs. For an already
+                  open PR, use <b>Try workflow</b> or push a new commit.
+                </p>
+              )}
+              {starts.requests && (
+                <p>
+                  {starts.requests === "approved"
+                    ? "A Slack request starts its steps once an approver of the channel accepts the definition."
+                    : "Everyone who can ask in the Slack channel can start the steps of a request. No one approves them first."}
+                </p>
+              )}
             </>
           )}
           {error && <p role="alert">{error}</p>}
@@ -297,6 +331,7 @@ export function Automation({ project: p, busy, showFlow, send }: Props) {
           </div>
         </div>
       )}
-    </Stop>
+      {children}
+    </Settings>
   );
 }

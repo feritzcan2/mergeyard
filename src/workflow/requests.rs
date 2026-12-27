@@ -7,7 +7,7 @@
 use super::{Flow, Step, StepKind, bind, decode, local_watch::Status};
 use crate::{
     changes::Problem,
-    review::{GITHUB, endpoint, read, setting},
+    review::{GITHUB, endpoint},
     store::{Job, Store},
 };
 use rusqlite::{Connection, OptionalExtension, Transaction, params};
@@ -412,7 +412,7 @@ fn check(
 }
 
 /// The branch to start from and its present commit.
-async fn commit(repo: &str, branch: Option<String>) -> Result<(String, String), String> {
+pub(crate) async fn commit(repo: &str, branch: Option<String>) -> Result<(String, String), String> {
     let client = reqwest::Client::builder()
         .user_agent("MergeYard")
         .redirect(reqwest::redirect::Policy::none())
@@ -422,14 +422,11 @@ async fn commit(repo: &str, branch: Option<String>) -> Result<(String, String), 
     let get = async |path: String| {
         let mut wait = 400;
         loop {
-            let mut request = client.get(format!(
+            let request = client.get(format!(
                 "{}/repos/{repo}{path}",
                 endpoint("https://api.github.com")
             ));
-            if let Some(token) = setting("MERGEYARD_GITHUB_TOKEN") {
-                request = request.bearer_auth(token);
-            }
-            match read(request, GITHUB).await {
+            match crate::github::read(request, repo).await {
                 Err(issue) if issue == GITHUB && wait <= 1600 => {
                     tokio::time::sleep(Duration::from_millis(wait)).await;
                     wait *= 2;

@@ -155,11 +155,8 @@ impl Flow {
     }
 
     pub(super) fn check_policy(&self, tx: &Transaction<'_>, repo: &str) -> changes::Result<()> {
-        if tx.query_row(
-            "SELECT EXISTS(SELECT 1 FROM local_watches WHERE repo=?)",
-            [repo],
-            |r| r.get::<_, bool>(0),
-        )? {
+        // A reviewed change has already ended it. See `local_watch::end`.
+        if super::local_watch::active(tx, repo)? {
             return Err(Problem::conflict(format!(
                 "{repo} · Switch Automation to Manual before changing a workflow that uses this Mac’s account. Re-enable it after reviewing the new version."
             )));
@@ -187,6 +184,8 @@ impl Flow {
         Ok(())
     }
 }
+
+pub(crate) const STOPS: &str = "Stops project monitoring.";
 
 // A failed resolution rolls back all earlier workflow versions and the edit.
 pub(crate) fn propagate(
@@ -266,6 +265,9 @@ pub(crate) fn propagate(
             }
         }
         if !changed.steps.is_empty() {
+            if super::local_watch::end(tx, &repo, impact)? {
+                impact.separate(STOPS);
+            }
             flow.check_policy(tx, &repo)?;
             if !flow.valid() {
                 return Err(Problem::conflict(format!(

@@ -1035,7 +1035,7 @@ test("P24D · a clean workspace builds, revises and runs a conversation-defined 
   await btn("Cancel").click();
   await wait((s) => chain(s, 67).at(-1)?.state === "Cancelled");
   assert.equal(api.sql("select count(*) from approvals"), "0");
-  await btn("Close").click();
+  await btn("Back to Runs").click();
   await reachSignoff({ ...pull(69, "c"), title: "Update price rules" });
   const discuss = btn("Discuss this run");
   assert(await discuss.evaluate((el) => el.scrollWidth <= el.clientWidth));
@@ -1067,7 +1067,7 @@ test("P24D · a clean workspace builds, revises and runs a conversation-defined 
   assert.deepEqual(writes, []);
   assert.equal(api.sql("select count(*) from effects"), "0");
 
-  await btn("Close").click();
+  await btn("Back to Runs").click();
   await btn("Workflow").click();
   await page.setViewportSize({ width: 390, height: 780 });
   if (!(await panel.isVisible())) await btn("Assistant").click();
@@ -1146,6 +1146,8 @@ test("P24D · a clean workspace builds, revises and runs a conversation-defined 
     await inspect(item);
     await btn(button).click();
     await wait((s) => chain(s, n)[0].state === "Done");
+    // A run fills the page, so the next one is opened from the list again.
+    await btn("Back to Runs").click();
   }
   const all = await snapshot();
   assert.equal(chain(all, 72)[0].answer, 0);

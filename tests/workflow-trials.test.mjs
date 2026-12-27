@@ -1,4 +1,6 @@
 import assert from "node:assert/strict";
+import { readFileSync, writeFileSync } from "node:fs";
+import { join } from "node:path";
 import { test } from "node:test";
 import { addAgent } from "./fixture.mjs";
 import { connect, personal, turns, until } from "./subscription-fixture.mjs";
@@ -378,27 +380,36 @@ if (mac) {
 
   test("Changed accounts block the parallel join even with a working Server API", async (t) => {
     const { api, body, byStep } = await parallelTrial(t);
+    const secret = join(api.dir, "MERGEYARD_CLAUDE_TOKEN.secret");
+    const token = readFileSync(secret, "utf8");
     api.mode("changed");
+    // A replaced Claude token stops the trial before it starts. A changed
+    // ChatGPT account shows only when the program runs.
+    await api.call("workflow-trials", body, 400);
+    writeFileSync(secret, token);
     const { id } = await start(api, body);
     const rows = await until(async () => {
       const s = await byStep();
       return (
         s.server?.state === "Done" &&
-        s.claude?.state === "Blocked" &&
+        s.claude?.state === "Done" &&
         s.codex?.state === "Blocked" &&
         s
       );
     });
     assert.equal(rows.reviews.state, "Waiting");
     assert.equal(rows.summary, undefined);
-    for (const step of ["claude", "codex"])
-      assert.match(rows[step].result, /account changed/);
+    assert.match(rows.codex.result, /account changed/);
     assert.equal(api.requests.length, 1);
-    assert.deepEqual(turns(api), []);
+    assert.deepEqual(
+      turns(api).map((r) => r.provider),
+      ["claude"],
+    );
     await api.call("runs/" + id + "/cancel", {});
     const stopped = await byStep();
-    assert.equal(stopped.server.state, "Done");
-    for (const step of ["reviews", "claude", "codex"])
+    for (const step of ["server", "claude"])
+      assert.equal(stopped[step].state, "Done");
+    for (const step of ["reviews", "codex"])
       assert.equal(stopped[step].state, "Cancelled");
     dry(api);
     api.original();

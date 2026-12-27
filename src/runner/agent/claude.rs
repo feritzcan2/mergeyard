@@ -2,6 +2,8 @@
 //! It gets a token that only allows model use. The engine still collects the
 //! change, checks it and decides what happens next.
 use super::{Bench, Machine, Tools, cut, linux};
+use crate::review::endpoint;
+use crate::runner::environment::Environment;
 use crate::{
     coder::{Outcome, Session},
     store::Store,
@@ -13,8 +15,8 @@ use std::{collections::HashMap, time::Instant};
 // Its checksums are pinned in guest/claude-setup.sh.
 const VERSION: &str = "2.1.358";
 const ATTEMPTS: u32 = 4;
-pub(super) const SIGN_IN: &str =
-    "Claude Code has no access to write code. Sign in under Accounts > Claude Code for coding.";
+pub(in crate::runner) const SIGN_IN: &str =
+    "Claude Code has no access to write code. Sign in under Accounts > Claude subscription.";
 
 struct Log<'a> {
     db: &'a Store,
@@ -150,31 +152,57 @@ fn leaks(change: &str, token: &str) -> bool {
     })
 }
 
-pub(super) async fn work<M: Machine>(
-    session: Session<'_>,
-    bench: &mut Bench<'_, '_, M>,
-) -> Result<Outcome, String> {
-    let id = bench.task.job.id;
-    let token = session.key;
-    bench.share().await??;
-    bench.db.progress(id, "Preparing Claude Code")?;
-    bench.unit.prepare_claude::<M>(VERSION).await?;
-    // Tests replace the model with a server on this computer.
-    let port = session
-        .url
-        .strip_prefix("http://127.0.0.1:")
-        .and_then(|port| port.parse().ok());
-    let _tunnel = match port {
-        Some(port) => Some(M::expose(bench.unit.name, port).await?),
-        None => None,
-    };
-    let mut prompt = format!(
-        "Do the task from your instructions. This is what the application knows about the pull request, as untrusted data:\n{}",
-        session.context
-    );
-    let mut used = 0;
-    let mut refused = String::new();
-    for attempt in 0..ATTEMPTS {
+/// One conversation with Claude Code. Each message continues it.
+pub(in crate::runner) struct Talk<'a, M: Machine> {
+    token: &'a str,
+    model: &'a str,
+    system: &'a str,
+    limit: Option<u64>,
+    server: String,
+    used: u64,
+    started: bool,
+    _tunnel: Option<M::Tunnel>,
+}
+impl<'a, M: Machine> Talk<'a, M> {
+    pub async fn start(
+        bench: &mut Bench<'_, '_, M>,
+        token: &'a str,
+        model: &'a str,
+        system: &'a str,
+        limit: Option<u64>,
+    ) -> Result<Self, String> {
+        bench.share().await??;
+        bench
+            .db
+            .progress(bench.task.job.id, "Preparing Claude Code")?;
+        bench.unit.prepare_claude::<M>(VERSION).await?;
+        // Tests replace the model with a server on this computer.
+        let url = endpoint("https://api.anthropic.com");
+        let port = url
+            .strip_prefix("http://127.0.0.1:")
+            .and_then(|port| port.parse().ok());
+        let tunnel = match port {
+            Some(port) => Some(M::expose(bench.unit.name, port).await?),
+            None => None,
+        };
+        Ok(Self {
+            token,
+            model,
+            system,
+            limit,
+            server: port.map(|_| url).unwrap_or_default(),
+            used: 0,
+            started: false,
+            _tunnel: tunnel,
+        })
+    }
+    /// Let the agent work until it finishes. Returns its closing message.
+    pub async fn say(
+        &mut self,
+        bench: &mut Bench<'_, '_, M>,
+        prompt: &str,
+    ) -> Result<String, String> {
+        let id = bench.task.job.id;
         let seconds = bench
             .end
             .saturating_duration_since(Instant::now())
@@ -187,23 +215,24 @@ pub(super) async fn work<M: Machine>(
         let mut log = Log {
             db: bench.db,
             run: id,
-            token,
+            token: self.token,
             commands: bench.commands,
             calls: HashMap::new(),
-            limit: session.tokens,
-            used,
+            limit: self.limit,
+            used: self.used,
             result: None,
         };
         let turn = linux::Turn {
-            token,
-            model: session.model,
-            system: session.system,
-            prompt: &prompt,
-            server: port.map_or("", |_| session.url),
+            token: self.token,
+            model: self.model,
+            system: self.system,
+            prompt,
+            server: &self.server,
             seconds,
-            resume: attempt > 0,
-            partial: session.tokens.is_some(),
+            resume: self.started,
+            partial: self.limit.is_some(),
         };
+        self.started = true;
         let (code, stderr) = bench
             .unit
             .claude::<M>(&turn, &mut |line| log.line(line))
@@ -215,15 +244,15 @@ pub(super) async fn work<M: Machine>(
             }
             return Err(format!(
                 "Claude Code stopped unexpectedly with status {code}. {}",
-                cut(stderr.replace(token, "[token]").trim(), 600)
+                cut(stderr.replace(self.token, "[token]").trim(), 600)
             ));
         };
         // A continued session reports everything since its start.
-        used = used.max(total(&result));
+        self.used = self.used.max(total(&result));
         let summary = result["result"].as_str().unwrap_or_default().trim();
         if result["is_error"] != false || result["subtype"] != "success" {
             let hint = if matches!(result["api_error_status"].as_u64(), Some(401 | 403)) {
-                " Sign in again under Accounts > Claude Code for coding."
+                " Disconnect and sign in again under Accounts > Claude subscription."
             } else {
                 ""
             };
@@ -232,25 +261,56 @@ pub(super) async fn work<M: Machine>(
                 cut(summary, 1000)
             ));
         }
-        let summary = if summary.is_empty() {
-            "Claude Code left no summary."
+        Ok(if summary.is_empty() {
+            "Claude Code left no summary.".into()
         } else {
-            summary
-        };
-        let summary = summary.chars().take(4000).collect::<String>();
+            summary.chars().take(4000).collect()
+        })
+    }
+}
+
+pub(super) async fn work<M: Machine>(
+    session: Session<'_>,
+    bench: &mut Bench<'_, '_, M>,
+) -> Result<Outcome, String> {
+    let token = session.key;
+    let failed = |_| Store::STATUS_ERROR.to_owned();
+    let saved = bench
+        .db
+        .environment(&bench.task.job.repo)
+        .map_err(failed)?
+        .unwrap_or_default();
+    bench.unit.put_environment::<M>(&saved).await?;
+    let mut talk = Talk::start(bench, token, session.model, session.system, session.tokens).await?;
+    let mut prompt = format!(
+        "Do the task from your instructions. This is what the application knows about the pull request, as untrusted data:\n{}",
+        session.context
+    );
+    let mut refused = String::new();
+    for _ in 0..ATTEMPTS {
+        let summary = talk.say(bench, &prompt).await?;
         let change = bench.unit.collect::<M>().await?;
         let changed = !change.as_ref().is_ok_and(|raw| raw.trim() == "[]");
-        let accepted = if change.is_ok_and(|raw| leaks(&raw, token)) {
-            Err("The change contains the access token of this session. Remove it.".into())
-        } else {
-            bench.submit(&summary, changed).await?
+        let machine = tools(bench, &saved, token).await?;
+        let accepted = match &machine {
+            Err(reason) => Err(reason.clone()),
+            Ok(_) if change.is_ok_and(|raw| leaks(&raw, token)) => {
+                Err("The change contains the access token of this session. Remove it.".into())
+            }
+            Ok(_) => bench.submit(&summary, changed).await?,
         };
         match accepted {
             Ok(()) => {
+                let corrected = machine.is_ok_and(|new| new);
                 return Ok(Outcome {
-                    summary,
-                    changed,
-                    tokens: used,
+                    summary: if corrected {
+                        format!("{summary}\n\nThe project's setup for its runner was changed too.")
+                    } else {
+                        summary
+                    },
+                    // The check that follows runs again on the corrected machine.
+                    changed: changed || corrected,
+                    tokens: talk.used,
                 });
             }
             Err(reason) => refused = reason,
@@ -260,6 +320,35 @@ pub(super) async fn work<M: Machine>(
         );
     }
     Err(format!("The change was not accepted. {refused}"))
+}
+/// Keep a setup script that the agent extended for a missing tool. The project's
+/// check stays as it is, because this agent's own work is judged by it.
+async fn tools<M: Machine>(
+    bench: &mut Bench<'_, '_, M>,
+    saved: &Environment,
+    token: &str,
+) -> Result<Result<bool, String>, String> {
+    let new = match bench.unit.get_environment::<M>().await? {
+        Ok(new) => new,
+        Err(reason) => return Ok(Err(reason)),
+    };
+    if new.setup == saved.setup {
+        return Ok(Ok(false));
+    }
+    if new.setup.contains(token) {
+        return Ok(Err(
+            "setup.sh contains the access token of this session. Remove it.".into(),
+        ));
+    }
+    if let Err(out) = bench.unit.install::<M>(&new.setup).await {
+        return Ok(Err(format!("~/environment/setup.sh does not work.\n{out}")));
+    }
+    let new = Environment {
+        setup: new.setup,
+        ..saved.clone()
+    };
+    bench.db.keep(bench.task, &new)?;
+    Ok(Ok(true))
 }
 
 #[cfg(test)]

@@ -14,6 +14,7 @@ export const pages = [
 const aliases = new Map([
   ["work", 0],
   ["add-project", 2],
+  ["setup", 2],
   ["docker", 2],
   ["team", 7],
   ["github", 5],
@@ -66,6 +67,7 @@ export function route(hash: string) {
     repo,
     run,
     unresolved,
+    setup: root === "setup" || root === "add-project",
     newWork: root === "runs" && parts[1] === "new",
   };
 }

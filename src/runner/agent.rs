@@ -3,7 +3,8 @@ use super::{Machine, Task, linux, revision};
 use crate::{
     coder::{Call, Reply, Session, Tools},
     edits::{Edit, FileEdit},
-    review::{GITHUB, endpoint, read, setting},
+    github::Pull,
+    review::{endpoint, setting},
     store::Store,
     workflow::Step,
 };
@@ -11,12 +12,15 @@ use rusqlite::params;
 use serde_json::{Value, json};
 use std::time::{Duration, Instant};
 
-mod claude;
+pub(super) mod claude;
+
+/// How long an agent may work on a project's environment.
+pub(super) const REPAIR: Duration = Duration::from_secs(5400);
 
 pub(super) fn limit(step: &Step) -> Duration {
     Duration::from_secs(u64::from(step.time_limit.unwrap_or(180)) * 60)
 }
-fn cut(text: &str, max: usize) -> String {
+pub(super) fn cut(text: &str, max: usize) -> String {
     if text.len() <= max {
         return text.to_owned();
     }
@@ -30,6 +34,18 @@ fn cut(text: &str, max: usize) -> String {
     format!("{}\n[...]\n{}", &text[..head], &text[tail..])
 }
 impl Store {
+    /// A retry starts over. Keep the log bounded to recent runs.
+    pub(super) fn clear_activity(&self, run: i64) -> Result<(), String> {
+        self.0
+            .lock()
+            .unwrap()
+            .execute(
+                "DELETE FROM agent_activity WHERE run=?1 OR run<?1-500",
+                [run],
+            )
+            .map_err(|_| "Cannot record the agent's work")?;
+        Ok(())
+    }
     fn log_start(&self, run: i64, kind: &str, title: &str) -> Result<i64, String> {
         let db = self.0.lock().unwrap();
         db.execute(
@@ -52,12 +68,13 @@ impl Store {
     }
 }
 
-struct Bench<'a, 'b, M> {
+pub(super) struct Bench<'a, 'b, M> {
     db: &'a Store,
     task: &'a Task,
-    step: &'a Step,
+    /// None while an agent works on the machine instead of the code.
+    step: Option<&'a Step>,
     sha: &'a str,
-    unit: &'a mut linux::Unit<'b>,
+    pub(super) unit: &'a mut linux::Unit<'b>,
     edits: Vec<Edit>,
     commands: u32,
     /// The job holds the whole VM.
@@ -67,7 +84,29 @@ struct Bench<'a, 'b, M> {
     end: Instant,
     machine: std::marker::PhantomData<fn() -> M>,
 }
-impl<M: Machine> Bench<'_, '_, M> {
+impl<'a, 'b, M: Machine> Bench<'a, 'b, M> {
+    pub(super) fn new(
+        db: &'a Store,
+        task: &'a Task,
+        step: Option<&'a Step>,
+        sha: &'a str,
+        unit: &'a mut linux::Unit<'b>,
+        edits: Vec<Edit>,
+    ) -> Self {
+        Self {
+            db,
+            task,
+            step,
+            sha,
+            unit,
+            edits,
+            commands: 0,
+            whole: false,
+            shared: false,
+            end: Instant::now() + step.map_or(REPAIR, limit),
+            machine: std::marker::PhantomData,
+        }
+    }
     /// Give this job the whole VM. Other jobs finish first.
     async fn reserve(&mut self) -> Result<Result<(), String>, String> {
         if self.whole {
@@ -104,6 +143,7 @@ impl<M: Machine> Bench<'_, '_, M> {
         Ok(Ok(()))
     }
     fn accept(&self, raw: &str) -> Result<Vec<Edit>, String> {
+        let step = self.step.ok_or("This job submits no code.")?;
         let files: Vec<FileEdit> =
             serde_json::from_str(raw).map_err(|_| "The change could not be read.")?;
         if files.is_empty() {
@@ -115,11 +155,11 @@ impl<M: Machine> Bench<'_, '_, M> {
         let mut refused = Vec::new();
         let mut edits = Vec::new();
         for mut file in files {
-            file.actor = self.step.actor.clone();
-            if !self.step.path.is_empty() && file.path != self.step.path {
+            file.actor = step.actor.clone();
+            if !step.path.is_empty() && file.path != step.path {
                 refused.push(format!(
                     "{}: only {} may change in this step.",
-                    file.path, self.step.path
+                    file.path, step.path
                 ));
             } else if let Err(reason) =
                 self.db
@@ -267,23 +307,9 @@ async fn subject(
     if let Some(subject) = request {
         return Ok(subject["request"].clone());
     }
-    let base = format!(
-        "{}/repos/{}/pulls/{}",
-        endpoint("https://api.github.com"),
-        task.job.repo,
-        task.job.number
-    );
-    let get = |url: String| {
-        let request = client.get(url);
-        match setting("MERGEYARD_GITHUB_TOKEN") {
-            Some(token) => request.bearer_auth(token),
-            None => request,
-        }
-    };
-    let pr = read(get(base.clone()), GITHUB).await.map_err(|e| e.1)?;
-    let files = read(get(format!("{base}/files?per_page=100")), GITHUB)
-        .await
-        .map_err(|e| e.1)?;
+    let pull = Pull::new(client, &task.job.repo, task.job.number);
+    let pr = pull.read("").await.map_err(|e| e.1)?;
+    let files = pull.read("/files?per_page=100").await.map_err(|e| e.1)?;
     let mut size = 0;
     let diff = files
         .as_array()
@@ -334,15 +360,7 @@ pub(super) async fn work<M: Machine>(
     let evidence = db
         .inputs(id, step)
         .map_err(|e| crate::workflow::inputs::input_error(e).1)?;
-    {
-        // A retry starts over. Keep the log bounded to recent runs.
-        let conn = db.0.lock().unwrap();
-        conn.execute(
-            "DELETE FROM agent_activity WHERE run=?1 OR run<?1-500",
-            [id],
-        )
-        .map_err(|_| "Cannot record the agent's work")?;
-    }
+    db.clear_activity(id)?;
     db.progress(id, "Preparing the agent's workspace")?;
     let client = reqwest::Client::builder()
         .user_agent("MergeYard")
@@ -360,19 +378,7 @@ pub(super) async fn work<M: Machine>(
     unit.open_workspace::<M>(changes, archive).await?;
     db.progress(id, "Agent is reading the task")?;
     let time = limit(step);
-    let mut bench = Bench::<M> {
-        db,
-        task,
-        step,
-        sha,
-        unit,
-        edits,
-        commands: 0,
-        whole: false,
-        shared: false,
-        end: Instant::now() + time,
-        machine: std::marker::PhantomData,
-    };
+    let mut bench = Bench::<M>::new(db, task, Some(step), sha, unit, edits);
     let url = endpoint("https://api.anthropic.com");
     let system = step.system_prompt(request.is_some());
     let session = Session {

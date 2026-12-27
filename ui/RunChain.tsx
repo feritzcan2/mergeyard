@@ -15,8 +15,40 @@ export type RunLink = {
 /** What a run works on. A negative number is the ID of a Slack request. */
 export const subject = (number: number) =>
   number < 0 ? "Slack request #" + -number : number ? "PR #" + number : "";
+const live = ["Preparing", "Reviewing", "Sending"];
+const held = ["Trial ready", "Awaiting approval", "Waiting", "Uncertain"];
+const bad = ["Blocked", "Failed"];
+export function mark(r: { answer: number | null; state: string }) {
+  if (r.answer === 0 || bad.includes(r.state)) return "no";
+  if (held.includes(r.state)) return "held";
+  if (live.includes(r.state)) return "live";
+  if (r.answer === 1 || ["Passed", "Done", "Published"].includes(r.state))
+    return "yes";
+  return "idle";
+}
+const shapes = {
+  yes: "m5 8.2 2 2 4-4.4",
+  no: "M5 8h6",
+  idle: "M5 8h6",
+  live: "",
+  held: "",
+};
+/** The outcome glyph a run carries in the list, in a chain and on its page. */
+export function Mark({ kind }: { kind: keyof typeof shapes }) {
+  return (
+    <span className={"runMark " + kind} aria-hidden="true">
+      <svg viewBox="0 0 16 16">
+        <circle cx="8" cy="8" r="6.25" />
+        {kind === "held" && (
+          <path className="half" d="M8 1.75a6.25 6.25 0 0 0 0 12.5Z" />
+        )}
+        {kind === "live" && <circle className="dot" cx="8" cy="8" r="2.5" />}
+        {shapes[kind] && <path d={shapes[kind]} />}
+      </svg>
+    </span>
+  );
+}
 type ChainRun = RunLink & {
-  data?: Record<string, string | boolean | number> | null;
   label: string | null;
   state: string;
   answer: number | null;
@@ -98,64 +130,48 @@ export function RunChain({
 }) {
   if (!current.step || current.version === null) return null;
   const { rows, cut } = chain(runs, current);
-  const outputs = current.data && (
-    <div className="rcData">
-      <h4>Outputs</h4>
-      <dl>
-        {Object.entries(current.data).map(([name, value]) => (
-          <div key={name}>
-            <dt>{name}</dt>
-            <dd>{JSON.stringify(value)}</dd>
-          </div>
-        ))}
-      </dl>
-    </div>
-  );
-  if (rows.length < 2 && !cut) return outputs;
+  if (rows.length < 2 && !cut) return null;
   const total = new Map<string, number>();
   for (const { run } of rows)
     total.set(run.step!, (total.get(run.step!) ?? 0) + 1);
   const count = new Map<string, number>();
   return (
-    <>
-      {outputs}
-      <div className="runChain" role="group" aria-label="Workflow chain">
-        <h4>Workflow chain</h4>
-        {cut && <p className="rcNote">Earlier runs are no longer listed.</p>}
-        <ol>
-          {rows.map(({ run, depth }) => {
-            const attempt = (count.get(run.step!) ?? 0) + 1;
-            count.set(run.step!, attempt);
-            const result = outcome(run);
-            return (
-              <li key={run.id}>
-                {depth > 0 && (
-                  <div
-                    className="rcBranch"
-                    aria-hidden="true"
-                    style={{ width: Math.min(depth, 4) * 16 }}
-                  />
-                )}
-                <button
-                  className="rcRow"
-                  aria-current={run.id === current.id ? "true" : undefined}
-                  onClick={() => select(run.id)}
-                >
-                  <i className={run.state} />
-                  <b title={run.label ?? undefined}>{run.label || "Step"}</b>
-                  <span data-result={result}>{result}</span>
-                  <small className="rcMeta">
-                    {run.branchRoot && "Parallel branch · "}
-                    {run.joinedFork != null && "Join · "}
-                    {total.get(run.step!)! > 1 && "Attempt " + attempt + " · "}
-                    Run #{run.id}
-                  </small>
-                </button>
-              </li>
-            );
-          })}
-        </ol>
-      </div>
-    </>
+    <div className="runChain" role="group" aria-label="Workflow chain">
+      <h4>Workflow chain</h4>
+      {cut && <p className="rcNote">Earlier runs are no longer listed.</p>}
+      <ol>
+        {rows.map(({ run, depth }) => {
+          const attempt = (count.get(run.step!) ?? 0) + 1;
+          count.set(run.step!, attempt);
+          const result = outcome(run);
+          return (
+            <li key={run.id}>
+              {depth > 0 && (
+                <div
+                  className="rcBranch"
+                  aria-hidden="true"
+                  style={{ width: Math.min(depth, 4) * 16 }}
+                />
+              )}
+              <button
+                className="rcRow"
+                aria-current={run.id === current.id ? "true" : undefined}
+                onClick={() => select(run.id)}
+              >
+                <Mark kind={mark(run)} />
+                <b title={run.label ?? undefined}>{run.label || "Step"}</b>
+                <span data-result={result}>{result}</span>
+                <small className="rcMeta">
+                  {run.branchRoot && "Parallel branch · "}
+                  {run.joinedFork != null && "Join · "}
+                  {total.get(run.step!)! > 1 && "Attempt " + attempt + " · "}
+                  Run #{run.id}
+                </small>
+              </button>
+            </li>
+          );
+        })}
+      </ol>
+    </div>
   );
 }

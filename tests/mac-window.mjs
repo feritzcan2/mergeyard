@@ -42,18 +42,17 @@ export async function runWindow(api, exercise, input, openings = 1) {
     );
     const entry = join(source, "src/main.rs");
     const app = await readFile(entry, "utf8");
-    const original = ".on_navigation(move |next|next.origin()==allowed)";
+    const original = ".on_navigation(move |next|{";
     assert.ok(app.includes(original));
     const probe = [
       '.initialization_script(include_str!("exercise.js"))',
-      ".on_navigation(move |next| {",
-      "  if next.origin()!=allowed { return false; }",
-      '  if let Some(result)=next.path().strip_prefix("/__test_result/") {',
-      '    println!("result={result}");',
-      "    std::process::exit(0);",
+      original,
+      "  if next.origin()==allowed {",
+      '    if let Some(result)=next.path().strip_prefix("/__test_result/") {',
+      '      println!("result={result}");',
+      "      std::process::exit(0);",
+      "    }",
       "  }",
-      "  true",
-      "})",
     ].join("\n");
     await writeFile(entry, app.replace(original, probe));
     await writeFile(

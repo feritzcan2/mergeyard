@@ -246,6 +246,10 @@ i {
   min-width: 0;
   overflow-y: auto;
 }
+/* A run page covers the page it was opened from, which keeps its place. */
+.body[hidden] {
+  display: none;
+}
 
 /* Sidebar */
 aside {
@@ -313,6 +317,27 @@ aside button {
 }
 aside button svg {
   color: var(--muted);
+}
+aside .liveWork {
+  color: var(--accent);
+}
+aside .liveWork i {
+  flex: none;
+  width: 8px;
+  height: 8px;
+  margin: 0 4px;
+  border-radius: 50%;
+  background: var(--accent);
+}
+@media (prefers-reduced-motion: no-preference) {
+  aside .liveWork i {
+    animation: liveWork 1.4s ease-in-out infinite;
+  }
+}
+@keyframes liveWork {
+  50% {
+    opacity: 0.2;
+  }
 }
 aside button:hover {
   background: var(--hover);
@@ -566,127 +591,6 @@ article .projectForm {
   margin: -4px 0 10px;
 }
 
-/* Drawer (run inspector) */
-.drawer {
-  flex: none;
-  width: min(440px, 40vw);
-  overflow-y: auto;
-  background: var(--sidebar);
-  border-left: 1px solid var(--line);
-}
-.drawer header {
-  background: var(--sidebar);
-}
-.drawer header button[aria-label="Close"] {
-  flex: 0 0 28px;
-  padding: 0;
-}
-.drawer header button {
-  border-color: transparent;
-  background: none;
-  color: var(--muted);
-}
-.drawer header button:hover {
-  background: var(--pressed);
-  color: var(--text);
-}
-.drawer article {
-  display: block;
-  padding: 16px var(--gutter) 24px;
-  border: 0;
-}
-.drawer article h3 {
-  font-size: 15px;
-  font-weight: 600;
-}
-.drawer article p {
-  margin: 3px 0 0;
-}
-.drawer article small {
-  display: block;
-  margin-top: 6px;
-}
-.drawer article span[class] {
-  display: flex;
-  align-items: center;
-  gap: 7px;
-  margin: 12px 0;
-  font-size: 12px;
-  font-weight: 500;
-}
-.drawer article .runChain + span.runStatus {
-  display: none;
-}
-.drawer article span[class]::before {
-  content: "";
-  width: 7px;
-  height: 7px;
-  border-radius: 50%;
-  background: currentColor;
-}
-.drawer article button {
-  margin: 8px 6px 0 0;
-}
-.drawer pre {
-  margin: 14px 0 0;
-  padding-top: 14px;
-  border-top: 1px solid var(--line);
-  font: inherit;
-  line-height: 1.6;
-  color: var(--text);
-}
-.drawer section {
-  margin-top: 18px;
-  padding-top: 14px;
-  border-top: 1px solid var(--line);
-}
-.drawer section h2 {
-  font-size: 13px;
-}
-.drawer section strong {
-  display: block;
-  margin-top: 12px;
-  font: 500 12px/1.4 var(--mono);
-}
-.drawer section p {
-  margin: 8px 0 4px;
-  font-size: 11px;
-  font-weight: 600;
-}
-.drawer section pre {
-  margin: 0;
-  padding: 8px 10px;
-  border: 1px solid var(--line);
-  border-radius: var(--radius);
-  background: var(--bg);
-  font: 12px/1.5 var(--mono);
-}
-
-.drawer .trialReview p {
-  font-size: 13px;
-  line-height: 1.5;
-  font-weight: 400;
-}
-.drawer .trialReview label {
-  display: flex;
-  align-items: center;
-  gap: 6px;
-  margin-top: 12px;
-}
-.drawer .trialReview ul {
-  padding: 0;
-  list-style: none;
-  margin: 2px 0 6px;
-}
-.drawer .trialReview li button {
-  margin: 0;
-  max-width: 100%;
-  white-space: normal;
-  overflow-wrap: anywhere;
-  border: 0;
-  text-align: left;
-  color: var(--accent);
-}
 .bar:has(.reviewPending) {
   flex-wrap: wrap;
 }
@@ -763,14 +667,6 @@ article .projectForm {
   }
   .row time {
     display: none;
-  }
-  .drawer {
-    position: fixed;
-    right: 0;
-    inset-block: 0;
-    z-index: 5;
-    width: min(440px, 92vw);
-    box-shadow: -24px 0 48px rgba(0, 0, 0, 0.4);
   }
 }
 @media (max-width: 620px) {

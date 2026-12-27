@@ -3,8 +3,9 @@
 // No other existing ref is ever updated. One publisher per project posts.
 use crate::{
     edits::{Edit, blob_id, fingerprint},
+    github::{Access, Credential, Pull, credential},
     projects::PushMode,
-    review::{GITHUB, endpoint, read, setting},
+    review::{GITHUB, endpoint, read},
     store::{Job, Store},
     workflow::requests::{self, Text},
 };
@@ -22,6 +23,7 @@ const AUTO: &str = "Tests passed. The project setting opens this draft PR automa
 const AUTO_PUSH: &str =
     "Tests passed. The project setting pushes this change to the pull request automatically.";
 const MOVED: &str = "The original pull request changed. No further writes allowed.";
+const NO_ACCESS: &str = "Check the GitHub App or publication token in Connections.";
 const NEWER: &str = "A newer commit arrived on the pull request branch. Nothing was pushed.";
 /// Fixes and draft PRs that one pull request can receive.
 const LIMIT: u32 = 3;
@@ -198,7 +200,7 @@ struct Proposal<'a> {
     draft: String,
     digest: Option<String>,
     url: String,
-    token: String,
+    credential: Credential,
     /// Commit the work began on, when it is not the pull request's.
     start: Option<String>,
     push: bool,
@@ -215,7 +217,7 @@ impl Proposal<'_> {
         read(
             self.client
                 .get(format!("{}{path}", self.url))
-                .bearer_auth(&self.token),
+                .bearer_auth(self.credential.token()),
             GITHUB,
         )
         .await
@@ -228,10 +230,8 @@ impl Proposal<'_> {
         let edits: Vec<crate::edits::Edit> =
             serde_json::from_str(&self.draft).map_err(|_| "Invalid draft.")?;
         self.db.check_draft(&self.repo, &edits)?;
-        if self.token.is_empty()
-            || setting("MERGEYARD_GITHUB_WRITE_TOKEN").as_deref() != Some(&self.token)
-        {
-            return Err("Check the GitHub publication token.");
+        if !self.credential.current() {
+            return Err(NO_ACCESS);
         }
         let ok=self.db.0.lock().unwrap().query_row("SELECT EXISTS(SELECT 1 FROM automatic a JOIN runs r ON r.id=a.run JOIN projects p USING(repo) JOIN policies w USING(repo) WHERE a.run=? AND r.state='Publishing' AND w.version=a.version AND w.enabled AND p.publish AND (
             EXISTS(SELECT 1 FROM approvals v JOIN devices d ON d.device=v.device WHERE v.run=a.run AND v.answer AND d.revoked IS NULL AND d.expires>unixepoch() AND d.role='admin')
@@ -273,7 +273,7 @@ impl Proposal<'_> {
         read(
             self.client
                 .request(method, format!("{}{path}", self.url))
-                .bearer_auth(&self.token)
+                .bearer_auth(self.credential.token())
                 .json(&body),
             GITHUB,
         )
@@ -349,6 +349,11 @@ impl Proposal<'_> {
         let parent = self.start.as_deref().unwrap_or(&self.sha);
         let edits: Vec<Edit> =
             serde_json::from_str(&self.draft).map_err(|_| "Draft needs to be verified again.")?;
+        if edits.iter().any(|e| !self.credential.may_change(e.path())) {
+            return Err(
+                "The GitHub App may not change workflow files. Give it write access to Workflows on GitHub.",
+            );
+        }
         let root = oid(&self.get(&format!("/git/commits/{parent}")).await?["tree"]["sha"])?;
         let mut trees = HashMap::new();
         let mut files = BTreeMap::<String, File>::new();
@@ -571,7 +576,7 @@ impl Proposal<'_> {
             return Ok(tip);
         }
         Err(
-            "GitHub did not accept the push. Check branch protection and the write access of the publication token.",
+            "GitHub did not accept the push. Check branch protection and the write access of the GitHub App or publication token.",
         )
     }
     fn matches(&self, pr: &Value, tip: &str) -> Option<u64> {
@@ -602,7 +607,7 @@ impl Proposal<'_> {
             let res = self
                 .client
                 .get(format!("{}/git/ref/heads/{}", self.url, self.branch))
-                .bearer_auth(&self.token)
+                .bearer_auth(self.credential.token())
                 .send()
                 .await
                 .map_err(|_| "Cannot check the reserved branch.")?;
@@ -704,16 +709,7 @@ async fn enqueue_automatic(db: &Store, client: &Client, run: i64) -> Db<()> {
     let pr = if let Some(subject) = db.request_subject(&job)? {
         Ok(subject)
     } else {
-        let mut request = client.get(format!(
-            "{}/repos/{}/pulls/{}",
-            endpoint("https://api.github.com"),
-            job.repo,
-            job.number
-        ));
-        if let Some(token) = setting("MERGEYARD_GITHUB_TOKEN") {
-            request = request.bearer_auth(token);
-        }
-        read(request, GITHUB).await
+        Pull::new(client, &job.repo, job.number).read("").await
     };
     let mut conn = db.0.lock().unwrap();
     let tx = conn.transaction()?;
@@ -754,7 +750,7 @@ pub async fn work(db: &Store, client: &Client, run: i64) -> Db<()> {
     let start = db.start(run)?.map(|(_, sha)| sha);
     let next=db.0.lock().unwrap().query_row("SELECT p.run,p.repo,p.number,p.sha,a.base,p.branch,p.target,p.stage,p.tip,d.body,p.digest FROM proposals p JOIN automatic a USING(run) JOIN drafts d USING(run) WHERE p.run=? AND stage IN ('Pending','Commit','Ref','Pull','Lookup','Retry')",[run],|r|{
         let repo:String=r.get(1)?;
-        Ok(Proposal{db,client,request:None,id:r.get(0)?,url:format!("{}/repos/{repo}",endpoint("https://api.github.com")),repo,number:r.get(2)?,sha:r.get(3)?,base:r.get(4)?,branch:r.get(5)?,target:r.get(6)?,stage:r.get(7)?,tip:r.get(8)?,draft:r.get(9)?,digest:r.get(10)?,token:setting("MERGEYARD_GITHUB_WRITE_TOKEN").unwrap_or_default(),start,push})
+        Ok(Proposal{db,client,request:None,id:r.get(0)?,url:format!("{}/repos/{repo}",endpoint("https://api.github.com")),repo,number:r.get(2)?,sha:r.get(3)?,base:r.get(4)?,branch:r.get(5)?,target:r.get(6)?,stage:r.get(7)?,tip:r.get(8)?,draft:r.get(9)?,digest:r.get(10)?,credential:Credential::default(),start,push})
     }).optional()?;
     let Some(mut p) = next else { return Ok(()) };
     if p.number < 0 {
@@ -763,6 +759,10 @@ pub async fn work(db: &Store, client: &Client, run: i64) -> Db<()> {
     // A long series of object reads should not occupy a worker indefinitely.
     // Treat a timeout like any other ambiguous delivery, never a blind retry.
     let delivery = async {
+        p.credential = credential(&p.repo, Access::Publish)
+            .await
+            .map_err(|e| e.1)?
+            .ok_or(NO_ACCESS)?;
         if !p.push {
             let n = p.deliver().await?;
             return Ok((format!("Draft PR #{n} opened from {}", p.branch), Some(n)));

@@ -357,6 +357,9 @@ test("Workflow — Slack requests start a path of the map and are followed there
   await details.getByRole("button", { name: "Open Requests" }).click();
   await page.getByText("org/repo · #billing · Ada Lovelace").waitFor();
   await page.getByText("Decision by Alan").waitFor();
+  await page
+    .getByRole("heading", { name: "Export invoices", exact: true })
+    .waitFor();
   await page.getByRole("tab", { name: "Requests", selected: true }).waitFor();
   await page.screenshot({ path: "target/slack-requests.png" });
   await page.setViewportSize({ width: 390, height: 820 });
@@ -492,6 +495,7 @@ test("Workflow — the steps behind an approved request are proposed, drawn and 
   await accept();
   await button("Review change").click();
   await review.getByText("Slack request · Define").waitFor();
+  await review.getByText("Human approval · In Slack").waitFor();
   await review.getByText(/^Starts from · The repository/).waitFor();
   await review.getByText(/^“Write code” starts once the definition/).waitFor();
   await page.screenshot({ path: "target/slack-path-review.png" });
@@ -515,6 +519,7 @@ test("Workflow — the steps behind an approved request are proposed, drawn and 
   await until((s) => s.requests[0].work === "Blocked");
   await page.goto(api.origin + "/#/requests");
   await page.getByText("Work has not started").waitFor();
+  await page.getByText(/approved, but automation is off/).waitFor();
   await page.screenshot({ path: "target/slack-work-blocked.png" });
   // The reason is a problem that leads back to the request.
   await page.getByRole("button", { name: /^Problems/ }).click();
@@ -716,7 +721,6 @@ if (process.platform === "darwin")
     await form.getByText("Choose your subscription").waitFor();
     await form.getByLabel("Use").selectOption("claude");
     await form.getByText("Everyone who can ask here uses this").waitFor();
-    await form.getByText("owner@example.invalid").waitFor();
     await form.getByLabel("Use").scrollIntoViewIfNeeded();
     await page.screenshot({ path: "target/slack-subscription.png" });
     await button("Save channel").click();
@@ -752,7 +756,6 @@ if (process.platform === "darwin")
       .click();
     await page.getByRole("tab", { name: "Configuration" }).click();
     await button("Edit · #billing").click();
-    await form.getByText("owner@example.invalid").waitFor();
     assert.equal(await form.getByLabel("Use").inputValue(), "claude");
     await button("Save channel").click();
     await form.waitFor({ state: "detached" });
@@ -774,14 +777,60 @@ if (process.platform === "darwin")
     );
     assert.equal((await snap()).links[0].provider, null);
 
-    // A signed-out account stops the agent. The server API is no fallback.
+    // A new sign-in does not take over the channel by itself. One decision
+    // lends it, and the request that had stopped continues.
     await api.call("slack/links", { ...link, agent });
+    assert.equal((await snap()).links[0].lapsed, false);
+    const earlier = "f".repeat(64);
+    api.sql(
+      "UPDATE slack_agents SET choice=json_set(choice,'$.identity','" +
+        earlier +
+        "')",
+    );
+    assert.equal((await snap()).links[0].lapsed, true);
+    await say("150.001", "<@UBOT01> After the sign-in", {
+      type: "app_mention",
+    });
+    s = await state("Blocked");
+    assert.match(s.problems[0].detail, /sign-in.*Use current sign-in/);
+    const note = page
+      .getByRole("status")
+      .filter({ hasText: "cannot reply in" });
+    await note.getByText("Everyone who can ask there").waitFor();
+    await page.getByText("Agent cannot reply, its sign-in").waitFor();
+    await page.getByRole("tab", { name: "Requests" }).click();
+    await note.getByRole("button").waitFor();
+    await page.screenshot({ path: "target/slack-lapsed.png" });
+    const account = { team: link.team, channel: link.channel, agent };
+    await api.call("slack/links/account", account, 400, api.admin2);
+    await api.call(
+      "slack/links/account",
+      { ...account, agent: { ...agent, model: "opus" } },
+      409,
+    );
+    await api.call(
+      "slack/links/account",
+      { ...account, agent: { ...agent, identity: earlier } },
+      400,
+    );
+    reply("question", "Which quarter?");
+    await note.getByRole("button", { name: "Use current sign-in" }).click();
+    s = await state("Waiting for reply");
+    assert.equal(s.problems.length, 0);
+    assert.equal(s.links[0].lapsed, false);
+    assert.equal(s.links[0].requesters, link.requesters);
+    await note.waitFor({ state: "detached" });
+
+    // A signed-out account stops the agent. The server API is no fallback.
     await api.call("connections", {
       key: "MERGEYARD_ANTHROPIC_KEY",
       value: "key",
     });
     await api.call("connections", { key: "MERGEYARD_MODEL", value: "model-1" });
     await api.action("claude", "disconnect");
+    assert.equal((await snap()).links[0].lapsed, true);
+    await note.getByRole("button", { name: "Use current sign-in" }).click();
+    await note.getByText("Sign in under Accounts on this Mac first").waitFor();
     await say("200.001", "<@UBOT01> Another one", { type: "app_mention" });
     await state("Blocked");
     assert.equal(mock.prompts, 0);

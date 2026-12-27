@@ -1,7 +1,10 @@
 //! Workspace queries use local, bounded summaries. The only repository name an
 //! action can supply is the name of a project that does not yet exist.
 use super::{Problem, Result, connections, intent::View};
-use crate::{platform, projects};
+use crate::{
+    github::{self, Access},
+    platform, projects,
+};
 use rusqlite::{Connection, Transaction};
 use serde::Deserialize;
 
@@ -147,12 +150,12 @@ pub(super) fn named_in(message: &str, repo: &str) -> bool {
 // A fresh project can be created before the GitHub connection is available.
 // Do the optional read only on a validated, explicitly named destination.
 pub(crate) async fn visible(repo: &str) -> bool {
-    let Some(token) = connections::setting("MERGEYARD_GITHUB_TOKEN") else {
-        return false;
-    };
     if !projects::valid_repo(repo) {
         return false;
     }
+    let Ok(Some(credential)) = github::credential(repo, Access::Read).await else {
+        return false;
+    };
     let Ok(client) = reqwest::Client::builder()
         .user_agent("MergeYard")
         .redirect(reqwest::redirect::Policy::none())
@@ -165,12 +168,15 @@ pub(crate) async fn visible(repo: &str) -> bool {
         "{}/repos/{repo}",
         crate::review::endpoint("https://api.github.com")
     );
-    crate::review::read(client.get(url).bearer_auth(token), crate::review::GITHUB)
-        .await
-        .ok()
-        .is_some_and(|body| {
-            body["full_name"]
-                .as_str()
-                .is_some_and(|s| s.eq_ignore_ascii_case(repo))
-        })
+    crate::review::read(
+        client.get(url).bearer_auth(credential.token()),
+        crate::review::GITHUB,
+    )
+    .await
+    .ok()
+    .is_some_and(|body| {
+        body["full_name"]
+            .as_str()
+            .is_some_and(|s| s.eq_ignore_ascii_case(repo))
+    })
 }

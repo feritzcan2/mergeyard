@@ -47,6 +47,8 @@ async function exercise() {
     ["Claude", "claude"],
     ["ChatGPT", "codex"],
   ];
+  await wait("window", () => one("aside nav"));
+  location.hash = "#/accounts";
   await wait(
     "first account",
     () => account("Claude", "Sign in") || account("Claude", "Disconnect"),
@@ -62,6 +64,7 @@ async function exercise() {
             account(label, "Sign in"),
         )
       ).click();
+      if (label === "Claude") continue;
       (
         await wait(
           label + " confirmation",
@@ -110,7 +113,9 @@ async function exercise() {
     );
     await choose(modal, id);
     fill(
-      modal.querySelector('input[placeholder="owner/repository"]'),
+      Array.from(modal.querySelectorAll("select")).find((s) =>
+        s.querySelector('option[value="org/payments"], option:not([value])'),
+      ),
       "org/payments",
     );
     fill(
@@ -119,8 +124,10 @@ async function exercise() {
     );
     await press("Start review", modal);
     await wait(id + " review", () =>
-      one(".drawer")?.textContent.includes("Reviewed by " + id),
+      one(".runPage")?.textContent.includes("Reviewed by " + id),
     );
+    // The run fills the page. The next trial starts from the list again.
+    await press("Runs");
   }
   return "verified";
 }
@@ -142,6 +149,7 @@ test("P23 · personal Mac window signs in once, reopens, chats and reviews with 
       ),
     );
   });
+  await api.call("projects", { repo: "org/payments" });
   await runWindow(api, exercise, {}, 2);
   assert.deepEqual(
     api.events().map((e) => [e.provider, e.type]),

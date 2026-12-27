@@ -29,6 +29,7 @@ export function Sidebar({
     { label: "Integrations", items: [9] },
     { label: "Administration", items: [7, 3, 10, 5, 8] },
   ],
+  work = [],
   switcher,
   connected,
   signOut,
@@ -41,6 +42,8 @@ export function Sidebar({
   counts?: Record<number, number>;
   draft?: boolean;
   groups?: { label: string; items: number[] }[];
+  /** Work in progress that has no step on the workflow map. */
+  work?: { id: number; label: string; title: string; open: () => void }[];
   switcher?: ReactNode;
   connected: boolean;
   signOut: () => void;
@@ -73,7 +76,7 @@ export function Sidebar({
     <aside ref={strip}>
       <Brand />
       {switcher}
-      {shown.map((group) => {
+      {shown.map((group, place) => {
         return (
           <nav key={group.label} aria-label={group.label}>
             <span className="caption" aria-hidden="true">
@@ -101,6 +104,18 @@ export function Sidebar({
                 </button>
               );
             })}
+            {place === 0 &&
+              work.map((item) => (
+                <button
+                  key={"work" + item.id}
+                  className="liveWork"
+                  title={item.title}
+                  onClick={item.open}
+                >
+                  <i aria-hidden="true" />
+                  {item.label}
+                </button>
+              ))}
           </nav>
         );
       })}

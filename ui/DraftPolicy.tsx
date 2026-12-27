@@ -1,6 +1,6 @@
 import { useState } from "react";
 import type { AgentProps } from "./Agents";
-import { FoldedStop } from "./Stop";
+import { Field, Settings } from "./Field";
 export type ProjectAccess = {
   draftPaths: string | null;
   draftVersion: number;
@@ -23,34 +23,11 @@ export function DraftPolicy({
   const [mode, choose] = useState(
     paths === null ? "all" : paths.length ? "limit" : "none",
   );
+  const [changed, change] = useState(false);
   return (
-    <FoldedStop
-      title="Draft access"
-      tone={paths?.length === 0 ? "off" : "on"}
-      detail={
-        <>
-          <span>
-            {paths === null
-              ? p.draftVersion
-                ? "All files"
-                : "All files (legacy setting)"
-              : paths.length
-                ? paths.join(", ")
-                : "Read only"}
-          </span>
-          {!!p.autoPublish && <span>Opens draft PRs automatically</span>}
-          {!!p.branchPush && (
-            <span>
-              {p.branchPush === 2
-                ? "Pushes to PR branches automatically"
-                : "Pushes to PR branches after approval"}
-            </span>
-          )}
-        </>
-      }
-    >
+    <Settings title="Draft access">
       <form
-        className="stopForm"
+        onChange={() => change(true)}
         onSubmit={(e) => {
           e.preventDefault();
           const data = new FormData(e.currentTarget);
@@ -123,63 +100,74 @@ export function DraftPolicy({
           );
         }}
       >
-        <label>
-          Project draft permission
-          <select value={mode} onChange={(e) => choose(e.target.value)}>
+        <Field label="Files">
+          <select
+            aria-label="Project draft permission"
+            value={mode}
+            onChange={(e) => choose(e.target.value)}
+          >
             <option value="none">Read only</option>
             <option value="limit">Selected directories</option>
-            <option value="all">All files</option>
+            <option value="all">
+              {paths === null && !p.draftVersion
+                ? "All files (legacy setting)"
+                : "All files"}
+            </option>
           </select>
-        </label>
+        </Field>
         {mode === "limit" && (
-          <label>
-            Allowed directories{" "}
+          <Field label="Directories">
             <input
               required
               name="dirs"
+              aria-label="Allowed directories"
               placeholder="src/, tests/"
               defaultValue={paths?.join(", ")}
             />
-          </label>
+          </Field>
         )}
-        <label>
-          Draft PRs, after the tests pass
+        <Field label="Draft PRs">
           <select
             name="publishing"
+            title="After the tests pass"
             defaultValue={p.autoPublish ? "auto" : "ask"}
           >
-            <option value="ask">Wait for my approval</option>
-            <option value="auto">Open the draft PR automatically</option>
+            <option value="ask">Ask me first</option>
+            <option value="auto">Open after tests pass</option>
           </select>
-        </label>
-        <label>
-          Pushes to the pull request&apos;s own branch
+        </Field>
+        <Field label="PR branch">
           <select
             name="branchPush"
+            title="Pushes to the pull request's own branch"
             defaultValue={["off", "ask", "auto"][p.branchPush ?? 0]}
           >
-            <option value="off">Not allowed</option>
-            <option value="ask">Wait for my approval</option>
-            <option value="auto">Push after the tests pass</option>
+            <option value="off">No pushes</option>
+            <option value="ask">Ask me before a push</option>
+            <option value="auto">Push after tests pass</option>
           </select>
-        </label>
+        </Field>
         <label className="check">
           <input
             type="checkbox"
             name="automation"
             defaultChecked={!!p.automation}
-          />{" "}
-          Allow changes to GitHub Actions files
+          />
+          May change GitHub Actions files
         </label>
-        <p>
-          Each agent is still limited to its own access. Revoking access also
-          blocks pending drafts. GitHub Actions files can use repository
-          secrets. Only people merge.
-        </p>
-        <button className="primary" disabled={busy}>
-          Save draft access
-        </button>
+        {changed && (
+          <>
+            <p>
+              Each agent is still limited to its own access. Revoking access
+              also blocks pending drafts. GitHub Actions files can use
+              repository secrets. Only people merge.
+            </p>
+            <button className="primary" disabled={busy}>
+              Save draft access
+            </button>
+          </>
+        )}
       </form>
-    </FoldedStop>
+    </Settings>
   );
 }

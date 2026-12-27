@@ -62,6 +62,8 @@ export async function slack(t) {
       if (state.scopes !== null) res.setHeader("x-oauth-scopes", state.scopes);
       res.end(JSON.stringify({ ok, ...body }));
     };
+    // A test can answer a call itself.
+    if (state.other?.(req, res, raw)) return;
     if (url.pathname === "/users/octo")
       return res.end(JSON.stringify({ id: 7, login: "octo", type: "User" }));
     if (state.files && url.pathname.startsWith("/repos/org/repo"))

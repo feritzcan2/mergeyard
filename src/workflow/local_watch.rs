@@ -7,6 +7,8 @@ use crate::{
     Access, App,
     agents::Provider,
     changes::{self, Problem, verify_admin},
+    publication::Policy,
+    store::Store,
     subscriptions::{Binding, Choice},
 };
 use axum::{Extension, Json, extract::State, http::StatusCode};
@@ -96,7 +98,7 @@ pub async fn start(
         && crate::connections::setting(crate::connections::CLAUDE_TOKEN).is_none()
     {
         return Err(Problem::conflict(
-            "Claude Code cannot write code yet. Sign in under Accounts > Claude Code for coding.",
+            "Claude Code cannot write code yet. Sign in under Accounts > Claude subscription.",
         ));
     }
     for agent in flow.steps.iter().filter_map(|s| s.personal_agent()) {
@@ -117,6 +119,38 @@ pub async fn start(
     super::sync_trigger(&tx, repo)?;
     tx.commit()?;
     Ok(StatusCode::NO_CONTENT)
+}
+
+/// The consent covers one version. A reviewed change ends it before the next
+/// version is saved, and only this Mac can start that one.
+pub(crate) fn end(
+    tx: &Transaction<'_>,
+    repo: &str,
+    impact: &mut changes::Impact,
+) -> changes::Result<bool> {
+    if !active(tx, repo)? {
+        return Ok(false);
+    }
+    let off = Policy {
+        repo: repo.into(),
+        watch: false,
+        publish: false,
+    };
+    if !Store::policy_in(tx, &off)? {
+        return Err(Problem::conflict("Automation could not be stopped."));
+    }
+    impact.warnings.push(format!(
+        "{repo} · Stops automation and its unfinished runs. It uses Claude Code on this Mac and was started for the current version only. Start the new version under Projects → Automation."
+    ));
+    Ok(true)
+}
+
+pub(crate) fn active(db: &Connection, repo: &str) -> rusqlite::Result<bool> {
+    db.query_row(
+        "SELECT EXISTS(SELECT 1 FROM local_watches WHERE repo=?)",
+        [repo],
+        |r| r.get(0),
+    )
 }
 
 fn pinned(db: &Connection, id: i64, version: i64) -> rusqlite::Result<Option<(String, String)>> {

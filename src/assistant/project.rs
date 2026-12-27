@@ -49,6 +49,10 @@ pub enum Operation {
         max: u32,
     },
     SetupRunner {},
+    PrepareEnvironment {
+        #[serde(default)]
+        note: String,
+    },
     StepTrial {
         #[serde(default)]
         number: u32,
@@ -323,7 +327,7 @@ impl Operation {
                 };
                 let active=tx.prepare("SELECT id FROM runs WHERE repo=? AND id IN (SELECT run FROM automatic) AND (?=0 OR id NOT IN(SELECT run FROM merged)) AND state IN ('Queued','Preparing','Reviewing','Awaiting approval','Waiting','Trial ready') ORDER BY id")?
                     .query_map(params![repo,watch], |r|r.get::<_,i64>(0))?.collect::<rusqlite::Result<Vec<_>>>()?;
-                if !Store::policy_in(tx, &policy)? {
+                if !Store::policy_in(tx, &policy).map_err(Problem::into_invalid)? {
                     return Err(Problem::conflict(
                         "Save a workflow before enabling monitoring.",
                     ));
@@ -528,6 +532,21 @@ impl Operation {
                     rebuild: false,
                 };
                 let id = Store::command_in(tx, job, None)?.ok_or_else(missing)?;
+                return Ok((format!("run:{id}"), None));
+            }
+            Self::PrepareEnvironment { note } => {
+                impact.separate("Runs Claude Code on the project's runner.");
+                let version = tx
+                    .query_row(
+                        "SELECT version FROM environments WHERE repo=?",
+                        [repo],
+                        |r| r.get::<_, i64>(0),
+                    )
+                    .optional()?
+                    .unwrap_or(0);
+                impact.dependencies.push(format!("environment/{version}"));
+                impact.warnings.push("Claude Code installs the project's tools in its VM, builds and tests the default branch and saves the scripts that worked. It uses your Claude subscription, root access inside the VM and the internet. Your repository stays unchanged.".into());
+                let id = Store::prepare_in(tx, repo, note)?;
                 return Ok((format!("run:{id}"), None));
             }
             Self::StepTrial { number, step } => {

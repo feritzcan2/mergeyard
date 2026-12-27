@@ -131,7 +131,11 @@ export function WorkflowDraft({ flow, version, repo, discuss }: Props) {
                 : step.agent === "notify"
                   ? "Message"
                   : "Task",
-        text && (code ? <pre>{text}</pre> : <p>{text}</p>),
+        text === "@check" ? (
+          <p>The project’s saved check</p>
+        ) : (
+          text && (code ? <pre>{text}</pre> : <p>{text}</p>)
+        ),
       ],
       ["Yes when", ai && step.criteria?.trim() && <p>{step.criteria}</p>],
       [

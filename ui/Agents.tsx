@@ -215,7 +215,7 @@ export function AgentEditor({
           )}
           <small>
             {personal
-              ? "Reviews use your account on this Mac. To write code, Claude Code runs with all its tools in the project VM and needs its own sign-in under Accounts. Project draft access still applies. The agent never receives the GitHub token."
+              ? "Reviews use your Claude subscription on this Mac. To write code, Claude Code runs with all its tools in the project VM and uses the same sign-in. Project draft access still applies. The agent never receives the GitHub token."
               : "Project draft access still applies. The agent never receives the GitHub token or the model key."}
           </small>
         </>

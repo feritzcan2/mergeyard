@@ -32,6 +32,17 @@ impl Problem {
             self
         }
     }
+    /// The change itself is wrong, not the state it was made for.
+    pub fn is_invalid(&self) -> bool {
+        self.0 == StatusCode::BAD_REQUEST
+    }
+    /// A plan that asks for something this project can never do.
+    pub fn into_invalid(self) -> Self {
+        match self.0 {
+            StatusCode::CONFLICT => Self(StatusCode::BAD_REQUEST, self.1),
+            _ => self,
+        }
+    }
     pub fn invalid(reason: impl Into<String>) -> Self {
         Self(StatusCode::BAD_REQUEST, reason.into())
     }

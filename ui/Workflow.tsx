@@ -125,7 +125,7 @@ export const kinds: Record<Step["agent"], string> = {
   define: "Slack request · Agent defines the work",
 };
 /** The triggers whose runs can reach a step. */
-export type Serves = { pulls: boolean; requests: boolean };
+export type Serves = { pulls: boolean; requests: boolean; gate?: boolean };
 export function serves(graph: Graph, id: string): Serves {
   const byId = new Map(graph.steps.map((s) => [s.id, s]));
   function reaches(starts: (string | undefined)[]) {
@@ -149,6 +149,7 @@ export function serves(graph: Graph, id: string): Serves {
   const requests = reaches([graph.slack]);
   return {
     requests,
+    gate: settledAt(graph, id) === "gate",
     pulls:
       !requests ||
       reaches([graph.entry, ...mergeTriggers(graph).map((m) => m.entry)]),
@@ -156,17 +157,19 @@ export function serves(graph: Graph, id: string): Serves {
 }
 export const kindOf = (
   step: Step,
-  { pulls, requests }: Serves = { pulls: true, requests: false },
+  { pulls, requests, gate }: Serves = { pulls: true, requests: false },
 ) =>
   step.pushToBranch
     ? "Action · Push to PR branch"
-    : step.agent === "read" && !pulls
-      ? "AI review · Analyze the change"
-      : step.agent === "notify" && requests
-        ? pulls
-          ? "Notification · Slack DM or request thread"
-          : "Notification · Slack thread"
-        : kinds[step.agent];
+    : gate
+      ? "Human approval · In Slack"
+      : step.agent === "read" && !pulls
+        ? "AI review · Analyze the change"
+        : step.agent === "notify" && requests
+          ? pulls
+            ? "Notification · Slack DM or request thread"
+            : "Notification · Slack thread"
+          : kinds[step.agent];
 /** Where a coding agent's copy of the code comes from. */
 export function startOf(
   step: Step,
@@ -402,10 +405,7 @@ export function Workflow({
     const at = settledAt(graph, step.id);
     const ai = step.agent === "read" || step.agent === "write";
     const rows: [string, ReactNode][] = [
-      [
-        "Step type",
-        at === "gate" ? "Human approval · In Slack" : kindOf(step, reach),
-      ],
+      ["Step type", kindOf(step, reach)],
       ...((at && lane?.facts(at)) || []),
       ...stepFacts(step, graph.steps, join),
       ["Yes when", step.condition && <p>{rulesText(step, graph.steps)}</p>],
@@ -458,7 +458,11 @@ export function Workflow({
                   : "Task",
         step.instructions?.trim() &&
           (step.agent === "command" || step.agent === "newrelic" ? (
-            <pre>{step.instructions}</pre>
+            step.instructions.trim() === "@check" ? (
+              <p>The project’s saved check. See Tools and tests in Projects.</p>
+            ) : (
+              <pre>{step.instructions}</pre>
+            )
           ) : (
             <p>{step.instructions}</p>
           )),

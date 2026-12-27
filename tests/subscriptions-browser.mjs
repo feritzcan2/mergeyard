@@ -23,7 +23,7 @@ test("P23A · sign-in, cancel, account choice, reload and disconnect", async (t)
   page.on("pageerror", (error) => issues.push(error.message));
   page.setDefaultTimeout(7500);
   const button = (name) => page.getByRole("button", { name, exact: true });
-  await page.goto(api.origin);
+  await page.goto(api.origin + "/#/accounts");
   const claude = " · Claude subscription",
     codex = " · ChatGPT subscription";
   await button("Sign in" + claude).waitFor();
@@ -45,13 +45,9 @@ test("P23A · sign-in, cancel, account choice, reload and disconnect", async (t)
   await button("Sign in" + claude).waitFor();
   api.mode("normal");
   await button("Sign in" + claude).click();
-  await button("Use this account" + claude).waitFor();
-  await page
-    .getByText("owner@example.invalid · max", { exact: true })
-    .waitFor();
-  assert.equal((await api.get("claude")).state, "confirm");
-  await button("Use this account" + claude).click();
-  await button("Use this account" + claude).waitFor({ state: "detached" });
+  await button("Disconnect" + claude).waitFor();
+  await page.locator(".subsState.ok").getByText("Connected").waitFor();
+  assert.equal((await api.get("claude")).state, "connected");
   await button("Accounts").click();
   await button("Sign in" + codex).click();
   await button("Use this account" + codex).waitFor();
@@ -115,6 +111,7 @@ if (process.env.MERGEYARD_TEST_WEBVIEW === "1")
                 "No account screen"),
           );
         };
+        location.hash = "#/accounts";
         await until(
           "Sign-in state",
           () => button("Sign in") || button("Disconnect"),
@@ -168,6 +165,7 @@ test("P23B · explicit model choice shared by chat and a PR trial, including pho
       ),
     );
   });
+  await api.call("projects", { repo: "org/payment" });
   for (const provider of ["codex", "claude"]) {
     await api.action(provider, "login", { attempt: crypto.randomUUID() });
     const { identity } = await api.get(provider);
@@ -196,7 +194,7 @@ test("P23B · explicit model choice shared by chat and a PR trial, including pho
   const source = page.getByRole("group", { name: "Model source" });
   const select = source.getByRole("combobox");
   const field = source.getByRole("textbox", { name: "Model", exact: true });
-  await page.goto(api.origin);
+  await page.goto(api.origin + "/#/accounts");
   await page
     .getByText("owner@example.invalid · plus", { exact: true })
     .waitFor();
@@ -229,7 +227,7 @@ test("P23B · explicit model choice shared by chat and a PR trial, including pho
   await select.waitFor();
   assert.equal(await select.inputValue(), "codex");
   await field.fill("chosen");
-  await page.getByLabel("GitHub repository").fill("org/payment");
+  await page.getByLabel("GitHub repository").selectOption("org/payment");
   await page.getByLabel("Pull request number").fill("908");
   await page.screenshot({ path: "target/personal-trial.png" });
   assert(
@@ -250,6 +248,8 @@ test("P23B · explicit model choice shared by chat and a PR trial, including pho
   assert.equal(posted[1].message, "Tek mesaj");
   await api.action("codex", "disconnect");
   await page.reload();
+  // The address keeps the run, whose page offers only its own discussion.
+  await button("Back to Runs").click();
   await button("Assistant").click();
   await source.getByRole("alert").waitFor();
   await input.fill("Yeni mesaj");

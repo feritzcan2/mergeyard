@@ -70,6 +70,8 @@ function describe({ change, impact }: ChangeDetail): string {
         );
       case "setupRunner":
         return "Runner setup";
+      case "prepareEnvironment":
+        return "Prepare environment";
       case "runnerLimit":
         return "Concurrent jobs · " + op.max;
       case "assignment":

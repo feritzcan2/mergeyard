@@ -580,13 +580,22 @@ impl Intent {
                 let (version, mut flow, replacement) = base()?;
                 let i = resolve(&flow, &after)?;
                 let mut fields = step;
-                if ["yes", "no", "retry"]
-                    .iter()
-                    .any(|key| fields.get(*key).is_some_and(|v| !v.is_null()))
-                {
-                    return Err(Problem::invalid(
-                        "An inserted step inherits the existing route. Connect its other paths in a separate edit.",
-                    ));
+                // Routes take names too. A target that does not exist yet may
+                // be created later in the plan. The complete graph decides.
+                let route = |target: &mut Value| {
+                    if let Value::String(name) = target
+                        && let Ok(i) = resolve(&flow, name)
+                    {
+                        name.clone_from(&flow.steps[i].id);
+                    }
+                };
+                for edge in ["yes", "no"] {
+                    if let Some(target) = fields.get_mut(edge) {
+                        route(target);
+                    }
+                }
+                if let Some(target) = fields.get_mut("retry").and_then(|r| r.get_mut("target")) {
+                    route(target);
                 }
                 if let Some(Value::Array(inputs)) = fields.get_mut("inputs") {
                     for source in inputs {
@@ -616,7 +625,9 @@ impl Intent {
                 } else {
                     branch.link(&mut flow.steps[i]).replace(id.clone())
                 };
-                fields.insert("yes".into(), json!(displaced));
+                if fields.get("yes").is_none_or(Value::is_null) {
+                    fields.insert("yes".into(), json!(displaced));
+                }
                 let mut block = expand_step(tx, fields)?;
                 ensure_new_ids(&flow.steps, &block)?;
                 if block[0].subflow.is_none()

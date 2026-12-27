@@ -38,7 +38,13 @@ assert.equal(
   process.env[provider === "claude" ? "CODEX_HOME" : "CLAUDE_CONFIG_DIR"],
   undefined,
 );
-for (const key of Object.keys(process.env))
+const token = process.env.CLAUDE_CODE_OAUTH_TOKEN;
+if (provider === "codex" || args.includes("setup-token"))
+  assert.equal(token, undefined);
+if (provider === "claude" && inference) assert.match(token, /^sk-ant-oat01-/);
+for (const key of Object.keys(process.env).filter(
+  (key) => key !== "CLAUDE_CODE_OAUTH_TOKEN",
+))
   assert(!/KEY|TOKEN|MERGEYARD|PROXY|SECRET/.test(key));
 const modefile = isolated ? join(config, "test-mode") : join(root, "mode");
 const mode =
@@ -46,7 +52,7 @@ const mode =
     ? fs.readFileSync(modefile, "utf8")
     : "normal";
 const path = join(config, "test-session");
-const signed = () => fs.existsSync(path);
+const signed = () => !!token || fs.existsSync(path);
 const email =
   mode === "changed" ||
   (isolated &&
@@ -174,15 +180,21 @@ async function answer(input) {
   return JSON.stringify({ reply: "Reply via " + provider });
 }
 
+function hang() {
+  const child = spawn(process.execPath, ["-e", "setInterval(()=>{},1000)"], {
+    stdio: "ignore",
+  });
+  note({ type: "waiting", pid: process.pid, child: child.pid });
+  return new Promise(() => setInterval(() => {}, 1000));
+}
 if (args.includes("setup-token")) {
   assert(process.stdout.isTTY);
   assert.equal(process.stdout.columns, 500);
   assert.deepEqual(fs.readdirSync(config), []);
-  const slow = fs.existsSync(join(root, "slow-token"));
-  note({ type: "coding sign-in", pid: process.pid, slow });
   fs.writeFileSync(join(config, "setup-trace"), "");
-  if (slow) await new Promise((r) => setTimeout(r, 60000));
-  if (fs.existsSync(join(root, "deny-token"))) process.exit(1);
+  if (mode === "hang") await hang();
+  note({ type: "login" });
+  if (mode === "reject") process.exit(1);
   console.log("\x1b[33msk-ant-oat01-" + "fixture_".repeat(12) + "\x1b[39m");
 } else if (args.includes("--version")) {
   if (mode === "old") console.log("0.0.1");
@@ -191,23 +203,13 @@ if (args.includes("setup-token")) {
       provider === "codex" ? "codex-cli 0.180.0" : "2.1.358 (Claude Code)",
     );
 } else if (args.includes("login")) {
-  assert(
-    provider === "codex"
-      ? args.includes('cli_auth_credentials_store="file"')
-      : args.includes("--claudeai"),
-  );
+  assert.equal(provider, "codex");
+  assert(args.includes('cli_auth_credentials_store="file"'));
   console.error("fake-login-secret");
   fs.writeFileSync(path, "fake-login-secret", { mode: 0o600 });
-  if (mode === "hang") {
-    const child = spawn(process.execPath, ["-e", "setInterval(()=>{},1000)"], {
-      stdio: "ignore",
-    });
-    note({ type: "waiting", pid: process.pid, child: child.pid });
-    setInterval(() => {}, 1000);
-  } else {
-    note({ type: "login" });
-    if (mode === "reject") process.exitCode = 1;
-  }
+  if (mode === "hang") await hang();
+  note({ type: "login" });
+  if (mode === "reject") process.exitCode = 1;
 } else if (args.includes("logout")) {
   if (mode === "logout-fails") {
     note({ type: "failed logout" });
@@ -279,11 +281,13 @@ if (args.includes("setup-token")) {
     authMethod: signed()
       ? mode === "wrong"
         ? "api_key"
-        : "claude.ai"
+        : token
+          ? "oauth_token"
+          : "claude.ai"
       : "none",
     apiProvider: "firstParty",
   };
-  if (signed())
+  if (signed() && !token)
     Object.assign(value, {
       email,
       subscriptionType: "max",

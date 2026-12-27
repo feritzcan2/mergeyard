@@ -60,55 +60,9 @@
   color: var(--warn);
 }
 
-/* Outcome mark */
+/* Outcome mark: drawn by run-chain.css */
 .runList .runRow > .runMark {
-  display: flex;
   overflow: visible;
-}
-.runList .runMark svg {
-  width: 14px;
-  height: 14px;
-  fill: none;
-  stroke-width: 1.6;
-  stroke-linecap: round;
-  stroke-linejoin: round;
-}
-.runList .runMark circle {
-  stroke: none;
-  fill: #5d5f66;
-}
-.runList .runMark path {
-  stroke: var(--surface);
-}
-.runList .runMark.yes circle {
-  fill: #57ab5a;
-}
-.runList .runMark.no circle {
-  fill: #e5695f;
-}
-.runList .runMark.idle circle,
-.runList .runMark.held circle,
-.runList .runMark.live circle {
-  fill: none;
-  stroke: #6b6d75;
-  stroke-width: 1.4;
-}
-.runList .runMark.idle path {
-  stroke: #6b6d75;
-}
-.runList .runMark.held circle {
-  stroke: #c9a052;
-}
-.runList .runMark.held path.half {
-  fill: #c9a052;
-  stroke: none;
-}
-.runList .runMark.live circle {
-  stroke: var(--accent);
-}
-.runList .runMark.live circle.dot {
-  fill: var(--accent);
-  stroke: none;
 }
 
 /* Narrow: two lines per run */

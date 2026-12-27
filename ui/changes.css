@@ -1,4 +1,4 @@
-/* Changed files and the agent's activity in the run drawer. */
+/* Changed files and the agent's activity on the run page. */
 .changes {
   min-width: 0;
 }
@@ -13,8 +13,16 @@
   display: flex;
   align-items: baseline;
   gap: 8px;
+  width: 100%;
+  margin: 0;
   padding: 6px 10px;
   cursor: pointer;
+}
+.changes summary code,
+.agentActivity summary code {
+  padding: 0;
+  border: 0;
+  background: none;
 }
 .changes summary:hover,
 .agentActivity summary:hover {
@@ -72,17 +80,16 @@
 .chLines .gap {
   color: var(--muted);
 }
+.chDecide {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 8px;
+}
+.changes .chDecide {
+  margin-top: 14px;
+}
 .agentActivity {
   min-width: 0;
-  margin: 14px 0 0;
-  padding-top: 12px;
-  border-top: 1px solid var(--line);
-}
-.agentActivity h4 {
-  margin: 0 0 6px;
-  font-size: 11px;
-  font-weight: 600;
-  color: var(--muted);
 }
 .agentActivity ol {
   max-height: min(46dvh, 420px);
@@ -124,35 +131,4 @@
   color: var(--muted);
   white-space: pre-wrap;
   overflow-wrap: anywhere;
-}
-
-/* The drawer turns classed spans into status dots and styles summaries as
-   compact inline buttons. These lists need plain full-width rows. */
-.drawer article .changes span[class],
-.drawer article .agentActivity span[class] {
-  margin: 0;
-  font-size: 11px;
-}
-.drawer article .changes span[class]::before,
-.drawer article .agentActivity span[class]::before {
-  content: none;
-}
-.drawer article .changes .chLines span[class] {
-  display: block;
-  font: 12px/1.5 var(--mono);
-}
-.drawer article .changes summary,
-.drawer article .agentActivity summary {
-  display: flex;
-  width: 100%;
-  margin: 0;
-}
-.drawer article .changes summary code,
-.drawer article .agentActivity summary code {
-  padding: 0;
-  border: 0;
-  background: none;
-}
-.drawer article .changes p {
-  font-weight: 400;
 }

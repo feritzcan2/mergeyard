@@ -1,6 +1,6 @@
 use crate::{
     capacity::{Budget, Limits},
-    review::{GITHUB, endpoint, read, setting},
+    review::{GITHUB, endpoint, setting},
     store::{Job, Store, Trial},
 };
 use futures_util::FutureExt;
@@ -10,6 +10,7 @@ use serde::Deserialize;
 use std::time::Duration;
 
 mod agent;
+pub(crate) mod environment;
 #[cfg(all(test, target_os = "linux", debug_assertions))]
 mod kvm_test;
 mod lima;
@@ -64,6 +65,7 @@ impl Task {
             name: &self.vm,
             id: self.job.id,
             docker: false,
+            docker_access: self.docker,
             workspace: false,
             budget: self.budget,
         }
@@ -90,6 +92,8 @@ struct Task {
     budget: Budget,
     step: Option<crate::workflow::Step>,
     profile: String,
+    /// Claude Code finds out what the project needs.
+    prepare: bool,
 }
 
 const DOCKER_WAIT: &str =
@@ -334,7 +338,25 @@ impl Store {
         };
         // Claude Code may use root and Docker at any time in its own tools.
         let claude = step.as_ref().is_some_and(|s| s.runs_claude());
-        let budget = limits.job(peak, setup || docker || exclusive || claude);
+        let prepare = tx.query_row(
+            "SELECT EXISTS(SELECT 1 FROM preparations WHERE run=?)",
+            [job.id],
+            |r| r.get::<_, bool>(0),
+        )?;
+        // The project's own check says whether it needs Docker.
+        let docker = docker
+            || (step
+                .as_ref()
+                .is_some_and(|s| s.agent == crate::workflow::StepKind::Command)
+                && environment::needs_docker(&tx, &job.repo)?);
+        if docker {
+            tx.execute("INSERT OR IGNORE INTO docker_jobs VALUES(?)", [job.id])?;
+        }
+        let install = !setup && environment::pending(&tx, &job.repo, vm)?;
+        let budget = limits.job(
+            peak,
+            setup || docker || exclusive || claude || prepare || install,
+        );
         if !limits.available(&active, budget, max) {
             let reason = if budget.exclusive || active.iter().any(|b| b.exclusive) {
                 "Waiting for exclusive runner access".to_string()
@@ -369,6 +391,7 @@ impl Store {
             budget,
             step,
             profile,
+            prepare,
             vm: vm.to_owned(),
         }))
     }
@@ -500,23 +523,18 @@ impl Store {
         Ok(())
     }
 }
-/// The pinned commit, a client and the pull request's target branch.
-async fn revision(db: &Store, job: &Job) -> Result<(String, Client, String), String> {
-    let github = endpoint("https://api.github.com");
-    let client = Client::builder()
+fn github_client() -> Result<Client, String> {
+    Client::builder()
         .user_agent("MergeYard")
         .redirect(reqwest::redirect::Policy::none())
         .timeout(Duration::from_secs(120))
         .build()
-        .map_err(|_| "HTTP initialization failed")?;
-    let get = |url: String| {
-        let req = client.get(url);
-        if let Some(token) = setting("MERGEYARD_GITHUB_TOKEN") {
-            req.bearer_auth(token)
-        } else {
-            req
-        }
-    };
+        .map_err(|_| "HTTP initialization failed".into())
+}
+/// The pinned commit, a client and the pull request's target branch.
+async fn revision(db: &Store, job: &Job) -> Result<(String, Client, String), String> {
+    let github = endpoint("https://api.github.com");
+    let client = github_client()?;
     let request = db
         .request_subject(job)
         .map_err(|_| "Cannot read the Slack request")?;
@@ -525,13 +543,10 @@ async fn revision(db: &Store, job: &Job) -> Result<(String, Client, String), Str
         if let Some(subject) = &request {
             break subject.clone();
         }
-        match read(
-            get(format!("{github}/repos/{}/pulls/{}", job.repo, job.number))
-                .timeout(Duration::from_secs(15)),
-            GITHUB,
-        )
-        .await
-        {
+        let request = client
+            .get(format!("{github}/repos/{}/pulls/{}", job.repo, job.number))
+            .timeout(Duration::from_secs(15));
+        match crate::github::read(request, &job.repo).await {
             Ok(data) => break data,
             Err(error)
                 if error == GITHUB
@@ -597,17 +612,16 @@ async fn start(
     } else {
         &step.start
     };
-    let mut request = client.get(format!(
+    let request = client.get(format!(
         "{}/repos/{}/git/ref/heads/{branch}",
         endpoint("https://api.github.com"),
         task.job.repo
     ));
-    if let Some(token) = setting("MERGEYARD_GITHUB_TOKEN") {
-        request = request.bearer_auth(token);
-    }
-    let found = read(request, GITHUB).await.map_err(|_| {
-        format!("Cannot read the starting branch “{branch}”. Check its name in the workflow.")
-    })?;
+    let found = crate::github::read(request, &task.job.repo)
+        .await
+        .map_err(|_| {
+            format!("Cannot read the starting branch “{branch}”. Check its name in the workflow.")
+        })?;
     let sha = found["object"]["sha"]
         .as_str()
         .filter(|s| s.len() == 40 && s.bytes().all(|b| b.is_ascii_hexdigit()))
@@ -634,15 +648,22 @@ impl Store {
 }
 async fn archive(db: &Store, task: &Task) -> Result<(String, Vec<u8>), String> {
     let job = &task.job;
-    let (sha, client, target) = revision(db, job).await?;
-    let source = start(db, task, &client, &target).await?;
+    let (sha, client, source) = if task.prepare {
+        let (_, sha) = crate::workflow::requests::commit(&job.repo, None)
+            .await
+            .map_err(|_| "Cannot read the default branch. Check the GitHub connection.")?;
+        (sha, github_client()?, None)
+    } else {
+        let (sha, client, target) = revision(db, job).await?;
+        let source = start(db, task, &client, &target).await?;
+        (sha, client, source)
+    };
     let source = source.as_deref().unwrap_or(&sha);
     let github = endpoint("https://api.github.com");
-    let mut request = client.get(format!("{github}/repos/{}/tarball/{source}", job.repo));
-    if let Some(token) = setting("MERGEYARD_GITHUB_TOKEN") {
-        request = request.bearer_auth(token)
-    }
-    let mut response = request
+    let request = client.get(format!("{github}/repos/{}/tarball/{source}", job.repo));
+    let mut response = crate::github::authorize(request, &job.repo)
+        .await
+        .map_err(|e| e.1)?
         .send()
         .await
         .map_err(|_| "Cannot download repository")?;
@@ -697,7 +718,7 @@ async fn execute<M: Machine>(
             "Fetching the pull request commit"
         },
     )?;
-    let (sha, mut input) = archive(db, t).await?;
+    let (sha, archive) = archive(db, t).await?;
     let pinned = db.0.lock()
         .unwrap()
         .execute(
@@ -714,6 +735,17 @@ async fn execute<M: Machine>(
         return Err("Run no longer active".into());
     }
     let step = &t.step;
+    if t.prepare {
+        let source = environment::Source {
+            sha: &sha,
+            changes: b"[]".to_vec(),
+            archive,
+        };
+        // A coding job is large. On the heap it cannot exhaust a worker's stack.
+        return Box::pin(environment::prepare::<M>(db, t, unit, source, None))
+            .await
+            .map(|(out, _)| (out, true));
+    }
     let edits = db.inherited_edits(id)?;
     db.check_draft(&t.job.repo, &edits)?;
     let changes = crate::edits::guest_changes(&edits)?;
@@ -721,13 +753,27 @@ async fn execute<M: Machine>(
         .as_ref()
         .filter(|s| s.agent == crate::workflow::StepKind::Write)
     {
-        return agent::work::<M>(db, t, unit, s, &sha, edits, changes, input).await;
+        // The agent has root and can go on without them.
+        let _ = environment::apply::<M>(db, t, unit).await;
+        return Box::pin(agent::work::<M>(
+            db, t, unit, s, &sha, edits, changes, archive,
+        ))
+        .await;
     }
     let command = step
         .as_ref()
         .filter(|s| s.agent == crate::workflow::StepKind::Command)
-        .map(|s| s.instructions.as_str())
+        .map(|s| s.instructions.trim())
         .unwrap_or_default();
+    let saved = db
+        .environment(&t.job.repo)
+        .map_err(|_| Store::STATUS_ERROR)?;
+    let command = match (&saved, command) {
+        (_, script) if script != environment::CHECK => script,
+        (Some(saved), _) if !saved.test.is_empty() => &saved.test,
+        _ => return Err(environment::MISSING.into()),
+    };
+    environment::apply::<M>(db, t, unit).await?;
     if !command.is_empty() {
         db.progress(id, "Running configured command")?;
     }
@@ -755,14 +801,7 @@ async fn execute<M: Machine>(
         return Err("Expected a relative test project path".into());
     }
     // Never place the private relay capability in the systemd description or argv.
-    let mut header = format!(
-        "{feed}\n{}\n{}\n",
-        serde_json::json!(command),
-        changes.len()
-    )
-    .into_bytes();
-    header.extend(changes);
-    input.splice(..0, header);
+    let input = payload(feed, command, &changes, &archive);
     let redact = |text: String| match feed.split('/').nth(3) {
         Some(secret) if !secret.is_empty() => text.replace(secret, "[private-feed]"),
         _ => text,
@@ -784,11 +823,57 @@ async fn execute<M: Machine>(
     match code {
         0 => Ok((redact(out), true)),
         10 => Ok((redact(out), false)),
+        // Only a project that Claude Code prepared before gets this help.
+        other
+            if !command.is_empty()
+                && saved.is_some()
+                && setting(crate::connections::CLAUDE_TOKEN).is_some()
+                // More memory is the scheduler's business. Its cleanup reports it.
+                && !unit.out_of_memory::<M>().await? =>
+        {
+            let out = redact(out);
+            let source = environment::Source {
+                sha: &sha,
+                changes,
+                archive,
+            };
+            let failure = environment::Failure {
+                command,
+                output: &out,
+            };
+            let done = Box::pin(environment::prepare::<M>(
+                db,
+                t,
+                unit,
+                source,
+                Some(failure),
+            ))
+            .await;
+            if done.is_ok() && step.is_some() && revision(db, &t.job).await?.0 != sha {
+                return Err("The PR changed during the trial. Retry on the new revision.".into());
+            }
+            done.map_err(|reason| {
+                format!("Execution stopped with status {other}.\n{out}\n\n{reason}")
+            })
+        }
         other => Err(format!(
             "Execution stopped with status {other}.\n{}",
             redact(out)
         )),
     }
+}
+/// What guest/test.sh reads: the relay, the script, the earlier changes and
+/// the source archive.
+fn payload(feed: &str, command: &str, changes: &[u8], archive: &[u8]) -> Vec<u8> {
+    let mut input = format!(
+        "{feed}\n{}\n{}\n",
+        serde_json::json!(command),
+        changes.len()
+    )
+    .into_bytes();
+    input.extend(changes);
+    input.extend(archive);
+    input
 }
 async fn run_slot<M: Machine>(db: Store, task: Task) -> bool {
     let id = task.job.id;
@@ -797,10 +882,12 @@ async fn run_slot<M: Machine>(db: Store, task: Task) -> bool {
     // the time around it.
     let limit = match &task.step {
         Some(s) if s.agent == crate::workflow::StepKind::Write => agent::limit(s).as_secs() + 2400,
+        Some(s) if s.agent == crate::workflow::StepKind::Command => agent::REPAIR.as_secs() + 7200,
+        None if task.prepare => agent::REPAIR.as_secs() + 7200,
         _ => 2400,
     };
     let mut result = tokio::select! {
-      value=tokio::time::timeout(Duration::from_secs(limit),execute::<M>(&db,&task,&mut unit))=>value.unwrap_or_else(|_|Err("Runner timed out".into())),
+      value=tokio::time::timeout(Duration::from_secs(limit),Box::pin(execute::<M>(&db,&task,&mut unit)))=>value.unwrap_or_else(|_|Err("Runner timed out".into())),
       stopped = db.wait_until_inactive(id, Duration::from_millis(200)) => match stopped {
           Ok(()) => Err("Cancelled".into()),
           Err(_) => Err(Store::STATUS_ERROR.into()),

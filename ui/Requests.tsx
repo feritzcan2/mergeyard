@@ -1,4 +1,6 @@
-import { describeAgentModel } from "./ModelChoice";
+import { useState } from "react";
+import { describeAgentModel, type PersonalAccount } from "./ModelChoice";
+import { count } from "./ServerConnections";
 import { Empty } from "./Shell";
 
 export type Link = {
@@ -16,6 +18,8 @@ export type Link = {
   provider: "claude" | "codex" | null;
   model: string | null;
   owner: string | null;
+  /** The sign-in it was lent has ended since. */
+  lapsed?: boolean;
 };
 /** Which model replies in a channel. Empty when none is connected. */
 export const replier = (link: Link, server?: string) =>
@@ -58,7 +62,99 @@ export function slackNames(names: Intake["names"] = []) {
     person: (id: string) => known.get(id) ?? id,
   };
 }
+/** A Slack message without its markup. The app's own mention has no name. */
+function plain(text: string, name: ReturnType<typeof slackNames>) {
+  return text
+    .replace(/<([@#!]?)([^<>|]*)(?:\|([^<>]*))?>/g, (_, mark, id, label) => {
+      if (!mark) return label || id;
+      if (mark === "!") return label || "";
+      const known = mark === "@" ? name.person(id) : name.channel(id);
+      if (known !== id) return mark === "@" ? "@" + known : known;
+      return label ? mark + label : mark === "@" ? "" : id;
+    })
+    .replace(/&lt;/g, "<")
+    .replace(/&gt;/g, ">")
+    .replace(/&amp;/g, "&")
+    .trim();
+}
+type Send = (
+  path: string,
+  body: unknown,
+  done: () => void,
+  conflict: undefined,
+  failed: (reason: string) => void,
+) => void;
+/**
+ * A new sign-in never takes over a channel by itself, because everyone who can
+ * ask there uses it. One decision lends it and continues what had stopped.
+ */
+export function Lapsed({
+  links,
+  names,
+  device,
+  busy,
+  send,
+}: {
+  links: Link[];
+  names: Intake["names"];
+  device: string;
+  busy: boolean;
+  send: Send;
+}) {
+  const [error, setError] = useState("");
+  const ended = links.filter((l) => l.enabled && l.respond && l.lapsed);
+  const name = slackNames(names);
+  async function renew(link: Link) {
+    setError("");
+    const accounts: PersonalAccount[] = await fetch("/api/v1/subscriptions")
+      .then(async (r) => (r.ok ? (await r.json()).accounts : []))
+      .catch(() => []);
+    const account = accounts.find((a) => a.provider === link.provider);
+    if (account?.state !== "connected" || !account.identity)
+      return setError("Sign in under Accounts on this Mac first.");
+    const { provider, identity } = account;
+    send(
+      "slack/links/account",
+      {
+        team: link.team,
+        channel: link.channel,
+        agent: { provider, identity, model: link.model ?? "default" },
+      },
+      () => {},
+      undefined,
+      setError,
+    );
+  }
+  return ended.map((link) => {
+    const channel = name.channel(link.channel);
+    const own = link.owner === device;
+    return (
+      <div className="slackNote" role="status" key={link.team + link.channel}>
+        <span>
+          The agent cannot reply in {channel}, because the{" "}
+          {link.provider === "codex" ? "ChatGPT" : "Claude"} sign-in it used has
+          ended.{" "}
+          {own
+            ? "Everyone who can ask there will use the current one and its limits."
+            : "The administrator who lent it can renew it, or choose another model under Configuration."}
+          {error && <b role="alert"> {error}</b>}
+        </span>
+        {own && (
+          <button
+            className="primary"
+            disabled={busy}
+            onClick={() => void renew(link)}
+          >
+            Use current sign-in
+          </button>
+        )}
+      </div>
+    );
+  });
+}
 type Props = Intake & {
+  /** Why a request or its work does not continue. */
+  problems: { repo: string; code: string; detail: string }[];
   busy: boolean;
   /** Opens the channel settings. */
   settings: () => void;
@@ -78,6 +174,7 @@ export function Requests({
   slack,
   links = [],
   requests = [],
+  problems,
   names,
   busy,
   settings,
@@ -126,6 +223,9 @@ export function Requests({
           !r.pull &&
           ["Superseded", "Cancelled"].includes(last.state) &&
           own.every((x) => over.includes(x.state));
+        const problem = problems.find(
+          (p) => p.repo === r.repo && p.code === "slack-request-" + r.id,
+        );
         const held = r.work === "Blocked" || (r.work === "Started" && stopped);
         return (
           <article key={r.id}>
@@ -133,12 +233,16 @@ export function Requests({
               <small>
                 {r.repo} · {name.channel(r.channel)} · {name.person(r.author)}
               </small>
-              <h3>{r.title}</h3>
-              {r.revision > 1 && <p>{r.latest}</p>}
+              <h3>{plain(r.title, name) || "Slack request #" + r.id}</h3>
+              {r.revision > 1 && <p>{plain(r.latest, name)}</p>}
               {r.reply && <p>{r.reply}</p>}
               {r.actor && <small>Decision by {name.person(r.actor)} · </small>}
               <small>
-                {r.revision} messages · {r.thread}
+                {count(r.revision, "message")} ·{" "}
+                {new Date(Number(r.thread) * 1000).toLocaleString([], {
+                  dateStyle: "medium",
+                  timeStyle: "short",
+                })}
               </small>
               {r.work && (
                 <p>
@@ -159,6 +263,7 @@ export function Requests({
                   )}
                 </p>
               )}
+              {problem && <p>{problem.detail}</p>}
             </div>
             <span>{r.state}</span>
             {r.state === "Missing" && (

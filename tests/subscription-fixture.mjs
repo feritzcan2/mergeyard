@@ -78,8 +78,19 @@ export async function personal(t, env = {}, github, fallback) {
       const folder = join(dir, "accounts");
       if (existsSync(folder))
         for (const file of readdirSync(folder, { recursive: true }))
-          if (file.endsWith("/test-session"))
-            writeFileSync(join(folder, file, "..", "test-mode"), value);
+          if (file.endsWith("/linked")) {
+            const profile = join(folder, file, "..");
+            const id = readFileSync(join(folder, file), "utf8");
+            writeFileSync(join(profile, id, "test-mode"), value);
+          }
+      // Another device signed in with a different Claude account.
+      const saved = join(dir, "MERGEYARD_CLAUDE_TOKEN.secret");
+      if (existsSync(saved)) {
+        const token = readFileSync(saved, "utf8");
+        const names = ["fixture_", "changed_"];
+        if (value !== "changed") names.reverse();
+        writeFileSync(saved, token.replaceAll(...names));
+      }
     },
     action: (provider, action, fields = {}, status = 204, cookie) =>
       api.call(

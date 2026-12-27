@@ -42,7 +42,7 @@ DELETE FROM slack_status;
 UPDATE replies SET refresh=-1;
 UPDATE requests SET state='Uncertain' WHERE state IN ('Sending','Resend');
 -- Older backups have no work of Slack requests. Nothing continues by itself.
-CREATE TABLE IF NOT EXISTS request_work(request INTEGER PRIMARY KEY,answer INTEGER NOT NULL,state TEXT NOT NULL);
+CREATE TABLE IF NOT EXISTS request_work(request INTEGER PRIMARY KEY REFERENCES requests,answer INTEGER NOT NULL,state TEXT NOT NULL);
 UPDATE request_work SET state='Blocked' WHERE state='Pending';
 DROP TABLE IF EXISTS request_notes;
 
@@ -51,6 +51,11 @@ DELETE FROM reservations;
 -- A replacement runner has no measurements. Older backups lack this table.
 DROP TABLE IF EXISTS runner_samples;
 DELETE FROM runners;
+-- The scripts stay. The next machine runs the setup again.
+CREATE TABLE IF NOT EXISTS environments(repo TEXT PRIMARY KEY REFERENCES projects,version INTEGER NOT NULL,
+    setup TEXT NOT NULL,test TEXT NOT NULL,docker INTEGER NOT NULL,run INTEGER NOT NULL,updated INTEGER NOT NULL,
+    vm TEXT NOT NULL,applied INTEGER NOT NULL);
+UPDATE environments SET applied=0;
 DELETE FROM problems WHERE code='runner-docker';
 DELETE FROM retired;
 UPDATE limits SET peak=0;

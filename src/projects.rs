@@ -1,7 +1,14 @@
-use crate::{App, store::Store};
+use crate::{
+    App,
+    changes::Problem,
+    connections::{check, setting},
+    store::{Store, Trial},
+};
 use axum::{Json, extract::State, http::StatusCode};
-use rusqlite::params;
+use rusqlite::{OptionalExtension, params};
 use serde::Deserialize;
+use serde_json::{Value, json};
+use std::collections::HashSet;
 
 #[derive(Deserialize)]
 pub struct Project {
@@ -70,6 +77,138 @@ pub async fn save(State(app): State<App>, Json(p): Json<Project>) -> StatusCode 
         Ok(false) => StatusCode::CONFLICT,
         Err(_) => StatusCode::INTERNAL_SERVER_ERROR,
     }
+}
+
+/// A new project from the setup wizard, together with its VM.
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct Setup {
+    name: String,
+    repo: String,
+    key: String,
+    approve: bool,
+}
+impl Store {
+    // One transaction: the wizard never leaves a project without its VM job.
+    fn setup_project(&self, input: Setup) -> crate::changes::Result<i64> {
+        let mut db = self.0.lock().unwrap();
+        let tx = db.transaction()?;
+        // A repeated request after a lost answer returns the same job.
+        if let Some(id) = tx
+            .query_row(
+                "SELECT id FROM runs JOIN commands ON run=id WHERE request=? AND repo=? AND setup",
+                params![input.key, input.repo],
+                |r| r.get(0),
+            )
+            .optional()?
+        {
+            return Ok(id);
+        }
+        let project = Project {
+            repo: input.repo.clone(),
+            excluded: Vec::new(),
+            revision: 0,
+        };
+        if !Self::save_project_in(&tx, &project)? {
+            return Err(Problem::conflict(
+                "This repository already has a project. Open it from Projects.",
+            ));
+        }
+        tx.execute(
+            "INSERT INTO project_names(repo,name) VALUES(?,?)",
+            params![input.repo, input.name.trim()],
+        )?;
+        let job = crate::runner::Request {
+            trial: Trial {
+                repo: input.repo,
+                number: 0,
+                key: input.key,
+            },
+            setup: true,
+            approve: true,
+            docker: false,
+            rebuild: false,
+        };
+        let id = Self::command_in(&tx, job, None)?
+            .ok_or_else(|| Problem::conflict("Could not start the VM. Try again."))?;
+        tx.commit()?;
+        Ok(id)
+    }
+}
+pub async fn setup(
+    State(app): State<App>,
+    Json(input): Json<Setup>,
+) -> crate::changes::Result<Json<Value>> {
+    let name = input.name.trim();
+    if name.is_empty() || name.chars().count() > 80 || name.chars().any(char::is_control) {
+        return Err(Problem::invalid(
+            "Enter a project name of up to 80 characters.",
+        ));
+    }
+    if !valid_repo(&input.repo) || !(8..=128).contains(&input.key.len()) {
+        return Err(Problem::invalid("Choose a GitHub repository."));
+    }
+    if !input.approve {
+        return Err(Problem::invalid("Confirm the VM for this project."));
+    }
+    Ok(Json(json!({"id":app.db.setup_project(input)?})))
+}
+
+/// The repositories that the GitHub App and the saved read-only token can list,
+/// newest first.
+pub async fn repositories() -> crate::changes::Result<Json<Value>> {
+    const PAGES: usize = 5;
+    let client = reqwest::Client::builder()
+        .timeout(std::time::Duration::from_secs(15))
+        .redirect(reqwest::redirect::Policy::none())
+        .build()
+        .map_err(|_| Problem::upstream("Could not contact GitHub."))?;
+    let mut sources = Vec::new();
+    for token in crate::github::listing().await.map_err(|_| {
+        Problem::upstream(
+            "GitHub did not list the repositories of the GitHub App. Check it in Connections.",
+        )
+    })? {
+        sources.push((token, "/installation/repositories?"));
+    }
+    if let Some(token) = setting("MERGEYARD_GITHUB_TOKEN") {
+        sources.push((token, "/user/repos?sort=pushed&"));
+    }
+    let mut found = Vec::new();
+    let mut seen = HashSet::new();
+    let mut more = false;
+    for (token, path) in sources {
+        for page in 1..=PAGES {
+            let path = format!("{path}per_page=100&page={page}");
+            let (status, _, body) = check::reply("GitHub", check::github(&client, &token, &path))
+                .await
+                .map_err(|e| Problem::upstream(e.message()))?;
+            // An installation wraps its list in an object.
+            let list = body["repositories"].as_array().or(body.as_array());
+            let Some(items) = list.filter(|_| status == 200) else {
+                return Err(Problem::upstream(
+                    "GitHub did not list repositories for the saved access.",
+                ));
+            };
+            for r in items {
+                if let Some(repo) = r["full_name"].as_str().filter(|s| valid_repo(s))
+                    && r["archived"] != true
+                    && seen.insert(repo.to_ascii_lowercase())
+                {
+                    let pushed = r["pushed_at"].as_str().unwrap_or_default().to_owned();
+                    found.push((pushed, json!({"repo":repo,"private":r["private"]==true})));
+                }
+            }
+            if items.len() < 100 {
+                break;
+            }
+            more |= page == PAGES;
+        }
+    }
+    // The two lists are ordered differently.
+    found.sort_by(|a, b| b.0.cmp(&a.0));
+    let found: Vec<_> = found.into_iter().map(|(_, repo)| repo).collect();
+    Ok(Json(json!({"repositories":found,"more":more})))
 }
 
 // No row preserves existing project behavior. An explicit empty allow-list

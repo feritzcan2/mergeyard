@@ -2,6 +2,7 @@ import { test } from "node:test";
 import assert from "node:assert/strict";
 import { watchSetup } from "./watch-fixture.mjs";
 import { until, turns } from "./subscription-fixture.mjs";
+import { assistantData } from "./assistant-fixture.mjs";
 
 const mac = process.platform === "darwin";
 test(
@@ -176,9 +177,6 @@ test(
     const { api, actor, consent, pr } = await watchSetup(t, "claude", fixing);
     const watch = (input, code) =>
       api.call("local-watch", input, code, actor.cookie);
-    const refused = await watch({ ...consent, publish: true }, 409);
-    assert.match(refused.error, /cannot write code yet/);
-    await api.call("coding-token", {}, 204, actor.cookie);
     await watch({ ...consent, publish: true }, 204);
     assert.equal(api.sql("select publish from projects"), "1");
     await until(() => api.sql("select seeded from policies") === "1");
@@ -213,6 +211,104 @@ test(
     assert.equal(api.sql("select publish from projects"), "0");
     await watch(consent, 204);
     assert.equal(api.sql("select publish from projects"), "0");
+    api.original();
+  },
+);
+
+test(
+  "A reviewed change stops the automation of the old version, and only this Mac starts the new one",
+  { skip: !mac },
+  async (t) => {
+    const { api, actor, repo, workflow, pr, consent } = await watchSetup(t);
+    const watch = (version, publish = false) =>
+      api.call(
+        "local-watch",
+        { ...consent, version, publish },
+        204,
+        actor.cookie,
+      );
+    const state = () =>
+      api.sql(
+        "select enabled||'|'||(select count(*) from local_watches)||'|'||(select max(version) from workflows) from policies",
+      );
+    await watch(1);
+    await until(() => api.sql("select seeded from policies") === "1");
+    pr.head.sha = "c".repeat(40);
+    await until(
+      () =>
+        api.sql("select count(*) from runs where state='Trial ready'") === "1",
+    );
+    // The app cannot start it again, so such a plan goes back to the model.
+    const second = {
+      kind: "addStep",
+      after: "Tax check",
+      branch: "yes",
+      step: {
+        id: "second",
+        name: "Second check",
+        agent: "read",
+        actor: "@only",
+        instructions: "Check the rounding.",
+      },
+    };
+    const start = {
+      kind: "project",
+      operation: { type: "automation", watch: true },
+    };
+    const message = "Add a second check";
+    let turn = 0;
+    api.responses.set(message, () => ({
+      reply: "Here is the plan.",
+      actions: turn++ ? [second] : [second, start],
+    }));
+    const { preview } = await api.ask(repo, message);
+    const asked = api.requests.map(assistantData);
+    assert.equal(asked.length, 2);
+    assert.match(asked[1].rejected.reason, /start Claude Code automation/);
+    const stops = /Stops automation and its unfinished runs.*start.*new/i;
+    assert.match(preview.impact.warnings.join("\n"), stops);
+    assert.equal(preview.groups[0].reason, "Stops project monitoring.");
+    // A plan changes nothing yet.
+    assert.equal(state(), "1|1|1");
+    await api.apply(preview, 400, undefined, false);
+    assert.equal(state(), "1|1|1");
+    await api.apply(preview);
+    assert.equal(state(), "0|0|2");
+    assert.equal(
+      api.sql("select state||'|'||result from runs"),
+      "Superseded|Local monitoring stopped.",
+    );
+    // A change to a linked agent does the same once it was reviewed.
+    await watch(2);
+    const graph = JSON.parse((await api.snapshot()).projects[0].graph);
+    const [{ actor: id, identity }] = graph.steps;
+    const edit = {
+      id,
+      name: identity.name,
+      version: identity.version,
+      agent: { ...identity.config, expertise: "Review tax and rounding." },
+    };
+    await api.call("agents", edit, 409);
+    await api.call("workflows", { ...workflow, version: 2 }, 409);
+    assert.equal(state(), "1|1|2");
+    const agent = await api.call(
+      "library/preview",
+      { kind: "agent", ...edit },
+      200,
+    );
+    assert.match(agent.impact.warnings.join("\n"), stops);
+    await api.apply(agent);
+    assert.equal(state(), "0|0|3");
+    // Without this automation nothing is stopped or announced.
+    api.suggest("Rename it", {
+      kind: "step",
+      name: "Second check",
+      fields: { name: "Rounding check" },
+    });
+    const later = await api.ask(repo, "Rename it");
+    assert.doesNotMatch(later.preview.impact.warnings.join("\n"), stops);
+    await api.apply(later.preview);
+    await watch(4);
     api.original();
   },
 );

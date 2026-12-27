@@ -6,7 +6,7 @@ use std::env;
 
 pub mod check;
 
-/// Only for Claude Code in a project VM. Never the sign-in of this Mac.
+/// Claude Code uses it on this Mac and in the project VMs. Model access only.
 pub(crate) const CLAUDE_TOKEN: &str = "MERGEYARD_CLAUDE_TOKEN";
 const FIELDS: [(&str, &str); 8] = [
     (
@@ -19,7 +19,7 @@ const FIELDS: [(&str, &str); 8] = [
     ("MERGEYARD_GITHUB_WRITE_TOKEN", "GitHub · Publication token"),
     ("MERGEYARD_ANTHROPIC_KEY", "Anthropic · API key"),
     ("MERGEYARD_MODEL", "Anthropic · Model ID"),
-    (CLAUDE_TOKEN, "Claude Code · Token for writing code"),
+    (CLAUDE_TOKEN, "Claude Code · Subscription token"),
 ];
 fn managed(key: &str) -> bool {
     FIELDS.iter().any(|(name, _)| *name == key)
@@ -43,6 +43,7 @@ pub fn secrets() -> Vec<String> {
         .filter(|key| *key != "MERGEYARD_MODEL")
         .chain(["MERGEYARD_NUGET_TOKEN"])
         .filter_map(setting)
+        .chain(crate::github::secrets())
         .filter(|v| !v.is_empty())
         .collect()
 }
@@ -99,5 +100,10 @@ pub(crate) fn store(
         rusqlite::params![device, key, value.is_none()],
     )
     .map_err(std::io::Error::other)?;
+    // A new sign-in ends the one that a Slack channel was lent.
+    if key == CLAUDE_TOKEN {
+        db.execute("INSERT INTO events(topic) VALUES('links')", [])
+            .map_err(std::io::Error::other)?;
+    }
     Ok(())
 }

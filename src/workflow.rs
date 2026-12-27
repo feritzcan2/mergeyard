@@ -418,6 +418,11 @@ impl Flow {
                         "Check the rules in “{}”. Use 1–16 rules and only results available on every incoming path.",
                         s.name
                     )
+                } else if s.agent == StepKind::Proposal {
+                    format!(
+                        "“{}” publishes a tested change. Put it directly on the Yes of a command or .NET test step, with nothing after it.",
+                        s.name
+                    )
                 } else if s.agent == StepKind::Define {
                     format!(
                         "“{}” takes its instructions, model and code access from the Slack channel. Give it only a name and the step that follows.",
@@ -932,23 +937,16 @@ pub async fn answer(
     }
 }
 async fn pull_request(repo: &str, number: i64) -> Result<serde_json::Value, crate::review::Issue> {
-    use crate::review::{GITHUB, endpoint, read, setting};
+    use crate::review::GITHUB;
     let client = reqwest::Client::builder()
         .user_agent("MergeYard")
         .redirect(reqwest::redirect::Policy::none())
         .timeout(std::time::Duration::from_secs(30))
         .build()
         .map_err(|_| GITHUB)?;
-    let mut req = client.get(format!(
-        "{}/repos/{}/pulls/{}",
-        endpoint("https://api.github.com"),
-        repo,
-        number
-    ));
-    if let Some(token) = setting("MERGEYARD_GITHUB_TOKEN") {
-        req = req.bearer_auth(token)
-    }
-    read(req, GITHUB).await
+    crate::github::Pull::new(&client, repo, number)
+        .read("")
+        .await
 }
 
 async fn record_answer(

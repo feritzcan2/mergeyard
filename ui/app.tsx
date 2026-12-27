@@ -1,9 +1,9 @@
 import { ProjectDetail, ProjectList, RetiredRunners } from "./Projects";
 import { RunList } from "./RunList";
-import { repositorySlug } from "./repository";
-import { RunChain, subject } from "./RunChain";
+import { subject } from "./RunChain";
+import { RunPage } from "./RunPage";
+import { SetupWizard } from "./SetupWizard";
 import { Subscriptions } from "./Subscriptions";
-import { CodingAccess } from "./CodingAccess";
 import {
   ServerConnections,
   type Connection,
@@ -18,12 +18,10 @@ import {
   type Selection,
 } from "./ProjectAssistant";
 import { useLibrary, SavedSteps, workflowDraft } from "./Shared";
-import { TrialReview } from "./TrialReview";
-import { Activity, Changes } from "./Changes";
 import { Agents, type AgentRow } from "./Agents";
 import { ProjectSwitcher } from "./ProjectSwitcher";
 import { Brand, Sidebar, Toolbar, Empty } from "./Shell";
-import { Requests, type Intake } from "./Requests";
+import { Lapsed, Requests, type Intake } from "./Requests";
 import { SlackSettings, SlackTabs } from "./Slack";
 import { requestLane } from "./RequestLane";
 import { pages as names, route } from "./routes";
@@ -132,6 +130,7 @@ export type Snapshot = Intake & {
   runs: Run[];
   projects: {
     repo: string;
+    name?: string | null;
     enabled: number;
     localWatch?: number;
     revision: number;
@@ -139,6 +138,8 @@ export type Snapshot = Intake & {
     graph: string | null;
     draftPaths: string | null;
     draftVersion: number;
+    /** JSON, only for administrators. */
+    environment?: string | null;
     autoPublish?: number;
     branchPush?: number;
     automation?: number;
@@ -241,7 +242,6 @@ function Workspace({
   const [key, setKey] = useState(() => crypto.randomUUID());
   const [filter, setFilter] = useState("");
   const [adding, setAdding] = useState(false);
-  const [addError, setAddError] = useState("");
   const [code, setCode] = useState("");
   const [discuss, setDiscuss] = useState(false);
   const [assistantTarget, setAssistantTarget] = useState(WORKSPACE);
@@ -249,6 +249,9 @@ function Workspace({
   const [proposal, setProposal] = useState<AssistantPlan>();
   const [compare, setCompare] = useState(false);
   const returnTo = useRef<HTMLElement | null>(null);
+  // The page a run was opened from, and its place on that page.
+  const [origin, setOrigin] = useState<{ page: number; filter: string }>();
+  const opener = useRef<{ el: HTMLElement | null; y: number }>(undefined);
   const serverModel =
     (snapshot?.connections?.some(
       (c) => c.key === "MERGEYARD_ANTHROPIC_KEY" && c.configured,
@@ -263,20 +266,14 @@ function Workspace({
     ) &&
     (snapshot?.slack?.[0]?.state === "Connected" || !!snapshot?.links?.length);
   const slackTabs = slackReady || !!snapshot?.requests?.length;
-  const coding = snapshot?.connections?.find(
-    (c) => c.key === "MERGEYARD_CLAUDE_TOKEN",
-  );
   const workflowProject =
     page === 4 && snapshot?.me.role === "admin"
       ? snapshot.projects.find((p) => p.repo === filter)
       : undefined;
   const assistantRepo = workflowProject?.repo ?? assistantTarget;
-  const accountPanel =
-    page === 10 ||
-    (page === 0 && !snapshot?.projects.length && !snapshot?.runs.length);
   const source = useModelChoice(
     signed && snapshot?.me.role === "admin" ? snapshot.me.device : undefined,
-    (discuss || show) && !accountPanel,
+    (discuss || show) && page !== 10,
   );
   const chooseModel = !testStep || testStep.read;
   const targetStep = task?.step ? task : testStep;
@@ -442,6 +439,8 @@ function Workspace({
             : "",
       );
       setPage(allowed ? r.page : 0);
+      setAdding(allowed && !missing && !!r.setup);
+      setOrigin(undefined);
       select(!missing && allowed ? r.run : undefined, r.repo);
       setFilter(
         allowed && r.page === 4 && !workspace
@@ -547,13 +546,23 @@ function Workspace({
         (scope && "?project=" + encodeURIComponent(scope)),
     );
     setPage(n);
+    setAdding(false);
     select(undefined);
     setError("");
   };
+  // The first project starts in the wizard, as does every later one.
+  const settingUp =
+    admin &&
+    ((page === 2 && adding) ||
+      (!projects.length && (page === 0 || page === 2)));
+  function addProject() {
+    go(2, "");
+    history.replaceState(null, "", "#/setup");
+    setAdding(true);
+  }
   function chooseScope(target: string) {
     setError("");
     setAssistantTarget(target);
-    select(undefined);
     if (page === 4) {
       if (target === WORKSPACE && projects.length) go(2, "");
       else if (target !== WORKSPACE) showFlow(target);
@@ -561,18 +570,17 @@ function Workspace({
     setDiscuss(true);
   }
   function toggleAssistant(button: HTMLButtonElement) {
-    if (discuss && !current) {
+    if (discuss) {
       setDiscuss(false);
       return;
     }
     returnTo.current = button;
-    if (current) {
-      go(0);
-      setAssistantTarget(current.repo);
-    } else if (!workflowProject && filter && (page === 0 || page === 1)) {
+    if (!workflowProject && filter && (page === 0 || page === 1))
       setAssistantTarget(filter);
-    }
     setDiscuss(true);
+  }
+  function prepare(repo: string) {
+    void send("projects/environment", { repo }, () => {});
   }
   function command(
     repo: string,
@@ -605,10 +613,7 @@ function Workspace({
         rebuild,
         approve: true,
       },
-      ({ id }) => {
-        go(0, "");
-        select(id, repo);
-      },
+      ({ id }) => showRun(id, repo),
     );
   }
   function start(project = "", pr = "", step?: typeof testStep) {
@@ -637,15 +642,45 @@ function Workspace({
   }
   const list = runs.filter((r) => !filter || r.repo === filter);
   const pending = admin ? list.filter((r) => r.state === "Trial ready") : [];
+  // A run has a page of its own. It remembers where it was opened from;
+  // moving along a workflow chain keeps that first place.
   function openRun(id: number, expectedRepo?: string) {
     const project = expectedRepo
       ? "?project=" + encodeURIComponent(expectedRepo)
       : "";
+    if (!current) {
+      setOrigin({ page, filter });
+      opener.current = {
+        el:
+          document.activeElement instanceof HTMLElement
+            ? document.activeElement
+            : null,
+        y: window.scrollY,
+      };
+    }
     history.pushState(null, "", "#/runs/local/" + id + project);
     if (expectedRepo) setFilter(expectedRepo);
     setPage(0);
     setError("");
     select(id, expectedRepo);
+  }
+  // Work that was just started opens on its run page, with Runs behind it.
+  function showRun(id: number, project: string) {
+    go(0, "");
+    setOrigin(undefined);
+    opener.current = undefined;
+    history.replaceState(null, "", "#/runs/local/" + id);
+    select(id, project);
+  }
+  function closeRun() {
+    const place = opener.current;
+    opener.current = undefined;
+    setOrigin(undefined);
+    go(origin?.page ?? 0, origin ? origin.filter : filter);
+    requestAnimationFrame(() => {
+      if (place?.y) window.scrollTo(0, place.y);
+      if (place?.el?.isConnected) place.el.focus({ preventScroll: true });
+    });
   }
   async function acceptResults(held: { id: number; sha: string | null }[]) {
     if (busy) return;
@@ -709,11 +744,23 @@ function Workspace({
     ? (projects.find((p) => p.repo === filter) ??
       (projects.length === 1 ? projects[0] : undefined))
     : undefined;
-  const launch = admin && (
+  const launch = admin && projects.length > 0 && (
     <button className="primary" onClick={() => start(filter)}>
       <Icon n={3} />
       Run trial
     </button>
+  );
+  const alerts = (
+    <>
+      {admin && snapshot.server?.degraded && (
+        <div className="bar" role="alert">
+          Background work is interrupted.
+          {page !== 1 && <button onClick={() => go(1)}>Open Problems</button>}
+          {page !== 8 && <button onClick={() => go(8)}>Check health</button>}
+        </div>
+      )}
+      {!show && note}
+    </>
   );
   return (
     <div className="layout">
@@ -729,42 +776,72 @@ function Workspace({
           1: problems.length,
         }}
         draft={!!draft}
+        work={(snapshot?.runs ?? [])
+          .filter((r) => r.agent === "prepare" && r.state === "Preparing")
+          .map((r) => ({
+            id: r.id,
+            label: "Preparing environment",
+            title: "Claude Code is working in " + r.repo,
+            open: () => openRun(r.id),
+          }))}
         switcher={
           projects.length > 0 && (
             <ProjectSwitcher
               projects={projects.map((p) => p.repo)}
               value={filter}
               choose={chooseProject}
-              add={
-                admin
-                  ? () => {
-                      go(2, "");
-                      setAddError("");
-                      setAdding(true);
-                    }
-                  : undefined
-              }
+              names={Object.fromEntries(
+                projects.flatMap((p) => (p.name ? [[p.repo, p.name]] : [])),
+              )}
+              add={admin ? addProject : undefined}
             />
           )
         }
         connected={connected}
         signOut={() => send("logout", {}, signOut)}
       />
-      <section className="body">
-        <Toolbar title={names[page === 6 ? 9 : page]}>
-          {page === 2 && admin && (
-            <button
-              aria-expanded={adding || !projects.length}
-              disabled={adding || !projects.length}
-              onClick={() => {
-                setAddError("");
-                setAdding(true);
-              }}
-            >
-              Add project
-            </button>
+      {current && (
+        <RunPage
+          run={current}
+          runs={runs}
+          projects={projects}
+          admin={admin}
+          busy={busy}
+          from={names[origin?.page === 6 ? 9 : (origin?.page ?? 0)]}
+          back={closeRun}
+          alerts={alerts}
+          open={openRun}
+          discuss={
+            admin
+              ? () => {
+                  setAssistantTarget(current.repo);
+                  setFocus({
+                    repo: current.repo,
+                    run: current.id,
+                    name:
+                      current.label || subject(current.number) || current.state,
+                  });
+                  setDiscuss(true);
+                }
+              : undefined
+          }
+          send={send}
+          command={command}
+          prepare={prepare}
+          start={start}
+          retryStep={retryStep}
+          accept={acceptResults}
+          fail={setError}
+        />
+      )}
+      <section className="body" hidden={!!current}>
+        <Toolbar
+          title={settingUp ? "Project setup" : names[page === 6 ? 9 : page]}
+        >
+          {page === 2 && admin && !settingUp && (
+            <button onClick={addProject}>Add project</button>
           )}
-          {page !== 4 && admin && projects.length > 0 && (
+          {page !== 4 && admin && projects.length > 0 && !settingUp && (
             <button
               onClick={() => {
                 start(filter || projects[0].repo);
@@ -774,13 +851,13 @@ function Workspace({
               Give an agent work
             </button>
           )}
-          {page !== 4 && launch}
+          {page !== 4 && !settingUp && launch}
           {admin && (
             <button
               className="openAssistant"
               aria-label="Assistant"
               title="Assistant"
-              aria-expanded={discuss && !current}
+              aria-expanded={discuss}
               onClick={(event) => toggleAssistant(event.currentTarget)}
             >
               <svg
@@ -800,15 +877,33 @@ function Workspace({
             </button>
           )}
         </Toolbar>
-        {admin && snapshot.server?.degraded && (
-          <div className="bar" role="alert">
-            Background work is interrupted.
-            {page !== 1 && <button onClick={() => go(1)}>Open Problems</button>}
-            {page !== 8 && <button onClick={() => go(8)}>Check health</button>}
-          </div>
+        {!current && alerts}
+        {settingUp && (
+          <SetupWizard
+            key={filter || "new"}
+            snapshot={snapshot}
+            repo={filter || undefined}
+            busy={busy}
+            send={send}
+            refresh={refresh}
+            signedOut={signOut}
+            loaded={source.loaded}
+            created={(repo) => {
+              // The address keeps the project, so a reload continues here.
+              history.replaceState(
+                null,
+                "",
+                "#/setup?project=" + encodeURIComponent(repo),
+              );
+              setPage(2);
+              setAdding(true);
+              setFilter(repo);
+            }}
+            cancel={projects.length ? () => go(2, "") : undefined}
+            open={(repo) => go(2, repo)}
+          />
         )}
-        {!show && note}
-        {page === 0 && (
+        {page === 0 && !settingUp && (
           <>
             {runs.length > 0 && (
               <div className="bar">
@@ -825,9 +920,6 @@ function Workspace({
                 )}
               </div>
             )}
-            {admin && !projects.length && !runs.length ? (
-              <Subscriptions signedOut={signOut} loaded={source.loaded} />
-            ) : null}
             {!list.length && (
               <Empty
                 icon={<Icon n={0} />}
@@ -889,10 +981,7 @@ function Workspace({
                       send(
                         "runs/" + p.run + "/decision",
                         { decision: "retry-assignment" },
-                        () => {
-                          go(0);
-                          select(p.run, p.repo);
-                        },
+                        () => openRun(p.run, p.repo),
                       )
                     }
                   >
@@ -968,6 +1057,8 @@ function Workspace({
                   <button onClick={() => go(2, p.repo)}>Open Projects</button>
                 ) : p.step && !p.automatic ? (
                   <button onClick={() => retryStep(p)}>Retry step trial</button>
+                ) : p.agent === "prepare" ? (
+                  <button onClick={() => prepare(p.repo)}>Prepare again</button>
                 ) : p.setup !== null && !p.automatic ? (
                   <button onClick={() => command(p.repo, p.number, !!p.setup)}>
                     Retry {p.setup ? "setup" : "tests"}
@@ -1070,88 +1161,12 @@ function Workspace({
               Blocked runs will appear here with a reason and a next step.
             </Empty>
           ))}
-        {page === 2 && admin && (
-          <>
-            {(adding || !projects.length) && (
-              <form
-                className="projectAdd"
-                aria-label="Add project"
-                onKeyDown={(e) => {
-                  if (e.key === "Escape" && projects.length) setAdding(false);
-                }}
-                onSubmit={(e) => {
-                  e.preventDefault();
-                  const repo = repositorySlug(
-                    String(new FormData(e.currentTarget).get("repo")),
-                  );
-                  if (!repo)
-                    return setAddError(
-                      "Enter a GitHub URL or owner/repository, for example github.com/owner/repository.",
-                    );
-                  if (
-                    projects.some(
-                      (p) => p.repo.toLowerCase() === repo.toLowerCase(),
-                    )
-                  )
-                    return setAddError(repo + " is already in Projects.");
-                  setAddError("");
-                  send("projects", { repo }, () => {
-                    // Continue on the new project, not the one open before.
-                    setAdding(false);
-                    setFilter(repo);
-                    history.pushState(
-                      null,
-                      "",
-                      "#/projects?project=" + encodeURIComponent(repo),
-                    );
-                  });
-                }}
-              >
-                <h3>Add project</h3>
-                <label>
-                  GitHub repository
-                  <input
-                    name="repo"
-                    required
-                    autoFocus
-                    aria-label="Add GitHub repository"
-                    aria-invalid={!!addError}
-                    aria-describedby="project-add-help"
-                    placeholder="owner/repository"
-                    maxLength={512}
-                    autoComplete="off"
-                    autoCapitalize="off"
-                    spellCheck={false}
-                    onChange={() => addError && setAddError("")}
-                  />
-                </label>
-                {addError ? (
-                  <p id="project-add-help" role="alert">
-                    {addError}
-                  </p>
-                ) : (
-                  <p id="project-add-help">
-                    Paste a GitHub URL or type owner/repository. Runner and
-                    workflow are set up on the project afterwards.
-                  </p>
-                )}
-                <div className="buttons">
-                  <button disabled={busy} className="primary">
-                    Add project
-                  </button>
-                  {projects.length > 0 && (
-                    <button type="button" onClick={() => setAdding(false)}>
-                      Cancel
-                    </button>
-                  )}
-                </div>
-              </form>
-            )}
-          </>
-        )}
         {page === 2 &&
+          !settingUp &&
           (openProject ? (
             <ProjectDetail
+              runs={snapshot?.runs ?? []}
+              openRun={openRun}
               key={openProject.repo}
               project={openProject}
               problems={
@@ -1168,19 +1183,16 @@ function Workspace({
           ) : projects.length ? (
             <ProjectList
               projects={projects}
-              runs={runs}
               problems={problems}
               admin={admin}
               open={(repo) => go(admin ? 2 : 0, repo)}
             />
           ) : (
             <Empty icon={<Icon n={2} />} title="No projects yet">
-              {admin
-                ? "Add a GitHub repository above to set up its runner and workflow."
-                : "Projects shared with you will appear here."}
+              Projects shared with you will appear here.
             </Empty>
           ))}
-        {page === 2 && admin && (
+        {page === 2 && admin && !settingUp && (
           <RetiredRunners
             retired={(snapshot.retired ?? []).filter(
               (v) => !openProject || v.repo === openProject.repo,
@@ -1321,6 +1333,13 @@ function Workspace({
             {page === 6 ? (
               <>
                 {elsewhere(snapshot.requests ?? [])}
+                <Lapsed
+                  links={snapshot.links?.filter(inScope) ?? []}
+                  names={snapshot.names}
+                  device={snapshot.me.device}
+                  busy={busy}
+                  send={send}
+                />
                 <Requests
                   {...snapshot}
                   links={snapshot.links?.filter(inScope)}
@@ -1368,16 +1387,7 @@ function Workspace({
           />
         )}
         {page === 10 && admin && (
-          <>
-            <Subscriptions signedOut={signOut} loaded={source.loaded} />
-            {snapshot.server?.personalModels && coding && (
-              <CodingAccess
-                connection={coding}
-                refresh={refresh}
-                signedOut={signOut}
-              />
-            )}
-          </>
+          <Subscriptions signedOut={signOut} loaded={source.loaded} />
         )}
         {page === 4 && admin && (
           <div className="workflows">
@@ -1456,13 +1466,13 @@ function Workspace({
                   project={workflowProject}
                   agents={snapshot.agents ?? []}
                   runs={runs.filter((r) => r.repo === workflowProject.repo)}
-                  select={(id) => select(id, workflowProject.repo)}
+                  select={(id) => openRun(id, workflowProject.repo)}
                   trialStarted={(id) => {
                     openRun(id);
                     void refresh().catch(() => online(false));
                   }}
                   settings={() => go(2, workflowProject.repo)}
-                  assistantOpen={discuss && !current}
+                  assistantOpen={discuss}
                   onDiscuss={(step, trigger) => {
                     if (
                       draft &&
@@ -1624,7 +1634,7 @@ function Workspace({
             if (openMap && window.matchMedia("(max-width: 900px)").matches)
               setDiscuss(false);
           }}
-          hidden={!discuss || Boolean(current)}
+          hidden={!discuss}
           focus={focus?.repo === assistantRepo ? focus : undefined}
           clear={() => setFocus(undefined)}
           expired={signOut}
@@ -1645,312 +1655,6 @@ function Workspace({
           }}
           applied={() => setFocus(undefined)}
         />
-      )}
-      {current && (
-        <section className="drawer">
-          <header>
-            <h2>Run #{current.id}</h2>
-            {admin && (
-              <button
-                onClick={() => {
-                  go(0);
-                  setAssistantTarget(current.repo);
-                  setFocus({
-                    repo: current.repo,
-                    run: current.id,
-                    name:
-                      current.label || subject(current.number) || current.state,
-                  });
-                  setDiscuss(true);
-                }}
-              >
-                Discuss this run
-              </button>
-            )}
-            <button
-              aria-label="Close"
-              onClick={() => {
-                if (location.hash.startsWith("#/runs/"))
-                  history.replaceState(null, "", "#/runs");
-                select(undefined);
-              }}
-            >
-              <Icon n={5} />
-            </button>
-          </header>
-          <article>
-            <div>
-              <h3>{current.label || current.title || "PR review"}</h3>
-              {current.merged && <p>Merged into {current.merged}</p>}
-              <p>
-                {current.repo}{" "}
-                {current.number > 0
-                  ? "#" + current.number
-                  : subject(current.number)}{" "}
-                {current.sha?.slice(0, 8)}
-                {current.helper_version &&
-                  " · Workflow v" + current.helper_version}
-              </p>
-              {current.manualChain && (
-                <small>
-                  Workflow trial #{current.manualChain} · v{current.version} ·
-                  No publication
-                  {!current.manualOwner && " · Started on another device"}
-                </small>
-              )}
-              {current.provider && (
-                <small>
-                  Personal ·{" "}
-                  {current.provider === "claude"
-                    ? "Claude Code"
-                    : "ChatGPT via Codex"}{" "}
-                  · {current.personalModel}
-                </small>
-              )}
-              {current.assignment === "Manual" && (
-                <small>Based on the PR diff only. No tests were run.</small>
-              )}
-              {current.question && <p>{current.question}</p>}
-              {current.scope && (
-                <small>
-                  Workflow v{current.version} · Developer scope v{current.scope}
-                </small>
-              )}
-              {current.parent !== null &&
-                !runs.some((r) => r.id === current.parent) && (
-                  <button
-                    onClick={() => openRun(current.parent!, current.repo)}
-                  >
-                    Open parent run #{current.parent}
-                  </button>
-                )}
-              <RunChain
-                runs={runs.includes(current) ? runs : [...runs, current]}
-                current={current}
-                select={openRun}
-              />
-              <span className={current.state + " runStatus"}>
-                {current.state}
-              </span>
-              {admin &&
-                !current.step &&
-                current.number > 0 &&
-                projects.some(
-                  (p) =>
-                    p.repo === current.repo &&
-                    ["Stopped", "Ready", "Busy"].includes(p.runner || ""),
-                ) && (
-                  <button
-                    disabled={busy}
-                    onClick={() => command(current.repo, current.number, false)}
-                  >
-                    Run .NET tests
-                  </button>
-                )}
-              {current.memory && (
-                <p>
-                  {current.cpu} vCPU · {current.memory} MiB reserved
-                </p>
-              )}
-              {admin &&
-                !current.step &&
-                current.number > 0 &&
-                projects.some(
-                  (p) => p.repo === current.repo && p.docker && p.runner,
-                ) && (
-                  <button
-                    disabled={busy}
-                    onClick={() =>
-                      command(current.repo, current.number, false, true)
-                    }
-                  >
-                    Run with Docker
-                  </button>
-                )}
-              {!admin &&
-              !current.result &&
-              ["approval", "notify"].includes(current.agent ?? "") ? (
-                <p>Details are visible to administrators.</p>
-              ) : (
-                <pre>{current.result || "Waiting for the step…"}</pre>
-              )}
-              {admin && current.agent === "write" && (
-                <Activity
-                  key={"activity" + current.id}
-                  id={current.id}
-                  active={current.state === "Preparing"}
-                />
-              )}
-              {admin &&
-                current.step &&
-                (current.state === "Done" ||
-                  current.state === "Trial ready" ||
-                  current.state === "Awaiting approval") && (
-                  <Changes
-                    key={current.id}
-                    id={current.id}
-                    push={!!current.push}
-                    approve={
-                      current.agent === "proposal" &&
-                      current.state === "Awaiting approval"
-                        ? () =>
-                            send(
-                              "runs/" + current.id + "/answer",
-                              { sha: current.sha, yes: true, proposal: true },
-                              () => {},
-                            )
-                        : undefined
-                    }
-                  />
-                )}
-              {admin && current.state === "Trial ready" && (
-                <TrialReview
-                  key={current.id}
-                  current={current}
-                  busy={busy}
-                  runs={runs}
-                  publishing={
-                    !!projects.find((p) => p.repo === current.repo)?.publish
-                  }
-                  accept={acceptResults}
-                  open={openRun}
-                  cancel={() =>
-                    send("runs/" + current.id + "/cancel", {}, () => {})
-                  }
-                />
-              )}
-              {admin &&
-                (!current.manualChain || current.manualOwner) &&
-                current.state === "Awaiting approval" && (
-                  <div className="buttons">
-                    {(current.agent === "proposal"
-                      ? [false]
-                      : [true, false]
-                    ).map((yes) => (
-                      <button
-                        key={String(yes)}
-                        disabled={busy}
-                        onClick={() =>
-                          send(
-                            "runs/" + current.id + "/answer",
-                            { sha: current.sha, yes },
-                            () => {},
-                          )
-                        }
-                      >
-                        {current.agent === "proposal"
-                          ? current.push
-                            ? "Decline change"
-                            : "Decline draft"
-                          : yes
-                            ? "Yes"
-                            : "No"}
-                      </button>
-                    ))}
-                  </div>
-                )}
-              {!admin ||
-              current.agent === "proposal" ||
-              current.state === "Trial ready" ? null : (current.automatic ||
-                  current.manualOwner) &&
-                current.agent !== "parallel" &&
-                ["Interrupted", "Blocked"].includes(current.state) ? (
-                <button
-                  disabled={busy}
-                  onClick={() => {
-                    if (
-                      current.manualChain &&
-                      !confirm(
-                        "Resume this trial with the original workflow and accounts? The step will check the pull request again. Nothing will be published.",
-                      )
-                    )
-                      return;
-                    send(
-                      "runs/" + current.id + "/decision",
-                      { decision: "resume" },
-                      () => {},
-                      current.manualChain
-                        ? () =>
-                            setError(
-                              "Resume from the original device with the same accounts connected.",
-                            )
-                        : undefined,
-                    );
-                  }}
-                >
-                  {current.manualChain ? "Resume trial" : "Resume workflow"}
-                </button>
-              ) : [
-                  "Preparing",
-                  "Waiting",
-                  "Reviewing",
-                  "Queued",
-                  "Awaiting approval",
-                ].includes(current.state) ||
-                (current.agent === "parallel" &&
-                  current.state === "Blocked") ? (
-                <button
-                  disabled={busy}
-                  onClick={() =>
-                    send("runs/" + current.id + "/cancel", {}, () => {})
-                  }
-                >
-                  {current.manualChain
-                    ? "Cancel trial"
-                    : current.agent === "write" && current.state === "Preparing"
-                      ? "Stop agent"
-                      : "Cancel"}
-                </button>
-              ) : current.assignment ? (
-                ["Blocked", "Interrupted"].includes(current.state) && (
-                  <button
-                    disabled={busy}
-                    onClick={() => {
-                      if (
-                        current.provider &&
-                        !confirm(
-                          "Retry using the original personal account and model on this device? The task will be sent again.",
-                        )
-                      )
-                        return;
-                      send(
-                        "runs/" + current.id + "/decision",
-                        { decision: "retry-assignment" },
-                        () => {},
-                        current.provider
-                          ? () =>
-                              setError(
-                                "Retry from the original device with its original account connected.",
-                              )
-                          : undefined,
-                      );
-                    }}
-                  >
-                    Retry task
-                  </button>
-                )
-              ) : current.manualChain ? null : current.step ? (
-                current.agent !== "approval" &&
-                current.agent !== "wait" &&
-                current.agent !== "parallel" && (
-                  <button onClick={() => retryStep(current)}>
-                    Try this step
-                  </button>
-                )
-              ) : (
-                <button
-                  onClick={() =>
-                    current.setup !== null
-                      ? command(current.repo, current.number, !!current.setup)
-                      : start(current.repo, String(current.number))
-                  }
-                >
-                  {current.setup !== null ? "Run again" : "Run review trial"}
-                </button>
-              )}
-            </div>
-          </article>
-        </section>
       )}
       {admin && show && (
         <div className="center modal">
@@ -1983,8 +1687,7 @@ function Workspace({
                     },
                 ({ id }) => {
                   open(false);
-                  go(0, "");
-                  select(id, repo.trim());
+                  showRun(id, repo.trim());
                 },
               );
             }}
@@ -2045,15 +1748,18 @@ function Workspace({
             {!task && (
               <label>
                 GitHub repository
-                <input
-                  readOnly={!!testStep}
+                <select
+                  disabled={!!testStep}
                   autoFocus
                   required
-                  pattern="[a-zA-Z0-9._\-]+/[a-zA-Z0-9._\-]+"
-                  placeholder="owner/repository"
                   value={repo}
                   onChange={(e) => setRepo(e.target.value)}
-                />
+                >
+                  <option value="">Choose a project</option>
+                  {projects.map((p) => (
+                    <option key={p.repo}>{p.repo}</option>
+                  ))}
+                </select>
               </label>
             )}
             {!task?.step && (

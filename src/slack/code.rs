@@ -2,9 +2,10 @@
 //! The engine fetches what the model names, at one commit of the default
 //! branch. There is no command, no write and no way to another repository.
 use super::*;
+use crate::github::{self, Access};
 use base64::Engine;
 use futures_util::future::join_all;
-use reqwest::{Client, Method, RequestBuilder};
+use reqwest::{Client, RequestBuilder};
 use std::collections::BTreeMap;
 
 pub(super) const ROUNDS: usize = 5;
@@ -173,20 +174,12 @@ impl Repository {
         Ok(this)
     }
 
-    fn request(&self, url: String) -> RequestBuilder {
-        let mut request = self.client.request(Method::GET, url);
-        if let Some(token) = setting("MERGEYARD_GITHUB_TOKEN") {
-            request = request.bearer_auth(token);
-        }
-        request
-    }
     async fn get(&self, path: &str, limit: usize) -> Option<Value> {
         let github = endpoint("https://api.github.com");
-        fetch(
-            self.request(format!("{github}/repos/{}{path}", self.repo)),
-            limit,
-        )
-        .await
+        let request = self
+            .client
+            .get(format!("{github}/repos/{}{path}", self.repo));
+        fetch(github::authorize(request, &self.repo).await.ok()?, limit).await
     }
 
     pub(super) fn rules(system: &str) -> String {
@@ -251,15 +244,20 @@ impl Repository {
             .take(100)
             .collect();
         let unavailable = json!({"error":"Search is unavailable. Use find and file."});
-        if text.trim().is_empty() || setting("MERGEYARD_GITHUB_TOKEN").is_none() {
+        if text.trim().is_empty() {
             return unavailable;
         }
+        let Ok(Some(credential)) = github::credential(&self.repo, Access::Read).await else {
+            return unavailable;
+        };
         let query = format!("\"{}\" repo:{}", text.trim(), self.repo);
         let request = self
-            .request(format!(
+            .client
+            .get(format!(
                 "{}/search/code",
                 endpoint("https://api.github.com")
             ))
+            .bearer_auth(credential.token())
             .query(&[("q", query.as_str()), ("per_page", "20")])
             .header("accept", "application/vnd.github.text-match+json");
         let Some(found) = fetch(request, 4 << 20).await else {

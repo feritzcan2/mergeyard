@@ -1,4 +1,11 @@
-import { useId, useState, type PointerEvent, type ReactNode } from "react";
+import {
+  useId,
+  useLayoutEffect,
+  useRef,
+  useState,
+  type PointerEvent,
+  type ReactNode,
+} from "react";
 import type { Graph, Step } from "./Workflow";
 import { settledAt, type Lane } from "./RequestLane";
 import { executions, subject, type RunLink } from "./RunChain";
@@ -307,13 +314,15 @@ function way(route: Path, ...leads: ReactNode[]) {
   );
 }
 
-// Drag the empty ground to move the map: sideways in its own line, up and down
-// in whatever scrolls the page. Touch already pans natively.
+// Drag the map from anywhere, cards included, to move the whole board: sideways
+// in the map, up and down in whatever scrolls the page. A press that stays put
+// is still a click. Touch already pans natively.
 function pan(e: PointerEvent<HTMLElement>) {
   if (e.button !== 0 || e.pointerType === "touch") return;
-  if ((e.target as Element).closest("button, a, .line-event")) return;
-  const line = e.currentTarget;
-  let page = line.parentElement;
+  // The details below a line are text to read, select and edit.
+  if ((e.target as Element).closest("[data-map-detail]")) return;
+  const board = e.currentTarget;
+  let page = board.parentElement;
   while (
     page &&
     !(
@@ -323,23 +332,92 @@ function pan(e: PointerEvent<HTMLElement>) {
   )
     page = page.parentElement;
   const down = page ?? document.scrollingElement;
-  let { clientX: x, clientY: y } = e;
-  const move = (to: globalThis.PointerEvent) => {
-    line.scrollLeft -= to.clientX - x;
-    if (down) down.scrollTop -= to.clientY - y;
-    x = to.clientX;
-    y = to.clientY;
-  };
-  line.setPointerCapture(e.pointerId);
-  line.dataset.panning = "";
-  line.addEventListener("pointermove", move);
-  line.addEventListener(
-    "lostpointercapture",
-    () => {
-      line.removeEventListener("pointermove", move);
-      delete line.dataset.panning;
+  const { clientX: x, clientY: y, pointerId } = e;
+  const left = board.scrollLeft;
+  const top = down?.scrollTop ?? 0;
+  const done = new AbortController();
+  const { signal } = done;
+  let moved = false;
+  window.addEventListener(
+    "pointermove",
+    (to) => {
+      if (to.pointerId !== pointerId) return;
+      if (!moved) {
+        if (Math.hypot(to.clientX - x, to.clientY - y) < 4) return;
+        moved = true;
+        board.setPointerCapture(pointerId);
+        board.dataset.panning = "";
+      }
+      board.scrollLeft = left - (to.clientX - x);
+      if (down) down.scrollTop = top - (to.clientY - y);
     },
-    { once: true },
+    { signal },
+  );
+  const end = (up: globalThis.PointerEvent) => {
+    if (up.pointerId !== pointerId) return;
+    done.abort();
+    delete board.dataset.panning;
+    if (!moved) return;
+    // The click that ends a drag must not open the card under it.
+    const swallow = (click: Event) => {
+      click.preventDefault();
+      click.stopPropagation();
+    };
+    window.addEventListener("click", swallow, true);
+    setTimeout(() => window.removeEventListener("click", swallow, true));
+  };
+  window.addEventListener("pointerup", end, { signal });
+  window.addEventListener("pointercancel", end, { signal });
+}
+
+/**
+ * The way back from a push, below the whole line and up into its first card.
+ * The push is often far to the right, so its label stands at the first card.
+ */
+function Return({ card, name }: { card: string; name: string }) {
+  const rail = useRef<HTMLDivElement>(null);
+  const [drawn, draw] = useState({ x: 0, low: 0, line: "", tip: "" });
+  useLayoutEffect(() => {
+    const line = rail.current?.parentElement;
+    const first = document.getElementById(card);
+    if (!line || !first) return;
+    const measure = () => {
+      const box = line.getBoundingClientRect();
+      const to = first.getBoundingClientRect();
+      const x = Math.round(to.left - box.left) + 24.5;
+      const top = Math.round(to.bottom - box.top) + 3;
+      const low = Math.round(box.height) - 24.5;
+      const words = line.querySelectorAll('[data-route="push"] > .line-word');
+      const next = {
+        x,
+        low,
+        line: Array.from(words, (word) => {
+          const from = word.getBoundingClientRect();
+          const start = Math.round(from.left - box.left + from.width / 2) + 0.5;
+          return `M${start} ${Math.round(from.bottom - box.top)}V${low - 8}q0 8-8 8H${x + 8}q-8 0-8-8V${top}`;
+        }).join(""),
+        tip: `M${x - 4} ${top + 5}l4-5 4 5`,
+      };
+      draw((old) =>
+        old.line === next.line && old.tip === next.tip ? old : next,
+      );
+    };
+    measure();
+    const watch = new ResizeObserver(measure);
+    watch.observe(line);
+    return () => watch.disconnect();
+  });
+  // The link at the push says the same to a screen reader.
+  return (
+    <div className="line-back" ref={rail} aria-hidden="true">
+      <svg>
+        <path d={drawn.line} strokeDasharray="4 3" />
+        <path d={drawn.tip} />
+      </svg>
+      <span style={{ left: drawn.x + 14, top: drawn.low - 10 }}>
+        New commit · back to {name}
+      </span>
+    </div>
   );
 }
 
@@ -381,6 +459,7 @@ export function WorkflowMap({
       selection?.entry === lane ? byId.get(selection.id) : undefined;
     const activity = recent(runs, version, trigger);
     const seen = new Set<string>();
+    let pushes = false;
     let selectedJoin: string | undefined;
     const choose = (id: string) => select({ entry: lane, id });
     const cardId = (id: string) => mapId + "-card-" + lane + "-" + id;
@@ -503,6 +582,7 @@ export function WorkflowMap({
       // again. The entry is already drawn, so this is always a link to it.
       const again =
         s.pushToBranch && !branch && !subflow && way("push", lead(entry));
+      pushes ||= !!again;
       return (
         <li
           key={key}
@@ -666,9 +746,14 @@ export function WorkflowMap({
           role="region"
           aria-label={label}
           tabIndex={0}
-          onPointerDown={pan}
         >
-          <div className={"line" + (slack ? " asked" : branch ? "" : " opens")}>
+          <div
+            className={
+              "line" +
+              (slack ? " asked" : branch ? "" : " opens") +
+              (pushes ? " returns" : "")
+            }
+          >
             {!subflow && (
               <div className="line-event">
                 <h3>
@@ -699,24 +784,33 @@ export function WorkflowMap({
             <ul className="line-ways" role="list">
               {subflow ? tree : way("start", tree)}
             </ul>
+            {pushes && (
+              <Return
+                card={cardId(entry)}
+                name={byId.get(entry)?.name ?? entry}
+              />
+            )}
           </div>
         </div>
-        {picked &&
-          seen.has(picked.id) &&
-          detail(
-            picked,
-            activity.get(picked.id)?.[0],
-            slack ? "Slack request" : branch ? "Merged into " + branch : label,
-            selectedJoin,
-          )}
+        {picked && seen.has(picked.id) && (
+          <div className="line-detail" data-map-detail>
+            {detail(
+              picked,
+              activity.get(picked.id)?.[0],
+              slack
+                ? "Slack request"
+                : branch
+                  ? "Merged into " + branch
+                  : label,
+              selectedJoin,
+            )}
+          </div>
+        )}
       </details>
     );
   }
   return (
-    <div
-      className="wfMap"
-      style={subflow ? { containerType: "inline-size" } : undefined}
-    >
+    <div className="wfMap" onPointerDown={pan}>
       {earlier.length > 0 && (
         <details className="wfEarlier">
           <summary>

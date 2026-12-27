@@ -7,7 +7,7 @@
   min-width: 0;
 }
 .wfDraft .wfMap {
-  flex: 1;
+  flex: 1 0 auto;
 }
 .wfDraft .wfdNote {
   display: flex;

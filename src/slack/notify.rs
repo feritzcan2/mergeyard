@@ -79,8 +79,8 @@ impl Contact {
             endpoint("https://api.github.com"),
             self.login
         ));
-        if let Some(key) = setting("MERGEYARD_GITHUB_TOKEN") {
-            request = request.bearer_auth(key)
+        if let Some(token) = crate::github::general().await {
+            request = request.bearer_auth(token)
         }
         let user = read(request, GITHUB)
             .await
@@ -233,16 +233,9 @@ pub async fn deliver(
     if opened["ok"] != true || !valid_id(channel, "D") {
         return Err(ACCOUNT);
     }
-    let mut request = client.get(format!(
-        "{}/repos/{}/pulls/{}",
-        endpoint("https://api.github.com"),
-        job.repo,
-        job.number
-    ));
-    if let Some(key) = setting("MERGEYARD_GITHUB_TOKEN") {
-        request = request.bearer_auth(key)
-    }
-    let now = read(request, GITHUB).await?;
+    let now = crate::github::Pull::new(client, &job.repo, job.number)
+        .read("")
+        .await?;
     if now["state"] != "open"
         || now["draft"] != false
         || now["head"]["sha"] != pr["head"]["sha"]

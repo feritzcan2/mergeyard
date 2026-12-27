@@ -206,6 +206,13 @@ export function Subscriptions({
             </p>
           ) : a.state === "confirm" ? (
             <p>Confirm this account for your personal requests on this Mac.</p>
+          ) : a.provider === "claude" &&
+            leaving !== a.provider &&
+            (a.state === "connected" || a.state === "signedOut") ? (
+            <p>
+              For Assistant, reviews and agents that write code in project VMs.
+              A sign-in is valid for one year and only allows using the model.
+            </p>
           ) : a.state === "missing" ? (
             <p>
               Install {tool} on this Mac, then check again. See{" "}
@@ -216,7 +223,10 @@ export function Subscriptions({
               <p>
                 {forget
                   ? "This removes the local profile. The credential may remain in Keychain and the provider session may stay active."
-                  : "New requests stop. Active requests finish before MergeYard disconnects this account on this Mac."}
+                  : "New requests stop. Active requests finish before MergeYard disconnects this account on this Mac." +
+                    (a.provider === "claude"
+                      ? " Agents can no longer write code. To also end the access at Anthropic, revoke it in your Claude account settings."
+                      : "")}
               </p>
             )
           )}

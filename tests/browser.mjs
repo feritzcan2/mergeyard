@@ -49,8 +49,22 @@ test("browser — pair, trial, access problem and successful retry", async (t) =
   await page.goto(origin);
   await page.getByLabel("Pairing code").fill(code);
   await page.getByRole("button", { name: "Connect", exact: true }).click();
+  await page
+    .getByRole("heading", { name: "Set up your first project" })
+    .waitFor();
+  assert.equal(
+    await page.getByRole("button", { name: "Run trial" }).count(),
+    0,
+  );
+  await page.evaluate(() =>
+    fetch("/api/v1/projects", {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({ repo: "org/repo" }),
+    }),
+  );
   await page.getByRole("button", { name: "Run trial" }).first().click();
-  await page.getByLabel("GitHub repository").fill("org/repo");
+  await page.getByLabel("GitHub repository").selectOption("org/repo");
   await page.getByLabel("Pull request number").fill("808");
   await page.getByText("Start review").click();
   await page.getByText("Blocked").first().waitFor();
@@ -89,12 +103,20 @@ test("browser — pair, trial, access problem and successful retry", async (t) =
     await page.screenshot({ path: "target/projects-" + width + ".png" });
   }
   await page.setViewportSize(desktop);
-  const drafts = page.getByRole("region", { name: "Draft access" });
-  await drafts.getByText("Read only", { exact: true }).first().click();
+  assert.equal(
+    await page.getByLabel("Project draft permission").inputValue(),
+    "none",
+  );
   await page.getByLabel("Project draft permission").selectOption("limit");
   await page.getByLabel("Allowed directories").fill("src");
   await page.getByRole("button", { name: "Save draft access" }).click();
-  await drafts.getByText("src/", { exact: true }).waitFor();
+  await page
+    .getByRole("button", { name: "Save draft access" })
+    .waitFor({ state: "detached" });
+  assert.equal(
+    await page.getByLabel("Allowed directories").inputValue(),
+    "src/",
+  );
   await page.getByRole("button", { name: "Agents", exact: true }).click();
   await page.getByRole("button", { name: "New agent" }).click();
   await page.getByLabel("Agent name").fill("Senior .NET Developer");
@@ -136,7 +158,7 @@ test("browser — pair, trial, access problem and successful retry", async (t) =
   await page.getByLabel("Pull request number").fill("808");
   await page.getByText("Start task").click();
   await page.getByText("Review passed.").waitFor();
-  await page.getByLabel("Close", { exact: true }).click();
+  await page.getByRole("button", { name: "Back to Runs" }).click();
   // A channel linked earlier, whose workspace is no longer connected.
   assert.equal(
     await page.evaluate(
@@ -249,7 +271,7 @@ test("P21 — review three held results together and navigate only their own cha
   await page.setViewportSize({ width: 390, height: 700 });
   assert(
     await page
-      .locator(".drawer")
+      .locator(".runPage")
       .evaluate((el) => el.scrollWidth <= el.clientWidth + 1),
   );
   await page.screenshot({ path: "target/first-390.png" });
@@ -897,23 +919,38 @@ test("Workflow map · separate triggers, live attempts and assistant-only change
   await page.screenshot({ path: "target/workflow-map-390.png" });
   const narrow = await opened.locator(".line-card").first().boundingBox();
   assert(narrow.x + narrow.width <= 390);
-  assert(await opened.evaluate((e) => e.scrollWidth > e.clientWidth));
-  // Dragging the empty ground moves the map. Dragging a card does not.
-  const drag = async (x, y) => {
+  assert(await canvas.evaluate((e) => e.scrollWidth > e.clientWidth));
+  // Dragging from anywhere moves the whole board, and opens nothing.
+  const reset = () =>
+    canvas.evaluate((e) => {
+      e.scrollLeft = 0;
+      e.closest(".body").scrollTop = 0;
+      scrollTo(0, 0);
+    });
+  const drag = async (target, position) => {
+    await reset();
+    const box = await target.boundingBox();
+    const x = box.x + position.x;
+    const y = box.y + position.y;
     await page.mouse.move(x, y);
     await page.mouse.down();
-    await page.mouse.move(x - 60, y, { steps: 4 });
+    await page.mouse.move(x - 60, y - 30, { steps: 4 });
     await page.mouse.up();
     await page.mouse.move(x - 90, y);
-    return opened.evaluate((e) => e.scrollLeft);
+    const after = await target.boundingBox();
+    return [box.x - after.x, box.y - after.y].map(Math.round);
   };
-  await opened.scrollIntoViewIfNeeded();
-  await opened.evaluate((e) => (e.scrollLeft = 0));
-  const card = await opened.locator(".line-card").first().boundingBox();
-  assert.equal(await drag(card.x + 100, card.y + 30), 0);
-  const ground = await opened.boundingBox();
-  assert.equal(await drag(ground.x + 200, ground.y + ground.height - 8), 60);
-  await opened.evaluate((e) => (e.scrollLeft = 0));
+  for (const [target, position] of [
+    [opened.locator(".line-card").first(), { x: 100, y: 30 }],
+    [opened.locator(".line-event"), { x: 80, y: 20 }],
+    [canvas.locator("summary").first(), { x: 80, y: 20 }],
+    [merged, { x: 200, y: 4 }],
+  ])
+    assert.deepEqual(await drag(target, position), [60, 30]);
+  await page.screenshot({ path: "target/workflow-map-dragged.png" });
+  assert(await opened.isVisible());
+  assert.equal(await canvas.locator(".line-card.selected").count(), 0);
+  await reset();
   assert(
     await page.locator(".wf").evaluate((e) => e.scrollWidth === e.clientWidth),
   );
@@ -1008,6 +1045,20 @@ test("Workflow map · separate triggers, live attempts and assistant-only change
     },
   });
   await opened.getByText("New commit", { exact: true }).waitFor();
+  // The way back is drawn into the first card, also while the push is far away.
+  await opened.getByText("New commit · back to Suite").waitFor();
+  const gap = await opened.locator(".line-back svg").evaluate((svg) => {
+    const [line, tip] = svg.querySelectorAll("path");
+    const card = svg.closest(".line").querySelector(".line-card");
+    const [a, b] = [tip, card].map((e) => e.getBoundingClientRect());
+    return {
+      drawn: line.getTotalLength() > 200,
+      inside: a.left > b.left && a.right < b.right,
+      below: a.top - b.bottom,
+    };
+  });
+  assert.deepEqual([gap.drawn, gap.inside], [true, true]);
+  assert(gap.below > 0 && gap.below < 8, "gap " + gap.below);
   await opened.getByRole("button", { name: "Go to Suite" }).click();
   assert.equal(
     await opened
