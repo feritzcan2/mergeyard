@@ -168,7 +168,7 @@ test("Connections — a value is tried before it replaces the saved one, and its
   assert.equal(await file(READ), "good-read");
   mock.down = false;
 
-  // A project the token cannot read is a warning, not a failure.
+  // What a project cannot do is shown with the project, not with the token.
   assert.equal(
     (await api.post("/api/v1/projects", { repo: "org/closed" }, cookie)).ok,
     true,
@@ -176,7 +176,7 @@ test("Connections — a value is tried before it replaces the saved one, and its
   await check("github");
   assert.deepEqual(
     [(await checks()).read.state, (await checks()).read.detail],
-    ["warning", "Connected as octo · Cannot read pull requests in org/closed"],
+    ["ok", "Connected as octo"],
   );
 
   let reply = await check("slack", { [APP]: "bad-app", [BOT]: "good-bot" });

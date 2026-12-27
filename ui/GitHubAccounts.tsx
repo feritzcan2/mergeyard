@@ -1,5 +1,6 @@
 import { useId, useRef, useState } from "react";
-import { checked, type Check } from "./ServerConnections";
+import type { Snapshot } from "./app";
+import type { Check, Status } from "./ServerConnections";
 
 export type GitHubAccount = {
   id: string;
@@ -11,82 +12,56 @@ export type GitHubAccount = {
   repos: string[];
   checks: { read?: Check; publish?: Check };
 };
-type Project = { repo: string; name?: string | null };
-type Values = {
-  id?: string;
-  name?: string;
-  read?: string;
-  write?: string;
-  repos?: string[];
-};
-type Common = {
-  accounts: GitHubAccount[];
-  projects: Project[];
-  refresh: () => Promise<unknown>;
-  signedOut: () => void;
-};
 
-/** The GitHub accounts next to the default connection, as rows of its list. */
-export function GitHubAccounts({
-  accounts,
-  adding,
-  ...common
-}: Omit<Common, "accounts"> & {
-  /** Null when the saved file is damaged. */
-  accounts: GitHubAccount[] | null;
-  /** False until there is a first connection. */
-  adding: boolean;
-}) {
-  if (!accounts)
-    return (
-      <li>
-        <div className="subsText">
-          <h3>Other accounts</h3>
-          <p role="alert">
-            The saved GitHub accounts cannot be read, so work on GitHub has
-            stopped. Make <code>MERGEYARD_GITHUB_ACCOUNTS.secret</code> in the
-            server’s data folder readable only for its owner, or delete it and
-            add the accounts again.
-          </p>
-        </div>
-      </li>
-    );
-  return (
-    <>
-      {accounts.map((account) => (
-        <Row
-          key={account.id}
-          account={account}
-          accounts={accounts}
-          {...common}
-        />
-      ))}
-      {adding && <Row accounts={accounts} {...common} />}
-    </>
-  );
+/** What the tokens of one account do, on one line while all is well. */
+export function tokenStatus(
+  read: Check | undefined,
+  publish: Check | undefined,
+  writes: boolean,
+): Status[] {
+  const checks = writes ? [read, publish] : [read];
+  const bad = checks.filter((c) => c && c.state !== "ok");
+  if (bad.length) return bad.map((c) => ({ text: c!.detail, tone: "warn" }));
+  if (checks.some((c) => !c)) return [{ text: "Saved, not checked" }];
+  return [
+    writes
+      ? { text: "Can read and publish", tone: "ok" }
+      : { text: "Can read · No publication token", tone: "ok" },
+  ];
 }
 
-/** One account, or the row that adds another one. */
-function Row({
+/** One added GitHub account, or the form that adds another one. */
+export function AccountRow({
   account,
-  accounts,
   projects,
   refresh,
   signedOut,
-}: Common & { account?: GitHubAccount }) {
+  closed,
+}: {
+  account?: GitHubAccount;
+  projects: Snapshot["projects"];
+  refresh: () => Promise<unknown>;
+  signedOut: () => void;
+  /** Only the form for a new account goes away with its row. */
+  closed?: () => void;
+}) {
   const id = useId();
   const opener = useRef<HTMLButtonElement>(null);
-  const [open, setOpen] = useState(false);
+  const [open, setOpen] = useState(!account);
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState("");
   const [removing, setRemoving] = useState(false);
-  const title = account?.name ?? "Another account";
-  const label = (repo: string) =>
-    projects.find((p) => p.repo === repo)?.name || repo;
+  // The user name is enough until a second account has the same one.
+  const [taken, setTaken] = useState(false);
+  const title = account?.name ?? "New account";
+  const used = projects
+    .filter((p) => account?.repos.includes(p.repo))
+    .map((p) => p.name || p.repo);
 
   function close() {
     setError("");
     setRemoving(false);
+    if (closed) return closed();
     setOpen(false);
     requestAnimationFrame(() => opener.current?.focus());
   }
@@ -107,6 +82,7 @@ function Row({
       }
       const reply = await response.json().catch(() => null);
       if (!response.ok) {
+        if (response.status === 409) setTaken(true);
         setError(reply?.error || "MergeYard could not do this. Try again.");
         return false;
       }
@@ -125,7 +101,7 @@ function Row({
       setBusy(false);
     }
   }
-  async function save(values: Values) {
+  async function save(values: Record<string, string | undefined>) {
     if (await post("", { id: account?.id, ...values })) close();
   }
   function submit(form: HTMLFormElement) {
@@ -135,7 +111,6 @@ function Row({
       name: text("name") || undefined,
       read: text("read") || undefined,
       write: text("write") || undefined,
-      repos: data.getAll("repos").map(String),
     });
   }
 
@@ -157,52 +132,40 @@ function Row({
           )}
         </h3>
         {account ? (
-          <>
-            <div role="status">
-              <State check={account.checks.read} />
-              {account.writes && (
-                <State check={account.checks.publish} prefix="Publishing · " />
-              )}
-            </div>
-            <p>
-              {account.repos.length
-                ? "Used by " + account.repos.map(label).join(", ") + "."
-                : "Not used by a project yet."}
-            </p>
-          </>
+          <div role="status">
+            {tokenStatus(
+              account.checks.read,
+              account.checks.publish,
+              account.writes,
+            ).map((status, i) => (
+              <p key={i} className={"subsState " + (status.tone ?? "")}>
+                {status.text}
+              </p>
+            ))}
+          </div>
         ) : (
-          <p>
-            For projects that the connection above cannot reach, or that should
-            work as someone else.
-          </p>
+          <p>The tokens decide which account this is.</p>
         )}
         {!open && error && <p role="alert">{error}</p>}
       </div>
-      <div className="subsActions">
-        {account && !open && (
+      {account && (
+        <div className="subsActions">
           <button
-            aria-label={"Check · " + title}
+            ref={opener}
+            aria-label={"Manage · " + title}
+            aria-expanded={open}
+            aria-controls={open ? id : undefined}
             disabled={busy}
-            onClick={() => void post("", { id: account.id })}
+            onClick={() => {
+              if (open) return close();
+              setError("");
+              setOpen(true);
+            }}
           >
-            {busy ? "Checking…" : "Check"}
+            Manage
           </button>
-        )}
-        <button
-          ref={opener}
-          aria-label={account ? "Manage · " + title : undefined}
-          aria-expanded={open}
-          aria-controls={open ? id : undefined}
-          disabled={busy}
-          onClick={() => {
-            if (open) return close();
-            setError("");
-            setOpen(true);
-          }}
-        >
-          {account ? "Manage" : "Add account"}
-        </button>
-      </div>
+        </div>
+      )}
       {open && (
         <form
           id={id}
@@ -253,55 +216,27 @@ function Row({
               receive it and can use all that it allows.
             </p>
           </div>
-          <div className="connField">
-            <label htmlFor={id + "name"}>Name (optional)</label>
-            <input
-              id={id + "name"}
-              name="name"
-              maxLength={80}
-              autoComplete="off"
-              defaultValue={account?.name}
-              aria-describedby={id + "name-hint"}
-            />
-            <p id={id + "name-hint"}>
-              Shown in MergeYard. Without one it is the GitHub user name.
-            </p>
-          </div>
-          {projects.length > 0 && (
-            <fieldset className="connProjects">
-              <legend>Projects that use this account</legend>
-              {projects.map((p) => {
-                const other = accounts.find(
-                  (a) => a.id !== account?.id && a.repos.includes(p.repo),
-                );
-                return (
-                  <label key={p.repo}>
-                    <input
-                      type="checkbox"
-                      name="repos"
-                      value={p.repo}
-                      defaultChecked={account?.repos.includes(p.repo)}
-                    />
-                    <span>
-                      {p.name ? p.name + " · " + p.repo : p.repo}
-                      {other && <small> · Now {other.name}</small>}
-                    </span>
-                  </label>
-                );
-              })}
-              <p>The other projects keep the access they have now.</p>
-            </fieldset>
+          {(account || taken) && (
+            <div className="connField">
+              <label htmlFor={id + "name"}>Name</label>
+              <input
+                id={id + "name"}
+                name="name"
+                maxLength={80}
+                autoComplete="off"
+                defaultValue={account?.name}
+              />
+            </div>
           )}
           {error && <p role="alert">{error}</p>}
           {removing && account ? (
             <div className="connRemove" role="group" aria-label="Confirm">
               <p role="status">
                 MergeYard deletes its tokens here.{" "}
-                {account.repos.length > 0 &&
-                  "From then on, " +
-                    account.repos.map(label).join(", ") +
-                    (account.repos.length === 1 ? " uses" : " use") +
-                    " the GitHub connection above."}
+                {used.length > 0 &&
+                  used.join(", ") +
+                    (used.length === 1 ? " then uses" : " then use") +
+                    " the default account."}
               </p>
               <div className="connButtons">
                 <button
@@ -324,7 +259,7 @@ function Row({
           ) : (
             <div className="connButtons">
               <button className="primary" disabled={busy}>
-                {busy ? "Checking…" : "Save and check"}
+                {busy ? "Checking…" : account ? "Save" : "Add account"}
               </button>
               <button type="button" disabled={busy} onClick={close}>
                 Cancel
@@ -357,9 +292,4 @@ function Row({
       )}
     </li>
   );
-}
-
-function State({ check, prefix = "" }: { check?: Check; prefix?: string }) {
-  const { text, tone = "" } = checked(check);
-  return <p className={"subsState " + tone}>{prefix + text}</p>;
 }

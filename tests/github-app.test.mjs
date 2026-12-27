@@ -194,6 +194,45 @@ test("GitHub App — a suspended or damaged app stops the work instead of using 
   assert(!github.calls.some((c) => c.token?.startsWith("person")));
 });
 
+test("GitHub App — a project tells whether its default account is the app, also when it chose another", async (t) => {
+  const github = await appGithub(t, ({ path, limits, token }) => {
+    const open = limits || (token === "own" && path.startsWith("/repos/org/a"));
+    if (open && path.endsWith("/pulls")) return { data: [] };
+  });
+  const { api, sql, post, snapshot } = await start(t, github, tokens);
+  for (const repo of ["org/repo", "org/a", "org/other"])
+    sql(`INSERT INTO projects VALUES('${repo}')`);
+  const known = async () => {
+    assert.equal((await post("github-projects/check"))[0], 204);
+    const { projects } = (await snapshot()).githubAccess;
+    return Object.fromEntries(
+      Object.entries(projects).map(([repo, p]) => [
+        repo,
+        [p.access, p.app, p.better],
+      ]),
+    );
+  };
+  assert.equal((await known())["org/repo"][1], false);
+  saveApp(api);
+  assert.deepEqual((await known())["org/repo"], ["ready", true, null]);
+  const [, { id }] = await post("github-accounts", { read: "own" });
+  await post("github-projects", {
+    repos: ["org/repo", "org/a", "org/other"],
+    account: id,
+  });
+  assert.deepEqual(await known(), {
+    "org/repo": ["closed", true, ""],
+    "org/a": ["reads", false, null],
+    "org/other": ["closed", false, null],
+  });
+  // Without an answer, nobody is named.
+  saveApp(api, { id: 4243 });
+  assert.equal((await known())["org/a"][1], true);
+  saveApp(api);
+  github.broken = true;
+  assert.equal((await known())["org/a"][1], null);
+});
+
 test("GitHub App — a token that GitHub ended early is replaced", async (t) => {
   const github = await appGithub(t, ({ path }) =>
     path.endsWith("/pulls") ? { data: [] } : undefined,

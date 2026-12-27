@@ -290,6 +290,11 @@ where
             "/api/v1/github-accounts/remove",
             post(github::accounts::remove),
         )
+        .route("/api/v1/github-projects", post(github::projects::choose))
+        .route(
+            "/api/v1/github-projects/check",
+            post(github::projects::check),
+        )
         .route("/api/v1/github-app", post(github::app::begin))
         .route("/api/v1/github-app/remove", post(github::app::remove))
         .route("/github-app/new", get(github::app::new))

@@ -114,7 +114,7 @@ Then set up the rest:
 
 ### GitHub App
 
-Private organizations should connect GitHub with an app instead of personal access tokens. It does not depend on one person's account, and its owner chooses the repositories on GitHub. Under **Integrations → GitHub**, enter the organization and choose **Create GitHub App**. An owner of the organization confirms it on GitHub and installs it on the repositories. Every installation of MergeYard creates its own app. The app can only be installed in the account that owns it.
+Private organizations should connect GitHub with an app instead of personal access tokens. It does not depend on one person's account, and its owner chooses the repositories on GitHub. Under **Integrations → GitHub**, enter the organization and choose **Create GitHub App**. Once an account is connected, this form is under **Add account**. An owner of the organization confirms it on GitHub and installs it on the repositories. Every installation of MergeYard creates its own app. The app can only be installed in the account that owns it.
 
 The app asks for write access to Contents and Pull requests, and read access to Deployments and Metadata. It has no webhook. For each repository MergeYard requests separate tokens for reading, reviewing and writing code. They last an hour and reach only that repository. A job on a connected computer receives the one for its step. The app's private key never leaves the server. Commits, draft PRs and reviews appear under the app's name. To let agents change files in `.github/workflows`, give the app write access to Workflows on GitHub and accept the new permission in its installation.
 
@@ -122,7 +122,9 @@ Where the app is not installed, MergeYard uses the default tokens. The saved rea
 
 ### Several GitHub accounts
 
-Add another account under **Integrations → GitHub → Add account** when some projects are out of reach of the first connection, or should work as someone else. Enter a read-only token, a publication token if its agents may write, and choose the projects that use the account. A new project uses the account that lists its repository. The same user can be added more than once under different names, for example with one fine-grained token for each organization.
+**Integrations → GitHub** shows two lists. **Accounts** holds who MergeYard can be on GitHub, one of them the default. Choose **Add account** for another one and enter a read-only token, and a publication token if agents may write as this account. The same user can be added more than once under different names, for example with one fine-grained token for each organization.
+
+**Projects** shows which account each project works as and what that allows. Choose another account in the list next to the project, or in the settings of the project. If an account cannot reach a repository or may not write to it and another saved one can, the page offers that one. GitHub tells what the user of a token may do, but for fine-grained tokens not what the token itself may do. The page then says that write access is not confirmed. A new project uses the account that lists its repository.
 
 A project that chose an account uses only its tokens, also where the GitHub App is installed. If they stop working, work on that project stops. It does not continue with the app or the default tokens. Without a publication token, its agents can only read. The tokens are stored in an owner-only file and are not part of backups. After a restore on another computer, add the accounts and choose their projects again before you start automation.
 
