@@ -165,7 +165,7 @@ pub async fn check(
         let answer = match (*part, &values[..]) {
             // An App that does not work must not keep a new token out.
             ("app", [Some(_)]) if !trying => github_app(&client, projects()?).await,
-            ("read", [Some(token)]) => github_read(&client, token, projects()?).await,
+            ("read", [Some(token)]) => github_read(&client, token).await,
             ("publish", [Some(token)]) => github_publish(&client, token).await,
             ("slack", [Some(app), Some(bot)]) => slack(&client, app, bot).await,
             _ => continue,
@@ -318,7 +318,7 @@ async fn github_app(client: &Client, repos: Vec<String>) -> Probe<Passed> {
         (!names.is_empty()).then(|| names.join(", "))
     };
     let suspended = names(true);
-    let closed = Some(closed(client, None, repos).await).filter(|list| !list.is_empty());
+    let closed = Some(closed(client, repos).await).filter(|list| !list.is_empty());
     let warning = suspended.is_some() || closed.is_some();
     let detail: Vec<_> = [
         names(false).map(|s| format!("Installed for {s}")),
@@ -338,41 +338,29 @@ async fn reads(client: &Client, token: &str, repo: &str) -> bool {
     let answer = ask("GitHub", github(client, token, &path)).await;
     matches!(answer, Ok((200, _)))
 }
-/// The projects whose pull requests this token cannot read.
-pub(crate) async fn unreadable(client: &Client, token: &str, repos: Vec<String>) -> Vec<String> {
-    stream::iter(repos)
-        .map(|repo| async move { (!reads(client, token, &repo).await).then_some(repo) })
-        .buffered(6)
-        .filter_map(|repo| async { repo })
-        .collect()
-        .await
-}
-/// The projects whose pull requests stay unreadable. Without a token, this is
-/// about the App. Each answers only for the projects that it works on.
-async fn closed(client: &Client, token: Option<&str>, repos: Vec<String>) -> Vec<String> {
+/// The projects that the App does not reach and no token covers.
+async fn closed(client: &Client, repos: Vec<String>) -> Vec<String> {
     stream::iter(repos)
         .map(|repo| async move {
-            let app = match crate::github::credential(&repo, Access::Read).await {
-                Ok(found) => found.filter(|c| c.is_app()),
-                Err(_) => return token.is_none().then_some(repo),
+            let open = match crate::github::credential(&repo, Access::Read).await {
+                Ok(Some(found)) if found.is_app() => reads(client, found.token(), &repo).await,
+                Ok(_) => setting(READ).is_some(),
+                Err(_) => false,
             };
-            let token = match (&app, token) {
-                (Some(app), None) => app.token(),
-                (None, Some(token)) => token,
-                (Some(_), Some(_)) => return None,
-                (None, None) => return setting(READ).is_none().then_some(repo),
-            };
-            (!reads(client, token, &repo).await).then_some(repo)
+            (!open).then_some(repo)
         })
         .buffered(6)
         .filter_map(|repo| async { repo })
         .collect()
         .await
 }
-async fn github_read(client: &Client, token: &str, repos: Vec<String>) -> Probe<Passed> {
+async fn github_read(client: &Client, token: &str) -> Probe<Passed> {
     let (status, user) = ask("GitHub", github(client, token, "/user")).await?;
     let who = match status {
-        200 => name(&user["login"]).map_or("Connected".into(), |n| format!("Connected as {n}")),
+        200 => name(&user["login"]).map_or("Connected".into(), |login| {
+            crate::github::projects::remember(token, &login);
+            format!("Connected as {login}")
+        }),
         // An app installation token works but has no user.
         403 => "Connected".into(),
         _ => {
@@ -382,15 +370,7 @@ async fn github_read(client: &Client, token: &str, repos: Vec<String>) -> Probe<
             ));
         }
     };
-    let closed = closed(client, Some(token), repos).await;
-    Ok(if closed.is_empty() {
-        connected(who)
-    } else {
-        Passed {
-            state: "warning",
-            detail: format!("{who} · Cannot read pull requests in {}", closed.join(", ")),
-        }
-    })
+    Ok(connected(who))
 }
 async fn github_publish(client: &Client, token: &str) -> Probe<Passed> {
     // The commits of a coding step belong to the account behind the token.

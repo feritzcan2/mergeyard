@@ -213,6 +213,7 @@ test("Updates · sparse collections include deletion, device invitation, setting
   await expect(
     "connections",
     "connectionChecks",
+    "githubAccess",
     "githubAccounts",
     "githubApp",
   );

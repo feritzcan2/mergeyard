@@ -139,7 +139,12 @@ pub async fn setup(
     app.db.setup_project(&input)?;
     if let Some(account) = &input.account {
         let db = app.db.0.lock().unwrap();
-        crate::github::accounts::assign(&db, &actor.device, account, &input.repo)?;
+        crate::github::accounts::assign(
+            &db,
+            &actor.device,
+            Some(account),
+            std::slice::from_ref(&input.repo),
+        )?;
     }
     Ok(StatusCode::NO_CONTENT)
 }

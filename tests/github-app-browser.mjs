@@ -56,18 +56,19 @@ test("GitHub App — created in another tab, noticed on return, usable in the pr
   await tab.close();
 
   await link("Install on repositories").waitFor();
-  await page.getByText(/^GitHub App · Not installed yet/).waitFor();
+  await page.getByText(/^Not installed yet/).waitFor();
   await page.screenshot({ path: "target/github-app-created.png" });
   github.installed = ["org/repo", "org/tools"];
   await page.evaluate(() => window.dispatchEvent(new Event("focus")));
-  await page.getByText(/^GitHub App · Installed for org · Checked/).waitFor();
+  await page.getByText(/^Installed for org · Checked/).waitFor();
   await link("Change repositories").waitFor();
   await page.screenshot({ path: "target/github-app-installed.png" });
   await page.setViewportSize({ width: 390, height: 820 });
-  const region = page.getByRole("region", { name: "Connection", exact: true });
+  const region = page.getByRole("region", { name: "Accounts", exact: true });
   assert(await region.evaluate((e) => e.scrollWidth <= e.clientWidth));
   await page.screenshot({ path: "target/github-app-390.png", fullPage: true });
   await page.setViewportSize({ width: 1280, height: 900 });
+  await link("Change repositories").focus();
   await page.keyboard.press("Escape");
   assert.equal(await region.locator("input").count(), 0);
 
@@ -78,7 +79,7 @@ test("GitHub App — created in another tab, noticed on return, usable in the pr
   await page.screenshot({ path: "target/github-app-wizard.png" });
 
   await page.goto(api.origin + "/#/github");
-  await button("Manage · GitHub").click();
+  await page.getByRole("button", { name: /^Manage · MergeYard/ }).click();
   await button("Remove GitHub App…").click();
   await page.getByText("MergeYard deletes the app’s key here.").waitFor();
   await page.screenshot({ path: "target/github-app-remove.png" });

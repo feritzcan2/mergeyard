@@ -23,6 +23,7 @@ use std::{
 
 pub mod accounts;
 pub mod app;
+pub mod projects;
 
 /// The App and its private key, in an owner-only file like the tokens.
 pub(crate) const APP: &str = "MERGEYARD_GITHUB_APP";
@@ -469,6 +470,14 @@ async fn find(repo: &str, access: Access, least: u64) -> Result<Option<(Credenti
         };
         return Ok(token.map(|token| (Credential { token, app: None }, true)));
     }
+    usual(repo, access, least).await
+}
+/// The same for a project that chose no account.
+async fn usual(
+    repo: &str,
+    access: Access,
+    least: u64,
+) -> Result<Option<(Credential, bool)>, Issue> {
     if let Some(app) = saved()?
         && let Some(installation) = app.installation(repo).await?
     {
