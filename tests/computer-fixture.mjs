@@ -13,9 +13,7 @@ const token = "f".repeat(32);
 /** A Slack block with these words. */
 export const paragraph = (text) => ({
   type: "rich_text",
-  elements: [
-    { type: "rich_text_section", elements: [{ type: "text", text }] },
-  ],
+  elements: [{ type: "rich_text_section", elements: [{ type: "text", text }] }],
 });
 export async function computer(t, api) {
   const base = api.options.env.MERGEYARD_FIXTURE_URL;
