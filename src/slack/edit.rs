@@ -131,6 +131,8 @@ pub(super) struct Lists {
     team: String,
     channels: Vec<Item>,
     pub people: Vec<Item>,
+    /// Why Slack did not list everybody.
+    pub absent: Option<String>,
 }
 pub(super) async fn lists(refresh: bool) -> Result<Asked<Lists>> {
     let found = directory::load(refresh).await?;
@@ -157,6 +159,7 @@ pub(super) async fn lists(refresh: bool) -> Result<Asked<Lists>> {
         team: team.to_owned(),
         channels: items("channels"),
         people: items("people"),
+        absent: found["people"]["note"].as_str().map(str::to_owned),
     }))
 }
 /// Runs with what is saved, then with Slack's lists as last seen, then with
@@ -182,19 +185,19 @@ async fn locate<T>(find: impl Fn(Option<&Lists>) -> Result<Option<Asked<T>>>) ->
 /// Lower case, without the marks that Slack or a keyboard puts around a name.
 fn plain(text: &str) -> String {
     let text = text.trim().trim_start_matches(['<', '#', '@']);
-    text.split(['|', '>'])
-        .next()
-        .unwrap_or_default()
-        .to_lowercase()
-        .chars()
-        .filter(|c| *c != '\u{307}')
-        .map(|c| if c == 'ı' { 'i' } else { c })
-        .collect::<String>()
+    fold(text.split(['|', '>']).next().unwrap_or_default())
         .trim()
         .to_owned()
 }
+fn fold(text: &str) -> String {
+    text.to_lowercase()
+        .chars()
+        .filter(|c| *c != '\u{307}')
+        .map(|c| if c == 'ı' { 'i' } else { c })
+        .collect()
+}
 /// An exact name wins. Otherwise every word must begin a word of the name.
-pub(super) fn matches<'a>(items: &'a [Item], wanted: &str) -> Vec<&'a Item> {
+fn matches<'a>(items: &'a [Item], wanted: &str) -> Vec<&'a Item> {
     let wanted = plain(wanted);
     if wanted.is_empty() {
         return Vec::new();
@@ -218,6 +221,30 @@ pub(super) fn matches<'a>(items: &'a [Item], wanted: &str) -> Vec<&'a Item> {
                 name.split(|c: char| !c.is_alphanumeric())
                     .any(|part| part.starts_with(word))
             })
+        })
+        .collect()
+}
+/// Everybody who could have this name, also next to an exact match. Whoever
+/// asks wants to know if a name is unique.
+pub(super) fn alike<'a>(people: &'a [Item], wanted: &str) -> Vec<&'a Item> {
+    let exact = plain(wanted);
+    let wanted = fold(wanted);
+    let words: Vec<_> = wanted
+        .split(|c: char| !c.is_alphanumeric())
+        .filter(|word| !word.is_empty())
+        .collect();
+    people
+        .iter()
+        .filter(|p| {
+            let name = fold(&format!("{} {}", p.name, p.full));
+            [&p.id, &p.name, &p.full]
+                .iter()
+                .any(|name| !exact.is_empty() && plain(name) == exact)
+                || !words.is_empty()
+                    && words.iter().all(|word| {
+                        name.split(|c: char| !c.is_alphanumeric())
+                            .any(|part| part.starts_with(word))
+                    })
         })
         .collect()
 }
@@ -1044,6 +1071,31 @@ mod tests {
         assert_eq!(found(" "), "");
         let text = one(&people(), "a", String::new).err().unwrap();
         assert!(text.contains("Ahmet K (Ahmet Kaya)"), "{text}");
+    }
+
+    #[test]
+    fn a_search_for_a_unique_name_finds_everybody_who_has_it() {
+        let people: Vec<_> = [
+            ("U1", "Ada Lovelace", ""),
+            ("U2", "ada.l", "Ada Lovelace-Byron"),
+            ("U3", "Ada Lovelace (Design)", ""),
+            ("U4", "Ops | on call", "Ada Lovelace"),
+            ("U5", "Ada", "Ada Byron"),
+            ("U6", "🦊", ""),
+        ]
+        .map(|(id, name, full)| Item {
+            id: id.into(),
+            name: name.into(),
+            full: full.into(),
+            joins: false,
+        })
+        .into();
+        let found = |wanted| -> String { alike(&people, wanted).iter().map(|p| &*p.id).collect() };
+        assert_eq!(found("Ada Lovelace"), "U1U2U3U4");
+        assert_eq!(found("ada lovelace-byron"), "U2");
+        assert_eq!(found("U5"), "U5");
+        assert_eq!(found("🦊"), "U6");
+        assert_eq!(found("-"), "");
     }
 
     #[test]

@@ -174,6 +174,45 @@ test("People — an uncertain search sends nothing, asks once and offers the can
   );
 });
 
+test("People — a name proves nothing while Slack does not list everybody", async (t) => {
+  const f = await start(t, { 1: "octo", 2: "mona" });
+  const byName = {
+    use: [
+      ["people", { name: "Ada Lovelace" }],
+      ["answer", { person: "U10001", proof: "name", reason: "Same name" }],
+    ],
+  };
+  f.mock.partial = true;
+  f.mock.answer = () => ({
+    use: [...byName.use, ["answer", { reason: "The list is incomplete" }]],
+  });
+  f.push(1, "one");
+  let s = await f.ended("one");
+  assert.equal(f.run(s, "one").state, "Skipped");
+  assert.deepEqual(s.contacts, []);
+  const { computer } = f.api();
+  const { used } = computer;
+  assert.deepEqual(
+    used.map((u) => u.failed),
+    [false, true, false],
+  );
+  assert.match(JSON.parse(used[0].text).incomplete, /did not list everybody/);
+  assert.match(used[1].text, /a name proves nothing/);
+
+  // With the whole list it does. The restart forgets the partial one.
+  f.mock.partial = false;
+  await f.restart();
+  f.mock.answer = () => byName;
+  f.push(2, "two");
+  s = await f.ended("two");
+  assert.equal(f.run(s, "two").state, "Done");
+  assert.deepEqual(
+    s.contacts.map((c) => [c.login, c.proof]),
+    [["mona", "name"]],
+  );
+  assert.equal(JSON.parse(computer.used[0].text).incomplete, undefined);
+});
+
 test("People — a link by hand, a failed search, a restart and a bot", async (t) => {
   const f = await start(t, { 1: "octo", 2: "mona", 3: "robot[bot]" });
   // The search does not work. The next message tries it again.

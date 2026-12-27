@@ -2,7 +2,7 @@
 //! If a message needs somebody whom nobody linked yet, the agent chosen for
 //! that looks for them. Until it answers, the message waits.
 use super::{
-    edit::{lists, matches},
+    edit::{alike, lists},
     *,
 };
 use crate::{
@@ -15,7 +15,10 @@ use crate::{
 };
 use reqwest::Client;
 use rusqlite::{Connection, Transaction};
-use std::collections::HashSet;
+use std::{
+    collections::{HashMap, HashSet},
+    time::Instant,
+};
 
 /// `run` is the message that needed the person first, NULL for a link that
 /// somebody made by hand. A refused account is not found again.
@@ -30,6 +33,8 @@ const TABLES: &str = "CREATE TABLE IF NOT EXISTS contacts(
 const TIME: u64 = 900;
 /// How long a message waits for a computer that is not there.
 const ABSENT: i64 = 1800;
+/// How long a computer that is not there is left alone.
+const PAUSE: Duration = Duration::from_secs(5);
 /// Somebody who was not found may join Slack later.
 const AGAIN: i64 = 7 * 86400;
 
@@ -79,6 +84,13 @@ pub(super) fn linked(db: &Connection, account: i64, run: i64) -> Db<Option<Linke
         },
     )
     .optional()
+}
+fn is_linked(db: &Connection, account: i64) -> Db<bool> {
+    db.query_row(
+        "SELECT EXISTS(SELECT 1 FROM contacts WHERE account=?)",
+        [account],
+        |r| r.get(0),
+    )
 }
 /// What the agent found, and for which message.
 struct Found<'a> {
@@ -204,6 +216,19 @@ pub(super) fn missing(
     }
 }
 fn wait(tx: &Transaction<'_>, job: &Job, user: &Value, account: i64) -> Db<bool> {
+    // Somebody may have linked the account since the message looked for it.
+    if is_linked(tx, account)? {
+        tx.execute(
+            "INSERT INTO checks(run,due,deadline) VALUES(?1,unixepoch(),unixepoch()+3600)
+             ON CONFLICT(run) DO UPDATE SET due=excluded.due",
+            [job.id],
+        )?;
+        tx.execute(
+            "UPDATE runs SET state='Waiting',updated=unixepoch() WHERE id=? AND state='Reviewing'",
+            [job.id],
+        )?;
+        return Ok(true);
+    }
     let login = field(user, "login");
     let person = user["type"] != "Bot";
     if !person || Task::People.agent(tx)?.is_none() {
@@ -348,7 +373,9 @@ enum End {
     Wait(String),
 }
 
-fn next(db: &Store, busy: &HashSet<i64>) -> Db<Option<Search>> {
+/// Whoever was tried the longest time ago comes first. So people whose
+/// computer is not there do not keep the others waiting.
+fn next(db: &Store, busy: &HashSet<i64>, tried: &HashMap<i64, Instant>) -> Db<Option<Search>> {
     let db = db.0.lock().unwrap();
     let mut rows = db.prepare_cached(
         "SELECT s.account,s.login,s.run,r.repo,r.number FROM searches s JOIN runs r ON r.id=s.run
@@ -363,17 +390,23 @@ fn next(db: &Store, busy: &HashSet<i64>) -> Db<Option<Search>> {
             number: r.get(4)?,
         })
     })?;
-    for search in all {
-        let search = search?;
-        if !busy.contains(&search.account) {
-            return Ok(Some(search));
-        }
-    }
-    Ok(None)
+    let all = all.collect::<Db<Vec<_>>>()?;
+    Ok(all
+        .into_iter()
+        .filter(|s| {
+            !busy.contains(&s.account) && tried.get(&s.account).is_none_or(|t| t.elapsed() >= PAUSE)
+        })
+        .min_by_key(|s| tried.get(&s.account)))
 }
 fn finish(db: &Store, s: &Search, end: End) -> Db<()> {
     let mut conn = db.0.lock().unwrap();
     let tx = conn.transaction()?;
+    // Somebody may have linked the account in the meantime.
+    if is_linked(&tx, s.account)? {
+        tx.execute("DELETE FROM searches WHERE account=?", [s.account])?;
+        wake(&tx)?;
+        return tx.commit();
+    }
     let (state, detail, candidates) = match end {
         End::Found {
             team,
@@ -381,7 +414,6 @@ fn finish(db: &Store, s: &Search, end: End) -> Db<()> {
             proof,
             reason,
         } => {
-            // Somebody may have linked the account in the meantime.
             let found = Found {
                 run: s.run,
                 proof,
@@ -452,20 +484,26 @@ struct Members {
 }
 /// How many members one call of the tool lists.
 const LISTED: usize = 100;
-async fn members(input: Value) -> Result<String, String> {
+const PARTIAL: &str = "Slack did not list everybody, so a name proves nothing now. Use another proof, or leave person out and give candidates.";
+/// Also returns whether Slack listed everybody.
+async fn members(input: Value) -> Result<(String, bool), String> {
     let Members { name } = serde_json::from_value(input).map_err(|e| e.to_string())?;
     let found = lists(false).await.map_err(|p| p.to_string())??;
     let fitting: Vec<_> = if name.trim().is_empty() {
         found.people.iter().collect()
     } else {
-        matches(&found.people, &name)
+        alike(&found.people, &name)
     };
     let shown: Vec<_> = fitting
         .iter()
         .take(LISTED)
         .map(|p| json!({"id":p.id,"name":p.name,"fullName":p.full}))
         .collect();
-    Ok(json!({"members":shown,"more":fitting.len().saturating_sub(LISTED)}).to_string())
+    let mut result = json!({"members":shown,"more":fitting.len().saturating_sub(LISTED)});
+    if let Some(note) = &found.absent {
+        result["incomplete"] = json!(format!("{note} {PARTIAL}"));
+    }
+    Ok((result.to_string(), found.absent.is_none()))
 }
 
 #[derive(Deserialize)]
@@ -488,6 +526,7 @@ async fn check(
     client: &Client,
     (token, team): (&str, &str),
     refused: &[String],
+    partial: bool,
     input: Value,
 ) -> Result<End, String> {
     let answer: Answer = serde_json::from_value(input).map_err(|e| e.to_string())?;
@@ -519,6 +558,12 @@ async fn check(
         let Some(proof) = answer.proof else {
             return Err("Name the proof, or leave person out and give candidates.".into());
         };
+        if matches!(proof, Proof::Name) {
+            let found = lists(false).await.map_err(|p| p.to_string())??;
+            if partial || found.absent.is_some() {
+                return Err(PARTIAL.into());
+            }
+        }
         known(&member).await?;
         return Ok(End::Found {
             team: team.to_owned(),
@@ -576,7 +621,7 @@ async fn search(db: &Store, client: &Client, s: &Search) -> Result<End, String> 
     db.clear_activity(record)?;
     let mut tools = Tools::open(json!([{
         "name":"people",
-        "description":"Lists active members of the Slack workspace with their IDs. With a name, only those whose name has every word of it. Without one, everybody.",
+        "description":"Lists active members of the Slack workspace with their IDs. With a name, only those whose name has every word of it. Without one, everybody. If the result has incomplete, some members are missing from it.",
         "inputSchema":{"type":"object","additionalProperties":false,"properties":{"name":{"type":"string"}}}
     },{
         "name":"answer",
@@ -601,6 +646,8 @@ async fn search(db: &Store, client: &Client, s: &Search) -> Result<End, String> 
     });
     let mut work = std::pin::pin!(work);
     let mut end = None;
+    // The agent saw a list without everybody.
+    let mut partial = false;
     loop {
         tokio::select! {
             done = &mut work => return match (done, end) {
@@ -612,9 +659,12 @@ async fn search(db: &Store, client: &Client, s: &Search) -> Result<End, String> 
             call = tools.next() => {
                 let input = call.input.clone();
                 let result = if call.name == "people" {
-                    members(input).await
+                    members(input).await.map(|(text, complete)| {
+                        partial = !complete;
+                        text
+                    })
                 } else {
-                    check(db, client, (&token, &team), &refused, input).await.map(|checked| {
+                    check(db, client, (&token, &team), &refused, partial, input).await.map(|checked| {
                         end = Some(checked);
                         "Accepted. Finish now.".to_owned()
                     })
@@ -641,17 +691,23 @@ pub(crate) async fn work(db: Store) {
     // Dropping it at the end stops the agents. A restart begins again.
     let mut working = tokio::task::JoinSet::new();
     let mut busy = HashSet::new();
+    let mut tried = HashMap::new();
     while !crate::draining() {
         while let Some(done) = working.try_join_next() {
             match done {
-                Ok(account) => {
+                Ok((account, absent)) => {
                     busy.remove(&account);
+                    if absent {
+                        tried.insert(account, Instant::now());
+                    } else {
+                        tried.remove(&account);
+                    }
                 }
                 Err(_) => return,
             }
         }
         while working.len() < 3 {
-            match next(&db, &busy) {
+            match next(&db, &busy, &tried) {
                 Ok(Some(s)) => {
                     busy.insert(s.account);
                     let (db, client) = (db.clone(), client.clone());
@@ -662,11 +718,7 @@ pub(crate) async fn work(db: Store) {
                         if finish(&db, &s, end).is_err() {
                             eprintln!("Cannot save who a GitHub user is in Slack")
                         }
-                        // Do not ask an absent computer again at once.
-                        if absent {
-                            tokio::time::sleep(Duration::from_secs(5)).await;
-                        }
-                        s.account
+                        (s.account, absent)
                     });
                 }
                 Ok(None) => break,
@@ -732,4 +784,103 @@ pub async fn again(
     )?;
     tx.commit()?;
     Ok(StatusCode::NO_CONTENT)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// The run of each search has the same number as the account.
+    fn store(accounts: i64) -> Store {
+        let store = Store::init(Connection::open_in_memory().unwrap()).unwrap();
+        let db = store.0.lock().unwrap();
+        db.execute_batch(
+            "INSERT INTO projects(repo) VALUES('org/a');
+             INSERT INTO agents VALUES('a','Finder',1,'{\"provider\":\"claude\",\"model\":\"default\",\"expertise\":\"\"}');",
+        )
+        .unwrap();
+        assert!(Task::People.assign(&db, Some("a")).unwrap());
+        for n in 1..=accounts {
+            db.execute(
+                "INSERT INTO runs(id,repo,number,request,state) VALUES(?1,'org/a',?1,'r'||?1,'Reviewing')",
+                [n],
+            )
+            .unwrap();
+        }
+        drop(db);
+        store
+    }
+    fn message(run: i64) -> Job {
+        Job {
+            id: run,
+            repo: "org/a".into(),
+            number: run,
+        }
+    }
+    fn missing(store: &Store, run: i64) {
+        let user = json!({"login":format!("user{run}"),"type":"User"});
+        let waits = super::missing(store, &message(run), &user, run);
+        assert_eq!(waits.unwrap_err().0, "waiting");
+    }
+    fn count(store: &Store, sql: &str) -> i64 {
+        let db = store.0.lock().unwrap();
+        db.query_row(sql, [], |r| r.get(0)).unwrap()
+    }
+    fn link(store: &Store, account: i64) {
+        let sql = "INSERT INTO contacts(account,login,team,member) VALUES(?1,'user'||?1,'T1','U1')";
+        store.0.lock().unwrap().execute(sql, [account]).unwrap();
+    }
+
+    #[test]
+    fn people_without_a_computer_do_not_keep_the_others_waiting() {
+        let store = store(4);
+        (1..=4).for_each(|n| missing(&store, n));
+        let (mut busy, mut tried) = (HashSet::new(), HashMap::new());
+        for n in 1..=3 {
+            let s = next(&store, &busy, &tried).unwrap().unwrap();
+            assert_eq!(s.account, n);
+            finish(&store, &s, End::Wait("Not connected.".into())).unwrap();
+            // Tried so long ago that they are due again.
+            tried.insert(n, Instant::now() - PAUSE * (5 - n as u32));
+        }
+        let after = |busy: &HashSet<i64>, tried: &HashMap<i64, Instant>| {
+            next(&store, busy, tried).unwrap().map(|s| s.account)
+        };
+        assert_eq!(after(&busy, &tried), Some(4));
+        busy.insert(4);
+        assert_eq!(after(&busy, &tried), Some(1));
+        tried.insert(1, Instant::now());
+        assert_eq!(after(&busy, &tried), Some(2));
+        busy.extend([2, 3]);
+        assert_eq!(after(&busy, &tried), None);
+    }
+
+    #[test]
+    fn a_link_made_in_the_meantime_ends_the_search() {
+        let store = store(2);
+        // The link came before the message could wait. Nobody looks.
+        link(&store, 1);
+        missing(&store, 1);
+        assert_eq!(count(&store, "SELECT count(*) FROM searches"), 0);
+        let due = "SELECT count(*) FROM checks JOIN runs ON id=run
+                   WHERE state='Waiting' AND due<=unixepoch()";
+        assert_eq!(count(&store, due), 1);
+
+        // It came while the agent looked, and its answer changes nothing.
+        missing(&store, 2);
+        link(&store, 2);
+        let none = (HashSet::new(), HashMap::new());
+        let s = next(&store, &none.0, &none.1).unwrap().unwrap();
+        let end = End::Found {
+            team: "T1".into(),
+            member: "U2".into(),
+            proof: Proof::Email,
+            reason: "Same address.".into(),
+        };
+        finish(&store, &s, end).unwrap();
+        assert!(next(&store, &none.0, &none.1).unwrap().is_none());
+        assert_eq!(count(&store, "SELECT count(*) FROM searches"), 0);
+        let kept = "SELECT count(*) FROM contacts WHERE account=2 AND member='U1'";
+        assert_eq!(count(&store, kept), 1);
+    }
 }
