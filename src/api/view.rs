@@ -217,6 +217,12 @@ const ADMIN: &[(&str, &str)] = &[
 ];
 
 const PROJECTS: &str = "SELECT repo,enabled,seeded,error,
+    EXISTS(SELECT 1 FROM always_accept a WHERE a.repo=projects.repo) AS alwaysAccept,
+    (SELECT json_group_array(a.step) FROM always_approve a WHERE a.repo=projects.repo AND EXISTS(
+        SELECT 1 FROM workflows w JOIN json_each(w.body,'$.steps') s WHERE w.repo=a.repo
+        AND w.version=(SELECT max(version) FROM workflows WHERE repo=a.repo)
+        AND json_extract(s.value,'$.id')=a.step AND json_extract(s.value,'$.type')='approval'
+        AND coalesce(json_extract(s.value,'$.instructions'),'')=a.question)) AS alwaysApprove,
     (SELECT name FROM project_names WHERE repo=projects.repo) AS name,
     (SELECT name FROM default_branches WHERE repo=projects.repo) AS branch,
     coalesce((SELECT max(version) FROM workflows WHERE repo=projects.repo),0) AS workflow,

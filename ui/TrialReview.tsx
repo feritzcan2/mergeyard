@@ -26,7 +26,7 @@ export function TrialReview({
   current: Held;
   runs: Held[];
   busy: boolean;
-  accept: (runs: Held[]) => void;
+  accept: (runs: Held[], always?: boolean) => void;
   cancel: () => void;
   open: (id: number) => void;
 }) {
@@ -45,6 +45,7 @@ export function TrialReview({
   // A new result arriving while the checkbox is selected needs a new opt-in.
   const signature = same.map((r) => r.id).join(",");
   const grouped = !!signature && include === signature;
+  const chosen = grouped ? [current, ...same] : [current];
   const condition = current.stepType === "condition";
   const action = condition
     ? "Approve and recheck"
@@ -69,7 +70,8 @@ export function TrialReview({
       </p>
       <p>
         Future runs of this step with the same settings will continue
-        automatically.
+        automatically. <b>Always accept</b> also stops asking for every other
+        step of {current.repo}. Change it back in Projects.
       </p>
       {same.length > 0 && (
         <>
@@ -98,10 +100,13 @@ export function TrialReview({
         <button
           className="primary"
           disabled={busy}
-          onClick={() => accept(grouped ? [current, ...same] : [current])}
+          onClick={() => accept(chosen)}
         >
           {action}
           {grouped ? " (" + (same.length + 1) + ")" : ""}
+        </button>
+        <button disabled={busy} onClick={() => accept(chosen, true)}>
+          Always accept
         </button>
         <button disabled={busy} onClick={cancel}>
           Stop this run

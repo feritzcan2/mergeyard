@@ -174,3 +174,120 @@ test("P21 — a matching in-flight calculation may reuse the approval, a closed 
       ).length === 2,
   );
 });
+
+test("always accept covers changed settings and new steps until it is turned off", async (t) => {
+  const { heads, calls, wait, snapshot, post, repo, step, gate, sql } =
+    await firstTrial(t);
+  const always = async () => (await snapshot()).projects[0].alwaysAccept;
+  const save = (version, instructions) =>
+    post("workflows", {
+      repo,
+      version,
+      flow: { entry: step.id, steps: [{ ...step, instructions }, gate] },
+    });
+  const settled = (name, state) =>
+    wait((s) => s.runs[0]?.sha === commit(name) && s.runs[0].state === state);
+  heads.set(1, "one");
+  const held = (await settled("one", "Trial ready")).runs[0];
+  assert.equal(await always(), 0);
+  // An acceptance that fails grants nothing.
+  const accept = (sha) =>
+    post("runs/" + held.id + "/accept-trial", { sha, always: true });
+  assert.equal(await accept("different"), 409);
+  assert.equal(await always(), 0);
+  assert.equal(await accept(held.sha), 204);
+  await settled("one", "Awaiting approval");
+  assert.equal(await always(), 1);
+
+  assert.equal(await save(1, "Something new"), 204);
+  heads.set(1, "two");
+  await settled("two", "Awaiting approval");
+  assert.equal(calls.length, 2);
+  assert.equal(sql("select count(*) from first_trials"), "1");
+
+  const choose = (body) => post("projects/first-results", body);
+  assert.equal(await choose({ repo: "org/unknown", always: true }), 409);
+  assert.equal(await choose({ repo, always: false }), 204);
+  assert.equal(await always(), 0);
+  assert.equal(await save(2, "Something else"), 204);
+  heads.set(1, "three");
+  await settled("three", "Trial ready");
+  // Turning it on in the settings leaves the waiting result to a person.
+  assert.equal(await choose({ repo, always: true }), 204);
+  assert.equal((await snapshot()).runs[0].state, "Trial ready");
+});
+
+test("always approve covers one approval step until its question changes", async (t) => {
+  const { heads, wait, snapshot, post, repo, step, gate, accept } =
+    await firstTrial(t);
+  const ask = (id, more) => ({ ...gate, id, name: id, ...more });
+  const save = (version, question) =>
+    post("workflows", {
+      repo,
+      version,
+      flow: {
+        entry: step.id,
+        steps: [
+          { ...step, no: "fork" },
+          {
+            id: "fork",
+            name: "Both",
+            type: "parallel",
+            branches: ["a", "b"],
+            join: "last",
+          },
+          ask("a"),
+          ask("b", { instructions: question }),
+          ask("last"),
+        ],
+      },
+    });
+  // The steps that wait for a person at a commit.
+  const waiting = async (name, expected) => {
+    const s = await wait(
+      (s) =>
+        s.runs
+          .filter(
+            (r) => r.sha === commit(name) && r.state === "Awaiting approval",
+          )
+          .map((r) => r.step)
+          .sort()
+          .join() === expected.join(),
+    );
+    return s.runs.filter(
+      (r) => r.sha === commit(name) && r.state === "Awaiting approval",
+    );
+  };
+  const answer = (run, more) =>
+    post("runs/" + run.id + "/answer", { sha: run.sha, yes: true, ...more });
+  const always = async () =>
+    JSON.parse((await snapshot()).projects[0].alwaysApprove).sort();
+  assert.equal(await save(1, "Is b fine?"), 204);
+  heads.set(1, "one");
+  const held = (await wait((s) => s.runs[0]?.state === "Trial ready")).runs[0];
+  assert.equal(await accept(held), 204);
+  for (const run of await waiting("one", ["a", "b"]))
+    assert.equal(await answer(run, { always: true }), 204);
+  const [last] = await waiting("one", ["last"]);
+  // Declining never turns it on.
+  assert.equal(await answer(last, { yes: false, always: true }), 204);
+  assert.deepEqual(await always(), ["a", "b"]);
+
+  // Both branches finish at once, and their join starts exactly once.
+  heads.set(1, "two");
+  await waiting("two", ["last"]);
+  const runs = (await snapshot()).runs.filter((r) => r.sha === commit("two"));
+  assert.equal(runs.length, 5);
+  const a = runs.find((r) => r.step === "a");
+  assert.deepEqual([a.state, a.answer], ["Done", 1]);
+  assert.match(a.result, /Always approved/);
+
+  assert.equal(await save(2, "Is b still fine?"), 204);
+  assert.deepEqual(await always(), ["a"]);
+  heads.set(1, "three");
+  await waiting("three", ["b"]);
+  assert.equal(await post("projects/ask-again", { repo, step: "a" }), 204);
+  assert.deepEqual(await always(), []);
+  heads.set(1, "four");
+  await waiting("four", ["a", "b"]);
+});

@@ -112,15 +112,14 @@ test("P06 — pinned helper, immediate idempotent entry, cancellation and standa
   assert.equal(s.projects[0].workflow, 2);
 
   pause = true;
-  const retry = await post("assignments", { ...a, key: "restart-task" }, 200);
+  await post("assignments", { ...a, key: "restart-task" }, 200);
   await wait(() => calls.length === 3);
+  pause = false;
   api = await api.restart();
   cookie = (await api.post("/api/v1/pair", { code: api.code })).headers
     .get("set-cookie")
     .split(";")[0];
-  await wait((s) => s.runs[0].state === "Interrupted");
-  pause = false;
-  await post("runs/" + retry + "/decision", { decision: "retry-assignment" });
+  // The task starts again without anybody asking for it.
   const result = await wait((s) => s.runs[0].state === "Done");
   assert.match(result.runs[0].result, /Answer/);
   assert.equal(calls.length, 4);

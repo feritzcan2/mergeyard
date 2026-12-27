@@ -22,6 +22,18 @@ function watching(p: Project) {
   return "Runs on new commits";
 }
 
+/** The approval steps that go on without asking anyone. */
+function alwaysApproved(p: Project): { id: string; name: string }[] {
+  try {
+    const ids: string[] = JSON.parse(p.alwaysApprove);
+    return JSON.parse(p.graph ?? "{}").steps.filter((s: { id: string }) =>
+      ids.includes(s.id),
+    );
+  } catch {
+    return [];
+  }
+}
+
 /** The computer of a project, and why its jobs cannot run there now. */
 function place(snapshot: Snapshot, p?: Project) {
   const computer = computerOf(snapshot, p?.computer);
@@ -216,6 +228,45 @@ export function ProjectDetail({
         send={send}
         showFlow={showFlow}
       >
+        <Field label="First results">
+          <select
+            aria-label={"First results for " + p.repo}
+            title="Whether the workflow waits for you when a step with new settings has its first result"
+            disabled={busy}
+            value={p.alwaysAccept ? "always" : "review"}
+            onChange={(e) =>
+              void send(
+                "projects/first-results",
+                { repo: p.repo, always: e.target.value === "always" },
+                () => {},
+              )
+            }
+          >
+            <option value="review">Wait for review</option>
+            <option value="always">Always accept</option>
+          </select>
+        </Field>
+        {alwaysApproved(p).map((step) => (
+          <div className="field" key={step.id}>
+            <span>Always approved</span>
+            <div>
+              <output>{step.name}</output>
+              <button
+                aria-label={"Ask again about " + step.name}
+                disabled={busy}
+                onClick={() =>
+                  void send(
+                    "projects/ask-again",
+                    { repo: p.repo, step: step.id },
+                    () => {},
+                  )
+                }
+              >
+                Ask again
+              </button>
+            </div>
+          </div>
+        ))}
         <SkippedAuthors key={p.revision} project={p} busy={busy} send={send} />
       </Automation>
       <Settings title="GitHub">

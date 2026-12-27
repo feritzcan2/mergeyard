@@ -683,7 +683,7 @@ pub fn workflow_change(
         let thread = flow.serves_requests(&s.id);
         if workflow::trials::requires_trial(s, true, thread) {
             let digest = workflow::trials::digest(s, flow);
-            if !tx.query_row("SELECT EXISTS(SELECT 1 FROM first_trials WHERE repo=? AND digest=? AND accepted IS NOT NULL)",params![repo,digest],|r|r.get::<_,bool>(0))? {
+            if !workflow::trials::settled(tx, repo, &digest)? {
                 project.trials.push(s.name.clone());
             }
         }

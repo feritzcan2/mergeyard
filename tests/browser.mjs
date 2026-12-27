@@ -906,7 +906,18 @@ test("Workflow map · separate triggers, live attempts and assistant-only change
   await opened.getByText("10 changes").waitFor();
   await opened.getByText("7 passed").waitFor();
   await opened.getByText("1 retrying").waitFor();
-  await opened.getByText("PR #88 · Attempt 2").waitFor();
+  // A running PR links to GitHub, and its card stays closed.
+  const pull = opened.getByRole("link", { name: "PR #88 · Attempt 2" });
+  assert.match(
+    await pull.getAttribute("href"),
+    /^https:\/\/github\.com\/[^/]+\/[^/]+\/pull\/88$/,
+  );
+  await page
+    .context()
+    .route("https://github.com/**", (r) => r.fulfill({ body: "ok" }));
+  const [tab] = await Promise.all([page.waitForEvent("popup"), pull.click()]);
+  await tab.close();
+  assert.equal(await canvas.locator(".line-card.selected").count(), 0);
   await merged.getByText("6 changes").waitFor();
   await merged.getByText("5 passed").waitFor();
   await canvas.getByText("2 running", { exact: true }).waitFor();

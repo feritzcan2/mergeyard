@@ -159,6 +159,10 @@ export type Snapshot = Intake & {
     excluded?: string;
     error: string | null;
     seeded: number;
+    /** Whether first results go on without a review. */
+    alwaysAccept: number;
+    /** The IDs of the approval steps that nobody is asked about, as JSON. */
+    alwaysApprove: string;
     /** The chosen computer, only for administrators. */
     computer?: string | null;
     /** The repository's default branch, once GitHub named it. */
@@ -654,7 +658,10 @@ function Workspace({
       if (place?.el?.isConnected) place.el.focus({ preventScroll: true });
     });
   }
-  async function acceptResults(held: { id: number; sha: string | null }[]) {
+  async function acceptResults(
+    held: { id: number; sha: string | null }[],
+    always = false,
+  ) {
     if (busy) return;
     wait(true);
     setError("");
@@ -664,7 +671,7 @@ function Workspace({
         const res = await fetch("/api/v1/runs/" + run.id + "/accept-trial", {
           method: "POST",
           headers: { "Content-Type": "application/json" },
-          body: JSON.stringify({ sha: run.sha }),
+          body: JSON.stringify({ sha: run.sha, always }),
           signal,
         });
         if (res.status === 401) {

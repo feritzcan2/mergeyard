@@ -317,6 +317,11 @@ where
             "/api/v1/runs/{id}/accept-trial",
             post(workflow::trials::accept),
         )
+        .route(
+            "/api/v1/projects/first-results",
+            post(workflow::trials::choose),
+        )
+        .route("/api/v1/projects/ask-again", post(workflow::ask_again))
         .route("/api/v1/workflows", post(workflow::save))
         .route("/api/v1/workflows/preview", post(workflow::prompt::preview))
         .route("/api/v1/projects", post(projects::save))

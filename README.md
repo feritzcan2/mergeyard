@@ -65,7 +65,7 @@ The credential reaches every process of the job as `GH_TOKEN` and `GITHUB_TOKEN`
 
 Without write access a coding step is a dry run: the agent is told that nothing can be published, and the step answers No. A trial of a coding step is always one.
 
-If a computer goes offline, its running jobs stop as interrupted and new ones wait. **Remove** under **Computers** ends its access at once.
+If a computer goes offline, its running jobs stop as interrupted and new ones wait. If the server restarts, the jobs that were running start again from the beginning of their step. **Remove** under **Computers** ends its access at once.
 
 A project with one connected computer uses it automatically. With several, choose one in the project's settings.
 
@@ -106,7 +106,9 @@ Then set up the rest:
 
 4. To test one step, select it in the workflow and choose **Try this step**, or ask Assistant. You choose an open PR. This trial never publishes on GitHub, sends no Slack message and never advances the workflow. A coding step in it is a dry run. To run the whole workflow, choose **Run workflow** on the workflow page and an open PR. This is a real run, the same as automation starts for a new commit: agents push, open draft PRs and post reviews, and Slack messages are sent. It needs automation to be on, and only one run at a time works on a PR. Commands run repository code on the connected computer. Use trusted repositories only.
 5. Automation is on by default. It starts when the first workflow of a project is saved. The first successful scan records current PR commits without launching jobs. The same applies after automation resumes. New commits trigger the saved workflow. To save a workflow without starting it, choose **Manual** under **New commits** in Projects before, or ask Assistant to keep the project manual. You stop and start automation in the same place.
-6. Once automation is on, every coding step can write to the repository, and reviews appear on GitHub as soon as the agent posts them. To test single steps first, keep the project manual, because the trial of a step never writes to GitHub. Writing requires the GitHub App or a separate GitHub write token. Only one installation should run automation for a repository. The first result of a step with new settings still waits for you before the workflow goes on. It does not hold back what the agent already published. A report in a Slack thread is held.
+6. Once automation is on, every coding step can write to the repository, and reviews appear on GitHub as soon as the agent posts them. To test single steps first, keep the project manual, because the trial of a step never writes to GitHub. Writing requires the GitHub App or a separate GitHub write token. Only one installation should run automation for a repository. The first result of a step with new settings still waits for you before the workflow goes on. It does not hold back what the agent already published. A report in a Slack thread is held. **Always accept** on the run page accepts the result and turns this review off for the whole project, so later messages and reports are sent without it. Results that already wait still need your answer. To turn the review on again, set **First results** to **Wait for review** in Projects.
+
+   An approval step has **Always approve** next to its answers. It approves the step in every later run without asking anyone, also in Slack, and whatever follows Yes starts by itself. The step asks again when its question changes, or after **Ask again** in Projects.
 
    Earlier versions had a separate switch for publication. An update turns automation off in every project that ran with publication off, so that nothing starts to write by itself. Start automation there again when the agents may write. An update never starts automation: a project that already has a workflow keeps its setting.
 

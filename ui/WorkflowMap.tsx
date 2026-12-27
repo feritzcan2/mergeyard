@@ -1,4 +1,5 @@
 import {
+  Fragment,
   useId,
   useState,
   type CSSProperties,
@@ -231,6 +232,8 @@ const asks = (r: MapRun) =>
   r.state === "Trial ready" || r.state === "Awaiting approval";
 const blocked = (r: MapRun) =>
   ["Blocked", "Interrupted", "Uncertain", "Failed"].includes(r.state);
+// Nothing is wrong with this work. It only has to start again.
+const interrupted = (r: MapRun) => r.state === "Interrupted";
 type Attempt = MapRun & { attempt: number };
 function Activity({
   runs,
@@ -274,7 +277,12 @@ function Activity({
       step.type === "notify" ? "live" : "",
     ],
     [runs.filter(asks).length, "need review", "waiting"],
-    [runs.filter(blocked).length, "blocked", "bad"],
+    [runs.filter(interrupted).length, "interrupted", "bad"],
+    [
+      runs.filter((r) => blocked(r) && !interrupted(r)).length,
+      "blocked",
+      "bad",
+    ],
   ] as const;
   return (
     <>
@@ -301,16 +309,37 @@ function Activity({
       {active.length > 0 && (
         <span className="line-live">
           <i className="live-dot" />
-          {active
-            .slice(0, 3)
-            .map(
-              (r) =>
+          <span>
+            {active.slice(0, 3).map((r, i) => {
+              const text =
                 (step.type === "read" ? "Reviewing " : "") +
                 subject(r.number) +
-                (r.attempt > 1 ? " · Attempt " + r.attempt : ""),
-            )
-            .join(", ")}
-          {active.length > 3 ? " +" + (active.length - 3) : ""}
+                (r.attempt > 1 ? " · Attempt " + r.attempt : "");
+              return (
+                <Fragment key={r.id}>
+                  {i > 0 && ", "}
+                  {r.repo && r.number > 0 ? (
+                    <a
+                      href={
+                        "https://github.com/" + r.repo + "/pull/" + r.number
+                      }
+                      target="_blank"
+                      rel="noreferrer"
+                      // A drag that starts here moves the board.
+                      draggable={false}
+                      // The card behind it stays as it is.
+                      onClick={(e) => e.stopPropagation()}
+                    >
+                      {text}
+                    </a>
+                  ) : (
+                    text
+                  )}
+                </Fragment>
+              );
+            })}
+            {active.length > 3 ? " +" + (active.length - 3) : ""}
+          </span>
         </span>
       )}
     </>
@@ -475,7 +504,10 @@ export function WorkflowMap({
       choose(id);
       const ref = document.getElementById(cardId(id));
       ref?.focus({ preventScroll: true });
-      ref?.scrollIntoView({ block: "nearest", inline: "center" });
+      ref?.parentElement?.scrollIntoView({
+        block: "nearest",
+        inline: "center",
+      });
     }
     const label = subflow
       ? "Subflow map · " + subflow
@@ -601,16 +633,22 @@ export function WorkflowMap({
         >
           {!localEntry && <span className="line-tip" aria-hidden="true" />}
           <div className="line-main">
-            <button
-              type="button"
+            {/* The whole card takes the click. Its title is the button for the
+                keyboard, because a button cannot hold the links to the PRs. */}
+            <div
               className={"line-card " + state + (selected ? " selected" : "")}
-              aria-label={"Step " + (index + 1) + ": " + s.name}
-              id={cardId(s.id)}
-              aria-expanded={selected}
-              aria-describedby={mapId + "-info-" + lane + "-" + s.id}
               onClick={() => (selected ? select(undefined) : choose(s.id))}
             >
-              <span className="line-title">{s.name}</span>
+              <button
+                type="button"
+                className="line-title"
+                aria-label={"Step " + (index + 1) + ": " + s.name}
+                id={cardId(s.id)}
+                aria-expanded={selected}
+                aria-describedby={mapId + "-info-" + lane + "-" + s.id}
+              >
+                {s.name}
+              </button>
               <span
                 className="line-content"
                 id={mapId + "-info-" + lane + "-" + s.id}
@@ -687,7 +725,7 @@ export function WorkflowMap({
                   </span>
                 )}
               </span>
-            </button>
+            </div>
             {!parallel &&
               !join &&
               ((loops && !terminal) || (!s.yes && (!terminal || single))) && (

@@ -2,7 +2,7 @@
 // Clients can select an identity, but never supply its model or permissions.
 use super::{Step, StepKind, decode, subflows};
 use crate::{agents::Agent, changes::Problem};
-use rusqlite::{OptionalExtension, Transaction, params};
+use rusqlite::{OptionalExtension, Transaction};
 use serde::{Deserialize, Serialize};
 
 #[derive(Debug, Clone, Deserialize, Serialize)]
@@ -152,12 +152,9 @@ pub(crate) fn propagate(
             changed.steps.push(step.name.clone());
             let key = super::trials::digest(step, &flow);
             let previous_key = old.map(|s| super::trials::digest(s, &previous));
-            if super::trials::requires_trial(step,false,false)
+            if super::trials::requires_trial(step, false, false)
                 && previous_key.as_ref() != Some(&key)
-                && !tx.query_row(
-                    "SELECT EXISTS(SELECT 1 FROM first_trials WHERE repo=? AND digest=? AND accepted IS NOT NULL)",
-                    params![repo, key], |r| r.get::<_, bool>(0),
-                )?
+                && !super::trials::settled(tx, &repo, &key)?
             {
                 changed.trials.push(step.name.clone());
             }

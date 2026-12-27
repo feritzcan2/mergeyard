@@ -466,7 +466,7 @@ impl Turn<'_> {
                 None,
             )
             .map_err(Problem::conflict)?;
-        let (schema, views) = tools(&on);
+        let (schema, views) = tools(&on, scope.repo != WORKSPACE);
         let mut tools = Tools::open(schema);
         let system = INSTRUCTIONS.trim_end().to_owned()
             + &integrations::instructions(&on, draft.or(saved.as_ref()));
@@ -598,12 +598,16 @@ impl Turn<'_> {
 const TIME: u64 = 1500;
 const PARTIAL: &str = "You only received part of the workflow or draft because it is too long. Do not replace the whole workflow. Edit specific steps instead.";
 /// The tools of a turn and the views that its tool read has.
-fn tools(on: &[Integration]) -> (Value, Vec<Value>) {
+fn tools(on: &[Integration], project: bool) -> (Value, Vec<Value>) {
     let mut tools: Value = serde_json::from_str(include_str!("tools.json")).expect("valid tools");
     let views = tools
         .pointer_mut("/0/inputSchema/properties/view/enum")
         .and_then(Value::as_array_mut)
         .expect("valid tools");
+    if project {
+        // Only the workspace lists the projects.
+        views.retain(|v| v != "projects");
+    }
     for view in on.iter().flat_map(|i| i.views()) {
         // Several integrations can share one view, such as the requests.
         if !views.iter().any(|v| v == view) {

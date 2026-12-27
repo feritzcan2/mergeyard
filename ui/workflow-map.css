@@ -412,12 +412,25 @@
   outline: 2px solid var(--blue);
   outline-offset: 2px;
 }
-.wfMap .line-card:focus-visible {
+.wfMap .line-card:has(> .line-title:focus-visible) {
   outline: 2px solid var(--blue);
   outline-offset: 2px;
 }
 .wfMap .line-title {
   display: block;
+  width: 100%;
+  min-height: 0;
+  margin: 0;
+  padding: 0;
+  border: 0;
+  border-radius: 0;
+  outline: none;
+  background: none;
+  font: inherit;
+  text-align: left;
+  white-space: normal;
+  overflow-wrap: anywhere;
+  cursor: pointer;
   font-size: 13px;
   font-weight: 600;
   line-height: 20px;
@@ -569,6 +582,19 @@
   gap: 6px;
   margin-top: 6px;
   color: var(--fg);
+}
+.wfMap .line-live a {
+  color: inherit;
+  text-decoration: underline;
+  text-decoration-color: var(--edge-strong);
+  text-underline-offset: 3px;
+}
+.wfMap .line-live a:hover {
+  text-decoration-color: currentColor;
+}
+.wfMap .line-live a:focus-visible {
+  outline: 2px solid var(--blue);
+  outline-offset: 2px;
 }
 .wfMap .live-dot {
   flex: none;

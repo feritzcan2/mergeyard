@@ -804,6 +804,7 @@ fn bind(
             "UPDATE runs SET state='Awaiting approval',result=? WHERE id=?",
             params![step.instructions, id],
         )?;
+        return approve_always(tx, id, step);
     }
     if matches!(
         step.kind,
@@ -812,6 +813,53 @@ fn bind(
         tx.execute("INSERT INTO commands(run,setup) VALUES(?,0)", [id])?;
     }
     Ok(())
+}
+/// Goes on with Yes where an administrator chose that for this question. The
+/// trial of a single step has no chain and still asks.
+fn approve_always(tx: &Transaction<'_>, id: i64, step: &Step) -> rusqlite::Result<()> {
+    if tx.execute(
+        "INSERT INTO approvals(run,device,sha,answer)
+         SELECT r.id,'always:'||a.device,r.sha,1 FROM runs r JOIN always_approve a ON a.repo=r.repo
+         WHERE r.id=? AND a.step=? AND a.question=? AND r.sha IS NOT NULL
+           AND (EXISTS(SELECT 1 FROM automatic WHERE run=r.id)
+                OR EXISTS(SELECT 1 FROM manual_chains WHERE run=r.id))",
+        params![id, step.id, step.instructions],
+    )? == 0
+    {
+        return Ok(());
+    }
+    tx.execute(
+        "UPDATE runs SET state='Done',updated=unixepoch(),result=trim(result||char(10)||'Always approved. Nobody was asked.',char(10)) WHERE id=?",
+        [id],
+    )?;
+    let job = tx.query_row("SELECT repo,number FROM runs WHERE id=?", [id], |r| {
+        Ok(Job {
+            id,
+            repo: r.get(0)?,
+            number: r.get(1)?,
+        })
+    })?;
+    advance(tx, &job, true)
+}
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct AskAgain {
+    repo: String,
+    step: String,
+}
+/// Takes back that a step is always approved.
+pub async fn ask_again(
+    State(app): State<App>,
+    axum::Extension(actor): axum::Extension<crate::Access>,
+    Json(input): Json<AskAgain>,
+) -> changes::Result<StatusCode> {
+    let db = app.db.0.lock().unwrap();
+    changes::verify_admin(&db, &actor.device)?;
+    db.execute(
+        "DELETE FROM always_approve WHERE repo=? AND step=?",
+        params![input.repo, input.step],
+    )?;
+    Ok(StatusCode::NO_CONTENT)
 }
 pub fn sync_trigger(tx: &Transaction<'_>, repo: &str) -> rusqlite::Result<()> {
     let branches=tx.query_row("SELECT body FROM workflows JOIN policies USING(repo) WHERE repo=? AND enabled ORDER BY workflows.version DESC LIMIT 1",[repo],|r|r.get::<_,String>(0))
@@ -961,6 +1009,9 @@ fn enqueue(
 pub struct Answer {
     sha: String,
     yes: bool,
+    /// Also approve the step in every later run.
+    #[serde(default)]
+    always: bool,
 }
 pub async fn answer(
     State(app): State<App>,
@@ -968,7 +1019,7 @@ pub async fn answer(
     axum::Extension(actor): axum::Extension<crate::Access>,
     Json(input): Json<Answer>,
 ) -> StatusCode {
-    match record_answer(&app.db, id, &actor.device, input, false).await {
+    match record_answer(&app.db, id, &actor.device, input, None).await {
         Ok(status) => status,
         Err(_) => StatusCode::INTERNAL_SERVER_ERROR,
     }
@@ -991,8 +1042,9 @@ async fn record_answer(
     id: i64,
     device: &str,
     input: Answer,
-    trial: bool,
+    grant: Option<trials::Grant>,
 ) -> rusqlite::Result<StatusCode> {
+    let trial = grant.is_some();
     let state = if trial {
         "Trial ready"
     } else {
@@ -1049,8 +1101,8 @@ async fn record_answer(
         AND (EXISTS(SELECT 1 FROM automatic a JOIN policies p ON p.repo=runs.repo WHERE a.run=runs.id AND p.enabled AND p.version=a.version)
              OR (?4=0 AND EXISTS(SELECT 1 FROM manual_chains WHERE run=?1 AND device=?3)))",
         params![id,state,device,trial])?!=1{return Ok(StatusCode::CONFLICT)}
-    if trial {
-        let promoted = trials::promote(&tx, &job, device, &pr)?;
+    if let Some(grant) = grant {
+        let promoted = trials::promote(&tx, &job, device, &pr, grant)?;
         tx.commit()?;
         return Ok(if promoted {
             StatusCode::NO_CONTENT
@@ -1062,6 +1114,14 @@ async fn record_answer(
         "INSERT INTO approvals(run,device,sha,answer) VALUES(?,?,?,?)",
         params![id, device, input.sha, input.yes],
     )?;
+    // Before the next step starts, because the workflow can come back here.
+    if input.yes && input.always {
+        let step = Store::step_in(&tx, id)?.ok_or(rusqlite::Error::InvalidQuery)?;
+        tx.execute(
+            "INSERT OR REPLACE INTO always_approve(repo,step,question,device) VALUES(?,?,?,?)",
+            params![job.repo, step.id, step.instructions, device],
+        )?;
+    }
     advance(&tx, &job, input.yes)?;
     tx.commit()?;
     Ok(StatusCode::NO_CONTENT)
