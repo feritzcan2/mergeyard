@@ -1,4 +1,5 @@
 import { useEffect, useRef, useState } from "react";
+import { span } from "./RunChain";
 import "./activity.css";
 
 export type Entry = {
@@ -11,10 +12,7 @@ export type Entry = {
   finished: number | null;
 };
 function took(entry: Entry) {
-  const seconds = (entry.finished ?? Date.now() / 1000) - entry.created;
-  return seconds < 60
-    ? Math.max(0, Math.round(seconds)) + " s"
-    : Math.floor(seconds / 60) + " min";
+  return span((entry.finished ?? Date.now() / 1000) - entry.created);
 }
 /** What a coding agent did. Follows the job while it is active. */
 export function Activity({ id, active }: { id: number; active: boolean }) {

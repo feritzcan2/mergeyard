@@ -121,6 +121,36 @@ test("incremental reads keep two tabs current through SSE, mutations and tab han
   assert.equal(snapshots(), 2);
 });
 
+test("the list and the page of a run say how long it worked, and count on while it works", async (t) => {
+  const { tab, sql } = await setup(t);
+  sql("INSERT INTO run_work(run,worked) VALUES(206,75),(205,3725)");
+  const page = await tab();
+  const took = (id) =>
+    page
+      .locator(".runRow", {
+        has: page.getByText("Review " + id, { exact: true }),
+      })
+      .locator(".runTook");
+  assert.equal(await took(206).innerText(), "1 min");
+  assert.equal(await took(205).innerText(), "1 h 2 min");
+  // Nothing is known about a run that never worked.
+  assert.equal(await took(203).innerText(), "");
+  sql("UPDATE runs SET state='Preparing' WHERE id=204");
+  await took(204)
+    .filter({ hasText: /^\d s$/ })
+    .waitFor();
+  // The server sends nothing while the run works.
+  const seen = await took(204).innerText();
+  await took(204).filter({ hasNotText: seen }).waitFor();
+  sql(`UPDATE run_work SET since=since-100 WHERE run=204;
+       UPDATE runs SET state='Done' WHERE id=204;`);
+  await took(204).filter({ hasText: "1 min" }).waitFor();
+  await took(204).click();
+  await heading(page, 204).waitFor();
+  const fact = page.locator(".runFacts div", { hasText: "Worked" });
+  assert.equal(await fact.locator("dd").innerText(), "1 min");
+});
+
 test("historical links and in-app navigation read one exact run outside the recent list", async (t) => {
   const { tab, origin, sql, snapshots, urls } = await setup(t);
   const page = await tab("problems");

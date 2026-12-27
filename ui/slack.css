@@ -165,3 +165,8 @@
 }
 
 /* Who answers, indented under its checkbox. */
+/* The agent writes its answer in lines and lists. */
+.requestReply {
+  white-space: pre-line;
+  overflow-wrap: anywhere;
+}
