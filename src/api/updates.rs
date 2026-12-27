@@ -29,7 +29,7 @@ pub(crate) fn install(db: &Connection) -> Result<()> {
     for (topic, tables, key) in [
         (
             "projects",
-            "projects draft_policy policies workflows scopes runners limits",
+            "projects draft_policy policies local_watches workflows scopes runners limits",
             "",
         ),
         ("agents", "agents", ""),

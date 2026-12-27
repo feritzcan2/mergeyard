@@ -46,6 +46,26 @@
   gap: 8px;
   flex-wrap: wrap;
 }
+.projectSettings .autoReview {
+  flex: 1 1 100%;
+  border-left: 2px solid var(--accent);
+  padding: 3px 12px;
+  overflow-wrap: anywhere;
+}
+.projectSettings .autoReview p {
+  margin: 0 0 6px;
+  max-width: 76ch;
+  line-height: 1.55;
+}
+.projectSettings .autoReview p[role="alert"] {
+  color: var(--warn);
+}
+.projectSettings .autoReview .autoActions {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 8px;
+  margin-top: 10px;
+}
 .projectSettings > details {
   margin: 0;
   border-bottom: 1px solid var(--line, #303036);
@@ -104,4 +124,12 @@
   display: flex;
   gap: 8px;
   margin-top: 4px;
+}
+
+.projectSettings .dailyStarts {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  flex-wrap: wrap;
+  margin: 8px 0;
 }

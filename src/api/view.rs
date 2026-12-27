@@ -189,6 +189,8 @@ const ADMIN: &[(&str, &str)] = &[
 ];
 
 const PROJECTS: &str = "SELECT repo,publish,enabled,seeded,error,
+    EXISTS(SELECT 1 FROM local_watches WHERE repo=projects.repo) AS localWatch,
+    (SELECT daily FROM local_watches WHERE repo=projects.repo) AS daily,
     (SELECT paths FROM draft_policy WHERE repo=projects.repo) AS draftPaths,
     coalesce((SELECT version FROM draft_policy WHERE repo=projects.repo),0) AS draftVersion,
     coalesce((SELECT max(version) FROM workflows WHERE repo=projects.repo),0) AS workflow,

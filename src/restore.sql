@@ -1,5 +1,8 @@
 -- Only the new, unpublished copy is opened for recovery. Keep the trail of
 -- previous results and remote identifiers. Never resume from stale evidence.
+DROP TRIGGER IF EXISTS revoke_local_watch;
+DROP TRIGGER IF EXISTS stop_local_watch;
+DROP TABLE IF EXISTS local_watches;
 DROP TABLE IF EXISTS desktop;
 -- A manual PR trial is scoped to the initiating device and account selection.
 DROP TRIGGER IF EXISTS cancel_manual_chains;

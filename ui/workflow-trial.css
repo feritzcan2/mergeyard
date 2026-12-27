@@ -79,3 +79,33 @@
     padding: 16px;
   }
 }
+
+.wfTrial .wtOpen {
+  margin: 0 0 14px;
+}
+.wfTrial .wtPulls {
+  max-height: min(25vh, 170px);
+  overflow: auto;
+  margin: 6px 0;
+}
+.wfTrial .wtPulls button {
+  display: block;
+  width: 100%;
+  text-align: left;
+  white-space: normal;
+  height: auto;
+  line-height: 1.45;
+  padding: 6px 8px;
+  overflow-wrap: anywhere;
+  background: transparent;
+  border: 0;
+  border-top: 1px solid var(--line);
+  border-radius: 0;
+}
+.wfTrial .wtPulls button:enabled:hover {
+  background: var(--selected);
+}
+.wfTrial .wtPulls b {
+  color: var(--accent);
+  margin-right: 4px;
+}

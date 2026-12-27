@@ -101,6 +101,9 @@ impl Store {
         decision: &str,
         device: &str,
     ) -> rusqlite::Result<bool> {
+        if !crate::workflow::local_watch::can_decide(tx, id, device)? {
+            return Ok(false);
+        }
         let manual = crate::workflow::manual::owner(tx, id)?;
         if let Some(owner) = &manual
             && (decision != "resume"
@@ -110,7 +113,10 @@ impl Store {
             return Ok(false);
         }
         if let Some(binding) = crate::subscriptions::Binding::read(tx, id)?
-            && ((manual.is_none() && decision != "retry-assignment")
+            && ((manual.is_none()
+                && decision != "retry-assignment"
+                && !(decision == "resume"
+                    && crate::workflow::local_watch::matches(tx, id, &binding)?))
                 || !binding.available(tx, device))
         {
             return Ok(false);
@@ -192,7 +198,20 @@ impl Store {
         let mut db = self.0.lock().unwrap();
         let tx = db.transaction()?;
         let Some((seeded,publish))=tx.query_row("SELECT seeded,publish FROM policies JOIN projects USING(repo) WHERE repo=? AND enabled AND version=?",params![repo,version],|r|Ok((r.get::<_,bool>(0)?,r.get::<_,bool>(1)?))).optional()? else{return Ok(())};
-        let error = (!poll.complete()).then_some("Cannot sync pull requests. Check GitHub access.");
+        use crate::workflow::local_watch::{self, Status};
+        let mut watch = local_watch::status(&tx, repo)?;
+        if matches!(watch, Status::Paused) {
+            // A resumed subscription must not consume a backlog of old PRs.
+            tx.execute("UPDATE policies SET seeded=0,error=? WHERE repo=? AND (seeded OR error IS NOT ?1)",params!["Local monitoring paused. Confirm this account in the Mac app. Monitoring resumes with new commits only.",repo])?;
+            return tx.commit();
+        }
+        let error = if !poll.complete() {
+            Some("Cannot sync pull requests. Check GitHub access.")
+        } else if matches!(watch, Status::Local { remaining: Some(0) }) {
+            Some("Daily workflow limit reached. New commits can start runs after midnight UTC.")
+        } else {
+            None
+        };
         if tx.execute(
             "UPDATE policies SET error=? WHERE repo=? AND error IS NOT ?",
             params![error, repo, error],
@@ -239,7 +258,12 @@ impl Store {
                 ) else {
                     continue;
                 };
-                let trusted = pr["draft"] != true
+                let trusted = (!matches!(watch, Status::Local { .. })
+                    || (branch.is_none()
+                        && u32::try_from(n).is_ok_and(|number| {
+                            crate::workflow::manual::eligible(pr, repo, number)
+                        })))
+                    && pr["draft"] != true
                     && pr["head"]["repo"]["full_name"]
                         .as_str()
                         .is_some_and(|s| s.eq_ignore_ascii_case(repo));
@@ -290,6 +314,9 @@ impl Store {
                             .split(',')
                             .any(|name| name.eq_ignore_ascii_case(author)))
                 {
+                    continue;
+                }
+                if !watch.take_start(&tx, repo)? {
                     continue;
                 }
                 tx.execute("INSERT INTO runs(repo,number,request,state,sha,title) VALUES(?,?,?,'Queued',?,?)",params![repo,n,uuid::Uuid::new_v4().to_string(),sha,pr["title"].as_str()])?;
@@ -666,13 +693,64 @@ async fn run_project(
 
 const PROJECT_LIMIT: usize = 4;
 
-pub async fn work(db: Store) {
-    let client = Client::builder()
+fn github_client() -> Client {
+    Client::builder()
         .user_agent("MergeYard")
         .redirect(reqwest::redirect::Policy::none())
         .timeout(Duration::from_secs(30))
         .build()
-        .unwrap();
+        .unwrap()
+}
+
+// This explicit lookup never seeds monitoring, queues work or sends data to
+// a model. Recheck access after GitHub has answered.
+pub async fn open_prs(
+    axum::extract::State(app): axum::extract::State<crate::App>,
+    axum::Extension(actor): axum::Extension<crate::Access>,
+    axum::extract::Path((owner, project)): axum::extract::Path<(String, String)>,
+) -> crate::changes::Result<axum::Json<Value>> {
+    use crate::changes::{Problem, verify_admin};
+    let repo = format!("{owner}/{project}");
+    let authorize = || -> crate::changes::Result<()> {
+        if !crate::projects::valid_repo(&repo) {
+            return Err(Problem::invalid("Choose a saved project."));
+        }
+        let db = app.db.0.lock().unwrap();
+        verify_admin(&db, &actor.device)?;
+        if !db.query_row(
+            "SELECT EXISTS(SELECT 1 FROM projects WHERE repo=?)",
+            [&repo],
+            |r| r.get::<_, bool>(0),
+        )? {
+            return Err(Problem::invalid("Choose a saved project."));
+        }
+        Ok(())
+    };
+    authorize()?;
+    let prs = pages(
+        &github_client(),
+        &repo,
+        None,
+        Instant::now() + Duration::from_secs(30),
+    )
+    .await
+    .ok_or_else(|| {
+        Problem::upstream(
+            "Could not read the open pull requests. Check GitHub access for this project.",
+        )
+    })?;
+    authorize()?;
+    let items = prs.iter().filter_map(|pr| {
+        let number=u32::try_from(pr["number"].as_u64()?).ok().filter(|n|*n!=0)?;
+        let reason = if pr["draft"]==true { "Draft" }
+            else if !crate::workflow::manual::eligible(pr,&repo,number) { "Unavailable for this workflow" } else { "" };
+        Some(json!({"number":number,"title":pr["title"].as_str().unwrap_or("").chars().take(180).collect::<String>(),"reason":reason}))
+    }).collect::<Vec<_>>();
+    Ok(axum::Json(json!({"pulls":items})))
+}
+
+pub async fn work(db: Store) {
+    let client = github_client();
     let period = Duration::from_secs(
         if cfg!(debug_assertions) && setting("MERGEYARD_FIXTURE_URL").is_some() {
             1

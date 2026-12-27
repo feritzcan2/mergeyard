@@ -279,6 +279,10 @@ where
         .route("/api/v1/step-trials", post(workflow::trial))
         .route("/api/v1/workflow-trials", post(workflow::manual::start))
         .route(
+            "/api/v1/projects/{owner}/{project}/pulls",
+            get(publication::open_prs),
+        )
+        .route(
             "/api/v1/runs/{id}/accept-trial",
             post(workflow::trials::accept),
         )

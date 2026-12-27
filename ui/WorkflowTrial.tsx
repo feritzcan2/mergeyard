@@ -34,7 +34,7 @@ const unsupported: Record<Step["agent"], string> = {
 };
 
 // Include possible outcomes and retries, but never a merge-only trigger.
-function trialPlan(graph: Graph) {
+export function trialPlan(graph: Graph) {
   const byId = new Map(graph.steps.map((s) => [s.id, s]));
   const seen = new Set<string>();
   const providers = new Map<Provider, Step[]>();
@@ -87,6 +87,79 @@ export function WorkflowTrial(props: Props) {
           document.body,
         )}
     </>
+  );
+}
+
+type OpenPull = { number: number; title: string; reason: string };
+
+function OpenPulls({
+  repo,
+  busy,
+  choose,
+}: {
+  repo: string;
+  busy: boolean;
+  choose: (number: string) => void;
+}) {
+  const [list, setList] = useState<OpenPull[]>();
+  const [error, setError] = useState("");
+  const [attempt, retry] = useState(0);
+  useEffect(() => {
+    const controller = new AbortController();
+    const { signal } = controller;
+    async function read() {
+      setList(undefined);
+      setError("");
+      try {
+        const response = await fetch("/api/v1/projects/" + repo + "/pulls", {
+          signal,
+          cache: "no-store",
+        });
+        const body = await response.json();
+        if (!response.ok || !Array.isArray(body.pulls))
+          throw Error(body.error || "Could not read open pull requests.");
+        if (!signal.aborted) setList(body.pulls);
+      } catch (err) {
+        if (!signal.aborted) setError((err as Error).message);
+      }
+    }
+    void read();
+    return () => controller.abort();
+  }, [repo, attempt]);
+  return (
+    <section className="wtOpen">
+      <div className="wtProviders">
+        <h3>Open pull requests</h3>
+        <button
+          type="button"
+          disabled={busy || (!list && !error)}
+          onClick={() => retry(attempt + 1)}
+        >
+          Refresh
+        </button>
+      </div>
+      {error ? (
+        <p role="status">{error} You can still enter a number.</p>
+      ) : !list ? (
+        <p role="status">Reading from GitHub…</p>
+      ) : !list.length ? (
+        <p>No open pull requests in {repo}.</p>
+      ) : (
+        <div className="wtPulls">
+          {list.map((p) => (
+            <button
+              type="button"
+              key={p.number}
+              disabled={busy || !!p.reason}
+              onClick={() => choose(String(p.number))}
+            >
+              <b>#{p.number}</b> {p.title}{" "}
+              {p.reason && <small> · {p.reason}</small>}
+            </button>
+          ))}
+        </div>
+      )}
+    </section>
   );
 }
 
@@ -240,6 +313,15 @@ function TrialDialog({
             void submit();
           }}
         >
+          <OpenPulls
+            repo={repo}
+            busy={busy}
+            choose={(number) => {
+              setPr(number);
+              confirm(false);
+              fail("");
+            }}
+          />
           <label className="wtPr">
             Pull request number
             <input

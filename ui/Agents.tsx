@@ -124,9 +124,9 @@ export function AgentEditor({
       </label>
       {personal ? (
         <small>
-          Read only. Each person starts a trial with their own connected account
-          on this Mac. The shared agent cannot run under monitoring or draft
-          changes.
+          Read only. Use your connected account for manual trials. For Claude
+          Code reviews, you can also turn on read-only automation in Projects on
+          this Mac.
         </small>
       ) : (
         <>

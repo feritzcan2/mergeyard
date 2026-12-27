@@ -23,7 +23,12 @@ use tokio::time::{sleep, timeout};
 pub fn routes(local: bool) -> Router<App> {
     let routes = Router::new();
     if cfg!(target_os = "macos") && local {
-        routes.route("/api/v1/subscriptions", get(list).post(change))
+        routes
+            .route("/api/v1/subscriptions", get(list).post(change))
+            .route(
+                "/api/v1/local-watch",
+                axum::routing::post(crate::workflow::local_watch::start),
+            )
     } else {
         routes
     }

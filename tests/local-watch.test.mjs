@@ -1,0 +1,133 @@
+import { test } from "node:test";
+import assert from "node:assert/strict";
+import { watchSetup } from "./watch-fixture.mjs";
+import { until, turns } from "./subscription-fixture.mjs";
+
+const mac = process.platform === "darwin";
+test(
+  "Desktop monitoring is explicit, read-only and bound to this version, device and Claude account",
+  { skip: !mac },
+  async (t) => {
+    const { api, actor, repo, workflow, pr, calls, consent } =
+      await watchSetup(t);
+    const watch = (input = consent, code = 204, who = actor.cookie) =>
+      api.call("local-watch", input, code, who);
+    const pulls = async (name) =>
+      fetch(api.origin + "/api/v1/projects/" + name + "/pulls", {
+        headers: { cookie: actor.cookie },
+      });
+    assert.equal((await pulls("org/not-selected")).status, 400);
+    assert.deepEqual(calls, []);
+    const list = await (await pulls(repo)).json();
+    assert.deepEqual(list.pulls, [
+      { number: 1, title: pr.title, reason: "" },
+      { number: 2, title: pr.title, reason: "Draft" },
+    ]);
+    assert.equal(api.sql("select count(*) from seen"), "0");
+    assert.equal(api.sql("select count(*) from runs"), "0");
+    await watch(consent, 409, api.cookie);
+    await watch({ ...consent, version: 2 }, 409);
+    await watch({ ...consent, identity: "f".repeat(64) }, 400);
+    await api.call("policy", { repo, watch: true, publish: false }, 409);
+    await watch({ ...consent, daily: 1 });
+    await watch(consent, 409);
+    await api.call("policy", { repo, watch: true, publish: true }, 409);
+    await until(() => api.sql("select seeded from policies") === "1");
+    assert.equal(api.sql("select count(*) from runs"), "0");
+    assert.equal((await api.snapshot()).projects[0].localWatch, 1);
+    assert(!JSON.stringify(await api.snapshot()).includes(consent.identity));
+    await api.call("workflows", { ...workflow, version: 1 }, 409);
+    pr.head.sha = "c".repeat(40);
+    await until(
+      () =>
+        api.sql(
+          "select count(*) from runs where state in ('Done','Trial ready','Blocked')",
+        ) === "1",
+    );
+    const [run] = (await api.snapshot()).runs;
+    assert.match(run.state, /^(Done|Trial ready)$/, run.result);
+    assert.equal(run.automatic, 1);
+    assert.equal(run.sha, pr.head.sha);
+    assert.equal(turns(api).filter((t) => t.provider === "claude").length, 1);
+    assert.equal(api.sql("select count(*) from effects"), "0");
+    assert.equal(run.state, "Trial ready");
+    await api.call(
+      "runs/" + run.id + "/accept-trial",
+      { sha: run.sha },
+      409,
+      api.cookie,
+    );
+    await api.call(
+      "runs/" + run.id + "/accept-trial",
+      { sha: run.sha },
+      204,
+      actor.cookie,
+    );
+    assert.equal(api.sql("select state from runs"), "Done");
+    assert.equal(turns(api).length, 1);
+    pr.head.sha = "d".repeat(40);
+    await until(() => api.sql("select count(*) from seen") === "3");
+    assert.match(api.sql("select error from policies"), /Daily workflow limit/);
+    assert.equal(api.sql("select count(*) from runs"), "1");
+    assert.equal(api.requests.length, 0);
+    await api.call("policy", { repo, watch: false, publish: false });
+    assert.equal(api.sql("select count(*) from local_watches"), "0");
+    assert.equal(api.sql("select enabled from policies"), "0");
+    await watch();
+    api.sql(
+      "UPDATE devices SET revoked=unixepoch() WHERE device='" +
+        actor.device +
+        "'",
+    );
+    assert.equal(api.sql("select count(*) from local_watches"), "0");
+    assert.equal(api.sql("select enabled from policies"), "0");
+    assert(calls.every((c) => c.startsWith("GET /repos/" + repo + "/pulls")));
+    api.original();
+  },
+);
+test(
+  "A Codex agent cannot opt into the Claude desktop monitor",
+  { skip: !mac },
+  async (t) => {
+    const { api, actor, consent } = await watchSetup(t, "codex");
+    await api.call("local-watch", consent, 409, actor.cookie);
+    assert.equal(api.sql("select count(*) from local_watches"), "0");
+    assert.deepEqual(turns(api), []);
+  },
+);
+
+test(
+  "Restoring Claude access takes a new baseline and will not queue a backlog",
+  { skip: !mac },
+  async (t) => {
+    const { api, actor, consent, pr } = await watchSetup(t);
+    await api.call("local-watch", consent, 204, actor.cookie);
+    await until(() => api.sql("select seeded from policies") === "1");
+    await api.action("claude", "disconnect", {}, 204, actor.cookie);
+    await until(() =>
+      /monitoring paused/.test(api.sql("select error from policies")),
+    );
+    assert.equal(api.sql("select seeded from policies"), "0");
+    pr.head.sha = "e".repeat(40);
+    await api.action(
+      "claude",
+      "login",
+      { attempt: crypto.randomUUID() },
+      204,
+      actor.cookie,
+    );
+    const { identity } = await api.get("claude", actor.cookie);
+    assert.equal(identity, consent.identity);
+    await api.action("claude", "confirm", { identity }, 204, actor.cookie);
+    await until(() => api.sql("select seeded from policies") === "1");
+    assert.equal(api.sql("select count(*) from runs"), "0");
+    pr.head.sha = "8".repeat(40);
+    await until(
+      () =>
+        api.sql("select count(*) from runs where state='Trial ready'") === "1",
+    );
+    assert.equal(api.sql("select sha from runs"), pr.head.sha);
+    assert.equal(api.requests.length, 0);
+    api.original();
+  },
+);

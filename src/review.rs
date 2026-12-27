@@ -173,24 +173,33 @@ async fn review(client: &Client, db: &Store, job: &Job) -> Result<Decision, Issu
     };
     let step = db.step(job.id).map_err(|_| STORAGE)?;
     let manual = crate::workflow::manual::check_worker(db, job.id)?;
+    let local = if let Some(binding) = &personal {
+        db.read(|tx| {
+            let automatic = tx.query_row(
+                "SELECT EXISTS(SELECT 1 FROM automatic WHERE run=?)",
+                [job.id],
+                |r| r.get::<_, bool>(0),
+            )?;
+            if automatic && !crate::workflow::local_watch::matches(tx, job.id, binding)? {
+                return Ok(None);
+            }
+            Ok(Some(automatic))
+        })
+        .map_err(|_| STORAGE)?
+        .ok_or((
+            "provider",
+            "This workflow has no active local account approval.",
+        ))?
+    } else {
+        false
+    };
     if step
         .as_ref()
         .is_some_and(|s| s.check_provider(personal.as_ref()).is_err())
-        || personal.is_some()
-            && db
-                .0
-                .lock()
-                .unwrap()
-                .query_row(
-                    "SELECT EXISTS(SELECT 1 FROM automatic WHERE run=?)",
-                    [job.id],
-                    |r| r.get(0),
-                )
-                .map_err(|_| STORAGE)?
     {
         return Err((
             "provider",
-            "This step requires a manual request with its configured provider and model.",
+            "This step requires its configured provider and model.",
         ));
     }
     let check_step = step.as_ref().filter(|s| {
@@ -205,7 +214,7 @@ async fn review(client: &Client, db: &Store, job: &Job) -> Result<Decision, Issu
     let pr = request_json(gh(""), GITHUB, check_step.is_some() || timer).await?;
     let branch = db.merged_branch(job.id).map_err(|_| STORAGE)?;
     let target = |pr: &Value| {
-        if manual && !crate::workflow::manual::eligible(pr, &job.repo, job.number) {
+        if (manual || local) && !crate::workflow::manual::eligible(pr, &job.repo, job.number) {
             return None;
         }
         crate::checks::target(pr, branch.as_deref()).map(|(h, b)| (h.to_string(), b.to_string()))

@@ -130,7 +130,7 @@ impl Flow {
         for step in &self.steps {
             if let Some(agent) = step.personal_agent() {
                 return Err(Problem::conflict(format!(
-                    "{repo} · “{}” requires {} · {}. Personal subscriptions require a manual request on this Mac. Turn off monitoring or choose a Server API agent for unattended runs.",
+                    "{repo} · “{}” requires {} · {}. Use a manual request, or opt into read-only Claude Code monitoring in Projects on this Mac. Use a Server API agent for server automation.",
                     step.name,
                     agent.provider.title(),
                     agent.model
@@ -141,6 +141,15 @@ impl Flow {
     }
 
     pub(super) fn check_policy(&self, tx: &Transaction<'_>, repo: &str) -> changes::Result<()> {
+        if tx.query_row(
+            "SELECT EXISTS(SELECT 1 FROM local_watches WHERE repo=?)",
+            [repo],
+            |r| r.get::<_, bool>(0),
+        )? {
+            return Err(Problem::conflict(format!(
+                "{repo} · Switch Automation to Manual before changing a workflow that uses this Mac’s account. Re-enable it after reviewing the new version."
+            )));
+        }
         if !self.steps.iter().any(|s| s.personal_agent().is_some()) {
             return Ok(());
         }

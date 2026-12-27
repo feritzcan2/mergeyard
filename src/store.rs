@@ -138,6 +138,16 @@ impl Store {
           END;
           CREATE TABLE IF NOT EXISTS run_scope(run INTEGER PRIMARY KEY REFERENCES runs, revision INTEGER, author TEXT);
           CREATE TABLE IF NOT EXISTS policies(repo TEXT PRIMARY KEY,enabled INTEGER NOT NULL,version INTEGER NOT NULL DEFAULT 1,seeded INTEGER NOT NULL DEFAULT 0,error TEXT);
+          CREATE TABLE IF NOT EXISTS local_watches(repo TEXT PRIMARY KEY REFERENCES policies, device TEXT NOT NULL REFERENCES devices,workflow INTEGER NOT NULL,identity TEXT NOT NULL,
+            daily INTEGER NOT NULL,started INTEGER NOT NULL DEFAULT 0,day INTEGER NOT NULL DEFAULT 0);
+          CREATE TRIGGER IF NOT EXISTS stop_local_watch AFTER UPDATE OF enabled ON policies WHEN NEW.enabled=0 AND EXISTS(SELECT 1 FROM local_watches WHERE repo=NEW.repo) BEGIN
+            UPDATE runs SET state='Superseded',result='Local monitoring stopped.',updated=unixepoch()
+              WHERE repo=NEW.repo AND id IN(SELECT run FROM automatic) AND state IN ('Queued','Preparing','Reviewing','Awaiting approval','Waiting','Trial ready','Blocked','Interrupted');
+            DELETE FROM local_watches WHERE repo=NEW.repo;
+          END;
+          CREATE TRIGGER IF NOT EXISTS revoke_local_watch AFTER UPDATE OF revoked ON devices WHEN NEW.revoked IS NOT NULL BEGIN
+            UPDATE policies SET enabled=0,seeded=0,version=version+1,error='Local monitoring stopped. Sign in on this Mac again.' WHERE repo IN(SELECT repo FROM local_watches WHERE device=NEW.device);
+          END;
           CREATE TABLE IF NOT EXISTS seen(repo TEXT,number INTEGER,sha TEXT, PRIMARY KEY(repo,number,sha));
           CREATE TABLE IF NOT EXISTS automatic(run INTEGER PRIMARY KEY,base TEXT NOT NULL,version INTEGER NOT NULL,publish INTEGER NOT NULL);
           CREATE TABLE IF NOT EXISTS workspace_changes(device TEXT NOT NULL,kind TEXT NOT NULL,target TEXT NOT NULL,version INTEGER NOT NULL,created INTEGER NOT NULL DEFAULT(unixepoch()));

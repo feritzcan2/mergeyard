@@ -177,6 +177,24 @@ impl Binding {
         )?;
         Ok(())
     }
+    pub(crate) fn for_local_watch(&self, device: &str, identity: &str) -> bool {
+        self.device == device
+            && self.choice.provider == Provider::Claude
+            && self.choice.identity == identity
+    }
+
+    pub(crate) fn watch_available(db: &Connection, device: &str, identity: &str) -> bool {
+        Self {
+            device: device.into(),
+            choice: Choice {
+                provider: Provider::Claude,
+                identity: identity.into(),
+                model: "default".into(),
+            },
+        }
+        .available(db, device)
+    }
+
     pub fn owner(&self) -> &str {
         &self.device
     }

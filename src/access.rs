@@ -102,6 +102,10 @@ pub fn exchange(
                         "UPDATE manual_chains SET device=? WHERE device=?",
                         params![device, old],
                     )?;
+                    tx.execute(
+                        "UPDATE local_watches SET device=? WHERE device=?",
+                        params![device, old],
+                    )?;
                     profile
                 } else {
                     uuid::Uuid::new_v4().to_string()
@@ -234,6 +238,8 @@ pub fn filter(
                         row.as_object_mut().unwrap().remove("draftVersion");
                         row.as_object_mut().unwrap().remove("excluded");
                         row.as_object_mut().unwrap().remove("graph");
+                        row.as_object_mut().unwrap().remove("localWatch");
+                        row.as_object_mut().unwrap().remove("daily");
                     }
                 }
             }

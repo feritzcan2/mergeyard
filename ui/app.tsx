@@ -1,3 +1,4 @@
+import { Automation } from "./Automation";
 import { RunList } from "./RunList";
 import { repositorySlug } from "./repository";
 import { RunChain } from "./RunChain";
@@ -182,6 +183,7 @@ export type Snapshot = Intake & {
   projects: {
     repo: string;
     enabled: number;
+    localWatch?: number;
     revision: number;
     workflow: number;
     graph: string | null;
@@ -376,6 +378,7 @@ function Workspace({
     body: unknown,
     done: (value: any) => void,
     conflict?: (reason: string) => void,
+    failed?: (reason: string) => void,
   ) {
     if (busy) return;
     wait(true);
@@ -440,7 +443,7 @@ function Workspace({
           "Could not confirm the change. Check the current version before trying again.",
         );
         void refresh().catch(() => online(false));
-      } else setError((e as Error).message);
+      } else (failed ?? setError)((e as Error).message);
     } finally {
       wait(false);
     }
@@ -1151,7 +1154,11 @@ function Workspace({
         {page === 2 &&
           (projects.length ? (
             projects.map((p) => (
-              <article className="projectSettings" key={p.repo}>
+              <article
+                className="projectSettings"
+                key={p.repo}
+                id={"project-" + p.repo}
+              >
                 <div className="projectLine projectHeading">
                   <div>
                     <h3>{p.repo}</h3>
@@ -1235,63 +1242,13 @@ function Workspace({
                         </button>
                       </div>
                     </div>
-                    <div className="projectLine">
-                      <div>
-                        <strong>Automation</strong>
-                        <small>
-                          {p.workflow
-                            ? "Workflow v" + p.workflow
-                            : "Save a workflow to enable automatic runs."}
-                        </small>
-                      </div>
-                      <div className="projectControls">
-                        <button onClick={() => showFlow(p.repo)}>
-                          {p.workflow ? "Open workflow" : "Describe workflow"}
-                        </button>
-                        <select
-                          disabled={!p.workflow && !p.enabled}
-                          aria-label={"Automation for " + p.repo}
-                          value={
-                            p.publish ? "publish" : p.enabled ? "watch" : "off"
-                          }
-                          onChange={(event) => {
-                            const mode = event.target.value;
-                            if (
-                              mode === "off" &&
-                              !confirm(
-                                "Stop automation? Pending work, including scheduled merge checks, will be cancelled.",
-                              )
-                            )
-                              return;
-                            if (
-                              mode !== "off" &&
-                              !confirm(
-                                "Start your saved workflow on configured pull request and merge events? When monitoring starts or resumes, existing PRs wait for a new commit. " +
-                                  (mode === "publish"
-                                    ? "Configured steps may send Slack DMs, post PR comments or open approved draft PRs. Disable publication in other installations first to avoid duplicate comments."
-                                    : "Results stay on this server."),
-                              )
-                            )
-                              return;
-                            send(
-                              "policy",
-                              {
-                                repo: p.repo,
-                                watch: mode !== "off",
-                                publish: mode === "publish",
-                              },
-                              () => {},
-                            );
-                          }}
-                        >
-                          <option value="off">Manual</option>
-                          <option value="watch">Run workflow</option>
-                          <option value="publish">
-                            Workflow + publication
-                          </option>
-                        </select>
-                      </div>
-                    </div>
+                    <Automation
+                      key={[p.repo, p.workflow, p.enabled, p.publish].join(":")}
+                      project={p}
+                      busy={busy}
+                      showFlow={showFlow}
+                      send={send}
+                    />
                     <DraftPolicy
                       project={p}
                       key={p.draftVersion}
@@ -1711,7 +1668,14 @@ function Workspace({
                     openRun(id);
                     void refresh().catch(() => online(false));
                   }}
-                  settings={() => go(2)}
+                  settings={() => {
+                    go(2);
+                    requestAnimationFrame(() =>
+                      document
+                        .getElementById("project-" + workflowProject.repo)
+                        ?.scrollIntoView({ block: "start" }),
+                    );
+                  }}
                   assistantOpen={discuss && !current}
                   onDiscuss={(step, trigger) => {
                     if (

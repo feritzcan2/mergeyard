@@ -1,6 +1,7 @@
 pub(crate) mod condition;
 pub(crate) mod inputs;
 pub(crate) mod library;
+pub(crate) mod local_watch;
 pub(crate) mod manual;
 pub(crate) mod merge_triggers;
 pub(crate) mod outputs;
@@ -580,7 +581,7 @@ fn bind(
             |r| r.get(0),
         )?
     {
-        return Err(rusqlite::Error::InvalidQuery);
+        local_watch::attach(tx, id, version, step)?;
     }
     // Keep the unique linear child (the join) in bindings. Each branch
     // root has its own durable edge to the same parent in parallel_branches.
@@ -874,6 +875,9 @@ async fn record_answer(
     let branch = db.merged_branch(id)?;
     let mut conn = db.0.lock().unwrap();
     let tx = conn.transaction()?;
+    if !local_watch::can_decide(&tx, id, device)? {
+        return Ok(StatusCode::CONFLICT);
+    }
     if (branch.is_none() && (pr["state"] != "open" || pr["draft"] != false))
         || (manual && !manual::eligible(&pr, &job.repo, job.number))
         || crate::checks::target(&pr, branch.as_deref())
