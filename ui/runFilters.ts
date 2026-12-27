@@ -47,3 +47,23 @@ export function debounce(search: (text: string) => void, delay: number) {
     timer = setTimeout(() => search(text), delay);
   };
 }
+
+/** Filters as a query string, for a link that can be shared. */
+export function toQuery(filters: Filters): string {
+  let query = "?repo=" + filters.repo;
+  for (const state of filters.states) query += "&state=" + state;
+  if (filters.from) query += "&from=" + filters.from;
+  if (filters.to) query += "&to=" + filters.from;
+  return query;
+}
+
+/** Reads the filters back from a query string made by `toQuery`. */
+export function fromQuery(query: string): Filters {
+  const params = new URLSearchParams(query);
+  return {
+    repo: params.get("repo"),
+    states: [params.get("state")!],
+    from: Number(params.get("from")),
+    to: Number(params.get("to")),
+  };
+}
