@@ -1,0 +1,134 @@
+import assert from "node:assert/strict";
+import test from "node:test";
+import { execFileSync } from "node:child_process";
+import { chromium } from "playwright-core";
+import { server } from "./fixture.mjs";
+
+test("browser — Needs attention says what stopped, why and what to do", async (t) => {
+  const api = await server(t);
+  const cookie = (await api.post("/api/v1/pair", { code: api.code })).headers
+    .get("set-cookie")
+    .split(";")[0];
+  const sql = (text) =>
+    execFileSync("sqlite3", [
+      "-cmd",
+      ".timeout 3000",
+      api.options.env.MERGEYARD_HOME + "/mergeyard.db",
+      text,
+    ]);
+  const flow = JSON.stringify({
+    entry: "check",
+    steps: [{ id: "check", type: "command", name: "Run the checks" }],
+  });
+  sql(`BEGIN;
+    INSERT INTO projects(repo) VALUES('org/shop'),('org/other');
+    INSERT INTO project_names(repo,name) VALUES('org/shop','Shop');
+    INSERT INTO policies(repo,enabled,version) VALUES('org/shop',1,1),('org/other',1,1);
+    INSERT INTO workflows(repo,version,body) VALUES('org/shop',1,'${flow}');
+    INSERT INTO runs(id,repo,number,request,sha,title,state,result,updated) VALUES
+      (1,'org/shop',2,'a','aa','Add run statistics','Blocked','Stopped',unixepoch()-50400),
+      (2,'org/shop',3,'b','bb','Superseded work','Superseded','Old',unixepoch()-60000),
+      (3,'org/shop',4,'c','cc','Export invoices','Interrupted','The computer disconnected.',unixepoch()-300),
+      (4,'org/other',9,'d','dd','Other work','Blocked','Stopped',unixepoch()-90000),
+      (5,'org/shop',6,'e','ee','Round prices','Skipped','No message sent.',unixepoch()-7200);
+    INSERT INTO automatic(run,base,version,publish) SELECT id,'base',1,1 FROM runs;
+    INSERT INTO bindings(run,workflow,step) VALUES(1,1,'check');
+    INSERT INTO problems(repo,code,detail,run) VALUES
+      ('org/shop','runner-2','Execution stopped with status 6. If a tool is missing, install it on Mac.'||char(10)||'Installing packages'||char(10)||'curl: (6) Could not resolve host: nodejs.org'||char(10),1),
+      ('org/shop','runner-3','Old reason',2),
+      ('org/other','runner-9','Other reason',4),
+      ('org/shop','unlinked-octo','No message sent. It is not certain who octo is in Slack.',5);
+    INSERT INTO slack_names(id,name) VALUES('U2','Ada'),('U3','Alan');
+    INSERT INTO searches(account,login,run,state,candidates) VALUES(1,'octo',5,'Unsure','[{"member":"U2","reason":"Same name"},{"member":"U3","reason":"Same team"}]');
+    INSERT INTO requests(id,repo,team,channel,thread,author,state,revision) VALUES(5,'org/shop','T1','C1','1700000000.1','U1','Blocked',1);
+    INSERT INTO request_messages(request,team,event,ts,author,body) VALUES(5,'T1','e','1700000000.1','U1','<@UBOT01> Send the monthly report');
+    INSERT INTO problems(repo,code,detail) VALUES
+      ('org/shop','slack-request-5','API Error: 401 Sign in again.'),
+      ('org/shop','slack-connection','Slack requests are offline.');
+    COMMIT;`);
+  const browser = await chromium.launch();
+  t.after(() => browser.close());
+  const context = await browser.newContext({
+    viewport: { width: 1280, height: 800 },
+  });
+  const [name, value] = cookie.split("=");
+  await context.addCookies([
+    { url: api.origin, name, value, httpOnly: true, sameSite: "Strict" },
+  ]);
+  const page = await context.newPage();
+  page.setDefaultTimeout(6000);
+  const errors = [];
+  page.on("pageerror", (e) => errors.push(e.message));
+  await page.goto(api.origin + "/#/problems?project=org%2Fshop");
+  const row = (text) => page.locator("article", { hasText: text });
+  const headings = () => page.locator(".problems h3").allTextContents();
+  const badge = page
+    .locator("aside nav")
+    .getByRole("button", { name: /^Needs attention/ })
+    .locator("em");
+
+  // Conditions come first, then the newest. What was overtaken is gone.
+  await row("Slack is not connected").waitFor();
+  assert.deepEqual(await headings(), [
+    "Slack is not connected",
+    "PR #4 · Export invoices",
+    "No Slack account for octo",
+    "PR #2 · Add run statistics",
+    "Slack request #5 · Send the monthly report",
+  ]);
+  assert.equal(await badge.innerText(), "5");
+  await page.getByText("1 in other projects").waitFor();
+  const stopped = row("Add run statistics");
+  await stopped.getByText("Run the checks").waitFor();
+  await stopped.getByText("Could not resolve host: nodejs.org").waitFor();
+  await stopped.getByText("Shop · Run #1 · 14 hours ago").waitFor();
+  assert.deepEqual(await stopped.getByRole("button").allTextContents(), [
+    "PR #2 · Add run statistics",
+    "Try again",
+    "Dismiss",
+  ]);
+  assert.deepEqual(
+    await row("monthly report").getByRole("button").allTextContents(),
+    ["Slack request #5 · Send the monthly report", "Retry agent", "Dismiss"],
+  );
+  assert.deepEqual(
+    await row("Slack is not connected").getByRole("button").allTextContents(),
+    ["Open Slack"],
+  );
+  assert.deepEqual(await row("octo").getByRole("button").allTextContents(), [
+    "No Slack account for octo",
+    "It is Ada",
+    "It is Alan",
+    "Open Slack",
+    "Dismiss",
+  ]);
+  await page.screenshot({ path: "target/problems.png" });
+
+  // The whole row opens the run, its commands do not.
+  const box = await stopped.boundingBox();
+  await page.mouse.click(box.x + box.width / 2, box.y + box.height - 6);
+  await page.getByRole("heading", { name: "Run the checks" }).waitFor();
+  await page.getByRole("button", { name: "Back to Needs attention" }).click();
+  await stopped.getByRole("button", { name: "Dismiss" }).click();
+  await stopped.waitFor({ state: "detached" });
+  assert.equal(await badge.innerText(), "4");
+  await row("Export invoices")
+    .getByRole("button", { name: "Try again" })
+    .click();
+  await row("Export invoices").waitFor({ state: "detached" });
+
+  for (const width of [720, 390]) {
+    await page.setViewportSize({ width, height: 700 });
+    assert(
+      await page.evaluate(
+        () => document.documentElement.scrollWidth <= window.innerWidth,
+      ),
+    );
+    await page.screenshot({ path: "target/problems-" + width + ".png" });
+  }
+  await page.setViewportSize({ width: 1280, height: 800 });
+  await page.goto(api.origin + "/#/problems?project=org%2Fother");
+  await row("Other work").getByRole("button", { name: "Dismiss" }).click();
+  await row("Other work").waitFor({ state: "detached" });
+  assert.deepEqual(errors, []);
+});

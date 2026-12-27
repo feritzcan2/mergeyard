@@ -12,6 +12,7 @@ mod github;
 mod integrations;
 mod maintenance;
 mod platform;
+mod problems;
 mod projects;
 mod publication;
 mod published;
@@ -290,6 +291,11 @@ where
             "/api/v1/github-accounts/remove",
             post(github::accounts::remove),
         )
+        .route("/api/v1/github-projects", post(github::projects::choose))
+        .route(
+            "/api/v1/github-projects/check",
+            post(github::projects::check),
+        )
         .route("/api/v1/github-app", post(github::app::begin))
         .route("/api/v1/github-app/remove", post(github::app::remove))
         .route("/github-app/new", get(github::app::new))
@@ -340,6 +346,7 @@ where
             "/api/v1/projects/{owner}/{project}/assistant/activity",
             get(assistant::activity),
         )
+        .route("/api/v1/problems/dismiss", post(problems::dismiss))
         .route("/api/v1/policy", post(api::policy))
         .route("/api/v1/projects/scan", post(publication::scan))
         .route("/api/v1/library/preview", post(changes::preview))

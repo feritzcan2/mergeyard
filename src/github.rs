@@ -23,6 +23,7 @@ use std::{
 
 pub mod accounts;
 pub mod app;
+pub mod projects;
 
 /// The App and its private key, in an owner-only file like the tokens.
 pub(crate) const APP: &str = "MERGEYARD_GITHUB_APP";
@@ -469,6 +470,14 @@ async fn find(repo: &str, access: Access, least: u64) -> Result<Option<(Credenti
         };
         return Ok(token.map(|token| (Credential { token, app: None }, true)));
     }
+    usual(repo, access, least).await
+}
+/// The same for a project that chose no account.
+async fn usual(
+    repo: &str,
+    access: Access,
+    least: u64,
+) -> Result<Option<(Credential, bool)>, Issue> {
     if let Some(app) = saved()?
         && let Some(installation) = app.installation(repo).await?
     {
@@ -483,6 +492,21 @@ async fn find(repo: &str, access: Access, least: u64) -> Result<Option<(Credenti
         Access::Review | Access::Publish => WRITE,
     };
     Ok(setting(key).map(|token| (Credential { token, app: None }, true)))
+}
+/// Whether a project without its own account works as the App. Unknown while
+/// GitHub does not answer.
+async fn by_app(repo: &str) -> Option<bool> {
+    let installation = match saved() {
+        Ok(Some(app)) => app.installation(repo).await,
+        Ok(None) => return Some(false),
+        Err(issue) => Err(issue),
+    };
+    match installation {
+        Ok(found) => Some(found.is_some()),
+        Err(issue) if issue == GITHUB => None,
+        // Work stops then. It does not continue with the default tokens.
+        Err(_) => Some(true),
+    }
 }
 /// Reading a public repository needs no identity.
 pub(crate) async fn authorize(

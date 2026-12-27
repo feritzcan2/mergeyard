@@ -24,7 +24,7 @@ test("Connections — forms open in place and removals explain their effect", as
   await page.goto(api.origin);
   await page.getByLabel("Pairing code").fill(api.code);
   await button("Connect").click();
-  const github = page.getByRole("region", { name: "Connection", exact: true });
+  const github = page.getByRole("region", { name: "Accounts", exact: true });
   const row = (name) =>
     page.getByRole("listitem").filter({
       has: page.getByRole("heading", { name, exact: true }),
@@ -57,17 +57,16 @@ test("Connections — forms open in place and removals explain their effect", as
   await button("Save without checking").click();
   await page.getByText("Saved, not checked", { exact: true }).waitFor();
   mock.down = false;
-  await button("Check · GitHub").click();
-  await page.getByText(/^Connected as octo · Checked/).waitFor();
-  await page.getByText(/^Publishing · Connected as octo/).waitFor();
+  await button("Check · Default account").click();
+  await page.getByText("Can read and publish").waitFor();
   mock.revoked = true;
-  await button("Check · GitHub").click();
+  await button("Check · octo").click();
   await page.getByText(/GitHub rejected the read-only token/).waitFor();
   mock.revoked = false;
-  await button("Check · GitHub").click();
-  await page.getByText(/^Connected as octo · Checked/).waitFor();
+  await button("Check · octo").click();
+  await page.getByText("Can read and publish").waitFor();
   await page.screenshot({ path: "target/github.png" });
-  await button("Manage · GitHub").click();
+  await button("Manage · octo").click();
   await button("Remove publication token…").click();
   await page.getByText("can no longer publish to GitHub").waitFor();
   await button("Keep").click();
@@ -80,12 +79,12 @@ test("Connections — forms open in place and removals explain their effect", as
   });
   await button("Remove publication token…").click();
   await button("Remove publication token").click();
-  await page.getByText(/^Publishing ·/).waitFor({ state: "detached" });
+  await page.getByText("Can read · No publication token").waitFor();
   const left = await stored();
   assert(left.includes("MERGEYARD_GITHUB_TOKEN"));
   assert(!left.includes("MERGEYARD_GITHUB_WRITE_TOKEN"));
 
-  await button("Manage · GitHub").click();
+  await button("Manage · octo").click();
   await page.keyboard.press("Escape");
   assert.equal(await github.locator("input").count(), 0);
   assert.deepEqual(issues, []);

@@ -1,0 +1,89 @@
+-- `problems` keeps the reason that a job, a request or a connection left behind.
+-- `open_problems` decides from the current state which of them still matter, so
+-- nothing has to remove a reason when the work goes on in another way.
+
+-- A person's answer that a problem needs nothing. It counts for this occurrence.
+CREATE TABLE IF NOT EXISTS dismissed_problems(repo TEXT NOT NULL,code TEXT NOT NULL,since INTEGER,PRIMARY KEY(repo,code));
+CREATE INDEX IF NOT EXISTS run_subject ON runs(repo,number);
+
+-- Automatic runs that a person can start again. A change of the automation ends
+-- the runs before it.
+DROP VIEW IF EXISTS resumable_runs;
+CREATE VIEW resumable_runs AS
+SELECT r.id AS run FROM runs r JOIN automatic a ON a.run=r.id JOIN policies p ON p.repo=r.repo
+WHERE r.state IN ('Blocked','Interrupted') AND p.enabled AND p.version=a.version
+  AND NOT EXISTS(SELECT 1 FROM parallel_branches WHERE fork=r.id);
+
+-- `standing` marks a condition that ends by itself once its cause is gone. It
+-- cannot be dismissed, because work waits for it until then.
+DROP VIEW IF EXISTS open_problems;
+CREATE VIEW open_problems AS
+SELECT q.*,EXISTS(SELECT 1 FROM dismissed_problems d
+    WHERE d.repo=q.repo AND d.code=q.code AND d.since IS q.since) AS dismissed
+FROM (
+  SELECT s.repo,s.code,s.detail,s.run,NULL AS request,s.hits,r.updated AS since,s.code='computer' AS standing
+  FROM (
+    SELECT repo,code,detail,run,hits FROM problems WHERE run IS NOT NULL
+    UNION ALL
+    -- Lost work leaves no reason in `problems`, because nothing is wrong with it.
+    -- A trial of a whole workflow is watched by the person who started it.
+    SELECT repo,'interrupted-'||id,coalesce(result,'The work stopped before it was complete.'),id,1 FROM runs i
+    WHERE state='Interrupted' AND NOT EXISTS(SELECT 1 FROM problems WHERE run=i.id)
+      AND NOT EXISTS(SELECT 1 FROM manual_chains WHERE run=i.id)
+  ) s JOIN runs r ON r.id=s.run
+  WHERE s.code='computer' OR s.code GLOB 'unlinked-*' OR (r.state NOT IN ('Done','Superseded','Cancelled') AND NOT (
+    -- A message that may not have arrived and a task of its own stay open.
+    -- Other work is settled once the same subject was started anew.
+    r.state<>'Uncertain' AND r.number<>0 AND NOT EXISTS(SELECT 1 FROM assignments WHERE run=r.id)
+    AND EXISTS(SELECT 1 FROM runs n WHERE n.repo=r.repo AND n.number=r.number AND n.id>r.id
+      AND NOT EXISTS(SELECT 1 FROM bindings WHERE run=n.id AND parent IS NOT NULL)
+      AND NOT EXISTS(SELECT 1 FROM parallel_branches WHERE root=n.id)
+      AND NOT EXISTS(SELECT 1 FROM manual_chains WHERE run=n.id)
+      AND NOT EXISTS(SELECT 1 FROM assignments WHERE run=n.id)
+      AND (EXISTS(SELECT 1 FROM automatic WHERE run=n.id) OR NOT EXISTS(SELECT 1 FROM automatic WHERE run=r.id)))))
+  UNION ALL
+  SELECT q.repo,p.code,p.detail,NULL,q.id,p.hits,coalesce(a.touched,CAST(q.thread AS INTEGER)),q.state='Received'
+  FROM problems p JOIN requests q ON q.id=CAST(substr(p.code,15) AS INTEGER) AND q.repo=p.repo
+    LEFT JOIN request_activity a ON a.request=q.id
+  WHERE p.run IS NULL AND p.code GLOB 'slack-request-*'
+  UNION ALL
+  -- The runs of a request ended without a result. It can be started again as
+  -- long as automation is on and no draft PR carries the work.
+  SELECT q.repo,'slack-request-'||q.id,'The work on this request stopped before it was complete.',NULL,q.id,1,r.updated,0
+  FROM request_work w JOIN requests q ON q.id=w.request JOIN policies o ON o.repo=q.repo
+    JOIN runs r ON r.id=(SELECT max(id) FROM runs WHERE number<0 AND number=-q.id)
+  WHERE w.state='Started' AND o.enabled AND r.state='Superseded'
+    AND NOT EXISTS(SELECT 1 FROM problems WHERE repo=q.repo AND code='slack-request-'||q.id)
+    AND NOT EXISTS(SELECT 1 FROM runs WHERE number<0 AND number=-q.id AND state NOT IN ('Superseded','Cancelled','Done','Skipped'))
+    AND NOT EXISTS(SELECT 1 FROM published WHERE number=-q.id AND tip IS NOT NULL)
+  UNION ALL
+  SELECT repo,code,detail,NULL,NULL,hits,NULL,1 FROM problems WHERE run IS NULL AND code NOT GLOB 'slack-request-*'
+) q;
+
+-- A reason that is written again is a new occurrence.
+CREATE TRIGGER IF NOT EXISTS problem_again AFTER INSERT ON problems BEGIN
+  DELETE FROM dismissed_problems WHERE repo=NEW.repo AND code=NEW.code;
+END;
+CREATE TRIGGER IF NOT EXISTS problem_repeated AFTER UPDATE ON problems BEGIN
+  DELETE FROM dismissed_problems WHERE repo=NEW.repo AND code=NEW.code;
+END;
+
+-- Changes elsewhere that open or settle a problem.
+CREATE TRIGGER IF NOT EXISTS problem_dismissed AFTER INSERT ON dismissed_problems BEGIN
+  INSERT INTO events(run,topic) VALUES(NULL,'problems');
+END;
+CREATE TRIGGER IF NOT EXISTS problem_run_moved AFTER UPDATE OF state ON runs
+WHEN NEW.state<>OLD.state AND ('Interrupted' IN (NEW.state,OLD.state) OR (NEW.number<0 AND NEW.state='Superseded')) BEGIN
+  INSERT INTO events(run,topic) VALUES(NULL,'problems');
+END;
+CREATE TRIGGER IF NOT EXISTS problem_run_added AFTER INSERT ON runs
+WHEN NEW.number<0 OR EXISTS(SELECT 1 FROM runs r WHERE r.repo=NEW.repo AND r.number=NEW.number AND r.id<>NEW.id
+  AND (r.state='Interrupted' OR EXISTS(SELECT 1 FROM problems WHERE run=r.id))) BEGIN
+  INSERT INTO events(run,topic) VALUES(NULL,'problems');
+END;
+CREATE TRIGGER IF NOT EXISTS problem_work_moved AFTER UPDATE OF state ON request_work WHEN NEW.state<>OLD.state BEGIN
+  INSERT INTO events(run,topic) VALUES(NULL,'problems');
+END;
+CREATE TRIGGER IF NOT EXISTS problem_automation AFTER UPDATE OF enabled ON policies WHEN NEW.enabled<>OLD.enabled BEGIN
+  INSERT INTO events(run,topic) VALUES(NULL,'problems');
+END;

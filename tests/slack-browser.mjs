@@ -593,14 +593,18 @@ test("Workflow — the steps behind an approved request are proposed, drawn and 
   await page.getByText("Work not started").waitFor();
   await page.getByText(/approved, but automation is off/).waitFor();
   await page.screenshot({ path: "target/slack-work-blocked.png" });
-  // The reason is a problem that leads back to the request.
-  await page.getByRole("button", { name: /^Problems/ }).click();
+  // The same reason leads back to the request.
+  await page.getByRole("button", { name: /^Needs attention/ }).click();
   await page.getByText(/approved, but automation is off/).waitFor();
   await f.call("policy", { repo: "org/repo", watch: true });
-  await button("Open Requests").click();
+  await page
+    .getByRole("button", { name: "Slack request #1 · Export invoices" })
+    .click();
+  await page.getByRole("button", { name: "Back to Needs attention" }).click();
   mock.model = { status: 400 };
   await button("Start work").click();
   await until((s) => s.runs.some((r) => r.state === "Blocked"));
+  await page.goto(api.origin + "/#/requests");
   const run = page.getByRole("button", { name: /^Run #\d+ · Write code/ });
   await run.waitFor();
   await page.screenshot({ path: "target/slack-work-started.png" });
@@ -705,7 +709,7 @@ test("Workflow — the steps behind an approved request are proposed, drawn and 
   assert.deepEqual(issues, []);
 });
 
-test("Problems — a Slack request without a computer waits and says what to connect, and a retry continues it", async (t) => {
+test("Needs attention — a Slack request without a computer waits and says what to connect, and a retry continues it", async (t) => {
   const mock = await slack(t);
   const api = await server(t, {
     MERGEYARD_FIXTURE_URL: mock.url,
@@ -763,7 +767,7 @@ test("Problems — a Slack request without a computer waits and says what to con
 
   const open = (name) =>
     page.getByRole("button", { name, exact: true }).first().click();
-  await page.getByRole("button", { name: /^Problems/ }).click();
+  await page.getByRole("button", { name: /^Needs attention/ }).click();
   await page.getByText(/No computer is connected/).waitFor();
   await page.screenshot({ path: "target/slack-no-computer.png" });
   await page.goto(api.origin + "/#/projects/org%2Frepo/workflow");
@@ -792,11 +796,12 @@ test("Problems — a Slack request without a computer waits and says what to con
     (
       await fetch(api.origin + "/api/v1/snapshot", { headers: { cookie } })
     ).json();
-  await page.getByRole("button", { name: /^Problems/ }).click();
+  await page.getByRole("button", { name: /^Needs attention/ }).click();
   await page.getByText(/API Error: 401/).waitFor();
   mock.model = undefined;
-  await open("Open Requests");
   await open("Retry agent");
+  await page.getByText("Nothing needs you").waitFor();
+  await page.goto(api.origin + "/#/requests");
   await page.getByText("Waiting for reply").nth(1).waitFor();
   assert.equal((await snap()).problems.length, 0);
 });

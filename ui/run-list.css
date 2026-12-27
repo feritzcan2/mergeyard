@@ -18,20 +18,20 @@
   line-height: 16px;
   color: var(--muted);
 }
-.runList .runRow {
+.runList :is(.runRow, .runStep) {
   display: grid;
   grid-template-columns:
-    16px 40px minmax(110px, 0.9fr) minmax(0, 3fr) minmax(0, 1.5fr)
+    16px 44px minmax(110px, 0.9fr) minmax(0, 3fr) minmax(0, 1.5fr)
     minmax(116px, 0.6fr) 64px 68px;
   align-items: center;
   gap: 12px;
   min-height: 35px;
-  padding: 0 var(--gutter);
+  padding: 0 var(--gutter) 0 calc(var(--gutter) + 18px);
   font-size: 13px;
   line-height: 20px;
 }
-.runList .runRow > span,
-.runList .runRow > time {
+.runList :is(.runRow, .runStep) > span,
+.runList :is(.runRow, .runStep) > time {
   min-width: 0;
   overflow: hidden;
   white-space: nowrap;
@@ -39,43 +39,122 @@
   font-size: 13px;
   color: var(--text);
 }
-.runList .runRow > time {
+.runList :is(.runRow, .runStep) > time {
   display: block;
   width: auto;
   text-align: left;
   font-variant-numeric: tabular-nums;
   color: var(--muted);
 }
-.runList .runRow > .runWhere {
+.runList :is(.runRow, .runStep) > .runWhere {
   font-size: 12px;
   color: var(--muted);
 }
 /* How long it worked in total. It counts on while the work goes on. */
-.runList .runRow > .runTook {
+.runList :is(.runRow, .runStep) > .runTook {
   text-align: right;
   font-size: 12px;
   font-variant-numeric: tabular-nums;
   color: var(--muted);
 }
-.runList .runRow > .runKind {
+.runList :is(.runRow, .runStep) > .runKind {
   text-align: right;
   font-size: 12px;
   color: var(--muted);
 }
-.runList .runRow > .runResult.Trial.ready,
-.runList .runRow > .runResult.Blocked {
+.runList :is(.runRow, .runStep) > .runResult.Trial.ready,
+.runList :is(.runRow, .runStep) > .runResult.Awaiting.approval,
+.runList :is(.runRow, .runStep) > .runResult.Blocked {
   color: var(--warn);
 }
 
 /* Outcome mark: drawn by run-chain.css */
-.runList .runRow > .runMark {
+.runList :is(.runRow, .runStep) > .runMark {
   overflow: visible;
+}
+
+/* One piece of work: its line, and its steps below on demand */
+.runList .runWork {
+  position: relative;
+}
+.runList .runMore {
+  position: absolute;
+  z-index: 1;
+  top: 6px;
+  left: calc(var(--gutter) - 7px);
+  width: 22px;
+  min-height: 22px;
+  padding: 0;
+  border-color: transparent;
+  background: none;
+  color: var(--muted);
+}
+.runList .runMore:hover {
+  background: var(--pressed);
+  color: var(--text);
+}
+.runList .runMore svg {
+  width: 14px;
+  height: 14px;
+  fill: none;
+  stroke: currentColor;
+  stroke-width: 1.5;
+  stroke-linecap: round;
+  stroke-linejoin: round;
+}
+.runList .runMore[aria-expanded="true"] svg {
+  transform: rotate(90deg);
+}
+.runList .runSteps {
+  margin: 0;
+  padding: 0;
+  border-bottom: 1px solid var(--line);
+  list-style: none;
+  background: var(--sidebar);
+}
+.runList .runStep {
+  min-height: 30px;
+  border-bottom: 0;
+}
+.runList .runStep > .runTitle {
+  padding-left: 14px;
+}
+/* A newer commit starts the workflow again. */
+.runList .runSteps li.first:not(:first-child) {
+  border-top: 1px solid var(--line);
+}
+.runList .runWaiting {
+  background: color-mix(in srgb, var(--warn) 6%, transparent);
+}
+.runList .runWaiting h4 {
+  background: none;
+  color: var(--text);
+}
+.runList .runWaiting h4 b {
+  margin-left: 4px;
+  font-weight: 500;
+  color: var(--warn);
+}
+.runList .runFilter {
+  justify-content: flex-start;
+  flex-wrap: wrap;
+}
+.runList .runFilter input {
+  flex: 0 1 280px;
+  min-width: 140px;
+  font-weight: 400;
+}
+.runList .runFilter > button {
+  margin-left: auto;
 }
 
 /* Narrow: two lines per run */
 @container (max-width: 760px) {
-  .runList .runRow {
-    grid-template-columns: 16px 40px minmax(0, 1fr) auto auto;
+  .runList .runFilter input {
+    flex: 1 1 100%;
+  }
+  .runList :is(.runRow, .runStep) {
+    grid-template-columns: 16px 44px minmax(0, 1fr) auto auto;
     grid-template-areas:
       "mark time title title result"
       ". . where took kind";
@@ -83,28 +162,28 @@
     padding-top: 6px;
     padding-bottom: 6px;
   }
-  .runList .runRow > .runMark {
+  .runList :is(.runRow, .runStep) > .runMark {
     grid-area: mark;
   }
-  .runList .runRow > time {
+  .runList :is(.runRow, .runStep) > time {
     grid-area: time;
   }
-  .runList .runRow > .runTitle {
+  .runList :is(.runRow, .runStep) > .runTitle {
     grid-area: title;
   }
-  .runList .runRow > .runResult {
+  .runList :is(.runRow, .runStep) > .runResult {
     grid-area: result;
   }
-  .runList .runRow > .runWhere {
+  .runList :is(.runRow, .runStep) > .runWhere {
     grid-area: where;
   }
-  .runList .runRow > .runTook {
+  .runList :is(.runRow, .runStep) > .runTook {
     grid-area: took;
   }
-  .runList .runRow > .runKind {
+  .runList :is(.runRow, .runStep) > .runKind {
     grid-area: kind;
   }
-  .runList .runRow > .runWho {
+  .runList :is(.runRow, .runStep) > .runWho {
     display: none;
   }
 }

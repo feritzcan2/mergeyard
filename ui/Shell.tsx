@@ -1,4 +1,4 @@
-import { useLayoutEffect, useRef, type ReactNode } from "react";
+import { useEffect, useState, type ReactNode } from "react";
 
 export function Brand() {
   return (
@@ -45,24 +45,10 @@ export function Sidebar({
   connected: boolean;
   signOut: () => void;
 }) {
-  const strip = useRef<HTMLElement>(null);
-  useLayoutEffect(() => {
-    const nav = strip.current;
-    if (!nav) return;
-    function reveal() {
-      const current = nav?.querySelector<HTMLElement>('[aria-current="page"]');
-      if (!nav || !current || nav.scrollWidth <= nav.clientWidth) return;
-      const bounds = nav.getBoundingClientRect();
-      const item = current.getBoundingClientRect();
-      if (item.left < bounds.left || item.right > bounds.right)
-        nav.scrollLeft +=
-          item.left - bounds.left + (item.width - bounds.width) / 2;
-    }
-    const observer = new ResizeObserver(reveal);
-    observer.observe(nav);
-    reveal();
-    return () => observer.disconnect();
-  }, [page]);
+  // On a narrow screen the pages are behind a button.
+  const [open, show] = useState(false);
+  useEffect(() => show(false), [page]);
+  const waiting = Object.values(counts).reduce((sum, n) => sum + n, 0);
   const shown = groups
     .map((group) => ({
       label: group.label,
@@ -70,9 +56,37 @@ export function Sidebar({
     }))
     .filter((group) => group.items.length);
   return (
-    <aside ref={strip}>
+    <aside
+      className={open ? "open" : undefined}
+      onKeyDown={(e) => {
+        if (e.key === "Escape") show(false);
+      }}
+    >
       <Brand />
       {switcher}
+      <button
+        className="asideMenu"
+        aria-expanded={open}
+        aria-label={waiting ? "Menu, " + waiting + " waiting" : "Menu"}
+        onClick={() => show(!open)}
+      >
+        <svg
+          width="16"
+          height="16"
+          viewBox="0 0 16 16"
+          fill="none"
+          stroke="currentColor"
+          strokeWidth="1.5"
+          strokeLinecap="round"
+          aria-hidden="true"
+        >
+          <path
+            d={open ? "m4 4 8 8M12 4l-8 8" : "M2.5 4.5h11M2.5 8h11M2.5 11.5h11"}
+          />
+        </svg>
+        Menu
+        {waiting > 0 && !open && <em>{waiting}</em>}
+      </button>
       {shown.map((group, place) => {
         return (
           <nav key={group.label} aria-label={group.label}>
@@ -86,7 +100,10 @@ export function Sidebar({
                   key={index}
                   className={page === index ? "active" : ""}
                   aria-current={page === index ? "page" : undefined}
-                  onClick={() => go(index)}
+                  onClick={() => {
+                    show(false);
+                    go(index);
+                  }}
                 >
                   {icon(index)}
                   {label}

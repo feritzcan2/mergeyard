@@ -445,15 +445,18 @@
 .runRail .runDecide > div button {
   flex: 1;
 }
-.runRail .trialReview label {
+.runRail :is(.trialReview, .runDecide) label {
   display: flex;
   align-items: center;
   gap: 6px;
   margin-top: 12px;
   font-weight: 400;
 }
-.runRail .trialReview label input {
+.runRail :is(.trialReview, .runDecide) label input {
   margin-right: 0;
+}
+.runRail :is(.trialReview, .runDecide) label + p {
+  margin-top: 6px;
 }
 .runRail .trialReview ul {
   margin: 6px 0 0;
@@ -488,6 +491,27 @@
 .runFacts dd {
   margin: 0;
   overflow-wrap: anywhere;
+}
+/* What leads away from the page looks like a link, also to another run. */
+.runPage :is(.runSub, .runFacts) a,
+.runFacts dd button {
+  color: var(--accent);
+  text-decoration: none;
+}
+.runPage :is(.runSub, .runFacts) a:hover,
+.runFacts dd button:hover {
+  background: none;
+  text-decoration: underline;
+}
+.runFacts dd button {
+  min-height: 0;
+  padding: 0;
+  border: 0;
+  background: none;
+  font-weight: 400;
+}
+.runFacts a code {
+  color: inherit;
 }
 .runFacts code {
   padding: 0;

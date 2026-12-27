@@ -74,7 +74,7 @@ impl Store {
         if p.watch {
             tx.execute("UPDATE automatic SET version=(SELECT version FROM policies WHERE repo=?1),publish=0 WHERE run IN(SELECT id FROM runs JOIN merged ON run=id WHERE repo=?1 AND state IN ('Queued','Preparing','Reviewing','Awaiting approval','Waiting','Trial ready','Blocked','Interrupted')) AND version=(SELECT version-1 FROM policies WHERE repo=?1)",[&p.repo])?;
         }
-        tx.execute("UPDATE runs SET state='Superseded' WHERE repo=? AND id IN (SELECT run FROM automatic) AND (?=0 OR id NOT IN(SELECT run FROM merged)) AND state IN ('Queued','Preparing','Reviewing','Awaiting approval','Waiting','Trial ready')",params![p.repo,p.watch])?;
+        tx.execute("UPDATE runs SET state='Superseded' WHERE repo=? AND id IN (SELECT run FROM automatic) AND (?=0 OR id NOT IN(SELECT run FROM merged)) AND state IN ('Queued','Preparing','Reviewing','Awaiting approval','Waiting','Trial ready','Blocked','Interrupted')",params![p.repo,p.watch])?;
         Ok(true)
     }
     pub fn decide(&self, id: i64, decision: &str, device: &str) -> Result<bool> {
@@ -111,7 +111,7 @@ impl Store {
              if confirmed && n==1 {tx.execute("UPDATE bindings SET answer=1 WHERE run=?",[id])?;}
              n
            },
-           "resume"=>tx.execute("UPDATE runs SET state='Queued',result=NULL WHERE id=? AND id NOT IN(SELECT fork FROM parallel_branches) AND state IN ('Blocked','Interrupted') AND EXISTS (SELECT 1 FROM automatic a JOIN policies p ON p.repo=runs.repo WHERE a.run=runs.id AND p.enabled AND p.version=a.version)",[id])?,
+           "resume"=>tx.execute("UPDATE runs SET state='Queued',result=NULL WHERE id=? AND id IN (SELECT run FROM resumable_runs)",[id])?,
            _=>0,
         };
         if count == 0 {
@@ -218,6 +218,11 @@ impl Store {
             if opened && let Some(open) = open {
                 tx.execute("UPDATE runs SET state='Superseded',updated=unixepoch(),result='Pull request is no longer open.'
                     WHERE repo=? AND state IN ('Trial ready','Awaiting approval','Waiting') AND id IN(SELECT run FROM automatic) AND id NOT IN(SELECT run FROM merged)
+                    AND number>0 AND number NOT IN (SELECT value FROM json_each(?))",
+                    params![repo,serde_json::json!(open).to_string()])?;
+                // Stopped work keeps its reason below the new one.
+                tx.execute("UPDATE runs SET state='Superseded',updated=unixepoch(),result='Pull request is no longer open.'||coalesce(char(10)||result,'')
+                    WHERE repo=? AND state IN ('Blocked','Interrupted') AND id IN(SELECT run FROM automatic) AND id NOT IN(SELECT run FROM merged)
                     AND number>0 AND number NOT IN (SELECT value FROM json_each(?))",
                     params![repo,serde_json::json!(open).to_string()])?;
             }

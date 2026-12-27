@@ -349,6 +349,12 @@ aside button {
   color: #b9bbc1;
   font-weight: 400;
 }
+aside .asideMenu {
+  display: none;
+}
+aside .asideMenu em {
+  margin-left: 0;
+}
 aside button svg {
   color: var(--muted);
 }
@@ -582,12 +588,6 @@ form {
   margin: -4px 0 10px;
 }
 
-.bar:has(.reviewPending) {
-  flex-wrap: wrap;
-}
-.bar:has(.reviewPending) select {
-  max-width: 100%;
-}
 /* Pairing screen and dialogs */
 .center {
   display: grid;
@@ -672,16 +672,13 @@ form {
   .body {
     overflow: visible;
   }
-  aside,
-  aside nav {
-    flex-direction: row;
+  aside {
+    flex-flow: row wrap;
     align-items: center;
     gap: 2px;
-  }
-  aside {
     width: 100%;
     padding: 6px 8px;
-    overflow-x: auto;
+    overflow: visible;
     border-right: 0;
     border-bottom: 1px solid var(--line);
   }
@@ -690,14 +687,20 @@ form {
     padding: 0 6px 0 4px;
     font-size: 0;
   }
-  aside button {
+  aside .asideMenu {
+    display: flex;
     flex: none;
     width: auto;
-    margin: 0;
+    margin: 0 0 0 auto;
   }
-  aside .caption,
-  footer {
+  aside:not(.open) :is(nav, footer) {
     display: none;
+  }
+  aside :is(nav, footer) {
+    flex: 0 0 100%;
+  }
+  aside nav button {
+    min-height: 36px;
   }
   header {
     top: 0;

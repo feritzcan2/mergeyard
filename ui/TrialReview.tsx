@@ -31,6 +31,7 @@ export function TrialReview({
   open: (id: number) => void;
 }) {
   const [include, setInclude] = useState<string>("");
+  const [always, setAlways] = useState(false);
   const message = current.stepType === "notify";
   const same =
     current.trialKey && !["notify", "write"].includes(current.stepType ?? "")
@@ -70,8 +71,7 @@ export function TrialReview({
       </p>
       <p>
         Future runs of this step with the same settings will continue
-        automatically. <b>Always accept</b> also stops asking for every other
-        step of {current.repo}. Change it back in Projects.
+        automatically.
       </p>
       {same.length > 0 && (
         <>
@@ -96,17 +96,28 @@ export function TrialReview({
           </ul>
         </>
       )}
+      <label>
+        <input
+          type="checkbox"
+          checked={always}
+          onChange={(e) => setAlways(e.target.checked)}
+        />{" "}
+        Always accept first results
+      </label>
+      {always && (
+        <p>
+          Later first results of every step of {current.repo} are accepted
+          without asking. Change it back in Projects.
+        </p>
+      )}
       <div>
         <button
           className="primary"
           disabled={busy}
-          onClick={() => accept(chosen)}
+          onClick={() => accept(chosen, always)}
         >
           {action}
           {grouped ? " (" + (same.length + 1) + ")" : ""}
-        </button>
-        <button disabled={busy} onClick={() => accept(chosen, true)}>
-          Always accept
         </button>
         <button disabled={busy} onClick={cancel}>
           Stop this run

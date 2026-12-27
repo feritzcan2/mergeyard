@@ -759,7 +759,7 @@ impl Source<'_, '_> {
                     "SELECT coalesce(a.enabled,0),(SELECT computer FROM project_computers WHERE repo=p.repo),
                             (SELECT count(*) FROM runs WHERE repo=p.repo AND state='Blocked'),
                             (SELECT count(*) FROM runs WHERE repo=p.repo AND state='Queued'),
-                            (SELECT count(*) FROM problems WHERE repo=p.repo),
+                            (SELECT count(*) FROM open_problems WHERE repo=p.repo AND NOT dismissed),
                             (SELECT excluded FROM scopes WHERE repo=p.repo ORDER BY revision DESC LIMIT 1),
                             a.enabled,EXISTS(SELECT 1 FROM workflows WHERE repo=p.repo)
                        FROM projects p LEFT JOIN policies a USING(repo) WHERE p.repo=?",
@@ -778,7 +778,7 @@ impl Source<'_, '_> {
                 Ok(status)
             }
             Read::Overview {} => Ok(tx.query_row(
-                "SELECT (SELECT count(*) FROM projects),(SELECT count(*) FROM problems),
+                "SELECT (SELECT count(*) FROM projects),(SELECT count(*) FROM open_problems WHERE NOT dismissed),
                         (SELECT count(*) FROM runs WHERE state='Queued'),(SELECT count(*) FROM runs WHERE state='Blocked')",
                 [],|r| Ok(json!({"projects":r.get::<_,i64>(0)?,"problems":r.get::<_,i64>(1)?,
                     "queued":r.get::<_,i64>(2)?,"blocked":r.get::<_,i64>(3)?})))?),
@@ -841,7 +841,7 @@ impl Source<'_, '_> {
             Read::Problems { offset } if project => list(
                 "SELECT json_object('code',code,'detail',CASE WHEN length(CAST(detail AS BLOB)) > 32768
                          THEN '[truncated]' ELSE detail END,'run',run,'hits',hits)
-                   FROM problems WHERE repo=?1 ORDER BY rowid DESC LIMIT 21 OFFSET ?2", *offset),
+                   FROM open_problems WHERE repo=?1 AND NOT dismissed ORDER BY standing DESC,since DESC,code LIMIT 21 OFFSET ?2", *offset),
             Read::Slack {} if project => Ok(brief::channels(tx, repo, true)?),
             Read::Requests { offset } if project => list(brief::REQUESTS, *offset),
             Read::Request { id } if project => Ok(brief::request(tx, repo, *id)?.unwrap_or_default()),

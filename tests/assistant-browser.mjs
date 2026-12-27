@@ -515,7 +515,7 @@ test("P24C · every screen opens the same scoped assistant, changing scope resto
   for (const name of [
     "Members",
     "Runs",
-    "Problems",
+    "Needs attention",
     "GitHub",
     "Slack",
     "Agents",
@@ -1106,7 +1106,7 @@ test("P24D · a clean workspace builds, revises and runs a conversation-defined 
     await title(steps.at(-1)).waitFor();
   }
   await reachSignoff(pull(67, "7"));
-  await btn("Cancel").click();
+  await btn("Stop this run").click();
   await wait((s) => chain(s, 67).at(-1)?.state === "Cancelled");
   assert.equal(api.sql("select count(*) from approvals"), "0");
   await btn("Back to Runs").click();
@@ -1283,6 +1283,7 @@ test("P24D · a local link arriving before the live update opens only that run",
   await page.goto(origin + "/#/runs/old/812");
   await page.getByRole("alert").filter({ hasText: "does not match" }).waitFor();
   assert.equal(await discuss.count(), 0);
+  await page.getByRole("button", { name: /^Menu/ }).click();
   await btn("Runs").click();
   const response = page.waitForResponse(
     (r) => r.url() === origin + "/api/v1/runs/999",

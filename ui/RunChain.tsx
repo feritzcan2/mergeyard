@@ -62,24 +62,28 @@ export function span(seconds: number) {
     : Math.floor(min / 60) + " h " + (min % 60) + " min";
 }
 /** How long a run or a request worked in total. Waiting is not counted.
- *  `since` is the start of work that still goes on, and the time counts on. */
+ *  `since` is the start of work that still goes on, and the time counts on.
+ *  Several runs of one piece of work can go on side by side. */
 export function Worked({
   worked,
   since,
 }: {
   worked?: number | null;
-  since?: number | null;
+  since?: number | null | (number | null | undefined)[];
 }) {
   const [, tick] = useState(0);
+  const starts = [since].flat().filter((s) => s != null);
+  const active = starts.length > 0;
   useEffect(() => {
-    if (since == null) return;
+    if (!active) return;
     const timer = window.setInterval(() => tick((n) => n + 1), 1000);
     return () => clearInterval(timer);
-  }, [since]);
-  const seconds =
-    (worked ?? 0) +
-    (since == null ? 0 : Math.max(0, Date.now() / 1000 - since));
-  const text = since != null || seconds >= 1 ? span(seconds) : "";
+  }, [active]);
+  const seconds = starts.reduce(
+    (sum, start) => sum + Math.max(0, Date.now() / 1000 - start),
+    worked ?? 0,
+  );
+  const text = active || seconds >= 1 ? span(seconds) : "";
   return (
     <span className="runTook" title={text ? "Worked " + text : undefined}>
       {text}

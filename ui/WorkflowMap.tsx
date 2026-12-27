@@ -346,20 +346,20 @@ function Activity({
   );
 }
 
+const starts = (r: MapRun, { branch, slack = false }: Trigger) =>
+  r.number < 0 === slack && (r.merged ?? undefined) === branch;
 // Runs arrive newest first. Follow the most recent execution for each PR.
+// Work goes on in the version it started with. It stays on its step's card when
+// the workflow changes.
 // A repeated step updates its attempt count, not the number of changes.
-function recent(
-  runs: MapRun[],
-  version: number,
-  { branch, slack = false }: Trigger,
-) {
+function recent(runs: MapRun[], version: number, trigger: Trigger) {
   const included = runs.filter(
     (r) =>
       r.automatic &&
-      r.version === version &&
+      r.version !== null &&
+      r.version <= version &&
       r.step &&
-      r.number < 0 === slack &&
-      (r.merged ?? undefined) === branch,
+      starts(r, trigger),
   );
   const groups = executions(included);
   const seen = new Set<number>();
@@ -472,19 +472,9 @@ export function WorkflowMap({
   branch: main,
 }: Props) {
   const mapId = useId();
-  const earlier = runs.filter(
-    (r) =>
-      r.automatic &&
-      r.version !== null &&
-      r.version < version &&
-      (running(r) ||
-        asks(r) ||
-        blocked(r) ||
-        r.state === "Queued" ||
-        r.state === "Waiting"),
-  );
   const [selection, select] = useState<{ entry: string; id: string }>();
   const byId = new Map(graph.steps.map((step) => [step.id, step]));
+  const drawn: { trigger: Trigger; steps: Set<string> }[] = [];
 
   function group(entry: string, trigger: Trigger = {}) {
     const { branch, slack } = trigger;
@@ -768,6 +758,7 @@ export function WorkflowMap({
       );
     }
     const tree = lead(entry);
+    drawn.push({ trigger, steps: seen });
     const rows = Array.from(seen).flatMap((id) => activity.get(id) ?? []);
     const live = rows.filter(running).length;
     const changes = slack
@@ -844,15 +835,38 @@ export function WorkflowMap({
       </details>
     );
   }
+  const lanes = [
+    !subflow && graph.slack && group(graph.slack, { slack: true }),
+    graph.entry && group(graph.entry),
+    ...(subflow ? [] : mergeTriggers(graph)).map((m) =>
+      group(m.entry, { branch: m.branch }),
+    ),
+  ];
+  // Active work whose step has no card any more.
+  const removed = runs.filter(
+    (r) =>
+      r.automatic &&
+      r.version !== null &&
+      r.version < version &&
+      (running(r) ||
+        asks(r) ||
+        blocked(r) ||
+        r.state === "Queued" ||
+        r.state === "Waiting") &&
+      !drawn.some(
+        ({ trigger, steps }) =>
+          r.step && steps.has(r.step) && starts(r, trigger),
+      ),
+  );
   return (
     <div className="wfMap" onPointerDown={pan}>
-      {earlier.length > 0 && (
-        <details className="wfEarlier">
+      {removed.length > 0 && (
+        <details className="wfRemoved">
           <summary>
-            {earlier.length} active {earlier.length === 1 ? "run" : "runs"} from
-            earlier workflow versions
+            {removed.length} active {removed.length === 1 ? "run" : "runs"} at
+            steps that were removed from the workflow
           </summary>
-          {earlier.map((r) => (
+          {removed.map((r) => (
             <button type="button" key={r.id} onClick={() => selectRun(r.id)}>
               Run #{r.id} · v{r.version} · {subject(r.number)} ·{" "}
               {r.label || r.step} · {stateText(r.state)}
@@ -860,10 +874,7 @@ export function WorkflowMap({
           ))}
         </details>
       )}
-      {!subflow && graph.slack && group(graph.slack, { slack: true })}
-      {graph.entry && group(graph.entry)}
-      {!subflow &&
-        mergeTriggers(graph).map((m) => group(m.entry, { branch: m.branch }))}
+      {lanes}
     </div>
   );
 }

@@ -39,7 +39,7 @@ type AgentRun = {
   created: number;
 };
 const working = ["Queued", "Preparing", "Reviewing", "Sending"];
-function ago(seconds: number) {
+export function ago(seconds: number) {
   const span = Math.max(0, Date.now() / 1000 - seconds);
   const units: [number, string][] = [
     [86400, "day"],

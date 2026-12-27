@@ -579,7 +579,9 @@ export function Workflow({
               }
               onClick={() => select(run.id)}
             >
-              Run #{run.id} · {outcome(run)}
+              Run #{run.id}
+              {run.version !== p.workflow && " · v" + run.version} ·{" "}
+              {outcome(run)}
             </button>
           )}
           {!problem && canTry(step.type) && serves(graph, step.id).pulls && (

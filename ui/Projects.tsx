@@ -3,6 +3,7 @@ import type { Snapshot } from "./app";
 import { Automation, startsWithWorkflow } from "./Automation";
 import { computerOf, isOnline } from "./Computers";
 import { Field, Settings } from "./Field";
+import { ProjectAccount, useProjectChecks } from "./ProjectAccount";
 import "./projects.css";
 
 type Project = Snapshot["projects"][number];
@@ -78,13 +79,15 @@ export function ProjectList({
             <th>Project</th>
             <th>Automation</th>
             {admin && <th>Computer</th>}
-            <th>Problems</th>
+            <th>Needs attention</th>
           </tr>
         </thead>
         <tbody>
           {projects.map((p) => {
             const at = place(snapshot, p);
-            const issues = problems.filter((x) => x.repo === p.repo).length;
+            const issues = problems.filter(
+              (x) => x.repo === p.repo && !x.dismissed,
+            ).length;
             return (
               <tr key={p.repo}>
                 <th scope="row">
@@ -195,9 +198,12 @@ export function ProjectDetail({
   showFlow: (repo: string) => void;
   showComputers: () => void;
 }) {
-  const problems = snapshot.problems.filter((x) => x.repo === p.repo).length;
+  const problems = snapshot.problems.filter(
+    (x) => x.repo === p.repo && !x.dismissed,
+  ).length;
   const computers = snapshot.computers ?? [];
   const at = place(snapshot, p);
+  useProjectChecks(snapshot, [p.repo]);
   return (
     <div className="projectSettings">
       <div className="projectBar">
@@ -214,7 +220,7 @@ export function ProjectDetail({
         </span>
         {problems > 0 && (
           <button className="bad" onClick={showProblems}>
-            {problems === 1 ? "1 open problem" : problems + " open problems"}
+            {problems + (problems === 1 ? " needs" : " need") + " attention"}
           </button>
         )}
         <button onClick={showRuns}>View runs</button>
@@ -267,6 +273,19 @@ export function ProjectDetail({
         ))}
         <SkippedAuthors key={p.revision} project={p} busy={busy} send={send} />
       </Automation>
+      <Settings title="GitHub">
+        <div className="field">
+          <span>Works as</span>
+          <div>
+            <ProjectAccount
+              repo={p.repo}
+              snapshot={snapshot}
+              busy={busy}
+              send={send}
+            />
+          </div>
+        </div>
+      </Settings>
       <Settings title="Computer">
         {computers.length > 0 && (
           <Field label="Runs on">

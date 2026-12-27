@@ -295,6 +295,8 @@ test("P24C · the selected job supplies the PR locally, and a retry names the ex
   const { call, sql, requests, suggest } = api;
   const path = "projects/" + a + "/assistant";
   const actor = await addAgent(api, api.cookie);
+  // Work on a closed pull request could not be started again.
+  api.pulls.push({ number: 91 });
   for (const [version, name] of [
     [0, "Original check"],
     [1, "Current check"],
