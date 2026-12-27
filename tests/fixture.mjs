@@ -3,16 +3,35 @@ import assert from "node:assert/strict";
 import { spawn, execFileSync } from "node:child_process";
 import { once } from "node:events";
 import { createHash } from "node:crypto";
+import { chmodSync, readFileSync } from "node:fs";
 import { mkdtemp, rm } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { setTimeout as delay } from "node:timers/promises";
 import { computer } from "./computer-fixture.mjs";
 
+// Most tests count and name their own agents. A database that already names the
+// built-in agents as supplied starts without them.
+function withoutBuiltInAgents(home) {
+  const file = join(home, "mergeyard.db");
+  const { agents } = JSON.parse(readFileSync("src/templates.json", "utf8"));
+  execFileSync("sqlite3", [
+    file,
+    "CREATE TABLE IF NOT EXISTS supplied_agents(name TEXT PRIMARY KEY);" +
+      agents
+        .map(
+          (a) => `INSERT OR IGNORE INTO supplied_agents VALUES('${a.name}');`,
+        )
+        .join(""),
+  ]);
+  chmodSync(file, 0o600);
+}
+
 export async function server(
   t,
   env = {},
   attach = !!env.MERGEYARD_FIXTURE_URL,
+  builtIn = false,
 ) {
   const dir = await mkdtemp(join(tmpdir(), "mergeyard-"));
   const binary = join(
@@ -29,6 +48,7 @@ export async function server(
       ...env,
     },
   };
+  if (!builtIn) withoutBuiltInAgents(options.env.MERGEYARD_HOME);
   const launch = () =>
     spawn(binary, ["serve"], { ...options, stdio: "inherit" });
   let proc = launch();

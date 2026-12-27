@@ -30,6 +30,7 @@ import { useWorkspace } from "./workspace";
 import { missingLink, useSelectedRun } from "./selectedRun";
 import { useEffect, useState, useRef } from "react";
 import { createRoot } from "react-dom/client";
+import { hints } from "./hints";
 import "./app.css";
 declare global {
   interface Window {
@@ -1691,4 +1692,5 @@ function Workspace({
     </div>
   );
 }
+hints();
 createRoot(document.getElementById("root")!).render(<App />);

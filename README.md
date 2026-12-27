@@ -81,6 +81,8 @@ Without a project, MergeYard opens the setup wizard. **Projects → Add project*
 - **Computer**: connect the computer that runs the project's work, or do it later.
 - **Agent**: choose the model and reasoning of the default agent. Every project shares it, so later projects do not ask again. Agents, Assistant and Slack use it. Change it under **Agents → Change default**, or give a single agent its own model and reasoning there. A change applies to the next conversation.
 
+MergeYard comes with six shared agents: Code reviewer, QA tester, Security reviewer, Software engineer, Documentation writer and Delivery lead. They follow the default agent. Edit or remove them under **Agents** like your own. A removed one does not come back by itself, but **New agent** then offers it as a template.
+
 Then set up the rest:
 
 1. Connect GitHub under **Integrations → GitHub** if the wizard has not done it. See [GitHub App](#github-app). **Save and check** asks the service before replacing a saved value. Local credential files are readable by the service account. Set up Slack under **Integrations → Slack**. It creates the Slack app with its permissions, then links channels and people by name. Once Slack is connected, the page has two tabs, **Requests** and **Configuration**. Use a separate Slack app for each installation.

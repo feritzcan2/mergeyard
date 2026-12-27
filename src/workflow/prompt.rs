@@ -35,10 +35,28 @@ fn publishing(writes: bool, duty: Option<&Duty>) -> String {
         Some(Duty::Open { branch, target, .. }) => format!(
             "{GITHUB}\n- Commit your change and push it to this new branch: git push origin HEAD:refs/heads/{branch}\n- Then open one draft pull request from {branch} to {target}. Give it a title that names the change, and a description of what changed, why, and which checks you ran.\n- Use exactly this branch. The application finds your work by its name.\n- Do not push to another branch and do not merge anything.\n- If nothing has to change, push nothing and say so in the summary."
         ),
-        Some(Duty::Review { pull, commit }) => {
+        Some(Duty::Review {
+            pull,
+            commit,
+            merged,
+        }) => {
             let pull = pull.map_or("the pull request".into(), |n| format!("pull request #{n}"));
+            // The merge commit is on the target branch, not in the pull request.
+            let (place, posted) = if *merged {
+                (
+                    format!(
+                        "on {pull}. It is already merged, and {commit} is its merge commit. Leave the commit out when you post, because the merge commit is not one of the pull request's own commits"
+                    ),
+                    "of this merge",
+                )
+            } else {
+                (
+                    format!("on {pull}, for the commit {commit}"),
+                    "for this commit",
+                )
+            };
             format!(
-            "{GITHUB}\n- Post your report as one review on {pull}, for the commit {commit}. Use the event COMMENT. Do not approve and do not request changes, because people decide that. Comments on single lines are welcome where they help.\n- Post it before your last message. If you posted a review for this commit before, do not post it again.\n- Do not push and do not change anything else on GitHub."
+            "{GITHUB}\n- Post your report as one review {place}. Use the event COMMENT. Do not approve and do not request changes, because people decide that. Comments on single lines are welcome where they help.\n- Post it before your last message. If you posted a review {posted} before, do not post it again.\n- Do not push and do not change anything else on GitHub."
             )
         }
     };
@@ -196,6 +214,7 @@ pub async fn preview(
         _ if step.publish => Duty::Review {
             pull: None,
             commit: "[commit]".into(),
+            merged: false,
         },
         _ => Duty::Nothing,
     };

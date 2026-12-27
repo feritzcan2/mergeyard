@@ -256,3 +256,142 @@ test("P03 — mapped DM, publication opt-in, account reuse and lost acknowledgem
   );
   assert.equal(posts.length, 5);
 });
+
+test("After a merge, a review is posted on the merged pull request and its author gets a message", async (t) => {
+  const repo = "org/repo",
+    posts = [],
+    calls = [];
+  const pr = () => ({
+    number: 4,
+    merged: true,
+    state: "closed",
+    draft: false,
+    title: "Release",
+    user: { login: "alex", id: 7 },
+    head: { sha: commit("head"), ref: "feature", repo: { full_name: repo } },
+    base: { sha: commit("base"), ref: "main" },
+    merge_commit_sha: commit("merge"),
+    merged_at: new Date().toISOString().slice(0, 19) + "Z",
+    changed_files: 1,
+  });
+  const mock = createServer(async (req, res) => {
+    const url = new URL(req.url, "http://localhost"),
+      send = (data) => res.end(JSON.stringify(data));
+    const input = async () => {
+      let body = "";
+      req.setEncoding("utf8");
+      for await (const chunk of req) body += chunk;
+      return JSON.parse(body);
+    };
+    if (url.pathname === "/users/alex")
+      return send({ login: "alex", type: "User", id: 7 });
+    if (url.pathname === "/api/auth.test")
+      return send({ ok: true, team_id: "T1", user_id: "UBOT" });
+    if (url.pathname === "/api/users.info")
+      return send({
+        ok: true,
+        user: { team_id: "T1", id: "U7", deleted: false, is_bot: false },
+      });
+    if (url.pathname === "/api/conversations.open")
+      return send({ ok: true, channel: { id: "D1" } });
+    if (url.pathname === "/api/chat.postMessage") {
+      posts.push(await input());
+      return send({ ok: true, channel: "D1", ts: "1700000000.001" });
+    }
+    if (url.pathname === "/v1/models/fixture")
+      return send({ type: "model", id: "fixture" });
+    if (url.pathname === "/v1/messages") {
+      calls.push(await input());
+      return send({
+        stop_reason: "end_turn",
+        content: [{ text: JSON.stringify({ answer: true, report: "Fine" }) }],
+      });
+    }
+    assert.equal(req.method, "GET", req.url);
+    if (url.pathname.endsWith("/pulls"))
+      return send(url.searchParams.get("state") === "open" ? [] : [pr()]);
+    if (url.pathname.endsWith("/files"))
+      return send([{ filename: "a", patch: "+1" }]);
+    send(pr());
+  });
+  await new Promise((r) => mock.listen(0, "127.0.0.1", r));
+  t.after(() => mock.close());
+  const api = await server(t, {
+    MERGEYARD_FIXTURE_URL: "http://127.0.0.1:" + mock.address().port,
+    MERGEYARD_SLACK_BOT_TOKEN: "bot",
+    MERGEYARD_GITHUB_WRITE_TOKEN: "publisher",
+    MERGEYARD_GITHUB_TOKEN: "reader",
+  });
+  const cookie = (await api.post("/api/v1/pair", { code: api.code })).headers
+    .get("set-cookie")
+    .split(";")[0];
+  const post = async (path, data) =>
+    assert.equal(
+      (await api.post("/api/v1/" + path, data, cookie)).status,
+      204,
+      path,
+    );
+  const wait = async (match) => {
+    let s;
+    for (let i = 0; i < 150; i++) {
+      s = await (
+        await fetch(api.origin + "/api/v1/snapshot", { headers: { cookie } })
+      ).json();
+      if (await acceptHeld(api, cookie, s.runs)) continue;
+      if (match(s)) return s;
+      await delay(80);
+    }
+    assert.fail(JSON.stringify([s.runs, s.problems]));
+  };
+  await post("projects", { repo });
+  await post("slack/contacts", {
+    repo,
+    team: "T1",
+    member: "U7",
+    login: "alex",
+  });
+  const actor = await addAgent(api, cookie);
+  const steps = [
+    {
+      id: "check",
+      actor,
+      type: "read",
+      name: "Check the merge",
+      publish: true,
+      yes: "dm",
+    },
+    {
+      id: "dm",
+      type: "notify",
+      name: "Tell the author",
+      instructions: "Merged and checked.",
+    },
+  ];
+  await post("workflows", {
+    repo,
+    version: 0,
+    flow: { entry: "", merged: { branch: "main", entry: "check" }, steps },
+  });
+  await post("policy", { repo, watch: true, publish: true });
+  const done = await wait(
+    (s) => s.runs[0]?.step === "dm" && s.runs[0].state === "Done",
+  );
+  assert.deepEqual(
+    done.runs.map((r) => [r.step, r.number, r.merged, r.state]),
+    [
+      ["dm", 4, "main", "Done"],
+      ["check", 4, "main", "Done"],
+    ],
+  );
+  // The merge commit is not one of the pull request's commits.
+  assert.match(
+    calls[0].system,
+    /Post your report as one review on pull request #4\. It is already merged/,
+  );
+  assert.match(calls[0].system, /Leave the commit out when you post/);
+  assert.equal(posts.length, 1);
+  assert.equal(
+    posts[0].blocks[0].elements[0].elements[0].text,
+    "org/repo · PR #4\nMerged and checked.",
+  );
+});

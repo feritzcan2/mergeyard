@@ -861,6 +861,19 @@ test("Workflow map · separate triggers, live attempts and assistant-only change
     /open one draft pull request to the branch that the work started from/,
   );
   assert.deepEqual(await told(), ["Posts nothing", "Opens draft PR"]);
+  // The explanation comes soon after the pointer rests on the chip. The
+  // browser's own slow one stays away while it shows.
+  await draft.hover();
+  const hint = page.getByRole("tooltip");
+  await hint.waitFor({ timeout: 2000 });
+  assert.match(await hint.textContent(), /open one draft pull request/);
+  assert.equal(await draft.getAttribute("title"), null);
+  await page.mouse.move(0, 0);
+  await hint.waitFor({ state: "hidden" });
+  assert.match(
+    await draft.getAttribute("title"),
+    /open one draft pull request/,
+  );
   publication(0);
   await opened.getByText("Dry run").waitFor();
   assert.equal(

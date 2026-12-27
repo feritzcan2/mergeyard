@@ -200,7 +200,10 @@ export function rulesText(step: Step, steps: Step[]) {
           : labels[r.field];
     const clause =
       r.field === "outcome" && from
-        ? subject + " is “" + answers(from)[r.value ? "yes" : "no"] + "”"
+        ? subject +
+          " is “" +
+          answers(from)[r.value === "yes" ? "yes" : "no"] +
+          "”"
         : subject + " " + operators[r.op] + " " + JSON.stringify(r.value);
     return i + 1 + ". " + (r.negate ? "Exclude if " + clause : clause);
   });

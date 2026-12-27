@@ -324,7 +324,9 @@ pub(super) fn saved_workflow(tx: &Transaction<'_>, repo: &str) -> Result<(i64, O
     match item {
         None => Ok((0, slack.then(Flow::only_requests))),
         Some((version, body)) => {
-            let f: Flow = serde_json::from_str(&body).map_err(|_| invalid())?;
+            // A workflow saved by an earlier version can still hold steps that
+            // are gone. Runs leave them out, and Assistant must not see them.
+            let f = crate::workflow::decode(body).map_err(|_| invalid())?;
             Ok((version, Some(if slack { f.with_requests() } else { f })))
         }
     }

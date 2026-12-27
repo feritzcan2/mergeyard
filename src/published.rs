@@ -47,8 +47,14 @@ pub(crate) enum Duty {
         target: String,
         pull: Option<i64>,
     },
-    /// Posts its review on this pull request.
-    Review { pull: Option<i64>, commit: String },
+    /// Posts its review on this pull request. After a merge the pull request
+    /// is closed and the commit is its merge commit.
+    Review {
+        pull: Option<i64>,
+        commit: String,
+        #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+        merged: bool,
+    },
 }
 
 /// The newest commit that a chain of steps published.

@@ -79,7 +79,11 @@ function activity(props: AgentProps) {
 export function config(a: AgentRow): AgentConfig {
   return JSON.parse(a.body);
 }
+/** The server compares agent names the same way. */
+export const agentNamed = (agents: AgentRow[], name: string) =>
+  agents.find((a) => a.name.toLowerCase() === name.toLowerCase());
 export function AgentEditor({
+  agents,
   current,
   fallback,
   busy,
@@ -91,10 +95,13 @@ export function AgentEditor({
   /** The built-in template that fills a new agent. */
   template?: string;
   close: (name?: string) => void;
-} & Omit<AgentProps, "agents">) {
+} & AgentProps) {
   const original = current && config(current);
   const [start, setStart] = useState(template ?? "");
   const source = templates.agents.find((t) => t.name === start);
+  // The built-in agents exist from the start. A template brings back one that
+  // was removed or renamed.
+  const missing = templates.agents.filter((t) => !agentNamed(agents, t.name));
   return (
     <form
       className="agentEdit"
@@ -115,7 +122,7 @@ export function AgentEditor({
         );
       }}
     >
-      {!current && (
+      {!current && missing.length > 0 && (
         <label>
           Template
           <select
@@ -133,7 +140,7 @@ export function AgentEditor({
             }}
           >
             <option value="">Blank</option>
-            {templates.agents.map((t) => (
+            {missing.map((t) => (
               <option key={t.name} value={t.name}>
                 {t.name}
               </option>

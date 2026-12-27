@@ -368,11 +368,11 @@ export function RunPage({
             </dl>
           </section>
         )}
-        {admin && run.stepType === "write" && (
+        {admin && (
           <Activity
             key={"activity" + run.id}
             id={run.id}
-            active={run.state === "Preparing"}
+            active={["Preparing", "Reviewing"].includes(run.state)}
           />
         )}
       </div>

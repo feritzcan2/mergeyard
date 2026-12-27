@@ -77,5 +77,19 @@ test("browser — follow a coding agent and open what it published", async (t) =
       () => document.documentElement.scrollWidth <= innerWidth,
     ),
   );
+
+  // An agent that only reads shows its work too.
+  await page.setViewportSize({ width: 1280, height: 900 });
+  sql(`BEGIN;
+    INSERT INTO workflows VALUES('org/repo',2,'${JSON.stringify({ entry: "look", steps: [{ id: "look", type: "read", name: "Review prices", instructions: "Review" }] })}');
+    INSERT INTO runs(id,repo,number,request,sha,state,result) VALUES(2,'org/repo',9,'reader','${"c".repeat(40)}','Preparing','Agent · command 1');
+    INSERT INTO bindings(run,workflow,step) VALUES(2,2,'look');
+    INSERT INTO agent_activity(run,kind,title) VALUES(2,'command','git show --stat HEAD');
+    COMMIT;`);
+  await page.goto("about:blank");
+  await page.goto(api.origin + "/#/runs");
+  await page.getByText("Review prices", { exact: true }).first().click();
+  await work.getByText("git show --stat HEAD").waitFor();
+  await work.getByText(/Running/).waitFor();
   assert.deepEqual(errors, []);
 });

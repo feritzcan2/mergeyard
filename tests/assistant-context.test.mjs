@@ -190,6 +190,54 @@ test("P25 · a selected pending step and its saved counterpart remain distinct t
   assert.equal(api.sql("SELECT count(*) FROM assistant_changes"), "1");
 });
 
+test("A workflow of an earlier version reaches Assistant without the step that is gone", async (t) => {
+  const api = await fixture(t);
+  const actor = await addAgent(api, api.cookie);
+  const build = { id: "build", name: "Build", type: "write", actor };
+  build.instructions = "Build it";
+  await api.call("workflows", {
+    repo,
+    version: 0,
+    flow: { entry: build.id, steps: [build] },
+  });
+  // Earlier versions opened the draft PR with a step of its own at the end.
+  const stored = () =>
+    JSON.parse(api.sql(`SELECT body FROM workflows WHERE repo='${repo}'`));
+  const old = stored();
+  old.steps[0].yes = "publish";
+  old.steps.push({ id: "publish", name: "Open draft PR", type: "proposal" });
+  api.sql(
+    `UPDATE workflows SET body='${JSON.stringify(old).replaceAll("'", "''")}'`,
+  );
+  assert.equal(stored().steps.length, 2);
+
+  const message = "Explain the workflow and make the task clearer";
+  rounds(api, message, read("workflow", { view: "step", name: "Build" }), {
+    reply: "Changed.",
+    action: {
+      kind: "step",
+      name: "Build",
+      fields: { instructions: "Build it well." },
+    },
+  });
+  const { preview } = await api.ask(repo, message);
+  const seen = api.requests.map(assistantData);
+  assert.deepEqual(
+    seen[0].workflow.steps.map((s) => s.name),
+    ["Build"],
+  );
+  assert.doesNotMatch(JSON.stringify(seen), /Open draft PR|proposal/);
+  const [changed] = preview.change.flow.steps;
+  assert.equal(preview.change.flow.steps.length, 1);
+  assert.equal(changed.instructions, "Build it well.");
+  assert.ok(!changed.yes);
+  await api.apply(preview);
+  assert.doesNotMatch(
+    api.sql(`SELECT body FROM workflows WHERE repo='${repo}' AND version=2`),
+    /proposal/,
+  );
+});
+
 test("P25 · reads reject forged scopes, unsupported tools, and other projects", async (t) => {
   const api = await fixture(t);
   api.sql(

@@ -1,5 +1,6 @@
-//! Built-in starting points for agents, steps and workflows. Nothing here is
-//! saved or started. A user copies a template and owns the copy.
+//! Built-in starting points for agents, steps and workflows. The agents are
+//! created with the installation (`agents::supply`). Steps and workflows are
+//! not saved or started: a user copies a template and owns the copy.
 //! The ideas come from OpenHands (MIT) and Multica. The texts are our own.
 use crate::{
     changes::{Problem, Result},
@@ -17,6 +18,16 @@ fn list(kind: &str) -> &'static [Value] {
 }
 fn find(kind: &str, name: &str) -> Option<&'static Value> {
     list(kind).iter().find(|t| t["name"] == name)
+}
+
+/// Name and expertise of every built-in agent.
+pub(crate) fn agents() -> impl Iterator<Item = (&'static str, &'static str)> {
+    list("agents").iter().map(|t| {
+        (
+            t["name"].as_str().unwrap(),
+            t["expertise"].as_str().unwrap(),
+        )
+    })
 }
 
 /// Without its integration nothing can start a workflow template.

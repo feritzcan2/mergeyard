@@ -65,3 +65,12 @@ What is specific to a project belongs to the project:
 A step type is a way to work, not a tool: run an agent, run a command, wait, branch, ask a person, notify. GitHub and Slack are the exception, because work arrives from them and results go back to them.
 
 Before adding a step type, a connection or a setting, check that a project in any language on any stack would use it. If only some would, it is one of the cases above.
+
+## Work on the current branch
+
+This is about agents that develop MergeYard in this repository, not about the jobs MergeYard runs.
+
+- Work in the current checkout, on the branch that is checked out. This also holds on `dev` and when the checkout has uncommitted changes.
+- Do not create or switch to another branch or git worktree unless the user asked for it. This includes subagents.
+- If you think a separate branch or worktree is really necessary, stop, say why and ask the user. Create it only after they agree.
+- Other sessions may be editing the same checkout. Leave changes you did not make alone: do not stash, revert or commit them.
