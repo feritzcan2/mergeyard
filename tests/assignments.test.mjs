@@ -136,8 +136,14 @@ test("P06 — pinned helper, immediate idempotent entry, cancellation and standa
     .split("\n")
     .at(-1);
   assert.equal((await api.post("/api/v1/pair", { code: newCode })).status, 200);
-  await wait((s) => s.server.draining);
+  const { server: draining } = await wait((s) => s.server.draining);
   await delay(400);
+  const health = await fetch(api.origin + "/health");
+  assert.equal(health.status, 200);
+  assert.deepEqual(await health.json(), {
+    service: "mergeyard",
+    version: draining.version,
+  });
   held({ stop_reason: "end_turn", content: [{ text: "Finished" }] });
   assert.equal((await api.waitForExit())[0], 0);
   const { DatabaseSync } = await import("node:sqlite");

@@ -1,5 +1,6 @@
 use crate::store::{Job, Store};
 use crate::workflow::outputs::Decision;
+use futures_util::FutureExt;
 use reqwest::{Client, RequestBuilder};
 use serde_json::{Value, json};
 use std::time::Duration;
@@ -360,6 +361,29 @@ async fn review(client: &Client, db: &Store, job: &Job) -> Result<Decision, Issu
     }
     Ok(decision)
 }
+// A replacement must claim fresh work. Never put this worker's active job
+// back on the queue, or change another worker's in-flight notification.
+async fn claimed<T>(db: &Store, job: &Job, task: impl Future<Output = T>) -> T {
+    match std::panic::AssertUnwindSafe(task).catch_unwind().await {
+        Ok(value) => value,
+        Err(panic) => {
+            if !db.0.is_poisoned() {
+                let _ = db.finish(
+                    job,
+                    Err((
+                        "review",
+                        "Review worker stopped. Check this run before retrying.",
+                    )),
+                );
+                if let Ok(db) = db.0.lock() {
+                    let _ = crate::slack::notify::uncertain(&db, Some(job.id));
+                }
+            }
+            std::panic::resume_unwind(panic);
+        }
+    }
+}
+
 pub async fn work(db: Store, personal: bool) {
     let client = Client::builder()
         .user_agent("MergeYard")
@@ -371,7 +395,7 @@ pub async fn work(db: Store, personal: bool) {
         match db.claim(personal) {
             Ok(Some(job)) => {
                 let result = tokio::select! {
-                    result=review(&client,&db,&job)=>result,
+                    result=claimed(&db, &job, review(&client,&db,&job))=>result,
                     _=async{while db.active(job.id){tokio::time::sleep(Duration::from_millis(100)).await}}=>continue,
                 };
                 let outcome = match result {
@@ -413,4 +437,45 @@ pub(crate) fn json_body(text: &str) -> &str {
         .and_then(|v| v.strip_suffix("```"))
         .unwrap_or(raw);
     body.trim()
+}
+
+#[tokio::test]
+async fn review_panic_never_requeues_or_resends_and_leaves_peers_alone() {
+    let db = Store::init(rusqlite::Connection::open_in_memory().unwrap()).unwrap();
+    db.0.lock()
+        .unwrap()
+        .execute_batch(
+            "
+        INSERT INTO projects(repo) VALUES('org/a');
+        INSERT INTO runs(repo,number,request,state) VALUES
+            ('org/a',1,'one','Reviewing'),('org/a',2,'two','Sending'),('org/a',3,'three','Sending');
+        INSERT INTO notices(run,team,member,marker) VALUES(2,'T1','U1','sent'),(3,'T1','U2','peer');
+    ",
+        )
+        .unwrap();
+    for id in 1..=2 {
+        let job = Job {
+            id,
+            number: id as u32,
+            repo: "org/a".into(),
+        };
+        let task = claimed(&db, &job, async { panic!("failed job") });
+        assert!(
+            std::panic::AssertUnwindSafe(task)
+                .catch_unwind()
+                .await
+                .is_err()
+        );
+    }
+    let state: String =
+        db.0.lock()
+            .unwrap()
+            .query_row(
+                "SELECT group_concat(state,',') FROM (SELECT state FROM runs ORDER BY id)",
+                [],
+                |r| r.get(0),
+            )
+            .unwrap();
+    assert_eq!(state, "Blocked,Uncertain,Sending");
+    assert!(db.claim(false).unwrap().is_none());
 }
