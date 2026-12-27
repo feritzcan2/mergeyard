@@ -70,18 +70,30 @@ pub(crate) fn channels(tx: &Transaction<'_>, repo: &str, detailed: bool) -> Db<V
     let mut data =
         json!({"connection":state.unwrap_or_else(|| "Not connected".into()),"channels":linked});
     if detailed {
-        let people = tx
-            .prepare("SELECT login,member FROM contacts WHERE repo=? ORDER BY login LIMIT 100")?
-            .query_map([repo], |r| {
-                Ok((r.get::<_, String>(0)?, r.get::<_, String>(1)?))
+        let recipients = tx
+            .prepare("SELECT login,member,run IS NOT NULL FROM contacts ORDER BY login LIMIT 200")?
+            .query_map([], |r| {
+                Ok((
+                    r.get::<_, String>(0)?,
+                    r.get::<_, String>(1)?,
+                    r.get::<_, bool>(2)?,
+                ))
             })?
             .collect::<Db<Vec<_>>>()?;
         data["recipients"] = json!(
-            people
+            recipients
                 .iter()
-                .map(|(login, member)| Ok(json!({"github":login,"slack":label(tx, member)?})))
+                .map(|(login, member, found)| Ok(
+                    json!({"github":login,"slack":label(tx, member)?,"foundByAgent":found})
+                ))
                 .collect::<Db<Vec<_>>>()?
         );
+        data["findsPeople"] = json!(
+            crate::agents::Task::People
+                .agent(tx)?
+                .map(|(_, name, _)| name)
+        );
+        data["notFound"] = json!(people::open(tx)?);
         let taken = tx
             .prepare("SELECT channel FROM slack_links")?
             .query_map([], |r| r.get::<_, String>(0))?

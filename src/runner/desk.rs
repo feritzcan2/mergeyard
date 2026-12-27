@@ -3,7 +3,7 @@
 //! functions as extra tools.
 use super::{Record, agent::claude};
 use crate::{
-    agents::Runtime,
+    agents::{Agent, Runtime},
     computers::{self, Op, Turn},
     store::Store,
 };
@@ -30,8 +30,9 @@ pub(crate) struct Question<'a> {
 }
 impl Store {
     /// Without a project any connected computer will do.
-    pub(crate) fn desk(&self, repo: &str) -> Result<Desk, String> {
-        let runtime = self.runtime(None).map_err(|_| Store::STATUS_ERROR)?;
+    /// Without an agent of its own, a conversation uses the default agent.
+    pub(crate) fn desk(&self, repo: &str, agent: Option<&Agent>) -> Result<Desk, String> {
+        let runtime = self.runtime(agent).map_err(|_| Store::STATUS_ERROR)?;
         let db = self.0.lock().unwrap();
         let known = db
             .prepare(

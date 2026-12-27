@@ -131,7 +131,7 @@ async fn compose(db: &Store, r: &Request, messages: Vec<Value>) -> Result<Reply,
     if messages.len() > 40 || input.len() > 64000 {
         return Err(Stop::Failed(THREAD.into()));
     }
-    let desk = db.desk(&r.repo).map_err(Stop::Wait)?;
+    let desk = db.desk(&r.repo, None).map_err(Stop::Wait)?;
     let mut tools = Tools::open(json!([{
         "name":"reply",
         "description":"Gives MergeYard the one message that it posts in the Slack thread. Call it once at the end. A later call replaces an earlier one.",

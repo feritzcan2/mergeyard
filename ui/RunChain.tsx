@@ -147,7 +147,9 @@ function chain(runs: ChainRun[], current: ChainRun) {
 }
 
 /** The state in words that say who acts next. */
-export function stateText(state: string) {
+export function stateText(state: string, stepType?: string | null) {
+  // A message waits only while the agent looks for the person.
+  if (state === "Waiting" && stepType === "notify") return "Finding person";
   if (["Preparing", "Reviewing"].includes(state)) return "Working";
   return state === "Trial ready" ? "Needs your review" : state;
 }
@@ -159,7 +161,7 @@ export function outcome(run: {
   labels?: Labels | null;
 }) {
   if (run.answer !== null) return answerOf(run, run.answer);
-  return stateText(run.state);
+  return stateText(run.state, run.stepType);
 }
 
 /** What the channel's agent did for a Slack request before the first run. */

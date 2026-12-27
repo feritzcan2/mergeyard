@@ -65,8 +65,10 @@ test("templates — nothing is saved from a template by itself, and the assistan
   for (const kind of ["agents", "steps", "workflows"])
     assert.deepEqual(
       names[kind].map((x) => x.name),
-      // Slack is not connected here, so nothing can start its template.
-      catalog[kind].filter((x) => x.trigger !== "slack").map((x) => x.name),
+      // Slack is not connected here, so its templates are of no use.
+      catalog[kind]
+        .filter((x) => x.trigger !== "slack" && x.integration !== "slack")
+        .map((x) => x.name),
     );
   assert.equal(names.steps[0].role, "Code reviewer");
   assert.equal(names.steps[0].instructions, undefined);
@@ -103,7 +105,8 @@ test("templates — a new installation has the built-in agents, and a removed on
       ).json()
     ).agents;
   const first = await agents();
-  const names = catalog.agents.map((a) => a.name);
+  // The one that works in Slack comes with the connection to Slack.
+  const names = catalog.agents.filter((a) => !a.integration).map((a) => a.name);
   assert.deepEqual(first.map((a) => a.name).sort(), names.toSorted());
   for (const a of first) {
     const { model, effort, expertise } = JSON.parse(a.body);

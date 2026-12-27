@@ -7,6 +7,7 @@ use super::{
 };
 use crate::{
     Access,
+    agents::Task,
     changes::{Field, Impact, Result},
 };
 use rusqlite::{Connection, Transaction};
@@ -118,20 +119,20 @@ impl Saved {
 }
 
 #[derive(Clone)]
-struct Item {
-    id: String,
-    name: String,
-    full: String,
+pub(super) struct Item {
+    pub id: String,
+    pub name: String,
+    pub full: String,
     /// A public channel that the app can still join.
     joins: bool,
 }
 /// Slack's lists. Without them only what is saved can be named.
-struct Lists {
+pub(super) struct Lists {
     team: String,
     channels: Vec<Item>,
-    people: Vec<Item>,
+    pub people: Vec<Item>,
 }
-async fn lists(refresh: bool) -> Result<Asked<Lists>> {
+pub(super) async fn lists(refresh: bool) -> Result<Asked<Lists>> {
     let found = directory::load(refresh).await?;
     if let Some(issue) = found["issue"].as_str() {
         return Ok(Err(issue.to_owned()));
@@ -193,7 +194,7 @@ fn plain(text: &str) -> String {
         .to_owned()
 }
 /// An exact name wins. Otherwise every word must begin a word of the name.
-fn matches<'a>(items: &'a [Item], wanted: &str) -> Vec<&'a Item> {
+pub(super) fn matches<'a>(items: &'a [Item], wanted: &str) -> Vec<&'a Item> {
     let wanted = plain(wanted);
     if wanted.is_empty() {
         return Vec::new();
@@ -692,25 +693,22 @@ pub struct Recipient {
     account: Option<i64>,
 }
 impl Recipient {
-    fn now(&self, db: &Connection, repo: &str) -> Db<Option<(String, String)>> {
+    fn now(&self, db: &Connection) -> Db<Option<(String, String)>> {
         db.query_row(
-            "SELECT team,member FROM contacts WHERE repo=? AND login=lower(?)",
-            [repo, &self.github],
+            "SELECT team,member FROM contacts WHERE login=lower(?)",
+            [&self.github],
             |r| Ok((r.get(0)?, r.get(1)?)),
         )
         .optional()
     }
-    async fn resolve(&mut self, app: &App, repo: &str) -> Result<Asked<()>> {
+    async fn resolve(&mut self, app: &App) -> Result<Asked<()>> {
         self.github = self.github.trim().trim_start_matches('@').to_owned();
         if !notify::valid_login(&self.github) {
             return Ok(Err("Which GitHub username should I link?".into()));
         }
         if self.remove {
-            let Some((team, member)) = self.now(&app.db.0.lock().unwrap(), repo)? else {
-                return Ok(Err(format!(
-                    "{} has no linked Slack account in {repo}.",
-                    self.github
-                )));
+            let Some((team, member)) = self.now(&app.db.0.lock().unwrap())? else {
+                return Ok(Err(format!("{} has no linked Slack account.", self.github)));
             };
             (self.team, self.person) = (team, member);
             return Ok(Ok(()));
@@ -739,7 +737,7 @@ impl Recipient {
         };
         self.team = team;
         self.person.clone_from(&person.id);
-        self.account = match self.contact(repo).account().await {
+        self.account = match self.contact().account().await {
             Ok(id) => Some(id),
             Err(StatusCode::CONFLICT) => {
                 return Ok(Err(format!(
@@ -757,11 +755,11 @@ impl Recipient {
         directory::remember(&app.db.0.lock().unwrap(), &[(person.id, person.name)])?;
         Ok(Ok(()))
     }
-    fn contact(&self, repo: &str) -> notify::Contact {
-        notify::Contact::new(repo, &self.github, &self.team, &self.person, self.remove)
+    fn contact(&self) -> notify::Contact {
+        notify::Contact::new(&self.github, &self.team, &self.person, self.remove)
     }
-    fn stage(&self, tx: &Transaction<'_>, repo: &str, impact: &mut Impact) -> Result<String> {
-        let now = self.now(tx, repo)?;
+    fn stage(&self, tx: &Transaction<'_>, impact: &mut Impact) -> Result<String> {
+        let now = self.now(tx)?;
         let old = now
             .as_ref()
             .map(|(_, member)| label(tx, member))
@@ -774,19 +772,19 @@ impl Recipient {
             return Err(Problem::invalid(ACTIVE));
         }
         if let Some((team, member)) = &now {
-            notify::Contact::new(repo, &self.github, team, member, true).save(tx, None)?;
+            notify::Contact::new(&self.github, team, member, true).save(tx, None)?;
         } else if self.remove {
             return Err(Problem::conflict("This person is no longer linked."));
         }
         if !self.remove {
             let account = Some(self.account.ok_or_else(unresolved)?);
-            if !self.contact(repo).save(tx, account)? {
+            if !self.contact().save(tx, account)? {
                 return Err(Problem::conflict(
-                    "This GitHub or Slack account is already linked to someone else in this project.",
+                    "This GitHub account is already linked under another username.",
                 ));
             }
             impact.warnings.push(format!(
-                "Slack steps send messages about pull requests of {} to this person. Make sure both accounts belong to them.",
+                "In every project, Slack steps send messages about pull requests of {} to this person. Make sure both accounts belong to them.",
                 self.github
             ));
         }
@@ -800,6 +798,61 @@ impl Recipient {
             }),
         });
         Ok(format!("github:{}", self.github))
+    }
+}
+
+/// The agent that looks for the Slack account of an author who is not linked.
+#[derive(Clone, Deserialize, Serialize)]
+#[serde(deny_unknown_fields)]
+pub struct Finder {
+    /// Its name. Without one nobody looks for people.
+    #[serde(default)]
+    agent: String,
+}
+impl Finder {
+    fn stage(&mut self, tx: &Transaction<'_>, impact: &mut Impact) -> Result<String> {
+        let wanted = self.agent.trim();
+        let chosen = if wanted.is_empty() {
+            None
+        } else {
+            let found = tx
+                .query_row(
+                    "SELECT id,name FROM agents WHERE name=?1 COLLATE NOCASE OR id=?1",
+                    [wanted],
+                    |r| Ok((r.get::<_, String>(0)?, r.get::<_, String>(1)?)),
+                )
+                .optional()?;
+            Some(found.ok_or_else(|| {
+                Problem::invalid(format!(
+                    "There is no agent “{wanted}”. Choose one by its name."
+                ))
+            })?)
+        };
+        let now = Task::People.agent(tx)?;
+        if now.as_ref().map(|(id, ..)| id) == chosen.as_ref().map(|(id, _)| id) {
+            return Err(Problem::invalid(ACTIVE));
+        }
+        people::assign(tx, chosen.as_ref().map(|(id, _)| id.as_str()))?;
+        let nobody = || "Nobody".to_owned();
+        self.agent = chosen.map_or_else(String::new, |(_, name)| name);
+        impact.fields.push(Field {
+            label: "Finds people",
+            before: Some(now.map_or_else(nobody, |(_, name, _)| name)),
+            after: Some(if self.agent.is_empty() {
+                nobody()
+            } else {
+                self.agent.clone()
+            }),
+        });
+        impact.warnings.push(
+            if self.agent.is_empty() {
+                "In every project, authors without a linked Slack account get no messages."
+            } else {
+                "In every project, this agent looks for the Slack account of an author who is not linked. It is Claude Code on the project's computer and uses the access to Slack that it has there."
+            }
+            .into(),
+        );
+        Ok("slack:people".into())
     }
 }
 
@@ -897,6 +950,7 @@ pub enum Edit {
     SlackChannel(Box<Channel>),
     RemoveSlackChannel(Removal),
     SlackRecipient(Recipient),
+    SlackFinder(Finder),
     RetryRequest(Retry),
 }
 impl Edit {
@@ -910,7 +964,8 @@ impl Edit {
         match self {
             Self::SlackChannel(edit) => edit.resolve(app, repo).await,
             Self::RemoveSlackChannel(edit) => edit.resolve(app, repo).await,
-            Self::SlackRecipient(edit) => edit.resolve(app, repo).await,
+            Self::SlackRecipient(edit) => edit.resolve(app).await,
+            Self::SlackFinder(_) => Ok(Ok(())),
             Self::RetryRequest(edit) => edit.resolve(app, actor, repo),
         }
     }
@@ -923,7 +978,8 @@ impl Edit {
         match self {
             Self::SlackChannel(edit) => edit.stage(tx, repo, impact),
             Self::RemoveSlackChannel(edit) => edit.stage(tx, repo, impact),
-            Self::SlackRecipient(edit) => edit.stage(tx, repo, impact),
+            Self::SlackRecipient(edit) => edit.stage(tx, impact),
+            Self::SlackFinder(edit) => edit.stage(tx, impact),
             Self::RetryRequest(edit) => edit.stage(tx, repo, impact),
         }
     }
@@ -939,6 +995,7 @@ impl Edit {
             Self::SlackChannel(edit) => format!("Slack channel · {}", edit.name),
             Self::RemoveSlackChannel(edit) => format!("Remove Slack channel · {}", edit.name),
             Self::SlackRecipient(edit) => format!("Slack recipient · {}", edit.github),
+            Self::SlackFinder(_) => "Who finds people in Slack".into(),
             Self::RetryRequest(edit) => format!("Retry Slack request #{}", edit.id),
         }
     }

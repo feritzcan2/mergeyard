@@ -94,7 +94,7 @@ export async function slack(t, early) {
       state.prompts++;
       const reply =
         typeof state.answer === "function"
-          ? state.answer(payload)
+          ? await state.answer(payload)
           : state.answer;
       if (state.model?.status) res.writeHead(state.model.status);
       // Current models put an empty thinking block before the text.

@@ -1,6 +1,7 @@
 use crate::{
     Access, App,
     changes::{self, Change, Impact, Problem},
+    integrations::Integration,
 };
 use axum::Extension;
 use axum::{Json, extract::State, http::StatusCode};
@@ -59,35 +60,113 @@ pub struct Runtime {
     pub effort: Option<Effort>,
 }
 pub(crate) const TABLES: &str = "CREATE TABLE IF NOT EXISTS default_agent(id INTEGER PRIMARY KEY CHECK(id=1),body TEXT NOT NULL);
-CREATE TABLE IF NOT EXISTS supplied_agents(name TEXT PRIMARY KEY);";
+CREATE TABLE IF NOT EXISTS supplied_agents(name TEXT PRIMARY KEY);
+CREATE TABLE IF NOT EXISTS helpers(task TEXT PRIMARY KEY,agent TEXT);";
 
 /// Creates the built-in agents. Each one is supplied once, so an agent that
 /// the user edited, renamed or removed stays that way. They follow the default
-/// agent. An agent of the user with the same name is kept.
-pub(crate) fn supply(db: &rusqlite::Connection) -> rusqlite::Result<()> {
+/// agent. An agent of the user with the same name is kept. One that belongs to
+/// an integration comes when that is connected. It leaves with it, unless
+/// someone changed the agent or uses it in a step.
+pub(crate) fn supply(db: &rusqlite::Connection, on: &[Integration]) -> rusqlite::Result<()> {
     let tx = db.unchecked_transaction()?;
-    for (name, expertise) in crate::templates::agents() {
-        if tx.execute("INSERT OR IGNORE INTO supplied_agents VALUES(?)", [name])? == 0 {
-            continue;
-        }
+    for new in crate::templates::agents() {
         let agent = Agent {
             provider: Provider::default(),
             model: "default".into(),
             effort: None,
-            expertise: expertise.into(),
+            expertise: new.expertise.into(),
             _paths: Default::default(),
             _full: Default::default(),
         };
+        let body = serde_json::to_string(&agent).unwrap();
+        if new.integration.is_some_and(|i| !on.contains(&i)) {
+            let id = tx
+                .query_row(
+                    "DELETE FROM agents WHERE name=?1 AND version=1 AND body=?2
+                       AND NOT EXISTS(SELECT 1 FROM workflows w WHERE instr(w.body,agents.id))
+                       AND NOT EXISTS(SELECT 1 FROM subflows s WHERE instr(s.body,agents.id))
+                       AND NOT EXISTS(SELECT 1 FROM profiles p WHERE instr(p.body,agents.id))
+                     RETURNING id",
+                    [new.name, &body],
+                    |r| r.get::<_, String>(0),
+                )
+                .optional()?;
+            if let Some(id) = id {
+                tx.execute("DELETE FROM supplied_agents WHERE name=?", [new.name])?;
+                tx.execute("DELETE FROM helpers WHERE agent=?", [id])?;
+            }
+            continue;
+        }
+        if tx.execute(
+            "INSERT OR IGNORE INTO supplied_agents VALUES(?)",
+            [new.name],
+        )? == 0
+        {
+            continue;
+        }
         tx.execute(
             "INSERT INTO agents VALUES(?,?,1,?) ON CONFLICT(name) DO NOTHING",
-            params![
-                uuid::Uuid::new_v4().to_string(),
-                name,
-                serde_json::to_string(&agent).unwrap()
-            ],
+            params![uuid::Uuid::new_v4().to_string(), new.name, body],
         )?;
+        // Someone may have chosen another agent for the task, or none.
+        if let Some(task) = new.task {
+            tx.execute(
+                "INSERT OR IGNORE INTO helpers SELECT ?,id FROM agents WHERE name=?",
+                [task, new.name],
+            )?;
+        }
     }
     tx.commit()
+}
+
+/// What MergeYard itself asks an agent to do, outside of a workflow. One agent
+/// is chosen for each task. Without one the task is not done.
+#[derive(Clone, Copy)]
+pub(crate) enum Task {
+    /// Finds the Slack account of a GitHub user.
+    People,
+}
+impl Task {
+    /// The built-in agent for a task names it in the templates.
+    pub(crate) fn id(self) -> &'static str {
+        match self {
+            Self::People => "people",
+        }
+    }
+    /// The ID, the name and the settings of the chosen agent.
+    pub(crate) fn agent(
+        self,
+        db: &rusqlite::Connection,
+    ) -> rusqlite::Result<Option<(String, String, Agent)>> {
+        let found = db
+            .query_row(
+                "SELECT a.id,a.name,a.body FROM helpers h JOIN agents a ON a.id=h.agent WHERE h.task=?",
+                [self.id()],
+                |r| Ok((r.get(0)?, r.get(1)?, r.get::<_, String>(2)?)),
+            )
+            .optional()?;
+        found
+            .map(|(id, name, body)| {
+                let agent =
+                    serde_json::from_str(&body).map_err(|_| rusqlite::Error::InvalidQuery)?;
+                Ok((id, name, agent))
+            })
+            .transpose()
+    }
+    /// Without an ID nobody does the task. Returns whether the agent exists.
+    pub(crate) fn assign(
+        self,
+        db: &rusqlite::Connection,
+        agent: Option<&str>,
+    ) -> rusqlite::Result<bool> {
+        let saved = db.execute(
+            "INSERT INTO helpers SELECT ?1,?2 WHERE ?2 IS NULL OR EXISTS(SELECT 1 FROM agents WHERE id=?2)
+             ON CONFLICT(task) DO UPDATE SET agent=excluded.agent",
+            params![self.id(), agent],
+        )?;
+        Ok(saved == 1)
+    }
 }
 
 impl crate::store::Store {
@@ -286,6 +365,11 @@ impl Edit {
                 impact
                     .warnings
                     .push(format!("Remove the shared agent {}.", self.name));
+                if Task::People.agent(tx)?.is_some_and(|(own, ..)| own == *id) {
+                    impact.warnings.push(
+                        "Nobody looks for people in Slack then. Choose another agent for it under Slack.".into(),
+                    );
+                }
             }
         }
         let n=match (&self.id,body) {
@@ -318,8 +402,15 @@ mod tests {
             db.query_row("SELECT count(*) FROM agents", [], |r| r.get::<_, usize>(0))
                 .unwrap()
         };
-        let all = crate::templates::agents().count();
-        supply(&db).unwrap();
+        db.execute_batch(
+            "CREATE TABLE workflows(body TEXT);CREATE TABLE subflows(body TEXT);CREATE TABLE profiles(body TEXT);",
+        )
+        .unwrap();
+        let all = crate::templates::agents()
+            .filter(|a| a.integration.is_none())
+            .count();
+        let supply = |on: &[Integration]| supply(&db, on).unwrap();
+        supply(&[]);
         assert_eq!(count(), all);
         let body = |name: &str| {
             db.query_row("SELECT body FROM agents WHERE name=?", [name], |r| {
@@ -333,8 +424,37 @@ mod tests {
         assert_eq!((qa.model.as_str(), qa.effort), ("default", None));
         db.execute("DELETE FROM agents WHERE name='QA tester'", [])
             .unwrap();
-        supply(&db).unwrap();
+        supply(&[]);
         assert_eq!(count(), all - 1);
+
+        // The agent of an integration comes and goes with it.
+        let finder = || Task::People.agent(&db).unwrap();
+        assert!(finder().is_none());
+        for _ in 0..2 {
+            supply(&[Integration::Slack]);
+            supply(&[Integration::Slack]);
+            assert_eq!(count(), all);
+            assert_eq!(finder().unwrap().1, "People finder");
+            supply(&[]);
+            assert_eq!(count(), all - 1);
+            assert!(finder().is_none());
+        }
+        // One in use stays, and so does the choice that nobody does the task.
+        supply(&[Integration::Slack]);
+        let (id, ..) = finder().unwrap();
+        db.execute("INSERT INTO workflows VALUES(?)", [format!("x{id}x")])
+            .unwrap();
+        supply(&[]);
+        assert_eq!(finder().unwrap().0, id);
+        assert!(!Task::People.assign(&db, Some("nobody")).unwrap());
+        assert!(Task::People.assign(&db, None).unwrap());
+        supply(&[Integration::Slack]);
+        assert!(finder().is_none());
+        db.execute("DELETE FROM workflows", []).unwrap();
+        supply(&[]);
+        supply(&[Integration::Slack]);
+        assert!(finder().is_none());
+        assert_eq!(count(), all);
     }
     #[test]
     fn an_agent_overrides_only_what_it_chooses() {
