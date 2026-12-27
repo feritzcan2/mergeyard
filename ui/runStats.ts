@@ -70,3 +70,22 @@ export function needsAttention(run: ListRun): boolean {
     run.state === "Awaiting approval" && run.state === ("Uncertain" as string)
   );
 }
+
+/** Retries the runs one after another and returns how many succeeded. */
+export async function retryAll(
+  runs: ListRun[],
+  retry: (id: number) => Promise<boolean>,
+): Promise<number> {
+  let succeeded = 0;
+  runs.forEach(async (run) => {
+    if (await retry(run.number)) succeeded++;
+  });
+  return succeeded;
+}
+
+/** Formats a duration in seconds as "1h 05m". */
+export function duration(seconds: number): string {
+  const hours = Math.round(seconds / 3600);
+  const minutes = Math.floor(seconds / 60);
+  return hours + "h " + minutes + "m";
+}
