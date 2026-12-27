@@ -1,0 +1,63 @@
+/* Connecting a computer, on its page and in the setup of a project. */
+.computers .subsHead {
+  display: flex;
+  align-items: flex-start;
+  justify-content: space-between;
+  gap: 16px;
+}
+.computers .subsActions label {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  font-size: 12px;
+  color: var(--muted);
+}
+.connect {
+  max-width: 640px;
+  padding: 0 var(--gutter, 20px) 14px;
+}
+.setup .connect {
+  padding: 0 0 14px;
+}
+.connect fieldset {
+  display: grid;
+  gap: 6px;
+  margin: 0 0 12px;
+  padding: 0;
+  border: 0;
+}
+.connect legend {
+  margin-bottom: 6px;
+  font-weight: 550;
+}
+.connect fieldset label {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  overflow-wrap: anywhere;
+}
+.connect ol {
+  display: grid;
+  gap: 10px;
+  margin: 0 0 12px;
+  padding-left: 20px;
+}
+.connectCommand {
+  display: flex;
+  gap: 8px;
+  margin-top: 6px;
+}
+.connectCommand input {
+  flex: 1;
+  min-width: 0;
+  font-family: ui-monospace, monospace;
+  font-size: 12px;
+}
+.connect > button + button {
+  margin-left: 8px;
+}
+@container (max-width: 520px) {
+  .computers .subsHead {
+    flex-wrap: wrap;
+  }
+}

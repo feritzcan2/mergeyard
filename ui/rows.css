@@ -1,0 +1,119 @@
+/* Personal subscriptions: one thin row per provider. */
+.subs {
+  container-type: inline-size;
+  min-width: 0;
+  margin: 0;
+  padding: 0;
+}
+.subs .subsHead {
+  padding: 14px var(--gutter, 20px) 12px;
+}
+.subs .subsHead h2 {
+  margin: 0 0 2px;
+  font-size: 13px;
+  font-weight: 600;
+}
+.subs .subsHead p,
+.subs .subsNote {
+  max-width: 560px;
+  margin: 0;
+  font-size: 12px;
+  line-height: 18px;
+  color: var(--muted);
+}
+.subs .subsNote {
+  padding: 10px var(--gutter, 20px) 14px;
+  border-top: 1px solid var(--line);
+}
+.subs .subsNote[role="alert"] {
+  color: var(--warn);
+}
+.subs .subsNote button {
+  margin-left: 6px;
+}
+.subs ul {
+  margin: 0;
+  padding: 0;
+  list-style: none;
+}
+.subs li {
+  display: flex;
+  align-items: flex-start;
+  gap: 8px 16px;
+  min-width: 0;
+  padding: 10px var(--gutter, 20px);
+  border-top: 1px solid var(--line);
+}
+.subs .subsText {
+  flex: 1 1 0;
+  min-width: 0;
+}
+.subs .subsText h3 {
+  margin: 0;
+  font-size: 13px;
+  font-weight: 600;
+  line-height: 20px;
+}
+.subs .subsText h3 span {
+  font-weight: 400;
+  color: var(--muted);
+}
+.subs .subsText p {
+  max-width: 560px;
+  margin: 2px 0 0;
+  font-size: 12px;
+  line-height: 18px;
+  color: var(--muted);
+  overflow-wrap: anywhere;
+}
+.subs .subsText p.subsState {
+  margin-top: 0;
+  font-size: 13px;
+  line-height: 20px;
+  color: var(--text);
+}
+.subs .subsText p.subsState.ok::before {
+  content: "";
+  display: inline-block;
+  width: 6px;
+  height: 6px;
+  margin-right: 6px;
+  border-radius: 50%;
+  background: var(--ok);
+  vertical-align: 2px;
+}
+.subs .subsText p.subsState.warn,
+.subs .subsText p[role="alert"] {
+  color: var(--warn);
+}
+.subs .subsText code {
+  -webkit-user-select: all;
+  user-select: all;
+  color: var(--text);
+}
+.subs .subsActions {
+  flex: none;
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  justify-content: flex-end;
+  gap: 8px;
+  min-height: 28px;
+}
+.subs .subsActions small {
+  color: var(--muted);
+}
+
+/* Narrow: a phone or a small window */
+@container (max-width: 460px) {
+  .subs li {
+    flex-direction: column;
+  }
+  .subs .subsText {
+    flex: none;
+    width: 100%;
+  }
+  .subs .subsActions {
+    justify-content: flex-start;
+  }
+}

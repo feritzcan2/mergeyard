@@ -1,0 +1,49 @@
+/* Built-in workflow templates on the empty Workflow page */
+.wf .wfTemplates {
+  max-width: 540px;
+  padding: 0 var(--gutter) 32px;
+}
+.wf .wfTemplates summary {
+  width: max-content;
+  cursor: pointer;
+  font-size: 13px;
+  font-weight: 500;
+}
+.wf .wfTemplates ul {
+  display: grid;
+  gap: 6px;
+  margin: 8px 0 0;
+  padding: 0;
+  list-style: none;
+}
+.wf .wfTemplates li > button {
+  display: grid;
+  grid-template-columns: 1fr auto;
+  gap: 2px 12px;
+  width: 100%;
+  height: auto;
+  padding: 8px 12px;
+  text-align: left;
+  white-space: normal;
+}
+.wf .wfTemplates li > button b {
+  font-weight: 500;
+}
+.wf .wfTemplates li > button span {
+  grid-column: 1 / -1;
+  color: var(--muted);
+}
+.wf .wfTemplates small {
+  color: var(--muted);
+}
+.wf .wfTemplates :is(h3, p, ol) {
+  margin: 0;
+}
+.wf .wfTemplates ol {
+  display: grid;
+  gap: 4px;
+  padding-left: 20px;
+}
+.wf .wfTemplates ol small {
+  margin-left: 8px;
+}
