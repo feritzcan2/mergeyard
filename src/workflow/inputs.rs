@@ -130,20 +130,28 @@ impl Store {
         id: i64,
         sources: impl Iterator<Item = &'a str>,
     ) -> rusqlite::Result<HashMap<&'a str, Earlier<'a>>> {
-        let mut results = HashMap::new();
         let mut sources = sources.peekable();
         if sources.peek().is_none() {
-            return Ok(results);
+            return Ok(HashMap::new());
         }
         let secrets = crate::connections::secrets();
-        let db = self.0.lock().unwrap();
+        self.read(|db| Self::earlier_results_in(db, id, sources, &secrets))
+    }
+
+    fn earlier_results_in<'a>(
+        db: &rusqlite::Connection,
+        id: i64,
+        sources: impl Iterator<Item = &'a str>,
+        secrets: &[String],
+    ) -> rusqlite::Result<HashMap<&'a str, Earlier<'a>>> {
+        let mut results = HashMap::new();
         let mut query = db.prepare(EARLIER)?;
         for source in sources {
             if results.contains_key(source) {
                 continue;
             }
             let earlier = query.query_row(rusqlite::params![id, source], |row| {
-                let (text, truncated) = bounded(row.get(1)?, &secrets);
+                let (text, truncated) = bounded(row.get(1)?, secrets);
                 let mut data: Data = serde_json::from_str(
                     row.get::<_, Option<String>>(2)?.as_deref().unwrap_or("{}"),
                 )
@@ -152,7 +160,7 @@ impl Store {
                     row.get::<_, Option<String>>(3)?.as_deref().unwrap_or("{}"),
                 )
                 .map_err(|_| rusqlite::Error::InvalidQuery)?;
-                if !outputs::validate(&schema, &mut data, &secrets) {
+                if !outputs::validate(&schema, &mut data, secrets) {
                     return Err(rusqlite::Error::QueryReturnedNoRows);
                 }
                 Ok(Earlier {
@@ -172,24 +180,27 @@ impl Store {
         if step.inputs.is_empty() {
             return Ok(vec![]);
         }
-        let trial = self.0.lock().unwrap().query_row(
-            "SELECT NOT EXISTS(SELECT 1 FROM automatic WHERE run=?1)
-             AND NOT EXISTS(SELECT 1 FROM manual_chains WHERE run=?1)",
-            [id],
-            |r| r.get::<_, bool>(0),
-        )?;
-        if trial {
-            return Ok(step
-                .inputs
-                .iter()
-                .map(|source| json!({"step":source,"unavailable":"standalone trial"}))
-                .collect());
-        }
-        let results = self.earlier_results(id, step.inputs.iter().map(String::as_str))?;
+        let secrets = crate::connections::secrets();
+        let results = self.read(|db| {
+            let trial = db.query_row(
+                "SELECT NOT EXISTS(SELECT 1 FROM automatic WHERE run=?1)
+                 AND NOT EXISTS(SELECT 1 FROM manual_chains WHERE run=?1)",
+                [id],
+                |r| r.get::<_, bool>(0),
+            )?;
+            if trial {
+                return Ok(None);
+            }
+            Self::earlier_results_in(db, id, step.inputs.iter().map(String::as_str), &secrets)
+                .map(Some)
+        })?;
         Ok(step
             .inputs
             .iter()
-            .map(|source| json!(results[source.as_str()]))
+            .map(|source| match &results {
+                Some(data) => json!(data[source.as_str()]),
+                None => json!({"step":source,"unavailable":"standalone trial"}),
+            })
             .collect())
     }
 }

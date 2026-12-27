@@ -72,15 +72,14 @@ impl Store {
         Ok(Some(id))
     }
     pub fn assignment(&self, id: i64) -> rusqlite::Result<Option<(String, Option<String>)>> {
-        self.0
-            .lock()
-            .unwrap()
-            .query_row(
+        self.read(|db| {
+            db.query_row(
                 "SELECT question,context FROM assignments WHERE run=?",
                 [id],
                 |r| Ok((r.get(0)?, r.get(1)?)),
             )
             .optional()
+        })
     }
 }
 pub async fn create(
