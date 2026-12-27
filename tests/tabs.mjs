@@ -4,7 +4,7 @@ import test from "node:test";
 import assert from "node:assert/strict";
 test("P10 — eight tabs share a stream, recover after leader loss and restart", async (t) => {
   let api = await server(t);
-  const browser = await chromium.launch({ channel: "chrome" });
+  const browser = await chromium.launch();
   t.after(() => browser.close());
   const context = await browser.newContext();
   context.setDefaultTimeout(12000);

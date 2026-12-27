@@ -17,7 +17,7 @@ const binary = join(
 
 async function open(t, env) {
   const api = await setupServer(t, env);
-  const browser = await chromium.launch({ channel: "chrome" });
+  const browser = await chromium.launch();
   t.after(() => browser.close());
   const page = await browser.newPage({
     viewport: { width: 1280, height: 860 },

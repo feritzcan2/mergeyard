@@ -10,7 +10,7 @@ import { setTimeout as delay } from "node:timers/promises";
 test("Slack — set up the app, choose channels and people by name, remove them again", async (t) => {
   const mock = await slack(t);
   const api = await server(t, { MERGEYARD_FIXTURE_URL: mock.url });
-  const browser = await chromium.launch({ channel: "chrome" });
+  const browser = await chromium.launch();
   t.after(() => browser.close());
   const page = await browser.newPage({
     viewport: { width: 1280, height: 900 },
@@ -214,7 +214,7 @@ test("Workflow — Slack requests start a path of the map and are followed there
     MERGEYARD_SLACK_BOT_TOKEN: "xoxb-good",
     MERGEYARD_SLACK_APP_TOKEN: "xapp-1-A1-x",
   });
-  const browser = await chromium.launch({ channel: "chrome" });
+  const browser = await chromium.launch();
   t.after(() => browser.close());
   const page = await browser.newPage({
     viewport: { width: 1280, height: 900 },
@@ -442,7 +442,7 @@ test("Workflow — the steps behind an approved request are proposed, drawn and 
       }),
     ),
   );
-  const browser = await chromium.launch({ channel: "chrome" });
+  const browser = await chromium.launch();
   t.after(() => browser.close());
   const page = await browser.newPage({
     viewport: { width: 1700, height: 900 },
@@ -574,7 +574,7 @@ test("Problems — a Slack request without a computer waits and says what to con
     MERGEYARD_SLACK_BOT_TOKEN: "xoxb-good",
     MERGEYARD_SLACK_APP_TOKEN: "xapp-1-A1-x",
   });
-  const browser = await chromium.launch({ channel: "chrome" });
+  const browser = await chromium.launch();
   t.after(() => browser.close());
   const page = await browser.newPage({
     viewport: { width: 1280, height: 900 },

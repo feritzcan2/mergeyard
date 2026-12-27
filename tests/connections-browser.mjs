@@ -11,7 +11,7 @@ test("Connections — one row per service, forms open in place and removals expl
     MERGEYARD_FIXTURE_URL: mock.url,
     MERGEYARD_NEW_RELIC_KEY: "test",
   });
-  const browser = await chromium.launch({ channel: "chrome" });
+  const browser = await chromium.launch();
   t.after(() => browser.close());
   const page = await browser.newPage({
     viewport: { width: 1280, height: 900 },

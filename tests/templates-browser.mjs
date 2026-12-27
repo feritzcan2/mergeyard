@@ -11,7 +11,7 @@ const find = (kind, name) => catalog[kind].find((x) => x.name === name);
 
 test("Templates — start an agent, a saved step and a workflow, edit them and save", async (t) => {
   const api = await server(t);
-  const browser = await chromium.launch({ channel: "chrome" });
+  const browser = await chromium.launch();
   t.after(() => browser.close());
   const page = await browser.newPage({
     viewport: { width: 1280, height: 1000 },

@@ -49,7 +49,7 @@ async function setup(t) {
     INSERT INTO problems(repo,code,detail,run) VALUES('org/one','old','Inspect previous run',2);
     COMMIT;
   `);
-  const browser = await chromium.launch({ channel: "chrome" });
+  const browser = await chromium.launch();
   t.after(() => browser.close());
   const context = await browser.newContext();
   context.setDefaultTimeout(7500);

@@ -23,7 +23,7 @@ test("browser — the sidebar switches the project across pages", async (t) => {
       ('org/payments','example-b','Payments failed',2);
     COMMIT;`,
   ]);
-  const browser = await chromium.launch({ channel: "chrome" });
+  const browser = await chromium.launch();
   t.after(() => browser.close());
   const context = await browser.newContext({
     viewport: { width: 1280, height: 800 },
