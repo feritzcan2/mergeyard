@@ -18,7 +18,7 @@ type Asked<T> = std::result::Result<T, String>;
 
 const ACTIVE: &str = "These settings are already in effect.";
 const OFFLINE: &str =
-    "Slack is not connected yet. Open Slack under Integrations and connect the app first.";
+    "Slack is not connected yet. Open Slack under Server and connect the app first.";
 const DEFAULT_TASK: &str = "Clarify the scope and acceptance criteria before defining the request.";
 
 #[derive(Clone, Default, Deserialize, Serialize)]

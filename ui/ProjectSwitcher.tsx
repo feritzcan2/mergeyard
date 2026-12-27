@@ -1,6 +1,15 @@
 import { useEffect, useRef, useState, type KeyboardEvent } from "react";
 import "./project-switcher.css";
 
+const KEY = "mergeyard-project";
+export const rememberProject = (repo: string) =>
+  localStorage.setItem(KEY, repo);
+/** The project that this browser chose last, or the first one before that. */
+export function lastProject(projects: readonly { repo: string }[]) {
+  const last = localStorage.getItem(KEY);
+  return (projects.find((p) => p.repo === last) ?? projects[0])?.repo ?? "";
+}
+
 const short = (repo: string) => repo.slice(repo.lastIndexOf("/") + 1);
 const owner = (repo: string) => repo.slice(0, repo.lastIndexOf("/"));
 
@@ -18,32 +27,40 @@ function Avatar({ name }: { name?: string }) {
   );
 }
 
+type Listed = {
+  repo: string;
+  /** Its chosen name. Others go by their repository. */
+  name?: string | null;
+  /** How much of it waits for this person. */
+  waiting: number;
+  /** Why its pull requests cannot be watched now. */
+  error?: string | null;
+  manual: boolean;
+};
+
 /** Sidebar project scope. An empty `value` means every project. */
 export function ProjectSwitcher({
   projects,
-  names = {},
   value,
   choose,
   add,
 }: {
-  projects: readonly string[];
-  /** Chosen names by repository. Others go by their repository. */
-  names?: Record<string, string>;
+  projects: readonly Listed[];
   value: string;
   choose: (repo: string) => void;
   add?: () => void;
 }) {
-  const title = (repo: string) => names[repo] || short(repo);
+  const title = (p: Listed) => p.name || short(p.repo);
+  const chosen = projects.find((p) => p.repo === value);
   const trigger = useRef<HTMLButtonElement>(null);
   const menu = useRef<HTMLDivElement>(null);
   // The sidebar scrolls, so the menu is placed against the window instead.
   const [place, setPlace] = useState<{ top: number; left: number }>();
   const isOpen = !!place;
-  const known = !value || projects.includes(value);
-  const label = !known
-    ? "Choose a project"
+  const label = chosen
+    ? title(chosen)
     : value
-      ? title(value)
+      ? "Choose a project"
       : "All projects";
   function open() {
     const box = trigger.current?.getBoundingClientRect();
@@ -82,29 +99,45 @@ export function ProjectSwitcher({
     e.preventDefault();
     items[next]?.focus();
   }
-  const option = (repo: string) => (
-    <button
-      key={repo}
-      type="button"
-      role="menuitemradio"
-      aria-checked={repo === value}
-      aria-label={repo || "All projects"}
-      title={repo || undefined}
-      onClick={() => {
-        close();
-        choose(repo);
-      }}
-    >
-      <Avatar name={repo && title(repo)} />
-      <span className="projectCopy">
-        <span>{repo ? title(repo) : "All projects"}</span>
-        {repo && <small>{names[repo] ? repo : owner(repo)}</small>}
-      </span>
-      <span className="projectMark" aria-hidden="true">
-        {repo === value && "✓"}
-      </span>
-    </button>
-  );
+  const option = (p?: Listed) => {
+    const repo = p?.repo ?? "";
+    const notes = [
+      p?.error,
+      p?.manual && "Runs only what you start",
+      p?.waiting &&
+        p.waiting + (p.waiting === 1 ? " needs" : " need") + " attention",
+    ].filter(Boolean);
+    return (
+      <button
+        key={repo}
+        type="button"
+        role="menuitemradio"
+        aria-checked={repo === value}
+        aria-label={repo || "All projects"}
+        aria-description={notes.join(". ") || undefined}
+        title={[repo, ...notes].join("\n") || undefined}
+        onClick={() => {
+          close();
+          choose(repo);
+        }}
+      >
+        <Avatar name={p && title(p)} />
+        <span className="projectCopy">
+          <span>{p ? title(p) : "All projects"}</span>
+          {p && <small>{p.name ? repo : owner(repo)}</small>}
+        </span>
+        {p?.error ? (
+          <small className="bad">Error</small>
+        ) : (
+          p?.manual && <small>Manual</small>
+        )}
+        {!!p?.waiting && <em>{p.waiting}</em>}
+        <span className="projectMark" aria-hidden="true">
+          {repo === value && "✓"}
+        </span>
+      </button>
+    );
+  };
   return (
     <>
       <div className="projectSwitcher">
@@ -112,7 +145,7 @@ export function ProjectSwitcher({
           ref={trigger}
           type="button"
           className="projectTrigger"
-          aria-label={"Switch project: " + (known && value ? value : label)}
+          aria-label={"Switch project: " + (chosen?.repo ?? label)}
           aria-haspopup="menu"
           aria-expanded={isOpen}
           title={value || undefined}
@@ -123,7 +156,7 @@ export function ProjectSwitcher({
             open();
           }}
         >
-          <Avatar name={known && value ? title(value) : undefined} />
+          <Avatar name={chosen && title(chosen)} />
           <span className="projectCopy">
             <span>{label}</span>
           </span>
@@ -143,10 +176,14 @@ export function ProjectSwitcher({
             style={place}
             onKeyDown={keys}
           >
-            {option("")}
-            <hr />
+            {projects.length > 1 && (
+              <>
+                {option()}
+                <hr />
+              </>
+            )}
             <div className="projectOptions" role="presentation">
-              {projects.map(option)}
+              {projects.map((p) => option(p))}
             </div>
             {add && (
               <>

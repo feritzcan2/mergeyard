@@ -61,10 +61,17 @@ const history =
 
 test("Updates · narrow run reads, bounded list, pinned reviews, old links and deletion backfill", async (t) => {
   const { get, updates, sql } = await dashboard(t);
-  sql(history + "update runs set state='Awaiting approval' where id=2;");
+  // What waits for an answer or goes on is listed, however old it is.
+  sql(
+    history +
+      "update runs set state='Awaiting approval' where id=2; update runs set state='Reviewing' where id=4;",
+  );
   const initial = await get("snapshot");
-  assert.equal(initial.runs.length, 201);
-  assert.equal(initial.runs.at(-1).id, 2);
+  assert.equal(initial.runs.length, 202);
+  assert.deepEqual(
+    initial.runs.slice(-2).map((r) => r.id),
+    [4, 2],
+  );
   assert.equal((await get("runs/1?repo=org%2Fa")).result, "result-1");
   await get("runs/1?repo=org%2Fb", undefined, 404);
   await get("runs/1?project=bad", undefined, 404);

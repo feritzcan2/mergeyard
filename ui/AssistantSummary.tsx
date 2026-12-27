@@ -162,7 +162,7 @@ function ProjectAction({
     case "stepTrial":
       return (
         <b>
-          Try {op.step} on PR #{op.number}
+          Test {op.step} on PR #{op.number}
         </b>
       );
     case "cancelRun":

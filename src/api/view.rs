@@ -32,7 +32,8 @@ fn rows(db: &Connection, sql: &str, args: impl rusqlite::Params) -> Result<Value
 }
 
 // List membership needs only indexed IDs, never the large row projections.
-// Pending administrative reviews stay pinned even outside the newest 200.
+// Pending administrative reviews, and what is queued or goes on, stay pinned
+// even outside the newest 200.
 pub(crate) const WINDOW: usize = 200;
 /// A page can ask for older runs, up to this many in total.
 const WIDEST: usize = 1000;
@@ -53,7 +54,8 @@ fn window(db: &Connection, viewer: Option<&str>, size: usize) -> Result<Vec<i64>
         .collect::<Result<Vec<i64>>>()?;
     if ids.len() == size {
         let mut pinned = db.prepare(
-            "SELECT id FROM runs WHERE id<? AND state IN ('Trial ready','Awaiting approval') ORDER BY id DESC",
+            "SELECT id FROM runs WHERE id<? AND state IN ('Trial ready','Awaiting approval',
+                'Queued','Preparing','Reviewing','Sending') ORDER BY id DESC",
         )?;
         for id in pinned.query_map([ids[size - 1]], |r| r.get::<_, i64>(0))? {
             ids.push(id?);

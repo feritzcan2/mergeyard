@@ -7,7 +7,7 @@ use crate::{
     published,
     review::{GITHUB, endpoint},
     store::{Job, Store},
-    workflow::StepKind,
+    workflow::{StepKind, inputs::Files},
 };
 use reqwest::Client;
 use rusqlite::{OptionalExtension, params};
@@ -20,10 +20,16 @@ pub(crate) mod desk;
 
 /// A test script may run this long.
 const CHECK_TIME: Duration = Duration::from_secs(7200);
+/// What is kept of a script's output. The middle of a longer one is left out.
+const OUTPUT: usize = 4 * 1024 * 1024;
+/// Every view of a run loads its result, so that only has the end of a long
+/// output. The agents of later steps get all that is kept.
+const RESULT: usize = 128 * 1024;
 
 pub(crate) const TABLES: &str =
     "CREATE TABLE IF NOT EXISTS leases(run INTEGER PRIMARY KEY,computer TEXT NOT NULL);
      CREATE TABLE IF NOT EXISTS asks(run INTEGER PRIMARY KEY REFERENCES runs);
+     CREATE TABLE IF NOT EXISTS long_outputs(run INTEGER PRIMARY KEY REFERENCES runs,text TEXT NOT NULL);
      DELETE FROM leases;";
 
 #[derive(Debug)]
@@ -76,7 +82,19 @@ impl Task {
         self.ask(op).await?;
         Ok(granted)
     }
-    /// Runs a check and keeps the end of its output.
+    /// Puts texts next to the source. Returns the words that tell the agent
+    /// where they are, or nothing without a text.
+    async fn give(&self, files: Files) -> Result<String, String> {
+        let mut folder = None;
+        for (name, text) in files.0 {
+            let key = self.key.clone();
+            folder = Some(self.ask(Op::Give { key, name, text }).await?);
+        }
+        Ok(folder.map_or(String::new(), |folder| {
+            format!(" The files that it names are in {folder}.")
+        }))
+    }
+    /// Runs a check and returns its exit status and output.
     async fn check(&self, script: &str) -> Result<(i32, String), String> {
         let mut out = String::new();
         let op = Op::Shell {
@@ -88,17 +106,13 @@ impl Task {
             .call(op, &mut |line| {
                 out.push_str(line);
                 out.push('\n');
-                if out.len() > 128 * 1024 {
-                    let mut cut = out.len() - 64 * 1024;
-                    while !out.is_char_boundary(cut) {
-                        cut += 1;
-                    }
-                    out.drain(..cut);
+                if out.len() > 2 * OUTPUT {
+                    out = agent::cut(&out, OUTPUT);
                 }
                 Ok(())
             })
             .await?;
-        Ok((reply.code, out))
+        Ok((reply.code, agent::cut(&out, OUTPUT)))
     }
     /// Best effort. An unreachable computer removes what is left when it starts.
     async fn close(&self, key: String) {
@@ -120,6 +134,32 @@ impl Store {
         tx.execute("INSERT INTO commands(run,setup) VALUES(?,0)", [run])?;
         tx.execute("INSERT INTO asks VALUES(?)", [run])?;
         Ok(())
+    }
+    /// Keeps a long output for the agents of later steps. Returns what the
+    /// result of the run shows of it.
+    fn keep_output(&self, run: i64, text: String) -> rusqlite::Result<String> {
+        let mut db = self.0.lock().unwrap();
+        let tx = db.transaction()?;
+        // A retry replaces it. Only recent work still has later steps.
+        tx.execute(
+            "DELETE FROM long_outputs WHERE run=?1 OR run NOT IN
+             (SELECT run FROM long_outputs ORDER BY run DESC LIMIT 200)",
+            [run],
+        )?;
+        let mut shown = None;
+        if text.len() > RESULT {
+            tx.execute("INSERT INTO long_outputs VALUES(?,?)", params![run, text])?;
+            let mut start = text.len() - RESULT;
+            while !text.is_char_boundary(start) {
+                start += 1;
+            }
+            shown = Some(format!(
+                "[This is the end of a long output. Agents of later steps get all of it.]\n{}",
+                &text[start..]
+            ));
+        }
+        tx.commit()?;
+        Ok(shown.unwrap_or(text))
     }
     /// Give the oldest job that can start a place on its computer, and tell the
     /// others what they wait for.
@@ -160,7 +200,7 @@ impl Store {
         for (job, result, place) in queued {
             let (reason, problem) = match place {
                 None => (
-                    "Choose a computer for this project in Projects.".to_owned(),
+                    "Choose a computer for this project in its Settings.".to_owned(),
                     true,
                 ),
                 Some((id, name, _)) if !online(&id) => (
@@ -489,12 +529,13 @@ async fn execute(db: &Store, t: &Task) -> Outcome {
     t.open(&source).await?;
     db.progress(id, &format!("Running the check on {}", t.name))?;
     let (code, out) = t.check(&script).await?;
+    let out = db.keep_output(id, out).map_err(|_| Store::STATUS_ERROR)?;
     // A long-running check may have raced a push. Re-read before its result
     // decides the next step.
     if t.step.is_some() && matches!(code, 0 | 10) {
         let (current, ..) = revision(db, &t.job).await?;
         if current != source.sha {
-            return Err("The PR changed during the trial. Retry on the new revision.".into());
+            return Err("The PR changed during the test. Test the new revision.".into());
         }
     }
     match code {
@@ -592,6 +633,28 @@ mod tests {
             .unwrap()
     }
     #[test]
+    fn a_long_output_is_kept_whole_until_a_retry_replaces_it() {
+        let db = project("('one','Desk',x'01',0,0,2)");
+        let kept = || {
+            db.0.lock()
+                .unwrap()
+                .query_row("SELECT text FROM long_outputs WHERE run=1", [], |r| {
+                    r.get::<_, String>(0)
+                })
+                .optional()
+                .unwrap()
+        };
+        assert_eq!(db.keep_output(1, "short".into()).unwrap(), "short");
+        assert_eq!(kept(), None);
+        let long = format!("first\n{}\nlast", "測".repeat(RESULT));
+        let shown = db.keep_output(1, long.clone()).unwrap();
+        assert!(shown.starts_with("[This is the end") && shown.ends_with("\nlast"));
+        assert!(shown.len() < RESULT + 200);
+        assert_eq!(kept(), Some(long));
+        db.keep_output(1, "fixed".into()).unwrap();
+        assert_eq!(kept(), None);
+    }
+    #[test]
     fn a_full_computer_makes_later_jobs_wait() {
         let db = project("('one','Desk',x'01',0,0,2)");
         for id in [1, 2] {
@@ -615,7 +678,7 @@ mod tests {
         assert!(db.reserve(|_| true).unwrap().is_none());
         assert_eq!(
             result(&db, 1),
-            "Choose a computer for this project in Projects."
+            "Choose a computer for this project in its Settings."
         );
         let cursor = db.cursor().unwrap();
         assert!(db.reserve(|_| true).unwrap().is_none());

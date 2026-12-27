@@ -23,6 +23,10 @@ test("GitHub accounts — a project without access gets an account that has it",
     viewport: { width: 1280, height: 900 },
   });
   page.setDefaultTimeout(5000);
+  // No test loads a picture from GitHub. The letter takes its place.
+  await page.route("https://avatars.githubusercontent.com/**", (r) =>
+    r.abort(),
+  );
   const issues = [];
   page.on("pageerror", (error) => issues.push(error.message));
   const button = (name) => page.getByRole("button", { name, exact: true });
@@ -32,18 +36,30 @@ test("GitHub accounts — a project without access gets an account that has it",
   await page.context().addCookies([{ name, value, url: api.origin }]);
   await page.goto(api.origin + "/#/github");
   const row = (repo) =>
-    page.getByRole("listitem").filter({
-      has: page.getByLabel("GitHub account for " + repo, { exact: true }),
+    page.locator(".branches li").filter({
+      has: page.locator(`a[href*="${encodeURIComponent(repo)}"]`),
     });
+  // A project hangs from the account that it works as.
+  const under = (account, repo) =>
+    page
+      .getByRole("listitem")
+      .filter({ has: button("Manage · " + account) })
+      .locator(".branches li")
+      .filter({ has: page.locator(`a[href*="${encodeURIComponent(repo)}"]`) });
 
   // Nobody has to ask for the first check.
   await row("work/api").getByText("Ready").waitFor();
-  await row("home/shop").getByText("Can read, but not write").waitFor();
-  await row("home/blog").getByText("No access to this repository").waitFor();
+  await row("home/shop").getByText("Can’t write to this repository").waitFor();
+  await row("home/blog").getByText("Can’t open this repository").waitFor();
   await page.getByRole("heading", { name: /^work-user/ }).waitFor();
   await shot("accounts-before");
 
   await button("Add account").click();
+  await page.getByRole("radio", { name: "GitHub App" }).check();
+  await page.getByLabel("GitHub organization (optional)").waitFor();
+  assert.equal(await page.getByLabel("Read-only token").count(), 0);
+  await shot("accounts-add-app");
+  await page.getByRole("radio", { name: "Access tokens" }).check();
   await page.getByLabel("Read-only token").fill("bad");
   await shot("accounts-add");
   const submit = page
@@ -57,21 +73,24 @@ test("GitHub accounts — a project without access gets an account that has it",
   await page.getByLabel("Publication token (optional)").fill("write-home");
   await submit.click();
   await button("Manage · home-user").waitFor();
-  await row("home/shop").getByText("Use home-user").waitFor();
+  await button("Move both to home-user").waitFor();
   await shot("accounts-offer");
-  await button("Use it for all 2").click();
-  await row("home/shop").getByText("Ready").waitFor();
-  await row("home/blog").getByText("Ready").waitFor();
-  assert.equal(await page.getByText("Use home-user").count(), 0);
+  await button("Move both to home-user").click();
+  for (const repo of ["home/shop", "home/blog"])
+    await under("home-user", repo).getByText("Ready").waitFor();
+  assert.equal(await button("Move both to home-user").count(), 0);
   await shot("accounts-ready");
 
   // A choice counts at once.
-  const choice = page.getByLabel("GitHub account for work/api");
-  await choice.selectOption({ label: "home-user" });
-  await row("work/api").getByText("No access to this repository").waitFor();
-  await row("work/api").getByRole("button", { name: "Use work-user" }).click();
-  await row("work/api").getByText("Ready").waitFor();
-  assert.equal(await choice.inputValue(), "");
+  await page
+    .getByLabel("Move work/api to another account")
+    .selectOption({ label: "home-user" });
+  await under("home-user", "work/api")
+    .getByText("Can’t open this repository")
+    .waitFor();
+  await shot("accounts-moved");
+  await button("Move to work-user").click();
+  await under("work-user", "work/api").getByText("Ready").waitFor();
 
   // An error goes away with its cause, also when both tokens had the same one.
   const account = page.getByRole("listitem").filter({
@@ -86,17 +105,16 @@ test("GitHub accounts — a project without access gets an account that has it",
   await button("Check again").waitFor();
   state.down = false;
   await button("Check again").click();
-  await account.getByText("Can read and publish").waitFor();
+  await account.getByText("Reads and writes").waitFor();
   assert.equal(await account.getByText(/Could not reach GitHub/).count(), 0);
   await button("Check again").waitFor();
 
   await page.setViewportSize({ width: 390, height: 820 });
-  for (const name of ["Accounts", "Projects"])
-    assert(
-      await page
-        .getByRole("region", { name, exact: true })
-        .evaluate((e) => e.scrollWidth <= e.clientWidth),
-    );
+  assert(
+    await page
+      .getByRole("region", { name: "GitHub accounts" })
+      .evaluate((e) => e.scrollWidth <= e.clientWidth),
+  );
   await shot("accounts-390");
   await page.setViewportSize({ width: 1280, height: 900 });
 
@@ -139,6 +157,6 @@ test("GitHub accounts — a project without access gets an account that has it",
   await page.getByText(/Shop.* then use the default account/).waitFor();
   await button("Remove account").click();
   await button("Manage · home-user").waitFor({ state: "detached" });
-  await row("home/shop").getByText("Can read, but not write").waitFor();
+  await row("home/shop").getByText("Can’t write to this repository").waitFor();
   assert.deepEqual(issues, []);
 });

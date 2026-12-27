@@ -1,4 +1,5 @@
 import { useId, useRef, useState, type ReactNode } from "react";
+import { ConnectWays } from "./ConnectWays";
 import { GitHubApp, type GitHubAppInfo } from "./GitHubApp";
 import "./rows.css";
 import "./server-connections.css";
@@ -32,15 +33,11 @@ type Change = { key: string; value: string | null };
 export type Service = {
   id: "github" | "slack";
   name: string;
-  use: string;
+  use?: string;
   note?: ReactNode;
   fields: Field[];
   removals: Removal[];
   status: Status[];
-  /** Beside the name. */
-  tag?: string;
-  /** The page has one button that checks everything. */
-  checksAlone?: false;
   /** Offers the GitHub App in the same form. Null until the server has one. */
   app?: GitHubAppInfo | null;
   installed?: boolean;
@@ -70,6 +67,8 @@ export function ConnectionRow({
   refresh,
   signedOut,
   autoFocus = true,
+  lead,
+  children,
 }: {
   service: Service;
   find: (key: string) => Connection | undefined;
@@ -78,6 +77,10 @@ export function ConnectionRow({
   refresh: () => Promise<unknown>;
   signedOut: () => void;
   autoFocus?: boolean;
+  /** A picture before the name. Such a page checks everything at once. */
+  lead?: ReactNode;
+  /** What belongs to this service, below its form. */
+  children?: ReactNode;
 }) {
   const id = useId();
   const opener = useRef<HTMLButtonElement>(null);
@@ -90,6 +93,8 @@ export function ConnectionRow({
   const editable = fields.filter((f) => !find(f.key)?.managed);
   const configured =
     !!service.app || fields.some((f) => find(f.key)?.configured);
+  // Nothing is connected yet, and there is more than one way to do it.
+  const ways = service.app === null && !configured;
   const changeable = editable.length > 0 || service.app !== undefined;
   // Slack answers only for both tokens together.
   const checkable =
@@ -214,6 +219,136 @@ export function ConnectionRow({
     else setError("Enter a new value to save.");
   }
 
+  const form = (
+    <form
+      id={id}
+      className="connForm"
+      aria-label={name + " connection"}
+      onInput={() => setUnchecked(undefined)}
+      onSubmit={(e) => {
+        e.preventDefault();
+        submit(e.currentTarget);
+      }}
+    >
+      {!ways && service.app !== undefined && (
+        <>
+          <h4>Access tokens</h4>
+          <p>
+            {service.app
+              ? "Used for repositories where the GitHub App is not installed."
+              : "Tokens of a GitHub account, instead of the app."}
+          </p>
+        </>
+      )}
+      {service.note && <p className="connGuide">{service.note}</p>}
+      {fields.map((f) => {
+        const current = find(f.key);
+        const input = id + f.key;
+        return (
+          <div key={f.key} className="connField">
+            {f.guide && <p className="connGuide">{f.guide}</p>}
+            <label htmlFor={input}>{f.label}</label>
+            {current?.managed ? (
+              <p id={input}>Managed by server environment</p>
+            ) : (
+              <>
+                <input
+                  id={input}
+                  name={f.key}
+                  type="password"
+                  autoComplete="off"
+                  spellCheck={false}
+                  autoFocus={
+                    autoFocus && f === editable[0] && service.app === undefined
+                  }
+                  required={f.required && !current?.configured}
+                  placeholder={
+                    current?.configured
+                      ? "Saved. Enter a new value to replace it"
+                      : undefined
+                  }
+                  aria-describedby={input + "-hint"}
+                />
+                <p id={input + "-hint"}>
+                  {f.hint}
+                  {f.source && (
+                    <>
+                      {" "}
+                      Create it at <code>{f.source}</code>
+                    </>
+                  )}
+                </p>
+              </>
+            )}
+          </div>
+        );
+      })}
+      {error && <p role="alert">{error}</p>}
+      {removing ? (
+        <div className="connRemove" role="group" aria-label="Confirm">
+          <p role="status">{removing.impact}</p>
+          <div className="connButtons">
+            <button
+              type="button"
+              disabled={busy}
+              onClick={() =>
+                void apply(removing.keys.map((key) => ({ key, value: null })))
+              }
+            >
+              {removing.label}
+            </button>
+            <button
+              type="button"
+              autoFocus
+              disabled={busy}
+              onClick={() => setRemoving(undefined)}
+            >
+              Keep
+            </button>
+          </div>
+        </div>
+      ) : (
+        <div className="connButtons">
+          {editable.length > 0 && (
+            <button
+              className={
+                ways || service.app === undefined ? "primary" : undefined
+              }
+              disabled={busy}
+            >
+              {busy ? "Checking…" : "Save and check"}
+            </button>
+          )}
+          {unchecked && (
+            <button
+              type="button"
+              disabled={busy}
+              onClick={() => void apply(unchecked)}
+            >
+              Save without checking
+            </button>
+          )}
+          <button type="button" disabled={busy} onClick={close}>
+            Cancel
+          </button>
+          <span />
+          {removals.map((r) => (
+            <button
+              key={r.label}
+              type="button"
+              disabled={busy}
+              onClick={() => {
+                setError("");
+                setRemoving(r);
+              }}
+            >
+              {r.label}…
+            </button>
+          ))}
+        </div>
+      )}
+    </form>
+  );
   return (
     <li
       aria-busy={busy}
@@ -224,11 +359,9 @@ export function ConnectionRow({
         }
       }}
     >
+      {lead}
       <div className="subsText">
-        <h3>
-          {name}
-          {service.tag && <span className="connTag">{service.tag}</span>}
-        </h3>
+        <h3>{name}</h3>
         <div role="status">
           {service.status.map((status, i) => (
             <p key={i} className={"subsState " + (status.tone ?? "")}>
@@ -236,12 +369,12 @@ export function ConnectionRow({
             </p>
           ))}
         </div>
-        <p>{service.use}</p>
+        {service.use && <p>{service.use}</p>}
         {!open && error && <p role="alert">{error}</p>}
       </div>
       <div className="subsActions">
         {!editable.length && <small>Managed by server environment</small>}
-        {checkable && service.checksAlone !== false && !open && (
+        {checkable && !lead && !open && (
           <button
             aria-label={"Check · " + name}
             disabled={busy}
@@ -250,7 +383,7 @@ export function ConnectionRow({
             {busy ? "Checking…" : "Check"}
           </button>
         )}
-        {changeable && (
+        {changeable && !(ways && open) && (
           <button
             ref={opener}
             aria-label={(configured ? "Manage" : "Connect") + " · " + name}
@@ -267,7 +400,7 @@ export function ConnectionRow({
           </button>
         )}
       </div>
-      {open && service.app !== undefined && (
+      {open && !ways && service.app !== undefined && (
         <GitHubApp
           app={service.app}
           installed={!!service.installed}
@@ -279,138 +412,13 @@ export function ConnectionRow({
           signedOut={signedOut}
         />
       )}
-      {open && (
-        <form
-          id={id}
-          className="connForm"
-          aria-label={name + " connection"}
-          onInput={() => setUnchecked(undefined)}
-          onSubmit={(e) => {
-            e.preventDefault();
-            submit(e.currentTarget);
-          }}
-        >
-          {service.app !== undefined && (
-            <>
-              <h4>Access tokens</h4>
-              <p>
-                {service.app
-                  ? "Used for repositories where the GitHub App is not installed."
-                  : "Tokens of a GitHub account, instead of the app."}
-              </p>
-            </>
-          )}
-          {service.note && <p className="connGuide">{service.note}</p>}
-          {fields.map((f) => {
-            const current = find(f.key);
-            const input = id + f.key;
-            return (
-              <div key={f.key} className="connField">
-                {f.guide && <p className="connGuide">{f.guide}</p>}
-                <label htmlFor={input}>{f.label}</label>
-                {current?.managed ? (
-                  <p id={input}>Managed by server environment</p>
-                ) : (
-                  <>
-                    <input
-                      id={input}
-                      name={f.key}
-                      type="password"
-                      autoComplete="off"
-                      spellCheck={false}
-                      autoFocus={
-                        autoFocus &&
-                        f === editable[0] &&
-                        service.app === undefined
-                      }
-                      required={f.required && !current?.configured}
-                      placeholder={
-                        current?.configured
-                          ? "Saved. Enter a new value to replace it"
-                          : undefined
-                      }
-                      aria-describedby={input + "-hint"}
-                    />
-                    <p id={input + "-hint"}>
-                      {f.hint}
-                      {f.source && (
-                        <>
-                          {" "}
-                          Create it at <code>{f.source}</code>
-                        </>
-                      )}
-                    </p>
-                  </>
-                )}
-              </div>
-            );
-          })}
-          {error && <p role="alert">{error}</p>}
-          {removing ? (
-            <div className="connRemove" role="group" aria-label="Confirm">
-              <p role="status">{removing.impact}</p>
-              <div className="connButtons">
-                <button
-                  type="button"
-                  disabled={busy}
-                  onClick={() =>
-                    void apply(
-                      removing.keys.map((key) => ({ key, value: null })),
-                    )
-                  }
-                >
-                  {removing.label}
-                </button>
-                <button
-                  type="button"
-                  autoFocus
-                  disabled={busy}
-                  onClick={() => setRemoving(undefined)}
-                >
-                  Keep
-                </button>
-              </div>
-            </div>
-          ) : (
-            <div className="connButtons">
-              {editable.length > 0 && (
-                <button
-                  className={service.app === undefined ? "primary" : undefined}
-                  disabled={busy}
-                >
-                  {busy ? "Checking…" : "Save and check"}
-                </button>
-              )}
-              {unchecked && (
-                <button
-                  type="button"
-                  disabled={busy}
-                  onClick={() => void apply(unchecked)}
-                >
-                  Save without checking
-                </button>
-              )}
-              <button type="button" disabled={busy} onClick={close}>
-                Cancel
-              </button>
-              <span />
-              {removals.map((r) => (
-                <button
-                  key={r.label}
-                  type="button"
-                  disabled={busy}
-                  onClick={() => {
-                    setError("");
-                    setRemoving(r);
-                  }}
-                >
-                  {r.label}…
-                </button>
-              ))}
-            </div>
-          )}
-        </form>
-      )}
+      {open &&
+        (ways ? (
+          <ConnectWays tokens={form} refresh={refresh} signedOut={signedOut} />
+        ) : (
+          form
+        ))}
+      {children}
     </li>
   );
 }

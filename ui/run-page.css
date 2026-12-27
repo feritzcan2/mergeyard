@@ -365,6 +365,9 @@
   font-weight: 600;
   color: var(--text);
 }
+.runBrief ul + .rbOthers {
+  margin-top: 12px;
+}
 .runBrief .rbHint {
   margin: 4px 0 0;
   font-size: 12px;
@@ -457,6 +460,28 @@
 }
 .runRail :is(.trialReview, .runDecide) label + p {
   margin-top: 6px;
+}
+/* What follows each answer */
+.runRail .runNext {
+  display: grid;
+  gap: 4px;
+  margin: 10px 0 12px;
+}
+.runNext > div {
+  display: grid;
+  grid-template-columns: minmax(62px, auto) minmax(0, 1fr);
+  gap: 10px;
+}
+.runNext :is(dt, dd span) {
+  color: var(--muted);
+}
+.runNext dd {
+  margin: 0;
+  color: var(--text);
+  overflow-wrap: anywhere;
+}
+.runRail :is(.trialReview, .runDecide) p[role="alert"] {
+  margin: 12px 0 0;
 }
 .runRail .trialReview ul {
   margin: 6px 0 0;

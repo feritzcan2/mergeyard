@@ -2,6 +2,7 @@ import { useState, type ReactNode } from "react";
 import { settledAt } from "./RequestLane";
 import type { Graph } from "./Workflow";
 import { Field, Settings } from "./Field";
+import type { Saved, Send } from "./saving";
 
 type Project = {
   repo: string;
@@ -16,13 +17,8 @@ type Props = {
   project: Project;
   busy: boolean;
   showFlow: (project: string) => void;
-  send: (
-    path: string,
-    body: unknown,
-    done: () => void,
-    conflict?: (why: string) => void,
-    failed?: (why: string) => void,
-  ) => Promise<void>;
+  saved: Saved;
+  send: Send;
 };
 
 /**
@@ -54,6 +50,7 @@ function triggers(raw: string | null) {
 export function Automation({
   project: p,
   busy,
+  saved: state,
   send,
   showFlow,
   children,
@@ -88,7 +85,7 @@ export function Automation({
           </button>
         </div>
       </div>
-      <Field label="New commits">
+      <Field label="New commits" saved={state}>
         <select
           disabled={busy}
           aria-label={"Automation for " + p.repo}

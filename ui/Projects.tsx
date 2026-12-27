@@ -4,20 +4,21 @@ import { Automation, startsWithWorkflow } from "./Automation";
 import { computerOf, isOnline } from "./Computers";
 import { Field, Settings } from "./Field";
 import { ProjectAccount, useProjectChecks } from "./ProjectAccount";
+import { waitsFor } from "./attention";
+import { SaveState, useSaving, type Send } from "./saving";
 import "./projects.css";
 
 type Project = Snapshot["projects"][number];
-type Send = (
-  path: string,
-  body: unknown,
-  done: (value: any) => void,
-  conflict?: (reason: string) => void,
-  failed?: (reason: string) => void,
-) => Promise<void>;
+
+/** How much of a project waits for this person. */
+function waits(snapshot: Snapshot, repo: string) {
+  const { answers, problems } = waitsFor(snapshot);
+  return [...answers, ...problems].filter((x) => x.repo === repo).length;
+}
 
 function watching(p: Project) {
   if (startsWithWorkflow(p)) return "Starts with the first workflow";
-  if (!p.enabled) return "Manual trials only";
+  if (!p.enabled) return "Manual tests only";
   if (!p.seeded) return "Recording existing pull requests…";
   return "Runs on new commits";
 }
@@ -60,72 +61,69 @@ export function runsOn(snapshot: Snapshot, repo: string) {
   return [text, computer?.way, computer?.folder].filter(Boolean).join(" · ");
 }
 
-/** Every project on one line, for comparing them. */
-export function ProjectList({
-  snapshot,
-  admin,
-  open,
+/** What the project switcher says about a project. Automation is the normal
+ *  case, so only its absence has a word. */
+export function glance(snapshot: Snapshot, p: Project) {
+  return {
+    repo: p.repo,
+    name: p.name,
+    waiting: waits(snapshot, p.repo),
+    error: p.error,
+    manual: !p.enabled && !startsWithWorkflow(p),
+  };
+}
+
+/** A setting that is saved as soon as it is chosen. */
+function Choice({
+  label,
+  name,
+  title,
+  value,
+  options,
+  busy,
+  send,
+  path,
+  body,
 }: {
-  snapshot: Snapshot;
-  admin: boolean;
-  open: (repo: string) => void;
+  label: string;
+  /** What assistive technology calls the control. */
+  name: string;
+  title?: string;
+  value: string;
+  options: [value: string, text: string][];
+  busy: boolean;
+  send: Send;
+  path: string;
+  body: (value: string) => unknown;
 }) {
-  const { projects, problems } = snapshot;
+  const [saved, save] = useSaving(send);
+  const [next, setNext] = useState<string>();
+  async function choose(value: string) {
+    // It stays as chosen until the server has answered.
+    setNext(value);
+    await save(path, body(value), () => {});
+    setNext(undefined);
+  }
   return (
-    <div className="projectTable">
-      <table>
-        <thead>
-          <tr>
-            <th>Project</th>
-            <th>Automation</th>
-            {admin && <th>Computer</th>}
-            <th>Needs attention</th>
-          </tr>
-        </thead>
-        <tbody>
-          {projects.map((p) => {
-            const at = place(snapshot, p);
-            const issues = problems.filter(
-              (x) => x.repo === p.repo && !x.dismissed,
-            ).length;
-            return (
-              <tr key={p.repo}>
-                <th scope="row">
-                  <h3>
-                    <button onClick={() => open(p.repo)} title={p.repo}>
-                      {p.name || p.repo}
-                    </button>
-                  </h3>
-                </th>
-                <td data-label="Automation" title={p.error ?? undefined}>
-                  {p.error ? (
-                    <span className="bad">{p.error}</span>
-                  ) : p.enabled ? (
-                    "Runs"
-                  ) : startsWithWorkflow(p) ? (
-                    "No workflow yet"
-                  ) : (
-                    "Manual"
-                  )}
-                </td>
-                {admin && (
-                  <td
-                    data-label="Computer"
-                    className={at.bad ? "bad" : undefined}
-                  >
-                    {at.text}
-                  </td>
-                )}
-                <td className={issues ? "bad" : undefined}>{issues || ""}</td>
-              </tr>
-            );
-          })}
-        </tbody>
-      </table>
-    </div>
+    <Field label={label} saved={saved}>
+      <select
+        aria-label={name}
+        title={title}
+        disabled={busy}
+        value={next ?? value}
+        onChange={(e) => void choose(e.target.value)}
+      >
+        {options.map(([value, text]) => (
+          <option key={value} value={value}>
+            {text}
+          </option>
+        ))}
+      </select>
+    </Field>
   );
 }
 
+const logins = (text: string) => text.split(/[,\s]+/).filter(Boolean);
 function SkippedAuthors({
   project: p,
   busy,
@@ -135,42 +133,65 @@ function SkippedAuthors({
   busy: boolean;
   send: Send;
 }) {
-  const [changed, change] = useState(false);
+  const [saved, save, refuse] = useSaving(send);
+  // What someone types, for the settings it was typed over.
+  const [edit, setEdit] = useState<{ text: string; revision: number }>();
+  const now = logins(p.excluded ?? "").join(", ");
+  const changed = !!edit && logins(edit.text).join(", ") !== now;
+  // The saved list is shown again after someone else changed it.
+  const outdated = (reason: string) => {
+    setEdit(undefined);
+    refuse(reason);
+  };
+  async function submit() {
+    if (!edit || busy) return;
+    if (changed)
+      await save(
+        "projects",
+        {
+          repo: p.repo,
+          revision: edit.revision,
+          excluded: logins(edit.text),
+        },
+        () => setEdit(undefined),
+        outdated,
+      );
+    else setEdit(undefined);
+  }
   return (
     <form
-      onChange={() => change(true)}
       onSubmit={(e) => {
         e.preventDefault();
-        const excluded = String(new FormData(e.currentTarget).get("excluded"))
-          .split(/[,\s]+/)
-          .filter(Boolean);
-        void send(
-          "projects",
-          { repo: p.repo, revision: p.revision, excluded },
-          () => {},
-        );
+        void submit();
       }}
     >
-      <Field label="Skip authors">
+      <Field label="Skip authors" saved={saved}>
         <input
-          name="excluded"
           title="GitHub usernames whose commits start no automatic run"
-          defaultValue={p.excluded?.split(/[,\s]+/).join(", ")}
+          value={edit?.text ?? now}
           placeholder="GitHub usernames"
           autoCapitalize="off"
           autoComplete="off"
           spellCheck={false}
+          onChange={(e) =>
+            setEdit({
+              text: e.target.value,
+              revision: edit?.revision ?? p.revision,
+            })
+          }
+          onBlur={() => void submit()}
+          onKeyDown={(e) => {
+            if (e.key !== "Escape") return;
+            setEdit(undefined);
+            refuse("");
+          }}
         />
       </Field>
       {changed && (
-        <>
-          <p>
-            Their future commits start no automatic run. Current runs continue.
-          </p>
-          <button className="primary" disabled={busy}>
-            Save skipped authors
-          </button>
-        </>
+        <p>
+          Saved when you press Return or leave the field. Their future commits
+          start no automatic run. Current runs continue.
+        </p>
       )}
     </form>
   );
@@ -182,7 +203,6 @@ export function ProjectDetail({
   snapshot,
   busy,
   send,
-  back,
   showRuns,
   showProblems,
   showFlow,
@@ -192,27 +212,20 @@ export function ProjectDetail({
   snapshot: Snapshot;
   busy: boolean;
   send: Send;
-  back?: () => void;
   showRuns: () => void;
   showProblems: () => void;
   showFlow: (repo: string) => void;
   showComputers: () => void;
 }) {
-  const problems = snapshot.problems.filter(
-    (x) => x.repo === p.repo && !x.dismissed,
-  ).length;
+  const problems = waits(snapshot, p.repo);
+  const [started, saveStart] = useSaving(send);
+  const [account, saveAccount] = useSaving(send);
   const computers = snapshot.computers ?? [];
   const at = place(snapshot, p);
   useProjectChecks(snapshot, [p.repo]);
   return (
     <div className="projectSettings">
       <div className="projectBar">
-        {back && (
-          <>
-            <button onClick={back}>All projects</button>
-            <span aria-hidden="true">/</span>
-          </>
-        )}
         <h3>{p.name || p.repo}</h3>
         {p.name && <span>{p.repo}</span>}
         <span className={p.error ? "bad" : undefined}>
@@ -229,27 +242,24 @@ export function ProjectDetail({
         key={[p.repo, p.workflow, p.enabled].join(":")}
         project={p}
         busy={busy}
-        send={send}
+        saved={started}
+        send={saveStart}
         showFlow={showFlow}
       >
-        <Field label="First results">
-          <select
-            aria-label={"First results for " + p.repo}
-            title="Whether the workflow waits for you when a step with new settings has its first result"
-            disabled={busy}
-            value={p.alwaysAccept ? "always" : "review"}
-            onChange={(e) =>
-              void send(
-                "projects/first-results",
-                { repo: p.repo, always: e.target.value === "always" },
-                () => {},
-              )
-            }
-          >
-            <option value="review">Wait for review</option>
-            <option value="always">Always accept</option>
-          </select>
-        </Field>
+        <Choice
+          label="First results"
+          name={"First results for " + p.repo}
+          title="Whether the workflow waits for you when a step with new settings has its first result"
+          value={p.alwaysAccept ? "always" : "review"}
+          options={[
+            ["review", "Wait for review"],
+            ["always", "Always accept"],
+          ]}
+          busy={busy}
+          send={send}
+          path="projects/first-results"
+          body={(value) => ({ repo: p.repo, always: value === "always" })}
+        />
         {alwaysApproved(p).map((step) => (
           <div className="field" key={step.id}>
             <span>Always approved</span>
@@ -271,7 +281,7 @@ export function ProjectDetail({
             </div>
           </div>
         ))}
-        <SkippedAuthors key={p.revision} project={p} busy={busy} send={send} />
+        <SkippedAuthors project={p} busy={busy} send={send} />
       </Automation>
       <Settings title="GitHub">
         <div className="field">
@@ -281,35 +291,32 @@ export function ProjectDetail({
               repo={p.repo}
               snapshot={snapshot}
               busy={busy}
-              send={send}
+              send={saveAccount}
             />
+            <SaveState saved={account} />
           </div>
         </div>
       </Settings>
       <Settings title="Computer">
         {computers.length > 0 && (
-          <Field label="Runs on">
-            <select
-              aria-label={"Computer for " + p.repo}
-              disabled={busy}
-              value={at.computer?.id ?? ""}
-              onChange={(e) =>
-                void send(
-                  "projects/computer",
-                  { repo: p.repo, computer: e.target.value },
-                  () => {},
-                )
-              }
-            >
-              {!at.computer && <option value="">Choose a computer</option>}
-              {computers.map((c) => (
-                <option key={c.id} value={c.id}>
-                  {c.name}
-                  {isOnline(snapshot, c.id) ? "" : " · Offline"}
-                </option>
-              ))}
-            </select>
-          </Field>
+          <Choice
+            label="Runs on"
+            name={"Computer for " + p.repo}
+            value={at.computer?.id ?? ""}
+            options={[
+              ...(at.computer
+                ? []
+                : [["", "Choose a computer"] as [string, string]]),
+              ...computers.map((c): [string, string] => [
+                c.id,
+                c.name + (isOnline(snapshot, c.id) ? "" : " · Offline"),
+              ]),
+            ]}
+            busy={busy}
+            send={send}
+            path="projects/computer"
+            body={(value) => ({ repo: p.repo, computer: value })}
+          />
         )}
         {at.bad && (
           <p className="bad" role="status">

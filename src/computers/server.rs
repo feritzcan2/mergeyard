@@ -21,7 +21,10 @@ use rusqlite::{OptionalExtension, params};
 use serde::Deserialize;
 use serde_json::{Value, json};
 use std::{collections::HashMap, sync::atomic::Ordering, time::Duration};
-use tokio::sync::mpsc;
+use tokio::{
+    sync::mpsc,
+    time::{Instant, timeout, timeout_at},
+};
 
 /// One line of output, with every character escaped.
 pub(super) const MAX_MESSAGE: usize = 64 * 1024 * 1024;
@@ -212,6 +215,9 @@ fn record(db: &Store, id: &str, connection: u64, reply: Reply) {
         let _ = db.execute("INSERT INTO events(run) VALUES(NULL)", []);
     }
 }
+fn sent<T, E, L>(done: std::result::Result<std::result::Result<T, E>, L>) -> bool {
+    matches!(done, Ok(Ok(_)))
+}
 async fn serve(db: Store, id: String, socket: WebSocket) {
     let connection = NEXT.fetch_add(1, Ordering::Relaxed);
     let (orders, mut queue) = mpsc::unbounded_channel::<Order>();
@@ -228,19 +234,22 @@ async fn serve(db: Store, id: String, socket: WebSocket) {
     seen(&db, &id);
     check(db.clone(), id.clone(), connection);
     let (mut out, mut inbox) = socket.split();
-    let mut ping = tokio::time::interval(Duration::from_secs(30));
+    let silence = super::silence();
+    let mut pause = tokio::time::interval(silence * 2 / 5);
+    let mut heard = Instant::now();
     loop {
         tokio::select! {
             order = queue.recv() => {
                 // The peer was replaced or removed.
                 let Some(order) = order else { break };
                 let Ok(text) = serde_json::to_string(&order) else { break };
-                if out.send(Message::text(text)).await.is_err() {
+                if !sent(timeout(silence, out.send(Message::text(text))).await) {
                     break;
                 }
             }
-            message = tokio::time::timeout(Duration::from_secs(75), inbox.next()) => {
+            message = timeout_at(heard + silence, inbox.next()) => {
                 let Ok(Some(Ok(message))) = message else { break };
+                heard = Instant::now();
                 let Message::Text(text) = message else { continue };
                 let Ok(event) = serde_json::from_str::<Event>(&text) else { break };
                 let (Event::Line { call, .. } | Event::Done { call, .. } | Event::Failed { call, .. }) = &event;
@@ -251,8 +260,11 @@ async fn serve(db: Store, id: String, socket: WebSocket) {
                     let _ = inbox.send(event);
                 }
             }
-            _ = ping.tick() => if out.send(Message::Ping(Default::default())).await.is_err() {
-                break;
+            _ = pause.tick() => {
+                let ping = out.send(Message::Ping(Default::default()));
+                if !sent(timeout(silence, ping).await) {
+                    break;
+                }
             }
         }
     }

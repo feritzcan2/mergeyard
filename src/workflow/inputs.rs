@@ -78,23 +78,29 @@ pub(crate) fn redact(mut text: String, secrets: &[String]) -> String {
     output
 }
 
-pub(crate) fn bounded(text: String, secrets: &[String]) -> (String, bool) {
-    let mut output = redact(text, secrets);
-    let cut = output.len() > 5000;
-    if cut {
-        // Keep the command and its final failure summary, even for long restores.
-        let marker = "\n[truncated]\n";
-        let mut head = 1000;
-        let mut tail = output.len() - (4000 - marker.len());
-        while !output.is_char_boundary(head) {
-            head -= 1;
-        }
-        while !output.is_char_boundary(tail) {
-            tail += 1;
-        }
-        output.replace_range(head..tail, marker);
+/// The start and the end of a text that is too long for a prompt.
+fn excerpt(text: &str) -> Option<String> {
+    if text.len() <= 5000 {
+        return None;
     }
-    (output, cut)
+    // Keep the command and its final failure summary, even for long restores.
+    let marker = "\n[truncated]\n";
+    let mut head = 1000;
+    let mut tail = text.len() - (4000 - marker.len());
+    while !text.is_char_boundary(head) {
+        head -= 1;
+    }
+    while !text.is_char_boundary(tail) {
+        tail += 1;
+    }
+    Some(format!("{}{marker}{}", &text[..head], &text[tail..]))
+}
+pub(crate) fn bounded(text: String, secrets: &[String]) -> (String, bool) {
+    let text = redact(text, secrets);
+    match excerpt(&text) {
+        Some(short) => (short, true),
+        None => (text, false),
+    }
 }
 
 pub(crate) fn input_error(error: rusqlite::Error) -> crate::review::Issue {
@@ -111,25 +117,69 @@ pub(crate) fn input_error(error: rusqlite::Error) -> crate::review::Issue {
 // revision along for the steps after it.
 // A joined history is a DAG. Deduplicate shared ancestors and use the most
 // recent occurrence of a step, even when it ran in a nested fork or retry.
+// Without a step it finds every run of the chain, the newest first.
 const EARLIER: &str = concat!(include_str!("history.sql"),
-          "SELECT b.answer,coalesce(r.result,''),o.data,
-            (SELECT json_extract(s.value,'$.outputs') FROM json_each(w.body,'$.steps') s
+          "SELECT c.id,b.step,b.answer,coalesce(l.text,r.result,''),o.data,
+            (SELECT s.value FROM json_each(w.body,'$.steps') s
              WHERE json_extract(s.value,'$.id')=b.step)
           FROM chain c JOIN runs r ON r.id=c.id JOIN bindings b ON b.run=c.id
-          LEFT JOIN step_outputs o ON o.run=c.id
+          LEFT JOIN step_outputs o ON o.run=c.id LEFT JOIN long_outputs l ON l.run=c.id
           LEFT JOIN workflows w ON w.repo=r.repo AND w.version=b.workflow
           JOIN runs current ON current.id=?1 JOIN bindings root ON root.run=current.id
-          WHERE b.step=?2 AND b.workflow=root.workflow AND r.repo=current.repo AND r.number=current.number
-            AND r.state='Done' AND b.answer IS NOT NULL ORDER BY c.id DESC LIMIT 1");
+          WHERE (?2 IS NULL OR b.step=?2) AND b.workflow=root.workflow AND r.repo=current.repo AND r.number=current.number
+            AND r.state='Done' AND b.answer IS NOT NULL ORDER BY c.id DESC");
 
 #[derive(serde::Serialize)]
-pub(super) struct Earlier<'a> {
-    step: &'a str,
+pub(super) struct Earlier {
+    #[serde(skip)]
+    run: i64,
+    step: String,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    name: Option<String>,
     pub answer: bool,
+    /// The workflow's own word for this answer.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    label: Option<String>,
+    /// What a command step ran. Its output alone does not say it.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    script: Option<String>,
     text: String,
     truncated: bool,
+    /// Where the whole text is, if the prompt does not have it.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    file: Option<String>,
     #[serde(skip_serializing_if = "Data::is_empty")]
     pub data: Data,
+    #[serde(skip)]
+    whole: Option<String>,
+}
+
+/// Texts that an agent gets as files, by name. The prompt only points to them.
+/// A prompt with everything in it would hide what matters for the step.
+#[derive(Default)]
+pub(crate) struct Files(pub Vec<(String, String)>);
+
+/// What an agent learns from the steps before it.
+#[derive(Default)]
+pub(crate) struct Evidence {
+    /// The results that the step builds on.
+    pub chosen: Vec<Value>,
+    /// Which other steps did some work, oldest first, and where their results are.
+    pub others: Vec<Value>,
+    pub files: Files,
+}
+
+fn file(run: i64) -> String {
+    format!("result-{run}.txt")
+}
+fn definition(row: &rusqlite::Row) -> rusqlite::Result<Option<Step>> {
+    row.get::<_, Option<String>>(5)?
+        .map(|body| serde_json::from_str(&body).map_err(|_| rusqlite::Error::InvalidQuery))
+        .transpose()
+}
+fn label(step: Option<&Step>, answer: bool) -> Option<String> {
+    let labels = step?.labels.as_ref()?;
+    Some(if answer { &labels.yes } else { &labels.no }.clone())
 }
 
 impl Store {
@@ -139,7 +189,7 @@ impl Store {
         &self,
         id: i64,
         sources: impl Iterator<Item = &'a str>,
-    ) -> rusqlite::Result<HashMap<&'a str, Earlier<'a>>> {
+    ) -> rusqlite::Result<HashMap<&'a str, Earlier>> {
         let mut sources = sources.peekable();
         if sources.peek().is_none() {
             return Ok(HashMap::new());
@@ -153,7 +203,7 @@ impl Store {
         id: i64,
         sources: impl Iterator<Item = &'a str>,
         secrets: &[String],
-    ) -> rusqlite::Result<HashMap<&'a str, Earlier<'a>>> {
+    ) -> rusqlite::Result<HashMap<&'a str, Earlier>> {
         let mut results = HashMap::new();
         let mut query = db.prepare(EARLIER)?;
         for source in sources {
@@ -161,24 +211,36 @@ impl Store {
                 continue;
             }
             let earlier = query.query_row(rusqlite::params![id, source], |row| {
-                let (text, truncated) = bounded(row.get(1)?, secrets);
                 let mut data: Data = serde_json::from_str(
-                    row.get::<_, Option<String>>(2)?.as_deref().unwrap_or("{}"),
+                    row.get::<_, Option<String>>(4)?.as_deref().unwrap_or("{}"),
                 )
                 .map_err(|_| rusqlite::Error::QueryReturnedNoRows)?;
-                let schema: Schema = serde_json::from_str(
-                    row.get::<_, Option<String>>(3)?.as_deref().unwrap_or("{}"),
-                )
-                .map_err(|_| rusqlite::Error::InvalidQuery)?;
-                if !outputs::validate(&schema, &mut data, secrets) {
+                let step = definition(row)?;
+                let none = Schema::new();
+                let schema = step.as_ref().map_or(&none, |s| &s.outputs);
+                if !outputs::validate(schema, &mut data, secrets) {
                     return Err(rusqlite::Error::QueryReturnedNoRows);
                 }
+                let (run, answer) = (row.get(0)?, row.get(2)?);
+                let text = redact(row.get(3)?, secrets);
+                let (text, whole) = match excerpt(&text) {
+                    Some(short) => (short, Some(text)),
+                    None => (text, None),
+                };
                 Ok(Earlier {
-                    step: source,
-                    answer: row.get(0)?,
+                    run,
+                    step: source.into(),
+                    name: step.as_ref().map(|s| s.name.clone()),
+                    answer,
+                    label: label(step.as_ref(), answer),
+                    script: step
+                        .filter(|s| s.kind == StepKind::Command)
+                        .map(|s| redact(s.instructions, secrets)),
                     text,
-                    truncated,
+                    truncated: whole.is_some(),
+                    file: whole.is_some().then(|| file(run)),
                     data,
+                    whole,
                 })
             })?;
             results.insert(source, earlier);
@@ -186,7 +248,42 @@ impl Store {
         Ok(results)
     }
 
-    pub fn inputs(&self, id: i64, step: &Step) -> rusqlite::Result<Vec<Value>> {
+    /// The steps of the chain that did some work and are not in the prompt
+    /// already. A condition, a wait or an approval has nothing to read.
+    fn others_in(
+        db: &rusqlite::Connection,
+        id: i64,
+        known: &[i64],
+        secrets: &[String],
+        files: &mut Files,
+    ) -> rusqlite::Result<Vec<Value>> {
+        let mut query = db.prepare(EARLIER)?;
+        let mut rows = query.query(rusqlite::params![id, None::<String>])?;
+        let mut others = Vec::new();
+        while let Some(row) = rows.next()? {
+            let run = row.get(0)?;
+            let Some(step) = definition(row)?
+                .filter(|s| matches!(s.kind, StepKind::Read | StepKind::Write | StepKind::Command))
+            else {
+                continue;
+            };
+            let text: String = row.get(3)?;
+            if known.contains(&run) || text.trim().is_empty() {
+                continue;
+            }
+            let answer = row.get(2)?;
+            let mut other = json!({"run":run,"name":step.name,"answer":answer,"file":file(run)});
+            if let Some(label) = label(Some(&step), answer) {
+                other["label"] = json!(label);
+            }
+            others.push(other);
+            files.0.push((file(run), redact(text, secrets)));
+        }
+        others.reverse();
+        Ok(others)
+    }
+
+    pub(crate) fn inputs(&self, id: i64, step: &Step) -> rusqlite::Result<Evidence> {
         let mut sources = step.inputs.clone();
         // A coding agent always learns why the previous step answered No.
         if step.kind == super::StepKind::Write {
@@ -201,29 +298,36 @@ impl Store {
             })?;
             sources.extend(failed.filter(|s| !step.inputs.contains(s)));
         }
-        if sources.is_empty() {
-            return Ok(vec![]);
-        }
         let secrets = crate::connections::secrets();
-        let results = self.read(|db| {
+        self.read(|db| {
             let trial = db.query_row(
                 "SELECT NOT EXISTS(SELECT 1 FROM automatic WHERE run=?1)
                  AND NOT EXISTS(SELECT 1 FROM manual_chains WHERE run=?1)",
                 [id],
                 |r| r.get::<_, bool>(0),
             )?;
+            let mut evidence = Evidence::default();
             if trial {
-                return Ok(None);
+                let missing = |step| json!({"step":step,"unavailable":"standalone trial"});
+                evidence.chosen = sources.iter().map(missing).collect();
+                return Ok(evidence);
             }
-            Self::earlier_results_in(db, id, sources.iter().map(String::as_str), &secrets).map(Some)
-        })?;
-        Ok(sources
-            .iter()
-            .map(|source| match &results {
-                Some(data) => json!(data[source.as_str()]),
-                None => json!({"step":source,"unavailable":"standalone trial"}),
-            })
-            .collect())
+            let names = sources.iter().map(String::as_str);
+            let mut results = Self::earlier_results_in(db, id, names, &secrets)?;
+            let mut known = Vec::new();
+            for source in &sources {
+                let Some(result) = results.remove(source.as_str()) else {
+                    continue;
+                };
+                evidence.chosen.push(json!(result));
+                known.push(result.run);
+                if let Some(whole) = result.whole {
+                    evidence.files.0.push((file(result.run), whole));
+                }
+            }
+            evidence.others = Self::others_in(db, id, &known, &secrets, &mut evidence.files)?;
+            Ok(evidence)
+        })
     }
 }
 #[cfg(test)]
@@ -256,20 +360,20 @@ mod tests {
          INSERT INTO automatic VALUES(2,'base',1,0);").unwrap();
         let step = serde_json::from_str(r#"{"id":"b","type":"read","name":"read","inputs":["a"]}"#)
             .unwrap();
-        let outputs = db.inputs(2, &step).unwrap();
+        let outputs = db.inputs(2, &step).unwrap().chosen;
         assert_eq!(outputs[0]["text"], "");
         assert_eq!(outputs[0]["answer"], false);
         db.0.lock()
             .unwrap()
             .execute("UPDATE runs SET sha='def' WHERE id=2", [])
             .unwrap();
-        assert_eq!(db.inputs(2, &step).unwrap()[0]["answer"], false);
+        assert_eq!(db.inputs(2, &step).unwrap().chosen[0]["answer"], false);
         db.0.lock()
             .unwrap()
             .execute("UPDATE runs SET number=4 WHERE id=2", [])
             .unwrap();
         assert_eq!(
-            super::input_error(db.inputs(2, &step).unwrap_err()).0,
+            super::input_error(db.inputs(2, &step).err().unwrap()).0,
             "input"
         );
     }
@@ -291,17 +395,78 @@ mod tests {
         "#).unwrap();
         let step = db.step(3).unwrap().unwrap();
         assert_eq!(
-            super::input_error(db.inputs(3, &step).unwrap_err()).0,
+            super::input_error(db.inputs(3, &step).err().unwrap()).0,
             "input"
         );
         db.0.lock()
             .unwrap()
             .execute(r#"INSERT INTO step_outputs VALUES(2,'{"x":7}')"#, [])
             .unwrap();
-        let result = db.inputs(3, &step).unwrap();
+        let result = db.inputs(3, &step).unwrap().chosen;
         assert_eq!(result[0]["data"]["x"], 7);
         assert_eq!(result[0]["answer"], false);
         assert_eq!(db.snapshot(None).unwrap()["runs"][1]["data"]["x"], 7);
         assert!(db.snapshot(Some("org/a")).unwrap()["runs"][1]["data"].is_null());
+    }
+
+    /// The case of a failed test whose error is in the middle of a long output.
+    #[test]
+    fn a_fix_can_read_the_whole_output_and_only_sees_where_the_other_results_are() {
+        let db =
+            crate::store::Store::init(rusqlite::Connection::open_in_memory().unwrap()).unwrap();
+        let sql = |text: &str| db.0.lock().unwrap().execute_batch(text).unwrap();
+        sql(r#"
+            INSERT INTO projects(repo) VALUES('org/a');
+            INSERT INTO workflows(repo,version,body) VALUES('org/a',1,
+                '{"entry":"review","steps":[
+                  {"id":"review","type":"read","name":"Review","labels":{"yes":"Clean","no":"Bugs"}},
+                  {"id":"gate","type":"approval","name":"Go on?","instructions":"Go on?"},
+                  {"id":"tests","type":"command","name":"Tests","instructions":"npm test"},
+                  {"id":"fix","type":"write","name":"Fix","instructions":"Fix it."}]}');
+            INSERT INTO runs(id,repo,number,request,state,sha,result) VALUES
+                (1,'org/a',3,'a','Done','abc','Looks fine.'), (2,'org/a',3,'b','Done','abc','Approved.'),
+                (3,'org/a',3,'c','Done','abc','first attempt'), (4,'org/a',3,'d','Done','abc','fixed one'),
+                (5,'org/a',3,'e','Done','abc','only the end'), (6,'org/a',3,'f','Preparing','abc',NULL);
+            INSERT INTO bindings VALUES(1,1,NULL,'review',1),(2,1,1,'gate',1),(3,1,2,'tests',0),
+                (4,1,3,'fix',1),(5,1,4,'tests',0),(6,1,5,'fix',NULL);
+            INSERT INTO automatic VALUES(6,'base',1,0);
+        "#);
+        let all = format!(
+            "{}not ok 29\n{}",
+            "ok\n".repeat(20_000),
+            "ok\n".repeat(9_000)
+        );
+        db.0.lock()
+            .unwrap()
+            .execute("INSERT INTO long_outputs VALUES(5,?)", [&all])
+            .unwrap();
+        let step = db.step(6).unwrap().unwrap();
+        let found = db.inputs(6, &step).unwrap();
+        assert_eq!(found.chosen.len(), 1);
+        let failed = &found.chosen[0];
+        assert_eq!(failed["name"], "Tests");
+        assert_eq!(failed["script"], "npm test");
+        assert_eq!(failed["truncated"], true);
+        assert_eq!(failed["file"], "result-5.txt");
+        let text = failed["text"].as_str().unwrap();
+        assert!(text.len() <= 5000 && !text.contains("not ok"));
+        // The rest is a list of names. An approval has nothing to read.
+        assert_eq!(
+            serde_json::json!(found.others),
+            serde_json::json!([
+                {"run":1,"name":"Review","answer":true,"label":"Clean","file":"result-1.txt"},
+                {"run":3,"name":"Tests","answer":false,"file":"result-3.txt"},
+                {"run":4,"name":"Fix","answer":true,"file":"result-4.txt"}
+            ])
+        );
+        let file = |name: &str| {
+            let mut files = found.files.0.iter();
+            files
+                .find(|(n, _)| n == name)
+                .map(|(_, text)| text.as_str())
+        };
+        assert_eq!(file("result-5.txt"), Some(all.as_str()));
+        assert_eq!(file("result-3.txt"), Some("first attempt"));
+        assert_eq!(found.files.0.len(), 4);
     }
 }

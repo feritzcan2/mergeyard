@@ -88,9 +88,9 @@ test("Assistant hears nothing of Slack until both of its tokens are saved", asyn
     for (const answer of await read(...slack))
       assert.match(answer, /There is no view/);
     assert.deepEqual(await read(template), [null]);
-    assert.match(await refuse(both), /“Define” needs Slack, .* Integrations/);
+    assert.match(await refuse(both), /“Define” needs Slack, .* Server → Slack/);
     const pull = { kind: "workflow", flow: { entry: "tell", steps: [tell] } };
-    assert.match(await refuse(pull), /“Tell” needs Slack, .* Integrations/);
+    assert.match(await refuse(pull), /“Tell” needs Slack, .* Server → Slack/);
     const shared = { mode: "create", name: "Tell", flow: pull.flow };
     assert.match(
       await refuse({ kind: "subflow", ...shared }),

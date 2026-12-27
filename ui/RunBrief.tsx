@@ -1,5 +1,6 @@
 import { useEffect, useLayoutEffect, useRef, useState } from "react";
 import type { Run } from "./app";
+import type { Next } from "./NextStep";
 import { Mark } from "./RunChain";
 import { answerOf, type Labels } from "./steps";
 
@@ -14,6 +15,8 @@ type Earlier = {
   data?: Record<string, unknown>;
   unavailable?: string;
 };
+/** A step whose result the agent could open, but that its prompt only names. */
+type Other = { run: number; name: string; answer: boolean; label?: string };
 export type Brief = {
   /** The pull request's branch and the branch it goes into. */
   branch: string | null;
@@ -24,12 +27,20 @@ export type Brief = {
   criteria?: string;
   system?: string;
   inputs?: Earlier[];
+  others?: Other[];
+  /** Where each answer leads, for a run that waits for one. */
+  next?: Next;
 };
+const unknown = { branch: null, target: null, startedFrom: null };
 
 /** What the run was given when it started. For administrators. The server
  *  asks GitHub for the branch of a run that never kept it. */
 export function useBrief(run: Run, admin: boolean) {
-  const [loaded, setLoaded] = useState<{ id: number; brief: Brief }>();
+  const [loaded, setLoaded] = useState<{
+    id: number;
+    state: string;
+    brief: Brief;
+  }>();
   useEffect(() => {
     if (!admin) return;
     const controller = new AbortController();
@@ -38,11 +49,27 @@ export function useBrief(run: Run, admin: boolean) {
       signal: controller.signal,
     })
       .then((res) => (res.ok ? res.json() : Promise.reject()))
-      .then((brief: Brief) => setLoaded({ id: run.id, brief }))
-      .catch(() => {});
+      .then((brief: Brief) =>
+        setLoaded({ id: run.id, state: run.state, brief }),
+      )
+      .catch(() => {
+        if (controller.signal.aborted) return;
+        setLoaded((last) => ({
+          id: run.id,
+          state: run.state,
+          brief: {
+            ...(last?.id === run.id ? last.brief : unknown),
+            next: null,
+          },
+        }));
+      });
     return () => controller.abort();
   }, [admin, run.id, run.state]);
-  return admin && loaded?.id === run.id ? loaded.brief : undefined;
+  if (!admin || loaded?.id !== run.id) return;
+  // What the run was given stays. Where it goes on belongs to its state.
+  const next =
+    loaded.state === run.state ? (loaded.brief.next ?? null) : undefined;
+  return { ...loaded.brief, next };
 }
 
 /** The two branches of a pull request, or the one a step starts from. */
@@ -130,6 +157,7 @@ export function RunBrief({
   const pr = run.number > 0;
   const reads = run.stepType === "read";
   const inputs = brief.inputs ?? [];
+  const others = brief.others ?? [];
   const given = pr
     ? reads
       ? "The diff of #" + run.number
@@ -203,9 +231,11 @@ export function RunBrief({
               <dt>Earlier results</dt>
               <dd>
                 {inputs.length === 0 ? (
-                  <span className="rbInto">
-                    No result of an earlier step was passed on.
-                  </span>
+                  others.length === 0 && (
+                    <span className="rbInto">
+                      No result of an earlier step was passed on.
+                    </span>
+                  )
                 ) : (
                   <ul>
                     {inputs.map((input) => {
@@ -230,7 +260,7 @@ export function RunBrief({
                           </p>
                           {input.unavailable ? (
                             <p className="rbHint">
-                              Not passed on in a trial of one step.
+                              Not passed on in a test of one step.
                             </p>
                           ) : input.text ? (
                             <Clamp text={input.text} />
@@ -239,7 +269,7 @@ export function RunBrief({
                           )}
                           {input.truncated && (
                             <p className="rbHint">
-                              Shortened to fit. The run has the whole text.
+                              Shortened here. The agent can open the whole text.
                             </p>
                           )}
                           {input.data && (
@@ -258,6 +288,22 @@ export function RunBrief({
                       );
                     })}
                   </ul>
+                )}
+                {others.length > 0 && (
+                  <p className="rbFrom rbOthers">
+                    <span className="rbInto">
+                      {inputs.length > 0 ? "It can also open" : "It can open"}
+                    </span>
+                    {others.map((other) => (
+                      <span key={other.run}>
+                        {other.name} ·{" "}
+                        {other.label ?? (other.answer ? "Yes" : "No")}{" "}
+                        <button onClick={() => open(other.run, run.repo)}>
+                          Run #{other.run}
+                        </button>
+                      </span>
+                    ))}
+                  </p>
                 )}
               </dd>
             </div>

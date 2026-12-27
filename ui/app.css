@@ -324,18 +324,29 @@ aside strong img,
   }
 }
 .caption {
-  margin: 14px 8px 5px;
+  margin: 14px 7px 5px;
   font-size: 11px;
   font-weight: 600;
   color: #6f7178;
 }
-aside strong + .caption,
-aside strong + nav .caption {
-  margin-top: 4px;
-}
 aside nav {
   display: flex;
   flex-direction: column;
+}
+/* The chosen project and the pages that change with it, in one frame */
+.projectScope {
+  flex: none;
+  padding: 4px;
+  border: 1px solid var(--line);
+  border-radius: 9px;
+  background: var(--bg);
+}
+/* The pages below it line up with the ones inside. */
+aside > nav {
+  padding: 0 5px;
+}
+aside nav button {
+  padding: 0 6px;
 }
 aside button {
   justify-content: flex-start;
@@ -370,6 +381,21 @@ aside button[aria-current="page"] {
 aside button.active svg,
 aside button[aria-current="page"] svg {
   color: var(--accent);
+}
+/* What goes on in Runs. A narrow sidebar has no room for the words of both. */
+.navWork {
+  min-width: 0;
+  margin-left: auto;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  font-size: 11px;
+  font-weight: 400;
+  font-variant-numeric: tabular-nums;
+  white-space: nowrap;
+  color: var(--muted);
+}
+.navWork > span + span::before {
+  content: " · ";
 }
 em {
   margin-left: auto;
@@ -414,6 +440,22 @@ header h2 {
   white-space: nowrap;
   text-overflow: ellipsis;
 }
+/* The project gives way before the name of the page does. */
+header h2.scoped {
+  display: flex;
+  gap: 5px;
+}
+header h2.scoped > span {
+  flex: none;
+  font-weight: 400;
+  color: var(--muted);
+}
+header h2.scoped > span:first-child {
+  flex: 0 1 auto;
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
 /* Section bar: a quiet label with optional controls on the right */
 .bar {
   display: flex;
@@ -446,6 +488,10 @@ header h2 {
   background: none;
   text-align: left;
   font-weight: 400;
+}
+a.row {
+  color: inherit;
+  text-decoration: none;
 }
 .row:hover {
   background: var(--hover);
@@ -542,6 +588,14 @@ article .buttons {
 }
 article > .buttons {
   margin-top: 0;
+}
+/* The last error stays in view below the toolbar, however far down the page
+   the command was. */
+.body > p[role="alert"] {
+  position: sticky;
+  z-index: 2;
+  top: var(--toolbar);
+  background: var(--bg);
 }
 .body > [role="alert"] {
   margin: 0;
@@ -652,9 +706,14 @@ form {
 }
 
 /* Narrow windows and the web */
+@media (min-width: 621px) and (max-width: 900px) {
+  .navWork > span:not(:only-child) > span {
+    display: none;
+  }
+}
 @media (max-width: 900px) {
   aside {
-    width: 168px;
+    width: 190px;
   }
   .row time {
     display: none;
@@ -687,9 +746,20 @@ form {
     padding: 0 6px 0 4px;
     font-size: 0;
   }
+  /* The choice stays in view. Its pages open below, in the frame. */
+  .projectScope {
+    display: contents;
+  }
+  .projectScope nav {
+    padding: 4px;
+    border: 1px solid var(--line);
+    border-radius: 9px;
+    background: var(--bg);
+  }
   aside .asideMenu {
     display: flex;
     flex: none;
+    order: 1;
     width: auto;
     margin: 0 0 0 auto;
   }
@@ -698,6 +768,7 @@ form {
   }
   aside :is(nav, footer) {
     flex: 0 0 100%;
+    order: 2;
   }
   aside nav button {
     min-height: 36px;

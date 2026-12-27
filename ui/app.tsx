@@ -1,9 +1,9 @@
 import type { Labels } from "./steps";
-import { ProjectDetail, ProjectList, runsOn } from "./Projects";
-import { Problems, type Problem } from "./Problems";
-import { NotifyButton, needsAnswer, useAttention } from "./attention";
+import { glance, ProjectDetail, runsOn } from "./Projects";
+import { MutedSteps, Problems, type Problem } from "./Problems";
+import { NotifyButton, useAttention, waitsFor } from "./attention";
 import { RunList } from "./RunList";
-import { subject } from "./RunChain";
+import { live, subject } from "./RunChain";
 import { RequestPage } from "./RequestPage";
 import { RunPage } from "./RunPage";
 import { SetupWizard } from "./SetupWizard";
@@ -23,21 +23,32 @@ import {
 import { useLibrary, SavedSteps, workflowDraft } from "./Shared";
 import { Agents, type AgentRow } from "./Agents";
 import { DefaultAgentBar, type DefaultAgent } from "./DefaultAgent";
-import { ProjectSwitcher } from "./ProjectSwitcher";
+import {
+  lastProject,
+  ProjectSwitcher,
+  rememberProject,
+} from "./ProjectSwitcher";
 import { Brand, Sidebar, Toolbar, Empty } from "./Shell";
-import { Requests, type Intake } from "./Requests";
+import type { Intake } from "./Requests";
 import {
   finderOf,
   SlackSettings,
-  SlackTabs,
   type Contact,
   type Helper,
   type Search,
 } from "./Slack";
 import { marks, requestLane, requestText, stage } from "./RequestLane";
-import { pages as names, route, titles } from "./routes";
+import {
+  pages as names,
+  pageHash,
+  requestHash,
+  route,
+  runHash,
+  titles,
+} from "./routes";
 import { Workflow, type Profile } from "./Workflow";
 import { OpenPulls } from "./WorkflowTrial";
+import { ownLinux, signIn } from "./signIn";
 import { useWorkspace } from "./workspace";
 import { missingLink, useSelectedRun } from "./selectedRun";
 import { useEffect, useState, useRef } from "react";
@@ -163,7 +174,6 @@ export type Snapshot = Intake & {
 const paths = [
   "M4 5h16M4 12h16M4 19h16",
   "M12 3 2 20h20L12 3ZM12 10v4m0 3v.2",
-  "M3 19V5h7l2 3h9v11z",
   "M12 5v14M5 12h14",
   "m9 6 6 6-6 6",
   "M5 6l14 12M5 18 19 6",
@@ -171,7 +181,7 @@ const paths = [
   "M16 21v-2a4 4 0 0 0-4-4H6a4 4 0 0 0-4 4v2M13 7a4 4 0 1 1-8 0 4 4 0 1 1 8 0M22 21v-2a4 4 0 0 0-3-4M16 3a4 4 0 0 1 0 8",
   "M3 3h7v6H3zM14 15h7v6h-7zM6 9v9h8M10 6h8v9",
   "M9 19c-5 1.5-5-2.5-7-3m14 6v-3.87a3.37 3.37 0 0 0-.94-2.61c3.14-.35 6.44-1.54 6.44-7A5.44 5.44 0 0 0 20 4.77 5.07 5.07 0 0 0 19.91 1S18.73.65 16 2.48a13.38 13.38 0 0 0-7 0C6.27.65 5.09 1 5.09 1A5.07 5.07 0 0 0 5 4.77a5.44 5.44 0 0 0-1.5 3.78c0 5.42 3.3 6.61 6.44 7A3.37 3.37 0 0 0 9 18.13V22",
-  "M4 3h16v13H9l-5 5zM8 8h8M8 12h5",
+  "M4 7h9M17 7h3M4 17h3M11 17h9M13 7a2 2 0 1 0 4 0 2 2 0 1 0-4 0M7 17a2 2 0 1 0 4 0 2 2 0 1 0-4 0",
   "M5 6h14v14H5zM12 2v4M9 10v3m6-3v3M2 9v8m20-8v8",
   "M2 12h5l3-8 4 16 3-8h5",
   "M10 3 8 21M16 3l-2 18M4 8.5h17M3 15.5h17",
@@ -204,6 +214,13 @@ function App() {
       restart={(expired) => setSession({ id: session.id + 1, expired })}
     />
   );
+}
+/** The page a run was opened from, and how many steps back in the browser's
+ *  history it is. That history keeps it, so it also holds after a reload. */
+type Origin = { page: number; back: number };
+function savedOrigin(): Origin | undefined {
+  const at = history.state?.origin;
+  return names[at?.page] && at.back > 0 ? at : undefined;
 }
 function Workspace({
   expired,
@@ -259,7 +276,7 @@ function Workspace({
   const [busy, wait] = useState(false);
   const [key, setKey] = useState(() => crypto.randomUUID());
   const [filter, setFilter] = useState("");
-  const [adding, setAdding] = useState(false);
+  const [slackOnly, setSlackOnly] = useState(false);
   const [code, setCode] = useState("");
   const [discuss, setDiscuss] = useState(false);
   const [keepAssistant, setKeepAssistant] = useState(false);
@@ -268,17 +285,20 @@ function Workspace({
   const [proposal, setProposal] = useState<AssistantPlan>();
   const [compare, setCompare] = useState(false);
   const returnTo = useRef<HTMLElement | null>(null);
-  // The page a run was opened from, and its place on that page.
-  const [origin, setOrigin] = useState<{ page: number; filter: string }>();
-  const opener = useRef<{ el: HTMLElement | null; y: number }>(undefined);
-  // Slack's two pages share one menu entry. Its tabs stay through a short
-  // disconnect, and earlier requests stay readable without a connection.
+  const [origin, setOrigin] = useState<Origin>();
+  // The place on that page, to continue there afterwards.
+  const opener = useRef<{ page: number; el: Element | null; y: number }>(
+    undefined,
+  );
+  const leaving = useRef(false);
+  // While an answer is handled that came after the person went on. It may
+  // change what is known, but it does not take them to another page.
+  const late = useRef(false);
   const slackReady =
     ["MERGEYARD_SLACK_APP_TOKEN", "MERGEYARD_SLACK_BOT_TOKEN"].every((key) =>
       snapshot?.connections?.some((c) => c.key === key && c.configured),
     ) &&
     (snapshot?.slack?.[0]?.state === "Connected" || !!snapshot?.links?.length);
-  const slackTabs = slackReady || !!snapshot?.requests?.length;
   const workflowProject =
     page === 4 && snapshot?.me.role === "admin"
       ? snapshot.projects.find((p) => p.repo === filter)
@@ -345,6 +365,7 @@ function Workspace({
     if (busy) return;
     wait(true);
     setError("");
+    const from = location.hash;
     let received = false;
     try {
       const res = await fetch("/api/v1/" + path, {
@@ -391,7 +412,12 @@ function Workspace({
       const value = res.status === 204 ? null : await res.json();
       if (signal.aborted) return;
       if (path === "logout" || path === "pair") session.changedSession();
-      done(value);
+      late.current = location.hash !== from;
+      try {
+        done(value);
+      } finally {
+        late.current = false;
+      }
       if (signal.aborted) return;
       await refresh();
     } catch (e) {
@@ -414,10 +440,14 @@ function Workspace({
   useEffect(() => {
     if (!signed || !snapshot) return;
     const apply = () => {
-      const r = route(location.hash);
       const snapshot = latest.current;
       if (!snapshot) return;
-      const allowed = snapshot.me.role === "admin" || r.page < 3;
+      // MergeYard opens with the project that was chosen last.
+      const last = lastProject(snapshot.projects);
+      if (last && !location.hash.replace(/^#\/?/, ""))
+        history.replaceState(history.state, "", pageHash(0, last));
+      const r = route(location.hash);
+      const allowed = snapshot.me.role === "admin" || r.page < 2;
       const project =
         r.repo && snapshot.projects.find((p) => p.repo === r.repo)?.repo;
       const workspace = r.page === 4 && r.repo === WORKSPACE;
@@ -433,15 +463,32 @@ function Workspace({
             : "",
       );
       tell("");
-      setPage(allowed ? r.page : 0);
-      setAdding(allowed && !missing && !!r.setup);
-      setOrigin(undefined);
+      // Setup and Settings show nothing without their project.
+      const shown =
+        allowed && !(missing && [2, 6].includes(r.page)) ? r.page : 0;
+      setPage(shown);
+      setSlackOnly(!!r.slack);
+      setOrigin(savedOrigin());
+      leaving.current = false;
+      const place = opener.current;
+      if (place && !r.run && !r.request) {
+        opener.current = undefined;
+        if (place.page === r.page)
+          requestAnimationFrame(() => {
+            if (place.y) window.scrollTo(0, place.y);
+            // The page may have been drawn again, with the same links.
+            const href = place.el?.getAttribute("href");
+            const el = place.el?.isConnected
+              ? place.el
+              : href &&
+                document.querySelector(`.body a[href="${CSS.escape(href)}"]`);
+            if (el instanceof HTMLElement) el.focus({ preventScroll: true });
+          });
+      }
       select(!missing && allowed ? r.run : undefined, r.repo);
       setRequestId(missing ? undefined : r.request);
       setFilter(
-        allowed && r.page === 4 && !workspace
-          ? (r.repo ?? snapshot.projects[0]?.repo ?? "")
-          : project || "",
+        [4, 6].includes(shown) && !workspace ? (r.repo ?? last) : project || "",
       );
       if (allowed && workspace) {
         setAssistantTarget(WORKSPACE);
@@ -462,12 +509,11 @@ function Workspace({
     window.addEventListener("hashchange", apply);
     return () => window.removeEventListener("hashchange", apply);
   }, [signed, snapshot?.me.device]);
-  // Without tabs only the settings are there.
   useEffect(() => {
-    if (page !== 6 || !snapshot || slackTabs) return;
-    history.replaceState(null, "", location.hash.replace(/^[^?]*/, "#/slack"));
-    setPage(9);
-  }, [page, !snapshot, slackTabs]);
+    // A run opened from the list of all projects does not choose its project.
+    const at = route(location.hash);
+    if (filter && !at.run && !at.request) rememberProject(filter);
+  }, [filter, page, current?.id, requestId]);
   const note = error && <p role="alert">{error}</p>;
   if (!signed || !snapshot)
     return (
@@ -483,7 +529,13 @@ function Workspace({
             <>
               <h1>Connect to your server</h1>
               <p>
-                Enter a one-time code from <code>mergeyard pair</code>.
+                Enter a one-time code from <code>mergeyard pair</code>
+                {ownLinux ? ", or run " : "."}
+                {ownLinux && (
+                  <>
+                    <code>mergeyard open</code> to sign in without one.
+                  </>
+                )}
               </p>
               <input
                 aria-label="Pairing code"
@@ -511,7 +563,9 @@ function Workspace({
   const { runs, projects, problems } = snapshot;
   const admin = snapshot.me.role === "admin";
   function showFlow(project: string) {
+    if (late.current) return;
     const workspace = project === WORKSPACE;
+    opener.current = undefined;
     setFilter(workspace ? "" : project);
     setError("");
     setInvite("");
@@ -525,42 +579,48 @@ function Workspace({
         : "#/projects/" + encodeURIComponent(project) + "/workflow",
     );
   }
-  const go = (n: number, project = filter) => {
+  const last = lastProject(projects);
+  const go = (
+    n: number,
+    // The wizard for another project has none itself.
+    project = filter || (page === 2 ? last : ""),
+    { replace = false, slack = false } = {},
+  ) => {
+    if (late.current) return;
     if (n === 4 && draft) return showFlow(assistantRepo);
     if (n === 4 && projects.length)
-      return showFlow(
-        projects.find((p) => p.repo === project)?.repo || projects[0].repo,
-      );
-    const scope = projects.some((p) => p.repo === project) ? project : "";
+      return showFlow(projects.find((p) => p.repo === project)?.repo ?? last);
+    const scope = projects.some((p) => p.repo === project)
+      ? project
+      : n === 6
+        ? last
+        : "";
     setInvite("");
     setFilter(scope);
-    history.pushState(
+    opener.current = undefined;
+    history[replace ? "replaceState" : "pushState"](
       null,
       "",
-      "#/" +
-        names[n].toLowerCase() +
-        (scope && "?project=" + encodeURIComponent(scope)),
+      pageHash(n, scope, slack),
     );
     setPage(n);
-    setAdding(false);
+    setSlackOnly(slack);
     select(undefined);
     setError("");
   };
+  // With a single project there is nothing to choose.
+  const openProject =
+    projects.find((p) => p.repo === filter) ??
+    (projects.length === 1 ? projects[0] : undefined);
   // The first project starts in the wizard, as does every later one.
   const settingUp =
-    admin &&
-    ((page === 2 && adding) ||
-      (!projects.length && (page === 0 || page === 2)));
-  function addProject() {
-    go(2, "");
-    history.replaceState(null, "", "#/setup");
-    setAdding(true);
-  }
+    admin && (page === 2 || (!projects.length && (page === 0 || page === 6)));
+  const addProject = () => go(2, "");
   function chooseScope(target: string) {
     setError("");
     setAssistantTarget(target);
     if (page === 4) {
-      if (target === WORKSPACE && projects.length) go(2, "");
+      if (target === WORKSPACE && projects.length) go(0, "");
       else if (target !== WORKSPACE) showFlow(target);
     }
     setDiscuss(true);
@@ -608,34 +668,28 @@ function Workspace({
   const asked = (snapshot?.requests ?? []).filter(
     (r) => !filter || r.repo === filter,
   );
-  const unanswered = admin ? runs.filter(needsAnswer) : [];
   // A run has a page of its own. It remembers where it was opened from;
   // moving along a workflow chain keeps that first place.
-  function remember() {
-    if (current || request) return;
-    setOrigin({ page, filter });
-    opener.current = {
-      el:
-        document.activeElement instanceof HTMLElement
-          ? document.activeElement
-          : null,
-      y: window.scrollY,
-    };
+  function visit(hash: string) {
+    const inside = current || request;
+    const next = inside
+      ? origin && { ...origin, back: origin.back + 1 }
+      : { page, back: 1 };
+    if (!inside)
+      opener.current = { page, el: document.activeElement, y: window.scrollY };
+    setOrigin(next);
+    history.pushState(next && { origin: next }, "", hash);
   }
   function openRequest(id: number) {
-    remember();
-    history.pushState(null, "", "#/runs/slack/" + id);
+    visit(requestHash(id));
     setPage(0);
     setError("");
     select(undefined);
     setRequestId(id);
   }
   function openRun(id: number, expectedRepo?: string) {
-    const project = expectedRepo
-      ? "?project=" + encodeURIComponent(expectedRepo)
-      : "";
-    remember();
-    history.pushState(null, "", "#/runs/local/" + id + project);
+    if (late.current) return;
+    visit(runHash(id, expectedRepo));
     if (expectedRepo) setFilter(expectedRepo);
     setPage(0);
     setError("");
@@ -643,30 +697,34 @@ function Workspace({
   }
   // Work that was just started opens on its run page, with Runs behind it.
   function showRun(id: number, project: string) {
+    if (late.current) return;
     go(0, "");
-    setOrigin(undefined);
-    opener.current = undefined;
-    history.replaceState(null, "", "#/runs/local/" + id);
+    const next = { page: 0, back: 1 };
+    setOrigin(next);
+    history.pushState({ origin: next }, "", runHash(id));
     select(id, project);
   }
+  // It goes back in the browser's history, so that Back does not lead to the
+  // run again. A browser keeps only so many steps.
   function closeRun() {
-    const place = opener.current;
-    opener.current = undefined;
-    setOrigin(undefined);
-    go(origin?.page ?? 0, origin ? origin.filter : filter);
-    requestAnimationFrame(() => {
-      if (place?.y) window.scrollTo(0, place.y);
-      if (place?.el?.isConnected) place.el.focus({ preventScroll: true });
-    });
+    if (leaving.current) return;
+    if (!origin || origin.back >= history.length)
+      return go(origin?.page ?? 0, filter, { replace: true });
+    leaving.current = true;
+    history.go(-origin.back);
   }
   async function acceptResults(
     held: { id: number; sha: string | null }[],
     always = false,
+    report: (reason: string) => void = setError,
   ) {
     if (busy) return;
     wait(true);
     setError("");
     const failed: number[] = [];
+    // The review is gone once its own result is accepted.
+    let own = false;
+    const tell = (reason: string) => (own ? setError : report)(reason);
     try {
       for (const run of held) {
         const res = await fetch("/api/v1/runs/" + run.id + "/accept-trial", {
@@ -680,15 +738,16 @@ function Workspace({
           return;
         }
         if (!res.ok) failed.push(run.id);
+        else if (run === held[0]) own = true;
       }
       if (failed.length)
-        setError(
+        tell(
           "Could not accept run " +
             failed.map((id) => "#" + id).join(", ") +
             ". Check the latest run details for changes to the PR, permissions or recipient.",
         );
     } catch {
-      setError(
+      tell(
         "Connection lost during approval. Review the latest status of each run before trying again.",
       );
     } finally {
@@ -715,7 +774,7 @@ function Workspace({
       : undefined;
   const retryRequest = (id: number, revision: number, resend = false) =>
     send("slack/requests/" + id + "/retry", { revision, resend }, () => {});
-  const opened = titles[origin?.page === 6 ? 9 : (origin?.page ?? 0)];
+  const opened = titles[origin?.page ?? 0];
   // Problems and requests outside the chosen project stay one click away.
   // Server-wide problems belong to no project and are always listed.
   const inScope = (row: { repo: string }) =>
@@ -728,30 +787,43 @@ function Workspace({
       count > 0 && (
         <div className="bar">
           <small>{count} in other projects</small>
-          <button onClick={() => go(page, "")}>Show all projects</button>
+          <button onClick={() => go(page, "", { slack: slackOnly })}>
+            Show all projects
+          </button>
         </div>
       )
     );
   };
-  const waiting = problems.filter((p) => !p.dismissed);
-  const shownProblems = waiting.filter(inScope);
+  const waiting = waitsFor(snapshot);
+  const shownProblems = waiting.problems.filter(inScope);
+  const attention = waiting.answers.filter(inScope).length;
+  const needed = attention + shownProblems.length;
+  const runTable = {
+    projects,
+    current: current?.id,
+    open: openRun,
+    requests: asked,
+    links: snapshot.links,
+    names: snapshot.names,
+    problems,
+    openRequest,
+    admin,
+    listed,
+    full: runs.length >= listed,
+  };
   function chooseProject(repo: string) {
     if (page === 4 && repo) return showFlow(repo);
-    // Only these pages list work by project; others lead to its runs.
-    go([0, 1, 2, 6].includes(page) ? page : 0, repo);
+    // The pages of the server do not change with it, so it leads to its runs.
+    const stays = page < 2 || (page === 6 && repo);
+    go(stays ? page : 0, repo, { slack: slackOnly });
   }
-  // A single project needs no list in front of it.
-  const openProject = admin
-    ? (projects.find((p) => p.repo === filter) ??
-      (projects.length === 1 ? projects[0] : undefined))
-    : undefined;
   const dialog = task
     ? task.step
       ? "Ask about " + task.name
       : "Ask an agent"
     : testStep
-      ? "Try " + testStep.name
-      : "Try a review";
+      ? "Test " + testStep.name
+      : "Test a review";
   const alerts = (
     <>
       {admin && snapshot.server?.degraded && (
@@ -782,24 +854,29 @@ function Workspace({
       {admin && modal}
       <Sidebar
         pages={titles}
-        visible={admin ? names.length : 3}
-        page={page === 6 ? 9 : page}
-        go={(n) => go(n === 9 && slackReady ? 6 : n)}
-        icon={(i) => <Icon n={i >= 3 ? i + 4 : i} />}
-        counts={{
-          0: unanswered.filter(inScope).length,
-          1: shownProblems.length,
-        }}
+        shows={(n) => (admin ? n !== 6 || !!projects.length : n < 2)}
+        page={page}
+        go={go}
+        icon={(i) => <Icon n={i >= 3 ? i + 3 : i} />}
+        counts={{ 1: needed }}
+        work={[
+          [
+            list.filter((r) => live.includes(r.state)).length +
+              asked.filter(
+                (r) =>
+                  requestText(r, snapshot.links ?? [], problems) === "Working",
+              ).length,
+            "active",
+          ],
+          [list.filter((r) => r.state === "Queued").length, "queued"],
+        ]}
         draft={!!draft}
         switcher={
           projects.length > 0 && (
             <ProjectSwitcher
-              projects={projects.map((p) => p.repo)}
-              value={filter}
+              projects={projects.map((p) => glance(snapshot, p))}
+              value={openProject?.repo ?? filter}
               choose={chooseProject}
-              names={Object.fromEntries(
-                projects.flatMap((p) => (p.name ? [[p.repo, p.name]] : [])),
-              )}
               add={admin ? addProject : undefined}
             />
           )
@@ -873,11 +950,17 @@ function Workspace({
       )}
       <section className="body" hidden={!!current || !!request}>
         <Toolbar
-          title={settingUp ? "Project setup" : titles[page === 6 ? 9 : page]}
+          scope={
+            !settingUp && [0, 1, 4, 6].includes(page)
+              ? openProject
+                ? openProject.name || openProject.repo.split("/").pop()
+                : projects.length && page !== 4
+                  ? "All projects"
+                  : undefined
+              : undefined
+          }
+          title={settingUp ? "Project setup" : titles[page]}
         >
-          {page === 2 && admin && !settingUp && (
-            <button onClick={addProject}>Add project</button>
-          )}
           {page === 0 && admin && projects.length > 0 && !settingUp && (
             <>
               <button
@@ -894,8 +977,8 @@ function Workspace({
                 title="Review a pull request without posting to GitHub"
                 onClick={() => start(filter)}
               >
-                <Icon n={3} />
-                Try a review
+                <Icon n={2} />
+                Test a review
               </button>
             </>
           )}
@@ -935,48 +1018,40 @@ function Workspace({
             refresh={refresh}
             signedOut={signOut}
             created={(repo) => {
+              if (late.current) return;
               // The address keeps the project, so a reload continues here.
-              history.replaceState(
-                null,
-                "",
-                "#/setup?project=" + encodeURIComponent(repo),
-              );
+              history.replaceState(null, "", pageHash(2, repo));
               setPage(2);
-              setAdding(true);
               setFilter(repo);
             }}
-            cancel={projects.length ? () => go(2, "") : undefined}
-            open={(repo) => go(2, repo)}
+            cancel={projects.length ? () => go(0) : undefined}
+            open={(repo) => go(6, repo)}
+            showFlow={showFlow}
           />
         )}
         {page === 0 && !settingUp && (
           <>
-            {elsewhere(unanswered)}
+            {elsewhere(slackOnly ? (snapshot.requests ?? []) : waiting.answers)}
             {!list.length && !asked.length && runs.length < listed && (
               <Empty
                 icon={<Icon n={0} />}
                 title={filter ? "No runs for " + filter : "No runs yet"}
               >
                 {admin
-                  ? "Try a review of a pull request. Nothing is posted to GitHub."
+                  ? "Test a review of a pull request. Nothing is posted to GitHub."
                   : "Runs will appear here when the team starts work."}
               </Empty>
             )}
             {(runs.length >= listed || list.length + asked.length > 0) && (
               <RunList
                 key={filter}
+                {...runTable}
                 runs={list}
-                projects={projects}
-                current={current?.id}
-                open={openRun}
-                requests={asked}
-                links={snapshot.links}
-                names={snapshot.names}
-                problems={snapshot.problems}
-                openRequest={openRequest}
-                admin={admin}
-                listed={listed}
-                full={runs.length >= listed}
+                slackOnly={slackOnly}
+                narrow={(slack) => {
+                  setSlackOnly(slack);
+                  history.replaceState(null, "", pageHash(0, filter, slack));
+                }}
                 older={
                   older &&
                   (() => {
@@ -990,9 +1065,17 @@ function Workspace({
             )}
           </>
         )}
-        {page === 1 && elsewhere(waiting)}
-        {page === 1 &&
-          (shownProblems.length ? (
+        {page === 1 && elsewhere([...waiting.answers, ...waiting.problems])}
+        {page === 1 && attention > 0 && (
+          <RunList {...runTable} runs={runs.filter(inScope)} answersOnly />
+        )}
+        {page === 1 && shownProblems.length > 0 && (
+          <>
+            {attention > 0 && (
+              <h4 className="problemsHead">
+                Stopped or needs a setting <b>{shownProblems.length}</b>
+              </h4>
+            )}
             <Problems
               problems={shownProblems}
               projects={projects}
@@ -1009,48 +1092,44 @@ function Workspace({
               retryRequest={retryRequest}
               retryStep={retryStep}
               start={start}
-              settings={(repo) => go(2, repo)}
+              settings={(repo) => go(6, repo)}
               computers={() => go(10)}
               slack={() => go(9)}
               health={() => go(8)}
             />
-          ) : (
-            <Empty
-              icon={<Icon n={1} />}
-              title={
-                filter ? "Nothing needs you in " + filter : "Nothing needs you"
-              }
-            >
-              Work that stopped or waits for a setting appears here with its
-              reason and a next step.
-            </Empty>
-          ))}
-        {page === 2 &&
-          !settingUp &&
-          (openProject ? (
-            <ProjectDetail
-              key={openProject.repo}
-              project={openProject}
-              snapshot={snapshot}
-              busy={busy}
-              send={send}
-              back={projects.length > 1 ? () => go(2, "") : undefined}
-              showRuns={() => go(0, openProject.repo)}
-              showProblems={() => go(1, openProject.repo)}
-              showFlow={showFlow}
-              showComputers={() => go(10)}
-            />
-          ) : projects.length ? (
-            <ProjectList
-              snapshot={snapshot}
-              admin={admin}
-              open={(repo) => go(admin ? 2 : 0, repo)}
-            />
-          ) : (
-            <Empty icon={<Icon n={2} />} title="No projects yet">
-              Projects shared with you will appear here.
-            </Empty>
-          ))}
+          </>
+        )}
+        {page === 1 && admin && (
+          <MutedSteps
+            problems={problems.filter(inScope)}
+            busy={busy}
+            send={send}
+          />
+        )}
+        {page === 1 && !needed && (
+          <Empty
+            icon={<Icon n={1} />}
+            title={
+              filter ? "Nothing needs you in " + filter : "Nothing needs you"
+            }
+          >
+            Work that waits for your answer, stopped or needs a setting appears
+            here with a next step.
+          </Empty>
+        )}
+        {page === 6 && admin && openProject && (
+          <ProjectDetail
+            key={openProject.repo}
+            project={openProject}
+            snapshot={snapshot}
+            busy={busy}
+            send={send}
+            showRuns={() => go(0, openProject.repo)}
+            showProblems={() => go(1, openProject.repo)}
+            showFlow={showFlow}
+            showComputers={() => go(10)}
+          />
+        )}
         {page === 7 && admin && (
           <>
             <DefaultAgentBar
@@ -1143,9 +1222,7 @@ function Workspace({
                   {snapshot.server.uncertain} uncertain
                 </p>
               </div>
-              <button onClick={() => go(1)}>
-                Needs attention ({shownProblems.length})
-              </button>
+              <button onClick={() => go(1)}>Needs attention ({needed})</button>
             </article>
             <article>
               <div>
@@ -1169,47 +1246,24 @@ function Workspace({
             </article>
           </>
         )}
-        {(page === 6 || page === 9) && admin && (
-          <SlackTabs
-            ready={slackTabs}
-            requests={page === 6}
-            choose={(requests) => go(requests ? 6 : 9)}
-          >
-            {page === 6 ? (
-              <>
-                {elsewhere(snapshot.requests ?? [])}
-                <Requests
-                  {...snapshot}
-                  links={snapshot.links?.filter(inScope)}
-                  requests={snapshot.requests?.filter(inScope)}
-                  busy={busy}
-                  settings={() => go(9)}
-                  runs={runs}
-                  openRun={openRun}
-                  openRequest={openRequest}
-                  retry={retryRequest}
-                />
-              </>
-            ) : (
-              <SlackSettings
-                connections={snapshot.connections ?? []}
-                checks={snapshot.connectionChecks ?? {}}
-                slack={snapshot.slack?.[0]}
-                links={snapshot.links ?? []}
-                names={snapshot.names}
-                contacts={snapshot.contacts ?? []}
-                searches={snapshot.searches ?? []}
-                helpers={snapshot.helpers ?? []}
-                agents={snapshot.agents ?? []}
-                openRun={openRun}
-                projects={projects}
-                busy={busy}
-                send={send}
-                refresh={refresh}
-                signedOut={signOut}
-              />
-            )}
-          </SlackTabs>
+        {page === 9 && admin && (
+          <SlackSettings
+            connections={snapshot.connections ?? []}
+            checks={snapshot.connectionChecks ?? {}}
+            slack={snapshot.slack?.[0]}
+            links={snapshot.links ?? []}
+            names={snapshot.names}
+            contacts={snapshot.contacts ?? []}
+            searches={snapshot.searches ?? []}
+            helpers={snapshot.helpers ?? []}
+            agents={snapshot.agents ?? []}
+            openRun={openRun}
+            projects={projects}
+            busy={busy}
+            send={send}
+            refresh={refresh}
+            signedOut={signOut}
+          />
         )}
         {page === 5 && admin && (
           <GitHub
@@ -1233,15 +1287,18 @@ function Workspace({
                     : "Plan your first workflow"}
                 </h1>
                 <p>
-                  Ask Assistant to draft a project and workflow, or open
-                  Projects to get started.
+                  {projects.length
+                    ? "Choose it at the top of the menu, or ask Assistant to draft a new project and workflow."
+                    : "Ask Assistant to draft a project and workflow, or add a project yourself."}
                 </p>
                 {!discuss && (
                   <button onClick={() => setDiscuss(true)}>
                     Open assistant
                   </button>
                 )}
-                <button onClick={() => go(2)}>Open Projects</button>
+                {!projects.length && (
+                  <button onClick={addProject}>Add project</button>
+                )}
               </div>
             )}
             {draft && (
@@ -1324,7 +1381,7 @@ function Workspace({
                       label: step.name,
                     })
                   }
-                  settings={() => go(2, workflowProject.repo)}
+                  settings={() => go(6, workflowProject.repo)}
                   library={{
                     fallback: snapshot.defaultAgent?.[0],
                     busy,
@@ -1377,7 +1434,7 @@ function Workspace({
                       snapshot,
                       computerOf(snapshot, workflowProject.computer)?.id ?? "",
                     ),
-                    open: () => go(6),
+                    open: () => go(0, workflowProject.repo, { slack: true }),
                     settings: () => go(9),
                   })}
                 />
@@ -1582,7 +1639,7 @@ function Workspace({
                 {testStep.write
                   ? "Let the agent change its own copy of the pull request’s code on the project’s computer. It can run commands there and use the network."
                   : testStep.read
-                    ? "Let the agent review its own copy of the pull request’s code on the project’s computer. It can run commands there. Previous step results are unavailable in a standalone trial."
+                    ? "Let the agent review its own copy of the pull request’s code on the project’s computer. It can run commands there. Previous step results are unavailable when a step is tested on its own."
                     : testStep.approve
                       ? "Run the step’s command on the pull request’s code, on the project’s computer. It can use everything that a job can reach there. Only use code you trust."
                       : "Check the selected PR using the saved step settings."}{" "}
@@ -1640,7 +1697,7 @@ function Workspace({
                 Cancel
               </button>
               <button disabled={busy} className="primary">
-                {task ? "Ask" : "Start trial"}
+                {task ? "Ask" : "Start test"}
               </button>
             </div>
           </form>
@@ -1650,4 +1707,5 @@ function Workspace({
   );
 }
 hints();
+signIn();
 createRoot(document.getElementById("root")!).render(<App />);

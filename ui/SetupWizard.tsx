@@ -35,6 +35,7 @@ export function SetupWizard({
   created,
   cancel,
   open,
+  showFlow,
 }: {
   snapshot: Snapshot;
   /** The project once it exists. Its computer and agent are left then. */
@@ -46,6 +47,7 @@ export function SetupWizard({
   created: (repo: string) => void;
   cancel?: () => void;
   open: (repo: string) => void;
+  showFlow: (repo: string) => void;
 }) {
   const id = useId();
   const { projects } = snapshot;
@@ -263,7 +265,11 @@ export function SetupWizard({
           <h1 ref={heading} tabIndex={-1}>
             {title} is ready
           </h1>
-          <p>Agents, commands and tests of this project run there.</p>
+          <p>
+            {project?.workflow
+              ? "Its workflow says what happens with a pull request."
+              : "Next it needs a workflow, which says what happens with a pull request. Start from a template or describe it."}
+          </p>
           <dl>
             <dt>Computer</dt>
             <dd>{computer.name}</dd>
@@ -293,9 +299,12 @@ export function SetupWizard({
         {step === 3 && (
           <button onClick={() => setChange(true)}>Change agent</button>
         )}
+        {step === 3 && saved && (
+          <button onClick={() => open(saved)}>Project settings</button>
+        )}
         {step === 3 && saved ? (
-          <button className="primary" onClick={() => open(saved)}>
-            Open project
+          <button className="primary" onClick={() => showFlow(saved)}>
+            {project?.workflow ? "Open workflow" : "Create workflow"}
           </button>
         ) : (
           step !== 1 && (
@@ -466,12 +475,12 @@ function Repositories({
       {connected && state === "ready" && failed.length > 0 && (
         <p>
           GitHub did not list the repositories of {failed.join(", ")}. Check it
-          under Integrations → GitHub.
+          under Server → GitHub.
         </p>
       )}
       {connected && state === "failed" && (
         <button type="button" onClick={() => setAttempt(attempt + 1)}>
-          Try again
+          Retry
         </button>
       )}
     </fieldset>

@@ -61,7 +61,7 @@ async function setup(t) {
 
 test("Runs — one row for each pull request, with what waits for an answer above", async (t) => {
   const { origin, page } = await setup(t);
-  await page.goto(origin);
+  await page.goto(origin + "/#/runs");
   const waiting = page.getByRole("region", { name: "Waiting for your answer" });
   const row = waiting.locator(".runRow");
   await row.waitFor();
@@ -69,7 +69,7 @@ test("Runs — one row for each pull request, with what waits for an answer abov
   assert.match(await row.innerText(), /Fix price rounding/);
   await page
     .locator("aside")
-    .getByRole("button", { name: /^Runs\s*1$/ })
+    .getByRole("button", { name: /^Needs attention\s*1$/ })
     .waitFor();
   // The four runs of the pull request are its steps, the newest commit first.
   await waiting

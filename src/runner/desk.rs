@@ -62,7 +62,7 @@ impl Store {
             .map_err(|_| Store::STATUS_ERROR)?;
         let Some(first) = known.first().map(|d| d.name.clone()) else {
             return Err(if any.is_some() {
-                "Choose a computer for this project in Projects.".into()
+                "Choose a computer for this project in its Settings.".into()
             } else {
                 "No computer is connected. Connect one under Computers.".into()
             });

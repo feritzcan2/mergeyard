@@ -1,111 +1,11 @@
-/* Projects: a table to choose from, then the settings of one project. */
-.projectTable,
+/* The settings of one project. */
 .projectSettings {
   container-type: inline-size;
 }
-.projectTable .bad,
 .projectSettings .bad {
   color: var(--warn);
 }
 
-/* Table */
-.projectTable table {
-  width: 100%;
-  table-layout: fixed;
-  border-collapse: collapse;
-}
-.projectTable :is(th, td) {
-  height: 35px;
-  padding: 0 12px 0 0;
-  overflow: hidden;
-  border-bottom: 1px solid var(--line);
-  font-weight: 400;
-  text-align: left;
-  white-space: nowrap;
-  text-overflow: ellipsis;
-}
-.projectTable :is(th, td):first-child {
-  width: 46%;
-  padding-left: var(--gutter);
-}
-.projectTable thead th {
-  font-size: 12px;
-  color: var(--muted);
-}
-.projectTable thead th:last-child {
-  width: 80px;
-}
-.projectTable tbody tr {
-  position: relative;
-}
-.projectTable tbody tr:hover {
-  background: var(--hover);
-}
-.projectTable td {
-  color: var(--muted);
-}
-.projectTable h3 button {
-  display: block;
-  max-width: 100%;
-  min-height: 0;
-  padding: 0;
-  overflow: hidden;
-  border: 0;
-  background: none;
-  font-weight: 550;
-  text-overflow: ellipsis;
-}
-/* The name is the button, the whole row is its target. */
-.projectTable h3 button::after {
-  content: "";
-  position: absolute;
-  inset: 0;
-}
-.projectTable h3 button:focus-visible {
-  outline: 0;
-}
-.projectTable h3 button:focus-visible::after {
-  outline: 2px solid var(--accent);
-  outline-offset: -2px;
-}
-@container (max-width: 760px) {
-  .projectTable thead {
-    display: none;
-  }
-  .projectTable :is(table, tbody) {
-    display: block;
-  }
-  .projectTable tbody tr {
-    display: flex;
-    flex-wrap: wrap;
-    gap: 2px 12px;
-    padding: 10px var(--gutter);
-    border-bottom: 1px solid var(--line);
-  }
-  .projectTable tbody tr > :is(th, td) {
-    width: auto;
-    height: auto;
-    padding: 0;
-    border: 0;
-    font-size: 12px;
-  }
-  .projectTable tbody tr > th {
-    flex: 0 0 100%;
-    font-size: 13px;
-  }
-  .projectTable tbody tr > th:first-child {
-    padding-left: 0;
-  }
-  .projectTable tbody td[data-label]::before {
-    content: attr(data-label) ": ";
-  }
-  .projectTable tbody tr > td:empty,
-  .projectTable tbody tr > td:last-child {
-    display: none;
-  }
-}
-
-/* One project */
 .projectBar {
   display: flex;
   align-items: center;
@@ -116,17 +16,6 @@
   color: var(--muted);
 }
 .projectBar button:not(.bad) {
-  color: var(--text);
-}
-.projectBar button:first-child:not(.bad) {
-  color: var(--muted);
-  min-height: 0;
-  padding: 0;
-  border: 0;
-  background: none;
-  font-weight: 400;
-}
-.projectBar button:first-child:hover {
   color: var(--text);
 }
 .projectBar h3 {
@@ -170,10 +59,45 @@
 .settings .field > span {
   color: var(--muted);
 }
-.settings .field > :is(select, input) {
+/* The space beside a control says whether it was saved. */
+.settings .fieldSaves {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 4px 12px;
+}
+.settings .fieldSaves > label {
+  flex: 0 1 402px;
+  display: grid;
+  grid-template-columns: 110px minmax(0, 1fr);
+  align-items: center;
+  gap: 12px;
+  margin: 0;
+  font-weight: 400;
+}
+.settings .fieldSaves > label > span {
+  color: var(--muted);
+}
+.settings .fieldSaves > label > :is(select, input) {
   width: 100%;
-  max-width: 280px;
   min-width: 0;
+  margin: 0;
+}
+.settings .field > .saveState,
+.settings .saveState {
+  font-size: 12px;
+  color: var(--warn);
+}
+.settings .field > .saveState.ok,
+.settings .saveState.ok {
+  color: var(--muted);
+}
+/* A reason needs room, so it stands below its control. */
+.settings .fieldSaves > .saveState[role="alert"] {
+  flex: 1 1 100%;
+  margin-left: 122px;
+}
+.settings .saveState:empty {
+  display: none;
 }
 .settings .field > div {
   display: flex;
@@ -236,8 +160,16 @@
   .settings .field {
     grid-template-columns: 90px minmax(0, 1fr);
   }
-  .settings .field > :is(select, input) {
-    max-width: none;
+  .settings .fieldSaves > label {
+    flex: 1 1 100%;
+    grid-template-columns: 90px minmax(0, 1fr);
+  }
+  .settings .fieldSaves > .saveState,
+  .settings .fieldSaves > .saveState[role="alert"] {
+    margin-left: 102px;
+  }
+  .settings .field > div .saveState {
+    margin-left: 0;
   }
   .settings :is(p, .check),
   .settings > button,

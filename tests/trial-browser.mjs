@@ -82,16 +82,16 @@ test("Workflow page · try one step or run the whole workflow on an open PR", as
   await page.goto(url);
   await card(/^Step 3: Decision/).click();
   await page.getByRole("group", { name: "Step 3 details" }).waitFor();
-  assert.equal(await button("Try this step").count(), 0);
+  assert.equal(await button("Test this step").count(), 0);
   await card(/^Step 2: Fix/).click();
-  await button("Try this step").click();
-  const step = page.getByRole("dialog", { name: "Try Fix" });
-  await step.getByText("Try Fix").waitFor();
+  await button("Test this step").click();
+  const step = page.getByRole("dialog", { name: "Test Fix" });
+  await step.getByText("Test Fix").waitFor();
   await step.getByRole("button", { name: /#7 Billing change/ }).click();
   assert.equal(await step.getByLabel("Pull request number").inputValue(), "7");
   await page.screenshot({ path: "target/step-trial.png" });
   const sent = page.waitForRequest((r) => r.url().endsWith("/step-trials"));
-  await button("Start trial", step).click();
+  await button("Start test", step).click();
   const { key, ...body } = (await sent).postDataJSON();
   assert.ok(key);
   assert.deepEqual(body, {

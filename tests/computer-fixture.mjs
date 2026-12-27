@@ -155,6 +155,8 @@ export async function computer(t, api) {
         return (
           (await state.check?.()) ?? { code: 0, out: "{}", place: state.place }
         );
+      case "give":
+        return { code: 0, out: "/job/given" };
       case "shell":
         return await state.shell(input.script, key, stop);
       case "claude": {

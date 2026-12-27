@@ -51,6 +51,30 @@ pub async fn dismiss(State(app): State<App>, Json(d): Json<Dismissal>) -> Status
     }
 }
 
+#[derive(serde::Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct Mute {
+    repo: String,
+    step: String,
+    muted: bool,
+}
+/// Hides what a step reports about people without a Slack account, or shows it
+/// again.
+pub async fn mute(State(app): State<App>, Json(m): Json<Mute>) -> StatusCode {
+    let sql = if m.muted {
+        "INSERT OR IGNORE INTO muted_steps(repo,step)
+         SELECT p.repo,b.step FROM open_problems p JOIN bindings b ON b.run=p.run
+         WHERE p.repo=? AND b.step=? AND p.code GLOB 'unlinked-*' AND NOT p.muted"
+    } else {
+        "DELETE FROM muted_steps WHERE repo=? AND step=?"
+    };
+    match (app.db.0.lock().unwrap()).execute(sql, params![m.repo, m.step]) {
+        Ok(0) => StatusCode::CONFLICT,
+        Ok(_) => StatusCode::NO_CONTENT,
+        Err(_) => StatusCode::INTERNAL_SERVER_ERROR,
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use crate::store::Store;

@@ -32,7 +32,7 @@ test("browser — Needs attention says what stopped, why and what to do", async 
       (4,'org/other',9,'d','dd','Other work','Blocked','Stopped',unixepoch()-90000),
       (5,'org/shop',6,'e','ee','Round prices','Skipped','No message sent.',unixepoch()-7200);
     INSERT INTO automatic(run,base,version,publish) SELECT id,'base',1,1 FROM runs;
-    INSERT INTO bindings(run,workflow,step) VALUES(1,1,'check');
+    INSERT INTO bindings(run,workflow,step) VALUES(1,1,'check'),(5,1,'check');
     INSERT INTO problems(repo,code,detail,run) VALUES
       ('org/shop','runner-2','Execution stopped with status 6. If a tool is missing, install it on Mac.'||char(10)||'Installing packages'||char(10)||'curl: (6) Could not resolve host: nodejs.org'||char(10),1),
       ('org/shop','runner-3','Old reason',2),
@@ -83,24 +83,29 @@ test("browser — Needs attention says what stopped, why and what to do", async 
   await stopped.getByText("Could not resolve host: nodejs.org").waitFor();
   await stopped.getByText("Shop · Run #1 · 14 hours ago").waitFor();
   assert.deepEqual(await stopped.getByRole("button").allTextContents(), [
-    "PR #2 · Add run statistics",
-    "Try again",
+    "Retry",
     "Dismiss",
   ]);
+  assert.equal(
+    await stopped
+      .getByRole("link", { name: "PR #2 · Add run statistics" })
+      .getAttribute("href"),
+    "#/runs/local/1?project=org%2Fshop",
+  );
   assert.deepEqual(
     await row("monthly report").getByRole("button").allTextContents(),
-    ["Slack request #5 · Send the monthly report", "Retry agent", "Dismiss"],
+    ["Retry agent", "Dismiss"],
   );
   assert.deepEqual(
     await row("Slack is not connected").getByRole("button").allTextContents(),
     ["Open Slack"],
   );
   assert.deepEqual(await row("octo").getByRole("button").allTextContents(), [
-    "No Slack account for octo",
     "It is Ada",
     "It is Alan",
     "Open Slack",
     "Dismiss",
+    "Don't show again for this step",
   ]);
   await page.screenshot({ path: "target/problems.png" });
 
@@ -112,10 +117,16 @@ test("browser — Needs attention says what stopped, why and what to do", async 
   await stopped.getByRole("button", { name: "Dismiss" }).click();
   await stopped.waitFor({ state: "detached" });
   assert.equal(await badge.innerText(), "4");
-  await row("Export invoices")
-    .getByRole("button", { name: "Try again" })
-    .click();
+  await row("Export invoices").getByRole("button", { name: "Retry" }).click();
   await row("Export invoices").waitFor({ state: "detached" });
+
+  // Only the notice goes. The same step still reports that it stopped.
+  await row("octo").getByRole("button", { name: "Don't show again" }).click();
+  await row("octo").waitFor({ state: "detached" });
+  await page.getByText("hidden for Run the checks").waitFor();
+  await page.screenshot({ path: "target/problems-muted.png" });
+  await page.getByRole("button", { name: "Show again" }).click();
+  await row("octo").waitFor();
 
   for (const width of [720, 390]) {
     await page.setViewportSize({ width, height: 700 });

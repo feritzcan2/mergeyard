@@ -24,7 +24,7 @@ test("Templates — start an agent, a saved step and a workflow, edit them and s
   await page.goto(api.origin);
   await page.getByLabel("Pairing code").fill(api.code);
   await button("Connect").click();
-  await button("Projects").waitFor();
+  await button("Agents").waitFor();
   const post = (path, body) =>
     page.evaluate(
       async ([path, body]) =>

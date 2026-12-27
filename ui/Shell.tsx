@@ -11,36 +11,39 @@ export function Brand() {
   );
 }
 
+/** What the chosen project narrows down, and what the whole server shares.
+ *  They list page indexes, so their order is independent of the router. */
+const ofProject = [0, 1, 4, 6];
+const ofServer = [7, 5, 9, 10, 3, 8];
+
 /**
- * Mac source-list sidebar. `groups` lists page indexes in display order, so
- * the order here is independent of `pages` and the router. Indexes at or past
- * `visible` are hidden; nav items stay plain buttons named by their label.
+ * Mac source-list sidebar. The pages of the chosen project stand in one frame
+ * with that choice, so nothing outside of it looks as if it would change too.
+ * Nav items stay plain buttons named by their label.
  */
 export function Sidebar({
   pages,
-  visible = pages.length,
+  shows,
   page,
   go,
   icon,
   counts = {},
+  work = [],
   draft = false,
-  groups = [
-    { label: "Workspace", items: [0, 1, 4, 2] },
-    { label: "Integrations", items: [5, 9] },
-    { label: "Administration", items: [7, 3, 10, 8] },
-  ],
   switcher,
   connected,
   signOut,
 }: {
   pages: readonly string[];
-  visible?: number;
+  /** Whether this person has the page. */
+  shows: (index: number) => boolean;
   page: number;
   go: (index: number) => void;
   icon: (index: number) => ReactNode;
   counts?: Record<number, number>;
+  /** What goes on in Runs, as in 2 active and 3 queued. */
+  work?: [count: number, word: string][];
   draft?: boolean;
-  groups?: { label: string; items: number[] }[];
   switcher?: ReactNode;
   connected: boolean;
   signOut: () => void;
@@ -49,12 +52,41 @@ export function Sidebar({
   const [open, show] = useState(false);
   useEffect(() => show(false), [page]);
   const waiting = Object.values(counts).reduce((sum, n) => sum + n, 0);
-  const shown = groups
-    .map((group) => ({
-      label: group.label,
-      items: group.items.filter((index) => index < visible && pages[index]),
-    }))
-    .filter((group) => group.items.length);
+  const going = work.filter(([count]) => count);
+  const item = (index: number) => {
+    const label = pages[index];
+    return (
+      <button
+        key={index}
+        className={page === index ? "active" : ""}
+        aria-current={page === index ? "page" : undefined}
+        onClick={() => {
+          show(false);
+          go(index);
+        }}
+      >
+        {icon(index)}
+        {label}
+        {index === 4 && draft && (
+          <i aria-hidden="true" className="draftDot" title="Unsaved workflow" />
+        )}
+        {index === 0 && going.length > 0 && (
+          <span
+            className="navWork"
+            title={going.map((part) => part.join(" ")).join(", ")}
+          >
+            {going.map(([count, word]) => (
+              <span key={word}>
+                {count}
+                <span> {word}</span>
+              </span>
+            ))}
+          </span>
+        )}
+        {counts[index] ? <em>{counts[index]}</em> : null}
+      </button>
+    );
+  };
   return (
     <aside
       className={open ? "open" : undefined}
@@ -63,7 +95,6 @@ export function Sidebar({
       }}
     >
       <Brand />
-      {switcher}
       <button
         className="asideMenu"
         aria-expanded={open}
@@ -87,40 +118,18 @@ export function Sidebar({
         Menu
         {waiting > 0 && !open && <em>{waiting}</em>}
       </button>
-      {shown.map((group, place) => {
-        return (
-          <nav key={group.label} aria-label={group.label}>
-            <span className="caption" aria-hidden="true">
-              {group.label}
-            </span>
-            {group.items.map((index) => {
-              const label = pages[index];
-              return (
-                <button
-                  key={index}
-                  className={page === index ? "active" : ""}
-                  aria-current={page === index ? "page" : undefined}
-                  onClick={() => {
-                    show(false);
-                    go(index);
-                  }}
-                >
-                  {icon(index)}
-                  {label}
-                  {index === 4 && draft && (
-                    <i
-                      aria-hidden="true"
-                      className="draftDot"
-                      title="Unsaved workflow"
-                    />
-                  )}
-                  {counts[index] ? <em>{counts[index]}</em> : null}
-                </button>
-              );
-            })}
-          </nav>
-        );
-      })}
+      <div className="projectScope">
+        {switcher}
+        <nav aria-label="Project">{ofProject.filter(shows).map(item)}</nav>
+      </div>
+      {ofServer.some(shows) && (
+        <nav aria-label="Server">
+          <span className="caption" aria-hidden="true">
+            Server
+          </span>
+          {ofServer.filter(shows).map(item)}
+        </nav>
+      )}
       <footer>
         <span>
           <i className={connected ? "Done" : ""} />
@@ -134,15 +143,26 @@ export function Sidebar({
 
 /** Window toolbar: title on the left, actions right. */
 export function Toolbar({
+  scope,
   title,
   children,
 }: {
+  /** The project that the page is about. Pages of the server have none. */
+  scope?: string;
   title: ReactNode;
   children?: ReactNode;
 }) {
   return (
     <header>
-      <h2>{title}</h2>
+      <h2 className={scope && "scoped"}>
+        {scope && (
+          <>
+            <span>{scope}</span>
+            <span>/</span>
+          </>
+        )}
+        {title}
+      </h2>
       {children}
     </header>
   );

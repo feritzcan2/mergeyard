@@ -5,6 +5,8 @@ import type { Status } from "./ServerConnections";
 export type GitHubAccess = {
   /** The user behind the default tokens. */
   login: string | null;
+  /** GitHub's number of that user. */
+  user: number | null;
   /** By repository. Missing while it was not checked with the saved values. */
   projects: Record<
     string,
@@ -25,15 +27,16 @@ export type Send = (
   done: (value: any) => void,
 ) => Promise<void>;
 
-const texts: Record<GitHubAccess["projects"][string]["access"], Status> = {
-  ready: { text: "Ready", tone: "ok" },
-  // GitHub tells what the user may do, but not what this kind of token may.
-  unconfirmed: { text: "Can read · Write access not confirmed" },
-  refused: { text: "Can read, but not write", tone: "warn" },
-  reads: { text: "Can only read · No publication token" },
-  closed: { text: "No access to this repository", tone: "warn" },
-  unknown: { text: "GitHub did not answer", tone: "warn" },
-};
+export const texts: Record<GitHubAccess["projects"][string]["access"], Status> =
+  {
+    ready: { text: "Ready", tone: "ok" },
+    // GitHub tells what the user may do, but not what this kind of token may.
+    unconfirmed: { text: "Write access can’t be confirmed" },
+    refused: { text: "Can’t write to this repository", tone: "warn" },
+    reads: { text: "Reads only" },
+    closed: { text: "Can’t open this repository", tone: "warn" },
+    unknown: { text: "GitHub did not answer", tone: "warn" },
+  };
 
 /** The name of the account that a project without its own choice uses. */
 export function defaultAccount(snapshot: Snapshot, repo: string) {
@@ -128,7 +131,7 @@ export function ProjectAccount({
       >
         <option value="">
           {defaultAccount(snapshot, repo)}
-          {accounts.length > 0 && " · Default"}
+          {accounts.length > 0 && " (default)"}
         </option>
         {accounts.map((a) => (
           <option key={a.id} value={a.id}>

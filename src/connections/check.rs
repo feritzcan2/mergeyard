@@ -358,7 +358,7 @@ async fn github_read(client: &Client, token: &str) -> Probe<Passed> {
     let (status, user) = ask("GitHub", github(client, token, "/user")).await?;
     let who = match status {
         200 => name(&user["login"]).map_or("Connected".into(), |login| {
-            crate::github::projects::remember(token, &login);
+            crate::github::projects::remember(token, &login, user["id"].as_u64());
             format!("Connected as {login}")
         }),
         // An app installation token works but has no user.

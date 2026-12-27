@@ -942,35 +942,47 @@ fn follow(tx: &Transaction<'_>, job: &Job, answer: Option<bool>) -> rusqlite::Re
         "UPDATE bindings SET answer=? WHERE run=?",
         params![yes, job.id],
     )?;
-    let mut route = if yes {
-        source.yes.as_ref()
-    } else {
-        source.no.as_ref()
-    };
-    if !yes && let Some(rule) = &source.retry {
-        // Count only this chain. Restarts and changes to other PRs cannot reset it.
-        let prior: u32 = tx.query_row(
-            concat!(include_str!("workflow/history.sql"),
-                "SELECT count(*) FROM chain c JOIN bindings b ON b.run=c.id WHERE b.step=?2 AND b.answer=0"),
-            params![job.id, source.id],
-            |r| r.get(0),
+    let (route, spent) = destination(tx, job.id, source, yes)?;
+    if spent && let Some(rule) = &source.retry {
+        tx.execute(
+            "UPDATE runs SET result=coalesce(result,'')||char(10)||? WHERE id=?",
+            params![
+                format!(
+                    "Retry limit reached ({}). Following the No outcome.",
+                    rule.limit
+                ),
+                job.id
+            ],
         )?;
-        if prior < u32::from(rule.limit) {
-            route = Some(&rule.target)
-        } else {
-            tx.execute(
-                "UPDATE runs SET result=coalesce(result,'')||char(10)||? WHERE id=?",
-                params![
-                    format!(
-                        "Retry limit reached ({}). Following the No outcome.",
-                        rule.limit
-                    ),
-                    job.id
-                ],
-            )?;
-        }
     }
-    parallel::route(tx, job.id, version, &flow, route.map(String::as_str))
+    parallel::route(tx, job.id, version, &flow, route)
+}
+/// The step that an answer of this run leads to, and whether No has used up
+/// its retries.
+fn destination<'a>(
+    db: &rusqlite::Connection,
+    run: i64,
+    source: &'a Step,
+    yes: bool,
+) -> rusqlite::Result<(Option<&'a str>, bool)> {
+    if yes {
+        return Ok((source.yes.as_deref(), false));
+    }
+    let Some(rule) = &source.retry else {
+        return Ok((source.no.as_deref(), false));
+    };
+    // Count only this chain. Restarts and changes to other PRs cannot reset it.
+    let prior: u32 = db.query_row(
+        concat!(include_str!("workflow/history.sql"),
+            "SELECT count(*) FROM chain c JOIN bindings b ON b.run=c.id WHERE b.step=?2 AND b.answer=0"),
+        params![run, source.id],
+        |r| r.get(0),
+    )?;
+    Ok(if prior < u32::from(rule.limit) {
+        (Some(&rule.target), false)
+    } else {
+        (source.no.as_deref(), true)
+    })
 }
 
 fn enqueue(

@@ -314,9 +314,12 @@ fn skip(tx: &Transaction<'_>, job: &Job, result: &str, problem: Option<(&str, &s
         return Ok(());
     }
     if let Some((login, detail)) = problem {
+        // A muted step does not replace what another step reported.
         tx.execute(
             "INSERT INTO problems(repo,code,detail,run) VALUES(?,'unlinked-'||lower(?),?,?)
-             ON CONFLICT(repo,code) DO UPDATE SET hits=hits+1,run=excluded.run,detail=excluded.detail",
+             ON CONFLICT(repo,code) DO UPDATE SET hits=hits+1,run=excluded.run,detail=excluded.detail
+             WHERE NOT EXISTS(SELECT 1 FROM muted_steps s JOIN bindings b ON b.step=s.step
+                 WHERE s.repo=excluded.repo AND b.run=excluded.run)",
             params![job.repo, login, detail, job.id],
         )?;
     }

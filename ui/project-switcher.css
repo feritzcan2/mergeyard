@@ -1,14 +1,14 @@
-/* Project scope: under the brand, above every page it applies to */
+/* Project scope: heads the frame of the pages it applies to */
 .projectSwitcher {
   flex: none;
-  padding: 0 0 6px;
+  margin-bottom: 4px;
+  padding-bottom: 4px;
+  border-bottom: 1px solid var(--line);
 }
 aside .projectTrigger {
   height: 34px;
   margin: 0;
-  padding: 0 7px;
-  border-color: var(--line);
-  background: var(--hover);
+  padding: 0 5px;
   color: var(--text);
   font-weight: 500;
 }
@@ -93,6 +93,12 @@ aside .projectMenu [aria-checked="true"] {
   background: var(--selected);
   color: var(--text);
 }
+.projectMenu small {
+  color: var(--muted);
+}
+.projectMenu .bad {
+  color: var(--warn);
+}
 .projectMark {
   flex: none;
   width: 14px;
@@ -101,7 +107,9 @@ aside .projectMenu [aria-checked="true"] {
 }
 @media (max-width: 620px) {
   .projectSwitcher {
+    margin: 0;
     padding: 0 4px;
+    border: 0;
   }
   aside .projectTrigger {
     max-width: 48vw;

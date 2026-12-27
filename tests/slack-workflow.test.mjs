@@ -387,6 +387,10 @@ test("Steps after an approved request run for it, and its thread shows every tur
   assert.equal(sent.slackRequest.title, "Export the *invoices* of a month");
   assert.equal(sent.slackRequest.definition, "Export ＠team invoices as CSV.");
   assert.equal(sent.slackRequest.startedFrom, "main");
+  // The conversation is there to look up, and not in the prompt.
+  assert.equal(sent.slackRequest.threadFile, "slack-thread.txt");
+  const thread = api.computer.ops.find((o) => o.name === "slack-thread.txt");
+  assert.match(thread.text, /Export the \*invoices\* of a month/);
   // The start named the default branch. The workflow page shows that name
   // for steps that start there.
   assert.deepEqual(

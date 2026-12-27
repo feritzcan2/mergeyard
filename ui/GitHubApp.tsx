@@ -3,6 +3,7 @@ import { useEffect, useId, useRef, useState } from "react";
 export type GitHubAppInfo = {
   /** The saved file is damaged. Nothing else is known then. */
   unreadable?: boolean;
+  id: number;
   name: string;
   owner: string;
   page: string;
@@ -13,6 +14,7 @@ export type GitHubAppInfo = {
 /** Creates, installs and removes the server's own GitHub App. */
 export function GitHubApp({
   app,
+  titled = true,
   installed,
   autoFocus,
   recheck,
@@ -20,6 +22,8 @@ export function GitHubApp({
   signedOut,
 }: {
   app: GitHubAppInfo | null;
+  /** False where a choice above already says what this is. */
+  titled?: boolean;
   /** The last check found nothing left to do. */
   installed: boolean;
   /** False when the page opened this and not the person. */
@@ -105,14 +109,15 @@ export function GitHubApp({
         if (stage === "start" && !busy) void create();
       }}
     >
-      <h4>GitHub App{!app && <span> · Recommended</span>}</h4>
+      {titled && <h4>GitHub App</h4>}
       {stage === "start" && (
         <>
-          <p>
-            MergeYard then works under the app’s own name, only on the
-            repositories you install it on. Its tokens last an hour and reach
-            one repository each.
-          </p>
+          {titled && (
+            <p>
+              MergeYard then works under the app’s own name, only on the
+              repositories you install it on.
+            </p>
+          )}
           <div className="connField">
             <label htmlFor={id}>GitHub organization (optional)</label>
             <input

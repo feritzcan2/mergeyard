@@ -4,6 +4,9 @@
 
 -- A person's answer that a problem needs nothing. It counts for this occurrence.
 CREATE TABLE IF NOT EXISTS dismissed_problems(repo TEXT NOT NULL,code TEXT NOT NULL,since INTEGER,PRIMARY KEY(repo,code));
+-- Workflow steps whose notices about people without a Slack account stay hidden.
+-- Nothing waits for them, unlike for a step that stopped.
+CREATE TABLE IF NOT EXISTS muted_steps(repo TEXT NOT NULL,step TEXT NOT NULL,PRIMARY KEY(repo,step));
 CREATE INDEX IF NOT EXISTS run_subject ON runs(repo,number);
 
 -- Automatic runs that a person can start again. A change of the automation ends
@@ -18,8 +21,10 @@ WHERE r.state IN ('Blocked','Interrupted') AND p.enabled AND p.version=a.version
 -- cannot be dismissed, because work waits for it until then.
 DROP VIEW IF EXISTS open_problems;
 CREATE VIEW open_problems AS
-SELECT q.*,EXISTS(SELECT 1 FROM dismissed_problems d
-    WHERE d.repo=q.repo AND d.code=q.code AND d.since IS q.since) AS dismissed
+SELECT m.*,m.muted OR EXISTS(SELECT 1 FROM dismissed_problems d
+    WHERE d.repo=m.repo AND d.code=m.code AND d.since IS m.since) AS dismissed
+FROM (SELECT q.*,q.code GLOB 'unlinked-*' AND EXISTS(SELECT 1 FROM muted_steps s JOIN bindings b ON b.step=s.step
+    WHERE s.repo=q.repo AND b.run=q.run) AS muted
 FROM (
   SELECT s.repo,s.code,s.detail,s.run,NULL AS request,s.hits,r.updated AS since,s.code='computer' AS standing
   FROM (
@@ -58,7 +63,7 @@ FROM (
     AND NOT EXISTS(SELECT 1 FROM published WHERE number=-q.id AND tip IS NOT NULL)
   UNION ALL
   SELECT repo,code,detail,NULL,NULL,hits,NULL,1 FROM problems WHERE run IS NULL AND code NOT GLOB 'slack-request-*'
-) q;
+) q) m;
 
 -- A reason that is written again is a new occurrence.
 CREATE TRIGGER IF NOT EXISTS problem_again AFTER INSERT ON problems BEGIN
@@ -70,6 +75,12 @@ END;
 
 -- Changes elsewhere that open or settle a problem.
 CREATE TRIGGER IF NOT EXISTS problem_dismissed AFTER INSERT ON dismissed_problems BEGIN
+  INSERT INTO events(run,topic) VALUES(NULL,'problems');
+END;
+CREATE TRIGGER IF NOT EXISTS problem_muted AFTER INSERT ON muted_steps BEGIN
+  INSERT INTO events(run,topic) VALUES(NULL,'problems');
+END;
+CREATE TRIGGER IF NOT EXISTS problem_unmuted AFTER DELETE ON muted_steps BEGIN
   INSERT INTO events(run,topic) VALUES(NULL,'problems');
 END;
 CREATE TRIGGER IF NOT EXISTS problem_run_moved AFTER UPDATE OF state ON runs

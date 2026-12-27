@@ -79,7 +79,7 @@ pub fn summary() -> Value {
     all.iter()
         .map(|a| {
             json!({
-                "id":a.id,"name":a.name,"login":a.login,"writes":a.write.is_some(),
+                "id":a.id,"name":a.name,"login":a.login,"user":a.user,"writes":a.write.is_some(),
                 "repos":a.repos,"checks":known.get(&a.id).unwrap_or(&json!({})),
             })
         })

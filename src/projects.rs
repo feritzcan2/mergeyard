@@ -68,15 +68,26 @@ impl Store {
         Ok(true)
     }
 }
-pub async fn save(State(app): State<App>, Json(p): Json<Project>) -> StatusCode {
+pub async fn save(
+    State(app): State<App>,
+    Json(p): Json<Project>,
+) -> crate::changes::Result<StatusCode> {
+    use crate::changes::Problem;
     if !p.valid() {
-        return StatusCode::BAD_REQUEST;
+        return Err(Problem::invalid(if valid_repo(&p.repo) {
+            "Enter up to 500 GitHub usernames, separated by commas."
+        } else {
+            "Enter a repository as owner/name."
+        }));
     }
-    match app.db.save_project(&p) {
-        Ok(true) => StatusCode::NO_CONTENT,
-        Ok(false) => StatusCode::CONFLICT,
-        Err(_) => StatusCode::INTERNAL_SERVER_ERROR,
+    if !app.db.save_project(&p)? {
+        return Err(Problem::conflict(if p.revision == 0 {
+            "This project already exists."
+        } else {
+            "Someone changed this setting meanwhile. Check it and enter your change again."
+        }));
     }
+    Ok(StatusCode::NO_CONTENT)
 }
 
 /// A new project from the setup wizard.
@@ -111,7 +122,7 @@ impl Store {
         };
         if !Self::save_project_in(&tx, &project)? {
             return Err(Problem::conflict(
-                "This repository already has a project. Open it from Projects.",
+                "This repository already has a project. Choose it at the top of the menu.",
             ));
         }
         tx.execute(
@@ -161,7 +172,7 @@ pub async fn repositories() -> crate::changes::Result<Json<Value>> {
     let mut sources = Vec::new();
     for token in crate::github::listing().await.map_err(|_| {
         Problem::upstream(
-            "GitHub did not list the repositories of the GitHub App. Check it under Integrations → GitHub.",
+            "GitHub did not list the repositories of the GitHub App. Check it under Server → GitHub.",
         )
     })? {
         sources.push((token, "/installation/repositories?", None));

@@ -5,6 +5,13 @@ use std::{
 };
 use tokio::{io::AsyncWriteExt, net::UnixListener};
 
+/// Which build this is. The Linux installer keeps each one in a folder of this
+/// name.
+pub const BUILD: &str = match option_env!("MERGEYARD_BUILD") {
+    Some(build) => build,
+    None => env!("CARGO_PKG_VERSION"),
+};
+
 pub fn listen_for_drain() -> io::Result<()> {
     use tokio::signal::unix::{SignalKind, signal};
     let mut stop = signal(SignalKind::user_defined1())?;
@@ -116,21 +123,20 @@ pub fn publish_database(
 }
 
 pub fn socket(name: &str) -> io::Result<UnixListener> {
-    let path = home().join(name);
-    if path.exists() {
-        fs::remove_file(&path)?
+    no_socket(name)?;
+    UnixListener::bind(home().join(name))
+}
+/// An earlier start with other settings can have left it behind.
+pub fn no_socket(name: &str) -> io::Result<()> {
+    match fs::remove_file(home().join(name)) {
+        Err(e) if e.kind() == io::ErrorKind::NotFound => Ok(()),
+        other => other,
     }
-    UnixListener::bind(path)
 }
 
 pub async fn pair(socket: UnixListener, url: String, issue: impl Fn() -> String) {
     while let Ok((mut stream, _)) = socket.accept().await {
-        let response = format!(
-            "{} {} {}",
-            url,
-            issue(),
-            option_env!("MERGEYARD_BUILD").unwrap_or(env!("CARGO_PKG_VERSION"))
-        );
+        let response = format!("{} {} {BUILD}", url, issue());
         let _ = stream.write_all(response.as_bytes()).await;
     }
 }
@@ -213,24 +219,9 @@ pub fn save_private(key: &str, value: Option<&str>) -> io::Result<()> {
 
 pub async fn disk_monitor() {
     loop {
-        let available = tokio::process::Command::new("/bin/df")
-            .arg("-Pk")
-            .arg(home())
-            .output()
-            .await
-            .ok()
-            .filter(|o| o.status.success())
-            .and_then(|o| String::from_utf8(o.stdout).ok())
-            .and_then(|s| {
-                s.lines()
-                    .nth(1)?
-                    .split_whitespace()
-                    .nth(3)?
-                    .parse::<u64>()
-                    .ok()
-            });
+        let free = rustix::fs::statvfs(home()).map(|disk| disk.f_bavail * disk.f_frsize);
         FREE_MIB.store(
-            available.map_or(u64::MAX, |kb| kb / 1024),
+            free.map_or(u64::MAX, |bytes| bytes / 1024 / 1024),
             std::sync::atomic::Ordering::Relaxed,
         );
         tokio::time::sleep(std::time::Duration::from_secs(60)).await;

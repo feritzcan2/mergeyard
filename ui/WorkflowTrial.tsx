@@ -233,7 +233,7 @@ function TrialDialog({
             ))}
           </ul>
           <p>
-            You can still try a single step without publishing anything: select
+            You can still test a single step without publishing anything: select
             it in the workflow.
           </p>
           <div className="wtActions">

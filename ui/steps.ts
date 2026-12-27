@@ -104,7 +104,7 @@ export function github(
 ): { label: string; into?: string; about: string; writes: boolean } | null {
   // A trial has read-only access, like a job without write access.
   const without =
-    " A trial of the step and a job without write access to the repository get a dry run instead.";
+    " A test of the step and a job without write access to the repository get a dry run instead.";
   if (step.type === "write")
     return step.pushToBranch
       ? {
@@ -132,7 +132,7 @@ export function github(
     ? {
         label: "Posts review",
         about:
-          "The agent is told to post its report as one review on the pull request, without approving and without requesting changes. A trial of the step posts nothing.",
+          "The agent is told to post its report as one review on the pull request, without approving and without requesting changes. A test of the step posts nothing.",
         writes: true,
       }
     : {

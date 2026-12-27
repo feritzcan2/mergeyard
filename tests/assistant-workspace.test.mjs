@@ -479,7 +479,7 @@ test("P24D · a rehearsed task and trial never reach workers or the live event s
   const { preview } = await ask(api, message);
   assert.deepEqual(preview.later, [
     "Read-only task · PR #19",
-    "Step trial · PR #19",
+    "Step test · PR #19",
   ]);
   assert.equal(preview.total, 3);
   assert.match(preview.groups[1].reason, /task/i);

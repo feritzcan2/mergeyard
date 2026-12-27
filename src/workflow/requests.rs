@@ -346,6 +346,28 @@ pub(crate) fn text(db: &Connection, id: i64) -> rusqlite::Result<Text> {
     )
 }
 
+/// What people wrote before the definition and what the channel's agent
+/// answered, for reading. The definition itself is not part of it.
+fn thread(db: &Connection, id: i64, secrets: &[String]) -> rusqlite::Result<String> {
+    let mut rows = db.prepare(
+        "SELECT coalesce((SELECT name FROM slack_names WHERE id=m.author LIMIT 1),m.author),m.body,
+           (SELECT p.body FROM replies p JOIN requests q ON q.id=p.request
+            WHERE p.request=?1 AND p.revision=m.n AND p.revision<q.revision AND p.delivery='Delivered')
+         FROM (SELECT author,body,row_number() OVER (ORDER BY id) n FROM request_messages
+               WHERE request=?1) m ORDER BY m.n",
+    )?;
+    let mut rows = rows.query([id])?;
+    let mut text = String::new();
+    while let Some(row) = rows.next()? {
+        let (name, body) = (row.get::<_, String>(0)?, row.get::<_, String>(1)?);
+        text.push_str(&format!("{name}:\n{body}\n\n"));
+        if let Some(reply) = row.get::<_, Option<String>>(2)? {
+            text.push_str(&format!("Agent:\n{reply}\n\n"));
+        }
+    }
+    Ok(super::inputs::redact(text, secrets))
+}
+
 impl Store {
     /// What a run of a Slack request works on, in the shape GitHub gives a
     /// pull request. None for a run of a pull request.
@@ -354,6 +376,7 @@ impl Store {
             return Ok(None);
         };
         let paths = self.published_files(job.id)?;
+        let secrets = crate::connections::secrets();
         self.read(|db| {
             let text = text(db, id)?;
             let (branch, sha, author) = db.query_row(
@@ -374,12 +397,13 @@ impl Store {
                 "user":{"login":author},"head":place,"base":place,
                 "changed_files":paths.len(),"paths":paths,
                 "request":{"title":text.title,"definition":text.definition},
+                "thread":thread(db, id, &secrets)?,
             })))
         })
     }
 }
 
-const OFF: &str = "The request was approved, but automation is off for this project, so no work started. Turn it on in Projects, then choose Start work in Requests.";
+const OFF: &str = "The request was approved, but automation is off for this project, so no work started. Turn it on in the Settings of the project, then choose Start work.";
 const CHANGED: &str = "The workflow or its automation changed while the work was starting. Choose Start work in Requests.";
 const STORAGE: &str =
     "Cannot read the workflow. Check available disk space, then choose Start work in Requests.";
@@ -428,7 +452,7 @@ enum Missing {
 pub(crate) async fn commit(repo: &str, branch: Option<String>) -> Result<(String, String), String> {
     find(repo, branch).await.map_err(|missing| match missing {
         Missing::Client => "MergeYard cannot start a GitHub client. Restart it.".into(),
-        Missing::Repository => format!("MergeYard cannot read {repo} on GitHub. Give it access to this repository under Integrations → GitHub."),
+        Missing::Repository => format!("MergeYard cannot read {repo} on GitHub. Give it access to this repository under Server → GitHub."),
         Missing::Branch { name, default } => format!("The request was approved, but GitHub did not show the branch “{name}”. The default branch is “{default}”. Ask Assistant to change where the work starts."),
     })
 }

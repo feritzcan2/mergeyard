@@ -155,7 +155,9 @@ test("the list and the page of a run say how long it worked, and count on while 
 test("historical links and in-app navigation read one exact run outside the recent list", async (t) => {
   const { tab, origin, sql, snapshots, urls } = await setup(t);
   const page = await tab("problems");
-  await button(page, "PR #9 · Review 2").click();
+  await page
+    .getByRole("link", { name: "PR #9 · Review 2", exact: true })
+    .click();
   await heading(page, 2).waitFor();
   assert.ok(page.url().endsWith("#/runs/local/2?project=org%2Fone"));
   assert.ok(urls.includes("/api/v1/runs/2?repo=org%2Fone"));

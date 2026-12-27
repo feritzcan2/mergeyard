@@ -18,6 +18,7 @@ mod publication;
 mod published;
 mod review;
 mod runner;
+mod service;
 mod slack;
 mod store;
 mod supervisor;
@@ -25,7 +26,7 @@ mod templates;
 mod workflow;
 use axum::{
     Json, Router,
-    extract::{Request, State},
+    extract::{ConnectInfo, Request, State},
     http::{HeaderValue, StatusCode},
     middleware::{self, Next},
     response::{Html, IntoResponse, Response},
@@ -35,6 +36,7 @@ use serde_json::{Value, json};
 use std::{
     collections::HashMap,
     env,
+    net::SocketAddr,
     sync::{Arc, Mutex},
     time::Instant,
 };
@@ -92,7 +94,7 @@ async fn gate(State(app): State<App>, mut req: Request, next: Next) -> Response 
     if draining()
         && req.method() != "GET"
         // A job that is still running has to be able to finish its work.
-        && !matches!(path, "/api/v1/pair" | "/api/v1/logout" | "/computers/credential")
+        && !matches!(path, "/api/v1/pair" | "/api/v1/logout" | "/computers/credential" | "/computers/tools")
         && !(path.starts_with("/api/v1/runs/") && path.ends_with("/cancel"))
     {
         return StatusCode::SERVICE_UNAVAILABLE.into_response();
@@ -141,23 +143,29 @@ async fn gate(State(app): State<App>, mut req: Request, next: Next) -> Response 
     let mut res = next.run(req).await;
     let h = res.headers_mut();
     h.insert("cache-control", HeaderValue::from_static("no-store"));
-    h.entry("content-security-policy").or_insert(HeaderValue::from_static("default-src 'self'; frame-ancestors 'none'; base-uri 'none'; object-src 'none'; form-action 'self'"));
+    // The pictures of GitHub accounts are the only thing from another site.
+    h.entry("content-security-policy").or_insert(HeaderValue::from_static("default-src 'self'; img-src 'self' https://avatars.githubusercontent.com; frame-ancestors 'none'; base-uri 'none'; object-src 'none'; form-action 'self'"));
     h.insert(
         "x-content-type-options",
         HeaderValue::from_static("nosniff"),
     );
     res
 }
-async fn login(State(app): State<App>, Json(data): Json<Value>) -> Response {
+async fn login(
+    State(app): State<App>,
+    ConnectInfo(peer): ConnectInfo<SocketAddr>,
+    Json(data): Json<Value>,
+) -> Response {
     let Some(code) = data["code"].as_str() else {
         return StatusCode::BAD_REQUEST.into_response();
     };
-    let owner = app
-        .tickets
-        .lock()
-        .unwrap()
-        .remove(code)
-        .filter(|u| u.expires > Instant::now());
+    let owner = {
+        let mut tickets = app.tickets.lock().unwrap();
+        if tickets.get(code).is_some_and(|t| !t.accepts(peer)) {
+            return StatusCode::UNAUTHORIZED.into_response();
+        }
+        tickets.remove(code).filter(|t| t.expires > Instant::now())
+    };
     let (token, ttl) = match access::exchange(&app, code, owner) {
         Ok(Some(pair)) => pair,
         Ok(None) => return StatusCode::UNAUTHORIZED.into_response(),
@@ -178,7 +186,16 @@ async fn logout(State(app): State<App>, req: Request) -> Response {
     }
 }
 #[tokio::main]
-async fn main() -> std::io::Result<()> {
+async fn main() -> std::process::ExitCode {
+    match command().await {
+        Ok(()) => std::process::ExitCode::SUCCESS,
+        Err(e) => {
+            eprintln!("Error: {e}");
+            std::process::ExitCode::FAILURE
+        }
+    }
+}
+async fn command() -> std::io::Result<()> {
     let args: Vec<_> = env::args_os().skip(1).collect();
     if args.first().is_some_and(|cmd| cmd == "connect") {
         let args = env::args().skip(2).collect::<Vec<_>>();
@@ -191,6 +208,11 @@ async fn main() -> std::io::Result<()> {
         return computers::access::print(env::args().nth(2).as_deref()).await;
     }
     match args.as_slice() {
+        [cmd] if cmd == "open" => return service::open(),
+        [cmd] if cmd == "version" => {
+            println!("{}", platform::BUILD);
+            return Ok(());
+        }
         [cmd] if cmd == "pair" => return platform::print_code(),
         [cmd] if cmd == "diagnose" => return maintenance::diagnose(),
         [cmd, file] if cmd == "backup" || cmd == "restore" => {
@@ -199,7 +221,7 @@ async fn main() -> std::io::Result<()> {
         [cmd] if cmd == "serve" => {}
         _ => {
             return Err(std::io::Error::other(
-                "Usage: mergeyard serve | connect | pair | diagnose | backup FILE | restore FILE",
+                "Usage: mergeyard serve | open | pair | connect | allow | diagnose | backup FILE | restore FILE | version",
             ));
         }
     }
@@ -233,12 +255,17 @@ where
         conversations: assistant::Conversations::new(db.clone()),
         db,
     };
-    if cfg!(target_os = "macos") && local == app.origin {
+    // Only the people at this computer use it. A server for a team has an
+    // address of its own.
+    let personal = local == app.origin;
+    if personal {
         let tickets = app.tickets.clone();
         let desktop = platform::socket("desktop.sock")?;
         tokio::spawn(platform::pair(desktop, origin.clone(), move || {
             issue(&tickets, true)
         }));
+    } else {
+        platform::no_socket("desktop.sock")?;
     }
     let tickets = app.tickets.clone();
     tokio::spawn(platform::pair(socket, origin, move || {
@@ -251,12 +278,12 @@ where
             _ = supervisor::wait_for_drain() => (),
         }
     });
-    let personal = cfg!(target_os = "macos") && local == app.origin;
-    let local_work = env::var("MERGEYARD_LOCAL").map_or(personal, |v| v == "1");
+    let local_work =
+        env::var("MERGEYARD_LOCAL").map_or(cfg!(target_os = "macos") && personal, |v| v == "1");
     if local_work {
         computers::prepare(&platform::home(), &app.origin)?;
     }
-    computers::offer_local(&app.db, local_work).map_err(std::io::Error::other)?;
+    computers::offer_local(&app.db, local_work, personal).map_err(std::io::Error::other)?;
     workers.once("runner", run);
     // Both delivery loops persist their sending markers before external
     // writes and reconcile unresolved deliveries on the next pass.
@@ -347,6 +374,7 @@ where
             get(assistant::activity),
         )
         .route("/api/v1/problems/dismiss", post(problems::dismiss))
+        .route("/api/v1/problems/mute", post(problems::mute))
         .route("/api/v1/policy", post(api::policy))
         .route("/api/v1/projects/scan", post(publication::scan))
         .route("/api/v1/library/preview", post(changes::preview))
@@ -414,6 +442,7 @@ where
         .route("/api/v1/devices/{device}/revoke", post(access::revoke))
         .layer(middleware::from_fn_with_state(app.clone(), gate))
         .with_state(app);
+    let router = router.into_make_service_with_connect_info::<SocketAddr>();
     axum::serve(listener, router)
         .with_graceful_shutdown(workers.monitor())
         .await

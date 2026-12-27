@@ -1,6 +1,8 @@
 import type { ReactNode } from "react";
 import type { BoundStep } from "./app";
 import { ago } from "./Agents";
+import { PageLink } from "./PageLink";
+import { requestHash, runHash } from "./routes";
 import { subject } from "./RunChain";
 import { plain, RequestActions, slackNames, type Intake } from "./Requests";
 import type { Request } from "./RequestLane";
@@ -27,6 +29,8 @@ export type Problem = BoundStep & {
   /** Whether its automatic run can start again as it is. */
   resumable: number;
   dismissed: number;
+  /** A person chose not to see this notice of its step again. */
+  muted: number;
 };
 type Send = (
   path: string,
@@ -75,6 +79,36 @@ export function Problems(props: Props) {
       ))}
     </div>
   );
+}
+
+/** Steps whose notices are hidden, and the way to see them again. */
+export function MutedSteps({
+  problems,
+  busy,
+  send,
+}: Pick<Props, "problems" | "busy" | "send">) {
+  const steps = new Map(
+    problems
+      .filter((p) => p.muted && p.step)
+      .map((p) => [p.repo + "\n" + p.step, p]),
+  );
+  return [...steps].map(([key, p]) => (
+    <div className="bar" key={key}>
+      <small>Missing Slack accounts are hidden for {p.label || p.step}</small>
+      <button
+        disabled={busy}
+        onClick={() =>
+          send(
+            "problems/mute",
+            { repo: p.repo, step: p.step, muted: false },
+            () => {},
+          )
+        }
+      >
+        Show again
+      </button>
+    </div>
+  ));
 }
 
 function Row({
@@ -184,16 +218,15 @@ function Row({
         ),
       );
     if (notice) return button("Check delivery", () => decide("notice-lookup"));
-    if (p.assignment)
-      return button("Try again", () => decide("retry-assignment"));
+    if (p.assignment) return button("Retry", () => decide("retry-assignment"));
     if (p.automatic)
-      return p.resumable ? button("Try again", () => decide("resume")) : null;
+      return p.resumable ? button("Retry", () => decide("resume")) : null;
     if (p.step)
       return canTry(p.stepType)
-        ? button("Try this step", () => retryStep(p))
+        ? button("Test this step", () => retryStep(p))
         : null;
     return p.number > 0
-      ? button("Try again", () => start(p.repo, String(p.number)))
+      ? button("Test again", () => start(p.repo, String(p.number)))
       : null;
   }
   function dismiss() {
@@ -209,11 +242,17 @@ function Row({
     );
   }
 
-  const open =
+  const page =
     p.request && request
-      ? () => openRequest(request.id)
+      ? {
+          href: requestHash(request.id),
+          open: () => openRequest(request.id),
+        }
       : p.run
-        ? () => openRun(p.run!, p.repo)
+        ? {
+            href: runHash(p.run, p.repo),
+            open: () => openRun(p.run!, p.repo),
+          }
         : undefined;
   const facts = [
     project ? project.name || p.repo : "Server",
@@ -223,9 +262,7 @@ function Row({
   return (
     <article>
       <div>
-        <h3>
-          {open ? <button onClick={open}>{heading()}</button> : heading()}
-        </h3>
+        <h3>{page ? <PageLink {...page}>{heading()}</PageLink> : heading()}</h3>
         <p>
           {p.label && <b>{p.label}</b>}
           {p.label && what && " · "}
@@ -265,6 +302,22 @@ function Row({
               onClick={dismiss}
             >
               Dismiss
+            </button>
+          )}
+          {is("unlinked-") && p.step && (
+            <button
+              className="quiet"
+              disabled={busy}
+              title="Hide missing Slack accounts for this workflow step from now on"
+              onClick={() =>
+                send(
+                  "problems/mute",
+                  { repo: p.repo, step: p.step, muted: true },
+                  () => {},
+                )
+              }
+            >
+              Don't show again for this step
             </button>
           )}
         </div>

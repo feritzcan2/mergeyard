@@ -42,7 +42,7 @@ static PENDING: LazyLock<Mutex<HashMap<String, Pending>>> = LazyLock::new(Defaul
 pub fn summary() -> Value {
     match saved() {
         Ok(Some(app)) => json!({
-            "name":app.name,"owner":app.owner,"page":app.page(),
+            "id":app.id,"name":app.name,"owner":app.owner,"page":app.page(),
             "install":app.install_page(),"settings":app.settings_page(),
         }),
         Ok(None) => Value::Null,
@@ -181,7 +181,7 @@ pub async fn finish(
     }
 }
 async fn create(app: &App, device: &str, code: &str) -> std::result::Result<GitHubApp, String> {
-    const LOST: &str = "GitHub created the app, but MergeYard did not receive its key. Delete the app on GitHub and start again under Integrations → GitHub.";
+    const LOST: &str = "GitHub created the app, but MergeYard did not receive its key. Delete the app on GitHub and start again under Server → GitHub.";
     let client = super::CLIENT.as_ref().ok_or(LOST)?;
     let request = client
         .post(format!(
@@ -191,9 +191,7 @@ async fn create(app: &App, device: &str, code: &str) -> std::result::Result<GitH
         .header("accept", "application/vnd.github+json");
     let (status, _, body) = check::reply("GitHub", request).await.map_err(|_| LOST)?;
     if status != 201 {
-        return Err(
-            "GitHub did not accept this code. Start again under Integrations → GitHub.".into(),
-        );
+        return Err("GitHub did not accept this code. Start again under Server → GitHub.".into());
     }
     let field = |value: &Value| value.as_str().unwrap_or_default().to_owned();
     let created = GitHubApp {
@@ -244,7 +242,7 @@ fn expired() -> Response {
     page(
         StatusCode::NOT_FOUND,
         "This page has expired",
-        "<p>It works once and for an hour. Go back to MergeYard and create the GitHub App again under Integrations → GitHub.</p>",
+        "<p>It works once and for an hour. Go back to MergeYard and create the GitHub App again under Server → GitHub.</p>",
     )
 }
 fn escape(text: &str) -> String {

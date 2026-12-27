@@ -1,7 +1,4 @@
-import { count } from "./ServerConnections";
-import { requestText, type Request } from "./RequestLane";
-import { stateText } from "./RunChain";
-import { Empty } from "./Shell";
+import type { Request } from "./RequestLane";
 
 export type Link = {
   repo: string;
@@ -65,26 +62,15 @@ export function plain(text: string, name: ReturnType<typeof slackNames>) {
     .replace(/&amp;/g, "&")
     .trim();
 }
-type Props = Intake & {
+type Props = {
   /** Why a request or its work does not continue. */
   problems: { repo: string; code: string; detail: string }[];
   busy: boolean;
-  /** Opens the channel settings. */
-  settings: () => void;
   retry: (id: number, revision: number, resend?: boolean) => void;
-  /** Newest first. A run of a request carries its ID as a negative number. */
-  runs: {
-    id: number;
-    repo: string;
-    number: number;
-    label: string | null;
-    state: string;
-  }[];
-  openRun: (id: number) => void;
-  openRequest: (id: number) => void;
 };
 const over = ["Superseded", "Cancelled", "Done", "Skipped"];
-/** The steps after the definition, and why they do not go on. */
+/** The steps after the definition, and why they do not go on. The runs come
+ *  newest first and carry the ID of their request as a negative number. */
 export function requestWork<
   T extends { repo: string; number: number; state: string },
 >(r: Request, runs: T[], problems: Props["problems"]) {
@@ -137,102 +123,6 @@ export function RequestActions({
           Start work
         </button>
       )}
-    </>
-  );
-}
-export function Requests({
-  slack,
-  links = [],
-  requests = [],
-  problems,
-  names,
-  busy,
-  settings,
-  retry,
-  runs,
-  openRun,
-  openRequest,
-}: Props) {
-  const name = slackNames(names);
-  const open = [
-    ...new Set(
-      links.filter((l) => l.enabled).map((l) => name.channel(l.channel)),
-    ),
-  ];
-  return (
-    <>
-      {slack?.[0]?.state !== "Connected" && (
-        <div className="bar" role="status">
-          <small>
-            Slack is not connected now. This list may miss recent messages.
-          </small>
-        </div>
-      )}
-      {!requests.length && (
-        <Empty
-          title="No requests yet"
-          actions={
-            !open.length && (
-              <button className="primary" onClick={settings}>
-                {links.length ? "Open channel settings" : "Link a channel"}
-              </button>
-            )
-          }
-        >
-          {open.length
-            ? "Mention the app in " + open.join(" or ") + " to start one."
-            : links.length
-              ? "The linked channels are paused."
-              : "Requests start in a Slack channel that is linked to a project."}
-        </Empty>
-      )}
-      {requests.map((r) => {
-        const { last, held, problem } = requestWork(r, runs, problems);
-        return (
-          <article key={r.id}>
-            <div>
-              <small>
-                {r.repo} · {name.channel(r.channel)} · {name.person(r.author)}
-              </small>
-              <h3>{plain(r.title, name) || "Slack request #" + r.id}</h3>
-              {r.revision > 1 && <p>{plain(r.latest, name)}</p>}
-              {r.reply && <p className="requestReply">{r.reply}</p>}
-              {r.actor && <small>Decision by {name.person(r.actor)} · </small>}
-              <small>
-                {count(r.revision, "message")} ·{" "}
-                {new Date(Number(r.thread) * 1000).toLocaleString([], {
-                  dateStyle: "medium",
-                  timeStyle: "short",
-                })}
-              </small>
-              {r.work && (
-                <p>
-                  {held
-                    ? "Work has " + (last ? "stopped" : "not started")
-                    : r.work === "Pending"
-                      ? "Work starts soon"
-                      : r.pull
-                        ? "Draft PR #" + r.pull + " opened"
-                        : "Work started"}
-                  {last && (
-                    <>
-                      {" · "}
-                      <button onClick={() => openRun(last.id)}>
-                        Run #{last.id} · {last.label || "Step"} ·{" "}
-                        {stateText(last.state)}
-                      </button>
-                    </>
-                  )}
-                </p>
-              )}
-              {problem && <p>{problem.detail}</p>}
-            </div>
-            <span>{requestText(r, links, problems)}</span>
-            <button onClick={() => openRequest(r.id)}>Open</button>
-            <RequestActions request={r} held={held} busy={busy} retry={retry} />
-          </article>
-        );
-      })}
     </>
   );
 }

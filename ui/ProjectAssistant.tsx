@@ -64,7 +64,7 @@ function describe({ change, impact }: ChangeDetail): string {
       case "assignment":
         return "Read-only task · PR #" + op.number;
       case "stepTrial":
-        return "Step trial · PR #" + op.number;
+        return "Step test · PR #" + op.number;
       case "cancelRun":
         return "Cancel run #" + op.id;
       case "retryRun":

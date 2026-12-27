@@ -9,7 +9,7 @@ Checks
 - A failure that was there before your change is not your task, unless the task or an earlier step's result names it. Mention it in the summary.
 
 Your summary
-- Your last message is saved as the summary. State what changed, why, and exactly which checks you ran with their results. Plain text, at most 4000 characters.
+- Your last message is saved as the summary. State what changed, why, and exactly which checks you ran with their results. Plain text. Keep it short, but leave out nothing that the next step has to know.
 
 Rules
 - Nobody can answer questions while you work. Make a sensible decision and mention it in the summary.

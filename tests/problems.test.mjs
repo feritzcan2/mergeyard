@@ -87,6 +87,26 @@ test("Needs attention · a dismissal counts for the occurrence that was seen", a
   );
 });
 
+test("Needs attention · a step can stop reporting people without a Slack account", async (t) => {
+  const { sql, get, post, open } = await workspace(t);
+  sql(`INSERT INTO workflows(repo,version,body) VALUES('org/a',1,'{"entry":"tell","steps":[{"id":"tell","type":"wait","name":"Tell","delayMinutes":1}]}');
+    INSERT INTO runs(id,repo,number,request,state) VALUES(3,'org/a',3,'c','Skipped'),(4,'org/a',4,'d','Skipped');
+    INSERT INTO bindings(run,workflow,step) VALUES(1,1,'tell'),(3,1,'tell'),(4,1,'other');
+    INSERT INTO problems(repo,code,detail,run) VALUES('org/a','unlinked-octo','No message sent.',3),('org/a','unlinked-ada','No message sent.',4);`);
+  const mute = { repo: "org/a", step: "tell", muted: true };
+  await post("problems/mute", { ...mute, step: "x" }, 409);
+  const { cursor } = await get("snapshot");
+  await post("problems/mute", mute);
+  assert((await get("updates?since=" + cursor)).problems);
+  // Work of the step that stopped and notices of other steps stay.
+  const rest = ["interrupted-2", "runner-1", "unlinked-ada"];
+  assert.deepEqual((await open()).sort(), rest);
+  sql("UPDATE problems SET hits=hits+1 WHERE code='unlinked-octo'");
+  assert.deepEqual((await open()).sort(), rest);
+  await post("problems/mute", { ...mute, muted: false });
+  assert.deepEqual((await open()).sort(), [...rest, "unlinked-octo"]);
+});
+
 test("Needs attention · work leaves the list with its state, and pages hear of it", async (t) => {
   const { sql, get, post, open } = await workspace(t);
   let { cursor } = await get("snapshot");

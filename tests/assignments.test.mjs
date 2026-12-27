@@ -128,6 +128,9 @@ test("P06 — pinned helper, immediate idempotent entry, cancellation and standa
   await wait(() => calls.length === 5);
   await post("drain", {});
   await post("assignments", { ...a, key: "after-drain" }, 503);
+  // The job that is still running needs these to finish.
+  for (const path of ["credential", "tools"])
+    assert.equal((await api.post("/computers/" + path, {})).status, 401, path);
   const newCode = execFileSync(api.binary, ["pair"], api.options)
     .toString()
     .trim()

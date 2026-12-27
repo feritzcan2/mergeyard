@@ -26,6 +26,18 @@ pub struct Ticket {
     pub expires: Instant,
     desktop: bool,
 }
+impl Ticket {
+    /// On Linux the desktop's code reaches the browser as an argument, which
+    /// other users of the computer can read. The Mac app hands it over itself.
+    #[cfg(target_os = "linux")]
+    pub fn accepts(&self, peer: std::net::SocketAddr) -> bool {
+        !self.desktop || crate::service::same_user(peer)
+    }
+    #[cfg(not(target_os = "linux"))]
+    pub fn accepts(&self, _: std::net::SocketAddr) -> bool {
+        true
+    }
+}
 pub fn issue(set: &Tickets, desktop: bool) -> String {
     let code = uuid::Uuid::new_v4().simple().to_string();
     let mut tickets = set.lock().unwrap();
@@ -82,7 +94,11 @@ pub fn exchange(
         } else {
             let device = uuid::Uuid::new_v4().to_string();
             let name = if ticket.desktop {
-                "This Mac"
+                if cfg!(target_os = "macos") {
+                    "This Mac"
+                } else {
+                    "This computer"
+                }
             } else {
                 "Server administrator"
             };

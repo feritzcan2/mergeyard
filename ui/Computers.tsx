@@ -100,7 +100,8 @@ export function ConnectComputer({
         <>
           <ol>
             <li>
-              Install MergeYard, Git and Claude Code there. Sign in with{" "}
+              Install MergeYard, Git and Claude Code there, on Linux with{" "}
+              <code>./install.sh --computer</code>. Sign in with{" "}
               <code>claude</code>.
             </li>
             <li>
@@ -126,6 +127,12 @@ export function ConnectComputer({
               </div>
             </li>
           </ol>
+          {location.protocol !== "https:" && (
+            <p>
+              This server has no HTTPS address, so the command works only on the
+              machine that runs the server.
+            </p>
+          )}
           <p role="status">
             Waiting for the computer. The command works once and for 15 minutes.
           </p>

@@ -424,6 +424,38 @@ test("P25 · a new conversation cannot read an older conversation's draft", asyn
   await api.call(path + "/stop", { thread: current.thread }, 200);
 });
 
+test("P25 · a long output can be read in parts, and a cut never reveals a credential", async (t) => {
+  const api = await fixture(t);
+  const row = "'ok 測'||char(10)";
+  const rows = (n) => `replace(hex(zeroblob(${n / 2})),'0',${row})`;
+  api.sql(`INSERT INTO runs(id,repo,number,request,state,result) VALUES(90,'team/service',17,'key','Done','Only the end');
+    INSERT INTO long_outputs VALUES(90,${rows(2400)}||'not ok 29'||char(10)||'private-github-key'||char(10)||${rows(2400)});`);
+  let turn = 0;
+  const at = { view: "run", id: 90 };
+  const parts = [];
+  api.responses.set("why", () => {
+    const { results } = assistantData(api.requests.at(-1));
+    const last = results.at(-1)?.data;
+    if (turn++ === 0) return { reads: [at] };
+    if (last.next === undefined) {
+      assert.match(last.result, /\[truncated\]/);
+      return { reads: [{ ...at, offset: 0 }] };
+    }
+    parts.push(last.result);
+    assert.ok(last.result.length <= 20000);
+    return last.next === null
+      ? { reply: "Found it." }
+      : { reads: [{ ...at, offset: last.next }] };
+  });
+  await api.ask(repo, "why");
+  const line = "ok 測\n";
+  assert.equal(
+    parts.join(""),
+    line.repeat(2400) + "not ok 29\n[redacted]\n" + line.repeat(2400),
+  );
+  assert.ok(parts.length > 1);
+});
+
 test("P25 · bounded UTF-8 results redact registered secrets before clipping, including repeated large reads", async (t) => {
   const api = await fixture(t);
   api.sql(`INSERT INTO runs(id,repo,number,request,state,result) VALUES

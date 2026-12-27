@@ -207,7 +207,7 @@ pub(crate) fn check_worker(store: &Store, id: i64) -> Result<bool, Issue> {
     verify_admin(&db, &device).map_err(|_| {
         (
             "device",
-            "The device that started this trial no longer has access.",
+            "The device that started this test no longer has access.",
         )
     })?;
     Ok(true)

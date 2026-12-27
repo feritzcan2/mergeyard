@@ -45,7 +45,7 @@
         "offset": {
           "type": "integer",
           "minimum": 0,
-          "description": "For lists."
+          "description": "For lists. For a run: the position in its long result to read from."
         }
       }
     }

@@ -23,6 +23,9 @@
   fill: #57ab5a;
 }
 .runMark.no circle {
+  fill: #8f9198;
+}
+.runMark.bad circle {
   fill: #e5695f;
 }
 .runMark.idle circle,
@@ -146,7 +149,6 @@
 .runChain .rcRow [data-result="Yes"] {
   color: var(--ok);
 }
-.runChain .rcRow [data-result="No"],
 .runChain .rcRow [data-result="Blocked"],
 .runChain .rcRow [data-result="Needs your review"],
 .runChain .rcRow [data-result="Awaiting approval"] {

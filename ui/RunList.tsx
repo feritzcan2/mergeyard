@@ -3,6 +3,7 @@ import { needsAnswer } from "./attention";
 import { marks, requestText, stage, type Request } from "./RequestLane";
 import { plain, slackNames, type Intake } from "./Requests";
 import {
+  live,
   Mark,
   Worked,
   executions,
@@ -11,6 +12,8 @@ import {
   subject,
   type ChainRun,
 } from "./RunChain";
+import { PageLink } from "./PageLink";
+import { requestHash, runHash } from "./routes";
 import "./run-list.css";
 
 export type ListRun = ChainRun & {
@@ -46,6 +49,11 @@ type Props = {
   full: boolean;
   older?: () => void;
   tools?: ReactNode;
+  /** Leaves out what did not start in Slack. */
+  slackOnly?: boolean;
+  narrow?: (slack: boolean) => void;
+  /** Shows only what waits for this person's answer. */
+  answersOnly?: boolean;
 };
 /** What people follow as one piece of work: the workflow on a pull request, a
  *  Slack request with the steps after it, or something started by hand. */
@@ -60,7 +68,6 @@ type Work = {
 const two = (n: number) => String(n).padStart(2, "0");
 const dayKey = (d: Date) =>
   d.getFullYear() + "-" + two(d.getMonth() + 1) + "-" + two(d.getDate());
-const live = ["Preparing", "Reviewing", "Sending"];
 const stopped = ["Blocked", "Failed", "Uncertain", "Interrupted"];
 
 function gather(runs: ListRun[], requests: Request[]) {
@@ -140,7 +147,7 @@ const kindOf = (r: ListRun) =>
       ? "Auto"
       : r.setup !== null && !r.step
         ? "Command"
-        : "Trial";
+        : "Test";
 
 function Time({ seconds }: { seconds: number }) {
   const at = new Date(seconds * 1000);
@@ -185,6 +192,9 @@ export function RunList({
   full,
   older,
   tools,
+  slackOnly = false,
+  narrow,
+  answersOnly,
 }: Props) {
   const [query, setQuery] = useState("");
   const [only, setOnly] = useState<Phase | "">("");
@@ -293,9 +303,11 @@ export function RunList({
   type Row = (typeof rows)[number];
 
   const words = query.toLowerCase().split(/\s+/).filter(Boolean);
+  const fromSlack = (row: Row) => row.key.startsWith("request ");
   const matching = rows.filter(
     (row) =>
       (!only || row.phase === only) &&
+      (!slackOnly || fromSlack(row)) &&
       words.every((word) => row.find.includes(word)),
   );
   // The one that waits longest comes first.
@@ -325,9 +337,10 @@ export function RunList({
       <ol className="runSteps" aria-label={"Steps of " + row.line.title}>
         {row.request && (
           <li>
-            <button
+            <PageLink
               className="row runStep"
-              onClick={() => openRequest(row.request!.id)}
+              href={requestHash(row.request.id)}
+              open={() => openRequest(row.request!.id)}
             >
               <Mark kind={row.request.mark} />
               <Time seconds={Number(row.request.thread)} />
@@ -348,15 +361,16 @@ export function RunList({
                 }
               />
               <span className="runKind">Slack</span>
-            </button>
+            </PageLink>
           </li>
         )}
         {groups.reverse().map((group) =>
           group.map((r, i) => (
             <li key={r.id} className={i ? undefined : "first"}>
-              <button
+              <PageLink
                 className={"row runStep" + (current === r.id ? " active" : "")}
-                onClick={() => open(r.id)}
+                href={runHash(r.id)}
+                open={() => open(r.id)}
               >
                 <Mark kind={mark(r)} />
                 <Time seconds={r.created} />
@@ -369,7 +383,7 @@ export function RunList({
                 <span className={"runResult " + r.state}>{outcome(r)}</span>
                 <Worked worked={r.worked} since={r.workingSince} />
                 <span className="runKind">{kindOf(r)}</span>
-              </button>
+              </PageLink>
             </li>
           )),
         )}
@@ -396,11 +410,12 @@ export function RunList({
             </svg>
           </button>
         )}
-        <button
+        <PageLink
           className={
             "row runRow" + (run && current === run.id ? " active" : "")
           }
-          onClick={() => (run ? open(run.id) : openRequest(request!.id))}
+          href={run ? runHash(run.id) : requestHash(request!.id)}
+          open={() => (run ? open(run.id) : openRequest(request!.id))}
         >
           <Mark kind={line.mark} />
           {row.waits ? (
@@ -414,12 +429,21 @@ export function RunList({
           <span className={"runResult " + line.state}>{line.result}</span>
           <Worked worked={line.worked} since={line.since} />
           <span className="runKind">{line.kind}</span>
-        </button>
+        </PageLink>
         {expanded && steps(row)}
       </div>
     );
   }
 
+  const answersNeeded = waiting.length > 0 && (
+    <section className="runWaiting" aria-label="Waiting for your answer">
+      <h4>
+        Waiting for your answer <b>{answers}</b>
+      </h4>
+      {waiting.map(line)}
+    </section>
+  );
+  if (answersOnly) return <div className="runList">{answersNeeded}</div>;
   return (
     <div className="runList">
       <div className="bar runFilter">
@@ -442,16 +466,19 @@ export function RunList({
             </option>
           ))}
         </select>
+        {narrow && (slackOnly || rows.some(fromSlack)) && (
+          <button
+            className="runSlack"
+            aria-pressed={slackOnly}
+            title="Show only what started in Slack"
+            onClick={() => narrow(!slackOnly)}
+          >
+            From Slack
+          </button>
+        )}
         {tools}
       </div>
-      {waiting.length > 0 && (
-        <section className="runWaiting" aria-label="Waiting for your answer">
-          <h4>
-            Waiting for your answer <b>{answers}</b>
-          </h4>
-          {waiting.map(line)}
-        </section>
-      )}
+      {answersNeeded}
       {days.map((day) => (
         <section key={day.key} aria-label={"Runs on " + day.key}>
           <h4>
@@ -467,7 +494,11 @@ export function RunList({
       {!matching.length && (
         <div className="bar" role="status">
           <small>
-            {rows.length ? "Nothing matches" : "Nothing here"}
+            {slackOnly && !rows.some(fromSlack)
+              ? "No Slack requests. Mention the app in a linked channel to start one"
+              : rows.length
+                ? "Nothing matches"
+                : "Nothing here"}
             {full && " among the newest " + listed + " runs"}.
           </small>
           {rows.length > 0 && (
@@ -475,6 +506,7 @@ export function RunList({
               onClick={() => {
                 setQuery("");
                 setOnly("");
+                narrow?.(false);
               }}
             >
               Clear filter

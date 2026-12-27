@@ -15,6 +15,7 @@ use std::{
         LazyLock, Mutex,
         atomic::{AtomicU64, Ordering},
     },
+    time::Duration,
 };
 use tokio::sync::mpsc;
 
@@ -31,7 +32,8 @@ pub const TIMEOUT: i32 = 124;
 
 pub type Line<'a> = &'a mut (dyn FnMut(&str) -> Result<(), String> + Send);
 
-/// The computer that runs the server itself. Only the desktop app offers it.
+/// The computer that runs the server itself. The Mac app and a personal
+/// installation on Linux offer it.
 pub const LOCAL: &str = "local";
 /// Its number, like the connection of another computer. 0 while it is not offered.
 static DESKTOP: AtomicU64 = AtomicU64::new(0);
@@ -87,6 +89,13 @@ pub enum Op {
         #[serde(default, skip_serializing_if = "Option::is_none")]
         pass: Option<Box<Pass>>,
     },
+    /// Keeps a text as a file for the agent, outside the source. The reply is
+    /// the folder of these files.
+    Give {
+        key: String,
+        name: String,
+        text: String,
+    },
     Shell {
         key: String,
         script: String,
@@ -116,6 +125,15 @@ enum Event {
     Done { call: u64, reply: Reply },
     Failed { call: u64, reason: String },
 }
+/// How long a link may be silent. The server sends a ping more than twice in
+/// this time. Sending can still seem to work long after the other end is gone,
+/// so only what arrives counts.
+fn silence() -> Duration {
+    // Tests do not wait for a minute.
+    let shorter = std::env::var("MERGEYARD_FIXTURE_SILENCE").ok();
+    let seconds = shorter.filter(|_| cfg!(debug_assertions));
+    Duration::from_secs(seconds.and_then(|v| v.parse().ok()).unwrap_or(75))
+}
 struct Peer {
     /// Distinguishes a new connection of the same computer from its old one.
     connection: u64,
@@ -126,8 +144,9 @@ static PEERS: LazyLock<Mutex<HashMap<String, Peer>>> = LazyLock::new(Default::de
 static NEXT: AtomicU64 = AtomicU64::new(1);
 pub const LOST: &str = "The computer disconnected during the work. Start it again when it is back.";
 
-/// Whether jobs may run on the server's own computer.
-pub fn offer_local(store: &crate::store::Store, on: bool) -> rusqlite::Result<()> {
+/// Whether jobs may run on the server's own computer. `personal` means that
+/// only the people at this computer use the server.
+pub fn offer_local(store: &crate::store::Store, on: bool, personal: bool) -> rusqlite::Result<()> {
     let connection = if on {
         NEXT.fetch_add(1, Ordering::Relaxed)
     } else {
@@ -136,6 +155,8 @@ pub fn offer_local(store: &crate::store::Store, on: bool) -> rusqlite::Result<()
     DESKTOP.store(connection, Ordering::Release);
     let name = if cfg!(target_os = "macos") {
         "This Mac"
+    } else if personal {
+        "This computer"
     } else {
         "This server"
     };

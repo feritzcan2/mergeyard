@@ -295,7 +295,7 @@ test(
           );
         },
         (last) => {
-          assert.match(last, /\s2/);
+          assert.match(last, /(^|\s)2/);
           return bash("cat price.txt");
         },
         () => "Set the price to 12.",
@@ -353,14 +353,20 @@ test("a connected computer runs only allowed work and can be stopped", async (t)
   assert.match(done.result, /secret=\[redacted\]\n/);
   await api.wait("solved", (_, s) => s.problems.length === 0);
 
+  // Two programs must not share one connection, and a second one must not
+  // replace what the first one works with.
+  const unused = await api.invite();
+  for (const args of [[], [api.origin, unused, "org/other"]]) {
+    const twice = api.connect(...args);
+    await once(twice, "exit");
+    assert.match(twice.errors, /already connected/);
+  }
   // A code works once.
+  api.env.MERGEYARD_CONNECTION = join(api.home, "second.json");
   const second = api.connect(api.origin, code, "org/repo");
   await once(second, "exit");
   assert.match(second.errors, /not valid any more/);
-  // Two programs must not share one connection.
-  const twice = api.connect();
-  await once(twice, "exit");
-  assert.match(twice.errors, /already connected/);
+  delete api.env.MERGEYARD_CONNECTION;
 
   const running = async (n) => {
     await api.start(n, "slow");

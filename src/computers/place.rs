@@ -45,6 +45,7 @@ pub fn prepare(owner: &Path, server: &str) -> io::Result<()> {
             server: server.into(),
         }
     });
+    super::access::remember();
     let _ = fs::remove_dir_all(&here.jobs);
     let mut signals = Vec::new();
     for kind in [
@@ -68,6 +69,13 @@ pub fn prepare(owner: &Path, server: &str) -> io::Result<()> {
         std::process::exit(143);
     });
     Ok(())
+}
+
+/// Removes what is left of the jobs of a connection that has ended.
+pub async fn clear() {
+    if let Some(here) = HERE.get() {
+        let _ = tokio::task::spawn_blocking(|| local::remove(&here.jobs)).await;
+    }
 }
 
 /// Runs one operation of a job. Another way to run a job is another arm here.

@@ -377,3 +377,87 @@ test("a workflow that an administrator starts on an open PR pushes and posts lik
   assert.equal(api.github.reviews[0].commit_id, api.head("feature"));
   await api.quiet(2);
 });
+
+test("a fix finds an error in the middle of a long output, and its prompt stays short", async (t) => {
+  let seen;
+  const reason = "not ok 29 The invoice has no total";
+  const count = (n) =>
+    `awk 'BEGIN { for (i = 0; i < ${n}; i++) print "ok " i }'`;
+  const script = `${count(30000)}; echo "${reason}"; ${count(30000)}; exit 10`;
+  const api = await start(
+    t,
+    [
+      { ...check(script), yes: null, no: "fix" },
+      fix({ yes: "review" }),
+      {
+        id: "review",
+        name: "Review",
+        type: "read",
+      },
+    ],
+    {
+      agent: (turn) => {
+        const folder = turn.prompt.match(/names are in (\S+)\.\n/)?.[1];
+        const data = JSON.parse(turn.prompt.slice(turn.prompt.indexOf("\n")));
+        if (turn.system.includes("Task: Fix it")) {
+          if (turn.out === undefined) {
+            seen = { folder, data, size: turn.prompt.length };
+            const { file } = data.untrustedStepOutputs[0];
+            return {
+              run: `grep -n "not ok" ${folder}/${file}; grep -c "" ${folder}/${data.pullRequest.diffFile}; git status --short; echo "$MERGEYARD_JOB"`,
+            };
+          }
+          if (!seen.out) {
+            seen.out = turn.out.trim().split("\n");
+            return { run: publish({ system: turn.system }).run };
+          }
+          return { say: "Fixed the total. " + "It took a while. ".repeat(400) };
+        }
+        if (turn.out === undefined) {
+          seen.review = data;
+          return { run: `cat ${folder}/${data.otherSteps[1].file}` };
+        }
+        seen.summary = turn.out;
+        return answer(true);
+      },
+    },
+  );
+  const files = Array.from({ length: 120 }, (_, i) => ({
+    filename: `src/${i}.txt`,
+    status: "modified",
+    patch: i ? "+" + i : "+" + "x".repeat(40000),
+  }));
+  api.github.open("feature", "main", { files });
+  const [, , checked] = await api.done(3);
+  assert.equal(checked.answer, 0);
+  // The run page shows the end of the output. The agent can read all of it.
+  assert.ok(checked.result.length < 140000);
+  assert.ok(!checked.result.includes(reason));
+  const [failed] = seen.data.untrustedStepOutputs;
+  assert.equal(failed.name, "Check");
+  assert.equal(failed.script, script);
+  assert.equal(failed.truncated, true);
+  assert.ok(!failed.text.includes(reason));
+  assert.equal(seen.out[0], "30001:" + reason);
+  // Every changed file is named, and the one big patch is in a file.
+  const { diff } = seen.data.pullRequest;
+  assert.equal(diff.length, 120);
+  assert.equal(diff[0].patch, "[too long for here, see diffFile]");
+  assert.equal(diff[119].patch, "+119");
+  assert.equal(seen.out[1], "360");
+  // The files are in the job's folder, where no commit picks them up.
+  assert.equal(seen.out.length, 3);
+  assert.equal(seen.folder, seen.out[2] + "/given");
+  assert.ok(seen.size < 25000, "The prompt has " + seen.size + " characters");
+  // The review only learns that these steps ran, and can open what they left.
+  assert.deepEqual(seen.review.untrustedStepOutputs, []);
+  assert.deepEqual(
+    seen.review.otherSteps.map((s) => [s.name, s.answer]),
+    [
+      ["Check", false],
+      ["Fix", true],
+    ],
+  );
+  assert.ok(seen.summary.length > 6000);
+  assert.match(seen.summary, /Pushed \w{7} to /);
+});

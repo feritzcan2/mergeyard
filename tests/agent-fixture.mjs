@@ -166,8 +166,11 @@ export async function agents(
       const pr = github.pulls.find((p) => p.number === Number(number));
       if (!pr) return;
       if (!rest) return { data: show(pr) };
-      if (rest === "/files")
-        return { data: [{ filename: "note.txt", patch: "+new" }] };
+      if (rest === "/files") {
+        const files = pr.files ?? [{ filename: "note.txt", patch: "+new" }];
+        const end = Number(query.get("page") ?? 1) * 100;
+        return { data: files.slice(end - 100, end) };
+      }
       if (rest === "/commits") {
         const list = inOrigin(
           "rev-list",

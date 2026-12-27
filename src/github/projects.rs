@@ -56,8 +56,9 @@ impl Access {
 type Tried = Vec<Option<String>>;
 /// Kept in memory only, like the other checks.
 static RESULTS: LazyLock<Mutex<HashMap<String, (Tried, Value)>>> = LazyLock::new(Default::default);
-/// The user behind the default token.
-static LOGIN: LazyLock<Mutex<Option<(String, String)>>> = LazyLock::new(Default::default);
+/// The user behind the default token: the token, the name and GitHub's number.
+type Login = (String, String, Option<u64>);
+static LOGIN: LazyLock<Mutex<Option<Login>>> = LazyLock::new(Default::default);
 
 fn default_token() -> Option<String> {
     setting(super::READ).or_else(|| setting(super::WRITE))
@@ -94,8 +95,8 @@ fn tried(all: &[Account], repo: &str, complete: bool) -> Tried {
         None => usual(),
     }
 }
-pub(crate) fn remember(token: &str, login: &str) {
-    *LOGIN.lock().unwrap() = Some((token.to_owned(), login.to_owned()));
+pub(crate) fn remember(token: &str, login: &str, user: Option<u64>) {
+    *LOGIN.lock().unwrap() = Some((token.to_owned(), login.to_owned(), user));
 }
 /// Whether a result is about the values that are saved now.
 fn current(all: &[Account], repo: &str, (keys, result): &(Tried, Value)) -> bool {
@@ -111,8 +112,9 @@ pub fn summary() -> Value {
         .map(|(repo, (_, result))| (repo.clone(), result.clone()))
         .collect();
     let login = LOGIN.lock().unwrap().clone();
-    let login = login.filter(|(token, _)| default_token().as_ref() == Some(token));
-    json!({"login":login.map(|(_, login)| login),"projects":projects})
+    let login = login.filter(|(token, ..)| default_token().as_ref() == Some(token));
+    let (login, user) = login.map_or((None, None), |(_, login, user)| (Some(login), user));
+    json!({"login":login,"user":user,"projects":projects})
 }
 
 struct Look<'a> {
@@ -240,7 +242,7 @@ pub async fn check(State(app): State<App>, Json(input): Json<Check>) -> Result<S
         if let Ok((200, _, body)) = check::reply("GitHub", request).await
             && let Some(login) = check::name(&body["login"])
         {
-            remember(&token, &login);
+            remember(&token, &login, body["id"].as_u64());
         }
     }
     let (client, all) = (&client, &all);

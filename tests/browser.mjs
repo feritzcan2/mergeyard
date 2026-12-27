@@ -52,7 +52,7 @@ test("browser — pair, trial, access problem and successful retry", async (t) =
     .getByRole("heading", { name: "Set up your first project" })
     .waitFor();
   assert.equal(
-    await page.getByRole("button", { name: "Try a review" }).count(),
+    await page.getByRole("button", { name: "Test a review" }).count(),
     0,
   );
   await page.evaluate(() =>
@@ -62,19 +62,19 @@ test("browser — pair, trial, access problem and successful retry", async (t) =
       body: JSON.stringify({ repo: "org/repo" }),
     }),
   );
-  await page.getByRole("button", { name: "Try a review" }).first().click();
+  await page.getByRole("button", { name: "Test a review" }).first().click();
   await page.getByLabel("GitHub repository").selectOption("org/repo");
   await page.getByLabel("Pull request number").fill("808");
-  await page.getByRole("button", { name: "Start trial" }).click();
+  await page.getByRole("button", { name: "Start test" }).click();
   await page.getByText("Blocked").first().waitFor();
   await page.getByRole("button", { name: /Needs attention/ }).click();
   await page.getByText(/API Error: 401/).waitFor();
   fail = false;
-  await page.getByRole("button", { name: "Try again" }).click();
-  await page.getByRole("button", { name: "Start trial" }).click();
+  await page.getByRole("button", { name: "Test again" }).click();
+  await page.getByRole("button", { name: "Start test" }).click();
   await page.getByText("Review passed.").waitFor();
   await page.screenshot({ path: "target/review.png" });
-  await page.getByRole("button", { name: "Projects", exact: true }).click();
+  await page.getByRole("button", { name: "Settings", exact: true }).click();
   const place = page.getByLabel("Computer for org/repo");
   assert.equal(await place.inputValue(), "desk");
   await page.screenshot({ path: "target/projects.png" });
@@ -108,9 +108,8 @@ test("browser — pair, trial, access problem and successful retry", async (t) =
     0,
   );
   for (const [group, pages] of [
-    ["Workspace", ["Runs", "Needs attention", "Workflow", "Projects"]],
-    ["Integrations", ["GitHub", "Slack"]],
-    ["Administration", ["Agents", "Members", "Computers", "Health"]],
+    ["Project", ["Runs", "Needs attention", "Workflow", "Settings"]],
+    ["Server", ["Agents", "GitHub", "Slack", "Computers", "Members", "Health"]],
   ]) {
     const actual = await page
       .getByRole("navigation", { name: group })
@@ -121,11 +120,11 @@ test("browser — pair, trial, access problem and successful retry", async (t) =
       pages,
     );
   }
-  await page.getByRole("button", { name: "Projects", exact: true }).click();
+  await page.getByRole("button", { name: "Health", exact: true }).click();
   // Work starts on the page that lists it.
   assert.equal(
     await page
-      .getByRole("button", { name: /Ask an agent|Try a review/ })
+      .getByRole("button", { name: /Ask an agent|Test a review/ })
       .count(),
     0,
   );
@@ -190,7 +189,7 @@ test("browser — pair, trial, access problem and successful retry", async (t) =
   assert.equal(
     await viewer
       .getByRole("button", {
-        name: /Requests|Members|Try a review|Cancel|Try again|Notify me/,
+        name: /Requests|Members|Test |Cancel|Retry|Notify me/,
       })
       .count(),
     0,
@@ -236,7 +235,7 @@ test("P21 — review three held results together and navigate only their own cha
   await page.goto(origin);
   await page
     .locator("aside")
-    .getByRole("button", { name: /^Runs\s*3$/ })
+    .getByRole("button", { name: /^Needs attention\s*3$/ })
     .waitFor();
   await page.waitForFunction(() => /^\(\d+\) MergeYard$/.test(document.title));
   // The one that waits longest comes first.
@@ -435,7 +434,7 @@ test("P22D · design, refine, approve and inspect a workflow through the scoped 
   assert.equal(
     await page
       .getByRole("button", {
-        name: /^Add step|^Add saved step|^Save workflow|^Remove step|^Try this step|^Try a review/,
+        name: /^Add step|^Add saved step|^Save workflow|^Remove step|^Test this step|^Test a review/,
       })
       .count(),
     0,
@@ -894,7 +893,7 @@ test("Workflow map · separate triggers, live attempts and assistant-only change
   const draft = opened.getByText("Draft PR");
   assert.match(
     await draft.getAttribute("title"),
-    /open one draft pull request to the PR's own branch, where the work started\..* A trial of the step .* dry run/,
+    /open one draft pull request to the PR's own branch, where the work started\..* A test of the step .* dry run/,
   );
   assert.match(
     await opened.getByText("Posts nothing").getAttribute("title"),

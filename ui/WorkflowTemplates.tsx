@@ -168,8 +168,8 @@ export function WorkflowTemplates({ project, graph, agents, library }: Props) {
       ))}
       <small>
         {project.enabled == null
-          ? "Saving starts automation: new commits and requests run this workflow. To start it later, choose Manual under Projects first."
-          : "Saving starts nothing. This project is manual until you start automation under Projects."}{" "}
+          ? "Saving starts automation: new commits and requests run this workflow. To start it later, choose Manual under Settings first."
+          : "Saving starts nothing. This project is manual until you start automation under Settings."}{" "}
         Ask Assistant to change any step later.
       </small>
       <div className="buttons">

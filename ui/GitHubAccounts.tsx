@@ -1,17 +1,48 @@
-import { useId, useRef, useState } from "react";
+import { useId, useRef, useState, type ReactNode } from "react";
 import type { Snapshot } from "./app";
+import { ConnectWays } from "./ConnectWays";
 import type { Check, Status } from "./ServerConnections";
 
 export type GitHubAccount = {
   id: string;
   name: string;
   login: string;
+  /** GitHub's number of the user. */
+  user: number;
   /** It has a publication token. */
   writes: boolean;
   /** The projects that work as this account. */
   repos: string[];
   checks: { read?: Check; publish?: Check };
 };
+
+/** GitHub shows people in a circle and apps in a square. So does this. */
+export function Avatar({
+  name,
+  user,
+  app,
+}: {
+  name: string;
+  user?: number | null;
+  app?: number;
+}) {
+  const path = app ? "in/" + app : user ? "u/" + user : "";
+  // The picture is not there offline. The letter then stays.
+  const [failed, setFailed] = useState("");
+  return (
+    <span className={"avatar" + (app ? " square" : "")} aria-hidden="true">
+      {path && failed !== path ? (
+        <img
+          alt=""
+          src={"https://avatars.githubusercontent.com/" + path + "?s=64"}
+          onError={() => setFailed(path)}
+        />
+      ) : (
+        name[0]
+      )}
+    </span>
+  );
+}
 
 /** What the tokens of one account do, on one line while all is well. */
 export function tokenStatus(
@@ -22,12 +53,8 @@ export function tokenStatus(
   const checks = writes ? [read, publish] : [read];
   const bad = checks.filter((c) => c && c.state !== "ok");
   if (bad.length) return bad.map((c) => ({ text: c!.detail, tone: "warn" }));
-  if (checks.some((c) => !c)) return [{ text: "Saved, not checked" }];
-  return [
-    writes
-      ? { text: "Can read and publish", tone: "ok" }
-      : { text: "Can read · No publication token", tone: "ok" },
-  ];
+  if (checks.some((c) => !c)) return [{ text: "Not checked yet" }];
+  return [{ text: writes ? "Reads and writes" : "Reads only" }];
 }
 
 /** One added GitHub account, or the form that adds another one. */
@@ -37,6 +64,8 @@ export function AccountRow({
   refresh,
   signedOut,
   closed,
+  ways = false,
+  children,
 }: {
   account?: GitHubAccount;
   projects: Snapshot["projects"];
@@ -44,6 +73,9 @@ export function AccountRow({
   signedOut: () => void;
   /** Only the form for a new account goes away with its row. */
   closed?: () => void;
+  /** Offers a GitHub App as well as tokens. */
+  ways?: boolean;
+  children?: ReactNode;
 }) {
   const id = useId();
   const opener = useRef<HTMLButtonElement>(null);
@@ -114,6 +146,132 @@ export function AccountRow({
     });
   }
 
+  const form = (
+    <form
+      id={id}
+      className="connForm"
+      aria-label={title}
+      onSubmit={(e) => {
+        e.preventDefault();
+        if (!busy) submit(e.currentTarget);
+      }}
+    >
+      <div className="connField">
+        <label htmlFor={id + "read"}>Read-only token</label>
+        <input
+          id={id + "read"}
+          name="read"
+          type="password"
+          autoComplete="off"
+          spellCheck={false}
+          autoFocus={!ways}
+          required={!account}
+          placeholder={account && "Saved. Enter a new value to replace it"}
+          aria-describedby={id + "read-hint"}
+        />
+        <p id={id + "read-hint"}>
+          Fine-grained token with read access to Contents and Pull requests. Add
+          Deployments if a workflow checks them. Create it at{" "}
+          <code>https://github.com/settings/personal-access-tokens</code>
+        </p>
+      </div>
+      <div className="connField">
+        <label htmlFor={id + "write"}>Publication token (optional)</label>
+        <input
+          id={id + "write"}
+          name="write"
+          type="password"
+          autoComplete="off"
+          spellCheck={false}
+          placeholder={
+            account?.writes
+              ? "Saved. Enter a new value to replace it"
+              : undefined
+          }
+          aria-describedby={id + "write-hint"}
+        />
+        <p id={id + "write-hint"}>
+          Separate token of the same account with write access to Contents and
+          Pull requests. Agents of its projects with automation on receive it
+          and can use all that it allows.
+        </p>
+      </div>
+      {(account || taken) && (
+        <div className="connField">
+          <label htmlFor={id + "name"}>Name</label>
+          <input
+            id={id + "name"}
+            name="name"
+            maxLength={80}
+            autoComplete="off"
+            defaultValue={account?.name}
+          />
+        </div>
+      )}
+      {error && <p role="alert">{error}</p>}
+      {removing && account ? (
+        <div className="connRemove" role="group" aria-label="Confirm">
+          <p role="status">
+            MergeYard deletes its tokens here.{" "}
+            {used.length > 0 &&
+              used.join(", ") +
+                (used.length === 1 ? " then uses" : " then use") +
+                " the default account."}
+          </p>
+          <div className="connButtons">
+            <button
+              type="button"
+              disabled={busy}
+              onClick={() => void post("/remove", { id: account.id })}
+            >
+              Remove account
+            </button>
+            <button
+              type="button"
+              autoFocus
+              disabled={busy}
+              onClick={() => setRemoving(false)}
+            >
+              Keep
+            </button>
+          </div>
+        </div>
+      ) : (
+        <div className="connButtons">
+          <button className="primary" disabled={busy}>
+            {busy ? "Checking…" : account ? "Save" : "Add account"}
+          </button>
+          {account && (
+            <button type="button" disabled={busy} onClick={close}>
+              Cancel
+            </button>
+          )}
+          <span />
+          {account?.writes && (
+            <button
+              type="button"
+              disabled={busy}
+              onClick={() => void save({ write: "" })}
+            >
+              Remove publication token
+            </button>
+          )}
+          {account && (
+            <button
+              type="button"
+              disabled={busy}
+              onClick={() => {
+                setError("");
+                setRemoving(true);
+              }}
+            >
+              Remove account…
+            </button>
+          )}
+        </div>
+      )}
+    </form>
+  );
   return (
     <li
       aria-busy={busy}
@@ -124,11 +282,16 @@ export function AccountRow({
         }
       }}
     >
+      {account ? (
+        <Avatar name={account.name} user={account.user} />
+      ) : (
+        <span className="avatar vacant" aria-hidden="true" />
+      )}
       <div className="subsText">
         <h3>
           {title}
           {account && account.login !== account.name && (
-            <span> · {account.login}</span>
+            <span> {account.login}</span>
           )}
         </h3>
         {account ? (
@@ -144,10 +307,21 @@ export function AccountRow({
             ))}
           </div>
         ) : (
-          <p>The tokens decide which account this is.</p>
+          <p>
+            {ways
+              ? "Choose who MergeYard should be."
+              : "GitHub tells from the token whose account it is."}
+          </p>
         )}
         {!open && error && <p role="alert">{error}</p>}
       </div>
+      {!account && (
+        <div className="subsActions">
+          <button autoFocus={ways} disabled={busy} onClick={close}>
+            Cancel
+          </button>
+        </div>
+      )}
       {account && (
         <div className="subsActions">
           <button
@@ -166,130 +340,13 @@ export function AccountRow({
           </button>
         </div>
       )}
-      {open && (
-        <form
-          id={id}
-          className="connForm"
-          aria-label={title}
-          onSubmit={(e) => {
-            e.preventDefault();
-            if (!busy) submit(e.currentTarget);
-          }}
-        >
-          <div className="connField">
-            <label htmlFor={id + "read"}>Read-only token</label>
-            <input
-              id={id + "read"}
-              name="read"
-              type="password"
-              autoComplete="off"
-              spellCheck={false}
-              autoFocus
-              required={!account}
-              placeholder={account && "Saved. Enter a new value to replace it"}
-              aria-describedby={id + "read-hint"}
-            />
-            <p id={id + "read-hint"}>
-              Fine-grained token with read access to Contents and Pull requests.
-              Add Deployments if a workflow checks them. Create it at{" "}
-              <code>https://github.com/settings/personal-access-tokens</code>
-            </p>
-          </div>
-          <div className="connField">
-            <label htmlFor={id + "write"}>Publication token (optional)</label>
-            <input
-              id={id + "write"}
-              name="write"
-              type="password"
-              autoComplete="off"
-              spellCheck={false}
-              placeholder={
-                account?.writes
-                  ? "Saved. Enter a new value to replace it"
-                  : undefined
-              }
-              aria-describedby={id + "write-hint"}
-            />
-            <p id={id + "write-hint"}>
-              Separate token of the same account with write access to Contents
-              and Pull requests. Agents of its projects with automation on
-              receive it and can use all that it allows.
-            </p>
-          </div>
-          {(account || taken) && (
-            <div className="connField">
-              <label htmlFor={id + "name"}>Name</label>
-              <input
-                id={id + "name"}
-                name="name"
-                maxLength={80}
-                autoComplete="off"
-                defaultValue={account?.name}
-              />
-            </div>
-          )}
-          {error && <p role="alert">{error}</p>}
-          {removing && account ? (
-            <div className="connRemove" role="group" aria-label="Confirm">
-              <p role="status">
-                MergeYard deletes its tokens here.{" "}
-                {used.length > 0 &&
-                  used.join(", ") +
-                    (used.length === 1 ? " then uses" : " then use") +
-                    " the default account."}
-              </p>
-              <div className="connButtons">
-                <button
-                  type="button"
-                  disabled={busy}
-                  onClick={() => void post("/remove", { id: account.id })}
-                >
-                  Remove account
-                </button>
-                <button
-                  type="button"
-                  autoFocus
-                  disabled={busy}
-                  onClick={() => setRemoving(false)}
-                >
-                  Keep
-                </button>
-              </div>
-            </div>
-          ) : (
-            <div className="connButtons">
-              <button className="primary" disabled={busy}>
-                {busy ? "Checking…" : account ? "Save" : "Add account"}
-              </button>
-              <button type="button" disabled={busy} onClick={close}>
-                Cancel
-              </button>
-              <span />
-              {account?.writes && (
-                <button
-                  type="button"
-                  disabled={busy}
-                  onClick={() => void save({ write: "" })}
-                >
-                  Remove publication token
-                </button>
-              )}
-              {account && (
-                <button
-                  type="button"
-                  disabled={busy}
-                  onClick={() => {
-                    setError("");
-                    setRemoving(true);
-                  }}
-                >
-                  Remove account…
-                </button>
-              )}
-            </div>
-          )}
-        </form>
-      )}
+      {open &&
+        (ways ? (
+          <ConnectWays tokens={form} refresh={refresh} signedOut={signedOut} />
+        ) : (
+          form
+        ))}
+      {children}
     </li>
   );
 }

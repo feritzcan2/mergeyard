@@ -1,5 +1,6 @@
 import { useEffect, useRef, useState } from "react";
 import type { Snapshot } from "./app";
+import { runHash } from "./routes";
 import { subject } from "./RunChain";
 
 type Waiting = {
@@ -12,29 +13,35 @@ export const needsAnswer = (r: Waiting) =>
   r.state === "Trial ready" ||
   (r.state === "Awaiting approval" && (!r.manualChain || !!r.manualOwner));
 
+/** All that waits for this person: runs to answer, and work that stopped. Only
+ *  an administrator can answer. */
+export const waitsFor = ({ me, runs, problems }: Snapshot) => ({
+  answers: me.role === "admin" ? runs.filter(needsAnswer) : [],
+  problems: problems.filter((p) => !p.dismissed),
+});
+
 type News = { key: string; title: string; body: string; hash: string };
 /** All that waits for an administrator now. */
 function news(snapshot: Snapshot): News[] {
   const work = (r: { number: number; repo: string; title?: string | null }) =>
     [subject(r.number) || r.repo, r.title].filter(Boolean).join(" · ");
+  const { answers, problems } = waitsFor(snapshot);
   return [
-    ...snapshot.runs.filter(needsAnswer).map((r) => ({
+    ...answers.map((r) => ({
       key: "run " + r.id,
       title:
         (r.state === "Trial ready"
           ? "Review the first result"
           : "Your answer is needed") + (r.label ? ": " + r.label : ""),
       body: work(r),
-      hash: "#/runs/local/" + r.id,
+      hash: runHash(r.id),
     })),
-    ...snapshot.problems
-      .filter((p) => !p.dismissed)
-      .map((p) => ({
-        key: ["problem", p.repo, p.code, p.since].join(" "),
-        title: "Work needs attention" + (p.label ? ": " + p.label : ""),
-        body: work(p),
-        hash: p.run ? "#/runs/local/" + p.run : "#/problems",
-      })),
+    ...problems.map((p) => ({
+      key: ["problem", p.repo, p.code, p.since].join(" "),
+      title: "Work needs attention" + (p.label ? ": " + p.label : ""),
+      body: work(p),
+      hash: p.run ? runHash(p.run) : "#/problems",
+    })),
   ];
 }
 
@@ -67,7 +74,7 @@ export function useAttention(snapshot?: Snapshot) {
               key: "several",
               title: fresh.length + " things wait for you",
               body: "Open MergeYard to see them.",
-              hash: "#/runs",
+              hash: "#/problems",
             },
           ]
         : fresh;

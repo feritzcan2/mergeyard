@@ -2,7 +2,7 @@
 //! route to its join both complete that branch. Only the last completion
 //! schedules the join, in the same transaction as the deciding result.
 use super::{Flow, Problem, Step, StepKind, enqueue};
-use rusqlite::{Error, OptionalExtension, Transaction, params};
+use rusqlite::{Connection, Error, OptionalExtension, Transaction, params};
 use std::collections::{HashMap, HashSet};
 
 #[derive(Clone, Copy, PartialEq, Eq)]
@@ -147,6 +147,24 @@ pub(super) fn start(
     Ok(())
 }
 
+/// The parallel step whose branch ends with this run, and where it joins.
+pub(super) fn enclosing<'a>(
+    db: &Connection,
+    run: i64,
+    flow: &'a Flow,
+) -> rusqlite::Result<Option<(i64, &'a Step, &'a str)>> {
+    let found = db.query_row(
+        "SELECT p.fork,b.step FROM parallel_branches p JOIN bindings b ON b.run=p.fork WHERE p.tip=?",
+        [run], |r| Ok((r.get::<_,i64>(0)?,r.get::<_,String>(1)?))
+    ).optional()?;
+    let Some((fork, step)) = found else {
+        return Ok(None);
+    };
+    let group = flow.find(&step).ok_or(Error::InvalidQuery)?;
+    let join = group.join.as_deref().ok_or(Error::InvalidQuery)?;
+    Ok(Some((fork, group, join)))
+}
+
 pub(super) fn route(
     tx: &Transaction<'_>,
     run: i64,
@@ -154,16 +172,10 @@ pub(super) fn route(
     flow: &Flow,
     target: Option<&str>,
 ) -> rusqlite::Result<()> {
-    let enclosing = tx.query_row(
-        "SELECT p.fork,b.step FROM parallel_branches p JOIN bindings b ON b.run=p.fork WHERE p.tip=?",
-        [run], |r| Ok((r.get::<_,i64>(0)?,r.get::<_,String>(1)?))
-    ).optional()?;
-    if let Some((fork, step)) = enclosing {
-        let group = flow.find(&step).ok_or(Error::InvalidQuery)?;
-        let join = group.join.as_deref().ok_or(Error::InvalidQuery)?;
-        if target.is_none() || target == Some(join) {
-            return arrive(tx, fork, version, flow, group, join);
-        }
+    if let Some((fork, group, join)) = enclosing(tx, run, flow)?
+        && (target.is_none() || target == Some(join))
+    {
+        return arrive(tx, fork, version, flow, group, join);
     }
     if let Some(next) = target {
         enqueue(tx, run, version, flow, next, false)?;

@@ -70,7 +70,7 @@ export const marks = {
   ok: "yes",
   live: "live",
   waiting: "held",
-  bad: "no",
+  bad: "bad",
   "": "idle",
 } as const;
 /** The state in words. A received request is with the agent, or it waits. */

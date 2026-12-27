@@ -59,6 +59,7 @@ pub(super) async fn run(here: &Here, op: Op, line: Line<'_>) -> Result<Reply, St
                 }),
             }
         }
+        Op::Give { key, name, text } => give(&folder(here, &key)?, &name, &text),
         Op::Shell {
             key,
             script,
@@ -102,6 +103,22 @@ async fn open(
     clone::checkout(&here.base.join("repos"), job, repo, commit).await
 }
 
+/// Next to the source and not in it, where a commit could pick the file up.
+fn give(job: &Path, name: &str, text: &str) -> Result<Reply, String> {
+    let plain = |b: u8| b.is_ascii_alphanumeric() || matches!(b, b'-' | b'_' | b'.');
+    if name.is_empty() || name.starts_with('.') || !name.bytes().all(plain) {
+        return Err("Invalid file name".into());
+    }
+    let folder = job.join("given");
+    private(&folder)
+        .and_then(|()| fs::write(folder.join(name), text))
+        .map_err(|_| "Cannot write a file for the agent. Check the free disk space.")?;
+    Ok(Reply {
+        out: folder.display().to_string(),
+        ..Reply::default()
+    })
+}
+
 /// Claude Code keeps every conversation. The server has its own record, and the
 /// user's list of conversations should not fill up with jobs.
 async fn forget(job: &Path) {
@@ -120,7 +137,7 @@ async fn forget(job: &Path) {
     let _ = fs::remove_dir_all(home.join("projects").join(name));
 }
 
-fn remove(job: &Path) -> Result<(), String> {
+pub(super) fn remove(job: &Path) -> Result<(), String> {
     for _ in 0..5 {
         match fs::remove_dir_all(job) {
             Ok(()) => return Ok(()),
@@ -193,6 +210,9 @@ async fn terminal() -> Vec<(String, String)> {
         .map(|(k, v)| (k.to_owned(), v.to_owned()))
         .collect();
     if values.is_empty() {
+        eprintln!(
+            "The login shell did not report its environment. Jobs use the one of this program."
+        );
         values = env::vars().collect();
     }
     // The server's own settings stay out of a job.
@@ -237,6 +257,11 @@ async fn start(program: &str, job: &Path) -> (Command, Values) {
         .env("GIT_PAGER", "cat")
         .env("PAGER", "cat")
         .current_dir(job.join("source"));
+    // Without any address Git refuses to commit, and a new server has none. The
+    // user's own Git settings come first, and so does the job's account.
+    if !values.iter().any(|(key, _)| key == "EMAIL") {
+        command.env("EMAIL", "mergeyard@localhost");
+    }
     (command, values)
 }
 
@@ -262,6 +287,9 @@ async fn check(here: &Here) -> Result<Reply, String> {
     let mut missing = Vec::new();
     let mut found = Vec::new();
     let values = terminal().await;
+    if find(&values, "bash").is_none() {
+        missing.push("bash");
+    }
     for program in ["git", "claude"] {
         let Some(file) = find(&values, program) else {
             missing.push(program);
@@ -322,10 +350,15 @@ impl Drop for Group {
     }
 }
 fn end(group: u32) {
-    let _ = std::process::Command::new("/bin/kill")
-        .args(["-KILL", "--", &format!("-{group}")])
-        .stderr(Stdio::null())
-        .status();
+    use rustix::process::{Pid, Signal, kill_process_group};
+    let Some(id) = i32::try_from(group).ok().and_then(Pid::from_raw) else {
+        return;
+    };
+    match kill_process_group(id, Signal::KILL) {
+        // It ended by itself. macOS says the second while it is not collected.
+        Ok(()) | Err(rustix::io::Errno::SRCH | rustix::io::Errno::PERM) => {}
+        Err(e) => eprintln!("Cannot stop the processes of a job: {e}"),
+    }
 }
 async fn tail(mut pipe: impl AsyncRead + Unpin) -> String {
     let mut kept = Vec::new();
@@ -529,7 +562,21 @@ async fn claude(
 
 #[cfg(test)]
 mod tests {
-    use super::signed_out;
+    use super::{give, signed_out};
+
+    #[test]
+    fn a_given_text_stays_whole_and_outside_the_source() {
+        let job = std::env::temp_dir().join(format!("mergeyard-give-{}", uuid::Uuid::new_v4()));
+        let text = "a line\n".repeat(200_000);
+        let folder = give(&job, "result-68.txt", &text).unwrap().out;
+        assert_eq!(folder, job.join("given").display().to_string());
+        let file = job.join("given/result-68.txt");
+        assert_eq!(std::fs::read_to_string(file).unwrap(), text);
+        for name in ["", ".git", "../source/a", "a/b", "a b"] {
+            assert!(give(&job, name, "").is_err(), "{name}");
+        }
+        std::fs::remove_dir_all(job).unwrap();
+    }
 
     #[test]
     fn only_a_refused_sign_in_asks_for_one() {

@@ -119,8 +119,8 @@ test("P25 · held data survives restart, typed checks and selected inputs use th
   ).json();
   assert.equal(brief.system, api.calls[2].system);
   assert.deepEqual(
-    brief.inputs.map(({ name, stepType, ...sent }) => [name, stepType, sent]),
-    [["summary", "read", input[0]]],
+    brief.inputs.map(({ stepType, ...sent }) => [stepType, sent]),
+    [["read", input[0]]],
   );
   assert.deepEqual([brief.branch, brief.target], ["feature/invoices", "main"]);
   // A run from before the branches were kept asks GitHub once and keeps them.

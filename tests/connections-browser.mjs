@@ -14,6 +14,10 @@ test("Connections — forms open in place and removals explain their effect", as
     viewport: { width: 1280, height: 900 },
   });
   page.setDefaultTimeout(5000);
+  // No test loads a picture from GitHub. The letter takes its place.
+  await page.route("https://avatars.githubusercontent.com/**", (r) =>
+    r.abort(),
+  );
   const issues = [];
   page.on("pageerror", (error) => issues.push(error.message));
   page.on("dialog", (dialog) => {
@@ -24,7 +28,10 @@ test("Connections — forms open in place and removals explain their effect", as
   await page.goto(api.origin);
   await page.getByLabel("Pairing code").fill(api.code);
   await button("Connect").click();
-  const github = page.getByRole("region", { name: "Accounts", exact: true });
+  const github = page.getByRole("region", {
+    name: "GitHub accounts",
+    exact: true,
+  });
   const row = (name) =>
     page.getByRole("listitem").filter({
       has: page.getByRole("heading", { name, exact: true }),
@@ -42,6 +49,7 @@ test("Connections — forms open in place and removals explain their effect", as
   // GitHub has a page of its own, which starts with the open form.
   await button("GitHub").click();
   mock.revoked = true;
+  await page.getByRole("radio", { name: "Access tokens" }).check();
   await page.getByLabel("Read-only token").fill("bad");
   await save("GitHub");
   await row("GitHub").getByRole("alert").waitFor();
@@ -55,16 +63,16 @@ test("Connections — forms open in place and removals explain their effect", as
   await page.getByText("Could not reach GitHub").waitFor();
   assert(!(await stored()).includes("MERGEYARD_GITHUB_TOKEN"));
   await button("Save without checking").click();
-  await page.getByText("Saved, not checked", { exact: true }).waitFor();
+  await page.getByText(/^Not checked yet/).waitFor();
   mock.down = false;
-  await button("Check · Default account").click();
-  await page.getByText("Can read and publish").waitFor();
+  await button("Check again").click();
+  await page.getByText(/^Reads and writes/).waitFor();
   mock.revoked = true;
-  await button("Check · octo").click();
+  await button("Check again").click();
   await page.getByText(/GitHub rejected the read-only token/).waitFor();
   mock.revoked = false;
-  await button("Check · octo").click();
-  await page.getByText("Can read and publish").waitFor();
+  await button("Check again").click();
+  await page.getByText(/^Reads and writes/).waitFor();
   await page.screenshot({ path: "target/github.png" });
   await button("Manage · octo").click();
   await button("Remove publication token…").click();
@@ -79,7 +87,7 @@ test("Connections — forms open in place and removals explain their effect", as
   });
   await button("Remove publication token…").click();
   await button("Remove publication token").click();
-  await page.getByText("Can read · No publication token").waitFor();
+  await page.getByText(/^Reads only/).waitFor();
   const left = await stored();
   assert(left.includes("MERGEYARD_GITHUB_TOKEN"));
   assert(!left.includes("MERGEYARD_GITHUB_WRITE_TOKEN"));

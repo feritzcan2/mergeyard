@@ -21,6 +21,10 @@ test("GitHub App — created in another tab, noticed on return, usable in the pr
   });
   const page = await context.newPage();
   page.setDefaultTimeout(5000);
+  // No test loads a picture from GitHub. The letter takes its place.
+  await page.route("https://avatars.githubusercontent.com/**", (r) =>
+    r.abort(),
+  );
   const issues = [];
   page.on("pageerror", (error) => issues.push(error.message));
   const button = (name) => page.getByRole("button", { name, exact: true });
@@ -30,7 +34,12 @@ test("GitHub App — created in another tab, noticed on return, usable in the pr
   await button("Connect").click();
   await button("GitHub").click();
   const organization = page.getByLabel("GitHub organization (optional)");
-  // The page opens the form while nothing is connected, but keeps the focus.
+  // Nothing is open before a way is chosen, and the choice keeps the focus.
+  const way = page.getByRole("radio", { name: "GitHub App" });
+  await way.waitFor();
+  assert.equal(await organization.count(), 0);
+  await page.screenshot({ path: "target/github-app-ways.png" });
+  await way.check();
   await organization.waitFor();
   assert(await organization.evaluate((e) => e !== document.activeElement));
   await page.screenshot({ path: "target/github-app-start.png" });
@@ -67,21 +76,24 @@ test("GitHub App — created in another tab, noticed on return, usable in the pr
     return res.json().catch(() => null);
   };
   const row = (repo) =>
-    page.getByRole("listitem").filter({
-      has: page.getByLabel("GitHub account for " + repo, { exact: true }),
+    page.locator(".branches li").filter({
+      has: page.locator(`a[href*="${encodeURIComponent(repo)}"]`),
     });
   await post("projects", { repo: "org/repo" });
-  await row("org/repo").getByText("No access to this repository").waitFor();
+  await row("org/repo").getByText("Can’t open this repository").waitFor();
   await page.getByText(/^Not installed yet/).waitFor();
   await page.screenshot({ path: "target/github-app-created.png" });
   github.installed = ["org/repo", "org/tools"];
   await page.evaluate(() => window.dispatchEvent(new Event("focus")));
-  await page.getByText(/^Installed for org · Checked/).waitFor();
+  await page.getByText("Installed for org", { exact: true }).waitFor();
   await link("Change repositories").waitFor();
   await row("org/repo").getByText("Ready").waitFor();
   await page.screenshot({ path: "target/github-app-installed.png" });
   await page.setViewportSize({ width: 390, height: 820 });
-  const region = page.getByRole("region", { name: "Accounts", exact: true });
+  const region = page.getByRole("region", {
+    name: "GitHub accounts",
+    exact: true,
+  });
   assert(await region.evaluate((e) => e.scrollWidth <= e.clientWidth));
   await page.screenshot({ path: "target/github-app-390.png", fullPage: true });
   await page.setViewportSize({ width: 1280, height: 900 });
@@ -105,18 +117,13 @@ test("GitHub App — created in another tab, noticed on return, usable in the pr
   for (const repo of repos.slice(1)) await post("projects", { repo });
   await post("github-projects", { repos, account: id });
   await page.goto(api.origin + "/#/github");
-  await row("org/repo").getByText("Use MergeYard <org>").waitFor();
-  await row("home/a").getByText("Use octo").waitFor();
-  const first = (repo) => row(repo).locator("option").first().textContent();
-  assert.equal(await first("org/repo"), "MergeYard <org> · Default");
-  assert.equal(await first("home/a"), "octo · Default");
-  await page.getByText("octo can do more in home/a, home/b.").waitFor();
-  await page
-    .getByText("MergeYard <org> can do more in org/repo, org/tools.")
-    .waitFor();
+  await button("Move both to MergeYard <org>").waitFor();
+  await button("Move both to octo").waitFor();
+  const choices = (repo) => row(repo).locator("option").allTextContents();
+  assert.deepEqual(await choices("org/repo"), ["Move to…", "MergeYard <org>"]);
+  assert.deepEqual(await choices("home/a"), ["Move to…", "octo"]);
   await page.screenshot({ path: "target/github-app-offers.png" });
-  for (const name of ["org/repo", "org/tools"])
-    await row(name).getByRole("button").click();
+  await button("Move both to MergeYard <org>").click();
   await row("org/tools").getByText("Ready").waitFor();
   await post("github-accounts/remove", { id });
   await post("connections", { key: "MERGEYARD_GITHUB_TOKEN", value: null });
@@ -125,7 +132,7 @@ test("GitHub App — created in another tab, noticed on return, usable in the pr
   await page.getByText("MergeYard deletes the app’s key here.").waitFor();
   await page.screenshot({ path: "target/github-app-remove.png" });
   await button("Remove GitHub App").click();
-  await organization.waitFor();
+  await way.waitFor();
   await page.getByText("Not connected · Public repositories only").waitFor();
   assert.deepEqual(issues, []);
 });

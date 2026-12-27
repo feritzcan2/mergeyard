@@ -95,7 +95,7 @@ pub(super) async fn checkout(
             return Err(format!("GitHub no longer has commit {commit}."));
         }
         return Err(format!(
-            "Git on this computer cannot read {repo}. Give MergeYard access under Integrations → GitHub, run “gh auth login” there with an account that has access, or check its network. {}",
+            "Git on this computer cannot read {repo}. Give MergeYard access under Server → GitHub, run “gh auth login” there with an account that has access, or check its network. {}",
             fetched.out.trim()
         ));
     }

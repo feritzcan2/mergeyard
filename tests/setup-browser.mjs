@@ -53,7 +53,9 @@ test("Setup — the first visit starts in the wizard and ends with a connected c
 
   // GitHub can be connected in place. Its repositories then appear.
   await button("Connect · GitHub").click();
+  await page.getByRole("radio", { name: "Access tokens" }).check();
   await page.getByLabel("Read-only token").fill("github-token");
+  await page.screenshot({ path: "target/setup-github.png" });
   await button("Save and check").click();
   const search = page.getByLabel("Git repository");
   await page.getByRole("radio", { name: /acme\/payments/ }).waitFor();
@@ -112,10 +114,23 @@ test("Setup — the first visit starts in the wizard and ends with a connected c
   await button("Save agent").click();
   await page.getByText("Claude Code · Fable · Extra high reasoning").waitFor();
   await page.screenshot({ path: "target/setup-ready.png" });
-  await button("Open project").click();
+  // The next step is the workflow, with templates to start from.
+  await button("Create workflow").click();
+  await heading("No workflow yet").waitFor();
+  assert.match(page.url(), /projects\/acme%2Fpayments\/workflow$/);
+  await page.screenshot({ path: "target/setup-workflow.png" });
+  await button("Close assistant").click();
+  await page.goBack();
+  await button("Project settings").click();
   await heading("Payments").waitFor();
   await page.getByText("acme/payments", { exact: true }).first().waitFor();
   await page.screenshot({ path: "target/setup-opened.png" });
+  // The new project is the chosen one, also when MergeYard is opened again.
+  await button("Switch project: acme/payments").waitFor();
+  await page.goto("about:blank");
+  await page.goto(api.origin);
+  await heading("Payments / Runs").waitFor();
+  assert.match(page.url(), /#\/runs\?project=acme%2Fpayments$/);
 
   // New agents follow it, and it can be changed later.
   await button("Agents").click();
@@ -159,7 +174,7 @@ test("Setup — the first visit starts in the wizard and ends with a connected c
   await page.screenshot({ path: "target/computers.png" });
   program.kill();
   await list.getByText(/^Offline/).waitFor();
-  await button("Projects").click();
+  await button("Settings").click();
   await page.getByText(/^Work waits until MergeYard runs again/).waitFor();
   program = start("connect");
   await page.getByText(/^Work waits until/).waitFor({ state: "detached" });
@@ -172,7 +187,7 @@ test("Setup — the first visit starts in the wizard and ends with a connected c
   await list.getByRole("button", { name: /^Remove/ }).click();
   await list.getByText("No computer is connected yet.").waitFor();
   if (program.exitCode === null) await once(program, "exit");
-  assert.equal(program.exitCode, 1);
+  assert.equal(program.exitCode, 78);
 });
 
 test("Setup — later projects use the same wizard, and it can be left", async (t) => {
@@ -187,8 +202,11 @@ test("Setup — later projects use the same wizard, and it can be left", async (
       body: JSON.stringify({ repo: "acme/lib-1" }),
     }),
   );
-  await button("Projects").click();
-  await button("Add project").click();
+  const add = async () => {
+    await page.getByRole("button", { name: /^Switch project/ }).click();
+    await page.getByRole("menuitem", { name: "Add project…" }).click();
+  };
+  await add();
   await heading("Add a project").waitFor();
   assert.match(page.url(), /#\/setup$/);
   const used = page.getByRole("radio", { name: /acme\/payments/ });
@@ -204,6 +222,39 @@ test("Setup — later projects use the same wizard, and it can be left", async (
   await fits();
   await page.screenshot({ path: "target/setup-add-390.png" });
   await button("Cancel").click();
-  await heading("acme/lib-1").waitFor();
+  await page.getByRole("heading", { name: / \/ Runs$/ }).waitFor();
   assert.equal(api.sql("SELECT count(*) FROM projects"), "2");
+
+  // Whoever goes on before an answer arrives stays where they went.
+  await page.setViewportSize({ width: 1280, height: 860 });
+  const during = async (path, work) => {
+    let answer;
+    const held = new Promise((done) => (answer = done));
+    await page.route("**/api/v1/" + path, async (route) => {
+      await held;
+      await route.continue();
+    });
+    const sent = page.waitForRequest("**/api/v1/" + path);
+    await work();
+    await sent;
+    await button("Agents").click();
+    await heading("Agents").first().waitFor();
+    const updated = page.waitForResponse(/\/api\/v1\/(updates|snapshot)/);
+    answer();
+    await page.waitForResponse("**/api/v1/" + path);
+    await updated;
+    await button("Agents").and(page.locator(":enabled")).waitFor();
+    assert.match(page.url(), /#\/agents/);
+    assert.equal(await page.locator("header h2").innerText(), "Agents");
+  };
+  await page.goto(api.origin + "/#/setup?project=acme%2Flib-1");
+  await button("Do this later").click();
+  await during("agents/default", () => button("Save agent").click());
+  await add();
+  await during("projects/setup", async () => {
+    await page.getByLabel("Project name").fill("Later");
+    await page.getByLabel("Git repository").fill("acme/later");
+    await button("Create project").click();
+  });
+  assert.equal(api.sql("SELECT count(*) FROM projects"), "3");
 });

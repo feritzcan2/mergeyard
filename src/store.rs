@@ -160,7 +160,7 @@ impl Store {
             CHECK ((run=root)=(accounts IS NOT NULL)));
           CREATE INDEX IF NOT EXISTS manual_root ON manual_chains(root);
           CREATE TRIGGER IF NOT EXISTS cancel_manual_chains AFTER UPDATE OF revoked ON devices WHEN NEW.revoked IS NOT NULL BEGIN
-            UPDATE runs SET state='Cancelled',updated=unixepoch(),result='The device that started this trial lost access.'
+            UPDATE runs SET state='Cancelled',updated=unixepoch(),result='The device that started this test lost access.'
               WHERE id IN (SELECT run FROM manual_chains WHERE device=NEW.device)
                 AND state IN ('Queued','Preparing','Reviewing','Awaiting approval','Waiting','Interrupted','Blocked');
           END;
@@ -492,7 +492,7 @@ impl Store {
         if let Some(device) = &manual
             && crate::changes::verify_admin(&tx, device).is_err()
         {
-            tx.execute("UPDATE runs SET state='Interrupted',result='The device that started this trial lost access.' WHERE id=?", [job.id])?;
+            tx.execute("UPDATE runs SET state='Interrupted',result='The device that started this test lost access.' WHERE id=?", [job.id])?;
             return tx.commit();
         }
         if let Ok(decision) = &outcome {
@@ -510,7 +510,7 @@ impl Store {
                 AND EXISTS(SELECT 1 FROM bindings b JOIN workflows w ON w.repo=runs.repo AND b.workflow=w.version
                     JOIN json_each(w.body,'$.steps') s ON json_extract(s.value,'$.id')=b.step
                     WHERE b.run=?1 AND json_array_length(s.value,'$.inputs')>0)",
-                params![job.id, "Standalone trial ran without the selected previous results."])?;
+                params![job.id, "This test ran without the selected previous results."])?;
             if crate::workflow::trials::hold(&tx, job, answer)? {
                 tx.execute("UPDATE runs SET state='Trial ready' WHERE id=?", [job.id])?;
             } else {

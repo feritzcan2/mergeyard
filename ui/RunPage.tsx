@@ -5,6 +5,7 @@ import type { Run, Snapshot } from "./app";
 import { Activity } from "./Activity";
 import { EarlierResults, prints } from "./EarlierResults";
 import { Markdown } from "./Markdown";
+import { NextStep, type Next } from "./NextStep";
 import { Branch, RunBrief, useBrief } from "./RunBrief";
 import {
   Mark,
@@ -36,12 +37,14 @@ type Props = {
     body: unknown,
     done: (value: any) => void,
     conflict?: (reason: string) => void,
+    failed?: (reason: string) => void,
   ) => unknown;
   start: (repo: string, pr: string) => void;
   retryStep: (run: Run) => void;
   accept: (
     held: { id: number; sha: string | null }[],
     always?: boolean,
+    failed?: (reason: string) => void,
   ) => void;
   fail: (message: string) => void;
 };
@@ -58,16 +61,35 @@ const unfinished = [
 /** The answer to an approval step. */
 function Approval({
   busy,
+  next,
   answer,
 }: {
   busy: boolean;
-  answer: (yes: boolean, always?: boolean) => void;
+  next?: Next;
+  answer: (
+    yes: boolean,
+    always: boolean,
+    failed: (reason: string) => void,
+  ) => void;
 }) {
   const [always, setAlways] = useState(false);
+  // A long result can hide the top of the page, so it is said here.
+  const [error, fail] = useState("");
+  const give = (yes: boolean) => {
+    fail("");
+    answer(yes, yes && always, fail);
+  };
   return (
     <section className="runDecide" aria-label="Approval">
       <h2>Your answer is needed</h2>
-      <p>The workflow continues with the answer you give.</p>
+      {next === null && <p>The workflow continues with the answer you give.</p>}
+      <NextStep
+        next={next}
+        ways={[
+          ["Approve", true],
+          ["Decline", false],
+        ]}
+      />
       <label>
         <input
           type="checkbox"
@@ -79,18 +101,15 @@ function Approval({
       {always && (
         <p>
           Every later run goes on without asking anyone, until the question
-          changes. Change it back in Projects.
+          changes. Change it back in Settings.
         </p>
       )}
+      {error && <p role="alert">{error}</p>}
       <div>
-        <button
-          className="primary"
-          disabled={busy}
-          onClick={() => answer(true, always)}
-        >
+        <button className="primary" disabled={busy} onClick={() => give(true)}>
           Approve
         </button>
-        <button disabled={busy} onClick={() => answer(false)}>
+        <button disabled={busy} onClick={() => give(false)}>
           Decline
         </button>
       </div>
@@ -152,9 +171,11 @@ export function RunPage({
   const lines = run.result ? run.result.split("\n").length : 0;
   const owner = !run.manualChain || !!run.manualOwner;
   const approval = admin && owner && run.state === "Awaiting approval";
-  const cancel = () => send("runs/" + run.id + "/cancel", {}, () => {});
-  const answer = (yes: boolean, always = false) =>
-    send("runs/" + run.id + "/answer", { sha: run.sha, yes, always }, () => {});
+  const cancel = (failed?: (reason: string) => void) =>
+    send("runs/" + run.id + "/cancel", {}, () => {}, undefined, failed);
+  const active =
+    ["Preparing", "Reviewing"].includes(run.state) ||
+    (run.state === "Waiting" && run.stepType === "notify");
 
   function rerun() {
     if (!admin || run.state === "Trial ready") return null;
@@ -166,11 +187,12 @@ export function RunPage({
       return (
         <button
           disabled={busy}
+          title="Runs this step again. The workflow then goes on from here."
           onClick={() => {
             if (
               run.manualChain &&
               !confirm(
-                "Resume this trial with the original workflow? The step will check the pull request again. Nothing will be published.",
+                "Retry this step of the test with the original workflow? It will check the pull request again. Nothing will be published.",
               )
             )
               return;
@@ -179,12 +201,12 @@ export function RunPage({
               { decision: "resume" },
               () => {},
               run.manualChain
-                ? () => fail("Resume from the device that started this trial.")
+                ? () => fail("Retry from the device that started this test.")
                 : undefined,
             );
           }}
         >
-          {run.manualChain ? "Resume trial" : "Resume workflow"}
+          Retry
         </button>
       );
     if (
@@ -198,9 +220,9 @@ export function RunPage({
       (run.stepType === "parallel" && run.state === "Blocked")
     )
       return (
-        <button disabled={busy} onClick={cancel}>
+        <button disabled={busy} onClick={() => cancel()}>
           {run.manualChain
-            ? "Cancel trial"
+            ? "Cancel test"
             : run.stepType === "write" && run.state === "Preparing"
               ? "Stop agent"
               : asked
@@ -220,19 +242,19 @@ export function RunPage({
             );
           }}
         >
-          Try again
+          Retry
         </button>
       ) : null;
     // Commands without a step belong to an earlier version.
     if (run.manualChain || (!run.step && run.setup !== null)) return null;
     if (run.step)
       return canTry(run.stepType) ? (
-        <button onClick={() => retryStep(run)}>Try this step</button>
+        <button onClick={() => retryStep(run)}>Test this step</button>
       ) : null;
     if (!run.number) return null;
     return (
       <button onClick={() => start(run.repo, String(run.number))}>
-        Try again
+        Test again
       </button>
     );
   }
@@ -273,7 +295,7 @@ export function RunPage({
   if (run.scope) facts.push(["Developer scope", "v" + run.scope]);
   if (run.manualChain)
     facts.push([
-      "Trial",
+      "Test",
       "#" +
         run.manualChain +
         " · No publication" +
@@ -294,6 +316,83 @@ export function RunPage({
         )}
       </>,
     ]);
+
+  // Each part has a key, so it keeps its state where it moves on the page.
+  const question = run.question && (
+    <section key="question" className="runQuestion" aria-label="Question">
+      <h3>Question</h3>
+      <p>{run.question}</p>
+    </section>
+  );
+  const input = brief && (
+    <RunBrief
+      key={"brief" + run.id}
+      brief={brief}
+      run={run}
+      runs={runs}
+      open={open}
+    />
+  );
+  const result = (
+    <section
+      key="result"
+      className={"runOutput" + (log ? " log" : "")}
+      aria-label={asked ? "Question" : log ? "Output" : "Result"}
+    >
+      <div className="runTop">
+        <h3>{asked ? "Question" : log ? "Output" : "Result"}</h3>
+        {lines > 60 && (
+          <button
+            onClick={() => output.current?.scrollIntoView({ block: "end" })}
+          >
+            Jump to end
+          </button>
+        )}
+      </div>
+      {run.assignment === "Manual" && (
+        <p className="runNote">Based on the PR diff only. No tests were run.</p>
+      )}
+      <div ref={output}>
+        {!run.result ? (
+          <p className="runNote">
+            {!admin && ["approval", "notify"].includes(run.stepType ?? "")
+              ? "Details are visible to administrators."
+              : unfinished.includes(run.state)
+                ? "Waiting for the step…"
+                : "No result was recorded."}
+          </p>
+        ) : written ? (
+          <Markdown text={run.result} />
+        ) : (
+          <pre>{run.result}</pre>
+        )}
+      </div>
+    </section>
+  );
+  const earlier = admin && asked && (
+    <EarlierResults
+      key={"earlier" + run.id}
+      run={run}
+      runs={runs}
+      open={open}
+    />
+  );
+  const outputs = run.step && run.version !== null && run.data && (
+    <section key="outputs" className="runData" aria-label="Outputs">
+      <h3>Outputs</h3>
+      <dl>
+        {Object.entries(run.data).map(([name, value]) => (
+          <div key={name}>
+            <dt>{name}</dt>
+            <dd>{JSON.stringify(value)}</dd>
+          </div>
+        ))}
+      </dl>
+    </section>
+  );
+  const activity = admin && (
+    <Activity key={"activity" + run.id} id={run.id} active={active} />
+  );
 
   return (
     <RunFrame
@@ -363,87 +462,10 @@ export function RunPage({
       </div>
 
       <div className="runMain">
-        {run.question && (
-          <section className="runQuestion" aria-label="Question">
-            <h3>Question</h3>
-            <p>{run.question}</p>
-          </section>
-        )}
-        {brief && (
-          <RunBrief
-            key={"brief" + run.id}
-            brief={brief}
-            run={run}
-            runs={runs}
-            open={open}
-          />
-        )}
-        <section
-          className={"runOutput" + (log ? " log" : "")}
-          aria-label={asked ? "Question" : log ? "Output" : "Result"}
-        >
-          <div className="runTop">
-            <h3>{asked ? "Question" : log ? "Output" : "Result"}</h3>
-            {lines > 60 && (
-              <button
-                onClick={() => output.current?.scrollIntoView({ block: "end" })}
-              >
-                Jump to end
-              </button>
-            )}
-          </div>
-          {run.assignment === "Manual" && (
-            <p className="runNote">
-              Based on the PR diff only. No tests were run.
-            </p>
-          )}
-          <div ref={output}>
-            {!run.result ? (
-              <p className="runNote">
-                {!admin && ["approval", "notify"].includes(run.stepType ?? "")
-                  ? "Details are visible to administrators."
-                  : unfinished.includes(run.state)
-                    ? "Waiting for the step…"
-                    : "No result was recorded."}
-              </p>
-            ) : written ? (
-              <Markdown text={run.result} />
-            ) : (
-              <pre>{run.result}</pre>
-            )}
-          </div>
-        </section>
-        {admin && asked && (
-          <EarlierResults
-            key={"earlier" + run.id}
-            run={run}
-            runs={runs}
-            open={open}
-          />
-        )}
-        {run.step && run.version !== null && run.data && (
-          <section className="runData" aria-label="Outputs">
-            <h3>Outputs</h3>
-            <dl>
-              {Object.entries(run.data).map(([name, value]) => (
-                <div key={name}>
-                  <dt>{name}</dt>
-                  <dd>{JSON.stringify(value)}</dd>
-                </div>
-              ))}
-            </dl>
-          </section>
-        )}
-        {admin && (
-          <Activity
-            key={"activity" + run.id}
-            id={run.id}
-            active={
-              ["Preparing", "Reviewing"].includes(run.state) ||
-              (run.state === "Waiting" && run.stepType === "notify")
-            }
-          />
-        )}
+        {/* Live work is what people come for. Later the result leads. */}
+        {active
+          ? [question, activity, input, result, earlier, outputs]
+          : [question, input, result, earlier, outputs, activity]}
       </div>
 
       <div className="runRail">
@@ -454,13 +476,27 @@ export function RunPage({
               current={run}
               busy={busy}
               runs={runs}
+              next={brief?.next}
               accept={accept}
               open={open}
               cancel={cancel}
             />
           )}
           {approval && (
-            <Approval key={"answer" + run.id} busy={busy} answer={answer} />
+            <Approval
+              key={"answer" + run.id}
+              busy={busy}
+              next={brief?.next}
+              answer={(yes, always, failed) =>
+                send(
+                  "runs/" + run.id + "/answer",
+                  { sha: run.sha, yes, always },
+                  () => {},
+                  undefined,
+                  failed,
+                )
+              }
+            />
           )}
           <RunChain
             runs={runs.includes(run) ? runs : [...runs, run]}

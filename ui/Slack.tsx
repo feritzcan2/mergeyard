@@ -134,71 +134,6 @@ function useDirectory(key: string, signedOut: () => void) {
   return { directory, failed, loading, reload: () => load(true) };
 }
 
-/**
- * Requests and Configuration, side by side. Until Slack is `ready` there is
- * only the page itself. It stays mounted when the tabs appear, so setting up
- * the connection is not interrupted.
- */
-export function SlackTabs({
-  ready,
-  requests,
-  choose,
-  children,
-}: {
-  ready: boolean;
-  requests: boolean;
-  choose: (requests: boolean) => void;
-  children: ReactNode;
-}) {
-  const id = useId();
-  const list = useRef<HTMLDivElement>(null);
-  const tab = (label: string, target: boolean) => (
-    <button
-      id={id + target}
-      role="tab"
-      aria-selected={requests === target}
-      aria-controls={id}
-      tabIndex={requests === target ? 0 : -1}
-      onClick={() => {
-        if (requests !== target) choose(target);
-      }}
-    >
-      {label}
-    </button>
-  );
-  return (
-    <>
-      {ready && (
-        <div
-          ref={list}
-          className="slackTabs"
-          role="tablist"
-          aria-label="Slack"
-          onKeyDown={(e) => {
-            const target = { ArrowLeft: 0, Home: 0, ArrowRight: 1, End: 1 }[
-              e.key
-            ];
-            if (target === undefined) return;
-            e.preventDefault();
-            list.current?.querySelectorAll("button")[target].focus();
-            if (requests !== !target) choose(!target);
-          }}
-        >
-          {tab("Requests", true)}
-          {tab("Configuration", false)}
-        </div>
-      )}
-      <div
-        id={id}
-        role={ready ? "tabpanel" : undefined}
-        aria-labelledby={ready ? id + requests : undefined}
-      >
-        {children}
-      </div>
-    </>
-  );
-}
-
 /** The server's Slack app, the channels linked to projects, and who gets DMs. */
 export function SlackSettings(props: Props) {
   const { connections, checks, slack, links, projects } = props;
@@ -231,7 +166,7 @@ export function SlackSettings(props: Props) {
           <span>{problem ?? "Loading channels and people from Slack…"}</span>
           {problem && (
             <button disabled={loading} onClick={() => void reload()}>
-              Try again
+              Retry
             </button>
           )}
         </div>

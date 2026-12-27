@@ -3,7 +3,7 @@
 //! are rebuilt from the run's own workflow version with the functions the run
 //! used, so nothing is stored twice. Only the branch names are kept, because
 //! GitHub alone knows them.
-use super::{StepKind, decode};
+use super::{Flow, Step, StepKind, decode, destination, parallel};
 use crate::{
     App,
     store::{Job, Store},
@@ -13,9 +13,25 @@ use axum::{
     extract::{Path, State},
     http::StatusCode,
 };
-use rusqlite::{OptionalExtension, params};
+use rusqlite::{Connection, OptionalExtension, params};
 use serde_json::{Value, json};
 use std::time::Duration;
+
+/// Where each answer of a run leads, so that a person knows it before they
+/// answer. Null is the end of the workflow.
+fn next(db: &Connection, run: i64, flow: &Flow, step: &Step) -> rusqlite::Result<Value> {
+    let branch = parallel::enclosing(db, run, flow)?;
+    let lead = |yes| -> rusqlite::Result<Value> {
+        let (to, _) = destination(db, run, step, yes)?;
+        let join = branch.map(|(_, _, join)| join);
+        let joins = join.is_some() && (to.is_none() || to == join);
+        Ok(match to.or(join).and_then(|id| flow.find(id)) {
+            Some(s) => json!({"name":s.name,"stepType":s.kind,"joins":joins}),
+            None => Value::Null,
+        })
+    };
+    Ok(json!({"yes":lead(true)?,"no":lead(false)?}))
+}
 
 impl Store {
     /// A run keeps the branch names of its pull request whenever it reads the
@@ -39,7 +55,8 @@ impl Store {
     pub(crate) fn brief(&self, id: i64) -> rusqlite::Result<Option<(Job, Value)>> {
         let found = self.read(|db| {
             db.query_row(
-                "SELECT r.repo,r.number,b.step,w.body,n.head,n.base,s.branch
+                "SELECT r.repo,r.number,b.step,w.body,n.head,n.base,s.branch,
+                   r.state IN ('Trial ready','Awaiting approval')
                  FROM runs r LEFT JOIN bindings b ON b.run=r.id
                  LEFT JOIN workflows w ON w.repo=r.repo AND w.version=b.workflow
                  LEFT JOIN run_branches n ON n.run=r.id LEFT JOIN starts s ON s.run=r.id
@@ -54,12 +71,13 @@ impl Store {
                         r.get::<_, Option<String>>(4)?,
                         r.get::<_, Option<String>>(5)?,
                         r.get::<_, Option<String>>(6)?,
+                        r.get::<_, bool>(7)?,
                     ))
                 },
             )
             .optional()
         })?;
-        let Some((repo, number, step, body, head, base, start)) = found else {
+        let Some((repo, number, step, body, head, base, start, waits)) = found else {
             return Ok(None);
         };
         let job = Job { id, repo, number };
@@ -67,13 +85,16 @@ impl Store {
         let Some(flow) = body.map(decode).transpose()? else {
             return Ok(Some((job, brief)));
         };
-        // Only these two kinds are given a prompt.
-        let Some(step) = step
-            .and_then(|id| flow.find(&id))
-            .filter(|s| matches!(s.kind, StepKind::Read | StepKind::Write))
-        else {
+        let Some(step) = step.and_then(|id| flow.find(&id)) else {
             return Ok(Some((job, brief)));
         };
+        if waits {
+            brief["next"] = self.read(|db| next(db, id, &flow, step))?;
+        }
+        // Only these two kinds are given a prompt.
+        if !matches!(step.kind, StepKind::Read | StepKind::Write) {
+            return Ok(Some((job, brief)));
+        }
         let request = number < 0;
         let system = step.system_prompt(request, self.duty(id)?.as_ref());
         let secrets = crate::connections::secrets();
@@ -84,9 +105,9 @@ impl Store {
         };
         // A run whose selected step had no result stopped before its agent
         // started. Its result says so.
-        let inputs: Vec<Value> = self
-            .inputs(id, step)
-            .unwrap_or_default()
+        let evidence = self.inputs(id, step).unwrap_or_default();
+        let inputs: Vec<Value> = evidence
+            .chosen
             .into_iter()
             .map(|mut input| {
                 let step = input["step"].as_str().and_then(|id| flow.find(id));
@@ -102,6 +123,7 @@ impl Store {
         brief["criteria"] = json!(clean(&step.criteria));
         brief["system"] = json!(clean(&system));
         brief["inputs"] = json!(inputs);
+        brief["others"] = json!(evidence.others);
         Ok(Some((job, brief)))
     }
 }
@@ -222,6 +244,50 @@ mod tests {
         );
         assert_eq!(db.brief(4).unwrap().unwrap().1, tests);
         assert!(db.brief(99).unwrap().is_none());
+    }
+
+    #[test]
+    fn a_run_that_waits_for_a_person_says_where_each_answer_leads() {
+        let db = Store::init(rusqlite::Connection::open_in_memory().unwrap()).unwrap();
+        let sql = |text: &str| db.0.lock().unwrap().execute_batch(text).unwrap();
+        sql(r#"
+          INSERT INTO projects(repo) VALUES('org/a');
+          INSERT INTO workflows(repo,version,body) VALUES('org/a',1,'{"entry":"review","steps":[
+            {"id":"review","name":"Review","type":"read","yes":"ask","no":null,"retry":{"target":"fix","limit":1}},
+            {"id":"fix","name":"Fix it","type":"write","instructions":"Fix.","yes":"review","no":null},
+            {"id":"ask","name":"Merge it?","type":"approval","instructions":"Go on?","yes":"both","no":null},
+            {"id":"both","name":"Both","type":"parallel","branches":["docs","tests"],"join":"sum","yes":null,"no":null},
+            {"id":"docs","name":"Docs","type":"approval","instructions":"Docs?","yes":null,"no":"sum"},
+            {"id":"tests","name":"Tests","type":"command","instructions":"test","yes":null,"no":null},
+            {"id":"sum","name":"Sum up","type":"read","yes":null,"no":null}]}');
+          INSERT INTO runs(id,repo,number,request,state,sha) VALUES
+            (1,'org/a',3,'a','Trial ready','abc'),
+            (2,'org/a',3,'b','Done','abc'),
+            (3,'org/a',3,'c','Trial ready','abc'),
+            (4,'org/a',3,'d','Awaiting approval','abc'),
+            (5,'org/a',3,'e','Waiting','abc'),
+            (6,'org/a',3,'f','Awaiting approval','abc');
+          INSERT INTO bindings VALUES(1,1,NULL,'review',0),(2,1,1,'fix',1),(3,1,2,'review',NULL),
+            (4,1,3,'ask',NULL),(5,1,4,'both',NULL),(6,1,5,'docs',NULL);
+          INSERT INTO parallel_branches(fork,branch,root,tip) VALUES(5,'docs',6,6);
+        "#);
+        let next = |id| db.brief(id).unwrap().unwrap().1["next"].clone();
+        let ask = json!({"name":"Merge it?","stepType":"approval","joins":false});
+        assert_eq!(
+            next(1),
+            json!({"yes":ask,"no":{"name":"Fix it","stepType":"write","joins":false}})
+        );
+        // Its one retry is used up, so No ends the workflow.
+        assert_eq!(next(3), json!({"yes":ask,"no":null}));
+        assert_eq!(
+            next(4),
+            json!({"yes":{"name":"Both","stepType":"parallel","joins":false},"no":null})
+        );
+        // Both ways out of a branch lead to its join.
+        let join = json!({"name":"Sum up","stepType":"read","joins":true});
+        assert_eq!(next(6), json!({"yes":join,"no":join}));
+        // Nobody answers a run that is over.
+        assert_eq!(next(2), json!(null));
     }
 
     #[test]

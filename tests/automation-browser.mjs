@@ -68,7 +68,7 @@ test("Automation — a project runs its workflow unless it chose to stay manual"
   await choice.selectOption({ label: "Manual" });
   await review.getByText("Keep " + repo + " manual?").waitFor();
   await button("Keep manual").click();
-  await page.getByText("Manual trials only").waitFor();
+  await page.getByText("Manual tests only").waitFor();
   assert.equal(await enabled(), 0);
   await choice.selectOption({ label: "Run workflow" });
   await review
@@ -86,7 +86,7 @@ test("Automation — a project runs its workflow unless it chose to stay manual"
   await choice.selectOption({ label: "Manual" });
   await review.getByText("Stop automation for " + repo + "?").waitFor();
   await button("Stop automation").click();
-  await page.getByText("Manual trials only").waitFor();
+  await page.getByText("Manual tests only").waitFor();
   assert.equal(await enabled(), 0);
 
   // Starting again says what agents will do from then on.
@@ -100,5 +100,46 @@ test("Automation — a project runs its workflow unless it chose to stay manual"
   await button("Start automation").click();
   await page.getByText("Runs on new commits").waitFor();
   assert.equal(await enabled(), 1);
+
+  // Every setting is saved when it is chosen, and says so in its place.
+  const field = (label) => page.locator(".fieldSaves", { hasText: label });
+  await field("New commits").getByText("Saved").waitFor();
+  const project = async () =>
+    (
+      await (
+        await fetch(api.origin + "/api/v1/snapshot", { headers: { cookie } })
+      ).json()
+    ).projects[0];
+  await page
+    .getByLabel("First results for " + repo)
+    .selectOption({ label: "Always accept" });
+  await field("First results").getByText("Saved").waitFor();
+  assert.equal((await project()).alwaysAccept, 1);
+  const authors = page.getByLabel("Skip authors");
+  await authors.fill("octo bot[bot]");
+  await page.getByText("Saved when you press Return").waitFor();
+  await authors.press("Tab");
+  await field("Skip authors").getByText("Saved", { exact: true }).waitFor();
+  assert.equal((await project()).excluded, "bot[bot],octo");
+  assert.equal(await authors.inputValue(), "bot[bot], octo");
+  await authors.fill("not/a/name");
+  await authors.press("Enter");
+  await field("Skip authors")
+    .getByRole("alert")
+    .getByText(/up to 500 GitHub usernames/)
+    .waitFor();
+  assert.equal(await authors.inputValue(), "not/a/name");
+  await page.screenshot({ path: "target/project-settings-error.png" });
+  await authors.press("Escape");
+  assert.equal(await field("Skip authors").getByRole("alert").count(), 0);
+  assert.equal(await authors.inputValue(), "bot[bot], octo");
+  await page.screenshot({ path: "target/project-settings.png" });
+  await page.setViewportSize({ width: 390, height: 800 });
+  assert(
+    await page.evaluate(
+      () => document.documentElement.scrollWidth <= window.innerWidth,
+    ),
+  );
+  await page.screenshot({ path: "target/project-settings-390.png" });
   assert.deepEqual(errors, []);
 });

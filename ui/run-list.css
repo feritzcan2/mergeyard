@@ -144,8 +144,13 @@
   min-width: 140px;
   font-weight: 400;
 }
-.runList .runFilter > button {
+.runList .runFilter > button:not(.runSlack) {
   margin-left: auto;
+}
+.runList .runSlack[aria-pressed="true"] {
+  border-color: var(--accent);
+  background: var(--selected);
+  color: var(--text);
 }
 
 /* Narrow: two lines per run */

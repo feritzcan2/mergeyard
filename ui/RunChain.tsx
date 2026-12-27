@@ -19,11 +19,15 @@ export type RunLink = {
 /** What a run works on. A negative number is the ID of a Slack request. */
 export const subject = (number: number) =>
   number < 0 ? "Slack request #" + -number : number ? "PR #" + number : "";
-const live = ["Preparing", "Reviewing", "Sending"];
+export const live = ["Preparing", "Reviewing", "Sending"];
 const held = ["Trial ready", "Awaiting approval", "Waiting", "Uncertain"];
 const bad = ["Blocked", "Failed"];
-export function mark(r: { answer: number | null; state: string }) {
-  if (r.answer === 0 || bad.includes(r.state)) return "no";
+export function mark(r: {
+  answer: number | null;
+  state: string;
+}): keyof typeof shapes {
+  if (bad.includes(r.state)) return "bad";
+  if (r.answer === 0) return "no";
   if (held.includes(r.state)) return "held";
   if (live.includes(r.state)) return "live";
   if (r.answer === 1 || ["Passed", "Done", "Published"].includes(r.state))
@@ -32,12 +36,14 @@ export function mark(r: { answer: number | null; state: string }) {
 }
 const shapes = {
   yes: "m5 8.2 2 2 4-4.4",
-  no: "M5 8h6",
+  no: "m5.6 5.6 4.8 4.8M10.4 5.6l-4.8 4.8",
+  bad: "M8 4.6v4M8 11.2v.1",
   idle: "M5 8h6",
   live: "",
   held: "",
 };
-/** The outcome glyph a run carries in the list, in a chain and on its page. */
+/** The outcome glyph a run carries in the list, in a chain and on its page.
+ *  Only work that stopped is red. The answer No is a result like Yes. */
 export function Mark({ kind }: { kind: keyof typeof shapes }) {
   return (
     <span className={"runMark " + kind} aria-hidden="true">

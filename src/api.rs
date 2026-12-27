@@ -127,7 +127,7 @@ pub async fn trial(
         ));
     }
     let id = app.db.enqueue(&data)?.ok_or_else(|| {
-        crate::changes::Problem::conflict("Request key already in use for another trial.")
+        crate::changes::Problem::conflict("Request key already in use for another test.")
     })?;
     Ok(Json(json!({"id":id})))
 }

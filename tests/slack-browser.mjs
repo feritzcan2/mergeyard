@@ -1,4 +1,4 @@
-// Optional browser exercise for Integrations · Slack.
+// Optional browser exercise for Server · Slack.
 import test from "node:test";
 import assert from "node:assert/strict";
 import { chromium } from "playwright-core";
@@ -30,7 +30,7 @@ test("Slack — set up the app, choose channels and people by name, remove them 
   await page.goto(api.origin);
   await page.getByLabel("Pairing code").fill(api.code);
   await button("Connect").click();
-  await page.getByRole("navigation", { name: "Integrations" }).waitFor();
+  await page.getByRole("navigation", { name: "Server" }).waitFor();
   await page.evaluate(() =>
     fetch("/api/v1/projects", {
       method: "POST",
@@ -49,15 +49,6 @@ test("Slack — set up the app, choose channels and people by name, remove them 
     /^https:\/\/api\.slack\.com\/apps\?new_app=1&manifest_json=/,
   );
   assert.equal(await button("Link channel").isDisabled(), true);
-  const tab = (name) => page.getByRole("tab", { name, exact: true });
-  const selected = (name) =>
-    page.getByRole("tab", { name, exact: true, selected: true }).waitFor();
-  assert.equal(await page.getByRole("tab").count(), 0);
-  assert.equal(await button("Requests").count(), 0);
-  // An old link to Requests leads to the setup too.
-  await page.goto(api.origin + "/#/requests");
-  await page.waitForURL(/#\/slack$/);
-  await app.waitFor();
   await page.screenshot({ path: "target/slack-setup.png", fullPage: true });
   await page.getByLabel("Bot token").fill("bad-bot");
   await page.getByLabel("App token").fill("xapp-1-A1-x");
@@ -69,38 +60,6 @@ test("Slack — set up the app, choose channels and people by name, remove them 
   await app.getByText("Connected to Acme as @mergeyard").waitFor();
   await app.getByText(/needs more permissions: im:write/).waitFor();
   assert.equal(await app.locator("input").count(), 0);
-
-  // Connecting splits the page. The setup goes on where it was.
-  assert.deepEqual(await page.getByRole("tab").allTextContents(), [
-    "Requests",
-    "Configuration",
-  ]);
-  await selected("Configuration");
-  await tab("Requests").click();
-  await selected("Requests");
-  assert.match(page.url(), /#\/requests$/);
-  assert.equal(await app.count(), 0);
-  await page.getByRole("heading", { name: "No requests yet" }).waitFor();
-  await page.screenshot({ path: "target/slack-requests-empty.png" });
-  await button("Link a channel").click();
-  await selected("Configuration");
-  await tab("Configuration").press("ArrowLeft");
-  await selected("Requests");
-  assert.equal(
-    await tab("Requests").evaluate((e) => e === document.activeElement),
-    true,
-  );
-  await page.keyboard.press("ArrowRight");
-  await selected("Configuration");
-  await page.reload();
-  await selected("Configuration");
-  // The menu opens Requests first and stays marked on both tabs.
-  await button("Slack").click();
-  await selected("Requests");
-  assert.equal(await button("Slack").getAttribute("aria-current"), "page");
-  await page.goBack();
-  await selected("Configuration");
-  assert.equal(await button("Slack").getAttribute("aria-current"), "page");
 
   // Channel and people are found by name. Enter chooses without saving.
   await button("Link channel").click();
@@ -157,9 +116,6 @@ test("Slack — set up the app, choose channels and people by name, remove them 
   await page.getByLabel("Accept requests from this channel").uncheck();
   await button("Save channel").click();
   await channels.getByText("Paused").waitFor();
-  await tab("Requests").click();
-  await page.getByText("The linked channels are paused.").waitFor();
-  await button("Open channel settings").click();
 
   await button("Link person").click();
   await page.getByLabel("GitHub username").fill("octo");
@@ -220,7 +176,7 @@ test("Workflow — Slack requests start a path of the map and are followed there
   await page.goto(api.origin);
   await page.getByLabel("Pairing code").fill(api.code);
   await page.getByRole("button", { name: "Connect", exact: true }).click();
-  await page.getByRole("navigation", { name: "Integrations" }).waitFor();
+  await page.getByRole("navigation", { name: "Server" }).waitFor();
   const cookie = (await page.context().cookies())
     .map((c) => c.name + "=" + c.value)
     .join("; ");
@@ -237,8 +193,7 @@ test("Workflow — Slack requests start a path of the map and are followed there
     });
 
   // Nothing is drawn for a project without a channel.
-  await page.getByRole("button", { name: "Projects", exact: true }).click();
-  await page.getByRole("heading", { name: "org/repo" }).waitFor();
+  await page.getByRole("button", { name: /^Switch project/ }).waitFor();
   await page.goto(api.origin + "/#/projects/org%2Frepo/workflow");
   await page.getByText("No workflow yet").waitFor();
   assert.equal(await lane.count(), 0);
@@ -360,18 +315,16 @@ test("Workflow — Slack requests start a path of the map and are followed there
   );
   await page.screenshot({ path: "target/request-lane-390.png" });
   await page.setViewportSize({ width: 1280, height: 900 });
-  await details.getByRole("button", { name: "Open Requests" }).click();
-  await page.getByText("org/repo · #billing · Ada Lovelace").waitFor();
-  await page.getByText("Decision by Alan").waitFor();
-  await page
-    .getByRole("heading", { name: "Export invoices", exact: true })
-    .waitFor();
-  await page.getByRole("tab", { name: "Requests", selected: true }).waitFor();
-  await page.screenshot({ path: "target/slack-requests.png" });
-  // The channel agent's work is in Runs too, next to the steps it starts.
-  await page.goto(api.origin + "/#/runs");
+  await details.getByRole("button", { name: "Show requests" }).click();
+  // The channel agent's work is in Runs, next to the steps it starts.
+  await page.waitForURL(/#\/runs\?project=org%2Frepo&from=slack$/);
+  const only = page.getByRole("button", {
+    name: "From Slack",
+    pressed: true,
+  });
+  await only.waitFor();
   const row = page
-    .getByRole("button", { name: /Channel agent.*Export invoices/ })
+    .getByRole("link", { name: /Channel agent.*Export invoices/ })
     .filter({ hasText: "org/repo Slack request #1 · Define" });
   await row.getByText("Approved", { exact: true }).waitFor();
   await page.screenshot({ path: "target/slack-runs.png" });
@@ -403,14 +356,17 @@ test("Workflow — Slack requests start a path of the map and are followed there
   await page.getByRole("button", { name: "Back to Runs" }).click();
   await row.waitFor();
   await page.locator(".runRow:focus").waitFor();
-  await page.goBack();
+  // Back left the request behind. Forward leads to it again.
+  await page.goForward();
   await talk.waitFor();
   await page.reload();
   await talk.getByText("Which month?").waitFor();
   await page.goto(api.origin + "/#/runs/slack/9");
   await page.getByText("This link does not match").waitFor();
+  // An old link to the list of requests leads to the same runs.
   await page.goto(api.origin + "/#/requests");
-  await page.getByText("Decision by Alan").waitFor();
+  await only.waitFor();
+  await row.waitFor();
   await page.setViewportSize({ width: 390, height: 820 });
   assert(
     await page.evaluate(
@@ -419,6 +375,11 @@ test("Workflow — Slack requests start a path of the map and are followed there
   );
   await page.screenshot({ path: "target/slack-requests-390.png" });
   await page.setViewportSize({ width: 1280, height: 900 });
+  await only.click();
+  await page.waitForURL(/#\/runs$/);
+  await page
+    .getByRole("button", { name: "From Slack", pressed: false })
+    .waitFor();
 
   // Another project keeps its own map. A paused channel says so.
   await page.goto(api.origin + "/#/projects/org%2Fother/workflow");
@@ -428,15 +389,6 @@ test("Workflow — Slack requests start a path of the map and are followed there
   await page.goto(api.origin + "/#/projects/org%2Frepo/workflow");
   await lane.getByText("Paused").waitFor();
   await step("Define").getByText("Replies are off").waitFor();
-
-  // A lost connection keeps the tabs and says so.
-  const tab = (name, selected) => page.getByRole("tab", { name, selected });
-  await page.goto(api.origin + "/#/requests");
-  await tab("Requests", true).waitFor();
-  assert.equal(await page.getByText("Slack is not connected now").count(), 0);
-  mock.drop();
-  await page.getByText("Slack is not connected now").waitFor();
-  assert.equal(await page.getByRole("tab").count(), 2);
 
   // Without tokens the menu leads to the setup, and earlier requests stay.
   await page.route("**/api/v1/snapshot*", async (route) => {
@@ -448,13 +400,12 @@ test("Workflow — Slack requests start a path of the map and are followed there
   });
   await page.reload();
   await page.getByRole("button", { name: "Slack", exact: true }).click();
-  await tab("Configuration", true).waitFor();
   await page
     .getByRole("region", { name: "Connection" })
     .getByText("Not connected")
     .waitFor();
-  await tab("Requests", false).click();
-  await page.getByText("Decision by Alan").waitFor();
+  await page.getByRole("button", { name: "Runs", exact: true }).click();
+  await page.getByRole("link", { name: /Export invoices/ }).waitFor();
   assert.deepEqual(issues, []);
 });
 
@@ -576,8 +527,8 @@ test("Workflow — the steps behind an approved request are proposed, drawn and 
   for (let i = 0; !mock.posted.length && i < 60; i++) await delay(50);
   await press(mock.posted[0], "Approve");
   await until((s) => s.requests[0].work === "Blocked");
-  await page.goto(api.origin + "/#/requests");
-  await page.getByText("Work has not started").waitFor();
+  await page.goto(api.origin + "/#/runs/slack/1");
+  await button("Start work").waitFor();
   await page.getByText(/approved, but automation is off/).waitFor();
   await page.screenshot({ path: "target/slack-work-blocked.png" });
   // The same reason leads back to the request.
@@ -585,14 +536,14 @@ test("Workflow — the steps behind an approved request are proposed, drawn and 
   await page.getByText(/approved, but automation is off/).waitFor();
   await f.call("policy", { repo: "org/repo", watch: true });
   await page
-    .getByRole("button", { name: "Slack request #1 · Export invoices" })
+    .getByRole("link", { name: "Slack request #1 · Export invoices" })
     .click();
   await page.getByRole("button", { name: "Back to Needs attention" }).click();
   mock.model = { status: 400 };
   await button("Start work").click();
   await until((s) => s.runs.some((r) => r.state === "Blocked"));
   await page.goto(api.origin + "/#/requests");
-  const run = page.getByRole("button", { name: /^Run #\d+ · Write code/ });
+  const run = page.getByRole("link", { name: /Export invoices.*Write code/ });
   await run.waitFor();
   await page.screenshot({ path: "target/slack-work-started.png" });
   await run.click();
@@ -606,8 +557,10 @@ test("Workflow — the steps behind an approved request are proposed, drawn and 
   await page
     .getByRole("heading", { name: "Write code", exact: true })
     .waitFor();
-  await page.getByRole("button", { name: "Back to Slack" }).click();
-  await page.getByRole("tab", { name: "Requests", selected: true }).waitFor();
+  await page.getByRole("button", { name: "Back to Runs" }).click();
+  await page
+    .getByRole("button", { name: "From Slack", pressed: true })
+    .waitFor();
 
   // While the agent works its page follows every step.
   let release;
@@ -651,7 +604,7 @@ test("Workflow — the steps behind an approved request are proposed, drawn and 
   await say("200.001", "The export should have a second format");
   await page.goto(api.origin + "/#/runs");
   await page
-    .getByRole("button", { name: /Channel agent.*second format/ })
+    .getByRole("link", { name: /Channel agent.*second format/ })
     .click();
   await page.getByText("The agent is working…").waitFor();
   const talk = page.getByRole("region", { name: "Conversation" });
@@ -712,7 +665,7 @@ test("Needs attention — a Slack request without a computer waits and says what
   await page.goto(api.origin);
   await page.getByLabel("Pairing code").fill(api.code);
   await page.getByRole("button", { name: "Connect", exact: true }).click();
-  await page.getByRole("navigation", { name: "Integrations" }).waitFor();
+  await page.getByRole("navigation", { name: "Server" }).waitFor();
   const cookie = (await page.context().cookies())
     .map((c) => c.name + "=" + c.value)
     .join("; ");

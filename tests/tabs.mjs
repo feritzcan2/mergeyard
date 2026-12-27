@@ -22,7 +22,9 @@ test("P10 — eight tabs share a stream, recover after leader loss and restart",
     Array.from({ length: 8 }, async () => {
       const page = await context.newPage();
       await page.goto(api.origin);
-      await page.getByRole("button", { name: "Projects" }).click();
+      await page
+        .getByRole("heading", { name: "Set up your first project" })
+        .waitFor();
       return page;
     }),
   );
@@ -33,11 +35,14 @@ test("P10 — eight tabs share a stream, recover after leader loss and restart",
     );
     await Promise.all(
       tabs.map(async (p) => {
-        await p.getByRole("heading", { name: repo, exact: true }).waitFor();
-        assert.equal(
-          await p.getByRole("heading", { name: repo, exact: true }).count(),
-          1,
-        );
+        await p.getByRole("button", { name: /^Switch project/ }).click();
+        const option = p.getByRole("menuitemradio", {
+          name: repo,
+          exact: true,
+        });
+        await option.waitFor();
+        assert.equal(await option.count(), 1);
+        await p.keyboard.press("Escape");
       }),
     );
   }

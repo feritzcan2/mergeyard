@@ -115,7 +115,7 @@ type Props = {
   runs: MapRun[];
   select: (id: number) => void;
   trialStarted?: (id: number) => void;
-  /** Asks for a pull request and tries one saved step on it. */
+  /** Asks for a pull request and tests one saved step on it. */
   tryStep: (step: Step) => void;
   onDiscuss: (step?: Step, trigger?: string) => void;
   assistantOpen: boolean;
@@ -393,7 +393,7 @@ export function Workflow({
           !requests && step.pushToBranch
             ? "Commits and pushes to the pull request’s own branch by itself. One pull request receives at most 3 fixes."
             : "Commits, pushes a branch and opens a draft PR by itself. Later coding steps go on with the same PR.",
-          "A trial of this step is a dry run, and nothing reaches GitHub. The rules of the repository, such as branch protection, apply to the agent.",
+          "A test of this step is a dry run, and nothing reaches GitHub. The rules of the repository, such as branch protection, apply to the agent.",
         ];
       case "command":
         return [
@@ -585,14 +585,14 @@ export function Workflow({
             </button>
           )}
           {!problem && canTry(step.type) && serves(graph, step.id).pulls && (
-            <button onClick={() => tryStep(step)}>Try this step</button>
+            <button onClick={() => tryStep(step)}>Test this step</button>
           )}
           <button onClick={() => onDiscuss(step, trigger)}>
             Discuss this step
           </button>
           {lane && settledAt(graph, step.id) && (
             <>
-              <button onClick={lane.open}>Open Requests</button>
+              <button onClick={lane.open}>Show requests</button>
               <button onClick={lane.settings}>Slack settings</button>
             </>
           )}

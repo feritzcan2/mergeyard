@@ -23,6 +23,8 @@ const MAX_CONTEXT: usize = 64 * 1024;
 const MAX_RESULT: usize = 12 * 1024;
 /// A longer text of a run, a problem or a message is clipped in the middle.
 const TEXT: usize = 5_000;
+/// A long result of a run can be read in parts of this size.
+const PART: usize = 20_000;
 /// One step with the longest texts it can have, each character up to four
 /// bytes. An edit writes a whole field back, so a step is read whole.
 const STEP: usize = 4 * (workflow::INSTRUCTIONS + workflow::CRITERIA) + 16 * 1024;
@@ -282,6 +284,8 @@ enum Read {
     },
     Run {
         id: Option<i64>,
+        /// Read a part of the result from here, not its start and end.
+        offset: Option<u32>,
     },
     Problems {
         #[serde(default)]
@@ -537,6 +541,9 @@ impl Turn<'_> {
                             Read::Workflow {} | Read::Draft {} | Read::Subflow { .. } => {
                                 (MAX_RESULT, MAX_RESULT)
                             }
+                            Read::Run {
+                                offset: Some(_), ..
+                            } => (3 * PART, PART),
                             _ => (MAX_RESULT, TEXT),
                         };
                         let (result, cut) = bounded(source.read(&request)?, room, text, secrets);
@@ -686,9 +693,9 @@ fn run(tx: &Transaction<'_>, repo: &str, id: i64, detailed: bool) -> Result<Valu
     let mut record = tx
         .query_row(
             "SELECT r.number,r.state,b.workflow,b.step,b.answer,
-                CASE WHEN NOT ?3 THEN NULL WHEN length(CAST(r.result AS BLOB)) > 262144
-                     THEN '[truncated]' ELSE r.result END, CASE WHEN ?3 THEN o.data END
+                CASE WHEN ?3 THEN coalesce(l.text,r.result) END, CASE WHEN ?3 THEN o.data END
            FROM runs r LEFT JOIN bindings b ON b.run=r.id LEFT JOIN step_outputs o ON o.run=r.id
+           LEFT JOIN long_outputs l ON l.run=r.id
           WHERE r.repo=?1 AND r.id=?2",
             params![repo, id, detailed],
             |r| {
@@ -716,6 +723,31 @@ fn run(tx: &Transaction<'_>, repo: &str, id: i64, detailed: bool) -> Result<Valu
         record["stepName"] = json!(step.name);
     }
     Ok(record)
+}
+
+/// The part of a long result that starts at `offset`, and where the next one
+/// starts. It is masked as a whole first, so a cut cannot reveal a credential.
+fn part(record: &mut Value, offset: Option<u32>, secrets: &[String]) {
+    let Some(text) = record["result"].as_str().filter(|t| t.len() > TEXT) else {
+        return;
+    };
+    let text = mask(text, secrets);
+    record["length"] = json!(text.len());
+    let Some(offset) = offset else {
+        record["result"] = json!(text);
+        return;
+    };
+    let near = |at: usize| {
+        let mut at = at.min(text.len());
+        while !text.is_char_boundary(at) {
+            at -= 1;
+        }
+        at
+    };
+    let start = near(offset as usize);
+    let end = near(start + PART);
+    record["next"] = json!((end < text.len()).then_some(end));
+    record["result"] = json!(text[start..end]);
 }
 
 fn page(tx: &Transaction<'_>, sql: &'static str, repo: &str, offset: u16) -> Result<Value> {
@@ -834,9 +866,11 @@ impl Source<'_, '_> {
             Read::Runs { offset } if project => list(
                 "SELECT json_object('id',r.id,'number',iif(r.number<0,NULL,r.number),'request',iif(r.number<0,-r.number,NULL),'state',r.state,'workflow',b.workflow,'step',b.step)
                    FROM runs r LEFT JOIN bindings b ON b.run=r.id WHERE r.repo=?1 ORDER BY r.id DESC LIMIT 21 OFFSET ?2", *offset),
-            Read::Run { id } if project => {
+            Read::Run { id, offset } if project => {
                 let id = id.or(self.input.run).filter(|id| *id > 0).ok_or_else(invalid)?;
-                run(tx, repo, id, true)
+                let mut record = run(tx, repo, id, true)?;
+                part(&mut record, *offset, &crate::connections::secrets());
+                Ok(record)
             }
             Read::Problems { offset } if project => list(
                 "SELECT json_object('code',code,'detail',CASE WHEN length(CAST(detail AS BLOB)) > 32768

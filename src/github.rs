@@ -32,11 +32,11 @@ const WRITE: &str = "MERGEYARD_GITHUB_WRITE_TOKEN";
 
 const UNREADABLE: Issue = (
     "github",
-    "The saved GitHub App cannot be read. Remove it under Integrations → GitHub and create it again.",
+    "The saved GitHub App cannot be read. Remove it under Server → GitHub and create it again.",
 );
 const REJECTED: Issue = (
     "github",
-    "GitHub no longer accepts the GitHub App. Check it under Integrations → GitHub.",
+    "GitHub no longer accepts the GitHub App. Check it under Server → GitHub.",
 );
 const SUSPENDED: Issue = (
     "github",

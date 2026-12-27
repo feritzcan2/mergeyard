@@ -26,7 +26,7 @@ impl Proposal {
                 Operation::Automation { watch: true } => "Start automation".into(),
                 Operation::Automation { watch: false } => "Stop automation".into(),
                 Operation::Developers { .. } => "Developer exclusions".into(),
-                Operation::StepTrial { number, .. } => format!("Step trial · PR #{number}"),
+                Operation::StepTrial { number, .. } => format!("Step test · PR #{number}"),
                 Operation::Assignment { number, .. } => format!("Read-only task · PR #{number}"),
                 Operation::CancelRun { id } => format!("Cancel run #{id}"),
                 Operation::RetryRun { id } => format!("Retry run #{id}"),

@@ -135,7 +135,7 @@ impl Kept {
         if now().saturating_sub(self.fetched) < KEEP {
             return self;
         }
-        let reply = reqwest::Client::new()
+        let reply = super::client::http()
             .post(format!("{}/computers/credential", self.server))
             .header("origin", &self.server)
             .bearer_auth(&self.pass.key)
@@ -158,8 +158,15 @@ impl Kept {
 fn quoted(path: &Path) -> String {
     format!("'{}'", path.to_string_lossy().replace('\'', r"'\''"))
 }
+/// This program. An update can replace the file while it runs, and Linux then
+/// reports a path that does not exist.
+static PROGRAM: LazyLock<Option<PathBuf>> = LazyLock::new(|| env::current_exe().ok());
+pub(super) fn remember() {
+    LazyLock::force(&PROGRAM);
+}
 fn helper() -> io::Result<String> {
-    Ok(format!("{} credential", quoted(&env::current_exe()?)))
+    let program = PROGRAM.as_deref().ok_or(io::ErrorKind::NotFound)?;
+    Ok(format!("{} credential", quoted(program)))
 }
 pub(super) fn given(job: &Path) -> bool {
     job.join(FILE).exists()

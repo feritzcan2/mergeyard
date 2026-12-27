@@ -520,7 +520,6 @@ test("P24C · every screen opens the same scoped assistant, changing scope resto
     "Slack",
     "Agents",
     "Health",
-    "Projects",
   ]) {
     await sidebar(name).click();
     await btn("Show on Workflow").waitFor();
@@ -992,7 +991,7 @@ test("P24D · a clean workspace builds, revises and runs a conversation-defined 
   await btn("Runs").click();
   async function inspect(job) {
     await page
-      .locator("button.row")
+      .locator("a.row")
       .filter({ hasText: job.label })
       .filter({ hasText: repo + " #" + job.number + " ·" })
       .filter({ hasText: job.state })
@@ -1054,6 +1053,7 @@ test("P24D · a clean workspace builds, revises and runs a conversation-defined 
       assert.deepEqual(payload.untrustedStepOutputs, [
         {
           step: "security",
+          name: "Security review",
           answer,
           text: "Evidence " + (offset + index),
           truncated: false,
@@ -1101,6 +1101,16 @@ test("P24D · a clean workspace builds, revises and runs a conversation-defined 
       .locator(".runFacts")
       .getByText("feature/price", { exact: true })
       .waitFor();
+    // Work that its prompt only names can be opened from here as well.
+    await row(steps[4]).click();
+    await title(steps[4]).waitFor();
+    await given.getByText("It can also open").waitFor();
+    for (const earlier of [steps[1], steps[2]])
+      await given
+        .getByRole("button", { name: "Run #" + earlier.id, exact: true })
+        .waitFor();
+    await given.scrollIntoViewIfNeeded();
+    await page.screenshot({ path: "target/run-input.png" });
     await heading.click();
     await row(steps.at(-1)).click();
     await title(steps.at(-1)).waitFor();

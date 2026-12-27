@@ -1,26 +1,33 @@
 /* Needs attention: one row for each thing that waits for a person. */
+.problemsHead {
+  margin: 0;
+  padding: 9px var(--gutter) 8px;
+  border-bottom: 1px solid var(--line);
+  font-size: 12px;
+  font-weight: 400;
+  line-height: 16px;
+}
+.problemsHead b {
+  margin-left: 4px;
+  font-weight: 500;
+  color: var(--warn);
+}
 .problems article {
   position: relative;
   gap: 8px 16px;
 }
-.problems article:has(h3 button):hover {
+.problems article:has(h3 a):hover {
   background: var(--hover);
 }
 .problems h3 {
   line-height: 20px;
 }
-.problems h3 button {
-  display: inline;
-  min-height: 0;
-  padding: 0;
-  border: 0;
-  background: none;
-  font-weight: inherit;
-  text-align: left;
-  white-space: normal;
+.problems h3 a {
+  color: inherit;
+  text-decoration: none;
 }
 /* The whole row opens the run. Its commands stay above that. */
-.problems h3 button::after {
+.problems h3 a::after {
   content: "";
   position: absolute;
   inset: 0;
@@ -48,7 +55,8 @@
 .problems article > .buttons {
   position: relative;
   z-index: 1;
-  flex: none;
+  flex: 0 1 auto;
+  flex-wrap: wrap;
 }
 .problems .quiet {
   border-color: transparent;

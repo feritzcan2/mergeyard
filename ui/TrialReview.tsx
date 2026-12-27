@@ -1,4 +1,5 @@
 import { useState } from "react";
+import { NextStep, type Next } from "./NextStep";
 import { subject } from "./RunChain";
 import { answerOf, type Labels } from "./steps";
 
@@ -19,6 +20,7 @@ export function TrialReview({
   current,
   runs,
   busy,
+  next,
   accept,
   cancel,
   open,
@@ -26,12 +28,19 @@ export function TrialReview({
   current: Held;
   runs: Held[];
   busy: boolean;
-  accept: (runs: Held[], always?: boolean) => void;
-  cancel: () => void;
+  next?: Next;
+  accept: (
+    runs: Held[],
+    always: boolean,
+    failed: (reason: string) => void,
+  ) => void;
+  cancel: (failed: (reason: string) => void) => void;
   open: (id: number) => void;
 }) {
   const [include, setInclude] = useState<string>("");
   const [always, setAlways] = useState(false);
+  // A long result can hide the top of the page, so it is said here.
+  const [error, fail] = useState("");
   const message = current.stepType === "notify";
   const same =
     current.trialKey && !["notify", "write"].includes(current.stepType ?? "")
@@ -53,6 +62,12 @@ export function TrialReview({
     : message
       ? "Accept and send DM"
       : "Accept result";
+  // A message goes on as after Yes. Every other result has its answer.
+  const yes = message || !!current.trialAnswer;
+  const onward =
+    next && !(yes ? next.yes : next.no)
+      ? "Accepting ends the workflow with this result."
+      : "Accepting continues the workflow with this result.";
   return (
     <section className="trialReview" aria-label="Review first result">
       <h2>
@@ -66,9 +81,20 @@ export function TrialReview({
           : message
             ? "Accepting sends this message to the person shown above."
             : current.canPublish || current.stepType === "write"
-              ? "Accepting continues the workflow with this result. What the agent published on GitHub is already there."
-              : "Accepting continues the workflow with this result."}
+              ? onward + " What the agent published on GitHub is already there."
+              : onward}
       </p>
+      <NextStep
+        next={next}
+        ways={
+          condition
+            ? [
+                [answerOf(current, 1), true],
+                [answerOf(current, 0), false],
+              ]
+            : [["Next step", yes]]
+        }
+      />
       <p>
         Future runs of this step with the same settings will continue
         automatically.
@@ -107,19 +133,29 @@ export function TrialReview({
       {always && (
         <p>
           Later first results of every step of {current.repo} are accepted
-          without asking. Change it back in Projects.
+          without asking. Change it back in Settings.
         </p>
       )}
+      {error && <p role="alert">{error}</p>}
       <div>
         <button
           className="primary"
           disabled={busy}
-          onClick={() => accept(chosen, always)}
+          onClick={() => {
+            fail("");
+            accept(chosen, always, fail);
+          }}
         >
           {action}
           {grouped ? " (" + (same.length + 1) + ")" : ""}
         </button>
-        <button disabled={busy} onClick={cancel}>
+        <button
+          disabled={busy}
+          onClick={() => {
+            fail("");
+            cancel(fail);
+          }}
+        >
           Stop this run
         </button>
       </div>

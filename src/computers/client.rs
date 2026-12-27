@@ -1,17 +1,22 @@
 //! `mergeyard connect`: runs on a person's computer and works for one server.
 use super::{Event, Op, Order, place};
+use crate::service;
 use futures_util::{SinkExt, StreamExt};
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
 use std::{
     collections::HashMap,
     env, fs,
-    io::{self, Write},
+    io::{self, IsTerminal, Write},
     os::unix::fs::{DirBuilderExt, OpenOptionsExt},
     path::PathBuf,
     time::Duration,
 };
-use tokio::{sync::mpsc, task::AbortHandle};
+use tokio::{
+    sync::mpsc,
+    task::AbortHandle,
+    time::{Instant, timeout, timeout_at},
+};
 use tokio_tungstenite::tungstenite::{
     self, Message, client::IntoClientRequest, http::HeaderValue, protocol::WebSocketConfig,
 };
@@ -31,7 +36,9 @@ fn file() -> PathBuf {
                 .join(".mergeyard/connection.json")
         })
 }
-fn save(connection: &Connection) -> io::Result<()> {
+/// Held before anything else. A second program must not replace the connection
+/// that the first one works with.
+fn lock() -> io::Result<fs::File> {
     let path = file();
     if let Some(parent) = path.parent() {
         fs::DirBuilder::new()
@@ -39,6 +46,18 @@ fn save(connection: &Connection) -> io::Result<()> {
             .mode(0o700)
             .create(parent)?;
     }
+    let lock = fs::File::create(path.with_extension("lock"))?;
+    lock.try_lock().map_err(|_| {
+        io::Error::other(if service::installed(service::COMPUTER) {
+            "This computer is already connected. To connect it to another server, first run “systemctl --user stop mergeyard-connect”."
+        } else {
+            "This computer is already connected in another window."
+        })
+    })?;
+    Ok(lock)
+}
+fn save(connection: &Connection) -> io::Result<()> {
+    let path = file();
     let temporary = path.with_extension("tmp");
     let _ = fs::remove_file(&temporary);
     let mut out = fs::OpenOptions::new()
@@ -50,6 +69,11 @@ fn save(connection: &Connection) -> io::Result<()> {
     fs::rename(temporary, path)
 }
 
+/// Trying again cannot help, so a service must not restart after it.
+fn give_up(reason: &str) -> ! {
+    eprintln!("Error: {reason}");
+    std::process::exit(78)
+}
 fn saved() -> io::Result<Connection> {
     let data = fs::read(file()).map_err(|_| {
         io::Error::other("This computer is not connected yet. Copy the command from Computers.")
@@ -77,8 +101,12 @@ pub fn allow(projects: &[String]) -> io::Result<()> {
 }
 /// `connect SERVER CODE OWNER/REPO...` pairs once. `connect` alone continues.
 pub async fn connect(args: &[String]) -> io::Result<()> {
+    let lock = lock()?;
     let connection = match args {
-        [] => saved()?,
+        [] => match saved() {
+            Ok(connection) => connection,
+            Err(e) => give_up(&e.to_string()),
+        },
         [server, code, projects @ ..]
             if !projects.is_empty() && projects.iter().all(|p| crate::projects::valid_repo(p)) =>
         {
@@ -92,23 +120,46 @@ pub async fn connect(args: &[String]) -> io::Result<()> {
             ));
         }
     };
-    let file = file();
-    let lock = fs::File::create(file.with_extension("lock"))?;
-    lock.try_lock()
-        .map_err(|_| io::Error::other("This computer is already connected in another window."))?;
-    place::prepare(&file, &connection.server)?;
     println!(
-        "Connected projects: {}\nJobs run with your user account. They can read your files and use your network.\nPress Ctrl-C to disconnect.",
+        "Connected projects: {}\nJobs run with your user account. They can read your files and use your network.",
         connection.projects.join(", ")
     );
+    // The service knows only the usual place of the connection.
+    let usual = env::var_os("MERGEYARD_CONNECTION").is_none();
+    if !args.is_empty() && usual && service::installed(service::COMPUTER) {
+        drop(lock);
+        if service::enable(service::COMPUTER) {
+            println!(
+                "MergeYard now works in the background, also after a restart.\nStatus: systemctl --user status mergeyard-connect\nDisconnect: systemctl --user disable --now mergeyard-connect"
+            );
+            return Ok(());
+        }
+        return Err(io::Error::other(
+            "The connection is saved, but the service did not start. Run “mergeyard connect” to work in this window.",
+        ));
+    }
+    place::prepare(&file(), &connection.server)?;
+    if io::stdout().is_terminal() {
+        println!("Press Ctrl-C to disconnect.");
+    }
     let mut wait = 1;
     loop {
-        match session(&connection).await {
+        let mut jobs = tokio::task::JoinSet::new();
+        let end = session(&connection, &mut jobs).await;
+        // Every job ends with its connection, and the server cannot remove
+        // what is left of it any more.
+        jobs.shutdown().await;
+        place::clear().await;
+        match end {
             Ok(()) => wait = 1,
-            Err(Stop::Rejected) => {
-                return Err(io::Error::other(
-                    "The server no longer accepts this computer. Connect it again in Computers.",
-                ));
+            Err(Stop::Rejected) => give_up(
+                "The server no longer accepts this computer. Connect it again in Computers.",
+            ),
+            Err(Stop::Newer) => {
+                eprintln!(
+                    "The server has another version of MergeYard. Install the same one on this computer."
+                );
+                wait = 30;
             }
             Err(Stop::Lost) => wait = (wait * 2).min(30),
         }
@@ -117,13 +168,32 @@ pub async fn connect(args: &[String]) -> io::Result<()> {
     }
 }
 fn name() -> String {
-    std::process::Command::new("hostname")
-        .output()
-        .ok()
-        .and_then(|out| String::from_utf8(out.stdout).ok())
-        .map(|name| name.trim().trim_end_matches(".local").to_owned())
-        .filter(|name| !name.is_empty())
-        .unwrap_or_else(|| "Computer".into())
+    let system = rustix::system::uname();
+    let name = system.nodename().to_string_lossy();
+    match name.trim_end_matches(".local") {
+        "" => "Computer".into(),
+        name => name.to_owned(),
+    }
+}
+/// Reaches the server also where it has a certificate of the company's own
+/// authority, which only this computer's system knows.
+pub(super) fn http() -> reqwest::Client {
+    rustls_native_certs::load_native_certs()
+        .certs
+        .iter()
+        .filter_map(|der| reqwest::Certificate::from_der(der).ok())
+        .fold(reqwest::Client::builder(), |client, authority| {
+            client.add_root_certificate(authority)
+        })
+        .build()
+        .unwrap_or_default()
+}
+/// The innermost error names the cause, for example an unknown certificate.
+fn reason(mut error: &dyn std::error::Error) -> String {
+    while let Some(source) = error.source() {
+        error = source;
+    }
+    error.to_string()
 }
 async fn pair(server: &str, code: &str, projects: &[String]) -> io::Result<Connection> {
     let server = server.trim_end_matches('/');
@@ -131,18 +201,26 @@ async fn pair(server: &str, code: &str, projects: &[String]) -> io::Result<Conne
     if !server.starts_with("https://") && !server.starts_with("http://127.0.0.1:") {
         return Err(io::Error::other("Expected the HTTPS address of the server"));
     }
-    let reply = reqwest::Client::new()
+    let reply = http()
         .post(format!("{server}/computers/pair"))
         .header("origin", server)
         .timeout(Duration::from_secs(20))
         .json(&json!({"code":code,"name":name()}))
         .send()
         .await
-        .map_err(|_| io::Error::other("Cannot reach the server"))?;
-    if !reply.status().is_success() {
-        return Err(io::Error::other(
-            "The code is not valid any more. Create a new one in Computers.",
-        ));
+        .map_err(|e| io::Error::other(format!("Cannot reach the server: {}", reason(&e))))?;
+    match reply.status().as_u16() {
+        200 => {}
+        401 => {
+            return Err(io::Error::other(
+                "The code is not valid any more. Create a new one in Computers.",
+            ));
+        }
+        other => {
+            return Err(io::Error::other(format!(
+                "The server answered {other}. Check its address, and the settings of the proxy in front of it."
+            )));
+        }
     }
     let data: Value = reply.json().await.map_err(io::Error::other)?;
     Ok(Connection {
@@ -154,9 +232,11 @@ async fn pair(server: &str, code: &str, projects: &[String]) -> io::Result<Conne
 
 enum Stop {
     Rejected,
+    /// The server says something that this program does not know.
+    Newer,
     Lost,
 }
-async fn session(connection: &Connection) -> Result<(), Stop> {
+async fn session(connection: &Connection, jobs: &mut tokio::task::JoinSet<()>) -> Result<(), Stop> {
     let address = format!("ws{}/computers/link", &connection.server[4..]);
     let mut request = address.into_client_request().map_err(|_| Stop::Rejected)?;
     let bearer = format!("Bearer {}", connection.token);
@@ -167,25 +247,25 @@ async fn session(connection: &Connection) -> Result<(), Stop> {
     let limits = WebSocketConfig::default()
         .max_message_size(Some(super::server::MAX_MESSAGE))
         .max_frame_size(Some(super::server::MAX_MESSAGE));
-    let (socket, _) =
-        match tokio_tungstenite::connect_async_with_config(request, Some(limits), true).await {
-            Ok(done) => done,
-            Err(tungstenite::Error::Http(reply)) if reply.status() == 401 => {
-                return Err(Stop::Rejected);
-            }
-            Err(_) => return Err(Stop::Lost),
-        };
+    let silence = super::silence();
+    let link = tokio_tungstenite::connect_async_with_config(request, Some(limits), true);
+    let (socket, _) = match timeout(silence, link).await {
+        Ok(Ok(done)) => done,
+        Ok(Err(tungstenite::Error::Http(reply))) if reply.status() == 401 => {
+            return Err(Stop::Rejected);
+        }
+        _ => return Err(Stop::Lost),
+    };
     println!("Ready for work.");
     let (mut out, mut inbox) = socket.split();
     let (events, mut queue) = mpsc::unbounded_channel::<Event>();
-    // Dropping the set ends every job when the connection is gone.
-    let mut jobs = tokio::task::JoinSet::new();
     let mut calls = HashMap::<u64, AbortHandle>::new();
+    let mut heard = Instant::now();
     loop {
         tokio::select! {
-            message = tokio::time::timeout(Duration::from_secs(75), inbox.next()) => {
-                // The server sends a ping twice a minute.
+            message = timeout_at(heard + silence, inbox.next()) => {
                 let Ok(Some(Ok(message))) = message else { return Ok(()) };
+                heard = Instant::now();
                 match message {
                     Message::Text(text) => match serde_json::from_str(&text) {
                         Ok(Order::Start { call, op }) => {
@@ -197,8 +277,7 @@ async fn session(connection: &Connection) -> Result<(), Stop> {
                                 task.abort();
                             }
                         }
-                        // A newer server. This program needs an update.
-                        Err(_) => return Err(Stop::Lost),
+                        Err(_) => return Err(Stop::Newer),
                     },
                     Message::Close(_) => return Ok(()),
                     _ => {}
@@ -209,7 +288,7 @@ async fn session(connection: &Connection) -> Result<(), Stop> {
                     calls.remove(call);
                 }
                 let text = serde_json::to_string(&event).map_err(|_| Stop::Lost)?;
-                if out.send(Message::text(text)).await.is_err() {
+                if !matches!(timeout(silence, out.send(Message::text(text))).await, Ok(Ok(()))) {
                     return Ok(());
                 }
             }
