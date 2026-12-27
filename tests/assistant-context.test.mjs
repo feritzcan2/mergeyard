@@ -241,12 +241,16 @@ test("A workflow of an earlier version reaches Assistant without the step that i
 test("P25 · reads reject forged scopes, unsupported tools, and other projects", async (t) => {
   const api = await fixture(t);
   api.sql(
-    "INSERT INTO runs(id,repo,number,request,state,result) VALUES(90,'other/private',42,'foreign','Waiting','Foreign result')",
+    `INSERT INTO runs(id,repo,number,request,state,result) VALUES(90,'other/private',42,'foreign','Waiting','Foreign result');
+    INSERT INTO agent_activity(id,run,kind,title,body,ok,finished) VALUES(7,90,'command','Foreign result','Foreign result',1,unixepoch())`,
   );
   for (const attempt of [
     read({ view: "workflow", repo: other }),
     read({ view: "step", name: "gate", sql: "select 1" }),
     read({ view: "run", id: 90 }),
+    read({ view: "activity", id: 90 }),
+    read({ view: "activityEntry", id: 7 }),
+    read("activity"),
     read({ view: "runs", offset: -1 }),
     read("projects"),
     read("secrets"),
@@ -265,7 +269,7 @@ test("P25 · reads reject forged scopes, unsupported tools, and other projects",
     const { results } = assistantData(api.requests.at(-1));
     assert(results.at(-1).error, JSON.stringify(results));
   }
-  for (const view of ["workflow", "run", "runs", "problems"]) {
+  for (const view of ["workflow", "run", "runs", "activity", "problems"]) {
     let asked = 0;
     api.responses.set(view, () =>
       asked++ ? { reply: "Refused." } : read(view),
@@ -447,6 +451,123 @@ test("P25 · a new conversation cannot read an older conversation's draft", asyn
   assert.equal(assistantData(api.requests.at(-1)).pending, false);
   await api.call("changes/discard", { repo, id: first.preview.id });
   await api.call(path + "/stop", { thread: current.thread }, 200);
+});
+
+test("a run that an agent works on is read with what it does now", async (t) => {
+  const api = await fixture(t);
+  api.sql(`INSERT INTO runs(id,repo,number,request,state,result,created) VALUES
+      (89,'team/service',16,'done','Trial ready','Looks fine',unixepoch()-9000),
+      (90,'team/service',17,'key','Queued',NULL,unixepoch()-1300);
+    UPDATE runs SET state='Preparing',result='Agent · command 2' WHERE id=90;
+    UPDATE run_work SET since=unixepoch()-1200 WHERE run=90;
+    INSERT INTO agent_activity(run,kind,title,ok,created,finished) VALUES
+      (90,'command','git log',1,unixepoch()-1100,unixepoch()-1090),
+      (90,'command','${"x".repeat(290)}private-github-key',NULL,unixepoch()-900,NULL);`);
+  rounds(
+    api,
+    "How is it going?",
+    read("runs", "run", { view: "run", id: 89 }),
+    { reply: "It is working." },
+  );
+  await api.call(path, { message: "How is it going?", run: 90 }, 200);
+  const [first, second] = api.requests.map(assistantData);
+  const about = (value, seconds) =>
+    assert(value >= seconds && value < seconds + 60, `${value} ${seconds}`);
+  assert.equal(first.selectedRun.state, "Working");
+  about(first.selectedRun.workedSeconds, 1200);
+  assert.equal(first.selectedRun.activity, undefined);
+  const [list, live, ready] = second.results.map((r) => r.data);
+  assert.deepEqual(
+    list.items.map((r) => [r.id, r.state]),
+    [
+      [90, "Working"],
+      [89, "Needs your review"],
+    ],
+  );
+  about(list.items[0].workedSeconds, 1200);
+  assert.equal(live.result, null);
+  assert.equal(live.progress, "Agent · command 2");
+  const [before, now] = live.activity;
+  assert.deepEqual([before.title, before.ok], ["git log", true]);
+  about(before.endedSecondsAgo, 1090);
+  about(now.runningForSeconds, 900);
+  assert.doesNotMatch(now.title, /private/);
+  assert.equal(ready.result, "Looks fine");
+  assert.equal(ready.activity, undefined);
+});
+
+test("what the agent of an ended run did can be read, with the output of each command", async (t) => {
+  const api = await fixture(t);
+  const sha = "a".repeat(40);
+  api.sql(`INSERT INTO runs(id,repo,number,request,state,result,sha) VALUES
+      (88,'team/service',16,'old','Done','Fine','${"b".repeat(40)}'),
+      (90,'team/service',17,'key','Blocked','The job timed out','${"c".repeat(40)}');
+    INSERT INTO run_places VALUES(90,'Build Mac','${sha}','feature/price');
+    INSERT INTO agent_activity(id,run,kind,title,body,ok,created,finished) VALUES
+      (1,90,'command','make test | tail','error: no version'||char(10)||'private-github-key',1,1000,1780),
+      (2,90,'command','${"y".repeat(195)}private-github-key','${"测".repeat(400)}private-github-key'||char(10)||'exit 2',0,1780,1790),
+      (3,90,'note','Trying again','',1,1790,1790);
+    WITH RECURSIVE n(i) AS (SELECT 4 UNION ALL SELECT i+1 FROM n WHERE i<41)
+    INSERT INTO agent_activity(id,run,kind,title,body,ok,created,finished)
+      SELECT i,90,'command','ls '||i,'',1,1800,1800 FROM n;
+    INSERT INTO agent_activity(id,run,kind,title,created) VALUES(42,90,'command','sleep 9999',1800);`);
+  rounds(
+    api,
+    "Why did it fail?",
+    read("run", "activity", { view: "activity", offset: 40 }),
+    read(
+      { view: "activityEntry", id: 1 },
+      { view: "activityEntry", id: 2 },
+      { view: "run", id: 88 },
+      { view: "activity", id: 88 },
+      { view: "activityEntry", id: 999 },
+    ),
+    { reply: "The build found no version." },
+  );
+  await api.call(path, { message: "Why did it fail?", run: 90 }, 200);
+  const all = api.requests.map(assistantData);
+  assert.doesNotMatch(JSON.stringify(all), /private-|github-key|�/);
+  const results = all.at(-1).results;
+  const [run, first, second, piped, failed, old, none] = results.map(
+    (r) => r.data,
+  );
+  // The code that the job had, which can be newer than what started the run.
+  assert.deepEqual(
+    [run.commit, run.branch, run.computer, run.activityEntries],
+    [sha, "feature/price", "Build Mac", 42],
+  );
+  assert.deepEqual(
+    [first.count, first.items.length, first.more],
+    [42, 40, true],
+  );
+  assert.deepEqual(first.items[0], {
+    id: 1,
+    kind: "command",
+    title: "make test | tail",
+    ok: true,
+    seconds: 780,
+  });
+  assert.equal(first.items[1].title.length, 200);
+  assert.equal(first.items[1].outputEnd.length, 200);
+  assert.match(first.items[1].outputEnd, /测\[redacted\]\nexit 2$/);
+  assert.deepEqual([second.items.length, second.more], [2, false]);
+  // Nothing says how long a command took that ended with its run.
+  assert.deepEqual(second.items[1], {
+    id: 42,
+    kind: "command",
+    title: "sleep 9999",
+    stoppedWithTheRun: true,
+  });
+  assert.equal(piped.output, "error: no version\n[redacted]");
+  assert.deepEqual([piped.run, piped.ok, piped.seconds], [90, true, 780]);
+  assert.equal(failed.output, "测".repeat(400) + "[redacted]\nexit 2");
+  // An earlier version kept only the revision.
+  assert.deepEqual(
+    [old.commit, old.branch, old.computer, old.activityEntries],
+    ["b".repeat(40), null, null, 0],
+  );
+  assert.deepEqual([none.count, none.items, none.more], [0, [], false]);
+  assert.match(results.at(-1).error, /no such entry/);
 });
 
 test("P25 · a long output can be read in parts, and a cut never reveals a credential", async (t) => {

@@ -1,8 +1,8 @@
 import { useState, type ReactNode } from "react";
 import { settledAt } from "./RequestLane";
 import type { Graph } from "./Workflow";
-import { Field, Settings } from "./Field";
-import type { Saved, Send } from "./saving";
+import { Settings } from "./Field";
+import { SaveState, type Saved, type Send } from "./saving";
 
 type Project = {
   repo: string;
@@ -58,6 +58,7 @@ export function Automation({
   const saved = p.enabled || startsWithWorkflow(p) ? "on" : "off";
   const [mode, choose] = useState<string>();
   const [error, fail] = useState("");
+  const on = (mode ?? saved) === "on";
   const starts = triggers(p.graph);
   function select(next?: string) {
     fail("");
@@ -79,23 +80,24 @@ export function Automation({
       <div className="field">
         <span>Workflow</span>
         <div>
+          <label className="workflowSwitch">
+            <input
+              type="checkbox"
+              role="switch"
+              aria-label={"Workflow automation for " + p.repo}
+              checked={on}
+              disabled={busy}
+              onChange={(e) => select(e.target.checked ? "on" : "off")}
+            />
+            {on ? "On" : "Off"}
+          </label>
           <output>{p.workflow ? "v" + p.workflow : "None saved"}</output>
           <button onClick={() => showFlow(p.repo)}>
             {p.workflow ? "Open workflow" : "Describe workflow"}
           </button>
+          {!mode && <SaveState saved={state} />}
         </div>
       </div>
-      <Field label="New commits" saved={state}>
-        <select
-          disabled={busy}
-          aria-label={"Automation for " + p.repo}
-          value={mode ?? saved}
-          onChange={(e) => select(e.target.value)}
-        >
-          <option value="off">Manual</option>
-          <option value="on">Run workflow</option>
-        </select>
-      </Field>
       {mode && (
         <div className="autoReview" role="group" aria-label="Review automation">
           {mode === "off" ? (

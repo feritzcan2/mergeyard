@@ -93,6 +93,10 @@ pub enum Op {
         key: String,
         repo: String,
         commit: String,
+        /// The branch to have the commit on. Without it, as from an earlier
+        /// server, the commit is on none.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        branch: Option<String>,
         /// Without it Git uses the sign-in of the computer's user.
         #[serde(default, skip_serializing_if = "Option::is_none")]
         pass: Option<Box<Pass>>,

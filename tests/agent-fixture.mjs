@@ -99,7 +99,8 @@ export async function agents(
   };
 
   const github = { pulls: [], reviews: [], comments: [], pushes: [] };
-  const head = (branch) => inOrigin("rev-parse", "refs/heads/" + branch);
+  const head = (branch) =>
+    inOrigin("rev-parse", "--verify", "refs/heads/" + branch);
   const exists = (branch) => {
     try {
       return !!head(branch);

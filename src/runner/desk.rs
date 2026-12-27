@@ -128,7 +128,12 @@ impl Drop for Folder {
     }
 }
 impl Desk {
-    async fn open(&self, repo: &str, commit: String) -> Result<Folder, String> {
+    async fn open(
+        &self,
+        repo: &str,
+        commit: String,
+        branch: Option<String>,
+    ) -> Result<Folder, String> {
         let (pass, grant) = if repo.is_empty() {
             (None, None)
         } else {
@@ -147,6 +152,7 @@ impl Desk {
             key: folder.job.key.clone(),
             repo: repo.into(),
             commit,
+            branch,
             pass: pass.map(Box::new),
         };
         let reply = folder.job.call(op, &mut |_| Ok(())).await?;
@@ -168,7 +174,7 @@ impl Desk {
             let row = db.log_start(of, "tool", &title)?;
             let opened = match crate::workflow::requests::commit(question.repo, None).await {
                 Ok((branch, commit)) => self
-                    .open(question.repo, commit.clone())
+                    .open(question.repo, commit.clone(), Some(branch.clone()))
                     .await
                     .map(|f| (f, format!("{branch} at {commit}"))),
                 Err(reason) => Err(reason),
@@ -190,7 +196,7 @@ impl Desk {
         }
         let folder = match folder {
             Some(folder) => folder,
-            None => self.open("", String::new()).await?,
+            None => self.open("", String::new(), None).await?,
         };
         let turn = Turn {
             model: self.runtime.model.clone(),

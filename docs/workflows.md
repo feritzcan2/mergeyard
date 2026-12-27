@@ -47,7 +47,7 @@ Open the project's **Workflow** and describe the trigger, the steps and where Ye
 
 A suggestion is saved with one press on that line, and never by a chat message. **Save workflow** saves the workflow. When agents, saved steps or settings belong to it, **Apply all** saves everything together or, if something changed meanwhile, nothing. The line names what matters most, such as an effect on other projects, and **Details** shows the texts and every workflow that changes. What starts or stops work or removes something comes afterwards with a button of its own, such as **Start task**, **Cancel run** or **Remove agent**.
 
-Assistant runs on the project's computer, with the default agent unless you chose another model below the message field. It can also read MergeYard and propose changes. Names, the selected step and pending suggestions are resolved locally. Keep credentials out of messages.
+Assistant runs on the project's computer, with the default agent unless you chose another model below the message field. It can also read MergeYard and propose changes. Open a run and choose **Discuss this run** to ask why it failed or took long: Assistant reads what the agent did there, with the output of its commands, and can repeat a command on the same commit. Names, the selected step and pending suggestions are resolved locally. Keep credentials out of messages.
 
 Changes to a shared agent or a saved step reach every linked workflow. Running jobs keep their original definitions. A pending suggestion stays available on that device for 30 minutes of inactivity or until the service restarts.
 
@@ -87,7 +87,7 @@ Automation is on by default. It starts when the first workflow of a project is s
 
 **Runs** lists these PRs under **Skipped**, together with those whose author is skipped in the project or whose developer is off. **Start workflow** runs the real workflow on the current commit of one of them, as **Run workflow** does. It counts for that commit only. A PR leaves the group when its workflow starts or when it is closed.
 
-To save a workflow without starting it, first choose **Manual** under **New commits** in the project's **Settings**, or ask Assistant to keep the project manual. You stop and start automation in the same place.
+To save a workflow without starting it, first turn **Workflow** off in the project's **Settings**, or ask Assistant to keep the project manual. You stop and start automation in the same place.
 
 Once automation is on, every coding step can write to the repository, and reviews appear on GitHub as soon as the agent posts them. To test single steps first, keep the project manual, because the test of a step never writes to GitHub. Writing requires the [GitHub App](github.md#github-app) or a separate GitHub write token. Only one installation should run automation for a repository.
 

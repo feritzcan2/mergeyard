@@ -127,6 +127,15 @@ pub(crate) fn full(tx: &Transaction<'_>, run: i64, push: bool) -> rusqlite::Resu
     Ok(true)
 }
 
+/// A retry of the run gets the same name.
+fn new_branch(db: &Connection, job: &Job) -> rusqlite::Result<String> {
+    let key: String = db.query_row("SELECT request FROM runs WHERE id=?", [job.id], |r| {
+        r.get(0)
+    })?;
+    let key = key.chars().filter(char::is_ascii_alphanumeric).take(8);
+    let key = key.collect::<String>();
+    Ok(format!("mergeyard/{}-{key}", job.subject()))
+}
 fn work_in(db: &Connection, run: i64) -> rusqlite::Result<Option<Work>> {
     db.query_row(
         concat!(include_str!("workflow/history.sql"),
@@ -234,6 +243,10 @@ impl Store {
             serde_json::from_str(&b).map_err(|_| rusqlite::Error::InvalidQuery)
         })
     }
+    /// The branch for a new change of this run.
+    pub(crate) fn new_branch(&self, job: &Job) -> rusqlite::Result<String> {
+        new_branch(&self.0.lock().unwrap(), job)
+    }
     /// Remembers where the agent will publish, before it can do so.
     pub(crate) fn reserve_place(
         &self,
@@ -264,20 +277,13 @@ impl Store {
             }
         } else {
             // Work goes back to the branch that it began on.
-            let (target, key) = tx.query_row(
-                "SELECT coalesce((SELECT branch FROM starts WHERE run=id),(SELECT branch FROM merged WHERE run=id)),request FROM runs WHERE id=?",
+            let target = tx.query_row(
+                "SELECT coalesce((SELECT branch FROM starts WHERE run=id),(SELECT branch FROM merged WHERE run=id)) FROM runs WHERE id=?",
                 [job.id],
-                |r| Ok((r.get::<_, Option<String>>(0)?, r.get::<_, String>(1)?)),
+                |r| r.get::<_, Option<String>>(0),
             )?;
             Duty::Open {
-                branch: format!(
-                    "mergeyard/{}-{}",
-                    job.subject(),
-                    key.chars()
-                        .filter(char::is_ascii_alphanumeric)
-                        .take(8)
-                        .collect::<String>()
-                ),
+                branch: new_branch(&tx, job)?,
                 target: target.unwrap_or_else(|| head.into()),
                 pull: None,
             }

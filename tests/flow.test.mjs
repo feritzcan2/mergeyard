@@ -358,6 +358,24 @@ test(
     assert.equal(git("show", "feature:price.txt"), "12");
     assert.equal(git("rev-parse", "feature~1"), first);
     assert.equal(git("log", "-1", "--format=%an", "feature"), "octo");
+    // Where each step ran and on which code, for whoever looks into it later.
+    const places = execFileSync(
+      "sqlite3",
+      [
+        api.options.env.MERGEYARD_HOME + "/mergeyard.db",
+        "SELECT run||' '||sha||' '||branch FROM run_places",
+      ],
+      { encoding: "utf8" },
+    );
+    for (const [step, commit] of [
+      ["review", first],
+      ["fix", first],
+      ["test", tip],
+    ])
+      assert(
+        places.split("\n").includes(`${by(step).id} ${commit} feature`),
+        step + "\n" + places,
+      );
     // The server wrote nothing to GitHub, and the push started nothing.
     assert.deepEqual(writes, []);
     assert.deepEqual(pushes, ["writer"]);

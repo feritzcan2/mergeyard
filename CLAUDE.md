@@ -66,6 +66,16 @@ A step type is a way to work, not a tool: run an agent, run a command, wait, bra
 
 Before adding a step type, a connection or a setting, check that a project in any language on any stack would use it. If only some would, it is one of the cases above.
 
+## It runs on macOS and on Linux
+
+The server and the connected computers run on both. Many servers are Linux machines without a desktop.
+
+- Everything in the engine and the page works on both. What only one of them has, such as the menu bar of the Mac app, stays in that platform's own code, and the rest works without it.
+- Do not assume a desktop, a browser on the same machine, Homebrew paths or macOS commands. Shell scripts work with the GNU and the BSD tools.
+- A Linux server updates itself from every release. The new version opens the database of the earlier one, and changes to it only add. A change to `packaging/mergeyard.service` or `packaging/mergeyard-connect.service` stops automatic updates until somebody runs `install.sh`, so make one only if it is needed.
+- After a change to `packaging/`, `src/update.rs`, `src/service.rs` or `src/platform.rs`, run `bash tests/linux-smoke.sh`.
+- A push to `master` publishes a release, and servers install it by themselves. Push there only when the user asks.
+
 ## Everything is written in English
 
 - Write everything in this repository in English: prompts, agent and step templates, texts of the app, errors, logs, comments, tests, documentation and commit messages. This also holds when the user talks to you in another language.

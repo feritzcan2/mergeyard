@@ -10,7 +10,9 @@ const fix = (more) => ({
   instructions: "Fix it",
   ...more,
 });
-const check = (instructions = "git rev-parse HEAD; cat price.txt") => ({
+const check = (
+  instructions = "git rev-parse HEAD; git branch --show-current; cat price.txt",
+) => ({
   id: "check",
   name: "Check",
   type: "command",
@@ -27,13 +29,14 @@ function place({ system }) {
     [];
   return { branch, target, pull, commit };
 }
-/** Does the work the way the instructions ask for. */
+/** Does the work the way the instructions ask for. The job is already on the
+ * branch that it pushes. */
 function publish(turn, file = "price.txt") {
   if (turn.out !== undefined) return { say: "Changed " + file };
   const { branch, target } = place(turn);
   const open = target ? ` && gh pr create ${branch} ${target}` : "";
   return {
-    run: `echo $$ >> ${file}; git add -A && git commit -qm Change && git push -q origin HEAD:refs/heads/${branch}${open}`,
+    run: `[ "$(git branch --show-current)" = ${branch} ] || exit 1; echo $$ >> ${file}; git add -A && git commit -qm Change && git push -q origin HEAD:refs/heads/${branch}${open}`,
   };
 }
 
@@ -145,7 +148,10 @@ test("an agent opens a draft PR, and the next steps work on its commit", async (
   assert.deepEqual([more.pull, more.branch], [8, draft.head]);
   assert.equal(more.pushed, api.head(draft.head));
   assert.equal(api.git("rev-parse", more.pushed + "~1"), fixed.pushed);
-  assert.equal(checked.result.split("\n")[0], more.pushed);
+  assert.deepEqual(checked.result.split("\n").slice(0, 2), [
+    more.pushed,
+    draft.head,
+  ]);
   // Every push used the credential of its job.
   assert.equal(api.github.pushes.length, 2);
   for (const token of api.github.pushes)
@@ -166,7 +172,7 @@ test("a push to the pull request starts no new workflow, but a person's next com
   assert.deepEqual([fixed.pushed, fixed.branch], [tip, "feature"]);
   assert.equal(fixed.pull, null);
   assert.equal(checked.sha, tip);
-  assert.equal(checked.result.split("\n")[0], tip);
+  assert.deepEqual(checked.result.split("\n").slice(0, 2), [tip, "feature"]);
   assert.equal(api.github.pulls.length, 1);
   await api.quiet(2);
 

@@ -124,6 +124,37 @@
   justify-self: start;
 }
 
+.workflowSwitch {
+  display: inline-flex;
+  align-items: center;
+  min-width: 62px;
+  cursor: pointer;
+}
+.workflowSwitch input[type="checkbox"] {
+  appearance: none;
+  width: 32px;
+  height: 18px;
+  border: none;
+  border-radius: 10px;
+  background: #64666d;
+  cursor: inherit;
+}
+.workflowSwitch input::before {
+  content: "";
+  display: block;
+  width: 14px;
+  height: 14px;
+  margin: 2px;
+  border-radius: 50%;
+  background: white;
+}
+.workflowSwitch input:checked {
+  background: var(--accent-fill);
+}
+.workflowSwitch input:checked::before {
+  transform: translateX(14px);
+}
+
 /* Confirming a change of automation */
 .autoReview {
   padding-top: 4px;

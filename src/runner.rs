@@ -30,6 +30,7 @@ const RESULT: usize = 128 * 1024;
 pub(crate) const TABLES: &str =
     "CREATE TABLE IF NOT EXISTS leases(run INTEGER PRIMARY KEY,computer TEXT NOT NULL);
      CREATE TABLE IF NOT EXISTS asks(run INTEGER PRIMARY KEY REFERENCES runs);
+     CREATE TABLE IF NOT EXISTS run_places(run INTEGER PRIMARY KEY REFERENCES runs,computer TEXT NOT NULL,sha TEXT,branch TEXT);
      CREATE TABLE IF NOT EXISTS long_outputs(run INTEGER PRIMARY KEY REFERENCES runs,text TEXT NOT NULL);
      DELETE FROM leases;";
 
@@ -92,6 +93,7 @@ impl Task {
             key: self.key.clone(),
             repo: self.job.repo.clone(),
             commit: source.commit.clone(),
+            branch: source.branch.clone(),
             pass,
         };
         // Everything after this happens on the same connection.
@@ -151,6 +153,8 @@ struct Source {
     sha: String,
     /// The commit that the work starts from.
     commit: String,
+    /// The branch that the commit is on, or that a new change will get.
+    branch: Option<String>,
 }
 
 impl Store {
@@ -285,6 +289,11 @@ impl Store {
             tx.execute(
                 "INSERT OR REPLACE INTO leases VALUES(?,?)",
                 params![job.id, computer],
+            )?;
+            // Stays after the lease, for whoever looks into the run later.
+            tx.execute(
+                "INSERT OR REPLACE INTO run_places(run,computer) VALUES(?,?)",
+                params![job.id, name],
             )?;
             tx.execute(
                 "UPDATE runs SET state='Preparing',result=?,updated=unixepoch() WHERE id=?",
@@ -470,10 +479,10 @@ async fn start(
     task: &Task,
     client: &Client,
     target: &str,
-) -> Result<Option<String>, String> {
+) -> Result<Option<(String, String)>, String> {
     let id = task.job.id;
-    if let Some((_, sha)) = db.start(id).map_err(|_| Store::STATUS_ERROR)? {
-        return Ok(Some(sha));
+    if let Some(started) = db.start(id).map_err(|_| Store::STATUS_ERROR)? {
+        return Ok(Some(started));
     }
     let Some(step) = task.step.as_ref().filter(|s| !s.start.is_empty()) else {
         return Ok(None);
@@ -504,7 +513,7 @@ async fn start(
             params![id, branch, sha],
         )
         .map_err(|_| "Cannot save the starting commit")?;
-    Ok(Some(sha.to_owned()))
+    Ok(Some((branch.to_owned(), sha.to_owned())))
 }
 impl Store {
     pub(crate) fn start(&self, run: i64) -> rusqlite::Result<Option<(String, String)>> {
@@ -517,14 +526,19 @@ impl Store {
             .optional()
     }
 }
-/// The revision of the job, the commit to start from and the pull request.
-async fn commits(db: &Store, task: &Task) -> Result<(String, String, Value), String> {
+/// The code of the job and its pull request.
+async fn source(db: &Store, task: &Task) -> Result<(Source, Value), String> {
     let job = &task.job;
     if task.asked && task.job.number == 0 {
-        let (_, sha) = crate::workflow::requests::commit(&job.repo, None)
+        let (branch, sha) = crate::workflow::requests::commit(&job.repo, None)
             .await
             .map_err(|_| "Cannot read the default branch. Check the GitHub connection.")?;
-        return Ok((sha.clone(), sha, Value::Null));
+        let source = Source {
+            commit: sha.clone(),
+            sha,
+            branch: Some(branch),
+        };
+        return Ok((source, Value::Null));
     }
     let push = task.step.as_ref().is_some_and(|s| s.push);
     if task.access == Access::Publish {
@@ -534,15 +548,39 @@ async fn commits(db: &Store, task: &Task) -> Result<(String, String, Value), Str
             .map_err(|e| e.1)?;
     }
     let (sha, client, pr) = revision(db, job).await?;
+    let head = match db.merged_branch(job.id).map_err(|_| Store::STATUS_ERROR)? {
+        // The merge commit is on the branch that it went to.
+        Some(branch) => Some(branch),
+        None => pr["head"]["ref"].as_str().map(str::to_owned),
+    };
     if push {
-        return Ok((sha.clone(), sha, pr));
+        let source = Source {
+            commit: sha.clone(),
+            sha,
+            branch: head,
+        };
+        return Ok((source, pr));
     }
     let target = pr["base"]["ref"].as_str().unwrap_or_default();
     let started = start(db, task, &client, target).await?;
     // Later steps go on with what a coding step pushed.
     let work = db.work(job.id).map_err(|_| Store::STATUS_ERROR)?;
-    let commit = work.map(|w| w.tip).or(started);
-    Ok((sha.clone(), commit.unwrap_or(sha), pr))
+    let opened = work.as_ref().is_some_and(|w| w.target.is_some());
+    let (mut branch, commit) = match work.map(|w| (w.branch, w.tip)).or(started) {
+        Some((branch, commit)) => (Some(branch), commit),
+        None => (head, sha.clone()),
+    };
+    let writes = |s: &crate::workflow::Step| matches!(s.kind, StepKind::Write);
+    if !opened && task.step.as_ref().is_some_and(writes) {
+        // The change gets a branch of its own, and the job is on it already.
+        branch = Some(db.new_branch(job).map_err(|_| Store::STATUS_ERROR)?);
+    }
+    let source = Source {
+        sha,
+        commit,
+        branch,
+    };
+    Ok((source, pr))
 }
 
 type Outcome = Result<crate::workflow::outputs::Decision, String>;
@@ -556,12 +594,12 @@ async fn execute(db: &Store, t: &Task) -> Outcome {
             "Fetching the pull request commit"
         },
     )?;
-    let (sha, commit, pr) = commits(db, t).await?;
+    let (source, pr) = source(db, t).await?;
     let pinned = db.0.lock()
         .unwrap()
         .execute(
             "UPDATE runs SET sha=?1,result='Getting the code' WHERE id=?2 AND state='Preparing' AND (sha IS NULL OR sha=?1)",
-            params![sha, id],
+            params![source.sha, id],
         )
         .map_err(|_| "Cannot save revision")?;
     if pinned == 0 {
@@ -569,7 +607,13 @@ async fn execute(db: &Store, t: &Task) -> Outcome {
             "The job stopped or the PR changed. Start a new run for the current commit.".into(),
         );
     }
-    let source = Source { sha, commit };
+    db.0.lock()
+        .unwrap()
+        .execute(
+            "UPDATE run_places SET sha=?,branch=? WHERE run=?",
+            params![source.commit, source.branch, id],
+        )
+        .map_err(|_| Store::STATUS_ERROR)?;
     if t.asked {
         // A coding job is large. On the heap it cannot exhaust a worker's stack.
         return Box::pin(agent::ask(db, t, source)).await;

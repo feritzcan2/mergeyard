@@ -53,7 +53,7 @@ To update, run `./install.sh` from the new archive. It keeps your data, never in
 
 1. The setup wizard asks for a name, a GitHub repository, a computer and the model of the agents.
 2. The agent looks at the code and the open pull requests. Then it asks a question or two and draws a workflow with you.
-3. Choose **Save workflow** when the map fits. The rest of the app opens, and automation starts with this first workflow. In the project's **Settings**, set **New commits** to **Manual** if you want to try the workflow before it reacts to every commit.
+3. Choose **Save workflow** when the map fits. The rest of the app opens, and automation starts with this first workflow. In the project's **Settings**, turn **Workflow** off if you want to try the workflow before it reacts to every commit.
 4. Test the review on an open pull request, which MergeYard then offers. A test publishes nothing.
 5. Under **Server → GitHub**, connect a [GitHub App or a token](docs/github.md) that may write, so that agents can push and post reviews.
 6. The first result of each step waits for you under **Needs attention**.

@@ -25,6 +25,9 @@ const MAX_RESULT: usize = 12 * 1024;
 const TEXT: usize = 5_000;
 /// A long result of a run can be read in parts of this size.
 const PART: usize = 20_000;
+/// The entries of an agent's work that one answer lists, and how much each shows.
+const ENTRIES: u16 = 40;
+const LINE: usize = 200;
 /// One step with the longest texts it can have, each character up to four
 /// bytes. An edit writes a whole field back, so a step is read whole.
 const STEP: usize = 4 * (workflow::INSTRUCTIONS + workflow::CRITERIA) + 16 * 1024;
@@ -286,6 +289,15 @@ enum Read {
         id: Option<i64>,
         /// Read a part of the result from here, not its start and end.
         offset: Option<u32>,
+    },
+    /// What the agent of a run did.
+    Activity {
+        id: Option<i64>,
+        #[serde(default)]
+        offset: u16,
+    },
+    ActivityEntry {
+        id: i64,
     },
     Problems {
         #[serde(default)]
@@ -563,6 +575,9 @@ impl Turn<'_> {
                             Read::Run {
                                 offset: Some(_), ..
                             } => (3 * PART, PART),
+                            // The list cuts each entry itself. One entry is
+                            // whole, as far as it was kept.
+                            Read::Activity { .. } | Read::ActivityEntry { .. } => (5 * PART, PART),
                             _ => (MAX_RESULT, TEXT),
                         };
                         let (result, cut) = bounded(source.read(&request)?, room, text, secrets);
@@ -574,6 +589,8 @@ impl Turn<'_> {
                         read_diagnostics |= matches!(
                             request,
                             Read::Run { .. }
+                                | Read::Activity { .. }
+                                | Read::ActivityEntry { .. }
                                 | Read::Problems { .. }
                                 | Read::Requests { .. }
                                 | Read::Request { .. }
@@ -740,13 +757,19 @@ const STATE: &str = "CASE WHEN r.state IN ('Preparing','Reviewing','Sending') TH
 
 /// What the agent of a run did last, oldest first, and what it does now.
 fn activity(tx: &Transaction<'_>, id: i64) -> Result<Value> {
+    let secrets = crate::connections::secrets();
     let mut steps = tx
         .prepare(
-            "SELECT kind,substr(title,1,300),ok,finished IS NULL,unixepoch()-created,unixepoch()-finished
+            "SELECT kind,title,ok,finished IS NULL,unixepoch()-created,unixepoch()-finished
                FROM agent_activity WHERE run=? ORDER BY id DESC LIMIT 6",
         )?
         .query_map([id], |r| {
-            let mut step = json!({"kind":r.get::<_,String>(0)?, "title":r.get::<_,String>(1)?});
+            // A cut must not leave a part of a secret that is no longer known.
+            let title: String = mask(&r.get::<_, String>(1)?, &secrets)
+                .chars()
+                .take(300)
+                .collect();
+            let mut step = json!({"kind":r.get::<_,String>(0)?, "title":title});
             if r.get(3)? {
                 step["runningForSeconds"] = json!(r.get::<_, i64>(4)?);
             } else {
@@ -760,13 +783,86 @@ fn activity(tx: &Transaction<'_>, id: i64) -> Result<Value> {
     Ok(json!(steps))
 }
 
+/// Everything the agent of a run did, oldest first. An entry shows how its
+/// command begins and, when it failed, how the output ends.
+fn entries(tx: &Transaction<'_>, repo: &str, id: i64, offset: u16) -> Result<Value> {
+    let secrets = crate::connections::secrets();
+    let (working, count) = tx
+        .query_row(
+            "SELECT r.state IN ('Preparing','Reviewing','Sending'),(SELECT count(*) FROM agent_activity WHERE run=r.id)
+               FROM runs r WHERE r.repo=? AND r.id=?",
+            params![repo, id],
+            |r| Ok((r.get::<_, bool>(0)?, r.get::<_, i64>(1)?)),
+        )
+        .optional()?
+        .ok_or_else(|| Problem::invalid("Choose a run from the selected project."))?;
+    let items = tx
+        .prepare(
+            "SELECT id,kind,title,ok,coalesce(finished,unixepoch())-created,finished IS NULL,body
+               FROM agent_activity WHERE run=? ORDER BY id LIMIT ? OFFSET ?",
+        )?
+        .query_map(params![id, ENTRIES, offset], |r| {
+            // A cut must not leave a part of a secret that is no longer known.
+            let title = mask(&r.get::<_, String>(2)?, &secrets);
+            let mut entry = json!({
+                "id":r.get::<_,i64>(0)?, "kind":r.get::<_,String>(1)?,
+                "title":title.chars().take(LINE).collect::<String>(),
+            });
+            let (seconds, open) = (r.get::<_, i64>(4)?, r.get::<_, bool>(5)?);
+            if open && working {
+                entry["runningForSeconds"] = json!(seconds);
+            } else if open {
+                entry["stoppedWithTheRun"] = json!(true);
+            } else {
+                let ok = r.get::<_, Option<bool>>(3)?;
+                entry["ok"] = json!(ok);
+                entry["seconds"] = json!(seconds);
+                if ok == Some(false) {
+                    let output = mask(
+                        &r.get::<_, Option<String>>(6)?.unwrap_or_default(),
+                        &secrets,
+                    );
+                    let start = output
+                        .char_indices()
+                        .rev()
+                        .nth(LINE - 1)
+                        .map_or(0, |(at, _)| at);
+                    entry["outputEnd"] = json!(output[start..]);
+                }
+            }
+            Ok(entry)
+        })?
+        .collect::<rusqlite::Result<Vec<_>>>()?;
+    let next = i64::from(offset) + i64::from(ENTRIES);
+    Ok(json!({"run":id, "count":count, "items":items, "more":next < count}))
+}
+/// One entry with the whole command and its output.
+fn entry(tx: &Transaction<'_>, repo: &str, id: i64) -> Result<Value> {
+    tx.query_row(
+        "SELECT a.run,a.kind,a.title,a.body,a.ok,a.finished-a.created
+           FROM agent_activity a JOIN runs r ON r.id=a.run WHERE r.repo=? AND a.id=?",
+        params![repo, id],
+        |r| {
+            Ok(json!({
+                "id":id, "run":r.get::<_,i64>(0)?, "kind":r.get::<_,String>(1)?, "title":r.get::<_,String>(2)?,
+                "output":r.get::<_,Option<String>>(3)?, "ok":r.get::<_,Option<bool>>(4)?,
+                "seconds":r.get::<_,Option<i64>>(5)?,
+            }))
+        },
+    )
+    .optional()?
+    .ok_or_else(|| Problem::invalid("There is no such entry in the selected project."))
+}
+
 fn run(tx: &Transaction<'_>, repo: &str, id: i64, detailed: bool) -> Result<Value> {
     let mut record = tx
         .query_row(
             &format!("SELECT r.number,{STATE},b.workflow,b.step,b.answer,
                 CASE WHEN ?3 THEN coalesce(l.text,r.result) END, CASE WHEN ?3 THEN o.data END,
-                datetime(r.created,'unixepoch'),w.worked+coalesce(unixepoch()-w.since,0)
-           FROM runs r LEFT JOIN run_work w ON w.run=r.id LEFT JOIN bindings b ON b.run=r.id LEFT JOIN step_outputs o ON o.run=r.id
+                datetime(r.created,'unixepoch'),w.worked+coalesce(unixepoch()-w.since,0),
+                coalesce(p.sha,r.sha),p.branch,p.computer,
+                (SELECT count(*) FROM agent_activity WHERE run=r.id)
+           FROM runs r LEFT JOIN run_places p ON p.run=r.id LEFT JOIN run_work w ON w.run=r.id LEFT JOIN bindings b ON b.run=r.id LEFT JOIN step_outputs o ON o.run=r.id
            LEFT JOIN long_outputs l ON l.run=r.id
           WHERE r.repo=?1 AND r.id=?2"),
             params![repo, id, detailed],
@@ -780,6 +876,10 @@ fn run(tx: &Transaction<'_>, repo: &str, id: i64, detailed: bool) -> Result<Valu
                     "createdUtc":r.get::<_,String>(7)?, "workedSeconds":r.get::<_,Option<i64>>(8)?
                 });
                 if detailed {
+                    value["commit"] = json!(r.get::<_, Option<String>>(9)?);
+                    value["branch"] = json!(r.get::<_, Option<String>>(10)?);
+                    value["computer"] = json!(r.get::<_, Option<String>>(11)?);
+                    value["activityEntries"] = json!(r.get::<_, i64>(12)?);
                     value["result"] = json!(r.get::<_, Option<String>>(5)?);
                     if let Some(data) = r.get::<_, Option<String>>(6)? {
                         value["data"] = serde_json::from_str(&data)
@@ -851,7 +951,7 @@ fn part(record: &mut Value, offset: Option<u32>, secrets: &[String]) {
     record["result"] = json!(text[start..end]);
 }
 
-fn page(tx: &Transaction<'_>, sql: &'static str, repo: &str, offset: u16) -> Result<Value> {
+fn page(tx: &Transaction<'_>, sql: &str, repo: &str, offset: u16) -> Result<Value> {
     let mut rows = tx
         .prepare(sql)?
         .query_map(params![repo, offset], |r| {
@@ -976,6 +1076,11 @@ impl Source<'_, '_> {
                 part(&mut record, *offset, &crate::connections::secrets());
                 Ok(record)
             }
+            Read::Activity { id, offset } if project => {
+                let id = id.or(self.input.run).filter(|id| *id > 0).ok_or_else(invalid)?;
+                entries(tx, repo, id, *offset)
+            }
+            Read::ActivityEntry { id } if project => entry(tx, repo, *id),
             Read::Problems { offset } if project => list(
                 "SELECT json_object('code',code,'detail',CASE WHEN length(CAST(detail AS BLOB)) > 32768
                          THEN '[truncated]' ELSE detail END,'run',run,'hits',hits)

@@ -267,7 +267,7 @@ const words = (focus: Selection) =>
     ? {
         clear: "Clear run",
         write: "Discuss run #" + focus.run + "…",
-        hint: "Ask about the recorded result, or request a retry or cancellation.",
+        hint: "Ask what happened, why it failed or took long, or request a retry or cancellation.",
       }
     : "problem" in focus
       ? {

@@ -51,26 +51,24 @@ test("Automation — a project runs its workflow unless it chose to stay manual"
   const errors = [];
   page.on("pageerror", (e) => errors.push(e.message));
   await page.goto(api.origin + "/#/projects/org%2Fledger/settings");
-  const choice = page.getByLabel("Automation for " + repo);
+  const choice = page.getByRole("switch", {
+    name: "Workflow automation for " + repo,
+  });
   const button = (name) => page.getByRole("button", { name, exact: true });
   const review = page.getByRole("group", { name: "Review automation" });
   await choice.waitFor();
-  assert.deepEqual(await choice.locator("option").allTextContents(), [
-    "Manual",
-    "Run workflow",
-  ]);
-
   // A new project runs its workflow as soon as it has one.
-  assert.equal(await choice.inputValue(), "on");
+  assert.equal(await choice.isChecked(), true);
   await page.getByText("Starts with the first workflow").waitFor();
   await page.screenshot({ path: "target/automation-default.png" });
   // It can choose to stay manual before, and take that back.
-  await choice.selectOption({ label: "Manual" });
+  await choice.uncheck();
   await review.getByText("Keep " + repo + " manual?").waitFor();
   await button("Keep manual").click();
   await page.getByText("Manual tests only").waitFor();
   assert.equal(await enabled(), 0);
-  await choice.selectOption({ label: "Run workflow" });
+  assert.equal(await choice.isChecked(), false);
+  await choice.check();
   await review
     .getByText("Automation will start with the first workflow of " + repo)
     .waitFor();
@@ -81,29 +79,31 @@ test("Automation — a project runs its workflow unless it chose to stay manual"
   await send("workflows", { repo, version: 0, flow });
   await page.getByText("Runs on new commits").waitFor();
   assert.equal(await enabled(), 1);
-  assert.equal(await choice.inputValue(), "on");
+  assert.equal(await choice.isChecked(), true);
 
-  await choice.selectOption({ label: "Manual" });
+  await choice.uncheck();
   await review.getByText("Stop automation for " + repo + "?").waitFor();
   await button("Stop automation").click();
   await page.getByText("Manual tests only").waitFor();
   assert.equal(await enabled(), 0);
+  assert.equal(await choice.isChecked(), false);
 
   // Starting again says what agents will do from then on.
-  await choice.selectOption({ label: "Run workflow" });
+  await choice.check();
   await review.getByText(/Coding agents push and open draft PRs/).waitFor();
   await page.screenshot({ path: "target/automation.png" });
   await button("Cancel").click();
   await review.waitFor({ state: "detached" });
   assert.equal(await enabled(), 0);
-  await choice.selectOption({ label: "Run workflow" });
+  assert.equal(await choice.isChecked(), false);
+  await choice.check();
   await button("Start automation").click();
   await page.getByText("Runs on new commits").waitFor();
   assert.equal(await enabled(), 1);
 
   // Every setting is saved when it is chosen, and says so in its place.
   const field = (label) => page.locator(".fieldSaves", { hasText: label });
-  await field("New commits").getByText("Saved").waitFor();
+  await page.locator(".field", { has: choice }).getByText("Saved").waitFor();
   const project = async () =>
     (
       await (

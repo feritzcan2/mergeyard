@@ -38,10 +38,11 @@ pub(super) async fn run(here: &Here, op: Op, line: Line<'_>) -> Result<Reply, St
             key,
             repo,
             commit,
+            branch,
             pass,
         } => {
             let job = folder(here, &key)?;
-            match open(here, &job, &repo, &commit, pass).await {
+            match open(here, &job, &repo, &commit, branch.as_deref(), pass).await {
                 Ok(()) => Ok(Reply::default()),
                 Err(reason) => Ok(Reply {
                     code: REFUSED,
@@ -84,6 +85,7 @@ async fn open(
     job: &Path,
     repo: &str,
     commit: &str,
+    branch: Option<&str>,
     pass: Option<Box<super::Pass>>,
 ) -> Result<(), String> {
     let failed = |_| "Cannot create the job folder. Check the free disk space.".to_owned();
@@ -101,7 +103,7 @@ async fn open(
             .await
             .map_err(failed)?;
     }
-    clone::checkout(&here.base.join("repos"), job, repo, commit).await
+    clone::checkout(&here.base.join("repos"), job, repo, commit, branch).await
 }
 
 /// Next to the source and not in it, where a commit could pick the file up.
