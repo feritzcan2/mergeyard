@@ -528,6 +528,7 @@ export function Workflow({
           selectRun={select}
           lane={lane}
           held={follows && !p.enabled ? "Automation is off" : ""}
+          publication={!!p.publish}
         />
       )}
       {!p.workflow && (

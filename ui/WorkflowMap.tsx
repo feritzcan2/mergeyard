@@ -8,7 +8,7 @@ import {
 import type { Graph, Step } from "./Workflow";
 import { settledAt, type Lane } from "./RequestLane";
 import { executions, stateText, subject, type RunLink } from "./RunChain";
-import { answers, groups, kinds, type Labels } from "./steps";
+import { answers, github, groups, kinds, type Labels } from "./steps";
 import { describeAgentModel } from "./model";
 import "./workflow-map.css";
 
@@ -40,6 +40,8 @@ type Props = {
   lane?: Lane;
   /** Why approved requests cannot continue to the next steps now. */
   held?: string;
+  /** The project's publication. A draft shows what a run with it gets. */
+  publication?: boolean;
 };
 const paths = {
   slack: "M10 3 8 21M16 3l-2 18M4 8.5h17M3 15.5h17",
@@ -87,8 +89,17 @@ function subjectOf(s: Step) {
     : "";
 }
 
-function Owner({ step: s, who }: { step: Step; who?: string }) {
+function Owner({
+  step: s,
+  who,
+  publication,
+}: {
+  step: Step;
+  who?: string;
+  publication: boolean;
+}) {
   const kind = s.type;
+  const hub = github(s, publication);
   const ai = kind === "read" || kind === "write";
   const icon =
     groups[kind] === "agent"
@@ -151,14 +162,7 @@ function Owner({ step: s, who }: { step: Step; who?: string }) {
       {ai && (
         <span className="line-tools">
           {kind === "write" ? (
-            <i
-              className="write"
-              title={
-                s.pushToBranch
-                  ? "Pushes to the pull request’s branch"
-                  : "Pushes a branch and opens a draft PR"
-              }
-            >
+            <i className="write" title="It changes the code in its own copy.">
               Can change code
             </i>
           ) : (
@@ -167,6 +171,11 @@ function Owner({ step: s, who }: { step: Step; who?: string }) {
               title="It can run and test the code. Its changes are thrown away."
             >
               Can’t change code
+            </i>
+          )}
+          {hub && (
+            <i className={hub.writes ? "hub" : "hub off"} title={hub.about}>
+              {hub.label}
             </i>
           )}
         </span>
@@ -384,6 +393,7 @@ export function WorkflowMap({
   selectRun,
   lane: channels,
   held,
+  publication = true,
 }: Props) {
   const mapId = useId();
   const earlier = runs.filter(
@@ -570,7 +580,7 @@ export function WorkflowMap({
                     Join · All {fork.branches?.length} branches
                   </span>
                 )}
-                <Owner step={s} who={settled?.who} />
+                <Owner step={s} who={settled?.who} publication={publication} />
                 {parallel && (
                   <span className="line-join">
                     {s.branches?.length} branches
