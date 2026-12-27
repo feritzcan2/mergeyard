@@ -1,7 +1,9 @@
+pub(crate) mod updates;
+pub(crate) mod view;
 use crate::{App, cookie, store::Trial};
 use axum::{
     Json,
-    extract::{Path, Request, State},
+    extract::{Path, Query, Request, State},
     http::StatusCode,
     response::{
         IntoResponse, Sse,
@@ -10,21 +12,85 @@ use axum::{
 };
 use serde_json::{Value, json};
 use std::time::Duration;
+
+// Check the cookie again inside the same read transaction as the rows and
+// cursor. A session can expire or be revoked after passing the route gate.
+fn read(
+    app: &App,
+    req: &Request,
+    fetch: impl FnOnce(&rusqlite::Connection, Option<&str>) -> rusqlite::Result<Value>,
+) -> Result<Value, StatusCode> {
+    let token = cookie(app, req);
+    app.db
+        .read(|db| {
+            let Some(user) = crate::access::lookup(db, token)? else {
+                return Ok(None);
+            };
+            let viewer = if user.admin() {
+                None
+            } else if let Some(repo) = user.repo.as_deref() {
+                Some(repo)
+            } else {
+                return Ok(None);
+            };
+            let mut data = fetch(db, viewer)?;
+            crate::access::filter(db, &user, &mut data)?;
+            Ok(Some(data))
+        })
+        .map_err(|_| StatusCode::INTERNAL_SERVER_ERROR)?
+        .ok_or(StatusCode::UNAUTHORIZED)
+}
+
 pub async fn snapshot(State(app): State<App>, req: Request) -> Result<Json<Value>, StatusCode> {
-    let user = crate::access::current(&app, cookie(&app, &req)).ok_or(StatusCode::UNAUTHORIZED)?;
-    let mut snapshot = app
-        .db
-        .snapshot(user.repo.as_deref())
-        .map_err(|_| StatusCode::INTERNAL_SERVER_ERROR)?;
-    for p in snapshot["projects"].as_array_mut().unwrap() {
-        p["docker"] = json!(
-            crate::review::setting("MERGEYARD_TRUSTED_DOCKER_REPO").as_deref()
-                == p["repo"].as_str()
-        );
+    read(&app, &req, |db, viewer| view::dashboard(db, viewer, None)).map(Json)
+}
+
+#[derive(serde::Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct Since {
+    since: i64,
+}
+
+pub async fn updates(
+    State(app): State<App>,
+    Query(q): Query<Since>,
+    req: Request,
+) -> Result<Json<Value>, StatusCode> {
+    read(&app, &req, |db, viewer| {
+        view::dashboard(db, viewer, Some(q.since))
+    })
+    .map(Json)
+}
+
+#[derive(serde::Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct Project {
+    #[serde(alias = "project")]
+    repo: Option<String>,
+}
+
+pub async fn run(
+    State(app): State<App>,
+    Path(id): Path<i64>,
+    Query(q): Query<Project>,
+    req: Request,
+) -> Result<impl IntoResponse, StatusCode> {
+    if id <= 0
+        || q.repo
+            .as_deref()
+            .is_some_and(|s| !crate::projects::valid_repo(s))
+    {
+        return Err(StatusCode::NOT_FOUND);
     }
-    crate::access::filter(&app, user, &mut snapshot)
-        .map_err(|_| StatusCode::INTERNAL_SERVER_ERROR)?;
-    Ok(Json(snapshot))
+    let mut result = read(&app, &req, |db, viewer| {
+        view::detail(db, viewer, id, q.repo.as_deref())
+    })?;
+    let row = result["runs"]
+        .as_array_mut()
+        .and_then(Vec::pop)
+        .ok_or(StatusCode::NOT_FOUND)?;
+    let device = result["me"]["device"].as_str().unwrap().to_owned();
+    Ok(([("x-mergeyard-device", device)], Json(row)))
 }
 #[derive(serde::Deserialize)]
 pub struct Manual<T> {

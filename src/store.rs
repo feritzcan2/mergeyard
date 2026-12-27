@@ -2,7 +2,6 @@ mod readers;
 use crate::{platform, workflow::outputs::Decision};
 use rusqlite::{Connection, OptionalExtension, params};
 use serde::Deserialize;
-use serde_json::{Value, json};
 use std::sync::{Arc, Mutex};
 type Result<T> = rusqlite::Result<T>;
 #[derive(Clone)]
@@ -167,6 +166,7 @@ impl Store {
           UPDATE limits SET peak=0 WHERE NOT EXISTS (SELECT 1 FROM runner_metrics WHERE name='working-set');
           INSERT OR IGNORE INTO runner_metrics VALUES('working-set');
           COMMIT;")?;
+        crate::api::updates::install(&db)?;
         // Older MergeYard installations tracked just one branch per repository.
         // Preserve the exact cursor, without rereading history on first startup.
         if db.query_row(
@@ -391,58 +391,8 @@ impl Store {
                 .query_row([], |r| r.get(0))
         })
     }
-    pub fn snapshot(&self, viewer_repo: Option<&str>) -> Result<Value> {
-        let db = self.0.lock().unwrap();
-        let query = |sql: &str| -> Result<Vec<Value>> {
-            let mut stmt = db.prepare(sql)?;
-            let names = stmt
-                .column_names()
-                .into_iter()
-                .map(str::to_owned)
-                .collect::<Vec<_>>();
-            let args: [&dyn rusqlite::ToSql; 1] = [&viewer_repo];
-            let bound = if stmt.parameter_count() == 1 {
-                &args[..]
-            } else {
-                &args[..0]
-            };
-            stmt.query_map(bound, |row| {
-                let mut value = json!({});
-                for (n, name) in names.iter().enumerate() {
-                    value[name] = match row.get_ref(n)? {
-                        rusqlite::types::ValueRef::Text(s) if name == "data" => {
-                            serde_json::from_slice(s).unwrap_or(Value::Null)
-                        }
-                        rusqlite::types::ValueRef::Text(s) => json!(String::from_utf8_lossy(s)),
-                        rusqlite::types::ValueRef::Integer(i) => json!(i),
-                        _ => Value::Null,
-                    }
-                }
-                Ok(value)
-            })?
-            .collect()
-        };
-        Ok(
-            json!({"cursor":db.query_row("SELECT coalesce(max(seq),0) FROM events",[],|r|r.get::<_,i64>(0))?,
-         "agents":query("SELECT id,name,version,body,EXISTS(SELECT 1 FROM library_previous WHERE kind='agent' AND key=agents.id AND version=agents.version) AS canUndo FROM agents ORDER BY name")?,
-         "profiles":query("SELECT name,version,body,EXISTS(SELECT 1 FROM library_previous WHERE kind='savedStep' AND key=profiles.name AND version=profiles.version) AS canUndo FROM profiles WHERE body IS NOT NULL ORDER BY name")?,
-         "contacts":query("SELECT repo,login,team,member FROM contacts ORDER BY repo,login")?,
-         "slack":query("SELECT state,team FROM slack_status")?,
-         "links":query("SELECT l.*,EXISTS(SELECT 1 FROM responders s WHERE s.team=l.team AND s.channel=l.channel) AS respond FROM slack_links l ORDER BY repo,channel")?,
-         "requests":query("SELECT r.id,r.repo,r.channel,r.team,r.thread,r.author,r.state,r.revision,(SELECT body FROM replies WHERE request=r.id AND revision=r.revision) AS reply,(SELECT actor FROM replies WHERE request=r.id AND revision=r.revision) AS actor,(SELECT body FROM request_messages WHERE request=r.id ORDER BY id LIMIT 1) AS title,(SELECT body FROM request_messages WHERE request=r.id ORDER BY id DESC LIMIT 1) AS latest FROM requests r ORDER BY id DESC LIMIT 100")?,
-         "retired":query("SELECT repo,vm,created FROM retired ORDER BY created DESC")?,
-         "projects":query("SELECT repo,publish,enabled,seeded,error,(SELECT paths FROM draft_policy WHERE repo=projects.repo) AS draftPaths,coalesce((SELECT version FROM draft_policy WHERE repo=projects.repo),0) AS draftVersion,coalesce((SELECT max(version) FROM workflows WHERE repo=projects.repo),0) AS workflow,(SELECT body FROM workflows WHERE repo=projects.repo ORDER BY version DESC LIMIT 1) AS graph,coalesce((SELECT max(revision) FROM scopes WHERE repo=projects.repo),1) AS revision,coalesce((SELECT excluded FROM scopes WHERE repo=projects.repo ORDER BY revision DESC LIMIT 1),'') AS excluded,runners.state AS runner, coalesce(maximum,3) AS slots,peak FROM projects LEFT JOIN limits USING(repo) LEFT JOIN policies USING(repo) LEFT JOIN runners USING(repo) ORDER BY repo")?,
-         "runs":query("SELECT id,repo,number,title,sha,state,result,created,updated,
-            (SELECT data FROM step_outputs WHERE run=id AND ?1 IS NULL) AS data,
-            (SELECT root FROM manual_chains WHERE run=id AND ?1 IS NULL) AS manualChain,
-            (SELECT json_extract(choice,'$.provider') FROM personal_runs WHERE run=id AND ?1 IS NULL) AS provider,
-            (SELECT json_extract(choice,'$.model') FROM personal_runs WHERE run=id AND ?1 IS NULL) AS personalModel,(SELECT kind FROM assignments WHERE run=id) AS assignment,(SELECT question FROM assignments WHERE run=id) AS question,(SELECT version FROM assignments WHERE run=id) AS helper_version,(SELECT step FROM assignments WHERE run=id) AS helper_step,(SELECT branch FROM merged WHERE run=id) AS merged,(SELECT label FROM step_info WHERE run_id=id) AS label,(SELECT agent FROM step_info WHERE run_id=id) AS agent,(SELECT revision FROM run_scope WHERE run=id) AS scope,(SELECT workflow FROM bindings WHERE run=id) AS version,
-            coalesce((SELECT parent FROM bindings WHERE run=id),(SELECT fork FROM parallel_branches WHERE root=id)) AS parent,
-            (SELECT branch FROM parallel_branches WHERE root=id) AS branchRoot,
-            (SELECT parent FROM bindings WHERE run=id AND EXISTS(SELECT 1 FROM parallel_branches WHERE fork=parent)) AS joinedFork,
-            (SELECT step FROM bindings WHERE run=id) AS step,(SELECT answer FROM bindings WHERE run=id) AS answer,(SELECT answer FROM first_trials WHERE run=id AND accepted IS NULL) AS trialAnswer,(SELECT digest FROM first_trials WHERE run=id AND accepted IS NULL) AS trialKey,(SELECT publish FROM automatic WHERE run=id) AS canPublish,(SELECT memory FROM reservations WHERE run=id) AS memory,(SELECT cpu FROM reservations WHERE run=id) AS cpu,(SELECT setup FROM commands WHERE run=id) AS setup,(SELECT state FROM effects WHERE run=id) AS delivery,EXISTS(SELECT 1 FROM automatic WHERE run=id) AS automatic FROM runs WHERE id IN (SELECT id FROM runs WHERE ?1 IS NULL OR (repo=?1 AND id NOT IN(SELECT run FROM assignments)) ORDER BY id DESC LIMIT 200)
-          OR (?1 IS NULL AND state IN ('Trial ready','Awaiting approval')) ORDER BY id DESC")?,
-         "problems":query("SELECT p.*,(SELECT kind FROM assignments WHERE run=r.id) AS assignment,r.number,i.label,i.step,i.workflow AS version,i.agent,(SELECT setup FROM commands WHERE run=r.id) AS setup,EXISTS(SELECT 1 FROM automatic WHERE run=r.id) AS automatic,(SELECT state FROM effects WHERE run=r.id) AS delivery FROM problems p LEFT JOIN runs r ON r.id=p.run LEFT JOIN step_info i ON i.run_id=p.run ORDER BY p.run DESC")?}),
-        )
+    #[cfg(test)]
+    pub(crate) fn snapshot(&self, viewer_repo: Option<&str>) -> Result<serde_json::Value> {
+        self.read(|db| crate::api::view::dashboard(db, viewer_repo, None))
     }
 }

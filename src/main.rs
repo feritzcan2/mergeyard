@@ -119,13 +119,15 @@ async fn gate(State(app): State<App>, mut req: Request, next: Next) -> Response 
         let Some(user) = access::current(&app, cookie(&app, &req)) else {
             return StatusCode::UNAUTHORIZED.into_response();
         };
-        if !user.admin()
-            && !matches!(
-                (req.method().as_str(), req.uri().path()),
-                ("GET", "/api/v1/snapshot" | "/api/v1/events" | "/api/v1/me")
-                    | ("POST", "/api/v1/logout")
-            )
-        {
+        let viewer_route = match (req.method().as_str(), path) {
+            ("GET", "/api/v1/snapshot" | "/api/v1/updates" | "/api/v1/events" | "/api/v1/me")
+            | ("POST", "/api/v1/logout") => true,
+            ("GET", path) => path
+                .strip_prefix("/api/v1/runs/")
+                .is_some_and(|id| id.parse::<i64>().is_ok()),
+            _ => false,
+        };
+        if !user.admin() && !viewer_route {
             return StatusCode::FORBIDDEN.into_response();
         }
         req.extensions_mut().insert(user);
@@ -251,7 +253,9 @@ where
         .route("/api/v1/slack/links", post(slack::link))
         .route("/api/v1/connections", post(connections::change))
         .route("/api/v1/snapshot", get(api::snapshot))
+        .route("/api/v1/updates", get(api::updates))
         .route("/api/v1/events", get(api::events))
+        .route("/api/v1/runs/{id}", get(api::run))
         .route("/api/v1/runs/{id}/draft", get(api::draft))
         .route("/api/v1/runs/{id}/answer", post(workflow::answer))
         .route("/api/v1/runs/{id}/decision", post(api::decision))
