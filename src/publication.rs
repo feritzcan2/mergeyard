@@ -2,12 +2,13 @@ use crate::{
     review::{GITHUB, endpoint, read, setting},
     store::Store,
 };
-use futures_util::{StreamExt, stream::FuturesUnordered};
+use futures_util::{FutureExt, StreamExt, stream::FuturesUnordered};
 use reqwest::Client;
 use rusqlite::{OptionalExtension, params};
 use serde_json::{Value, json};
 use std::{
     collections::{HashMap, HashSet, VecDeque},
+    panic::{AssertUnwindSafe, resume_unwind},
     time::Duration,
 };
 use tokio::time::{Instant, MissedTickBehavior};
@@ -356,6 +357,46 @@ impl Store {
         tx.execute("INSERT INTO events(run) VALUES(?)", [id])?;
         tx.commit()
     }
+
+    // Rely on durable intent, not the failed future's in-memory progress.
+    // A panic after a successful commit must leave that receipt untouched.
+    fn interrupted_delivery(&self, run: i64) -> Result<()> {
+        let mut db = self.0.lock().unwrap();
+        let tx = db.transaction()?;
+        let effect = tx.query_row(
+            "UPDATE effects SET state=CASE state WHEN 'Pending' THEN 'Failed' ELSE 'Uncertain' END
+             WHERE run=? AND state IN ('Pending','Sending','Recheck') RETURNING state",
+            [run], |r|r.get::<_,String>(0)
+        ).optional()?;
+        let (prefix, detail) = if let Some(state) = effect {
+            tx.execute("INSERT INTO events(run) VALUES(?)", [run])?;
+            let detail = if state == "Failed" {
+                "Review delivery stopped before sending. Retry the review."
+            } else {
+                "Review delivery was interrupted. Check the PR before retrying."
+            };
+            ("publication-", detail)
+        } else if tx.execute(
+            "UPDATE proposals SET stage='Check' WHERE run=?
+             AND stage IN ('Pending','Commit','Ref','Pull','Lookup','Retry')",
+            [run],
+        )? == 1
+        {
+            let detail = "Draft PR delivery was interrupted. Check GitHub before retrying.";
+            tx.execute(
+                "UPDATE runs SET state='Blocked',result=?,updated=unixepoch() WHERE id=?",
+                params![detail, run],
+            )?;
+            ("proposal-", detail)
+        } else {
+            return Ok(());
+        };
+        tx.execute(
+            "INSERT OR REPLACE INTO problems(repo,code,detail,run) SELECT repo,?||id,?,id FROM runs WHERE id=?",
+            params![prefix, detail, run],
+        )?;
+        tx.commit()
+    }
 }
 fn safe_body(text: &str) -> String {
     text.chars()
@@ -568,6 +609,19 @@ async fn deliver(db: &Store, client: &Client, run: i64) -> Result<()> {
     }
 }
 
+async fn guard_delivery(
+    db: &Store,
+    run: i64,
+    delivery: impl Future<Output = Result<()>>,
+) -> Result<()> {
+    match AssertUnwindSafe(delivery).catch_unwind().await {
+        Ok(result) => result,
+        // A poisoned store affects every worker and belongs to the supervisor.
+        Err(panic) if db.0.is_poisoned() => resume_unwind(panic),
+        Err(_) => db.interrupted_delivery(run),
+    }
+}
+
 async fn run_project(
     db: &Store,
     client: &Client,
@@ -578,7 +632,9 @@ async fn run_project(
     let repo = project.repo;
     if !crate::draining()
         && let Some(run) = project.publication_run
-        && deliver(db, client, run).await.is_err()
+        && guard_delivery(db, run, deliver(db, client, run))
+            .await
+            .is_err()
     {
         eprintln!("Cannot record publication for {repo}");
     }
@@ -668,5 +724,80 @@ pub async fn work(db: Store) {
             // Stop admitting work on drain and wait for any active sends.
             else => return,
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[tokio::test]
+    async fn a_panicking_delivery_leaves_peers_and_committed_receipts_alone() {
+        let db = Store::init(rusqlite::Connection::open_in_memory().unwrap()).unwrap();
+        db.0.lock()
+            .unwrap()
+            .execute_batch(
+                "
+          INSERT INTO projects(repo) VALUES('org/a'),('org/b');
+          INSERT INTO runs(id,repo,number,request,state) VALUES
+            (1,'org/a',1,'before','Done'), (2,'org/a',2,'during','Done'),
+            (3,'org/a',3,'lookup','Done'), (4,'org/a',4,'after','Done'),
+            (5,'org/a',5,'draft','Publishing'), (6,'org/b',6,'peer','Done');
+          INSERT INTO effects VALUES
+            (1,'a','Pending',NULL), (2,'b','Sending',NULL), (3,'c','Recheck',NULL),
+            (4,'d','Published',40), (6,'e','Sending',NULL);
+          INSERT INTO proposals(run,repo,stage) VALUES(5,'org/a','Pull');
+        ",
+            )
+            .unwrap();
+        let (failed, peer) = tokio::join!(
+            guard_delivery(&db, 2, async { panic!("interrupted while sending") }),
+            guard_delivery(&db, 6, async {
+                tokio::task::yield_now().await;
+                db.settle(6, "Published", Some(60))
+            })
+        );
+        failed.unwrap();
+        peer.unwrap();
+        for id in [1, 3, 4, 5] {
+            guard_delivery(&db, id, async { panic!("interrupted") })
+                .await
+                .unwrap();
+        }
+        let conn = db.0.lock().unwrap();
+        let check = |query| {
+            conn.query_row(query, [], |r| r.get::<_, String>(0))
+                .unwrap()
+        };
+        assert_eq!(
+            check(
+                "SELECT group_concat(state||coalesce(remote,'')) FROM (SELECT * FROM effects ORDER BY run)"
+            ),
+            "Failed,Uncertain,Uncertain,Published40,Published60"
+        );
+        assert_eq!(
+            check("SELECT stage||'/'||state FROM proposals JOIN runs ON run=id"),
+            "Check/Blocked"
+        );
+        assert_eq!(
+            check("SELECT group_concat(code) FROM (SELECT code FROM problems ORDER BY run)"),
+            "publication-1,publication-2,publication-3,proposal-5"
+        );
+    }
+
+    #[tokio::test]
+    async fn a_poisoned_store_reaches_the_supervisor() {
+        let db = Store::init(rusqlite::Connection::open_in_memory().unwrap()).unwrap();
+        let result = AssertUnwindSafe(guard_delivery(&db, 1, async {
+            let _guard = db.0.lock().unwrap();
+            panic!("database panic")
+        }))
+        .catch_unwind()
+        .await;
+        assert!(db.0.is_poisoned());
+        assert_eq!(
+            result.unwrap_err().downcast_ref::<&str>(),
+            Some(&"database panic")
+        );
     }
 }
