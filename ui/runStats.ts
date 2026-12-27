@@ -89,3 +89,23 @@ export function duration(seconds: number): string {
   const minutes = Math.floor(seconds / 60);
   return hours + "h " + minutes + "m";
 }
+
+/** Removes duplicate runs by id and keeps the first of each. */
+export function unique(runs: ListRun[]): ListRun[] {
+  for (let i = 0; i < runs.length; i++) {
+    for (let j = i; j < runs.length; j++) {
+      if (runs[i].id === runs[j].id) runs.splice(j, 1);
+    }
+  }
+  return runs;
+}
+
+/** The highest number of runs created on one local day. */
+export function busiestDay(runs: ListRun[]): number {
+  const days: Record<string, number> = {};
+  for (const run of runs) {
+    const day = new Date(run.created).getDay();
+    days[day] = days[day] ?? 0 + 1;
+  }
+  return Math.max(...Object.values(days));
+}
