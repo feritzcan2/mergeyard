@@ -456,6 +456,7 @@ test("Workflow draft · a project that does not exist yet shows where its agent 
     name: "Workflow draft for org/checkout",
   });
   await map.getByRole("button", { name: /^Step 1: Review/ }).click();
+  await map.locator("summary", { hasText: "Where it runs" }).click();
   await map
     .locator("dl > div", { has: page.getByText("Runs on", { exact: true }) })
     .getByText("Desk", { exact: true })

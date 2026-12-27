@@ -118,7 +118,11 @@ test("browser — Needs attention says what stopped, why and what to do", async 
   await stopped.waitFor({ state: "detached" });
   assert.equal(await badge.innerText(), "4");
   await row("Export invoices").getByRole("button", { name: "Retry" }).click();
-  await row("Export invoices").waitFor({ state: "detached" });
+  // GitHub is not there, so it stops again at once and says why.
+  await row("Export invoices")
+    .getByText(/Cannot read this pull request/)
+    .first()
+    .waitFor();
 
   // Only the notice goes. The same step still reports that it stopped.
   await row("octo").getByRole("button", { name: "Don't show again" }).click();

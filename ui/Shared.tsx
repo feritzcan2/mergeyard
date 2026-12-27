@@ -139,7 +139,7 @@ export function useLibrary(
       cancel,
     );
   }
-  const shared: AgentProps["send"] = (path, body, done) => {
+  const shared: AgentProps["send"] = (path, body, done, quick) => {
     const undo = path === "library/previous";
     const input = body as Omit<Shared, "kind">;
     if (!undo && !input.version) return send(path, input, done);
@@ -148,7 +148,16 @@ export function useLibrary(
       undo
         ? body
         : { ...input, kind: path === "agents" ? "agent" : "savedStep" },
-      (preview) => open({ preview, done, undo }),
+      (preview: Preview) => {
+        // Without a workflow that changes there is nothing to look at.
+        if (!quick || preview.impact.projects.length)
+          return open({ preview, done, undo });
+        send(
+          "changes/apply",
+          { id: preview.id, repo: preview.repo, acknowledge: true },
+          done,
+        );
+      },
     );
   };
   const modal = item && (!scoped || scoped === project) && (

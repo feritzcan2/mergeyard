@@ -1,16 +1,6 @@
-import { useMemo, type ReactNode } from "react";
-import { describeAgentModel } from "./model";
-import {
-  rulesText,
-  stepFacts,
-  kindOf,
-  serves,
-  startOf,
-  pushesTo,
-  worksOnText,
-  type Graph,
-  type Step,
-} from "./Workflow";
+import { useMemo } from "react";
+import { Facts, StepDetails } from "./StepDetails";
+import type { Graph, Step } from "./Workflow";
 import { answers } from "./steps";
 import { WorkflowMap, mergeTriggers } from "./WorkflowMap";
 import "./workflow-draft.css";
@@ -128,84 +118,6 @@ export function WorkflowDraft({
     return rows;
   }
 
-  function facts(step: Step) {
-    const ai = step.type === "read" || step.type === "write";
-    const code = step.type === "command";
-    const text = step.instructions?.trim();
-    const reach = serves(flow, step.id);
-    const rows: [string, ReactNode][] = [
-      ["Step type", kindOf(step, reach)],
-      ...stepFacts(step, flow.steps),
-      [
-        answers(step).yes + " when",
-        step.condition && <p>{rulesText(step, flow.steps)}</p>,
-      ],
-      [
-        "Agent",
-        ai &&
-          (step.identity
-            ? step.identity.name +
-              " · " +
-              describeAgentModel(step.identity.config)
-            : "No agent chosen"),
-      ],
-      [
-        "Saved step",
-        step.origin &&
-          (step.origin.linked ? "Linked to " : "Copied from ") +
-            step.origin.name +
-            " · v" +
-            step.origin.version,
-      ],
-      ["Runs on", ai && place],
-      ["Runs alone", step.exclusive && "On its computer"],
-      [
-        "Works on",
-        (step.type === "read" || step.type === "define") &&
-          worksOnText(flow, step, branch),
-      ],
-      ["Starts from", step.type === "write" && startOf(step, reach, branch)],
-      ["Pushes to", step.type === "write" && pushesTo(step, reach, branch)],
-      [
-        "Limits",
-        step.type === "write" &&
-          (step.timeLimit ?? 180) +
-            " minutes" +
-            (step.tokenLimit
-              ? " · " + step.tokenLimit.toLocaleString("en") + " model tokens"
-              : ""),
-      ],
-      [
-        step.type === "command"
-          ? "Command"
-          : step.type === "deployment"
-            ? "Environment"
-            : step.type === "approval"
-              ? "Question"
-              : step.type === "notify"
-                ? "Message"
-                : "Task",
-        text && (code ? <pre>{text}</pre> : <p>{text}</p>),
-      ],
-      [
-        answers(step).yes + " when",
-        ai && step.criteria?.trim() && <p>{step.criteria}</p>,
-      ],
-      ["Wait", step.type === "wait" && (step.delayMinutes ?? 0) + " minutes"],
-      [
-        "Check",
-        step.check &&
-          "every " +
-            step.check.interval +
-            " min, for up to " +
-            step.check.timeout +
-            " min",
-      ],
-      ["Reads from", !!step.inputs?.length && step.inputs.map(name).join(", ")],
-    ];
-    return rows.filter((row) => row[1]);
-  }
-
   function detail(
     step: Step,
     _latest: unknown,
@@ -215,33 +127,25 @@ export function WorkflowDraft({
     const n = flow.steps.indexOf(step);
     return (
       <div
-        className="wfdStep"
+        className="wfdStep stepDetails"
         role="group"
         aria-label={"Draft step " + (n + 1) + " details"}
       >
-        <h3>{step.name}</h3>
-        <dl>
-          {facts(step).map(([label, value]) => (
-            <div key={label}>
-              <dt>{label}</dt>
-              <dd>{value}</dd>
-            </div>
-          ))}
-        </dl>
-        <h4>Connections</h4>
-        <dl>
-          {links(step, join).map(([label, value]) => (
-            <div key={label}>
-              <dt>{label}</dt>
-              <dd>{value}</dd>
-            </div>
-          ))}
-        </dl>
-        <div className="wfdActions">
-          <button onClick={() => discuss(step.id, step.name, trigger)}>
-            Discuss this step
-          </button>
-        </div>
+        <StepDetails
+          graph={flow}
+          step={step}
+          agent={step.identity ?? "No agent chosen"}
+          place={place}
+          branch={branch}
+          actions={
+            <button onClick={() => discuss(step.id, step.name, trigger)}>
+              Discuss this step
+            </button>
+          }
+        >
+          <h4>Connections</h4>
+          <Facts rows={links(step, join)} className="sdRows" />
+        </StepDetails>
       </div>
     );
   }

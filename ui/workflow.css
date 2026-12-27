@@ -70,60 +70,10 @@
   margin: 0 0 14px;
 }
 
-/* Shared label and value rows */
-.wf dl {
-  margin: 0;
-}
-.wf dl > div {
-  display: flex;
-  align-items: baseline;
-  gap: 10px;
-  min-width: 0;
-}
-.wf dt {
-  flex: none;
-  font-size: 12px;
-  font-weight: 600;
-  color: var(--muted);
-}
-.wf dd {
-  display: flex;
-  align-items: baseline;
-  flex-wrap: wrap;
-  gap: 2px 6px;
-  min-width: 0;
-  margin: 0;
-  color: var(--muted);
-  overflow-wrap: anywhere;
-}
 /* Details of the selected step */
 .wf .wfDetail {
   margin: 0;
 }
-.wf .wfDetail > [role="alert"] {
-  margin: 0 0 8px;
-}
-.wf .wfDetail dl {
-  display: grid;
-  gap: 6px;
-}
-.wf .wfDetail dt {
-  width: 92px;
-}
-.wf .wfDetail dd {
-  display: block;
-  flex: 1;
-  color: var(--text);
-}
-.wf .wfDetail dd p {
-  margin: 0;
-  color: var(--text);
-  white-space: pre-wrap;
-}
-.wf .wfDetail dd p + p {
-  margin-top: 2px;
-}
-.wf .wfDetail dd pre,
 .wf .wfPreview pre {
   max-height: 270px;
   margin: 0;
@@ -147,17 +97,4 @@
   display: block;
   margin: 8px 0 4px;
   color: var(--muted);
-}
-.wf .wfActions {
-  display: flex;
-  flex-wrap: wrap;
-  gap: 8px;
-  margin-top: 12px;
-}
-
-/* Narrow: in a small window or on a phone */
-@container (max-width: 460px) {
-  .wf .wfDetail dl > div {
-    display: block;
-  }
 }

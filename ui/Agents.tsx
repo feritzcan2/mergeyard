@@ -24,7 +24,13 @@ export type AgentProps = {
   /** Slack is connected. Its built-in agent exists only then. */
   slack?: boolean;
   busy: boolean;
-  send: (path: string, data: unknown, done: () => void) => void;
+  /** `quick` saves at once what changes no workflow. */
+  send: (
+    path: string,
+    data: unknown,
+    done: () => void,
+    quick?: boolean,
+  ) => void;
   runs?: AgentRun[];
   /** The agent that the Assistant is asked about, and the way to choose it. */
   chosen?: string;
@@ -291,7 +297,7 @@ export function Agents(props: AgentProps) {
                   disabled={!!edit}
                   onClick={() => set(a)}
                 >
-                  {c.expertise}
+                  <span>{c.expertise}</span>
                 </button>
               </div>
               <span>
@@ -315,6 +321,7 @@ export function Agents(props: AgentProps) {
                       agent: { ...next, expertise: c.expertise },
                     },
                     () => {},
+                    true,
                   )
                 }
               />

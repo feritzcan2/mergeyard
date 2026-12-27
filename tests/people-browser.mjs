@@ -44,7 +44,11 @@ test("browser — watch the agent look for an author, choose the person, change 
   f.push(1, "one");
   await card.getByText("1 finding the author in Slack").waitFor();
   await card.click();
-  await page.getByText(/People finder looks for them first/).waitFor();
+  await page.locator(".wfDetail summary", { hasText: "Access" }).click();
+  await page
+    .locator("dd")
+    .getByText(/People finder looks for them first/)
+    .waitFor();
   await shot("map");
 
   // Its run shows the agent while it looks.

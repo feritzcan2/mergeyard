@@ -3,6 +3,7 @@ import { startsWithWorkflow } from "./Automation";
 import { describeAgentModel, type AgentModel } from "./model";
 import { useEffect, useMemo, useRef, useState, type ReactNode } from "react";
 import { settledAt, type Lane } from "./RequestLane";
+import { StepDetails } from "./StepDetails";
 import "./workflow.css";
 import { outcome, subject } from "./RunChain";
 import {
@@ -312,36 +313,6 @@ export function rulesText(step: Step, steps: Step[]) {
   ].join("\n");
 }
 
-export function stepFacts(
-  step: Step,
-  steps: Step[],
-  join?: string,
-): [string, ReactNode][] {
-  const name = (id: string) => steps.find((s) => s.id === id)?.name ?? id;
-  const rows: [string, ReactNode][] = [];
-  if (step.subflow) {
-    rows.push(["Subflow", step.subflow.name + " · v" + step.subflow.version]);
-  }
-  if (step.branches?.length && step.join) {
-    rows.push(
-      ["Branches", step.branches.map(name).join(", ")],
-      ["Join", "“" + name(step.join) + "” starts after all branches finish."],
-    );
-  }
-  if (join) rows.push(["Branch joins", name(join)]);
-  if (step.outputs && Object.keys(step.outputs).length) {
-    rows.push([
-      "Outputs",
-      Object.entries(step.outputs).map(([key, type]) => (
-        <p key={key}>
-          <code>{key}</code> · {type}
-        </p>
-      )),
-    ]);
-  }
-  return rows;
-}
-
 export function Workflow({
   project: p,
   agents,
@@ -454,100 +425,6 @@ export function Workflow({
         return ["Uses no access and no computer while waiting."];
     }
   }
-  /** The step's settings as label and value rows; empty values are skipped. */
-  function facts(step: Step, join?: string): [string, ReactNode][] {
-    const actor = agentOf(step);
-    const reach = serves(graph, step.id);
-    const at = settledAt(graph, step.id);
-    const ai = step.type === "read" || step.type === "write";
-    const rows: [string, ReactNode][] = [
-      ["Step type", kindOf(step, reach)],
-      ...((at && lane?.facts(at)) || []),
-      ...stepFacts(step, graph.steps, join),
-      [
-        answers(step).yes + " when",
-        step.condition && <p>{rulesText(step, graph.steps)}</p>,
-      ],
-      [
-        "Saved step",
-        step.origin &&
-          (step.origin.linked ? "Linked to " : "Copied from ") +
-            step.origin.name +
-            " · v" +
-            step.origin.version,
-      ],
-      [
-        "Agent",
-        ai &&
-          (actor
-            ? actor.name +
-              " · v" +
-              actor.version +
-              " · " +
-              describeAgentModel(step.identity?.config ?? config(actor))
-            : step.actor
-              ? "Unavailable agent"
-              : "Not chosen"),
-      ],
-      ["Runs on", ai && place],
-      [
-        "Works on",
-        (step.type === "read" || step.type === "define") &&
-          worksOnText(graph, step, p.branch),
-      ],
-      ["Starts from", step.type === "write" && startOf(step, reach, p.branch)],
-      ["Pushes to", step.type === "write" && pushesTo(step, reach, p.branch)],
-      [
-        "Limits",
-        step.type === "write" &&
-          (step.timeLimit ?? 180) +
-            " minutes" +
-            (step.tokenLimit
-              ? " · " + step.tokenLimit.toLocaleString("en") + " model tokens"
-              : ""),
-      ],
-      [
-        step.type === "command"
-          ? "Command"
-          : step.type === "deployment"
-            ? "Environment"
-            : step.type === "approval"
-              ? "Question"
-              : step.type === "notify"
-                ? "Message"
-                : "Task",
-        step.instructions?.trim() &&
-          (step.type === "command" ? (
-            <pre>{step.instructions}</pre>
-          ) : (
-            <p>{step.instructions}</p>
-          )),
-      ],
-      [
-        answers(step).yes + " when",
-        ai && step.criteria?.trim() && <p>{step.criteria}</p>,
-      ],
-      ["Wait", step.type === "wait" && (step.delayMinutes ?? 0) + " minutes"],
-      [
-        "Check",
-        step.check &&
-          "every " +
-            step.check.interval +
-            " min, for up to " +
-            step.check.timeout +
-            " min",
-      ],
-      [
-        "Inputs",
-        !!step.inputs?.length &&
-          step.inputs
-            .map((id) => named(id)?.name ?? "Unavailable step")
-            .join(", "),
-      ],
-    ];
-    return rows.filter((row) => row[1]);
-  }
-
   function detail(
     step: Step,
     run: MapRun | undefined,
@@ -557,30 +434,64 @@ export function Workflow({
     const n = graph.steps.indexOf(step);
     const actor = agentOf(step);
     const problem = denied(step);
+    const at = settledAt(graph, step.id);
     return (
       <div
-        className="wfDetail"
+        className="wfDetail stepDetails"
         role="group"
         aria-label={"Step " + (n + 1) + " details"}
       >
-        <h3>{step.name}</h3>
-        {problem && <p role="alert">{problem}</p>}
-        <dl>
-          {facts(step, join).map(([label, value]) => (
-            <div key={label}>
-              <dt>{label}</dt>
-              <dd>{value}</dd>
-            </div>
-          ))}
-          <div>
-            <dt>Access</dt>
-            <dd>
-              {access(step).map((line) => (
-                <p key={line}>{line}</p>
-              ))}
-            </dd>
-          </div>
-        </dl>
+        <StepDetails
+          graph={graph}
+          step={step}
+          join={join}
+          agent={
+            actor
+              ? {
+                  name: actor.name,
+                  version: actor.version,
+                  config: step.identity?.config ?? config(actor),
+                }
+              : step.actor
+                ? "Unavailable agent"
+                : "No agent chosen"
+          }
+          place={place}
+          branch={p.branch}
+          problem={problem}
+          extra={at && lane?.facts(at)}
+          access={access(step)}
+          actions={
+            <>
+              {run && (
+                <button
+                  className={
+                    run.state === "Trial ready" ? "reviewPending" : undefined
+                  }
+                  onClick={() => select(run.id)}
+                >
+                  Run #{run.id}
+                  {run.version !== p.workflow && " · v" + run.version} ·{" "}
+                  {outcome(run)}
+                </button>
+              )}
+              {!problem &&
+                canTry(step.type) &&
+                serves(graph, step.id).pulls && (
+                  <button onClick={() => tryStep(step)}>Test this step</button>
+                )}
+              <button onClick={() => onDiscuss(step, trigger)}>
+                Discuss this step
+              </button>
+              {lane && at && (
+                <>
+                  <button onClick={lane.open}>Show requests</button>
+                  <button onClick={lane.settings}>Slack settings</button>
+                </>
+              )}
+            </>
+          }
+        />
         {(step.type === "read" || step.type === "write") && !problem && (
           <PromptPreview
             key={JSON.stringify([step, actor?.version])}
@@ -588,32 +499,6 @@ export function Workflow({
             repo={p.repo}
           />
         )}
-        <div className="wfActions">
-          {run && (
-            <button
-              className={
-                run.state === "Trial ready" ? "reviewPending" : undefined
-              }
-              onClick={() => select(run.id)}
-            >
-              Run #{run.id}
-              {run.version !== p.workflow && " · v" + run.version} ·{" "}
-              {outcome(run)}
-            </button>
-          )}
-          {!problem && canTry(step.type) && serves(graph, step.id).pulls && (
-            <button onClick={() => tryStep(step)}>Test this step</button>
-          )}
-          <button onClick={() => onDiscuss(step, trigger)}>
-            Discuss this step
-          </button>
-          {lane && settledAt(graph, step.id) && (
-            <>
-              <button onClick={lane.open}>Show requests</button>
-              <button onClick={lane.settings}>Slack settings</button>
-            </>
-          )}
-        </div>
       </div>
     );
   }

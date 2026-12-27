@@ -187,7 +187,7 @@ async function exercise({
       one('.wfDetail[aria-label="Step ' + (i + 1) + ' details"]'),
     );
     assert(detail.textContent.includes(actor), "Wrong Agent for " + name);
-    const summary = detail.querySelector("summary");
+    const summary = detail.querySelector(".wfPreview summary");
     if (!summary.parentElement.open) summary.click();
     const prompt = await wait("preview " + name, () =>
       detail.querySelector(".wfPreview pre"),
@@ -214,7 +214,7 @@ async function exercise({
       ) && one(".wfDetail"),
   );
   assert(!fix.querySelector(".wfPreview pre"), "Old role is still visible");
-  fix.querySelector("summary").click();
+  fix.querySelector(".wfPreview summary").click();
   await wait("updated prompt", () =>
     fix.querySelector(".wfPreview pre")?.textContent.includes(upgraded),
   );

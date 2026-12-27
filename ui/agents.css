@@ -40,9 +40,10 @@
   container-type: inline-size;
   /* The heading and every agent share these columns. */
   display: grid;
+  /* Each can shrink to nothing, because a narrow list does not use them. */
   grid-template-columns:
-    minmax(0, 1fr) 72px 118px fit-content(200px)
-    88px 90px 34px auto;
+    minmax(0, 1fr) minmax(0, 72px) minmax(0, 118px) fit-content(200px)
+    minmax(0, 88px) minmax(0, 90px) minmax(0, 34px) auto;
   column-gap: 16px;
   margin: 0;
   padding: 0;
@@ -181,11 +182,13 @@
   background: none;
   font-weight: 400;
   text-align: left;
-  overflow: hidden;
   font-size: 13px;
-  white-space: nowrap;
-  text-overflow: ellipsis;
   color: var(--muted);
+}
+.agentList .agentName .agentText > span {
+  display: block;
+  overflow: hidden;
+  text-overflow: ellipsis;
 }
 .agentList .agentFace {
   flex: none;
@@ -283,10 +286,12 @@
   }
   .agentList .agentName .agentText {
     flex-basis: 100%;
-    white-space: normal;
+  }
+  .agentList .agentName .agentText > span {
     display: -webkit-box;
     -webkit-box-orient: vertical;
     -webkit-line-clamp: 3;
+    white-space: normal;
   }
   .agentList > li > span {
     display: none;

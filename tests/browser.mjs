@@ -318,6 +318,14 @@ test("P21D · review a shared edit, respect local edits in another tab and resto
   await field.fill("Local work in progress");
   const btn = (name) => page.getByRole("button", { name, exact: true });
   const modal = page.getByRole("dialog", { name: "Review library change" });
+  // Workflows use this agent, so a choice in the table shows them first.
+  const level = page.getByLabel("Reasoning of Test agent", { exact: true });
+  const before = await level.inputValue();
+  await level.selectOption("max");
+  await modal.getByText("org/analytics", { exact: true }).waitFor();
+  await page.keyboard.press("Escape");
+  await modal.waitFor({ state: "hidden" });
+  assert.equal(await level.inputValue(), before);
   await btn("Edit").click();
   await page.getByLabel("Expertise").fill("Identify duplicate invoices.");
   await btn("Save agent").click();
@@ -1175,6 +1183,7 @@ test("Workflow · a step shows how and where its agent runs", async (t) => {
     api.origin + "/#/projects/" + encodeURIComponent(repo) + "/workflow",
   );
   await page.locator(".line-card", { hasText: "PR Reviewer" }).click();
+  await page.locator("summary", { hasText: "Where it runs" }).click();
   const row = page.locator("dl > div", {
     has: page.locator("dt", { hasText: /^Runs on$/ }),
   });
@@ -1187,4 +1196,73 @@ test("Workflow · a step shows how and where its agent runs", async (t) => {
     .getByText("Desk · Some other way · /jobs/here", { exact: true })
     .waitFor();
   await page.screenshot({ path: "target/workflow-runs-on.png" });
+});
+
+test("Workflow · a step's details start with what it does, and long tasks open on request", async (t) => {
+  const api = await assistantServer(t);
+  const repo = await makeWorkflowExample(api);
+  const flow = JSON.parse((await api.snapshot()).projects[0].graph);
+  const at = (id) => flow.steps.find((s) => s.id === id);
+  Object.assign(at("review"), {
+    instructions:
+      "Run the tests that the change affects.\n\n" +
+      Array.from(
+        { length: 9 },
+        (_, n) => `${n + 1}. Run \`make test-${n + 1}\` and read what it says.`,
+      ).join("\n") +
+      "\n\nReport the last line.",
+    criteria: "Every affected test ran and passed.",
+    outputs: { failedTests: "number" },
+  });
+  await api.call("workflows", { repo, version: 1, flow });
+  const browser = await chromium.launch();
+  t.after(() => browser.close());
+  const page = await browser.newPage({
+    viewport: { width: 1240, height: 820 },
+  });
+  const [name, value] = api.cookie.split("=");
+  await page
+    .context()
+    .addCookies([
+      { url: api.origin, name, value, httpOnly: true, sameSite: "Strict" },
+    ]);
+  page.setDefaultTimeout(7500);
+  await page.goto(
+    api.origin + "/#/projects/" + encodeURIComponent(repo) + "/workflow",
+  );
+  await page.locator(".line-card", { hasText: "PR Reviewer" }).click();
+  const review = page.getByRole("group", { name: "Step 1 details" });
+  const top = async (l) => (await l.boundingBox()).y;
+  const label = (text) => review.locator("dt", { hasText: text });
+  assert((await top(label("when"))) < (await top(label("Task"))));
+  assert((await top(label("Task"))) < (await top(label("Outputs"))));
+  await review.getByText("failedTests · number").waitFor();
+  assert.equal(await review.locator(".sdTask li code").count(), 9);
+  // The long task is cut until someone asks for all of it.
+  const task = review.locator(".sdTask");
+  const height = async () => (await task.boundingBox()).height;
+  const short = await height();
+  await page.screenshot({ path: "target/step-details.png" });
+  await review.getByRole("button", { name: "Show full task" }).click();
+  assert((await height()) > short * 1.5);
+  await review.getByRole("button", { name: "Show less" }).click();
+  assert.equal(await height(), short);
+  // Settings wait behind a line that already says the essential.
+  const access = review.locator("details", { hasText: "Access" });
+  assert.equal(await access.evaluate((e) => e.open), false);
+  await access
+    .locator("summary")
+    .getByText("Cannot post PR comments.")
+    .waitFor();
+  // A short task needs no button, and another step's result is an input.
+  await page.locator(".line-card", { hasText: "Code Fixer" }).click();
+  const fix = page.getByRole("group", { name: "Step 2 details" });
+  await fix
+    .locator("dl > div", { has: page.locator("dt", { hasText: "Inputs" }) })
+    .getByText("Is the code good?")
+    .waitFor();
+  assert.equal(
+    await fix.getByRole("button", { name: "Show full task" }).count(),
+    0,
+  );
 });

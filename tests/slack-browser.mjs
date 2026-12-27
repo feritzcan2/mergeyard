@@ -501,12 +501,14 @@ test("Workflow — the steps behind an approved request are proposed, drawn and 
   await card("Write code").getByText("On default branch").waitFor();
   await card("Write code").click();
   const details = page.getByRole("group", { name: /^Step \d+ details$/ });
+  await details.locator("summary", { hasText: "Where it runs" }).click();
   await details
     .getByText("The repository's default branch", { exact: true })
     .waitFor();
   await details
     .getByText(
       "A new branch, with a draft PR into the repository's default branch",
+      { exact: true },
     )
     .waitFor();
   await page.screenshot({ path: "target/slack-path.png" });
@@ -624,9 +626,12 @@ test("Workflow — the steps behind an approved request are proposed, drawn and 
   await card("Define").getByText("On main").waitFor();
   await card("Write code").getByText("On main").waitFor();
   await card("Write code").click();
+  await details.locator("summary", { hasText: "Where it runs" }).click();
   await details.getByText("main (default branch)", { exact: true }).waitFor();
   await details
-    .getByText("A new branch, with a draft PR into main (default branch)")
+    .getByText("A new branch, with a draft PR into main (default branch)", {
+      exact: true,
+    })
     .waitFor();
   await card("Write code").click();
   await page.setViewportSize({ width: 390, height: 820 });

@@ -174,6 +174,10 @@ test("Setup — the first visit starts in the wizard and ends with a connected c
       ],
     },
   ]);
+  // The real program would replace this list with its own.
+  const ended = once(program, "exit");
+  program.kill();
+  await ended;
   await button("New agent").click();
   await page.locator("select[name=provider]").selectOption("codex");
   // The form is open while the computer tells its models.
@@ -218,25 +222,28 @@ test("Setup — the first visit starts in the wizard and ends with a connected c
   await shows("Reasoning", "Medium");
   await page.screenshot({ path: "target/agents-codex.png" });
   await page.setViewportSize({ width: 390, height: 820 });
-  await fits();
+  assert(
+    await page.evaluate(
+      () => document.documentElement.scrollWidth <= innerWidth,
+    ),
+  );
   await page.screenshot({ path: "target/agents-codex-390.png" });
   await page.setViewportSize({ width: 1280, height: 860 });
-  // Another program is a larger change, which is reviewed first.
-  const review = page.getByRole("dialog", { name: "Review library change" });
+  // No workflow uses it, so another program is saved at once too.
   await cell("Runtime").selectOption("claude");
-  await review.waitFor();
-  await page.keyboard.press("Escape");
-  await review.waitFor({ state: "hidden" });
-  await shows("Runtime", "Codex");
-  await cell("Runtime").selectOption("claude");
-  await review.getByRole("checkbox").check();
-  await review.getByRole("button", { name: "Apply changes" }).click();
   await shows("Runtime", "Claude Code");
   await shows("Model", "Fable");
   await shows("Reasoning", "Low");
   await button("Build").click();
   assert.equal(await page.getByLabel("Expertise").inputValue(), "Build");
   await button("Cancel").click();
+  program = start("connect");
+  const waits = () =>
+    api.sql("SELECT coalesce(agents,'gpt-9') FROM computers").includes("gpt-9");
+  for (let i = 0; waits(); i++) {
+    assert(i < 100, "The computer says nothing");
+    await new Promise((resolve) => setTimeout(resolve, 100));
+  }
 
   // Its page says what is missing there and when it is gone.
   await button("Computers").click();
