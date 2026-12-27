@@ -70,7 +70,7 @@ Before adding a step type, a connection or a setting, check that a project in an
 
 This is about agents that develop MergeYard in this repository, not about the jobs MergeYard runs.
 
-- Work in the current checkout, on the branch that is checked out. This also holds on `dev` and when the checkout has uncommitted changes.
+- Work in the current checkout, on the branch that is checked out. This also holds on `development` and when the checkout has uncommitted changes.
 - Do not create or switch to another branch or git worktree unless the user asked for it. This includes subagents.
 - If you think a separate branch or worktree is really necessary, stop, say why and ask the user. Create it only after they agree.
 - Other sessions may be editing the same checkout. Leave changes you did not make alone: do not stash, revert or commit them.
