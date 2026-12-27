@@ -64,6 +64,18 @@ pub(crate) async fn request_json(
                 "GitHub 404. Check the repository, PR number and account access.",
             ),
             ("github", 429) => ("github", "GitHub 429. Rate limit reached. Retry later."),
+            ("definition", 401 | 403) => (
+                "definition",
+                "Anthropic rejected the API key. Replace it in Connections, then choose Retry agent in Requests.",
+            ),
+            ("definition", 404) => (
+                "definition",
+                "Anthropic does not know the default model. Correct its ID in Connections, then choose Retry agent in Requests.",
+            ),
+            ("definition", 429 | 529) => (
+                "definition",
+                "Anthropic is busy or its rate limit was reached. Choose Retry agent in Requests later.",
+            ),
             _ => issue,
         });
     }

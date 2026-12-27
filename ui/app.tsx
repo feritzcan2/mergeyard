@@ -919,6 +919,13 @@ function Workspace({
                       </button>
                     ))}
                   </div>
+                ) : p.code.startsWith("slack-request-") ? (
+                  <div className="buttons">
+                    {!serverModel && (
+                      <button onClick={() => go(5)}>Open Connections</button>
+                    )}
+                    <button onClick={() => go(6)}>Open Requests</button>
+                  </div>
                 ) : p.code.startsWith("slack-") ? (
                   <button onClick={() => go(9)}>Open Slack</button>
                 ) : p.code === "runner-quarantine" ||
@@ -1386,6 +1393,8 @@ function Workspace({
             slack={snapshot.slack?.[0]}
             links={snapshot.links ?? []}
             names={snapshot.names}
+            model={serverModel}
+            openConnections={() => go(5)}
             contacts={snapshot.contacts ?? []}
             projects={projects}
             busy={busy}
@@ -1553,14 +1562,7 @@ function Workspace({
                     requests={snapshot.requests}
                     names={snapshot.names}
                     connected={snapshot.slack?.[0]?.state === "Connected"}
-                    model={
-                      (snapshot.connections?.some(
-                        (c) =>
-                          c.key === "MERGEYARD_ANTHROPIC_KEY" && c.configured,
-                      ) &&
-                        snapshot.connections.find((c) => c.model)?.model) ||
-                      undefined
-                    }
+                    model={serverModel}
                     open={() => go(6)}
                     settings={() => go(9)}
                   />
