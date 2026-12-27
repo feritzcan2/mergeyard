@@ -1,7 +1,6 @@
 //! MergeYard's own functions as extra tools of a Claude Code conversation. The
 //! computer reaches them over the server's address with a token that lives as
 //! long as the conversation. Protocol: MCP over HTTP, without a stream.
-use super::Reach;
 use axum::{
     Json,
     http::{HeaderMap, StatusCode},
@@ -64,11 +63,11 @@ impl Drop for Tools {
 }
 
 /// The configuration file of Claude Code for these tools.
-pub(super) fn config(reach: &Reach, token: &str) -> Value {
+pub(super) fn config(server: &str, token: &str) -> Value {
     json!({"mcpServers":{"mergeyard":{
         "type":"http",
-        "url":format!("{}/computers/tools", reach.server),
-        "headers":{"Authorization":format!("Bearer {token}"),"Origin":reach.server},
+        "url":format!("{server}/computers/tools"),
+        "headers":{"Authorization":format!("Bearer {token}"),"Origin":server},
     }}})
 }
 

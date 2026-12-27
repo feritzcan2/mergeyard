@@ -1,7 +1,6 @@
 //! A job's access to GitHub. The server hands the job a token when it opens
 //! the folder. The token of a GitHub App ends after an hour and an agent can
 //! work for three, so the job asks the server for a newer one when it needs it.
-use super::Reach;
 use crate::github::{self, Access};
 use axum::{
     Json,
@@ -166,12 +165,9 @@ pub(super) fn given(job: &Path) -> bool {
     job.join(FILE).exists()
 }
 /// Saves the access in the job's folder, with what keeps it working there.
-pub(super) async fn keep(job: &Path, repo: &str, pass: Pass) -> io::Result<()> {
-    let Reach { server } = super::REACH
-        .get()
-        .ok_or_else(|| io::Error::other("Cannot reach the server"))?;
+pub(super) async fn keep(job: &Path, repo: &str, pass: Pass, server: &str) -> io::Result<()> {
     Kept {
-        server: server.clone(),
+        server: server.into(),
         repo: repo.into(),
         fetched: now(),
         pass,
@@ -185,7 +181,7 @@ pub(super) async fn keep(job: &Path, repo: &str, pass: Pass) -> io::Result<()> {
     fs::create_dir_all(&bin)?;
     // GitHub's program takes the token from its environment only, and one
     // command can run for longer than a token lasts.
-    if let Some(gh) = super::folder::installed("gh").await {
+    if let Some(gh) = super::local::installed("gh").await {
         fs::OpenOptions::new()
             .create_new(true)
             .write(true)

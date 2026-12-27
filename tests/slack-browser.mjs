@@ -606,6 +606,7 @@ test("Workflow — the steps behind an approved request are proposed, drawn and 
     message: { content: [{ type: "tool_use", id, name, input }] },
   });
   api.computer.events = (turn, key) => [
+    { type: "system", subtype: "init", cwd: `/x/${key}/source` },
     {
       type: "assistant",
       message: {

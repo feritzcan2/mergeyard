@@ -1,8 +1,8 @@
 //! Takes queued jobs and runs them on the computer chosen for their project.
 //! The server fetches the source, keeps the queue and decides what a result
-//! means. The computer only gets a folder with the source and works in it.
+//! means. The computer only gets the source and works on it.
 use crate::{
-    computers::{self, Op, folder},
+    computers::{self, Op},
     github::Access,
     published,
     review::{GITHUB, endpoint},
@@ -32,18 +32,18 @@ struct Task {
     computer: String,
     /// The computer's name, for messages.
     name: String,
-    /// The job's folder on the computer.
+    /// Names the job on its computer.
     key: String,
     step: Option<crate::workflow::Step>,
     /// A question of the operator, without a workflow step.
     asked: bool,
     /// What the job may do on GitHub.
     access: Access,
-    /// Its folders can ask for new GitHub tokens until the job ends.
+    /// It can ask for new GitHub tokens until the job ends.
     grants: std::sync::Mutex<Vec<computers::access::Grant>>,
 }
 impl Task {
-    async fn call(&self, op: Op, line: folder::Line<'_>) -> Result<computers::Reply, String> {
+    async fn call(&self, op: Op, line: computers::Line<'_>) -> Result<computers::Reply, String> {
         computers::call(&self.computer, op, line).await
     }
     /// An operation without output lines. A refusal becomes an error.
@@ -100,7 +100,7 @@ impl Task {
             .await?;
         Ok((reply.code, out))
     }
-    /// Best effort. An unreachable computer removes the folder when it starts.
+    /// Best effort. An unreachable computer removes what is left when it starts.
     async fn close(&self, key: String) {
         let done = self.ask(Op::Close { key });
         let _ = tokio::time::timeout(Duration::from_secs(120), done).await;
@@ -499,7 +499,7 @@ async fn execute(db: &Store, t: &Task) -> Outcome {
     match code {
         0 => Ok((format!("{out}\nCommand decision: yes"), true).into()),
         10 => Ok((format!("{out}\nCommand decision: no"), false).into()),
-        folder::TIMEOUT => Err(format!("The check did not finish in two hours.\n{out}")),
+        computers::TIMEOUT => Err(format!("The check did not finish in two hours.\n{out}")),
         other => Err(format!(
             "Execution stopped with status {other}. If a tool is missing, install it on {}.\n{out}",
             t.name

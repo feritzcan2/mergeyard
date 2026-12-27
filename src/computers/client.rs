@@ -1,5 +1,5 @@
 //! `mergeyard connect`: runs on a person's computer and works for one server.
-use super::{Event, Op, Order, folder};
+use super::{Event, Op, Order, place};
 use futures_util::{SinkExt, StreamExt};
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
@@ -96,9 +96,7 @@ pub async fn connect(args: &[String]) -> io::Result<()> {
     let lock = fs::File::create(file.with_extension("lock"))?;
     lock.try_lock()
         .map_err(|_| io::Error::other("This computer is already connected in another window."))?;
-    folder::prepare(&file)?;
-    let server = connection.server.clone();
-    let _ = super::REACH.set(super::Reach { server });
+    place::prepare(&file, &connection.server)?;
     println!(
         "Connected projects: {}\nJobs run with your user account. They can read your files and use your network.\nPress Ctrl-C to disconnect.",
         connection.projects.join(", ")
@@ -246,7 +244,7 @@ async fn work(call: u64, op: Op, events: mpsc::UnboundedSender<Event>) {
             })
             .map_err(|_| "Disconnected".to_owned())
     };
-    let event = match folder::run(op, &mut line).await {
+    let event = match place::run(op, &mut line).await {
         Ok(reply) => Event::Done { call, reply },
         Err(reason) => Event::Failed { call, reason },
     };

@@ -264,6 +264,7 @@ async function setup(t, { plans = {}, fork = false } = {}) {
     folders,
     work,
     home,
+    env,
     db,
   });
 }
@@ -427,6 +428,165 @@ test("a connected computer runs only allowed work and can be stopped", async (t)
     (await api.snapshot()).computers.map((c) => c.id),
     [first.id],
   );
+});
+
+test("a computer says how and where it runs its jobs", async (t) => {
+  const api = await setup(t);
+  const program = api.connect(api.origin, await api.invite(), "org/repo");
+  const computer = await api.wait("check", (_, s) =>
+    s.computers.find((c) => c.info),
+  );
+  assert.equal(computer.way, "Local folder");
+  // This folder is outside the user's home folder.
+  assert.equal(computer.folder, api.work);
+
+  // It stays while the computer is offline, and the next connection says it
+  // again.
+  await program.stop();
+  const offline = await api.wait(
+    "end",
+    (_, s) => !s.server.online.length && s.computers[0],
+  );
+  assert.equal(offline.folder, api.work);
+  api.env.MERGEYARD_WORK = join(api.home, "elsewhere");
+  api.connect();
+  await api.wait(
+    "new folder",
+    (_, s) => s.computers[0].folder === "~/elsewhere/work",
+  );
+});
+
+for (const failedFirst of [false, true])
+  test(`a program that is installed ${failedFirst ? "after a job missed it" : "before the first job"} is found without a restart`, async (t) => {
+    const api = await setup(t);
+    const tools = join(api.home, "tools");
+    const profile = (path) =>
+      writeFileSync(join(api.home, ".profile"), `export PATH="${path}"\n`);
+    profile("/usr/bin:/bin");
+    api.connect(api.origin, await api.invite(), "org/repo");
+    await api.wait(
+      "missing program",
+      (_, s) => s.computers[0]?.info === "Install claude on this computer.",
+    );
+    if (failedFirst) {
+      await api.start(1, "fix");
+      const run = await api.ended(1);
+      assert.equal(run.state, "Blocked");
+      assert.doesNotMatch(run.result, /\/login/);
+    }
+    // It answers like a Claude Code without a sign-in.
+    mkdirSync(tools);
+    const failed = {
+      type: "result",
+      subtype: "success",
+      is_error: true,
+      result: "Not logged in · Please run /login",
+    };
+    writeFileSync(
+      join(tools, "claude"),
+      `#!/bin/sh\n[ "$1" = --version ] && echo "9.9 (Test)" && exit\ncat >/dev/null\necho '${JSON.stringify(failed)}'\n`,
+      { mode: 0o755 },
+    );
+    profile(tools + ":/usr/bin:/bin");
+    await api.wait("check", (_, s) => /, 9\.9/.test(s.computers[0].info));
+    await api.start(2, "fix");
+    const run = await api.ended(2);
+    assert.equal(run.state, "Blocked");
+    assert.match(
+      run.result,
+      /Please run \/login Run claude there and sign in\.$/,
+    );
+  });
+
+test("a new connection forgets where the last one ran its jobs", async (t) => {
+  const secret = "computer-can-print-this";
+  const api = await server(
+    t,
+    {
+      MERGEYARD_FIXTURE_URL: "http://127.0.0.1:9",
+      MERGEYARD_GITHUB_TOKEN: secret,
+    },
+    true,
+  );
+  const db = (sql) =>
+    execFileSync("sqlite3", [
+      "-cmd",
+      ".timeout 2000",
+      api.options.env.MERGEYARD_HOME + "/mergeyard.db",
+      sql,
+    ])
+      .toString()
+      .trim();
+  const until = async (expected) => {
+    let row;
+    for (let i = 0; i < 100; i++) {
+      row = db("SELECT way,folder FROM computers WHERE id='desk'");
+      if (row === expected) return;
+      await delay(50);
+    }
+    assert.equal(row, expected);
+  };
+  const { computer } = api;
+  const reconnect = async (check) => {
+    const before = computer.checks();
+    computer.check = check;
+    computer.disconnect();
+    for (let i = 0; computer.checks() === before; i++) {
+      assert(i < 100, "The computer did not come back");
+      await delay(20);
+    }
+  };
+  // Nothing that a computer says shows a token.
+  computer.place = { way: "Way " + secret, folder: "/one/" + secret };
+  await reconnect();
+  await until("Way [redacted]|/one/[redacted]");
+
+  // The check fails, and the next one works.
+  await reconnect(() => {
+    throw new Error("no answer");
+  });
+  await until("|");
+  computer.place = { way: "Way", folder: "/two" };
+  computer.check = undefined;
+  await until("Way|/two");
+
+  // The answer is late.
+  let answer;
+  await reconnect(() => new Promise((resolve) => (answer = resolve)));
+  await until("|");
+  answer({ code: 0, out: "{}", place: { way: "Way", folder: "/three" } });
+  await until("Way|/three");
+
+  // An earlier program says nothing about it.
+  computer.place = undefined;
+  await reconnect();
+  await until("|");
+});
+
+test("the server's own computer reports the same, also after an update", async (t) => {
+  const api = await server(t, { MERGEYARD_LOCAL: "1" }, false);
+  const db = (sql) =>
+    execFileSync("sqlite3", [
+      "-cmd",
+      ".timeout 2000",
+      api.options.env.MERGEYARD_HOME + "/mergeyard.db",
+      sql,
+    ])
+      .toString()
+      .trim();
+  const reported = async () => {
+    for (let i = 0; i < 200; i++) {
+      const row = db("SELECT way,folder FROM computers WHERE id='local'");
+      if (row !== "|") return row;
+      await delay(50);
+    }
+  };
+  assert.equal(await reported(), "Local folder|~/.mergeyard/work");
+  // Earlier versions have a table without the two columns.
+  db("ALTER TABLE computers DROP COLUMN way");
+  db("ALTER TABLE computers DROP COLUMN folder");
+  await api.restart();
+  assert.equal(await reported(), "Local folder|~/.mergeyard/work");
 });
 
 test("a pull request from a fork never reaches the computer", async (t) => {

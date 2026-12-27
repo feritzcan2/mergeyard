@@ -1,9 +1,9 @@
-//! One conversation with the Claude Code installed on the job's computer. It
-//! has all of its own tools and the sign-in of that computer's user.
+//! One conversation with the Claude Code of the job's computer. It has
+//! all of its own tools and is signed in there.
 use super::{Record, cut};
 use crate::{
     agents::Runtime,
-    computers::{Op, Reply, Turn, folder},
+    computers::{self, Op, Reply, TIMEOUT, Turn},
     runner::Task,
     store::Store,
 };
@@ -17,8 +17,9 @@ use std::{
 pub(in crate::runner) struct Log<'a> {
     db: &'a Store,
     of: Record,
-    /// The folder it works in.
-    key: &'a str,
+    /// The folder it works in, as Claude Code reports it first. Empty for the
+    /// root folder.
+    home: Option<String>,
     commands: u32,
     calls: HashMap<String, i64>,
     limit: Option<u64>,
@@ -26,11 +27,11 @@ pub(in crate::runner) struct Log<'a> {
     result: Option<Value>,
 }
 impl<'a> Log<'a> {
-    pub fn new(db: &'a Store, of: Record, key: &'a str) -> Self {
+    pub fn new(db: &'a Store, of: Record) -> Self {
         Self {
             db,
             of,
-            key,
+            home: None,
             commands: 0,
             calls: HashMap::new(),
             limit: None,
@@ -44,6 +45,12 @@ impl<'a> Log<'a> {
         };
         let parts = event["message"]["content"].as_array();
         match event["type"].as_str().unwrap_or_default() {
+            "system" => {
+                let cwd = event["cwd"].as_str().filter(|cwd| !cwd.is_empty());
+                if let (None, Some(cwd)) = (&self.home, cwd) {
+                    self.home = Some(cwd.trim_end_matches('/').into());
+                }
+            }
             "assistant" => {
                 for part in parts.into_iter().flatten() {
                     match part["type"].as_str().unwrap_or_default() {
@@ -109,10 +116,10 @@ impl<'a> Log<'a> {
             .iter()
             .find_map(|key| input[*key].as_str())
             .unwrap_or_default();
-            let home = format!("/{}/source/", self.key);
-            let detail = detail
-                .split_once(&home)
-                .map_or(detail, |(_, inside)| inside);
+            let home = self.home.as_deref().filter(|home| !home.is_empty());
+            let detail = home
+                .and_then(|home| detail.strip_prefix(home)?.strip_prefix('/'))
+                .unwrap_or(detail);
             let name = name.strip_prefix("mcp__mergeyard__").unwrap_or(name);
             ("tool", format!("{name} {detail}"))
         };
@@ -168,17 +175,17 @@ pub(in crate::runner) fn closing(
     };
     let summary = result["result"].as_str().unwrap_or_default().trim();
     if result["is_error"] != false || result["subtype"] != "success" {
-        let hint = if matches!(result["api_error_status"].as_u64(), Some(401 | 403))
-            || summary.contains("/login")
-        {
-            format!(" Run claude on {computer} and sign in.")
+        // Earlier programs send no advice.
+        let advice = if reply.advice.is_empty() && computers::signed_out(result) {
+            "Claude Code is not signed in where this job runs."
         } else {
-            String::new()
+            &reply.advice
         };
-        return Err(format!(
-            "Claude Code could not finish. {}{hint}",
-            cut(summary, 1000)
-        ));
+        let text = format!(
+            "Claude Code could not finish on {computer}. {} {advice}",
+            cut(summary, 1000),
+        );
+        return Err(text.trim_end().into());
     }
     Ok(summary.to_owned())
 }
@@ -232,7 +239,7 @@ impl<'a> Talk<'a> {
             commands: self.commands,
             limit: self.limit,
             used: self.used,
-            ..Log::new(self.db, Record::Run(id), &self.task.key)
+            ..Log::new(self.db, Record::Run(id))
         };
         let turn = Turn {
             model: self.runtime.model.clone(),
@@ -252,7 +259,7 @@ impl<'a> Talk<'a> {
         };
         let reply = self.task.call(op, &mut |line| log.line(line)).await?;
         self.commands = log.commands;
-        if log.result.is_none() && reply.code == folder::TIMEOUT {
+        if log.result.is_none() && reply.code == TIMEOUT {
             return Err(OUT_OF_TIME.into());
         }
         if let Some(result) = &log.result {
@@ -273,5 +280,93 @@ mod tests {
             "a":{"inputTokens":1,"outputTokens":2,"cacheCreationInputTokens":3,"cacheReadInputTokens":900},
             "b":{"inputTokens":10,"outputTokens":20}}});
         assert_eq!(total(&result), 36);
+    }
+
+    /// The titles of the activity after these events, each a read of a file.
+    fn titles(events: &[Value]) -> Vec<String> {
+        let store = Store::init(rusqlite::Connection::open_in_memory().unwrap()).unwrap();
+        store
+            .0
+            .lock()
+            .unwrap()
+            .execute_batch(
+                "INSERT INTO projects(repo) VALUES('org/a');
+                 INSERT INTO runs(id,repo,number,request,state) VALUES(1,'org/a',1,'one','Queued');",
+            )
+            .unwrap();
+        let mut log = Log::new(&store, Record::Run(1));
+        for event in events {
+            log.line(&event.to_string()).unwrap();
+        }
+        let db = store.0.lock().unwrap();
+        let mut rows = db
+            .prepare("SELECT title FROM agent_activity ORDER BY rowid")
+            .unwrap();
+        rows.query_map([], |r| r.get(0))
+            .unwrap()
+            .collect::<Result<_, _>>()
+            .unwrap()
+    }
+    fn starts(cwd: &str) -> Value {
+        json!({"type":"system","subtype":"init","cwd":cwd})
+    }
+    fn reads(path: &str) -> Value {
+        json!({"type":"assistant","message":{"content":[
+            {"type":"tool_use","id":path,"name":"Read","input":{"file_path":path}}]}})
+    }
+
+    #[test]
+    fn paths_are_shortened_by_the_first_folder_only() {
+        let seen = titles(&[
+            json!({"type":"system","subtype":"hook"}),
+            starts(""),
+            reads("/etc/hosts"),
+            starts("/workspace/"),
+            reads("/workspace/a.js"),
+            starts("/workspace/packages"),
+            reads("/workspace/packages/b.js"),
+            reads("/workspace-two/c.js"),
+        ]);
+        assert_eq!(
+            seen,
+            [
+                "Read /etc/hosts",
+                "Read a.js",
+                "Read packages/b.js",
+                "Read /workspace-two/c.js"
+            ]
+        );
+        assert_eq!(
+            titles(&[starts("/"), starts("/etc"), reads("/etc/hosts")]),
+            ["Read /etc/hosts"]
+        );
+    }
+
+    #[test]
+    fn a_refused_sign_in_says_what_to_do() {
+        let refused = json!({"type":"result","subtype":"success","is_error":true,
+            "api_error_status":401,"result":"Invalid key."});
+        let mut reply = Reply::default();
+        assert_eq!(
+            closing(Some(&refused), &reply, "Desk").unwrap_err(),
+            "Claude Code could not finish on Desk. Invalid key. Claude Code is not signed in where this job runs."
+        );
+        reply.advice = "Do this.".into();
+        assert_eq!(
+            closing(Some(&refused), &reply, "Desk").unwrap_err(),
+            "Claude Code could not finish on Desk. Invalid key. Do this."
+        );
+        let busy = json!({"type":"result","subtype":"success","is_error":true,
+            "api_error_status":529,"result":"Overloaded."});
+        assert_eq!(
+            closing(Some(&busy), &Reply::default(), "Desk").unwrap_err(),
+            "Claude Code could not finish on Desk. Overloaded."
+        );
+        let done = json!({"type":"result","subtype":"success","is_error":false,
+            "result":"I fixed /login"});
+        assert_eq!(
+            closing(Some(&done), &reply, "Desk").unwrap(),
+            "I fixed /login"
+        );
     }
 }

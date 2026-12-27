@@ -4,7 +4,7 @@
 use super::{Record, agent::claude};
 use crate::{
     agents::Runtime,
-    computers::{self, Op, Turn, folder},
+    computers::{self, Op, Turn},
     store::Store,
 };
 use rusqlite::{OptionalExtension, params};
@@ -173,9 +173,7 @@ impl Desk {
             },
         };
         let mut result = None;
-        let mut log = question
-            .record
-            .map(|(db, of)| claude::Log::new(db, of, &folder.key));
+        let mut log = question.record.map(|(db, of)| claude::Log::new(db, of));
         let reply = computers::call(&self.computer, op, &mut |line| {
             if let Some(log) = &mut log {
                 log.line(line)?;
@@ -188,7 +186,7 @@ impl Desk {
             Ok(())
         })
         .await?;
-        if result.is_none() && reply.code == folder::TIMEOUT {
+        if result.is_none() && reply.code == computers::TIMEOUT {
             return Err("Claude Code did not finish in time. Ask for a smaller step.".into());
         }
         claude::closing(result.as_ref(), &reply, &self.name)

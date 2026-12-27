@@ -252,9 +252,7 @@ where
     let personal = cfg!(target_os = "macos") && local == app.origin;
     let local_work = env::var("MERGEYARD_LOCAL").map_or(personal, |v| v == "1");
     if local_work {
-        computers::prepare(&platform::home())?;
-        let server = app.origin.clone();
-        let _ = computers::REACH.set(computers::Reach { server });
+        computers::prepare(&platform::home(), &app.origin)?;
     }
     computers::offer_local(&app.db, local_work).map_err(std::io::Error::other)?;
     workers.once("runner", run);

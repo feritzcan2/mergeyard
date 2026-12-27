@@ -648,9 +648,10 @@ function ChannelForm({
           Give the agent this project’s code
           <small>
             It gets a copy of the default branch before it asks or defines. The
-            agent is Claude Code on the project’s computer, with that user’s
-            rights, whether this is on or off. Everyone in the channel can read
-            its replies, so only add people you trust to ask.
+            agent is Claude Code on the project’s computer and can use
+            everything that a job can reach there, whether this is on or off.
+            Everyone in the channel can read its replies, so only add people you
+            trust to ask.
           </small>
         </label>
       )}

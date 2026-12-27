@@ -87,6 +87,8 @@ export function useLibrary(
   error: string,
   signed: boolean | undefined,
   agents: AgentRow[],
+  /** How and where the jobs of a project run. */
+  runsOn: (repo: string) => string,
   project?: string,
 ) {
   const [item, open] = useState<{
@@ -125,6 +127,7 @@ export function useLibrary(
     <ReviewDialog
       key={item.preview.id}
       agents={agents}
+      runsOn={runsOn}
       preview={item.preview}
       busy={busy}
       error={error}
@@ -179,6 +182,7 @@ function actionTitle(change: ChangeDetail["change"], undo: boolean) {
 
 function ReviewDialog({
   agents,
+  runsOn,
   preview,
   busy,
   error,
@@ -188,6 +192,7 @@ function ReviewDialog({
 }: {
   preview: Preview;
   agents: AgentRow[];
+  runsOn: (repo: string) => string;
   busy: boolean;
   error: string;
   cancel: () => void;
@@ -288,6 +293,9 @@ function ReviewDialog({
               <Definition
                 change={change}
                 agents={[...definitions, ...agents]}
+                places={[
+                  ...new Set(impact.projects.map((p) => runsOn(p.repo))),
+                ].filter(Boolean)}
               />
             )}
           </div>
@@ -299,9 +307,12 @@ function ReviewDialog({
 export function Definition({
   change,
   agents,
+  places,
 }: {
   change: Shared;
   agents: Pick<AgentRow, "id" | "name">[];
+  /** Where the projects that use it run their jobs. */
+  places: string[];
 }) {
   const a = change.agent,
     s = change.step;
@@ -319,6 +330,7 @@ export function Definition({
         {s.actor && (
           <p>Agent · {agents.find((a) => a.id === s.actor)?.name || s.actor}</p>
         )}
+        {s.actor && places.map((place) => <p key={place}>Runs on · {place}</p>)}
         <pre>{s.instructions}</pre>
         {s.criteria && <p>Success criteria · {s.criteria}</p>}
         {s.exclusive && <small>Runs alone on its computer</small>}

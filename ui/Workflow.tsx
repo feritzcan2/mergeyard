@@ -92,6 +92,8 @@ export type Graph = {
 };
 type Props = {
   agents: AgentRow[];
+  /** How and where the project’s jobs run. */
+  place: string;
   project: {
     repo: string;
     enabled: number;
@@ -246,6 +248,7 @@ export function stepFacts(
 export function Workflow({
   project: p,
   agents,
+  place,
   runs,
   select,
   trialStarted,
@@ -295,7 +298,7 @@ export function Workflow({
         ];
       case "write":
         return [
-          "Works on its own copy of the code on the project’s computer, with that user’s rights. It can run any command and use the network.",
+          "Works on its own copy of the code on the project’s computer. It can run any command there and use the network.",
           !requests && step.pushToBranch
             ? "Commits and pushes to the pull request’s own branch by itself when project publication is on. One pull request receives at most 3 fixes."
             : "Commits, pushes a branch and opens a draft PR by itself when project publication is on. Later coding steps go on with the same PR.",
@@ -303,7 +306,7 @@ export function Workflow({
         ];
       case "command":
         return [
-          "Runs on the project’s computer, with that user’s rights.",
+          "Runs on the project’s computer and can use everything that a job can reach there.",
           ...(step.exclusive ? ["Runs alone, for fixed ports."] : []),
         ];
       case "condition":
@@ -369,6 +372,7 @@ export function Workflow({
               ? "Unavailable agent"
               : "Not chosen"),
       ],
+      ["Runs on", ai && place],
       ["Starts from", step.type === "write" && startOf(step, reach)],
       [
         "Limits",

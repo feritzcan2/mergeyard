@@ -582,7 +582,7 @@ impl Channel {
         }
         if next.respond && !old(|s| s.respond) {
             impact.warnings.push(format!(
-                "The agent replies in {name}, from the next request on. Everyone in the channel can read its replies. It is Claude Code on the project's computer, with that user's rights and Claude sign-in. Only people who can ask reach it."
+                "The agent replies in {name}, from the next request on. Everyone in the channel can read its replies. It is Claude Code on the project's computer and can use everything that a job can reach there. Only people who can ask reach it."
             ));
             impact.separate("Lets Slack requests start Claude Code on the project's computer.");
         }

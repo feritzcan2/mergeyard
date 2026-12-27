@@ -342,6 +342,7 @@ test("P21D · review a shared edit, respect local edits in another tab and resto
   await page.getByLabel("Shared task").fill("Look for repeated payments.");
   await btn("Review changes").click();
   await modal.getByText("org/analytics", { exact: true }).waitFor();
+  await modal.getByText("Runs on · Desk", { exact: true }).waitFor();
   assert.equal(await modal.getByText(repo, { exact: true }).count(), 0);
   await btn("Apply changes").click();
   await page.getByText("Checklist · v2").waitFor();
@@ -1005,4 +1006,37 @@ test("Workflow map · separate triggers, live attempts and assistant-only change
     "false",
   );
   assert.deepEqual(errors, []);
+});
+
+test("Workflow · a step shows how and where its agent runs", async (t) => {
+  const api = await assistantServer(t);
+  const repo = await makeWorkflowExample(api);
+  const browser = await chromium.launch();
+  t.after(() => browser.close());
+  const page = await browser.newPage({
+    viewport: { width: 1240, height: 820 },
+  });
+  const [name, value] = api.cookie.split("=");
+  await page
+    .context()
+    .addCookies([
+      { url: api.origin, name, value, httpOnly: true, sameSite: "Strict" },
+    ]);
+  page.setDefaultTimeout(7500);
+  await page.goto(
+    api.origin + "/#/projects/" + encodeURIComponent(repo) + "/workflow",
+  );
+  await page.locator(".line-card", { hasText: "PR Reviewer" }).click();
+  const row = page.locator("dl > div", {
+    has: page.locator("dt", { hasText: /^Runs on$/ }),
+  });
+  // An earlier program does not say how it runs jobs.
+  await row.getByText("Desk", { exact: true }).waitFor();
+  // The dashboard shows what the computer says, whatever it is.
+  api.computer.place = { way: "Some other way", folder: "/jobs/here" };
+  api.computer.disconnect();
+  await row
+    .getByText("Desk · Some other way · /jobs/here", { exact: true })
+    .waitFor();
+  await page.screenshot({ path: "target/workflow-runs-on.png" });
 });

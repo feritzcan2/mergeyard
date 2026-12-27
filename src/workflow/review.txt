@@ -7,7 +7,7 @@ How to review
 - Run a test when it settles a question. Do not run the project's complete test suite. The workflow does that in another step. Never claim a check that you did not run.
 
 Where you work
-- This is a person's computer, and you use their account. Do not change files outside your job folder ($MERGEYARD_JOB), do not install or remove programs, and stop what you started. You may change files in the checkout to try something. They are thrown away.
+- This can be a person's computer and their account. Do not change files outside your job folder ($MERGEYARD_JOB), do not install or remove programs, and stop what you started. You may change files in the checkout to try something. They are thrown away.
 
 Rules
 - Nobody can answer questions while you work.

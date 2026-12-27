@@ -436,6 +436,54 @@ test("P25 · refine the map of a new project from an empty workspace before crea
   await page.locator("aside .draftDot").waitFor({ state: "detached" });
 });
 
+test("Workflow draft · a project that does not exist yet shows where its agent will run", async (t) => {
+  const { btn, panel, page, send, responses, snapshot } = await start(
+    t,
+    "runs",
+    async () => {},
+  );
+  const request = "Create org/checkout with a review of each PR.";
+  responses.set(request, {
+    reply: "Review the plan.",
+    actions: [
+      { kind: "createProject", owner: "org", name: "checkout" },
+      {
+        kind: "agent",
+        mode: "create",
+        name: "Reviewer",
+        fields: { expertise: "Review code." },
+      },
+      {
+        kind: "workflow",
+        flow: {
+          entry: "review",
+          steps: [
+            {
+              id: "review",
+              type: "read",
+              name: "Review",
+              actor: "Reviewer",
+              instructions: "Review the change.",
+            },
+          ],
+        },
+      },
+    ],
+  });
+  await btn("Assistant").click();
+  await panel.waitFor();
+  await send(request);
+  const map = page.getByRole("region", {
+    name: "Workflow draft for org/checkout",
+  });
+  await map.getByRole("button", { name: /^Step 1: Review/ }).click();
+  await map
+    .locator("dl > div", { has: page.getByText("Runs on", { exact: true }) })
+    .getByText("Desk", { exact: true })
+    .waitFor();
+  assert.equal((await snapshot()).projects.length, 0);
+});
+
 test("P24C · every screen opens the same scoped assistant, changing scope restores the correct pending draft even at 390px", async (t) => {
   const first = "org/ship",
     second = "org/inventory";

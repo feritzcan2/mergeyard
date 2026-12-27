@@ -25,6 +25,12 @@ export async function computer(t, api) {
     ops: [],
     // The server asks for a check each time it accepts the connection.
     checks: () => state.ops.filter((o) => o.op === "check").length,
+    // How and where it runs jobs. An earlier program does not say it.
+    place: undefined,
+    // Answers a check in another way.
+    check: undefined,
+    // Its advice after a turn that failed.
+    advice: undefined,
     // What a script returns, and what the coding agent changed.
     shell: () => ({ code: 0, out: "ok" }),
     // What Claude Code reports while it works, as lines of its output.
@@ -130,7 +136,9 @@ export async function computer(t, api) {
   async function work({ op, key, ...input }, stop, line) {
     switch (op) {
       case "check":
-        return { code: 0, out: "{}" };
+        return (
+          (await state.check?.()) ?? { code: 0, out: "{}", place: state.place }
+        );
       case "shell":
         return await state.shell(input.script, key, stop);
       case "claude": {
@@ -144,6 +152,7 @@ export async function computer(t, api) {
           Object.assign(result, { is_error: true, result: e.message });
         }
         line(JSON.stringify(result));
+        return { code: 0, out: "", advice: state.advice };
       }
     }
     return { code: 0, out: "" };

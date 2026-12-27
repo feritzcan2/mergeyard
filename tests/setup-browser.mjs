@@ -144,6 +144,10 @@ test("Setup — the first visit starts in the wizard and ends with a connected c
   await button("Computers").click();
   const list = page.getByRole("region", { name: "Computers" });
   await list.getByText("Install claude on this computer.").waitFor();
+  assert.equal(
+    api.sql("SELECT way,folder FROM computers"),
+    "Local folder|~/.mergeyard/work",
+  );
   await list.getByLabel(/^Jobs at once/).selectOption("5");
   await list
     .getByLabel(/^Jobs at once/)

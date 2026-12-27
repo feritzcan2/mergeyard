@@ -1,5 +1,5 @@
 import type { Labels } from "./steps";
-import { ProjectDetail, ProjectList } from "./Projects";
+import { ProjectDetail, ProjectList, runsOn } from "./Projects";
 import { RunList } from "./RunList";
 import { subject } from "./RunChain";
 import { RequestPage } from "./RequestPage";
@@ -313,6 +313,7 @@ function Workspace({
     error,
     signed,
     snapshot?.agents ?? [],
+    (repo) => (snapshot ? runsOn(snapshot, repo) : ""),
     assistantRepo,
   );
   async function send(
@@ -1337,6 +1338,7 @@ function Workspace({
                     flow={draft.flow}
                     version={draft.version}
                     repo={proposal?.target ?? assistantRepo}
+                    place={runsOn(snapshot, proposal?.target ?? assistantRepo)}
                     discuss={(step, name, trigger) => {
                       setFocus({
                         repo: assistantRepo,
@@ -1357,6 +1359,7 @@ function Workspace({
                   key={workflowProject.repo}
                   project={workflowProject}
                   agents={snapshot.agents ?? []}
+                  place={runsOn(snapshot, workflowProject.repo)}
                   runs={runs.filter((r) => r.repo === workflowProject.repo)}
                   select={(id) => openRun(id, workflowProject.repo)}
                   trialStarted={(id) => {
@@ -1407,6 +1410,7 @@ function Workspace({
                   }}
                   lane={requestLane({
                     repo: workflowProject.repo,
+                    place: runsOn(snapshot, workflowProject.repo),
                     links: snapshot.links,
                     requests: snapshot.requests,
                     names: snapshot.names,
@@ -1628,7 +1632,7 @@ function Workspace({
                   : testStep.read
                     ? "Let the agent review its own copy of the pull request’s code on the project’s computer. It can run commands there. Previous step results are unavailable in a standalone trial."
                     : testStep.approve
-                      ? "Run the step’s command on the pull request’s code, on the project’s computer and with that user’s rights. Only use code you trust."
+                      ? "Run the step’s command on the pull request’s code, on the project’s computer. It can use everything that a job can reach there. Only use code you trust."
                       : "Check the selected PR using the saved step settings."}{" "}
                 This trial stops here and publishes nothing.
               </p>

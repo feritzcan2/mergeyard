@@ -10,6 +10,9 @@ export type Computer = {
   seen: number | null;
   /** Its programs, or which one is missing. */
   info: string;
+  /** How and where it runs jobs, in its own words. Earlier programs do not say. */
+  way: string | null;
+  folder: string | null;
   jobs: number;
 };
 type Send = (

@@ -17,6 +17,8 @@ type Props = {
   flow: Graph;
   version: number;
   repo: string;
+  /** How and where the project’s jobs run. */
+  place: string;
   discuss: (id: string, name: string, trigger: string) => void;
 };
 
@@ -25,7 +27,7 @@ const noRun = () => {};
 
 // The workflow pending in the conversation, drawn with the saved workflow's
 // map. It has no runs: nothing here is applied or started.
-export function WorkflowDraft({ flow, version, repo, discuss }: Props) {
+export function WorkflowDraft({ flow, version, repo, place, discuss }: Props) {
   const byId = new Map(flow.steps.map((step) => [step.id, step]));
   const name = (id: string) => byId.get(id)?.name ?? "Unavailable step · " + id;
   const count = flow.steps.length;
@@ -111,6 +113,7 @@ export function WorkflowDraft({ flow, version, repo, discuss }: Props) {
               describeAgentModel(step.identity.config)
             : "No agent chosen"),
       ],
+      ["Runs on", ai && place],
       ["Starts from", step.type === "write" && startOf(step, reach)],
       [
         "Limits",

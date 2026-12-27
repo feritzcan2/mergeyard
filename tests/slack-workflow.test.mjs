@@ -245,6 +245,7 @@ test("A request keeps what its agent did for every message", async (t) => {
     },
   });
   api.computer.events = (turn, key) => [
+    { type: "system", subtype: "init", cwd: `/home/x/${key}/source` },
     {
       type: "assistant",
       message: { content: [{ type: "text", text: "I look at the export." }] },
@@ -274,8 +275,15 @@ test("A request keeps what its agent did for every message", async (t) => {
   // The next message adds a turn. The first one stays as it was.
   api.computer.events = () => [use("4", "Grep", { pattern: "month" })];
   mock.model = { status: 401 };
+  api.computer.advice = "Sign in with github-token.";
   await say("100.002", "Last month", { thread_ts: "100.001" });
-  await until((s) => s.requests[0].state === "Blocked");
+  const stopped = await until(
+    (s) => s.requests[0].state === "Blocked" && s.requests[0],
+  );
+  assert.match(
+    JSON.stringify(stopped),
+    /API Error: 401 Sign in with \[redacted\]\./,
+  );
   assert.deepEqual(
     (await show(1)).steps.map((s) => s.revision),
     [1, 1, 1, 1, 2],

@@ -296,6 +296,19 @@ impl Store {
             db.execute_batch(include_str!("runner/checks.sql"))?;
         }
         db.execute_batch(crate::computers::TABLES)?;
+        // Earlier versions did not know how and where a computer runs its jobs.
+        if !db.query_row(
+            "SELECT EXISTS(SELECT 1 FROM pragma_table_info('computers') WHERE name='way')",
+            [],
+            |r| r.get::<_, bool>(0),
+        )? {
+            db.execute_batch(
+                "BEGIN IMMEDIATE;
+                ALTER TABLE computers ADD COLUMN way TEXT;
+                ALTER TABLE computers ADD COLUMN folder TEXT;
+                COMMIT;",
+            )?;
+        }
         db.execute_batch(crate::published::TABLES)?;
         db.execute_batch(crate::agents::TABLES)?;
         crate::api::updates::install(&db)?;

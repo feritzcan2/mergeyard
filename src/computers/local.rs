@@ -1,112 +1,61 @@
 //! Runs a job in its own folder on this computer, with the rights of the user
 //! who connected it. The folder keeps jobs apart. It is not a security boundary.
-use super::{Op, Reply};
+use super::{Line, Op, Place, REFUSED, Reply, TIMEOUT, clone, place::Here};
 use std::{
     collections::BTreeSet,
-    env, fs,
-    future::poll_fn,
-    io,
+    env, fs, io,
     os::unix::fs::{DirBuilderExt, PermissionsExt},
     path::{Path, PathBuf},
     process::Stdio,
-    sync::{Mutex, OnceLock},
-    task::Poll,
+    sync::{Arc, Mutex},
     time::Duration,
 };
 use tokio::{
     io::{AsyncRead, AsyncReadExt, AsyncWriteExt},
     process::Command,
-    signal::unix::{SignalKind, signal},
-    sync::OnceCell,
 };
 
 const MAX_LINE: usize = 8 * 1024 * 1024;
 const TAIL: usize = 64 * 1024;
-/// The exit status of an operation that this computer cannot do.
-pub const REFUSED: i32 = 3;
-/// The exit status of a process that used up its time.
-pub const TIMEOUT: i32 = 124;
 
-pub type Line<'a> = &'a mut (dyn FnMut(&str) -> Result<(), String> + Send);
-
-static OWNER: OnceLock<String> = OnceLock::new();
 static GROUPS: Mutex<BTreeSet<u32>> = Mutex::new(BTreeSet::new());
 
-/// Not under Application Support: many build tools break on a space in a path.
-fn base() -> PathBuf {
-    env::var_os("MERGEYARD_WORK")
-        .map(PathBuf::from)
-        .unwrap_or_else(|| {
-            PathBuf::from(env::var_os("HOME").unwrap_or_default()).join(".mergeyard")
-        })
-}
-fn root() -> PathBuf {
-    base()
-        .join("work")
-        .join(OWNER.get().map_or("work", String::as_str))
-}
-fn folder(key: &str) -> Result<PathBuf, String> {
+fn folder(here: &Here, key: &str) -> Result<PathBuf, String> {
     if key.is_empty() || !key.bytes().all(|b| b.is_ascii_alphanumeric() || b == b'-') {
         return Err("Invalid job".into());
     }
-    Ok(root().join(key))
+    Ok(here.jobs.join(key))
 }
-fn private(path: &Path) -> io::Result<()> {
+pub(super) fn private(path: &Path) -> io::Result<()> {
     fs::DirBuilder::new()
         .recursive(true)
         .mode(0o700)
         .create(path)
 }
 
-/// Servers and connections of one user must not touch each other's folders.
-/// `owner` is a path that its caller has locked. No job runs yet, so this also
-/// removes what a stopped program left behind.
-pub fn prepare(owner: &Path) -> io::Result<()> {
-    let digest = crate::access::digest(&owner.to_string_lossy());
-    OWNER.get_or_init(|| digest[..4].iter().map(|b| format!("{b:02x}")).collect());
-    let _ = fs::remove_dir_all(root());
-    let mut signals = Vec::new();
-    for kind in [
-        SignalKind::interrupt(),
-        SignalKind::terminate(),
-        SignalKind::hangup(),
-    ] {
-        signals.push(signal(kind)?);
+/// Jobs run in groups of their own and would outlive this program.
+pub(super) fn stop() {
+    for group in GROUPS.lock().unwrap().iter() {
+        end(*group);
     }
-    tokio::spawn(async move {
-        poll_fn(|cx| {
-            if signals.iter_mut().any(|s| s.poll_recv(cx).is_ready()) {
-                Poll::Ready(())
-            } else {
-                Poll::Pending
-            }
-        })
-        .await;
-        // Jobs run in groups of their own and would outlive this program.
-        for group in GROUPS.lock().unwrap().iter() {
-            end(*group);
-        }
-        let _ = fs::remove_dir_all(root());
-        std::process::exit(143);
-    });
-    Ok(())
 }
 
-pub async fn run(op: Op, line: Line<'_>) -> Result<Reply, String> {
+pub(super) async fn run(here: &Here, op: Op, line: Line<'_>) -> Result<Reply, String> {
     match op {
-        Op::Check => check().await,
+        Op::Check => check(here).await,
         Op::Open {
             key,
             repo,
             commit,
             pass,
         } => {
-            let job = folder(&key)?;
-            match open(&job, &repo, &commit, pass).await {
+            let job = folder(here, &key)?;
+            match open(here, &job, &repo, &commit, pass).await {
                 Ok(()) => Ok(Reply::default()),
                 Err(reason) => Ok(Reply {
                     code: REFUSED,
                     out: reason,
+                    ..Reply::default()
                 }),
             }
         }
@@ -114,10 +63,10 @@ pub async fn run(op: Op, line: Line<'_>) -> Result<Reply, String> {
             key,
             script,
             seconds,
-        } => shell(&folder(&key)?, &script, seconds, line).await,
-        Op::Claude { key, turn } => claude(&folder(&key)?, turn, line).await,
+        } => shell(&folder(here, &key)?, &script, seconds, line).await,
+        Op::Claude { key, turn } => claude(here, &folder(here, &key)?, turn, line).await,
         Op::Close { key } => {
-            let job = folder(&key)?;
+            let job = folder(here, &key)?;
             forget(&job).await;
             tokio::task::spawn_blocking(move || remove(&job))
                 .await
@@ -127,22 +76,43 @@ pub async fn run(op: Op, line: Line<'_>) -> Result<Reply, String> {
     }
 }
 
+/// Without a project the folder is empty.
+async fn open(
+    here: &Here,
+    job: &Path,
+    repo: &str,
+    commit: &str,
+    pass: Option<Box<super::Pass>>,
+) -> Result<(), String> {
+    let failed = |_| "Cannot create the job folder. Check the free disk space.".to_owned();
+    if job.exists() {
+        return Err("The job folder already exists.".into());
+    }
+    for name in ["source", "tmp"] {
+        private(&job.join(name)).map_err(failed)?;
+    }
+    if commit.is_empty() {
+        return Ok(());
+    }
+    if let Some(pass) = pass {
+        super::access::keep(job, repo, *pass, &here.server)
+            .await
+            .map_err(failed)?;
+    }
+    clone::checkout(&here.base.join("repos"), job, repo, commit).await
+}
+
 /// Claude Code keeps every conversation. The server has its own record, and the
 /// user's list of conversations should not fill up with jobs.
 async fn forget(job: &Path) {
     let Ok(source) = job.join("source").canonicalize() else {
         return;
     };
-    let value = |name: &str| {
-        let name = name.to_owned();
-        async move {
-            let values = environment().await;
-            values.iter().find(|(k, _)| *k == name).map(|(_, v)| v)
-        }
-    };
-    let home = match value("CLAUDE_CONFIG_DIR").await {
+    let values = environment().await;
+    let value = |name: &str| values.iter().find(|(k, _)| k == name).map(|(_, v)| v);
+    let home = match value("CLAUDE_CONFIG_DIR") {
         Some(dir) => PathBuf::from(dir),
-        None => PathBuf::from(value("HOME").await.map_or("", |v| v)).join(".claude"),
+        None => PathBuf::from(value("HOME").map_or("", |v| v)).join(".claude"),
     };
     let name = source
         .to_string_lossy()
@@ -169,49 +139,75 @@ fn remove(job: &Path) -> Result<(), String> {
     Err(format!("Cannot remove the job folder {}.", job.display()))
 }
 
+type Values = Arc<Vec<(String, String)>>;
+static VALUES: tokio::sync::Mutex<Option<Values>> = tokio::sync::Mutex::const_new(None);
+
+/// The environment of the jobs, read for the first one.
+async fn environment() -> Values {
+    let mut kept = VALUES.lock().await;
+    if let Some(values) = &*kept {
+        return values.clone();
+    }
+    let values = Arc::new(terminal().await);
+    *kept = Some(values.clone());
+    values
+}
+/// The same with the place of a program that the job needs. It can have been
+/// installed after the first job, so a missing one is worth another look.
+async fn environment_with(program: &str) -> (Values, Option<PathBuf>) {
+    let values = environment().await;
+    if let Some(file) = find(&values, program) {
+        return (values, Some(file));
+    }
+    let fresh = Arc::new(terminal().await);
+    let Some(file) = find(&fresh, program) else {
+        // A shell that did not answer must not replace what works.
+        return (values, None);
+    };
+    *VALUES.lock().await = Some(fresh.clone());
+    (fresh, Some(file))
+}
 /// The user's own environment, as a new terminal has it. A desktop app starts
 /// without it and would not find installed tools.
-async fn environment() -> &'static Vec<(String, String)> {
-    static VALUES: OnceCell<Vec<(String, String)>> = OnceCell::const_new();
-    VALUES
-        .get_or_init(|| async {
-            const MARK: &str = "__mergeyard_environment__";
-            let shell = env::var("SHELL").unwrap_or_else(|_| "/bin/sh".into());
-            let mut command = Command::new(shell);
-            command
-                .args(["-lic", &format!("printf %s {MARK}; /usr/bin/env -0")])
-                .stdin(Stdio::null())
-                .stderr(Stdio::null())
-                .process_group(0)
-                .kill_on_drop(true);
-            let found = tokio::time::timeout(Duration::from_secs(15), command.output()).await;
-            let text = match found {
-                Ok(Ok(out)) => String::from_utf8_lossy(&out.stdout).into_owned(),
-                _ => String::new(),
-            };
-            let mut values: Vec<_> = text
-                .split_once(MARK)
-                .map(|(_, rest)| rest)
-                .unwrap_or_default()
-                .split('\0')
-                .filter_map(|pair| pair.split_once('='))
-                .map(|(k, v)| (k.to_owned(), v.to_owned()))
-                .collect();
-            if values.is_empty() {
-                values = env::vars().collect();
-            }
-            // The server's own settings stay out of a job.
-            values.retain(|(key, _)| {
-                !key.starts_with("MERGEYARD_")
-                    && !matches!(key.as_str(), "CLAUDECODE" | "PWD" | "OLDPWD" | "SHLVL")
-            });
-            values
-        })
-        .await
+async fn terminal() -> Vec<(String, String)> {
+    const MARK: &str = "__mergeyard_environment__";
+    let shell = env::var("SHELL").unwrap_or_else(|_| "/bin/sh".into());
+    let mut command = Command::new(shell);
+    command
+        .args(["-lic", &format!("printf %s {MARK}; /usr/bin/env -0")])
+        .stdin(Stdio::null())
+        .stderr(Stdio::null())
+        .process_group(0)
+        .kill_on_drop(true);
+    let found = tokio::time::timeout(Duration::from_secs(15), command.output()).await;
+    let text = match found {
+        Ok(Ok(out)) => String::from_utf8_lossy(&out.stdout).into_owned(),
+        _ => String::new(),
+    };
+    let mut values: Vec<_> = text
+        .split_once(MARK)
+        .map(|(_, rest)| rest)
+        .unwrap_or_default()
+        .split('\0')
+        .filter_map(|pair| pair.split_once('='))
+        .map(|(k, v)| (k.to_owned(), v.to_owned()))
+        .collect();
+    if values.is_empty() {
+        values = env::vars().collect();
+    }
+    // The server's own settings stay out of a job.
+    values.retain(|(key, _)| {
+        !key.starts_with("MERGEYARD_")
+            && !matches!(key.as_str(), "CLAUDECODE" | "PWD" | "OLDPWD" | "SHLVL")
+    });
+    values
 }
 /// The search uses the user's PATH, not the one of this process.
 pub(super) async fn installed(program: &str) -> Option<PathBuf> {
-    env::split_paths(search(environment().await))
+    find(&environment().await, program)
+}
+fn find(values: &[(String, String)], program: &str) -> Option<PathBuf> {
+    env::split_paths(search(values))
         .map(|dir| dir.join(program))
         .find(|file| {
             file.metadata()
@@ -226,10 +222,12 @@ fn search(values: &[(String, String)]) -> &str {
         .unwrap_or("/usr/local/bin:/usr/bin:/bin")
 }
 /// A program with the environment of this computer's user.
-async fn plain(program: &str, job: &Path) -> Command {
-    let values = environment().await;
-    let program = installed(program).await.unwrap_or_else(|| program.into());
-    let mut command = Command::new(program);
+pub(super) async fn plain(program: &str, job: &Path) -> Command {
+    start(program, job).await.0
+}
+async fn start(program: &str, job: &Path) -> (Command, Values) {
+    let (values, file) = environment_with(program).await;
+    let mut command = Command::new(file.unwrap_or_else(|| program.into()));
     command
         .env_clear()
         .envs(values.iter().map(|(k, v)| (k, v)))
@@ -239,25 +237,41 @@ async fn plain(program: &str, job: &Path) -> Command {
         .env("GIT_PAGER", "cat")
         .env("PAGER", "cat")
         .current_dir(job.join("source"));
-    command
+    (command, values)
 }
 
 /// The same with the job's access to GitHub.
-async fn command(program: &str, job: &Path) -> Command {
-    let mut command = plain(program, job).await;
-    let values = environment().await;
-    super::access::apply(&mut command, job, values, search(values)).await;
+pub(super) async fn command(program: &str, job: &Path) -> Command {
+    let (mut command, values) = start(program, job).await;
+    super::access::apply(&mut command, job, &values, search(&values)).await;
     command
 }
 
-async fn check() -> Result<Reply, String> {
+/// As a person writes it, without the name of their home folder.
+fn short(path: &Path) -> String {
+    match env::var_os("HOME").map(|home| path.strip_prefix(home)) {
+        Some(Ok(inside)) => Path::new("~").join(inside),
+        _ => path.to_owned(),
+    }
+    .display()
+    .to_string()
+}
+/// Reads the environment again each time, so it sees what was installed in the
+/// meantime. The environment of the jobs is not its business.
+async fn check(here: &Here) -> Result<Reply, String> {
     let mut missing = Vec::new();
     let mut found = Vec::new();
+    let values = terminal().await;
     for program in ["git", "claude"] {
-        let mut command = command(program, Path::new("/")).await;
+        let Some(file) = find(&values, program) else {
+            missing.push(program);
+            continue;
+        };
+        let mut command = Command::new(file);
         command
             .arg("--version")
-            .env_remove("TMPDIR")
+            .env_clear()
+            .envs(values.iter().map(|(k, v)| (k, v)))
             .current_dir("/")
             .stdin(Stdio::null())
             .kill_on_drop(true);
@@ -272,15 +286,23 @@ async fn check() -> Result<Reply, String> {
             _ => missing.push(program),
         }
     }
+    let place = Some(Place {
+        way: "Local folder".into(),
+        folder: short(&here.base.join("work")),
+    });
     Ok(if missing.is_empty() {
         Reply {
             code: 0,
             out: found.join(", "),
+            place,
+            ..Reply::default()
         }
     } else {
         Reply {
             code: REFUSED,
             out: format!("Install {} on this computer.", missing.join(", ")),
+            place,
+            ..Reply::default()
         }
     })
 }
@@ -348,7 +370,7 @@ async fn lines(mut pipe: impl AsyncRead + Unpin, line: Line<'_>) -> Result<(), S
     }
 }
 /// The exit status and the end of stderr.
-async fn follow(
+pub(super) async fn follow(
     mut command: Command,
     input: &[u8],
     seconds: u64,
@@ -404,7 +426,11 @@ async fn follow(
             String::new()
         }
     };
-    Ok(Reply { code, out })
+    Ok(Reply {
+        code,
+        out,
+        ..Reply::default()
+    })
 }
 
 async fn shell(job: &Path, script: &str, seconds: u64, line: Line<'_>) -> Result<Reply, String> {
@@ -417,9 +443,25 @@ async fn shell(job: &Path, script: &str, seconds: u64, line: Line<'_>) -> Result
     follow(run, b"", seconds, line).await
 }
 
+/// Whether a report at the end of a turn says that nobody is signed in. Every
+/// other line has no answer.
+fn signed_out(line: &str) -> Option<bool> {
+    if !line.contains(r#""result""#) {
+        return None;
+    }
+    serde_json::from_str::<serde_json::Value>(line)
+        .ok()
+        .filter(|event| event["type"] == "result")
+        .map(|event| super::signed_out(&event))
+}
 /// One turn of the installed Claude Code with all of its own tools and the
 /// sign-in of this computer's user.
-async fn claude(job: &Path, turn: super::Turn, line: Line<'_>) -> Result<Reply, String> {
+async fn claude(
+    here: &Here,
+    job: &Path,
+    turn: super::Turn,
+    line: Line<'_>,
+) -> Result<Reply, String> {
     let system = job.join("instructions");
     fs::write(&system, &turn.system).map_err(|_| "Cannot write the instructions")?;
     let mut run = command("claude", job).await;
@@ -450,10 +492,12 @@ async fn claude(job: &Path, turn: super::Turn, line: Line<'_>) -> Result<Reply, 
     .env("BASH_MAX_TIMEOUT_MS", "3600000")
     .env("MERGEYARD_JOB", job);
     if !turn.tools.is_empty() {
-        let reach = super::REACH.get().ok_or("Cannot reach the server")?;
         let file = job.join("tools.json");
-        fs::write(&file, super::tools::config(reach, &turn.tools).to_string())
-            .map_err(|_| "Cannot write the settings")?;
+        fs::write(
+            &file,
+            super::tools::config(&here.server, &turn.tools).to_string(),
+        )
+        .map_err(|_| "Cannot write the settings")?;
         run.arg("--mcp-config").arg(file);
     }
     // Tests replace the model with a server on this computer.
@@ -471,141 +515,39 @@ async fn claude(job: &Path, turn: super::Turn, line: Line<'_>) -> Result<Reply, 
     if turn.partial {
         run.arg("--include-partial-messages");
     }
-    follow(run, turn.prompt.as_bytes(), turn.seconds, line).await
-}
-
-/// Git with the user's own settings and the job's GitHub access. It never asks
-/// a question.
-async fn user_git(job: &Path, args: &[&str]) -> Result<Reply, String> {
-    git_as(job, true, args).await
-}
-/// Without the job's access Git uses the sign-in of this computer.
-async fn git_as(job: &Path, given: bool, args: &[&str]) -> Result<Reply, String> {
-    let mut run = if given {
-        command("git", job).await
-    } else {
-        plain("git", job).await
+    let mut refused = false;
+    let mut watch = |text: &str| {
+        refused = signed_out(text).unwrap_or(refused);
+        line(text)
     };
-    run.current_dir(job)
-        .args([
-            "-c",
-            "core.hooksPath=/dev/null",
-            "-c",
-            "gc.autoDetach=false",
-            "-c",
-            "maintenance.autoDetach=false",
-        ])
-        .args(args)
-        .env("GIT_TERMINAL_PROMPT", "0")
-        .env("GIT_ASKPASS", "/usr/bin/false")
-        .env("SSH_ASKPASS_REQUIRE", "never")
-        .env("GIT_SSH_COMMAND", "ssh -o BatchMode=yes")
-        .env("GIT_LFS_SKIP_SMUDGE", "1");
-    follow(run, b"", 1800, &mut |_| Ok(())).await
-}
-/// Gets the commit into the project's one copy on this computer, and from there
-/// into a repository of the job. Objects are linked, so this is quick and small.
-/// A worktree would share branches, stashes and settings between running jobs.
-async fn checkout(job: &Path, repo: &str, commit: &str) -> Result<(), String> {
-    if !crate::projects::valid_repo(repo)
-        || commit.len() != 40
-        || !commit.bytes().all(|b| b.is_ascii_hexdigit())
-    {
-        return Err("Invalid source".into());
+    let mut reply = follow(run, turn.prompt.as_bytes(), turn.seconds, &mut watch).await?;
+    if refused {
+        reply.advice = "Run claude there and sign in.".into();
     }
-    let failed = |_| "Cannot create the project's copy. Check the free disk space.".to_owned();
-    let name = repo.to_lowercase();
-    let cache = base().join("repos").join(format!("{name}.git"));
-    private(&cache).map_err(failed)?;
-    let lock = fs::File::create(cache.with_extension("lock")).map_err(failed)?;
-    // Another connection of this user can use the same copy.
-    let _lock = tokio::task::spawn_blocking(move || lock.lock().map(|()| lock))
-        .await
-        .map_err(|_| "Stopped")?
-        .map_err(failed)?;
-    let cache = cache.to_str().ok_or("Invalid work folder")?;
-    let url = format!("https://github.com/{repo}.git");
-    let done = user_git(job, &["init", "-q", "--bare", "--template=", cache]).await?;
-    if done.code != 0 {
-        return Err(format!("Git failed. {}", done.out.trim()));
-    }
-    let object = format!("{commit}^{{commit}}");
-    let known = ["--git-dir", cache, "cat-file", "-e", &object];
-    let branches = [
-        "--git-dir",
-        cache,
-        "fetch",
-        "-q",
-        "--prune",
-        "--no-tags",
-        &url,
-        "+refs/heads/*:refs/heads/*",
-    ];
-    let mut given = super::access::given(job);
-    let mut fetched = git_as(job, given, &branches).await?;
-    // The person's own access may reach what the job's does not.
-    if fetched.code != 0 && given {
-        given = false;
-        fetched = git_as(job, given, &branches).await?;
-    }
-    // A merged or replaced commit is no longer on a branch.
-    if fetched.code == 0 && user_git(job, &known).await?.code != 0 {
-        let args = ["--git-dir", cache, "fetch", "-q", "--no-tags", &url, commit];
-        git_as(job, given, &args).await?;
-    }
-    if user_git(job, &known).await?.code != 0 {
-        if fetched.code == 0 {
-            return Err(format!("GitHub no longer has commit {commit}."));
-        }
-        return Err(format!(
-            "Git on this computer cannot read {repo}. Give MergeYard access under Integrations → GitHub, run “gh auth login” there with an account that has access, or check its network. {}",
-            fetched.out.trim()
-        ));
-    }
-    let source = job.join("source");
-    let source = source.to_str().ok_or("Invalid work folder")?;
-    for args in [
-        &[
-            "clone",
-            "-q",
-            "--local",
-            "--no-checkout",
-            "--template=",
-            cache,
-            source,
-        ][..],
-        &["-C", source, "remote", "set-url", "origin", &url],
-        &["-C", source, "checkout", "-q", "--detach", commit],
-    ] {
-        let done = user_git(job, args).await?;
-        if done.code != 0 {
-            return Err(format!("Cannot prepare the source. {}", done.out.trim()));
-        }
-    }
-    Ok(())
+    Ok(reply)
 }
 
-/// Without a project the folder is empty.
-async fn open(
-    job: &Path,
-    repo: &str,
-    commit: &str,
-    pass: Option<Box<super::Pass>>,
-) -> Result<(), String> {
-    let failed = |_| "Cannot create the job folder. Check the free disk space.".to_owned();
-    if job.exists() {
-        return Err("The job folder already exists.".into());
+#[cfg(test)]
+mod tests {
+    use super::signed_out;
+
+    #[test]
+    fn only_a_refused_sign_in_asks_for_one() {
+        let report = |failed: bool, status: &str, text: &str| {
+            let subtype = if failed { "error" } else { "success" };
+            signed_out(&format!(
+                r#"{{"type":"result","subtype":"{subtype}","is_error":{failed},"api_error_status":{status},"result":"{text}"}}"#
+            ))
+        };
+        assert_eq!(report(true, "401", "Invalid key"), Some(true));
+        assert_eq!(report(true, "null", "Please run /login"), Some(true));
+        assert_eq!(report(true, "529", "Overloaded"), Some(false));
+        // A page of the project can have this name.
+        assert_eq!(report(false, "null", "I fixed /login"), Some(false));
+        assert_eq!(
+            signed_out(r#"{"type":"assistant","result":"/login"}"#),
+            None
+        );
+        assert_eq!(signed_out("no JSON"), None);
     }
-    for name in ["source", "tmp"] {
-        private(&job.join(name)).map_err(failed)?;
-    }
-    if commit.is_empty() {
-        return Ok(());
-    }
-    if let Some(pass) = pass {
-        super::access::keep(job, repo, *pass)
-            .await
-            .map_err(failed)?;
-    }
-    checkout(job, repo, commit).await
 }

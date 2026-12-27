@@ -24,7 +24,7 @@ A partial sandbox does harm without protecting anything:
 - It breaks the tools a project needs to build and test. With a redirected `HOME`, for example, `gh`, `aws` and `kubectl` are signed out inside the job and fail in ways that are hard to diagnose.
 - It does not stop code that reads a credential and sends it away. A limit on writing still lets a job read everything, and an open network lets it leave.
 
-What `src/computers/folder.rs` keeps out of a job for other reasons stays as it is: MergeYard's own settings, and personal Claude Code hooks and plugins.
+What `src/computers/local.rs` keeps out of a job for other reasons stays as it is: MergeYard's own settings, and personal Claude Code hooks and plugins.
 
 Safety comes from two other places:
 
@@ -35,11 +35,14 @@ Safety comes from two other places:
 
 Today a job runs in a folder on a connected computer, with the rights of the user who connected it. Isolated ways will follow, such as a container or a pod for each job. Write code now so that adding one does not change the server.
 
-- The server reaches a job only through `computers::call` and the operations of `Op` in `src/computers.rs`. `src/computers/folder.rs` is the only implementation so far.
+- The server reaches a job only through `computers::call` and the operations of `Op` in `src/computers.rs`. `src/computers/place.rs` chooses the way a job runs. `src/computers/local.rs` is the only way so far: a folder on the computer.
 - Code outside `src/computers/` must not assume where a job runs. It does not read the job's files or start its processes, and it does not rely on sharing a disk, a user account or a network with the job.
 - What belongs to a person's computer stays inside that implementation: the login shell's environment, the user's Git and Claude sign-in, and `~/.mergeyard`.
 - A new way to run a job implements the same operations. If the server needs something new from a job, add an operation. Do not add a special case for one way of running.
 - Isolation changes where the agent runs, not what it may do. An isolated job gets the same unrestricted agent.
+- An isolated way runs the same program inside its container or pod, and that program runs the job there in the local way. The outer side only starts it, passes the operations and their output on, stops them when the server does, and removes it. The job inside must still reach the server for a new GitHub token and for its tools. Do not write a second implementation of running processes or of fetching the source.
+- A job's source is its own repository (`src/computers/clone.rs`), not a git worktree of a shared one. Jobs must not share a repository's hooks, remote settings or stashes.
+- A computer says in its own words how and where it runs jobs (`Place` in the reply to `Op::Check`). The server keeps and shows that text. It does not know the names of the ways.
 
 ## Nothing is built for one project
 

@@ -204,7 +204,7 @@ const ADMIN: &[(&str, &str)] = &[
     ),
     (
         "computers",
-        "SELECT id,name,slots,seen,info,(SELECT count(*) FROM leases WHERE computer=id) AS jobs
+        "SELECT id,name,slots,seen,info,way,folder,(SELECT count(*) FROM leases WHERE computer=id) AS jobs
          FROM computers WHERE pending=0 AND revoked IS NULL ORDER BY name",
     ),
 ];

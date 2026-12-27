@@ -23,8 +23,8 @@ function watching(p: Project) {
 }
 
 /** The computer of a project, and why its jobs cannot run there now. */
-function place(snapshot: Snapshot, p: Project) {
-  const computer = computerOf(snapshot, p.computer);
+function place(snapshot: Snapshot, p?: Project) {
+  const computer = computerOf(snapshot, p?.computer);
   if (!computer)
     return {
       text: snapshot.computers?.length ? "Not chosen" : "Not connected",
@@ -36,6 +36,16 @@ function place(snapshot: Snapshot, p: Project) {
     text: computer.name + (online ? "" : " · Offline"),
     bad: !online,
   };
+}
+
+/**
+ * The computer of a project, and how and where that runs jobs. A project that
+ * is only proposed has no chosen computer yet.
+ */
+export function runsOn(snapshot: Snapshot, repo: string) {
+  const project = snapshot.projects.find((p) => p.repo === repo);
+  const { computer, text } = place(snapshot, project);
+  return [text, computer?.way, computer?.folder].filter(Boolean).join(" · ");
 }
 
 /** Every project on one line, for comparing them. */

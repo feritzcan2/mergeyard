@@ -9,6 +9,8 @@ export type Settled = "define" | "gate";
 type Tone = "ok" | "live" | "waiting" | "bad" | "";
 type Props = Pick<Intake, "links" | "requests" | "names"> & {
   repo: string;
+  /** How and where the project’s jobs run. */
+  place: string;
   connected: boolean;
   /** Whether the project’s computer can take work now. */
   ready: boolean;
@@ -94,6 +96,7 @@ const people = (list: string) => list.split(",").map((id) => id.trim());
 
 export function requestLane({
   repo,
+  place,
   links = [],
   requests = [],
   names,
@@ -193,6 +196,7 @@ export function requestLane({
                     : "Replies are off.",
               ),
             ],
+            ["Runs on", replies && place],
           ],
     open,
     settings,

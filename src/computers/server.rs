@@ -1,6 +1,6 @@
 //! The server's side of a connected computer: pairing, its connection and the
 //! choice of a computer for a project.
-use super::{Event, LOCAL, NEXT, Op, Order, PEERS, Peer};
+use super::{Event, LOCAL, NEXT, Op, Order, PEERS, Peer, Reply};
 use crate::{
     App,
     access::digest,
@@ -165,13 +165,52 @@ pub async fn link(
         Err(_) => StatusCode::INTERNAL_SERVER_ERROR.into_response(),
     }
 }
-fn seen(db: &Store, id: &str, info: Option<&str>) {
+fn seen(db: &Store, id: &str) {
     let db = db.0.lock().unwrap();
-    let _ = db.execute(
-        "UPDATE computers SET seen=unixepoch(),info=coalesce(?,info) WHERE id=?",
-        params![info, id],
-    );
+    let _ = db.execute("UPDATE computers SET seen=unixepoch() WHERE id=?", [id]);
     let _ = db.execute("INSERT INTO events(run) VALUES(NULL)", []);
+}
+/// What an earlier connection said about its jobs may not be true any more.
+pub(super) fn unknown(db: &rusqlite::Connection, id: &str) -> rusqlite::Result<usize> {
+    db.execute("UPDATE computers SET way=NULL,folder=NULL WHERE id=?", [id])
+}
+/// Asks the computer about its programs, and how and where it runs jobs. While
+/// something is missing it asks again, as long as the connection lasts.
+pub(super) fn check(db: Store, id: String, connection: u64) {
+    // Tests do not wait for a minute.
+    let pause = if crate::review::endpoint("").is_empty() {
+        60
+    } else {
+        1
+    };
+    tokio::spawn(async move {
+        while super::connection(&id) == Some(connection) {
+            if let Ok(reply) = super::call(&id, Op::Check, &mut |_| Ok(())).await {
+                let passed = reply.code == 0;
+                record(&db, &id, connection, reply);
+                if passed {
+                    return;
+                }
+            }
+            tokio::time::sleep(Duration::from_secs(pause)).await;
+        }
+    });
+}
+/// Keeps the answer of a check, unless the computer has connected again.
+fn record(db: &Store, id: &str, connection: u64, reply: Reply) {
+    let (way, folder) = reply.place.map(|p| (p.way, p.folder)).unzip();
+    // A new connection forgets the old answer under the same lock.
+    let db = db.0.lock().unwrap();
+    if super::connection(id) != Some(connection) {
+        return;
+    }
+    let changed = db.execute(
+        "UPDATE computers SET info=?1,way=?2,folder=?3 WHERE id=?4 AND (info,way,folder) IS NOT (?1,?2,?3)",
+        params![reply.out, way, folder, id],
+    );
+    if changed == Ok(1) {
+        let _ = db.execute("INSERT INTO events(run) VALUES(NULL)", []);
+    }
 }
 async fn serve(db: Store, id: String, socket: WebSocket) {
     let connection = NEXT.fetch_add(1, Ordering::Relaxed);
@@ -185,13 +224,9 @@ async fn serve(db: Store, id: String, socket: WebSocket) {
             calls: HashMap::new(),
         },
     );
-    seen(&db, &id, None);
-    let (checked, computer) = (db.clone(), id.clone());
-    tokio::spawn(async move {
-        if let Ok(reply) = super::call(&computer, Op::Check, &mut |_| Ok(())).await {
-            seen(&checked, &computer, Some(&reply.out));
-        }
-    });
+    let _ = unknown(&db.0.lock().unwrap(), &id);
+    seen(&db, &id);
+    check(db.clone(), id.clone(), connection);
     let (mut out, mut inbox) = socket.split();
     let mut ping = tokio::time::interval(Duration::from_secs(30));
     loop {
@@ -227,5 +262,65 @@ async fn serve(db: Store, id: String, socket: WebSocket) {
             peers.remove(&id);
         }
     }
-    seen(&db, &id, None);
+    seen(&db, &id);
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::computers::Place;
+
+    #[test]
+    fn only_the_current_connection_says_where_jobs_run() {
+        let store = Store::init(rusqlite::Connection::open_in_memory().unwrap()).unwrap();
+        store
+            .0
+            .lock()
+            .unwrap()
+            .execute(
+                "INSERT INTO computers(id,name,digest,pending,expires) VALUES('late','Late',x'00',0,0)",
+                [],
+            )
+            .unwrap();
+        let connect = |connection| {
+            let (orders, _) = mpsc::unbounded_channel();
+            let peer = Peer {
+                connection,
+                orders,
+                calls: HashMap::new(),
+            };
+            PEERS.lock().unwrap().insert("late".into(), peer);
+            unknown(&store.0.lock().unwrap(), "late").unwrap();
+        };
+        let answer = |connection, folder: &str| {
+            let place = Some(Place {
+                way: "Way".into(),
+                folder: folder.into(),
+            });
+            let reply = Reply {
+                place,
+                ..Reply::default()
+            };
+            record(&store, "late", connection, reply);
+        };
+        let folder = || -> Option<String> {
+            let db = store.0.lock().unwrap();
+            db.query_row("SELECT folder FROM computers WHERE id='late'", [], |r| {
+                r.get(0)
+            })
+            .unwrap()
+        };
+        connect(1);
+        answer(1, "/one");
+        assert_eq!(folder().as_deref(), Some("/one"));
+        connect(2);
+        assert_eq!(folder(), None);
+        answer(1, "/one");
+        assert_eq!(folder(), None);
+        answer(2, "/two");
+        assert_eq!(folder().as_deref(), Some("/two"));
+        PEERS.lock().unwrap().remove("late");
+        answer(2, "/three");
+        assert_eq!(folder().as_deref(), Some("/two"));
+    }
 }

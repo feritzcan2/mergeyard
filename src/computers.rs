@@ -3,44 +3,60 @@
 //! keeps the queue and every decision, and hands each job a GitHub token.
 pub mod access;
 mod client;
-pub mod folder;
+mod clone;
+mod local;
+mod place;
 mod server;
 pub mod tools;
-use folder::Line;
 use serde::{Deserialize, Serialize};
 use std::{
     collections::HashMap,
     sync::{
         LazyLock, Mutex,
-        atomic::{AtomicBool, AtomicU64, Ordering},
+        atomic::{AtomicU64, Ordering},
     },
 };
 use tokio::sync::mpsc;
 
 pub use access::Pass;
 pub use client::{allow, connect};
-pub use folder::prepare;
+pub use place::prepare;
 pub use server::{assign, change, invite, link, pair};
 pub use tools::Tools;
 
-/// How programs on this computer reach the server.
-pub struct Reach {
-    pub server: String,
-}
-pub static REACH: std::sync::OnceLock<Reach> = std::sync::OnceLock::new();
+/// The exit status of an operation that this computer cannot do.
+const REFUSED: i32 = 3;
+/// The exit status of a process that used up its time.
+pub const TIMEOUT: i32 = 124;
+
+pub type Line<'a> = &'a mut (dyn FnMut(&str) -> Result<(), String> + Send);
 
 /// The computer that runs the server itself. Only the desktop app offers it.
 pub const LOCAL: &str = "local";
-static DESKTOP: AtomicBool = AtomicBool::new(false);
+/// Its number, like the connection of another computer. 0 while it is not offered.
+static DESKTOP: AtomicU64 = AtomicU64::new(0);
 
 pub(crate) const TABLES: &str = "CREATE TABLE IF NOT EXISTS computers(id TEXT PRIMARY KEY,name TEXT NOT NULL,digest BLOB UNIQUE NOT NULL,
-        pending INTEGER NOT NULL,expires INTEGER NOT NULL,slots INTEGER NOT NULL DEFAULT 2,seen INTEGER,info TEXT NOT NULL DEFAULT '',revoked INTEGER);
+        pending INTEGER NOT NULL,expires INTEGER NOT NULL,slots INTEGER NOT NULL DEFAULT 2,seen INTEGER,info TEXT NOT NULL DEFAULT '',revoked INTEGER,way TEXT,folder TEXT);
      CREATE TABLE IF NOT EXISTS project_computers(repo TEXT PRIMARY KEY REFERENCES projects,computer TEXT NOT NULL REFERENCES computers);";
 
 #[derive(Clone, Debug, Default, Deserialize, Serialize)]
 pub struct Reply {
     pub code: i32,
     pub out: String,
+    /// What a person can do there about a failure of Claude Code.
+    #[serde(default, skip_serializing_if = "String::is_empty")]
+    pub advice: String,
+    /// The answer to `Check`. Earlier programs leave it out.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub place: Option<Place>,
+}
+/// How and where a computer runs its jobs, in its own words. The server only
+/// keeps and shows them.
+#[derive(Clone, Debug, Deserialize, Serialize)]
+pub struct Place {
+    pub way: String,
+    pub folder: String,
 }
 #[derive(Clone, Debug, Deserialize, Serialize)]
 pub struct Turn {
@@ -111,14 +127,19 @@ static NEXT: AtomicU64 = AtomicU64::new(1);
 pub const LOST: &str = "The computer disconnected during the work. Start it again when it is back.";
 
 /// Whether jobs may run on the server's own computer.
-pub fn offer_local(db: &crate::store::Store, on: bool) -> rusqlite::Result<()> {
-    DESKTOP.store(on, Ordering::Release);
+pub fn offer_local(store: &crate::store::Store, on: bool) -> rusqlite::Result<()> {
+    let connection = if on {
+        NEXT.fetch_add(1, Ordering::Relaxed)
+    } else {
+        0
+    };
+    DESKTOP.store(connection, Ordering::Release);
     let name = if cfg!(target_os = "macos") {
         "This Mac"
     } else {
         "This server"
     };
-    let db = db.0.lock().unwrap();
+    let db = store.0.lock().unwrap();
     db.execute(
         "INSERT INTO computers(id,name,digest,pending,expires) SELECT ?1,?2,zeroblob(1),0,0 WHERE ?3 ON CONFLICT DO NOTHING",
         rusqlite::params![LOCAL, name, on],
@@ -127,6 +148,10 @@ pub fn offer_local(db: &crate::store::Store, on: bool) -> rusqlite::Result<()> {
         "UPDATE computers SET revoked=CASE WHEN ? THEN NULL ELSE unixepoch() END WHERE id=? AND (revoked IS NULL)<>?",
         rusqlite::params![on, LOCAL, on],
     )?;
+    if on {
+        server::unknown(&db, LOCAL)?;
+        server::check(store.clone(), LOCAL.into(), connection);
+    }
     Ok(())
 }
 /// The computers that can take work now.
@@ -138,10 +163,21 @@ pub fn connected() -> Vec<String> {
     ids
 }
 pub fn online(computer: &str) -> bool {
+    connection(computer).is_some()
+}
+fn connection(computer: &str) -> Option<u64> {
     if computer == LOCAL {
-        return DESKTOP.load(Ordering::Acquire);
+        return Some(DESKTOP.load(Ordering::Acquire)).filter(|n| *n != 0);
     }
-    PEERS.lock().unwrap().contains_key(computer)
+    PEERS.lock().unwrap().get(computer).map(|p| p.connection)
+}
+/// Whether the last report of Claude Code says that nobody is signed in.
+pub fn signed_out(result: &serde_json::Value) -> bool {
+    (result["is_error"] != false || result["subtype"] != "success")
+        && (matches!(result["api_error_status"].as_u64(), Some(401 | 403))
+            || result["result"]
+                .as_str()
+                .is_some_and(|text| text.contains("/login")))
 }
 
 /// Ends the work on the computer when the caller goes away.
@@ -175,8 +211,13 @@ pub async fn call(computer: &str, op: Op, line: Line<'_>) -> Result<Reply, Strin
     let mut line = |text: &str| line(&clean(text));
     match send(computer, op, &mut line).await {
         Ok(reply) => Ok(Reply {
+            code: reply.code,
             out: clean(&reply.out),
-            ..reply
+            advice: clean(&reply.advice),
+            place: reply.place.map(|p| Place {
+                way: clean(&p.way),
+                folder: clean(&p.folder),
+            }),
         }),
         Err(reason) => Err(clean(&reason)),
     }
@@ -186,7 +227,7 @@ async fn send(computer: &str, op: Op, line: Line<'_>) -> Result<Reply, String> {
         if !online(LOCAL) {
             return Err(LOST.into());
         }
-        return folder::run(op, line).await;
+        return place::run(op, line).await;
     }
     let id = NEXT.fetch_add(1, Ordering::Relaxed);
     let (events, mut inbox) = mpsc::unbounded_channel();
