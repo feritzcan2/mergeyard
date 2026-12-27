@@ -184,12 +184,14 @@ pub async fn me(State(app): State<App>, req: Request) -> Result<Json<Access>, St
         .map(Json)
         .ok_or(StatusCode::UNAUTHORIZED)
 }
-pub fn filter(app: &App, user: Access, snapshot: &mut Value) -> rusqlite::Result<()> {
+pub fn filter(
+    db: &rusqlite::Connection,
+    user: &Access,
+    snapshot: &mut Value,
+) -> rusqlite::Result<()> {
     if user.admin() {
-        snapshot["connections"] = crate::connections::summary();
-        let db = app.db.0.lock().unwrap();
-        let mut owns = db.prepare("SELECT device=? FROM manual_chains WHERE run=?")?;
-        if let Some(runs) = snapshot["runs"].as_array_mut() {
+        if let Some(runs) = snapshot.get_mut("runs").and_then(Value::as_array_mut) {
+            let mut owns = db.prepare("SELECT device=? FROM manual_chains WHERE run=?")?;
             for run in runs {
                 if let Some(root) = run["manualChain"].as_i64() {
                     run["manualOwner"] =
@@ -197,20 +199,17 @@ pub fn filter(app: &App, user: Access, snapshot: &mut Value) -> rusqlite::Result
                 }
             }
         }
-        let (ram, cores) = crate::platform::resources();
-        let (pending,active,waiting,slots)=db.query_row("SELECT count(*) FILTER(WHERE state='Queued'),count(*) FILTER(WHERE state IN ('Preparing','Reviewing','Sending','Publishing')),count(*) FILTER(WHERE state='Waiting'),(SELECT count(*) FROM reservations) FROM runs",[],|r|Ok((r.get::<_,i64>(0)?,r.get::<_,i64>(1)?,r.get::<_,i64>(2)?,r.get::<_,i64>(3)?)))?;
-        let (blocked,uncertain)=db.query_row("SELECT (SELECT count(*) FROM runs WHERE state='Blocked'),(SELECT count(*) FROM runs WHERE state='Uncertain')+(SELECT count(*) FROM effects WHERE state='Uncertain')",[],|r|Ok((r.get::<_,i64>(0)?,r.get::<_,i64>(1)?)))?;
-        let sync = db
-            .prepare("SELECT repo,success FROM github_sync")?
-            .query_map([], |r| Ok((r.get::<_, String>(0)?, r.get::<_, i64>(1)?)))?
-            .collect::<rusqlite::Result<std::collections::BTreeMap<_, _>>>()?;
-        snapshot["server"] = json!({"personalModels":crate::subscriptions::Choice::supported(),"runnerIssue":crate::runner::issue(),"draining":crate::draining(),"sync":sync,"free":crate::platform::free_mib(),"blocked":blocked,"uncertain":uncertain,"version":env!("CARGO_PKG_VERSION"),"os":std::env::consts::OS,"arch":std::env::consts::ARCH,"ram":ram,"cores":cores,"capacity":crate::runner::capacity(),"pending":pending,"active":active,"waiting":waiting,"slots":slots});
-        snapshot["devices"]=json!(db.prepare("SELECT device,name,role,repo,pending FROM devices WHERE revoked IS NULL AND expires>unixepoch() ORDER BY name")?.query_map([],|r|Ok(json!({"device":r.get::<_,String>(0)?,"name":r.get::<_,String>(1)?,"role":r.get::<_,String>(2)?,"repo":r.get::<_,Option<String>>(3)?,"pending":r.get::<_,bool>(4)?})))?.collect::<rusqlite::Result<Vec<Value>>>()?);
     } else {
-        let mut allowed = json!({"cursor":snapshot["cursor"]});
+        // Preserve omissions in an incremental response. runIds is derived from
+        // the same repository/assignment predicate as the rows themselves.
+        snapshot.as_object_mut().unwrap().retain(|key, _| {
+            matches!(
+                key.as_str(),
+                "cursor" | "reset" | "runIds" | "projects" | "runs" | "problems"
+            )
+        });
         for field in ["projects", "runs", "problems"] {
-            let mut rows = snapshot[field].take();
-            if let Some(items) = rows.as_array_mut() {
+            if let Some(items) = snapshot.get_mut(field).and_then(Value::as_array_mut) {
                 items.retain(|row| {
                     user.repo.is_some() && row["repo"].as_str() == user.repo.as_deref()
                 });
@@ -238,9 +237,7 @@ pub fn filter(app: &App, user: Access, snapshot: &mut Value) -> rusqlite::Result
                     }
                 }
             }
-            allowed[field] = rows;
         }
-        *snapshot = allowed;
     }
     snapshot["me"] = json!(user);
     Ok(())
