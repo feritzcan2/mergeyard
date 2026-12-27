@@ -1,0 +1,22 @@
+.updateNote {
+  display: grid;
+  gap: 2px;
+  margin: auto 8px 8px;
+  padding: 8px 10px;
+  border: 1px solid var(--line);
+  border-radius: 6px;
+  color: var(--muted);
+  font-size: 12px;
+}
+.updateNote + footer {
+  margin-top: 0;
+}
+.updateNote b {
+  color: var(--text);
+  font-weight: 500;
+}
+@media (max-width: 620px) {
+  aside:not(.open) .updateNote {
+    display: none;
+  }
+}

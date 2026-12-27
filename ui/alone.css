@@ -1,0 +1,118 @@
+/* The first project: only its setup, and then the conversation with the agent.
+   It stands on the ground of the workflow map, which that conversation fills. */
+.layout.alone {
+  display: grid;
+  grid-template: auto minmax(0, 1fr) auto / minmax(0, 1fr);
+  height: 100vh;
+  height: 100dvh;
+  overflow: hidden;
+  background: #111112
+    radial-gradient(circle, rgba(41, 41, 45, 0.68) 0.8px, transparent 1px) 0 0 /
+    14px 14px;
+}
+.aloneTop {
+  min-width: 0;
+}
+.aloneBar {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 12px;
+  height: var(--toolbar);
+  padding: 0 var(--gutter);
+}
+.aloneBar img {
+  display: block;
+  width: auto;
+  height: 30px;
+}
+.aloneBar button {
+  background: none;
+  color: var(--muted);
+}
+.aloneBar button:hover {
+  background: var(--hover);
+  color: var(--text);
+}
+.layout.alone > .body {
+  grid-area: 2 / 1;
+  min-height: 0;
+  overflow-y: auto;
+}
+.layout.alone > .assistant {
+  position: relative;
+  grid-area: 3 / 1;
+}
+.layout.alone .wfDraft {
+  border-top: 1px solid var(--line);
+  animation: arrive 0.35s ease-out;
+}
+@keyframes arrive {
+  from {
+    opacity: 0;
+    transform: translateY(10px);
+  }
+}
+@media (prefers-reduced-motion: reduce) {
+  .layout.alone .wfDraft {
+    animation: none;
+  }
+}
+
+/* Before there is a plan, the conversation has the middle of the window. Its
+   field follows the last words and only moves down as they grow. */
+.layout.talking > .assistant {
+  grid-row: 2 / -1;
+  display: flex;
+  flex-direction: column;
+  justify-content: center;
+  min-height: 0;
+  padding: 0 0 6vh;
+  border: 0;
+  background: none;
+}
+.layout.talking .assistant .paTalk {
+  position: static;
+  flex: 0 1 auto;
+  width: auto;
+  min-height: 0;
+  max-height: none;
+  background: none;
+  border: 0;
+  border-radius: 0;
+  box-shadow: none;
+}
+/* Its scrollbar is at the edge of the window, and the text stays centred. */
+.layout.talking .assistant :is(.paLog, .paPlan, .paForm) {
+  overflow-y: auto;
+  scrollbar-gutter: stable both-edges;
+  padding-inline: max(16px, (100% - 648px) / 2);
+}
+.layout.talking .assistant :is(.paPlan, .paForm) {
+  flex: none;
+}
+.layout.talking .assistant .paForm {
+  padding-block: 10px 12px;
+}
+.layout.talking .assistant .paBox textarea {
+  min-height: 52px;
+}
+.layout.talking .assistant .paLog {
+  flex: 0 1 auto;
+  font-size: 15px;
+  line-height: 1.6;
+}
+.layout.talking .assistant .paOpening h1 {
+  font-size: 22px;
+}
+.layout.talking .assistant .paLine {
+  margin-bottom: 18px;
+}
+@media (max-width: 620px) {
+  .aloneBar img {
+    height: 24px;
+  }
+}
+.layout.alone .assistant .paLog > button {
+  margin: 4px 8px 0 0;
+}
