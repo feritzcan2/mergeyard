@@ -59,12 +59,7 @@ function describe({ change, impact }: ChangeDetail): string {
       case "developers":
         return "Excluded GitHub accounts";
       case "automation":
-        return (
-          "Monitoring " +
-          (op.watch ? "on" : "off") +
-          " · Publication " +
-          (op.publish ? "on" : "off")
-        );
+        return "Automation " + (op.watch ? "on" : "off");
       case "assignment":
         return "Read-only task · PR #" + op.number;
       case "stepTrial":

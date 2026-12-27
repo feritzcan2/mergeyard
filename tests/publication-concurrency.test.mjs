@@ -76,7 +76,7 @@ async function fixture(t, handle, timeoutMs, env) {
 
 // Insert a complete queue in a single transaction, before the next scan.
 const project = (repo, watch = false) => `
-  INSERT INTO projects VALUES('${repo}',1);
+  INSERT INTO projects VALUES('${repo}');
   INSERT INTO policies(repo,enabled) VALUES('${repo}',1);
   ${watch ? `INSERT INTO workflows VALUES('${repo}',1,'{"entry":"gate","steps":[{"id":"gate","name":"Gate","type":"approval","instructions":"Continue?"}]}');` : ""}`;
 const pr = (repo, number) => ({
@@ -167,8 +167,7 @@ test("A free slot reaches new projects and retries failed polls while three othe
     "org/c",
     "org/d",
   ]);
-  const policy = (repo, watch) =>
-    api.post("policy", { repo, watch, publish: false });
+  const policy = (repo, watch) => api.post("policy", { repo, watch });
   await policy("org/f", false); // queued, never issued
   await policy("org/a", false);
   await policy("org/a", true); // the held reply belongs to an obsolete version

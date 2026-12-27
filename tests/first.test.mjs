@@ -136,10 +136,7 @@ test("P06 P09 — a superseded first trial cannot grant permission for the new h
   assert.equal(s.runs[1].state, "Superseded");
   assert.equal(s.runs[0].trialKey, a.trialKey);
   assert.equal(posts.length, 0);
-  assert.equal(
-    await post("policy", { repo, watch: false, publish: false }),
-    204,
-  );
+  assert.equal(await post("policy", { repo, watch: false }), 204);
   assert.equal(await accept(s.runs[0]), 409);
   assert.equal(posts.length, 0);
   assert.equal(calls.length, 2);

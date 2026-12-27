@@ -65,8 +65,8 @@ async function fixture(t, env) {
     api.suggest("Set up the workflow", { kind: "workflow", flow: graph });
     return (await api.ask(repo, "Set up the workflow")).preview;
   };
-  const monitor = async (publish = false) => {
-    await api.call("policy", { repo, watch: true, publish });
+  const monitor = async () => {
+    await api.call("policy", { repo, watch: true });
     await wait((s) => s.projects[0].seeded);
   };
   return { ...api, actor, create, read, wait, propose, monitor };
@@ -174,7 +174,7 @@ test("P25 · only a confirmed Assistant version runs read-only branches, conditi
   assert.deepEqual(api.other, []);
 });
 
-test("P25 · activating publication lets the agent post without a new gate and gives the old run nothing", async (t) => {
+test("P25 · a confirmed version lets the agent post its review without a new gate", async (t) => {
   const api = await fixture(t, {
     MERGEYARD_GITHUB_WRITE_TOKEN: "publisher",
   });
@@ -185,25 +185,18 @@ test("P25 · activating publication lets the agent post without a new gate and g
   const preview = await api.propose(graph);
   assert.deepEqual(preview.impact.projects[0].trials, []);
   await api.apply(preview);
-  await api.monitor(false);
+  await api.monitor();
   api.create(1);
-  const local = await api.wait(
+  const s = await api.wait(
     (s) => find(s, 1, "decision")?.state === "Awaiting approval",
   );
-  assert.equal(find(local, 1, "review").trialKey, null);
-  assert.equal(find(local, 1, "review").canPublish, 0);
-  await api.monitor(true);
-  api.create(2);
-  const s = await api.wait(
-    (s) => find(s, 2, "decision")?.state === "Awaiting approval",
+  assert.equal(find(s, 1, "review").canPublish, 1);
+  assert.equal(find(s, 1, "review").trialKey, null);
+  // The agent is told to post its review.
+  assert.match(
+    api.requests.at(-1).system,
+    /one review on pull request #1, for the commit/,
   );
-  assert.equal(find(s, 1, "decision").state, "Superseded");
-  assert.equal(find(s, 2, "review").canPublish, 1);
-  assert.equal(find(s, 2, "review").trialKey, null);
-  // The agent is told to post only where its credential allows it.
-  const [first, second] = api.requests.slice(-2).map((r) => r.system);
-  assert.match(first, /Do not write to GitHub/);
-  assert.match(second, /one review on pull request #2, for the commit/);
   assert.equal(api.sql("SELECT count(*) FROM published"), "0");
   graph.steps[1].instructions = "Continue after review?";
   const changed = await api.propose(graph);
@@ -248,19 +241,25 @@ test("P25 · approved routing never bypasses coding, commands, test execution or
   await api.apply(preview);
   await api.monitor();
   protectedSteps.forEach((name, index) => api.create(index + 1, name));
-  const snapshot = await api.wait((s) =>
-    protectedSteps.every(
-      (id, i) => find(s, i + 1, id)?.state === "Trial ready",
-    ),
+  // Nobody linked a Slack account, so the message has no recipient.
+  const held = protectedSteps.slice(0, 3);
+  const snapshot = await api.wait(
+    (s) =>
+      held.every((id, i) => find(s, i + 1, id)?.state === "Trial ready") &&
+      find(s, 4, "notify")?.state === "Skipped",
   );
   for (const [index, name] of protectedSteps.entries()) {
     const r = find(snapshot, index + 1, name);
     assert.ok(r.trialKey);
     assert.equal(r.answer, null);
   }
+  assert.match(find(snapshot, 4, "notify").result, /No Slack account linked/);
   assert.equal(api.sql("SELECT count(*) FROM first_trials"), "4");
-  for (const table of ["notices", "published"])
-    assert.equal(api.sql("SELECT count(*) FROM " + table), "0");
+  assert.equal(api.sql("SELECT count(*) FROM notices"), "0");
+  assert.equal(
+    api.sql("SELECT count(*) FROM published WHERE tip IS NOT NULL"),
+    "0",
+  );
   // The app signs in to Slack and does nothing else there.
   const sent = api.other.filter((call) => call !== "POST /api/auth.test");
   assert.deepEqual(sent, []);

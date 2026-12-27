@@ -11,7 +11,7 @@ import {
 
 const READ = "MERGEYARD_GITHUB_TOKEN";
 const WRITE = "MERGEYARD_GITHUB_WRITE_TOKEN";
-type Projects = { enabled: number; publish: number }[];
+type Projects = { enabled: number | null }[];
 
 /** GitHub with the server's own app, access tokens or both. */
 export function githubService(
@@ -38,7 +38,7 @@ export function githubService(
       {
         key: WRITE,
         label: "Publication token (optional)",
-        hint: "Separate token with write access to Contents and Pull requests. Agents of projects with publication on receive it and can use all that it allows. The check confirms the account, not write access.",
+        hint: "Separate token with write access to Contents and Pull requests. Agents of projects with automation on receive it and can use all that it allows. The check confirms the account, not write access.",
       },
     ],
     removals: [
@@ -55,7 +55,7 @@ export function githubService(
         keys: [WRITE],
         impact:
           "MergeYard can no longer publish to GitHub. Publishing now: " +
-          count(projects.filter((p) => p.publish).length, "project") +
+          count(projects.filter((p) => p.enabled).length, "project") +
           ".",
       },
     ],

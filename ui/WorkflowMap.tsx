@@ -40,8 +40,6 @@ type Props = {
   lane?: Lane;
   /** Why approved requests cannot continue to the next steps now. */
   held?: string;
-  /** The project's publication. A draft shows what a run with it gets. */
-  publication?: boolean;
 };
 const paths = {
   slack: "M10 3 8 21M16 3l-2 18M4 8.5h17M3 15.5h17",
@@ -89,17 +87,9 @@ function subjectOf(s: Step) {
     : "";
 }
 
-function Owner({
-  step: s,
-  who,
-  publication,
-}: {
-  step: Step;
-  who?: string;
-  publication: boolean;
-}) {
+function Owner({ step: s, who }: { step: Step; who?: string }) {
   const kind = s.type;
-  const hub = github(s, publication);
+  const hub = github(s);
   const ai = kind === "read" || kind === "write";
   const icon =
     groups[kind] === "agent"
@@ -393,7 +383,6 @@ export function WorkflowMap({
   selectRun,
   lane: channels,
   held,
-  publication = true,
 }: Props) {
   const mapId = useId();
   const earlier = runs.filter(
@@ -580,7 +569,7 @@ export function WorkflowMap({
                     Join · All {fork.branches?.length} branches
                   </span>
                 )}
-                <Owner step={s} who={settled?.who} publication={publication} />
+                <Owner step={s} who={settled?.who} />
                 {parallel && (
                   <span className="line-join">
                     {s.branches?.length} branches

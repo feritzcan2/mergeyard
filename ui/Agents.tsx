@@ -169,7 +169,7 @@ export function AgentEditor({
       <small>
         Runs Claude Code with all its tools on the project’s computer, with that
         user’s rights and Claude sign-in. What it may do on GitHub depends on
-        its step and on the project’s publication.
+        its step.
       </small>
       <div className="buttons">
         <button className="primary" disabled={busy}>

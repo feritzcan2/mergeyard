@@ -23,14 +23,8 @@ impl Proposal {
             Intent::SavedStep { name, .. } => format!("Saved step · {name}"),
             Intent::Subflow { name, .. } => format!("Subflow · {name}"),
             Intent::Project { operation } => match operation {
-                Operation::Automation {
-                    publish: Some(true),
-                    ..
-                } => "Enable publication".into(),
-                Operation::Automation {
-                    watch: Some(true), ..
-                } => "Start monitoring".into(),
-                Operation::Automation { .. } => "Change automation".into(),
+                Operation::Automation { watch: true } => "Start automation".into(),
+                Operation::Automation { watch: false } => "Stop automation".into(),
                 Operation::Developers { .. } => "Developer exclusions".into(),
                 Operation::StepTrial { number, .. } => format!("Step trial · PR #{number}"),
                 Operation::Assignment { number, .. } => format!("Read-only task · PR #{number}"),
@@ -57,14 +51,12 @@ pub(super) struct Draft {
 
 // Keep edits stable within their category. An explicit stop comes before a
 // reconfiguration. Definitions must exist before their consumers, and removal
-// comes after detaching. A start or publication change is never implicit.
+// comes after detaching. A start is never implicit.
 fn order(action: &Intent) -> u8 {
     match action {
         Intent::CreateProject { .. } => 0,
         Intent::Project {
-            operation: Operation::Automation {
-                watch: Some(false), ..
-            },
+            operation: Operation::Automation { watch: false },
         } => 0,
         Intent::Agent {
             mode: Mode::Remove, ..
@@ -78,18 +70,10 @@ fn order(action: &Intent) -> u8 {
             mode: Mode::Remove, ..
         } => 5,
         Intent::Subflow { .. } => 3,
-        // Keep a publication-free start with its workflow, before any
-        // separately approved job. A publish request is always independent.
+        // Keep a start with its workflow, before any separately approved job.
         Intent::Project {
-            operation:
-                Operation::Automation {
-                    watch: Some(true),
-                    publish: None | Some(false),
-                },
+            operation: Operation::Automation { watch: true },
         } => 5,
-        Intent::Project {
-            operation: Operation::Automation { .. },
-        } => 9,
         Intent::Project {
             operation: Operation::Slack(edit),
         } if edit.last() => 9,
@@ -281,6 +265,7 @@ fn rehearse(
     current.read_diagnostics = scope.read_diagnostics;
     current.edited.clone_from(&scope.edited);
     let count = inputs.len();
+    let mut started = false;
     for (index, input) in inputs.into_iter().enumerate() {
         let annotate = |e: Problem| e.edit(index + 1, count);
         let mut item = match input {
@@ -294,7 +279,27 @@ fn rehearse(
                 item
             }
         };
+        // The first workflow of a project starts automation by itself. A start
+        // that the same plan asks for after it adds nothing.
+        if started
+            && matches!(
+                item.change,
+                Change::Project {
+                    operation: Operation::Automation { watch: true },
+                    ..
+                }
+            )
+        {
+            continue;
+        }
+        let first = match &item.change {
+            Change::Workflow { version, .. } => {
+                crate::workflow::starts_automation(&tx, &current.repo, *version)?
+            }
+            _ => false,
+        };
         item.impact = item.stage(&tx, Some(&current)).map_err(annotate)?;
+        started |= first;
         match &item.change {
             Change::CreateProject { name, .. } => current.repo.clone_from(name),
             Change::Workflow { .. } => scope.edited.clone_from(&current.edited),

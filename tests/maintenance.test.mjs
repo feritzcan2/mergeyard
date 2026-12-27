@@ -75,7 +75,6 @@ c = sqlite3.connect(sys.argv[1])
 c.executescript("""
 PRAGMA wal_autocheckpoint=0;
 BEGIN;
-UPDATE projects SET publish=1;
 INSERT INTO policies(repo,enabled,seeded) VALUES('org/private',1,1);
 INSERT INTO workflows VALUES('org/private',1,'{"entry":"a","merged":{"entry":"a","branch":"dev"},"steps":[{"id":"a","name":"Pause","type":"wait","delayMinutes":3}]}');
 INSERT INTO runs(id,repo,number,request,state,result) VALUES
@@ -283,7 +282,6 @@ os._exit(0)
   assert.equal(s.projects[0].repo, "org/private");
   assert.equal(s.projects[0].workflow, 1);
   assert.equal(s.projects[0].enabled, 0);
-  assert.equal(s.projects[0].publish, 0);
   await delay(1100);
   assert.equal(calls, 0);
   assert.equal(read("SELECT state FROM runs WHERE id=4"), "Uncertain");
@@ -306,7 +304,7 @@ os._exit(0)
     prompt: "Ask",
   });
   assert(Number(read("SELECT oldest FROM slack_links")) >= resumeTime);
-  await post("policy", { repo: "org/private", watch: true, publish: false });
+  await post("policy", { repo: "org/private", watch: true });
   assert(Number(read("SELECT since FROM merge_watch")) >= resumeTime);
   for (let i = 0; i < 120 && !Number(read("SELECT seeded FROM policies")); i++)
     await delay(80);

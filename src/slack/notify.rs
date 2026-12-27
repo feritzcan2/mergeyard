@@ -164,7 +164,7 @@ pub async fn deliver(
         Some(_) => text.trim().to_owned(),
         None => format!("{} · PR #{}\n{}", job.repo, job.number, text.trim()),
     };
-    let allowed=db.0.lock().unwrap().query_row("SELECT EXISTS(SELECT 1 FROM automatic JOIN runs ON run=id JOIN policies USING(repo) JOIN projects USING(repo) WHERE run=? AND enabled AND automatic.version=policies.version AND projects.publish)",[job.id],|r|r.get::<_,bool>(0)).map_err(|_|STORAGE)?;
+    let allowed=db.0.lock().unwrap().query_row("SELECT EXISTS(SELECT 1 FROM automatic JOIN runs ON run=id JOIN policies USING(repo) WHERE run=? AND enabled AND automatic.version=policies.version)",[job.id],|r|r.get::<_,bool>(0)).map_err(|_|STORAGE)?;
     if !allowed {
         return Ok((
             format!("Preview only. No Slack message sent.\n{message}"),
@@ -280,7 +280,7 @@ pub async fn deliver(
             tx.commit().map_err(|_|STORAGE)?;
             return Ok(("Skipped".into(),false))
         }
-        if tx.execute("UPDATE runs SET state='Sending',result='Sending Slack notification' WHERE id=?1 AND state='Reviewing' AND EXISTS(SELECT 1 FROM automatic a JOIN policies p ON p.repo=runs.repo JOIN projects j ON j.repo=p.repo JOIN contacts c ON c.repo=p.repo WHERE a.run=?1 AND p.enabled AND p.version=a.version AND j.publish AND c.id=?2)",params![job.id,contact]).map_err(|_|STORAGE)?!=1{return Err(LINK)}
+        if tx.execute("UPDATE runs SET state='Sending',result='Sending Slack notification' WHERE id=?1 AND state='Reviewing' AND EXISTS(SELECT 1 FROM automatic a JOIN policies p ON p.repo=runs.repo JOIN contacts c ON c.repo=p.repo WHERE a.run=?1 AND p.enabled AND p.version=a.version AND c.id=?2)",params![job.id,contact]).map_err(|_|STORAGE)?!=1{return Err(LINK)}
         tx.execute(
             "INSERT INTO notices(run,team,member,marker,channel,bot) VALUES(?,?,?,?,?,?) ON CONFLICT(run) DO UPDATE SET missing=0",
             params![job.id, team, member, marker,channel,bot],
@@ -449,7 +449,7 @@ pub async fn lookup(db: &Store, id: i64, resend: bool) -> StatusCode {
             tx.execute("UPDATE bindings SET answer=1 WHERE run=?", [id])?;
             "notice-found"
         } else if resend {
-            if tx.execute("UPDATE runs SET state='Queued',result=NULL WHERE id=? AND EXISTS(SELECT 1 FROM automatic a JOIN policies p ON p.repo=runs.repo JOIN projects j ON j.repo=p.repo WHERE a.run=runs.id AND p.enabled AND p.version=a.version AND j.publish)",[id])?!=1{return Ok(false)}
+            if tx.execute("UPDATE runs SET state='Queued',result=NULL WHERE id=? AND EXISTS(SELECT 1 FROM automatic a JOIN policies p ON p.repo=runs.repo WHERE a.run=runs.id AND p.enabled AND p.version=a.version)",[id])?!=1{return Ok(false)}
             "notice-resend"
         } else {
             tx.execute("UPDATE notices SET missing=1 WHERE run=?", [id])?;

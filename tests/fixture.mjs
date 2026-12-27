@@ -26,6 +26,9 @@ export async function server(
       PATH: "/usr/bin:/bin",
       MERGEYARD_HOME: dir,
       MERGEYARD_LOCAL: "0",
+      // The server of a test never reaches the real GitHub or Slack. A test
+      // that needs them brings its own stand-in. Nothing listens here.
+      MERGEYARD_FIXTURE_URL: "http://127.0.0.1:9",
       ...env,
     },
   };

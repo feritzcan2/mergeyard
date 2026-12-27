@@ -85,7 +85,7 @@ pub(crate) struct Found {
 /// A step that may publish stops here once its pull request had enough.
 pub(crate) fn full(tx: &Transaction<'_>, run: i64, push: bool) -> rusqlite::Result<bool> {
     let publishes: bool = tx.query_row(
-        "SELECT EXISTS(SELECT 1 FROM automatic a JOIN runs r ON r.id=a.run JOIN projects p USING(repo) WHERE a.run=? AND p.publish)",
+        "SELECT EXISTS(SELECT 1 FROM automatic WHERE run=?)",
         [run],
         |r| r.get(0),
     )?;
@@ -421,7 +421,7 @@ mod tests {
     fn store() -> Store {
         let db = Store::init(Connection::open_in_memory().unwrap()).unwrap();
         db.0.lock().unwrap().execute_batch(r#"
-          INSERT INTO projects(repo,publish) VALUES('org/a',1);
+          INSERT INTO projects(repo) VALUES('org/a');
           INSERT INTO workflows(repo,version,body) VALUES('org/a',1,'{"entry":"fix","steps":[
             {"id":"fix","name":"Fix","agent":"write","instructions":"Fix it","yes":"test","no":null},
             {"id":"test","name":"Test","agent":"command","instructions":"test","yes":null,"no":null}]}');

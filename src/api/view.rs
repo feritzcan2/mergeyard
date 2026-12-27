@@ -209,7 +209,7 @@ const ADMIN: &[(&str, &str)] = &[
     ),
 ];
 
-const PROJECTS: &str = "SELECT repo,publish,enabled,seeded,error,
+const PROJECTS: &str = "SELECT repo,enabled,seeded,error,
     (SELECT name FROM project_names WHERE repo=projects.repo) AS name,
     coalesce((SELECT max(version) FROM workflows WHERE repo=projects.repo),0) AS workflow,
     (SELECT body FROM workflows WHERE repo=projects.repo ORDER BY version DESC LIMIT 1) AS graph,

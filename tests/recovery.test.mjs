@@ -39,6 +39,7 @@ test("P19 — an update keeps the history and lets waiting work go on without a 
     CREATE TABLE environments(repo TEXT PRIMARY KEY REFERENCES projects,version INTEGER NOT NULL,
       setup TEXT NOT NULL,test TEXT NOT NULL,docker INTEGER NOT NULL,run INTEGER NOT NULL,updated INTEGER NOT NULL,
       vm TEXT NOT NULL,applied INTEGER NOT NULL);
+    ALTER TABLE projects ADD COLUMN publish INTEGER NOT NULL DEFAULT 0;
     INSERT INTO projects(repo,publish) VALUES('org/a',1),('org/b',1);
     INSERT INTO runners VALUES('org/a','vm-a','Busy'),('org/b','vm-b','Failed');
     INSERT INTO limits VALUES('org/a',2);
@@ -77,10 +78,8 @@ test("P19 — an update keeps the history and lets waiting work go on without a 
     "npm test || exit 10",
   );
   assert.equal(
-    sql(
-      "SELECT repo,enabled,publish FROM policies JOIN projects USING(repo) ORDER BY repo",
-    ),
-    "org/a|1|1\norg/b|0|0",
+    sql("SELECT repo,enabled FROM policies ORDER BY repo"),
+    "org/a|1\norg/b|0",
   );
   assert.equal(
     sql(
@@ -103,4 +102,57 @@ test("P19 — an update keeps the history and lets waiting work go on without a 
     "Queued",
     "Superseded",
   ]);
+});
+
+test("An update turns automation off where publication was off, and keeps it where it was on", async (t) => {
+  let api = await server(t);
+  const sql = (query) =>
+    execFileSync(
+      "sqlite3",
+      [
+        "-cmd",
+        ".timeout 3000",
+        join(api.options.env.MERGEYARD_HOME, "mergeyard.db"),
+        query,
+      ],
+      { encoding: "utf8" },
+    ).trim();
+  // Earlier versions had a switch for publication next to automation.
+  sql(`BEGIN;
+    ALTER TABLE projects ADD COLUMN publish INTEGER NOT NULL DEFAULT 0;
+    INSERT INTO projects(repo,publish) VALUES('org/on',1),('org/dry',0),('org/manual',0);
+    INSERT INTO policies(repo,enabled,seeded) VALUES('org/on',1,1),('org/dry',1,1),('org/manual',0,0);
+    INSERT INTO runs(id,repo,number,request,state) VALUES
+      (1,'org/on',1,'a','Queued'),(2,'org/dry',1,'b','Queued'),
+      (3,'org/dry',2,'c','Done'),(4,'org/dry',3,'d','Queued');
+    INSERT INTO automatic VALUES(1,'base',1,1),(2,'base',1,0),(3,'base',1,0);
+    COMMIT;`);
+  api = await api.restart();
+  assert.equal(
+    sql("SELECT repo,enabled,error IS NOT NULL FROM policies ORDER BY repo"),
+    "org/dry|0|1\norg/manual|0|0\norg/on|1|0",
+  );
+  assert.match(
+    sql("SELECT error FROM policies WHERE repo='org/dry'"),
+    /write to GitHub.*Turn it on again/,
+  );
+  // Work that would now write stops. Finished work and trials stay.
+  assert.equal(
+    sql("SELECT group_concat(id) FROM runs WHERE state='Superseded'"),
+    "2",
+  );
+  assert.match(
+    sql("SELECT result FROM runs WHERE id=2"),
+    /start this work again/,
+  );
+  assert.equal(
+    sql(
+      "SELECT count(*) FROM pragma_table_info('projects') WHERE name='publish'",
+    ),
+    "0",
+  );
+  // A second start changes nothing more.
+  sql("UPDATE policies SET enabled=1,error=NULL WHERE repo='org/dry'");
+  api = await api.restart();
+  assert.equal(sql("SELECT enabled FROM policies WHERE repo='org/dry'"), "1");
 });

@@ -150,10 +150,8 @@ pub(crate) fn propagate(
                 continue;
             }
             changed.steps.push(step.name.clone());
-            let key = super::trials::digest(tx, &repo, step, &flow)?;
-            let previous_key = old
-                .map(|s| super::trials::digest(tx, &repo, s, &previous))
-                .transpose()?;
+            let key = super::trials::digest(step, &flow);
+            let previous_key = old.map(|s| super::trials::digest(s, &previous));
             if super::trials::requires_trial(step,false,false)
                 && previous_key.as_ref() != Some(&key)
                 && !tx.query_row(

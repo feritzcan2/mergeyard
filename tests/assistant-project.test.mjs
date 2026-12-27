@@ -25,7 +25,8 @@ test("P22B · project settings apply once, no scope switch and no stale limit af
     { type: "developers", add: ["dev"], repo: b },
     { type: "setupRunner" },
     { type: "runnerLimit", max: 1 },
-    { type: "automation", watch: false, publish: true },
+    // A switch that no longer exists.
+    { type: "automation", watch: true, publish: true },
     { type: "answer", id: 9 },
     { type: "setToken", key: "x" },
     { type: "dropProject" },
@@ -127,6 +128,13 @@ test("P22B · trials and assignments only enqueue after approval, no posting and
 
 test("P22B · automation approval pins the actual set of superseded runs", async (t) => {
   const { call, propose, apply, sql } = await fixture(t);
+  // Before the first workflow, only keeping the project manual changes
+  // anything. The workflow then starts nothing.
+  const manual = await propose({ type: "automation", watch: false });
+  assert.match(manual.impact.warnings.join(" "), /Automation stays off/);
+  assert.equal(manual.total, 1);
+  await apply(manual);
+  await propose({ type: "automation", watch: false }, 400);
   await call("workflows", {
     repo: a,
     version: 0,
@@ -137,31 +145,33 @@ test("P22B · automation approval pins the actual set of superseded runs", async
       ],
     },
   });
-  const monitor = await propose({
-    type: "automation",
-    watch: true,
-    publish: false,
-  });
-  await apply(monitor, 400, undefined, false);
-  await apply(monitor);
-  const live = await propose({ type: "automation", publish: true });
-  assert.match(live.impact.warnings.join(" "), /Slack/);
-  assert.deepEqual(live.change.operation, {
-    type: "automation",
-    watch: true,
-    publish: true,
-  });
-  assert.equal(sql("SELECT publish FROM projects WHERE repo='org/a'"), "0");
-  sql(
-    "INSERT INTO runs(id,repo,number,request,state) VALUES (10,'org/a',99,'automatic-test','Waiting');INSERT INTO automatic VALUES(10,'base',1,0)",
+  assert.equal(sql("SELECT enabled FROM policies"), "0");
+  const start = await propose({ type: "automation", watch: true });
+  // Starting is what lets agents write.
+  assert.match(
+    start.impact.warnings.join(" "),
+    /push and open pull requests.*Slack/,
   );
-  await apply(live, 409);
+  assert.deepEqual(start.change.operation, { type: "automation", watch: true });
+  await apply(start, 400, undefined, false);
+  await apply(start);
+  const waiting = (id) =>
+    sql(
+      `INSERT INTO runs(id,repo,number,request,state) VALUES (${id},'org/a',${id},'automatic-${id}','Waiting');INSERT INTO automatic VALUES(${id},'base',1,0)`,
+    );
+  waiting(10);
+  const early = await propose({ type: "automation", watch: false });
+  assert.match(early.impact.warnings.join(" "), /\[10\]/);
+  waiting(12);
+  await apply(early, 409);
   const off = await propose({ type: "automation", watch: false });
-  assert.match(off.impact.warnings.join(" "), /10/);
+  assert.match(off.impact.warnings.join(" "), /\[10, 12\]/);
   await apply(off);
-  assert.equal(sql("SELECT state FROM runs WHERE id=10"), "Superseded");
-  assert.equal(sql("SELECT count(*) FROM projects WHERE publish=1"), "0");
-  assert.equal(sql("SELECT repo,enabled,version FROM policies"), "org/a|0|2");
+  assert.equal(
+    sql("SELECT group_concat(state) FROM runs WHERE id IN (10,12)"),
+    "Superseded,Superseded",
+  );
+  assert.equal(sql("SELECT repo,enabled,version FROM policies"), "org/a|0|3");
 });
 
 test("P22B · add and remove only the named list entries, show both lists and flag model-authored text", async (t) => {
@@ -306,7 +316,7 @@ test("P24C · the selected job supplies the PR locally, and a retry names the ex
       },
     });
   sql(
-    "INSERT INTO runs(id,repo,number,request,state,result) VALUES (10,'org/a',91,'a-run','Blocked','Network interruption'), (11,'org/a',0,'setup','Waiting','Setup'); INSERT INTO bindings(run, workflow, step) VALUES (10,1,'check'); INSERT INTO policies(repo,enabled,version,seeded) VALUES('org/a',1,1,1); INSERT INTO automatic(run,base,version,publish) VALUES (10,'base',1,0)",
+    "INSERT INTO runs(id,repo,number,request,state,result) VALUES (10,'org/a',91,'a-run','Blocked','Network interruption'), (11,'org/a',0,'setup','Waiting','Setup'); INSERT INTO bindings(run, workflow, step) VALUES (10,1,'check'); UPDATE policies SET seeded=1 WHERE repo='org/a'; INSERT INTO automatic(run,base,version,publish) VALUES (10,'base',1,0)",
   );
   suggest("Status?", { kind: "inspect", view: "run" });
   const info = await call(path, { message: "Status?", run: 10 }, 200);

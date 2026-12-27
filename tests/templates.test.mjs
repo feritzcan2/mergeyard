@@ -87,7 +87,8 @@ test("templates — a new installation saves nothing, and the assistant copies a
   assert.equal(review.instructions, step("Code review").instructions);
   assert.equal(review.template, undefined);
   assert.equal(review.publish, false);
-  assert.deepEqual([!!project.enabled, !!project.publish], [false, false]);
+  // The first workflow starts automation. Its scan finds no pull request.
+  assert.equal(!!project.enabled, true);
   assert.deepEqual(saved.runs, []);
 });
 

@@ -115,7 +115,7 @@ test("P21 · timer survives restart, follows its original route once and never c
     );
   }
   await post("workflows", { repo, version: 0, flow });
-  await post("policy", { repo, watch: true, publish: false });
+  await post("policy", { repo, watch: true });
   await until((s) => s.projects[0].seeded);
   heads.set(1, pr(1, "a"));
   heads.set(2, pr(2, "b"));

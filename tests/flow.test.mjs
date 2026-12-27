@@ -317,7 +317,7 @@ test(
       version: 0,
       flow: { entry: "review", steps },
     });
-    await post("policy", { repo: "org/repo", watch: true, publish: true });
+    await post("policy", { repo: "org/repo", watch: true });
     await wait("first scan", (s) => s.projects[0].seeded);
     opened = true;
 

@@ -17,10 +17,12 @@ use tokio::{
 };
 type Result<T> = rusqlite::Result<T>;
 #[derive(serde::Deserialize)]
+// An older dashboard also sent whether to publish. Refusing its request is
+// safer than starting what it meant as a dry run.
+#[serde(deny_unknown_fields)]
 pub struct Policy {
     pub repo: String,
     pub watch: bool,
-    pub publish: bool,
 }
 struct Project {
     repo: String,
@@ -54,19 +56,21 @@ impl Store {
                 |r| r.get::<_, bool>(0),
             )?;
             if !saved {
-                return Ok(false);
+                // Nothing can start yet. Taking back an earlier choice of
+                // manual work lets the first workflow start by itself again.
+                let taken = tx.execute(
+                    "DELETE FROM policies WHERE repo=? AND NOT enabled",
+                    [&p.repo],
+                )?;
+                return Ok(taken == 1);
             }
         }
-        if tx.execute(
-            "UPDATE projects SET publish=? WHERE repo=?",
-            params![p.publish, p.repo],
-        )? != 1
-        {
+        // Only a known project gets a policy.
+        if tx.execute("INSERT INTO policies(repo,enabled) SELECT repo,?2 FROM projects WHERE repo=?1 ON CONFLICT(repo) DO UPDATE SET enabled=excluded.enabled,seeded=CASE WHEN enabled=excluded.enabled THEN seeded ELSE 0 END,version=version+1,error=NULL",params![p.repo,p.watch])? == 0 {
             return Ok(false);
         }
-        tx.execute("INSERT INTO policies(repo,enabled) VALUES(?,?) ON CONFLICT(repo) DO UPDATE SET enabled=excluded.enabled,seeded=CASE WHEN enabled=excluded.enabled THEN seeded ELSE 0 END,version=version+1,error=NULL",params![p.repo,p.watch])?;
         crate::workflow::sync_trigger(tx, &p.repo)?;
-        // A change to PR publishing cannot grant merged jobs publication rights.
+        // Merged jobs go on under the new version. They never post a review.
         if p.watch {
             tx.execute("UPDATE automatic SET version=(SELECT version FROM policies WHERE repo=?1),publish=0 WHERE run IN(SELECT id FROM runs JOIN merged ON run=id WHERE repo=?1 AND state IN ('Queued','Preparing','Reviewing','Awaiting approval','Waiting','Trial ready','Blocked','Interrupted')) AND version=(SELECT version-1 FROM policies WHERE repo=?1)",[&p.repo])?;
         }
@@ -155,7 +159,16 @@ impl Store {
     fn observe(&self, repo: &str, version: i64, poll: Poll) -> Result<()> {
         let mut db = self.0.lock().unwrap();
         let tx = db.transaction()?;
-        let Some((seeded,publish))=tx.query_row("SELECT seeded,publish FROM policies JOIN projects USING(repo) WHERE repo=? AND enabled AND version=?",params![repo,version],|r|Ok((r.get::<_,bool>(0)?,r.get::<_,bool>(1)?))).optional()? else{return Ok(())};
+        let Some(seeded) = tx
+            .query_row(
+                "SELECT seeded FROM policies WHERE repo=? AND enabled AND version=?",
+                params![repo, version],
+                |r| r.get::<_, bool>(0),
+            )
+            .optional()?
+        else {
+            return Ok(());
+        };
         let error = if !poll.complete() {
             Some("Cannot sync pull requests. Check GitHub access.")
         } else {
@@ -275,7 +288,7 @@ impl Store {
                 )?;
                 tx.execute(
                     "INSERT INTO automatic(run,base,version,publish) VALUES(?,?,?,?)",
-                    params![id, base, version, publish && branch.is_none()],
+                    params![id, base, version, branch.is_none()],
                 )?;
                 if let Some(branch) = branch {
                     tx.execute("INSERT INTO merged VALUES(?,?)", params![id, branch])?;

@@ -91,7 +91,9 @@ test("P01/P02 — user-defined routes, pinned run and explicit answers", async (
     assert.fail("workflow timeout");
   };
   await send("projects", {});
-  await send("policy", { watch: true, publish: false }, 409);
+  await send("policy", { watch: true }, 409);
+  // An older dashboard also says whether to publish. It is refused.
+  await send("policy", { watch: true, publish: false }, 422);
   const actor = await addAgent(api, cookie);
   const a = {
     id: "a",
@@ -124,7 +126,7 @@ test("P01/P02 — user-defined routes, pinned run and explicit answers", async (
   );
   await edit(0, [a, b, { ...c, inputs: ["a"] }]);
   await edit(0, [a, b, c], "a", 409);
-  await send("policy", { watch: true, publish: false });
+  await send("policy", { watch: true });
   await wait((s) => s.projects[0].seeded);
   head = "one";
   await wait(() => release);
@@ -213,7 +215,7 @@ test("P01/P02 — user-defined routes, pinned run and explicit answers", async (
   await wait((s) =>
     s.runs.some((r) => r.sha === commit("five") && r.state === "Superseded"),
   );
-  await send("policy", { watch: false, publish: false });
+  await send("policy", { watch: false });
   const trial = {
     number: 5,
     version: 1,
@@ -266,7 +268,7 @@ test("P01/P02 — user-defined routes, pinned run and explicit answers", async (
   );
   await edit(4, [loop[0], { ...loop[1], publish: true }, c], "a", 400);
   await edit(4, loop);
-  await send("policy", { watch: true, publish: false });
+  await send("policy", { watch: true });
   await wait((s) => s.projects[0].seeded);
   const startingCall = calls.length;
   head = "repeat";

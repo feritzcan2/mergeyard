@@ -128,7 +128,7 @@ test("P03 P09 P14 — opt-in, restart, cancellation and head race", async (t) =>
       ],
     },
   });
-  await send("policy", { repo, watch: true, publish: true });
+  await send("policy", { repo, watch: true });
   const incomplete = await wait((s) => s.projects[0].error);
   assert(!incomplete.projects[0].seeded);
   assert.equal(incomplete.runs.length, 1);
@@ -168,14 +168,14 @@ test("P03 P09 P14 — opt-in, restart, cancellation and head race", async (t) =>
   head = "fourth";
   await wait((s) => s.runs[0].state === "Superseded");
   change = false;
-  await send("policy", { repo, watch: true, publish: false });
+  await send("policy", { repo, watch: true });
   head = "private";
   await wait(
     (s) => s.runs[0].sha === commit("private") && s.runs[0].state === "Done",
   );
-  await send("policy", { repo, watch: false, publish: false });
+  await send("policy", { repo, watch: false });
   head = "while-disabled";
-  await send("policy", { repo, watch: true, publish: true });
+  await send("policy", { repo, watch: true });
   const resumed = await wait((s) => s.projects[0].seeded);
   assert.equal(resumed.runs[0].scope, 2);
   assert.equal(resumed.runs[0].sha, commit("private"));

@@ -152,7 +152,7 @@ impl Scope {
             db.query_row("SELECT json_array(
             coalesce((SELECT max(version) FROM workflows WHERE repo=p.repo),0),
             coalesce((SELECT version FROM policies WHERE repo=p.repo),0),
-            p.publish,coalesce((SELECT enabled FROM policies WHERE repo=p.repo),0),
+            coalesce((SELECT enabled FROM policies WHERE repo=p.repo),0),
             coalesce((SELECT max(revision) FROM scopes WHERE repo=p.repo),1),
             coalesce((SELECT computer FROM project_computers WHERE repo=p.repo),''),
             (SELECT json_group_array(json_array(id,version)) FROM (SELECT id,version FROM agents ORDER BY id)),
@@ -607,6 +607,16 @@ pub fn workflow_change(
         .transpose()
         .map_err(|_| Problem::conflict("Cannot load this workflow."))?;
     let (_, known) = intent::saved_workflow(tx, repo)?;
+    if workflow::starts_automation(tx, repo, version)? {
+        impact.fields.push(changes::Field {
+            label: "Automation",
+            before: None,
+            after: Some("On".into()),
+        });
+        // The same words as for a start that is asked for.
+        impact.warnings.push("Automation starts with this first workflow. New commits and merges run it. The first scan skips existing PR heads.".into());
+        impact.warnings.push(project::WRITES.into());
+    }
     if workflow::save_in(tx, repo, version, flow)? != 1 {
         return Err(Problem::conflict(
             "Check this workflow's version, linked steps, agents and project permissions.",
@@ -642,14 +652,10 @@ pub fn workflow_change(
         steps: vec![],
         trials: vec![],
     };
-    let publishing: bool =
-        tx.query_row("SELECT publish FROM projects WHERE repo=?", [repo], |r| {
-            r.get(0)
-        })?;
     for s in &flow.steps {
-        let thread = publishing && flow.serves_requests(&s.id);
+        let thread = flow.serves_requests(&s.id);
         if workflow::trials::requires_trial(s, true, thread) {
-            let digest = workflow::trials::digest(tx, repo, s, flow)?;
+            let digest = workflow::trials::digest(s, flow);
             if !tx.query_row("SELECT EXISTS(SELECT 1 FROM first_trials WHERE repo=? AND digest=? AND accepted IS NOT NULL)",params![repo,digest],|r|r.get::<_,bool>(0))? {
                 project.trials.push(s.name.clone());
             }
@@ -688,12 +694,10 @@ pub fn workflow_change(
         let reviews = !asked || flow.serves_pulls(&s.id);
         if s.publish && !before.is_some_and(|p| p.publish) {
             if reviews {
-                warn("The agent posts its review on GitHub when project publication is on.")
+                warn("The agent posts its review on GitHub.")
             }
             if asked {
-                warn(
-                    "Posts its report in the Slack thread of the request when project publication is on.",
-                )
+                warn("Posts its report in the Slack thread of the request.")
             }
         }
         if !s.inputs.is_empty() && (before.is_none() || inputs_changed) {
@@ -734,9 +738,9 @@ pub fn workflow_change(
                     }) =>
             {
                 warn(if s.push {
-                    "Runs Claude Code with all of its tools on the project's computer. When project publication is on, it pushes its commits to the pull request by itself, before later steps check them. One pull request receives at most 3 fixes."
+                    "Runs Claude Code with all of its tools on the project's computer. It pushes its commits to the pull request by itself, before later steps check them. One pull request receives at most 3 fixes."
                 } else {
-                    "Runs Claude Code with all of its tools on the project's computer. When project publication is on, it pushes a branch and opens a draft PR by itself, before later steps check the change."
+                    "Runs Claude Code with all of its tools on the project's computer. It pushes a branch and opens a draft PR by itself, before later steps check the change."
                 });
                 // For a request this is the default branch, where it starts anyway.
                 let usual = asked && !reviews && s.start == workflow::TARGET;

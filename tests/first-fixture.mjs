@@ -122,7 +122,7 @@ export async function firstTrial(t, beforeResponse, changes = {}) {
   };
   const flow = { entry: step.id, steps: [step, gate] };
   assert.equal(await post("workflows", { repo, version: 0, flow }), 204);
-  assert.equal(await post("policy", { repo, watch: true, publish: true }), 204);
+  assert.equal(await post("policy", { repo, watch: true }), 204);
   await wait((s) => s.projects[0].seeded);
   const sql = (q) =>
     execFileSync("sqlite3", [

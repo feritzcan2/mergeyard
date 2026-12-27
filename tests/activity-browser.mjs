@@ -17,7 +17,7 @@ test("browser — follow a coding agent and open what it published", async (t) =
       text,
     ]);
   sql(`BEGIN;
-    INSERT INTO projects VALUES('org/repo',0);
+    INSERT INTO projects VALUES('org/repo');
     INSERT INTO runs(id,repo,number,request,sha,state,result) VALUES(1,'org/repo',7,'agent','${"a".repeat(40)}','Preparing','Agent · command 2');
     COMMIT;`);
   sql(`BEGIN;

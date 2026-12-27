@@ -18,23 +18,16 @@ export const kinds: Record<Kind, string> = {
 };
 
 /**
- * The part about GitHub in the instructions of a step's agent, by the
- * project's publication. The server chooses it the same way for each run.
+ * The part about GitHub in the instructions of a step's agent, in a run that
+ * automation started. The server chooses it the same way for each run.
  */
 export function github(
   step: Pick<Step, "type" | "publish" | "pushToBranch">,
-  publication: boolean,
 ): { label: string; about: string; writes: boolean } | null {
-  if (step.type === "write") {
-    if (!publication)
-      return {
-        label: "Dry run",
-        about:
-          "Project publication is off. The agent is told that this is a dry run: do the task, push nothing and describe what you would have published.",
-        writes: false,
-      };
-    const without =
-      " A job without write access to the repository gets a dry run instead.";
+  // A trial has read-only access, like a job without write access.
+  const without =
+    " A trial of the step and a job without write access to the repository get a dry run instead.";
+  if (step.type === "write")
     return step.pushToBranch
       ? {
           label: "Pushes to PR",
@@ -50,22 +43,20 @@ export function github(
             without,
           writes: true,
         };
-  }
   if (step.type !== "read") return null;
-  if (step.publish && publication)
-    return {
-      label: "Posts review",
-      about:
-        "The agent is told to post its report as one review on the pull request, without approving and without requesting changes.",
-      writes: true,
-    };
-  return {
-    label: "Posts nothing",
-    about:
-      (step.publish ? "Project publication is off. " : "") +
-      "The agent is told not to write to GitHub. MergeYard keeps its result.",
-    writes: false,
-  };
+  return step.publish
+    ? {
+        label: "Posts review",
+        about:
+          "The agent is told to post its report as one review on the pull request, without approving and without requesting changes. A trial of the step posts nothing.",
+        writes: true,
+      }
+    : {
+        label: "Posts nothing",
+        about:
+          "The agent is told not to write to GitHub. MergeYard keeps its result.",
+        writes: false,
+      };
 }
 
 /** Who or what does the work. It decides the color on the map. */

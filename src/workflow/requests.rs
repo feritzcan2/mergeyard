@@ -531,8 +531,8 @@ fn begin(
         params![run, repo, id],
     )?;
     tx.execute(
-        "INSERT INTO automatic(run,base,version,publish) SELECT ?,?,?,publish FROM projects WHERE repo=?",
-        params![run, sha, policy, repo],
+        "INSERT INTO automatic(run,base,version,publish) VALUES(?,?,?,1)",
+        params![run, sha, policy],
     )?;
     tx.execute(
         "INSERT INTO starts(run,branch,sha) VALUES(?,?,?)",

@@ -37,7 +37,7 @@ function publish(turn, file = "price.txt") {
   };
 }
 
-async function start(t, steps, options, publication = true) {
+async function start(t, steps, options, automation = true) {
   const api = await agents(t, options);
   await api.json("agents", {
     version: 0,
@@ -55,12 +55,26 @@ async function start(t, steps, options, publication = true) {
       ),
     },
   });
-  const watch = (publish) =>
-    api.json("policy", { repo: "org/repo", watch: true, publish });
-  await watch(publication);
-  await api.wait("first scan", () =>
-    Number(api.db("select seeded from policies where repo='org/repo'")),
-  );
+  if (automation) {
+    await api.json("policy", { repo: "org/repo", watch: true });
+    await api.wait("first scan", () =>
+      Number(api.db("select seeded from policies where repo='org/repo'")),
+    );
+  }
+  /** Tries one step alone on the pull request. Nothing follows it. */
+  const trial = (step) =>
+    api.json(
+      "step-trials",
+      {
+        key: "trial-" + step,
+        repo: "org/repo",
+        number: 7,
+        version: 1,
+        step,
+        approve: true,
+      },
+      200,
+    );
   /** Accepts every first result until the runs are as expected. */
   const reach = (what, ready) =>
     api.wait(what, async (runs) => {
@@ -83,7 +97,7 @@ async function start(t, steps, options, publication = true) {
     await api.wait("scans", () => scans() > before + 3);
     assert.equal((await api.get("snapshot")).runs.length, count);
   };
-  return Object.assign(api, { watch, reach, done, quiet });
+  return Object.assign(api, { trial, reach, done, quiet });
 }
 
 test("an agent opens a draft PR, and the next steps work on its commit", async (t) => {
@@ -169,7 +183,7 @@ test("a push to the pull request starts no new workflow, but a person's next com
   assert.equal((await api.get("snapshot")).problems[0].code, "fix-limit-7");
 });
 
-test("without publication a coding step is a dry run and answers No", async (t) => {
+test("a trial of a coding step is a dry run and answers No", async (t) => {
   const api = await start(
     t,
     [fix({ yes: "check" }), check()],
@@ -186,11 +200,11 @@ test("without publication a coding step is a dry run and answers No", async (t) 
     false,
   );
   api.github.open("feature");
-  const [run] = await api.done(1);
+  await api.trial("fix");
+  const run = await api.ended(1);
   assert.equal(run.answer, 0);
   assert.match(run.result, /403[^]*Nothing was published/);
   assert.deepEqual(api.github.pushes, []);
-  await api.quiet(1);
 });
 
 test("an agent that forgot its pull request is reminded once", async (t) => {
@@ -299,9 +313,9 @@ test("a review step posts its review on the pull request, and only where it may"
   const [run] = await api.done(1);
   assert.equal(run.answer, 0);
 
-  await api.watch(false);
-  api.person("feature", { "note.txt": "more\n" });
-  await api.done(2);
+  // A trial of the step posts nothing.
+  await api.trial("review");
+  await api.ended(2);
   assert.match(systems[1], /Do not write to GitHub/);
   assert.equal(api.github.reviews.length, 1);
 });

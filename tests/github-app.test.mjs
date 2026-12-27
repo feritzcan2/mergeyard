@@ -176,7 +176,7 @@ test("GitHub App — a suspended or damaged app stops the work instead of using 
   );
   const { api, sql, get, snapshot } = await start(t, github, tokens);
   const pulls = async () => (await get("projects/org/repo/pulls"))[0];
-  sql("INSERT INTO projects VALUES('org/repo',1)");
+  sql("INSERT INTO projects VALUES('org/repo')");
   saveApp(api);
   github.suspended = true;
   assert.equal(await pulls(), 502);
@@ -194,7 +194,7 @@ test("GitHub App — a token that GitHub ended early is replaced", async (t) => 
   );
   const { api, sql, get } = await start(t, github, tokens);
   const pulls = async () => (await get("projects/org/repo/pulls"))[0];
-  sql("INSERT INTO projects VALUES('org/repo',1)");
+  sql("INSERT INTO projects VALUES('org/repo')");
   saveApp(api);
   assert.equal(await pulls(), 200);
   github.tokens.clear();

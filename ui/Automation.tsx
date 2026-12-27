@@ -6,8 +6,7 @@ import { Field, Settings } from "./Field";
 type Project = {
   repo: string;
   workflow: number;
-  enabled: number;
-  publish: number;
+  enabled: number | null;
   graph: string | null;
 };
 
@@ -25,6 +24,15 @@ type Props = {
     failed?: (why: string) => void,
   ) => Promise<void>;
 };
+
+/**
+ * Automation is on unless someone chose otherwise. A project that never chose
+ * starts with its first workflow, because there is nothing to run before.
+ */
+export const startsWithWorkflow = (p: {
+  enabled: number | null;
+  workflow: number;
+}) => p.enabled == null && !p.workflow;
 
 /** What starts runs, and whether someone approves a Slack request first. */
 function triggers(raw: string | null) {
@@ -50,7 +58,7 @@ export function Automation({
   showFlow,
   children,
 }: Props) {
-  const saved = !p.enabled ? "off" : p.publish ? "publish" : "watch";
+  const saved = p.enabled || startsWithWorkflow(p) ? "on" : "off";
   const [mode, choose] = useState<string>();
   const [error, fail] = useState("");
   const starts = triggers(p.graph);
@@ -63,7 +71,7 @@ export function Automation({
     fail("");
     void send(
       "policy",
-      { repo: p.repo, watch: mode !== "off", publish: mode === "publish" },
+      { repo: p.repo, watch: mode === "on" },
       () => {},
       fail,
       fail,
@@ -80,35 +88,40 @@ export function Automation({
           </button>
         </div>
       </div>
-      {p.workflow || p.enabled ? (
-        <Field label="New commits">
-          <select
-            disabled={busy}
-            aria-label={"Automation for " + p.repo}
-            value={mode ?? saved}
-            onChange={(e) => select(e.target.value)}
-          >
-            <option value="off">Manual</option>
-            <option value="watch">Run workflow</option>
-            <option value="publish">Workflow + publication</option>
-          </select>
-        </Field>
-      ) : null}
+      <Field label="New commits">
+        <select
+          disabled={busy}
+          aria-label={"Automation for " + p.repo}
+          value={mode ?? saved}
+          onChange={(e) => select(e.target.value)}
+        >
+          <option value="off">Manual</option>
+          <option value="on">Run workflow</option>
+        </select>
+      </Field>
       {mode && (
         <div className="autoReview" role="group" aria-label="Review automation">
           {mode === "off" ? (
             <p>
-              Stop automation for {p.repo}? Pending automatic runs and scheduled
-              merge checks will stop.
+              {p.enabled
+                ? `Stop automation for ${p.repo}? Pending automatic runs and scheduled merge checks will stop.`
+                : `Keep ${p.repo} manual? Its first workflow will not start by itself.`}
+            </p>
+          ) : !p.workflow ? (
+            <p>
+              Automation will start with the first workflow of {p.repo}. Coding
+              agents then push and open draft PRs by themselves, reviews are
+              posted on pull requests and Slack messages are sent.
             </p>
           ) : (
             <>
               <p>
                 Start v{p.workflow} on its configured triggers. Its agents and
-                commands run on the project’s computer.{" "}
-                {mode === "publish"
-                  ? "Coding agents push and open draft PRs by themselves, reviews are posted on pull requests and Slack messages are sent. Each push can start repository CI with access to secrets. Turn off publication in other installations first."
-                  : "Publication stays off."}
+                commands run on the project’s computer. Coding agents push and
+                open draft PRs by themselves, reviews are posted on pull
+                requests and Slack messages are sent. Each push can start
+                repository CI with access to secrets. Stop automation for this
+                repository in other installations first.
               </p>
               {starts.pulls && (
                 <p>
@@ -132,10 +145,12 @@ export function Automation({
             </button>
             <button className="primary" disabled={busy} onClick={apply}>
               {mode === "off"
-                ? "Stop automation"
-                : mode === "publish"
-                  ? "Enable publication"
-                  : "Start monitoring"}
+                ? p.enabled
+                  ? "Stop automation"
+                  : "Keep manual"
+                : p.workflow
+                  ? "Start automation"
+                  : "Start with the first workflow"}
             </button>
           </div>
         </div>

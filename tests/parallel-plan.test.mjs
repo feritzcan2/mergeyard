@@ -90,7 +90,6 @@ function unchanged(api) {
     (table) => `SELECT '${table}' WHERE EXISTS (SELECT 1 FROM ${table})`,
   );
   assert.equal(api.sql(present.join(" UNION ALL ")), "");
-  assert.equal(api.sql("SELECT publish FROM projects"), "0");
 }
 
 async function propose(api, definition = subflow, status = 200) {
@@ -150,8 +149,8 @@ test("P25 · one Assistant message resolves a shared parallel risk check and its
   );
   assert.deepEqual(api.other, []);
   assert.deepEqual(state.runs, []);
-  assert.equal(state.projects[0].publish, 0);
-  assert.ok(!state.projects[0].enabled);
+  // The first workflow starts automation. Its scan finds no pull request.
+  assert.ok(state.projects[0].enabled);
   assert.deepEqual(JSON.parse(state.agents[0].body), actor.agent);
   assert.equal(state.projects[0].workflow, 1);
   assert.deepEqual(

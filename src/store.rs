@@ -126,7 +126,7 @@ impl Store {
         }
         upgrade_steps(&db)?;
         db.execute_batch("PRAGMA journal_mode=WAL; PRAGMA synchronous=FULL; PRAGMA foreign_keys=ON;
-          CREATE TABLE IF NOT EXISTS projects(repo TEXT PRIMARY KEY, publish INTEGER NOT NULL DEFAULT 0);
+          CREATE TABLE IF NOT EXISTS projects(repo TEXT PRIMARY KEY);
           CREATE TABLE IF NOT EXISTS runs(id INTEGER PRIMARY KEY, repo TEXT NOT NULL REFERENCES projects, number INTEGER NOT NULL, request TEXT UNIQUE NOT NULL, sha TEXT, title TEXT, state TEXT NOT NULL, result TEXT, created INTEGER NOT NULL DEFAULT(unixepoch()), updated INTEGER NOT NULL DEFAULT(unixepoch()));
           CREATE INDEX IF NOT EXISTS run_state ON runs(state);
           CREATE TABLE IF NOT EXISTS project_names(repo TEXT PRIMARY KEY REFERENCES projects,name TEXT NOT NULL);
@@ -286,6 +286,17 @@ impl Store {
             |r| r.get::<_, bool>(0),
         )? {
             db.execute_batch(include_str!("runner/migrate.sql"))?;
+        }
+        // Earlier versions had a switch for publication next to automation.
+        // With it off, agents wrote nothing to GitHub and no message went to
+        // Slack. Automation alone decides that now, so nothing starts to write
+        // by an update: it is turned on again by hand there.
+        if db.query_row(
+            "SELECT EXISTS(SELECT 1 FROM pragma_table_info('projects') WHERE name='publish')",
+            [],
+            |r| r.get::<_, bool>(0),
+        )? {
+            db.execute_batch(include_str!("publication.sql"))?;
         }
         db.execute_batch(crate::runner::TABLES)?;
         if db.query_row(

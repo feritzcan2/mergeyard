@@ -147,9 +147,6 @@ pub async fn policy(
     State(app): State<App>,
     Json(p): Json<crate::publication::Policy>,
 ) -> crate::changes::Result<StatusCode> {
-    if p.publish && !p.watch {
-        return Ok(StatusCode::BAD_REQUEST);
-    }
     Ok(if app.db.policy(&p)? {
         StatusCode::NO_CONTENT
     } else {

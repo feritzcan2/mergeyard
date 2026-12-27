@@ -19,7 +19,6 @@ export function TrialReview({
   current,
   runs,
   busy,
-  publishing,
   accept,
   cancel,
   open,
@@ -27,13 +26,12 @@ export function TrialReview({
   current: Held;
   runs: Held[];
   busy: boolean;
-  publishing: boolean;
   accept: (runs: Held[]) => void;
   cancel: () => void;
   open: (id: number) => void;
 }) {
   const [include, setInclude] = useState<string>("");
-  const message = current.stepType === "notify" && publishing;
+  const message = current.stepType === "notify";
   const same =
     current.trialKey && !["notify", "write"].includes(current.stepType ?? "")
       ? runs.filter(

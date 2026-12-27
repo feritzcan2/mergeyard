@@ -725,18 +725,20 @@ impl Source<'_, '_> {
         match request {
             Read::Overview {} if project => {
                 let mut status = tx.query_row(
-                    "SELECT coalesce(a.enabled,0),p.publish,(SELECT computer FROM project_computers WHERE repo=p.repo),
+                    "SELECT coalesce(a.enabled,0),(SELECT computer FROM project_computers WHERE repo=p.repo),
                             (SELECT count(*) FROM runs WHERE repo=p.repo AND state='Blocked'),
                             (SELECT count(*) FROM runs WHERE repo=p.repo AND state='Queued'),
                             (SELECT count(*) FROM problems WHERE repo=p.repo),
-                            (SELECT excluded FROM scopes WHERE repo=p.repo ORDER BY revision DESC LIMIT 1)
+                            (SELECT excluded FROM scopes WHERE repo=p.repo ORDER BY revision DESC LIMIT 1),
+                            a.enabled,EXISTS(SELECT 1 FROM workflows WHERE repo=p.repo)
                        FROM projects p LEFT JOIN policies a USING(repo) WHERE p.repo=?",
                     [repo], |r| {
-                        let excluded = r.get::<_,Option<String>>(6)?.unwrap_or_default();
+                        let excluded = r.get::<_,Option<String>>(5)?.unwrap_or_default();
                         Ok(json!({
-                            "watch":r.get::<_,bool>(0)?, "publish":r.get::<_,bool>(1)?,
-                            "computerChosen":r.get::<_,Option<String>>(2)?.is_some(),
-                            "blocked":r.get::<_,i64>(3)?, "queued":r.get::<_,i64>(4)?, "problems":r.get::<_,i64>(5)?,
+                            "watch":r.get::<_,bool>(0)?,
+                            "automation":super::project::automation(r.get(6)?, r.get(7)?),
+                            "computerChosen":r.get::<_,Option<String>>(1)?.is_some(),
+                            "blocked":r.get::<_,i64>(2)?, "queued":r.get::<_,i64>(3)?, "problems":r.get::<_,i64>(4)?,
                             "excludedDevelopers":excluded.split(',').filter(|s| !s.is_empty()).collect::<Vec<_>>(),
                         }))
                     })?;
@@ -750,7 +752,7 @@ impl Source<'_, '_> {
                 [],|r| Ok(json!({"projects":r.get::<_,i64>(0)?,"problems":r.get::<_,i64>(1)?,
                     "queued":r.get::<_,i64>(2)?,"blocked":r.get::<_,i64>(3)?})))?),
             Read::Projects { offset } if !project => list(
-                "SELECT json_object('repo',p.repo,'watch',coalesce(a.enabled,0),'publish',p.publish)
+                "SELECT json_object('repo',p.repo,'watch',coalesce(a.enabled,0))
                    FROM projects p LEFT JOIN policies a USING(repo) ORDER BY p.repo LIMIT 21 OFFSET ?2", *offset),
             Read::Workflow {} if project => self.saved.map(|flow| flow_data(tx, flow, true)).transpose().map(Option::unwrap_or_default),
             Read::Draft {} => self.draft.map(|flow| flow_data(tx, flow, true)).transpose().map(Option::unwrap_or_default),

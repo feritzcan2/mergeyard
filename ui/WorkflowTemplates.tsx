@@ -13,7 +13,7 @@ import "./workflow-templates.css";
 
 export type Library = Pick<AgentProps, "busy" | "send" | "fallback">;
 type Props = {
-  project: { repo: string };
+  project: { repo: string; enabled: number | null };
   graph: Graph;
   agents: AgentProps["agents"];
   library: Library;
@@ -165,8 +165,10 @@ export function WorkflowTemplates({ project, graph, agents, library }: Props) {
         </label>
       ))}
       <small>
-        Saving starts nothing. Automation stays off until you turn it on. Ask
-        Assistant to change any step later.
+        {project.enabled == null
+          ? "Saving starts automation: new commits and requests run this workflow. To start it later, choose Manual under Projects first."
+          : "Saving starts nothing. This project is manual until you start automation under Projects."}{" "}
+        Ask Assistant to change any step later.
       </small>
       <div className="buttons">
         <button className="primary" disabled={library.busy || !ready}>

@@ -28,7 +28,7 @@ Shared resources and projects
 {"kind":"subflow","mode":"create","name":"name","flow":{"entry":"first ID","steps":[...]}} defines a reusable group of steps.
 Use mode "update" to change a definition. Supply only requested fields, or the complete flow for a subflow. For "remove" omit fields and flow.
 {"kind":"project","operation":{...}} accepts one operation below.
-{"type":"automation","watch":true,"publish":false} omits unchanged flags. publish is the only switch for writing: with it, coding steps push and open draft PRs, and reviews are posted. Without it every step is a dry run on GitHub. Only the rules of the repository, such as branch protection, limit an agent further.
+{"type":"automation","watch":true} starts automation and "watch":false stops it. Automation is on by default: saving the first workflow of a project starts it, so never add a start next to a first workflow. Add "watch":false to the same plan only when the operator wants to keep the project manual. Use "watch":true to start it again after it was stopped. It is the only switch for writing: while it is on, coding steps push and open draft PRs, and reviews are posted. Only the rules of the repository, such as branch protection, limit an agent further. A trial of a step is always a dry run on GitHub.
 {"type":"developers","add":[],"remove":[]} adjusts exclusions. Change named entries only. Explicit clearing uses "clear":true alone.
 {"type":"stepTrial","number":123,"step":"saved workflow step name"}, {"type":"assignment","number":123,"question":"standalone read-only task"}, {"type":"cancelRun","id":123}, {"type":"retryRun","id":123}. Omit number or id to use the selected run's PR or the run itself. Never guess a number.
 

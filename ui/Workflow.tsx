@@ -1,4 +1,5 @@
 import { config, type AgentRow } from "./Agents";
+import { startsWithWorkflow } from "./Automation";
 import { describeAgentModel, type AgentModel } from "./model";
 import { useMemo, useState, type ReactNode } from "react";
 import { settledAt, type Lane } from "./RequestLane";
@@ -96,8 +97,7 @@ type Props = {
   place: string;
   project: {
     repo: string;
-    enabled: number;
-    publish: number;
+    enabled: number | null;
     workflow: number;
     graph: string | null;
   };
@@ -287,22 +287,22 @@ export function Workflow({
             (pulls ? "Reads the pull request diff, or the" : "Reads the") +
               " definition of a Slack request and the change made for it. Its file changes are thrown away.",
             step.publish
-              ? "Posts its report on the pull request, or in the request’s thread while there is none, when project publication is on."
+              ? "Posts its report on the pull request, or in the request’s thread while there is none."
               : "Posts nothing.",
           ];
         return [
           "Runs Claude Code on the project’s computer in its own copy of the code. It can run commands there. Its file changes are thrown away.",
           step.publish
-            ? "Posts its review on the pull request itself when project publication is on."
+            ? "Posts its review on the pull request itself."
             : "Cannot post PR comments.",
         ];
       case "write":
         return [
           "Works on its own copy of the code on the project’s computer. It can run any command there and use the network.",
           !requests && step.pushToBranch
-            ? "Commits and pushes to the pull request’s own branch by itself when project publication is on. One pull request receives at most 3 fixes."
-            : "Commits, pushes a branch and opens a draft PR by itself when project publication is on. Later coding steps go on with the same PR.",
-          "With publication off this is a dry run, and nothing reaches GitHub. The rules of the repository, such as branch protection, apply to the agent.",
+            ? "Commits and pushes to the pull request’s own branch by itself. One pull request receives at most 3 fixes."
+            : "Commits, pushes a branch and opens a draft PR by itself. Later coding steps go on with the same PR.",
+          "A trial of this step is a dry run, and nothing reaches GitHub. The rules of the repository, such as branch protection, apply to the agent.",
         ];
       case "command":
         return [
@@ -329,7 +329,7 @@ export function Workflow({
             (requests
               ? (pulls ? ", or writes" : "") + " in the request’s Slack thread"
               : "") +
-            " when project publication is on.",
+            ".",
         ];
       case "deployment":
         return ["Reads deployment status from GitHub for the exact commit."];
@@ -460,7 +460,7 @@ export function Workflow({
         </dl>
         {(step.type === "read" || step.type === "write") && !problem && (
           <PromptPreview
-            key={JSON.stringify([step, p.publish, actor?.version])}
+            key={JSON.stringify([step, actor?.version])}
             step={step}
             repo={p.repo}
           />
@@ -499,11 +499,13 @@ export function Workflow({
         <div>
           <small>
             {p.workflow ? "v" + p.workflow : "No workflow"} ·{" "}
-            {!p.enabled
-              ? "Automation off"
-              : pulls
-                ? "Watching pull requests"
-                : "Automation on"}
+            {startsWithWorkflow(p)
+              ? "Automation starts with it"
+              : !p.enabled
+                ? "Automation off"
+                : pulls
+                  ? "Watching pull requests"
+                  : "Automation on"}
           </small>
         </div>
         {!!p.enabled && <CheckGitHub key={p.repo} repo={p.repo} />}
@@ -528,7 +530,6 @@ export function Workflow({
           selectRun={select}
           lane={lane}
           held={follows && !p.enabled ? "Automation is off" : ""}
-          publication={!!p.publish}
         />
       )}
       {!p.workflow && (

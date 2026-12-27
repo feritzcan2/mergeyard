@@ -73,7 +73,7 @@ pub fn snapshot(file: &Path, restore: bool) -> io::Result<()> {
     })?;
     if restore {
         println!(
-            "Restored with monitoring, publication and Slack disabled. Pair again and check connections and computers. Keep integrations off while the original installation is active to avoid duplicate posts."
+            "Restored with automation and Slack disabled. Pair again and check connections and computers. Keep integrations off while the original installation is active to avoid duplicate posts."
         );
     } else {
         println!("Private database backup saved. Connection files are excluded.");

@@ -12,7 +12,7 @@ use rusqlite::{OptionalExtension, Result, Transaction, params};
 use serde::Deserialize;
 use serde_json::{Value, json};
 
-pub(crate) fn digest(tx: &Transaction<'_>, repo: &str, s: &Step, flow: &Flow) -> Result<String> {
+pub(crate) fn digest(s: &Step, flow: &Flow) -> String {
     // Names, answer labels, graph placement and outgoing edges do not change the calculation.
     let mut definition = s.clone();
     definition.name.clear();
@@ -26,10 +26,9 @@ pub(crate) fn digest(tx: &Transaction<'_>, repo: &str, s: &Step, flow: &Flow) ->
         identity.name.clear();
         identity.version = 0;
     }
-    let publishing = (matches!(s.kind, StepKind::Notify | StepKind::Write) || s.publish)
-        && tx.query_row("SELECT publish FROM projects WHERE repo=?", [repo], |r| {
-            r.get::<_, bool>(0)
-        })?;
+    // The definition says this as well. It stays here so that results accepted
+    // by earlier versions keep their digest.
+    let publishing = matches!(s.kind, StepKind::Notify | StepKind::Write) || s.publish;
     let prompt =
         matches!(s.kind, StepKind::Read | StepKind::Write).then(|| super::prompt::version(s));
     // Keep existing proofs for steps whose input contract did not change.
@@ -49,7 +48,7 @@ pub(crate) fn digest(tx: &Transaction<'_>, repo: &str, s: &Step, flow: &Flow) ->
     if !schemas.is_empty() {
         settings.as_array_mut().unwrap().push(json!(schemas));
     }
-    Ok(crate::changes::fingerprint(&settings.to_string()))
+    crate::changes::fingerprint(&settings.to_string())
 }
 
 // The preview and dispatch must classify effects identically. An agent that
@@ -94,7 +93,7 @@ pub(super) fn register(tx: &Transaction<'_>, id: i64, step: &Step, flow: &Flow) 
     if !requires_trial(step, reviewed, thread) {
         return Ok(());
     }
-    let key = digest(tx, &repo, step, flow)?;
+    let key = digest(step, flow);
     tx.execute("INSERT INTO first_trials(run,repo,digest)
         SELECT ?1,?2,?3 WHERE NOT EXISTS(SELECT 1 FROM first_trials WHERE repo=?2 AND digest=?3 AND accepted IS NOT NULL)",
         params![id,repo,key])?;
@@ -135,17 +134,12 @@ pub(super) fn promote(tx: &Transaction<'_>, job: &Job, device: &str, pr: &Value)
         [job.id],|r|Ok((r.get(0)?,r.get::<_,String>(1)?,r.get::<_,String>(2)?,r.get::<_,bool>(3)?)))?;
     let flow = super::decode(body)?;
     let step = flow.find(&id).ok_or(rusqlite::Error::InvalidQuery)?;
-    if digest(tx, &job.repo, step, &flow)? != key {
+    if digest(step, &flow) != key {
         return obsolete(
             "Step settings or project permissions changed. This first result is no longer valid.",
         );
     }
-    let sending = step.kind == StepKind::Notify
-        && tx.query_row(
-            "SELECT publish FROM projects WHERE repo=?",
-            [&job.repo],
-            |r| r.get::<_, bool>(0),
-        )?;
+    let sending = step.kind == StepKind::Notify;
     // A request's message goes to the thread that asked. It has no recipient.
     if sending
         && job.request().is_none()

@@ -3,7 +3,7 @@ import { createServer } from "node:http";
 import test from "node:test";
 import assert from "node:assert/strict";
 import { setTimeout as delay } from "node:timers/promises";
-test("P03 — mapped DM, publication opt-in, account reuse and lost acknowledgement", async (t) => {
+test("P03 — mapped DM, a trial that sends nothing, account reuse and lost acknowledgement", async (t) => {
   const repo = "org/repo",
     posts = [];
   let opened = 0,
@@ -152,7 +152,7 @@ test("P03 — mapped DM, publication opt-in, account reuse and lost acknowledgem
     version: 0,
     flow: { entry: "check", steps },
   });
-  await post("policy", { repo, watch: true, publish: false });
+  await post("policy", { repo, watch: true });
   await wait((s) => s.projects[0].seeded);
   async function approve(sha) {
     head = sha;
@@ -166,16 +166,16 @@ test("P03 — mapped DM, publication opt-in, account reuse and lost acknowledgem
       yes: true,
     });
   }
-  await approve("off");
-  await wait((s) => s.runs[0].result?.startsWith("Preview only"));
-  assert.equal(posts.length, 0);
-  await post("policy", { repo, watch: true, publish: true });
+  // A trial of the step only shows the message.
   await post(
     "step-trials",
     { repo, version: 1, step: "dm", number: 1, key: "notify-trial" },
     200,
   );
-  await wait((s) => !s.runs[0].automatic && s.runs[0].state === "Done");
+  const tried = await wait(
+    (s) => !s.runs[0].automatic && s.runs[0].state === "Done",
+  );
+  assert.match(tried.runs[0].result, /^Preview only/);
   assert.equal(posts.length, 0);
   pauseAtNotice = true;
   await approve("relink");

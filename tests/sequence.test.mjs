@@ -38,7 +38,7 @@ const add = {
 };
 const watch = {
   kind: "project",
-  operation: { type: "automation", watch: true, publish: false },
+  operation: { type: "automation", watch: true },
 };
 async function prepare(t, actions) {
   const api = await assistantServer(t, (_, res) => res.end("[]"));
@@ -57,12 +57,13 @@ async function prepare(t, actions) {
 }
 
 const changes = (plan) => plan.groups[0].items.map((item) => item.change);
-const publish = {
+/** A change that is always approved alone, after the setup. */
+const job = {
   kind: "project",
-  operation: { type: "automation", watch: true, publish: true },
+  operation: { type: "assignment", number: 3, question: "Which APIs changed?" },
 };
 
-test("P25 · one approval saves the exact resolved graph, Agent and monitoring", async (t) => {
+test("P25 · one approval saves the exact resolved graph and Agent, and the first workflow starts automation", async (t) => {
   const api = await prepare(t, [agent, workflow, add, watch]);
   const { preview } = await api.ask(repo, message);
   assert.equal(preview.target, repo);
@@ -78,8 +79,13 @@ test("P25 · one approval saves the exact resolved graph, Agent and monitoring",
   assert.equal(graph.flow.steps[0].identity.name, "Backend");
   assert.equal(graph.flow.steps[0].no, "review");
   assert.equal(graph.flow.steps[1].name, "Owner approval");
-  assert.deepEqual(automation, watch);
-  assert.match(preview.impact.warnings.join(" "), /Monitoring/);
+  // The first workflow starts automation. The start the plan asked for after
+  // it adds nothing and is left out.
+  assert.equal(automation, undefined);
+  assert.match(
+    preview.impact.warnings.join(" "),
+    /Automation starts with this first workflow.*push and open pull requests/,
+  );
   assert.deepEqual(await api.pending(), preview);
   assert.ok(!(await api.pending(api.admin2)));
   assert.equal((await api.snapshot()).agents.length, 0);
@@ -91,21 +97,20 @@ test("P25 · one approval saves the exact resolved graph, Agent and monitoring",
   const state = await api.snapshot();
   assert.equal(state.agents[0].id, definition.id);
   assert.deepEqual(JSON.parse(state.projects[0].graph), graph.flow);
-  assert.equal(api.count(), 3);
+  assert.equal(api.count(), 2);
   assert.equal(api.sql("select count(*) from policies where enabled=1"), "1");
-  assert.equal(api.sql("select publish from projects"), "0");
   assert.ok(!(await api.pending()));
   await api.apply(preview, 409);
   assert.equal(api.requests.length, 1);
 });
 
-test("P25 · revise before any write, preserve the Agent and later publication, discard everything", async (t) => {
-  const api = await prepare(t, [agent, workflow, publish]);
+test("P25 · revise before any write, preserve the Agent and the later job, discard everything", async (t) => {
+  const api = await prepare(t, [agent, workflow, job]);
   const { preview: first, thread } = await api.ask(repo, message);
   assert.equal(first.total, 2);
-  assert.deepEqual(first.later, ["Enable publication"]);
-  assert.match(first.groups[1].reason, /publication/);
-  assert.deepEqual(first.groups[1].items[0].change, publish);
+  assert.deepEqual(first.later, ["Read-only task · PR #3"]);
+  assert.match(first.groups[1].reason, /separate task/);
+  assert.deepEqual(first.groups[1].items[0].change, job);
   assert.ok(!first.groups[1].id);
   api.suggest("Change the task", {
     kind: "step",
@@ -167,8 +172,8 @@ test("P24C · no partial plan when a hidden, unsafe or out-of-scope operation fo
   }
 });
 
-test("P25 · parallel approval saves once and a stale separate publication cannot proceed", async (t) => {
-  const api = await prepare(t, [agent, workflow, publish]);
+test("P25 · parallel approval saves once and a stale separate job cannot proceed", async (t) => {
+  const api = await prepare(t, [agent, workflow, job]);
   const { preview } = await api.ask(repo, message);
   const results = await Promise.all(
     [0, 1].map(() =>
@@ -185,7 +190,6 @@ test("P25 · parallel approval saves once and a stale separate publication canno
   assert.equal(next.total, 2);
   assert.notEqual(next.id, preview.id);
   assert.deepEqual(next.groups, preview.groups.slice(1));
-  assert.equal(api.sql("select publish from projects"), "0");
   await api.apply(next, 400, undefined, false);
   await api.call(
     "projects",
@@ -196,7 +200,7 @@ test("P25 · parallel approval saves once and a stale separate publication canno
   await api.apply(next, 409);
   assert.equal(api.count(), 2);
   assert.equal(api.sql("select count(*) from workflows"), "1");
-  assert.equal(api.sql("select publish from projects"), "0");
+  assert.equal(api.sql("select count(*) from runs"), "0");
   assert.ok(!(await api.pending()));
 });
 
@@ -296,13 +300,14 @@ test("P25 · a saved step and the complete workflow resolve in dependency order"
   assert.equal(graph.flow.steps[0].origin.name, "Reusable");
   assert.equal(graph.flow.steps[0].instructions, saved.fields.instructions);
   assert.equal(graph.flow.steps[0].no, "review");
-  assert.equal(monitor.operation.watch, true);
+  assert.equal(monitor, undefined);
   await api.apply(preview);
+  assert.equal(api.sql("select enabled from policies"), "1");
   assert.deepEqual(
     JSON.parse((await api.snapshot()).projects[0].graph),
     graph.flow,
   );
-  assert.equal(api.count(), 4);
+  assert.equal(api.count(), 3);
 });
 
 test("P25 · a new linked project changes the approval boundary and rolls back an earlier definition", async (t) => {
@@ -327,6 +332,7 @@ test("P25 · a new linked project changes the approval boundary and rolls back a
     entry: "check",
     steps: [{ ...workflow.flow.steps[0], actor }],
   };
+  await api.call("policy", { repo, watch: false });
   await api.call("workflows", { repo, version: 0, flow });
   const other = "team/storage";
   await api.call("projects", { repo: other });
@@ -413,7 +419,7 @@ test("P25 · a revision that adds publishing separates the workflow before any a
   const sensitive = await edit(preview, true);
   assert.deepEqual(
     sensitive.groups.map((g) => g.items.map((i) => i.change.kind)),
-    [["agent"], ["workflow"], ["project"]],
+    [["agent"], ["workflow"]],
   );
   assert.match(sensitive.groups[1].reason, /publish/);
   assert.equal(sensitive.groups[1].items[0].change.flow.steps[0].publish, true);
@@ -423,18 +429,10 @@ test("P25 · a revision that adds publishing separates the workflow before any a
   await api.apply(sensitive, 409);
   await api.apply(preview, 409);
   await api.apply(safe);
-  assert.equal(api.count(), 3);
+  assert.equal(api.count(), 2);
 });
 
 test("P25 · a job has no authority in a setup approval and cannot target a speculative run", async (t) => {
-  const job = {
-    kind: "project",
-    operation: {
-      type: "assignment",
-      number: 3,
-      question: "Which APIs changed?",
-    },
-  };
   const api = await prepare(t, [job, agent, workflow, watch]);
   api.responses.set("Guess a run", {
     reply: "Review.",
@@ -448,7 +446,7 @@ test("P25 · a job has no authority in a setup approval and cannot target a spec
   const { preview } = await api.ask(repo, message);
   assert.deepEqual(
     changes(preview).map((c) => c.kind),
-    ["agent", "workflow", "project"],
+    ["agent", "workflow"],
   );
   assert.deepEqual(preview.later, ["Read-only task · PR #3"]);
   assert.ok(preview.groups[1].reason);
@@ -459,7 +457,7 @@ test("P25 · a job has no authority in a setup approval and cannot target a spec
     422,
   );
   const { next } = await api.apply(preview, 200);
-  assert.equal(api.count(), 3);
+  assert.equal(api.count(), 2);
   assert.deepEqual(next.change, job);
   await api.apply(next, 400, undefined, false);
   await api.call("changes/discard", { repo, id: next.id });
@@ -468,7 +466,7 @@ test("P25 · a job has no authority in a setup approval and cannot target a spec
   assert.equal(api.sql("select count(*) from published"), "0");
 });
 
-test("P25 · a shared command, linked command step, job and publication require separate approvals", async (t) => {
+test("P25 · a shared command, linked command step and job require separate approvals", async (t) => {
   const saved = {
     kind: "savedStep",
     mode: "create",
@@ -479,16 +477,12 @@ test("P25 · a shared command, linked command step, job and publication require 
     kind: "workflow",
     flow: { entry: "build", steps: [{ id: "build", saved: "Build" }] },
   };
-  const job = {
-    kind: "project",
-    operation: { type: "assignment", number: 19, question: "Is it safe?" },
-  };
-  const api = await prepare(t, [publish, graph, job, saved, agent]);
+  const api = await prepare(t, [graph, job, saved, agent]);
   const { preview } = await api.ask(repo, message);
-  assert.equal(preview.total, 5);
+  assert.equal(preview.total, 4);
   assert.deepEqual(
     preview.groups.map((g) => g.items[0].change.kind),
-    ["agent", "savedStep", "workflow", "project", "project"],
+    ["agent", "savedStep", "workflow", "project"],
   );
   for (const g of preview.groups.slice(1)) {
     assert.ok(g.reason);
@@ -504,24 +498,58 @@ test("P25 · a shared command, linked command step, job and publication require 
   assert.equal(api.count(), 0);
 });
 
-test("P25 · only the second approval enables publication and it cannot be replayed", async (t) => {
-  const api = await prepare(t, [agent, workflow, publish]);
+test("P25 · a first workflow whose step posts starts automation with its own approval, and it cannot be replayed", async (t) => {
+  const posting = structuredClone(workflow);
+  posting.flow.steps[0].publish = true;
+  const api = await prepare(t, [agent, posting, watch]);
   const { preview } = await api.ask(repo, message);
+  assert.deepEqual(
+    preview.groups.map((g) => g.items.map((i) => i.change.kind)),
+    [["agent"], ["workflow"]],
+  );
   const { next } = await api.apply(preview, 200);
   assert.deepEqual(next.groups, preview.groups.slice(1));
-  assert.deepEqual(next.change, publish);
-  assert.equal(api.sql("select publish from projects"), "0");
+  assert.equal(next.change.kind, "workflow");
+  // Starting is what lets the step post.
+  assert.match(
+    next.impact.warnings.join(" "),
+    /Automation starts with this first workflow.*reviews are posted on GitHub/,
+  );
   assert.equal(api.sql("select count(*) from policies"), "0");
   await api.apply(preview, 409);
   await api.apply(next, 400, undefined, false);
   await api.apply(next, 409, api.admin2);
-  assert.equal(api.count(), 2);
+  assert.equal(api.count(), 1);
   await api.apply(next);
   await api.apply(next, 409);
-  assert.equal(api.count(), 3);
-  assert.equal(
-    api.sql("select enabled,publish from policies join projects using(repo)"),
-    "1|1",
-  );
+  assert.equal(api.count(), 2);
+  assert.equal(api.sql("select enabled from policies"), "1");
   assert.equal(api.sql("select count(*) from published"), "0");
+});
+
+test("P25 · a plan that keeps the project manual saves the first workflow without starting it", async (t) => {
+  const manual = {
+    kind: "project",
+    operation: { type: "automation", watch: false },
+  };
+  const api = await prepare(t, [agent, workflow, manual]);
+  const { preview } = await api.ask(repo, message);
+  assert.equal(preview.total, 1);
+  // The choice comes first, so the workflow after it starts nothing.
+  assert.deepEqual(
+    changes(preview).map((c) => c.kind),
+    ["project", "agent", "workflow"],
+  );
+  const warnings = preview.impact.warnings.join(" ");
+  assert.match(warnings, /Automation stays off/);
+  assert.doesNotMatch(warnings, /Automation starts|push and open/);
+  await api.apply(preview);
+  assert.equal(api.sql("select enabled from policies"), "0");
+  assert.equal(api.sql("select max(version) from workflows"), "1");
+  // It starts when someone asks for it.
+  api.responses.set("Start it", { reply: "Review.", actions: [watch] });
+  const { preview: start } = await api.ask(repo, "Start it");
+  assert.match(start.impact.warnings.join(" "), /push and open pull requests/);
+  await api.apply(start);
+  assert.equal(api.sql("select enabled from policies"), "1");
 });

@@ -156,7 +156,7 @@ test("P05 — merge commit, deployments, durable wait and operator branches", as
     400,
   );
   await post("workflows", { repo, version: 0, flow });
-  await post("policy", { repo, watch: true, publish: true });
+  await post("policy", { repo, watch: true });
   const initial = await wait((s) => s.projects[0].seeded && polls > 0);
   assert.equal(initial.runs.length, 0);
   const merged_at = new Date().toISOString().replace(/\.\d+Z$/, "Z");
@@ -174,7 +174,7 @@ test("P05 — merge commit, deployments, durable wait and operator branches", as
       ),
     },
   });
-  await post("policy", { repo, watch: true, publish: false });
+  await post("policy", { repo, watch: true });
   status = "inactive";
   due();
   await wait(

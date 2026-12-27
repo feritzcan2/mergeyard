@@ -227,12 +227,12 @@ test("Updates · sparse collections include deletion, device invitation, setting
 test("Updates · cursors survive rollback and reconnect, reset on gaps or excessive history", async (t) => {
   const { get, updates, sql, restart, origin, admin } = await dashboard(t);
   const { cursor, me } = await get("snapshot");
-  sql("begin; update projects set publish=1; rollback;");
+  sql("begin; insert into project_names values('org/b','Billing'); rollback;");
   assert.equal((await updates(cursor)).cursor, cursor);
   await restart();
-  sql("update projects set publish=1 where repo='org/b'");
+  sql("insert into project_names values('org/b','Billing')");
   const next = await updates(cursor);
-  assert.equal(next.projects[1].publish, 1);
+  assert.equal(next.projects[1].name, "Billing");
   const events = await fetch(origin + "/api/v1/events", {
     headers: { cookie: admin, "last-event-id": String(cursor) },
     signal: AbortSignal.timeout(3000),
@@ -255,7 +255,7 @@ test("Updates · cursors survive rollback and reconnect, reset on gaps or excess
   sql(
     "delete from events where seq=" +
       next.cursor +
-      "; update projects set publish=0;",
+      "; delete from project_names;",
   );
   assert.equal((await updates(cursor)).reset, true);
   const old = (await get("snapshot")).cursor;

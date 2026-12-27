@@ -317,14 +317,15 @@ test("P25 · one approval saves the proposed agent, its workflow and monitoring"
       },
       {
         kind: "project",
-        operation: { type: "automation", watch: true, publish: false },
+        operation: { type: "automation", watch: true },
       },
     ],
   });
   const { preview } = await send(message);
   const review = btn("Review plan");
   await panel.getByText("Agent · API reviewer").waitFor();
-  await panel.getByText("Monitoring on · Publication off").waitFor();
+  // The first workflow starts automation, so the plan has no start of its own.
+  assert.equal(await panel.getByText("Automation on").count(), 0);
   const draft = page.getByRole("region", {
     name: "Workflow draft for " + repo,
   });
@@ -343,9 +344,14 @@ test("P25 · one approval saves the proposed agent, its workflow and monitoring"
   await review.click();
   await modal.getByText(/Agent · API reviewer v1/).waitFor();
   await modal.getByText("Assess backwards compatibility.").waitFor();
-  await modal.getByText("Monitoring on", { exact: true }).waitFor();
+  await modal
+    .locator(".impactFields")
+    .filter({ hasText: /^AutomationOn$/ })
+    .waitFor();
+  await modal.getByText(/Automation starts with this first workflow/).waitFor();
+  await modal.getByText(/Coding agents push and open pull requests/).waitFor();
   assert.equal((await snapshot()).projects[0].workflow, 0);
-  const save = btn("Save 3 changes");
+  const save = btn("Save 2 changes");
   assert(await save.isDisabled());
   await modal.getByRole("checkbox").check();
   await save.click();
@@ -355,7 +361,6 @@ test("P25 · one approval saves the proposed agent, its workflow and monitoring"
   const state = await snapshot();
   assert.equal(state.projects[0].workflow, 1);
   assert.equal(state.projects[0].enabled, 1);
-  assert.equal(state.projects[0].publish, 0);
   assert.equal(
     JSON.parse(state.projects[0].graph).steps[0].actor,
     state.agents[0].id,
@@ -602,7 +607,7 @@ test("P25 · New chat clears a pending draft, step selection and short-term hist
   );
 });
 
-test("P25 · losing the save response preserves a separate publication approval", async (t) => {
+test("P25 · losing the save response preserves a separate approval", async (t) => {
   const { btn, panel, page, send, responses, requests, snapshot } = await start(
     t,
     "runs",
@@ -610,7 +615,7 @@ test("P25 · losing the save response preserves a separate publication approval"
   );
   const repo = "org/checkout";
   const message =
-    "Create org/checkout, add a two-minute wait and enable publication";
+    "Create org/checkout, add a two-minute wait and ask about PR #7";
   responses.set(message, {
     reply: "Please review each change.",
     actions: [
@@ -626,7 +631,7 @@ test("P25 · losing the save response preserves a separate publication approval"
       },
       {
         kind: "project",
-        operation: { type: "automation", watch: true, publish: true },
+        operation: { type: "assignment", number: 7, question: "Is it safe?" },
       },
     ],
   });
@@ -638,7 +643,7 @@ test("P25 · losing the save response preserves a separate publication approval"
   await dialog.getByText("Requires separate approval").waitFor();
   assert.match(
     await dialog.locator(".separateApprovals").innerText(),
-    /publication|publish/i,
+    /separate task/i,
   );
   await dialog.getByRole("checkbox").check();
   await page.route(
@@ -653,11 +658,11 @@ test("P25 · losing the save response preserves a separate publication approval"
   await btn("Save 2 changes").click();
   await panel.getByText(/Could not confirm the change/).waitFor();
   await btn("Continue in " + repo).click();
-  await panel.getByText("Monitoring on · Publication on").waitFor();
+  await panel.getByText("Read-only task · PR #7").waitFor();
   assert.equal((await snapshot()).projects[0].workflow, 1);
-  assert.equal((await snapshot()).projects[0].publish, 0);
+  assert.equal((await snapshot()).runs.length, 0);
   await btn("Review change").click();
-  await dialog.getByText("Publication on", { exact: true }).waitFor();
+  await dialog.getByText("Read-only task on PR #7").waitFor();
   assert(await btn("Apply changes").isDisabled());
   await btn("Cancel").click();
   await dialog.waitFor({ state: "hidden" });
@@ -670,7 +675,6 @@ test("P25 · losing the save response preserves a separate publication approval"
   const state = await snapshot();
   assert.equal(state.projects.length, 1);
   assert.equal(state.projects[0].workflow, 1);
-  assert.equal(state.projects[0].publish, 0);
   assert.equal(state.runs.length, 0);
   assert.equal(requests.length, 1);
 });
@@ -868,7 +872,7 @@ test("P24D · a clean workspace builds, revises and runs a conversation-defined 
       { kind: "workflow", flow },
       {
         kind: "project",
-        operation: { type: "automation", watch: true, publish: false },
+        operation: { type: "automation", watch: true },
       },
     ],
   });
@@ -900,28 +904,26 @@ test("P24D · a clean workspace builds, revises and runs a conversation-defined 
   await draft
     .getByText("Check redundant calls and expensive queries.")
     .waitFor();
-  await panel.getByText("Monitoring on · Publication off").waitFor();
   await page.screenshot({ path: "target/assistant-live-draft.png" });
   await btn("Review plan").click();
   await modal
     .getByText("Check redundant calls and expensive queries.")
     .waitFor();
-  assert.equal(await modal.locator(".approvalItem").count(), 4);
+  assert.equal(await modal.locator(".approvalItem").count(), 3);
   assert.equal(await modal.locator(".proposalStep").count(), 6);
   assert.equal((await snapshot()).projects.length, 0);
   assert.equal((await snapshot()).agents.length, 0);
   assert.equal((await snapshot()).runs.length, 0);
   assert.equal(api.sql("SELECT count(*) FROM policies WHERE enabled"), "0");
-  assert(await btn("Save 4 changes").isDisabled());
+  assert(await btn("Save 3 changes").isDisabled());
   await modal.getByRole("checkbox").check();
-  await btn("Save 4 changes").click();
+  await btn("Save 3 changes").click();
   await modal.waitFor({ state: "hidden" });
   await draft.waitFor({ state: "hidden" });
   const state = await snapshot();
   const saved = JSON.parse(state.projects[0].graph);
   assert.match(saved.steps[3].instructions, /expensive queries/);
   assert.equal(state.projects[0].enabled, 1);
-  assert.equal(state.projects[0].publish, 0);
   assert.equal(api.sql("SELECT count(*) FROM policies WHERE enabled"), "1");
   const seeded = await wait((s) => s.projects[0].seeded);
   assert.equal(seeded.runs.length, 0);

@@ -31,6 +31,10 @@ export async function assistantServer(t, github, fallback, env = {}) {
           }),
         );
       if (github && req.url.startsWith("/repos/")) return github(req, res);
+      // Automation starts with a project's first workflow. Its scan finds no
+      // pull requests here, and is not a request of Assistant.
+      if (/^\/repos\/[^/]+\/[^/]+\/pulls\?state=/.test(req.url))
+        return res.end("[]");
       other.push(req.method + " " + req.url);
       return res.writeHead(404).end();
     }

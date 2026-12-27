@@ -13,7 +13,7 @@ import {
 } from "./Workflow";
 
 type Operation =
-  | { type: "automation"; watch: boolean; publish: boolean }
+  | { type: "automation"; watch: boolean }
   | { type: "developers" }
   | { type: "assignment"; number: number; question: string }
   | { type: "stepTrial"; number: number; step: string }
@@ -128,8 +128,8 @@ function ProjectAction({
     case "automation":
       return (
         <>
-          <b>Monitoring {op.watch ? "on" : "off"}</b>
-          <p>Publication {op.publish ? "on" : "off"}</p>
+          <b>Automation {op.watch ? "on" : "off"}</b>
+          {op.watch && <p>Agents write to GitHub and messages go to Slack.</p>}
         </>
       );
     case "developers":
@@ -337,6 +337,7 @@ export function AssistantSummary({
   return (
     <>
       <b>Proposed workflow v{change.version + 1}</b>
+      <Fields fields={impact.fields} />
       {flow.slack && <p>Slack request · {name(flow.slack)}</p>}
       <p>Pull request · {entry ? name(entry) : "Off"}</p>
       {merges.length === 0 ? (

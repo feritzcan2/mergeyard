@@ -63,8 +63,8 @@ async function linked(t) {
     await f.press(message, name);
     return message;
   };
-  const automation = async (watch, publish = false) => {
-    await call("policy", { repo, watch, publish });
+  const automation = async (watch) => {
+    await call("policy", { repo, watch });
     if (watch) await f.until((s) => row(s).seeded);
   };
   const accept = () =>
@@ -360,6 +360,8 @@ test("Steps after an approved request run for it, and its thread shows every tur
       step("why", "Declined", "notify", { instructions: "Not this time." }),
     ],
   };
+  // The project chose to stay manual, so its first workflow starts nothing.
+  await automation(false);
   await apply(await propose({ kind: "workflow", flow }));
   const define = mock.answer;
   mock.answer = (p) =>
@@ -373,7 +375,7 @@ test("Steps after an approved request run for it, and its thread shows every tur
   assert.match(s.problems[0].detail, /automation is off/);
   await posted("could not start");
   assert.equal(s.runs.length, 0);
-  await automation(true, true);
+  await automation(true);
   await call("slack/requests/1/retry", { revision: 1 });
 
   // The first result of a step is held as on every other path.
@@ -556,7 +558,7 @@ test("The agent opens a draft PR for a request on the starting branch, and the t
     ],
   };
   await call("workflows", { repo, version: 0, flow });
-  await automation(true, true);
+  await automation(true);
   const define = mock.answer;
   // tests/published.test.mjs has agents that really push. This one only says
   // so, and GitHub shows what it would have done.

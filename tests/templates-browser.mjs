@@ -100,18 +100,17 @@ test("Templates — start an agent, a saved step and a workflow, edit them and s
   await button("Create agent").click();
   await page.getByLabel("Agent for QA check").waitFor();
   await page.screenshot({ path: "target/templates-workflow.png" });
+  // A new project runs its workflow as soon as it has one.
+  await page.getByText(/^Saving starts automation/).waitFor();
   await button("Save workflow").click();
-  await page.getByText("Automation off").waitFor();
+  await page.getByText("v1 · Watching pull requests").waitFor();
   await page
     .getByText("Or start from a template")
     .waitFor({ state: "detached" });
   state = await snapshot();
   const project = state.projects.find((p) => p.repo === "team/service");
   const flow = JSON.parse(project.graph);
-  assert.deepEqual(
-    [project.workflow, !!project.enabled, !!project.publish],
-    [1, false, false],
-  );
+  assert.deepEqual([project.workflow, !!project.enabled], [1, true]);
   assert.deepEqual(
     flow.steps.map((s) => [s.name, s.identity.name, s.yes]),
     [

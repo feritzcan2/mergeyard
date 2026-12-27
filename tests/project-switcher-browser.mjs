@@ -14,7 +14,7 @@ test("browser — the sidebar switches the project across pages", async (t) => {
     api.options.env.MERGEYARD_HOME + "/mergeyard.db",
     ".timeout 2000",
     `BEGIN;
-    INSERT INTO projects VALUES('org/ledger',0),('org/payments',0);
+    INSERT INTO projects VALUES('org/ledger'),('org/payments');
     INSERT INTO runs(id,repo,number,request,sha,state,result) VALUES
       (1,'org/ledger',7,'a','${sha}','Blocked','Stopped'),
       (2,'org/payments',8,'b','${sha}','Blocked','Stopped');

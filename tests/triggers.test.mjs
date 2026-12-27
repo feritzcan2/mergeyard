@@ -63,7 +63,7 @@ test("P24B · one unavailable merge branch cannot stall its siblings, consume it
   suggest("independent branches", { kind: "workflow", flow });
   const { preview } = await ask(repo, "independent branches");
   await apply(preview);
-  await call("policy", { repo, watch: true, publish: true });
+  await call("policy", { repo, watch: true });
   await wait((s) => s.projects[0].seeded);
   assert.equal(sql("select count(*) from merge_watch"), "2");
   const older = sql("select since from merge_watch where branch='development'");
@@ -197,7 +197,7 @@ test("P24B · adding a second trigger keeps the first cursor, removing it leaves
     steps: [{ ...decide("start"), yes: "final" }, decide("final")],
   };
   await call("workflows", { repo, version: 0, flow });
-  await call("policy", { repo, watch: true, publish: false });
+  await call("policy", { repo, watch: true });
   const since = () => sql("select since from merge_watch where branch='main'");
   const cursor = since();
   assert.match(cursor, /^\d+$/);

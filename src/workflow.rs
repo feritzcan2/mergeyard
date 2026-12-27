@@ -635,6 +635,20 @@ impl Store {
         Ok(n)
     }
 }
+/// Automation is on unless someone chose otherwise. It starts with the first
+/// workflow of a project, because there is nothing to run before.
+pub(crate) fn starts_automation(
+    tx: &Transaction<'_>,
+    repo: &str,
+    version: i64,
+) -> rusqlite::Result<bool> {
+    Ok(version == 0
+        && !tx.query_row(
+            "SELECT EXISTS(SELECT 1 FROM policies WHERE repo=?)",
+            [repo],
+            |r| r.get::<_, bool>(0),
+        )?)
+}
 pub(crate) fn save_in(
     tx: &Transaction<'_>,
     repo: &str,
@@ -658,6 +672,7 @@ pub(crate) fn save_in(
         )
         .optional()
     })?;
+    let starts = starts_automation(tx, repo, version)?;
     let n = tx.execute(
         "INSERT INTO workflows(repo,version,body)
           SELECT repo,?2+1,?3 FROM projects WHERE repo=?1
@@ -665,7 +680,15 @@ pub(crate) fn save_in(
         params![repo, version, serde_json::to_string(&flow).unwrap()],
     )?;
     if n > 0 {
-        sync_trigger(tx, repo)?;
+        if starts {
+            let start = crate::publication::Policy {
+                repo: repo.into(),
+                watch: true,
+            };
+            crate::store::Store::policy_in(tx, &start)?;
+        } else {
+            sync_trigger(tx, repo)?;
+        }
     }
     Ok(n)
 }
@@ -874,7 +897,7 @@ fn enqueue(
         params![uuid::Uuid::new_v4().to_string(),next.name,parent])?;
     let child = tx.last_insert_rowid();
     manual::inherit(tx, parent, child, next)?;
-    tx.execute("INSERT INTO automatic SELECT ?,base,version,projects.publish AND run NOT IN (SELECT run FROM merged) FROM automatic JOIN runs ON run=id JOIN projects USING(repo) WHERE run=?",params![child,parent])?;
+    tx.execute("INSERT INTO automatic SELECT ?,base,version,run NOT IN (SELECT run FROM merged) FROM automatic WHERE run=?",params![child,parent])?;
     tx.execute(
         "INSERT INTO run_scope SELECT ?,revision,author FROM run_scope WHERE run=?",
         params![child, parent],

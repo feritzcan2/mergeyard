@@ -7,7 +7,7 @@ const repo = "acme/orders";
 const create = { kind: "createProject", owner: "acme", name: "orders" };
 const watch = {
   kind: "project",
-  operation: { type: "automation", watch: true, publish: false },
+  operation: { type: "automation", watch: true },
 };
 const agent = {
   kind: "agent",
@@ -83,18 +83,14 @@ test("P24D · reject a disconnected workflow before offering the first approval 
   });
   const { reply, preview } = await ask(api, message);
   assert.doesNotMatch(reply, /already created|enabled publication/);
-  assert.match(reply, /4 changes.*review/i);
+  // The first workflow starts automation, so the start after it is left out.
+  assert.match(reply, /3 changes.*review/i);
   assert.equal(preview.change.kind, "createProject");
   assert.equal(preview.total, 1);
   assert.deepEqual(preview.later, []);
   assert.deepEqual(
     preview.groups[0].items.map((item) => item.title),
-    [
-      "Create project · acme/orders",
-      "Agent · Auditor",
-      "Workflow",
-      "Start monitoring",
-    ],
+    ["Create project · acme/orders", "Agent · Auditor", "Workflow"],
   );
   empty();
 });
@@ -114,7 +110,11 @@ test("P25 · inspect, revise and save a complete workspace plan with one approva
   assert.equal(preview.change.name, repo);
   const items = preview.groups[0].items;
   assert.equal(items[2].change.flow.steps[0].actor, items[1].change.id);
-  assert.deepEqual(items[3].change, watch);
+  assert.equal(items.length, 3);
+  assert.match(
+    items[2].impact.warnings.join(" "),
+    /Automation starts with this first workflow/,
+  );
   assert.equal((await api.snapshot()).projects.length, 0);
   assert.deepEqual(await pending(api), preview);
   assert.ok(!(await pending(api, "assistant", api.admin2)));
@@ -167,14 +167,13 @@ test("P25 · inspect, revise and save a complete workspace plan with one approva
   const state = await api.snapshot();
   assert.equal(state.agents[0].id, changes[1].id);
   assert.deepEqual(JSON.parse(state.projects[0].graph), changes[2].flow);
-  assert.equal(api.sql("select publish from projects"), "0");
   assert.equal(api.sql("select count(*) from runs"), "0");
   assert.equal(api.sql("select count(*) from policies where enabled"), "1");
   assert.equal(
     api.sql(
       "select group_concat(kind) from assistant_changes where repo='acme/orders'",
     ),
-    "createProject,agent,workflow,automation",
+    "createProject,agent,workflow",
   );
   assert.equal(api.sql("select count(*) from workspace_changes"), "0");
   await api.apply(revised, 409);
@@ -190,7 +189,7 @@ test("P25 · failure of the final audit write rolls back the project, workflow, 
   const before = await api.snapshot();
   const { preview } = await ask(api, message);
   api.sql(
-    "CREATE TRIGGER reject_audit BEFORE INSERT ON assistant_changes WHEN NEW.kind='automation' BEGIN SELECT RAISE(ABORT,'last item'); END;",
+    "CREATE TRIGGER reject_audit BEFORE INSERT ON assistant_changes WHEN NEW.kind='workflow' BEGIN SELECT RAISE(ABORT,'last item'); END;",
   );
   await api.apply(preview, 500);
   await api.apply(preview, 409);
@@ -211,7 +210,8 @@ test("P25 · failure of the final audit write rolls back the project, workflow, 
   const { preview: retried } = await ask(api, message);
   assert.notEqual(retried.id, preview.id);
   await api.apply(retried, 200);
-  assert.equal(api.sql("SELECT count(*) FROM assistant_changes"), "4");
+  assert.equal(api.sql("SELECT count(*) FROM assistant_changes"), "3");
+  assert.equal(api.sql("SELECT enabled FROM policies"), "1");
 });
 
 test("P24C · workspace, project, device and creation boundaries are enforced by the server", async (t) => {
@@ -396,7 +396,7 @@ test("P24C · only the originating administrator recovers a pending sequence and
     return (await res.json()).continuations ?? [];
   };
   const msg =
-    "add acme/orders then create Auditor, ask about PR #19, start reviews and publish";
+    "add acme/orders then create Auditor, ask about PR #19 and PR #20 and start reviews";
   api.responses.set(msg, {
     reply: "Review.",
     actions: [
@@ -407,9 +407,10 @@ test("P24C · only the originating administrator recovers a pending sequence and
         operation: { type: "assignment", number: 19, question: "Is it safe?" },
       },
       workflow,
+      watch,
       {
         kind: "project",
-        operation: { type: "automation", watch: true, publish: true },
+        operation: { type: "assignment", number: 20, question: "Is it fast?" },
       },
     ],
   });
@@ -430,9 +431,10 @@ test("P24C · only the originating administrator recovers a pending sequence and
   assert.deepEqual(await links(), [{ repo, count: 2 }]);
   assert.deepEqual(await links(api.admin2), []);
   assert.equal(next.total, 3);
-  const { next: publish } = await api.apply(next, 200);
+  const { next: last } = await api.apply(next, 200);
   assert.deepEqual(await links(), [{ repo, count: 1 }]);
-  assert.equal(publish.total, 3);
+  assert.equal(last.total, 3);
+  assert.equal(last.change.operation.number, 20);
   await api.call(
     "projects",
     { repo, revision: 1, excluded: ["dev2"] },
@@ -440,8 +442,8 @@ test("P24C · only the originating administrator recovers a pending sequence and
     api.admin2,
   );
   assert.deepEqual(await links(), []);
-  await api.apply(publish, 409);
-  assert.equal((await api.snapshot()).projects[0].publish, 0);
+  await api.apply(last, 409);
+  assert.equal(api.sql("select group_concat(number) from runs"), "19");
   assert.equal(api.requests.length, 1);
 });
 

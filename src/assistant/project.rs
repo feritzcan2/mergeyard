@@ -12,12 +12,24 @@ use crate::{
 use rusqlite::{OptionalExtension, Transaction, params};
 use serde::{Deserialize, Serialize};
 
+/// What a person approves with every start of automation.
+pub(super) const WRITES: &str = "Coding agents push and open pull requests, reviews are posted on GitHub, and messages go to Slack. Each push can start repository CI with access to secrets. A second installation could duplicate these actions.";
+
+/// How the automation of a project stands, in words. A project that never
+/// chose starts with its first workflow.
+pub(super) fn automation(chosen: Option<bool>, saved: bool) -> &'static str {
+    match chosen {
+        Some(true) => "on",
+        None if !saved => "starts with the first workflow",
+        _ => "off",
+    }
+}
+
 #[derive(Clone, Deserialize, Serialize)]
 #[serde(tag = "type", rename_all = "camelCase", deny_unknown_fields)]
 pub enum Operation {
     Automation {
-        watch: Option<bool>,
-        publish: Option<bool>,
+        watch: bool,
     },
     Developers {
         #[serde(default)]
@@ -207,24 +219,24 @@ impl Operation {
     ) -> Result<(String, Option<i64>)> {
         let version = match self {
             Self::Slack(edit) => return Ok((edit.stage(tx, repo, impact)?, None)),
-            Self::Automation { watch, publish } => {
-                let (enabled,live,revision)=tx.query_row("SELECT coalesce(a.enabled,0),p.publish,coalesce(a.version,0) FROM projects p LEFT JOIN policies a USING(repo) WHERE p.repo=?",[repo],
-                    |r|Ok((r.get::<_,bool>(0)?,r.get::<_,bool>(1)?,r.get::<_,i64>(2)?)))?;
-                let watch = watch.unwrap_or(enabled);
-                let publish = publish.unwrap_or(watch && live);
-                if (publish && !watch) || (watch == enabled && live == publish) {
+            Self::Automation { watch } => {
+                let watch = *watch;
+                let (chosen,revision,saved)=tx.query_row("SELECT a.enabled,coalesce(a.version,0),EXISTS(SELECT 1 FROM workflows WHERE repo=p.repo) FROM projects p LEFT JOIN policies a USING(repo) WHERE p.repo=?",[repo],
+                    |r|Ok((r.get::<_,Option<bool>>(0)?,r.get::<_,i64>(1)?,r.get::<_,bool>(2)?)))?;
+                // A project that never chose starts with its first workflow.
+                // Before that, only a choice of manual work changes anything.
+                if chosen == Some(watch) || (chosen.is_none() && !watch && saved) {
                     return Err(invalid());
                 }
                 let policy = Policy {
                     repo: repo.into(),
                     watch,
-                    publish,
                 };
                 let active=tx.prepare("SELECT id FROM runs WHERE repo=? AND id IN (SELECT run FROM automatic) AND (?=0 OR id NOT IN(SELECT run FROM merged)) AND state IN ('Queued','Preparing','Reviewing','Awaiting approval','Waiting','Trial ready') ORDER BY id")?
                     .query_map(params![repo,watch], |r|r.get::<_,i64>(0))?.collect::<rusqlite::Result<Vec<_>>>()?;
                 if !Store::policy_in(tx, &policy).map_err(Problem::into_invalid)? {
                     return Err(Problem::conflict(
-                        "Save a workflow before enabling monitoring.",
+                        "Save a workflow first. Automation starts with it.",
                     ));
                 }
                 if !active.is_empty() {
@@ -233,15 +245,20 @@ impl Operation {
                         "Changing automation supersedes the following runs: {active:?}."
                     ));
                 }
-                if watch && !enabled {
-                    impact.warnings.push("Monitoring will process new commits and merges. The initial scan skips existing PR heads.".into())
-                }
-                if publish && !live {
-                    impact.separate("Enables external publication.");
-                    impact.warnings.push("Coding agents push and open pull requests, reviews are posted on GitHub, and messages go to Slack. Each push can start repository CI with access to secrets. A second installation could duplicate these actions.".into())
-                }
-                if !watch {
+                if watch && !saved {
+                    impact
+                        .warnings
+                        .push("Automation will start with the first workflow.".into());
+                } else if watch {
+                    // A step that writes was approved alone when it was added.
+                    impact.warnings.push("Monitoring will process new commits and merges. The initial scan skips existing PR heads.".into());
+                    impact.warnings.push(WRITES.into())
+                } else if chosen == Some(true) {
                     impact.separate("Stops project monitoring.");
+                } else {
+                    impact.warnings.push(
+                        "Automation stays off. The first workflow will not start by itself.".into(),
+                    )
                 }
                 Some(revision + 1)
             }

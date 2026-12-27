@@ -134,12 +134,12 @@ export type Snapshot = Intake & {
   projects: {
     repo: string;
     name?: string | null;
-    enabled: number;
+    /** Missing while nobody chose. The first workflow then starts it. */
+    enabled: number | null;
     revision: number;
     workflow: number;
     graph: string | null;
     excluded?: string;
-    publish: number;
     error: string | null;
     seeded: number;
     /** The chosen computer, only for administrators. */

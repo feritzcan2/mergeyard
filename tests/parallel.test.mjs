@@ -254,7 +254,7 @@ test("P25 · a blocked tip can instead cancel its whole nested group", async (t)
 for (const action of [
   "cancel fork",
   "disable monitoring",
-  "change publishing",
+  "save automation again",
   "replace commit",
 ]) {
   test(
@@ -305,8 +305,7 @@ for (const action of [
         assert.equal(
           await api.post("policy", {
             repo: api.repo,
-            watch: action === "change publishing",
-            publish: false,
+            watch: action === "save automation again",
           }),
           204,
         );

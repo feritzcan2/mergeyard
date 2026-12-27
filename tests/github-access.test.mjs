@@ -12,16 +12,17 @@ const REVIEW = { metadata: "read", contents: "read", pull_requests: "write" };
 const WRITE = { metadata: "read", contents: "write", pull_requests: "write" };
 const REMOTE = "https://github.com/org/repo.git";
 
-async function project(api, steps) {
-  await api.json("agents", {
-    version: 0,
-    name: "Developer",
-    agent: { model: "default", expertise: "Engineer" },
-  });
+async function project(api, steps, version = 0) {
+  if (!version)
+    await api.json("agents", {
+      version: 0,
+      name: "Developer",
+      agent: { model: "default", expertise: "Engineer" },
+    });
   const actor = (await api.get("snapshot")).agents[0].id;
   await api.json("workflows", {
     repo: "org/repo",
-    version: 0,
+    version,
     flow: {
       entry: steps[0].id,
       steps: steps.map((s) =>
@@ -31,8 +32,8 @@ async function project(api, steps) {
   });
 }
 /** Monitors the project. The first scan only remembers what is open. */
-async function watch(api, publish) {
-  await api.json("policy", { repo: "org/repo", watch: true, publish });
+async function watch(api) {
+  await api.json("policy", { repo: "org/repo", watch: true });
   await api.wait("first scan", () =>
     Number(api.db("select seeded from policies where repo='org/repo'")),
   );
@@ -75,7 +76,7 @@ test("a coding step pushes with the credential of its job", async (t) => {
     },
   });
   await project(api, [fix]);
-  await watch(api, true);
+  await watch(api);
   api.github.open("feature");
   const run = await api.ended(1);
   const [first, author, opened, gh] = out.trim().split("\n");
@@ -126,7 +127,7 @@ test("a credential that ends is replaced while the job still works", async (t) =
   // Too short to be handed out twice.
   api.app.minutes = 35;
   await project(api, [fix]);
-  await watch(api, true);
+  await watch(api);
   api.github.open("feature");
   await api.ended(1);
   const [old, , current, gh] = seen;
@@ -156,21 +157,20 @@ test("each job gets the access that its step needs", async (t) => {
     assert.match(out, /403/);
     return limits(api, out.split("\n")[0]);
   };
-  await project(api, [
-    {
-      id: "review",
-      name: "Review",
-      type: "read",
-      instructions: "Look closely",
-      yes: "check",
-      no: "fix",
-    },
-    { id: "check", name: "Check", type: "command", instructions: "env" },
-    fix,
-  ]);
+  const review = {
+    id: "review",
+    name: "Review",
+    type: "read",
+    instructions: "Look closely",
+    yes: "check",
+    no: "fix",
+  };
+  const check = { id: "check", name: "Check", type: "command" };
+  check.instructions = "env";
+  await project(api, [{ ...review, publish: true }, check, fix]);
   api.github.open("feature");
-  await watch(api, true);
-  // A trial never writes, also when the project publishes.
+  await watch(api);
+  // A trial never writes, also while automation is on.
   await trial(api, "fix");
   await api.ended(1);
   assert.deepEqual(used(), READ);
@@ -183,8 +183,8 @@ test("each job gets the access that its step needs", async (t) => {
   api.github.open("second");
   await api.ended(3);
   assert.deepEqual(used(), REVIEW);
-  // Without publication nothing writes.
-  await watch(api, false);
+  // A review that posts nothing gets nothing to write with.
+  await project(api, [review, check, fix], 1);
   api.commit("third", { "third.txt": "3\n" }, "main");
   api.github.open("third");
   await api.ended(4);

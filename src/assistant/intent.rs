@@ -352,9 +352,10 @@ fn describe(tx: &Transaction<'_>, repo: &str, view: View, draft: Option<&Flow>) 
             }
             lines
         }
-        View::Overview if repo!=super::WORKSPACE=>return Ok(tx.query_row("SELECT coalesce(a.enabled,0),p.publish,(SELECT count(*) FROM runs WHERE repo=p.repo AND state='Blocked'),coalesce((SELECT name FROM project_computers JOIN computers ON id=computer WHERE repo=p.repo),'Not chosen')
+        View::Overview if repo!=super::WORKSPACE=>return Ok(tx.query_row("SELECT a.enabled,(SELECT count(*) FROM runs WHERE repo=p.repo AND state='Blocked'),coalesce((SELECT name FROM project_computers JOIN computers ON id=computer WHERE repo=p.repo),'Not chosen'),
+            EXISTS(SELECT 1 FROM workflows WHERE repo=p.repo)
             FROM projects p LEFT JOIN policies a USING(repo) WHERE p.repo=?",[repo],
-            |r|{let on=|flag:bool|if flag{"on"}else{"off"};Ok(format!("{repo}\nMonitoring {} · Publishing {}\nComputer {}\nBlocked runs {}",on(r.get(0)?),on(r.get(1)?),r.get::<_,String>(3)?,r.get::<_,i64>(2)?))})?),
+            |r|Ok(format!("{repo}\nAutomation {}\nComputer {}\nBlocked runs {}",super::project::automation(r.get(0)?,r.get(3)?),r.get::<_,String>(2)?,r.get::<_,i64>(1)?)))?),
         other=>return super::workspace::summary(tx,repo,other),
     };
     Ok(if rows.is_empty() {
@@ -535,12 +536,6 @@ impl Intent {
             Self::Project { mut operation } => {
                 if let super::project::Operation::StepTrial { step, .. } = &mut operation {
                     *step = selected(step)?;
-                }
-                if let super::project::Operation::Automation { watch, publish } = &mut operation {
-                    let (enabled,live)=tx.query_row("SELECT coalesce(a.enabled,0),p.publish FROM projects p LEFT JOIN policies a USING(repo) WHERE p.repo=?",[repo],|r|Ok((r.get::<_,bool>(0)?,r.get::<_,bool>(1)?)))?;
-                    let next = watch.unwrap_or(enabled);
-                    *watch = Some(next);
-                    *publish = Some(publish.unwrap_or(next && live));
                 }
                 Change::Project {
                     operation,

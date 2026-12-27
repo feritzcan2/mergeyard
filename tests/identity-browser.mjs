@@ -223,6 +223,9 @@ async function verify(t, webview) {
   const api = await assistantServer(
     t,
     (req, res) => {
+      // Automation starts with the first workflow. Its scan finds no pull
+      // request, and is not a request of Assistant.
+      if (req.url.includes("/pulls?state=")) return res.end("[]");
       github.push(req.method + " " + req.url);
       const path = "/repos/" + repo;
       if (req.url === path)

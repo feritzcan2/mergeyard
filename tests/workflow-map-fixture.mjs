@@ -2,6 +2,9 @@
 export async function makeWorkflowExample(api) {
   const repo = "demo/payments";
   await api.call("projects", { repo });
+  // The example stays manual. Its runs are placed by hand, and a scan of
+  // GitHub would close them.
+  await api.call("policy", { repo, watch: false });
   const commit = async (message, action) => {
     api.suggest(message, action);
     const p = await api.ask(repo, message);

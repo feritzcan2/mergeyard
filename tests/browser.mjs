@@ -361,6 +361,8 @@ test("P22D · design, refine, approve and inspect a workflow through the scoped 
   const repo = "org/payments",
     other = "org/analytics";
   for (const name of [repo, other]) await call("projects", { repo: name });
+  // This project stays manual. Its first workflow starts nothing.
+  await call("policy", { repo, watch: false });
   const browser = await chromium.launch();
   t.after(() => browser.close());
   const page = await browser.newPage({
@@ -657,6 +659,8 @@ test("P22D · keep suggestions across navigation, cancel late responses and reco
   const repo = "org/ledger",
     other = "org/identity";
   for (const name of [repo, other]) await call("projects", { repo: name });
+  // This project stays manual. Its first workflow starts nothing.
+  await call("policy", { repo, watch: false });
   const browser = await chromium.launch();
   t.after(() => browser.close());
   const page = await browser.newPage();
@@ -841,28 +845,17 @@ test("Workflow map · separate triggers, live attempts and assistant-only change
   await opened.getByText("PR Reviewer").waitFor();
   await merged.getByText("Environment Verifier").waitFor();
   await page.screenshot({ path: "target/workflow-map.png" });
-  // What each agent is told about GitHub. Publication is off at first.
+  // What each agent is told about GitHub. Hovering explains it.
   const told = () => opened.locator(".line-tools .hub").allTextContents();
-  assert.deepEqual(await told(), ["Posts nothing", "Dry run"]);
-  assert.match(
-    await opened.getByText("Dry run").getAttribute("title"),
-    /^Project publication is off\. The agent is told that this is a dry run/,
-  );
-  const publication = (on) =>
-    api.sql(
-      `UPDATE projects SET publish=${on} WHERE repo='${repo}';
-       INSERT INTO events(run) VALUES(NULL)`,
-    );
-  publication(1);
-  const draft = opened.getByText("Opens draft PR");
-  await draft.waitFor();
-  assert.match(
-    await draft.getAttribute("title"),
-    /open one draft pull request to the branch that the work started from/,
-  );
   assert.deepEqual(await told(), ["Posts nothing", "Opens draft PR"]);
-  publication(0);
-  await opened.getByText("Dry run").waitFor();
+  assert.match(
+    await opened.getByText("Opens draft PR").getAttribute("title"),
+    /open one draft pull request to the branch that the work started from.* A trial of the step .* dry run/,
+  );
+  assert.match(
+    await opened.getByText("Posts nothing").getAttribute("title"),
+    /^The agent is told not to write to GitHub/,
+  );
   assert.equal(
     await page.getByRole("region", { name: "Assistant for " + repo }).count(),
     0,

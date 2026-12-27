@@ -240,24 +240,25 @@ impl Store {
         }
         Ok(task)
     }
-    /// Only the steps of a started workflow write to GitHub, and only while the
-    /// project publishes. Trials and questions read.
+    /// Only the steps of a workflow that automation started write to GitHub: a
+    /// coding step, and a review that posts its report. Trials and questions
+    /// read.
     fn access_in(
         tx: &rusqlite::Transaction<'_>,
         run: i64,
         step: Option<&crate::workflow::Step>,
     ) -> rusqlite::Result<Access> {
-        let wanted = match step.map(|s| &s.kind) {
-            Some(StepKind::Write) => Access::Publish,
-            Some(StepKind::Read) => Access::Review,
+        let wanted = match step {
+            Some(s) if s.kind == StepKind::Write => Access::Publish,
+            Some(s) if s.kind == StepKind::Read && s.publish => Access::Review,
             _ => return Ok(Access::Read),
         };
-        let publishes: bool = tx.query_row(
-            "SELECT EXISTS(SELECT 1 FROM automatic a JOIN runs r ON r.id=a.run JOIN projects p USING(repo) WHERE a.run=? AND p.publish)",
+        let automatic: bool = tx.query_row(
+            "SELECT EXISTS(SELECT 1 FROM automatic WHERE run=?)",
             [run],
             |r| r.get(0),
         )?;
-        Ok(if publishes { wanted } else { Access::Read })
+        Ok(if automatic { wanted } else { Access::Read })
     }
     fn release(&self, id: i64) -> rusqlite::Result<()> {
         let db = self.0.lock().unwrap();
@@ -574,7 +575,7 @@ mod tests {
 
     fn project(computers: &str) -> Store {
         let db = Store::init(rusqlite::Connection::open_in_memory().unwrap()).unwrap();
-        db.0.lock().unwrap().execute_batch(&format!("INSERT INTO projects VALUES('a/b',0),('a/c',0);
+        db.0.lock().unwrap().execute_batch(&format!("INSERT INTO projects VALUES('a/b'),('a/c');
             INSERT INTO computers(id,name,digest,pending,expires,slots) VALUES {computers};
             INSERT INTO runs(repo,number,request,state) VALUES('a/b',1,'one','Queued'),('a/b',2,'two','Queued'),('a/c',3,'three','Queued');
             INSERT INTO commands VALUES(1,0),(2,0),(3,0);")).unwrap();

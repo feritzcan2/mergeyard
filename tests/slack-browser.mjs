@@ -460,6 +460,8 @@ test("Workflow — the steps behind an approved request are proposed, drawn and 
   mock.files = { "export.js": "old" };
   mock.answer = { kind: "definition", text: "Export invoices as CSV." };
   await addAgent(api, f.cookie);
+  // This project stays manual, so its first workflow starts nothing.
+  await f.call("policy", { repo: "org/repo", watch: false });
   await apply(
     await propose(
       channel({
@@ -563,7 +565,7 @@ test("Workflow — the steps behind an approved request are proposed, drawn and 
   // The reason is a problem that leads back to the request.
   await page.getByRole("button", { name: /^Problems/ }).click();
   await page.getByText(/approved, but automation is off/).waitFor();
-  await f.call("policy", { repo: "org/repo", watch: true, publish: true });
+  await f.call("policy", { repo: "org/repo", watch: true });
   await button("Open Requests").click();
   mock.model = { status: 400 };
   await button("Start work").click();

@@ -205,7 +205,7 @@ impl Change {
                     ));
                 }
                 impact.warnings.push(format!(
-                    "New project {name} starts with monitoring and publication off unless this plan enables them."
+                    "Automation of the new project {name} starts with its first workflow."
                 ));
                 return Ok(());
             }

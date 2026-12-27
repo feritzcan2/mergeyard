@@ -102,8 +102,9 @@ pub(super) fn summary(tx: &Transaction<'_>, repo: &str, view: View) -> Result<St
             "No members in this project.",
         ),
         View::Projects if project.is_none() => query(
-            "SELECT p.repo||CASE WHEN a.enabled THEN ' · Watching' ELSE ' · Monitoring off' END
-                ||CASE WHEN p.publish THEN ' · Publication on' ELSE '' END
+            "SELECT p.repo||' · Automation '||CASE WHEN a.enabled THEN 'on'
+                WHEN a.repo IS NULL AND NOT EXISTS(SELECT 1 FROM workflows WHERE repo=p.repo) THEN 'starts with the first workflow'
+                ELSE 'off' END
                 FROM projects p LEFT JOIN policies a USING(repo) WHERE ?1 IS NULL ORDER BY p.repo LIMIT 31",
             "No projects yet. Tell me the owner and repository name to create one.",
         ),

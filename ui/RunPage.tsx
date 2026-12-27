@@ -385,7 +385,6 @@ export function RunPage({
               current={run}
               busy={busy}
               runs={runs}
-              publishing={!!project?.publish}
               accept={accept}
               open={open}
               cancel={cancel}

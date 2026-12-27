@@ -183,7 +183,7 @@ pub async fn preview(
             })
         })
         .collect();
-    // What a run with publication on gets. Without it the step only reads.
+    // What a run that automation started gets. A trial only reads.
     let duty = match step.kind {
         StepKind::Write if step.push => Duty::Push {
             branch: "[branch of the pull request]".into(),

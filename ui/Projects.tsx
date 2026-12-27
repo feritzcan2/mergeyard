@@ -1,6 +1,6 @@
 import { useState } from "react";
 import type { Snapshot } from "./app";
-import { Automation } from "./Automation";
+import { Automation, startsWithWorkflow } from "./Automation";
 import { computerOf, isOnline } from "./Computers";
 import { Field, Settings } from "./Field";
 import "./projects.css";
@@ -15,11 +15,10 @@ type Send = (
 ) => Promise<void>;
 
 function watching(p: Project) {
+  if (startsWithWorkflow(p)) return "Starts with the first workflow";
   if (!p.enabled) return "Manual trials only";
   if (!p.seeded) return "Recording existing pull requests…";
-  return p.publish
-    ? "Runs on new commits and publishes"
-    : "Runs on new commits";
+  return "Runs on new commits";
 }
 
 /** The computer of a project, and why its jobs cannot run there now. */
@@ -86,12 +85,12 @@ export function ProjectList({
                 <td data-label="Automation" title={p.error ?? undefined}>
                   {p.error ? (
                     <span className="bad">{p.error}</span>
-                  ) : !p.enabled ? (
-                    "Manual"
-                  ) : p.publish ? (
-                    "Runs, publishes"
-                  ) : (
+                  ) : p.enabled ? (
                     "Runs"
+                  ) : startsWithWorkflow(p) ? (
+                    "No workflow yet"
+                  ) : (
+                    "Manual"
                   )}
                 </td>
                 {admin && (
@@ -209,7 +208,7 @@ export function ProjectDetail({
         <button onClick={showRuns}>View runs</button>
       </div>
       <Automation
-        key={[p.repo, p.workflow, p.enabled, p.publish].join(":")}
+        key={[p.repo, p.workflow, p.enabled].join(":")}
         project={p}
         busy={busy}
         send={send}

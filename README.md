@@ -55,15 +55,15 @@ MergeYard keeps one shared copy of each repository and gives every job its own f
 
 **Agents use Git and GitHub themselves.** A coding step commits, pushes a branch and opens a draft pull request, or pushes to the pull request's own branch if the step is set up to fix that pull request. A review step posts its own review. The server does not check or rewrite what an agent made. It gives each job a credential for its one repository, and that credential and the repository's own rules, such as branch protection, are the only limits:
 
-| Job                                                                          | Access to the repository              |
-| ---------------------------------------------------------------------------- | ------------------------------------- |
-| Coding step, publication on                                                  | Read and write code and pull requests |
-| Review step, publication on                                                  | Read code, write to pull requests     |
-| Everything else, such as commands, trials, Assistant and Slack conversations | Read                                  |
+| Job                                                                                              | Access to the repository              |
+| ------------------------------------------------------------------------------------------------ | ------------------------------------- |
+| Coding step of a run that automation started                                                     | Read and write code and pull requests |
+| Review step that posts its review, in a run that automation started                              | Read code, write to pull requests     |
+| Everything else, such as other review steps, commands, trials, Assistant and Slack conversations | Read                                  |
 
 The credential reaches every process of the job as `GH_TOKEN` and `GITHUB_TOKEN`, and Git uses it for the job's own repository. It does not change the computer's own Git settings and is not written into the repository. For every other repository Git keeps the sign-in of the computer's user, so a build can still fetch what it depends on. `gh` uses the job's credential for everything. Git and `gh` ask the server for a fresh token when they need one, so a push also works at the end of a long job. A program that read the variable itself keeps the token it started with. Commits carry the name of the account that the credential belongs to. With a saved token, the split between reading and publishing is only as strict as the tokens you saved.
 
-Without write access a coding step is a dry run: the agent is told that nothing can be published, and the step answers No.
+Without write access a coding step is a dry run: the agent is told that nothing can be published, and the step answers No. A trial of a coding step is always one.
 
 If a computer goes offline, its running jobs stop as interrupted and new ones wait. **Remove** under **Computers** ends its access at once.
 
@@ -101,8 +101,10 @@ Then set up the rest:
    The conversation itself is saved for each device and scope, up to the last 100 exchanges, until 30 days pass without a new one. **New chat** deletes it. Each message starts a new Claude Code with up to six recent exchanges of the conversation.
 
 4. Ask Assistant to try a step on a specific PR. Trials never advance the workflow or publish results. Commands run repository code on the connected computer. Use trusted repositories only.
-5. Enable monitoring in Projects. The first successful scan records current PR commits without launching jobs. The same applies after monitoring resumes. New commits trigger the saved workflow.
-6. Keep publication off during testing. Only one installation should publish to a repository. Publishing requires the GitHub App or a separate GitHub write token, and explicit permission. With publication on, every coding step can write to the repository, and reviews appear on GitHub as soon as the agent posts them. The first result of a step with new settings still waits for you before the workflow goes on. It does not hold back what the agent already published. A report in a Slack thread is held.
+5. Automation is on by default. It starts when the first workflow of a project is saved. The first successful scan records current PR commits without launching jobs. The same applies after automation resumes. New commits trigger the saved workflow. To save a workflow without starting it, choose **Manual** under **New commits** in Projects before, or ask Assistant to keep the project manual. You stop and start automation in the same place.
+6. Once automation is on, every coding step can write to the repository, and reviews appear on GitHub as soon as the agent posts them. To test with trials first, keep the project manual, because a trial never writes to GitHub. Writing requires the GitHub App or a separate GitHub write token. Only one installation should run automation for a repository. The first result of a step with new settings still waits for you before the workflow goes on. It does not hold back what the agent already published. A report in a Slack thread is held.
+
+   Earlier versions had a separate switch for publication. An update turns automation off in every project that ran with publication off, so that nothing starts to write by itself. Start automation there again when the agents may write. An update never starts automation: a project that already has a workflow keeps its setting.
 
 ### GitHub App
 
@@ -134,7 +136,7 @@ recovery="$(mktemp -d "$HOME/mergeyard-recovery.XXXXXX")" &&
   MERGEYARD_HOME="$recovery" "$engine" diagnose
 ```
 
-Use `MERGEYARD_HOME="$recovery"` when starting the restored engine and pairing. A restored instance needs fresh pairing, connected computers and connection settings. Monitoring, publication and Slack channels start disabled. Re-enabling monitoring starts a fresh scan. Review changes made during the outage separately. Incomplete runs are stopped. Review uncertain effects against GitHub or Slack before resuming automation. Ensure the original installation has stopped publishing for those projects. Keep the original data directory until recovery is verified.
+Use `MERGEYARD_HOME="$recovery"` when starting the restored engine and pairing. A restored instance needs fresh pairing, connected computers and connection settings. Automation and Slack channels start disabled. Starting automation again starts a fresh scan. Review changes made during the outage separately. Incomplete runs are stopped. Review uncertain effects against GitHub or Slack before resuming automation. Ensure the original installation has stopped publishing for those projects. Keep the original data directory until recovery is verified.
 
 ## Build and verification
 

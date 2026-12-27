@@ -32,7 +32,6 @@ UPDATE runs SET state='Superseded',updated=unixepoch(),
 DELETE FROM problems WHERE code IN ('subscription-claude','subscription-codex');
 DROP TABLE personal_runs;
 UPDATE devices SET revoked=unixepoch() WHERE revoked IS NULL;
-UPDATE projects SET publish=0;
 UPDATE policies SET enabled=0, seeded=0, version=version+1;
 -- Re-enabling a policy recreates the window at that moment.
 DELETE FROM merge_watch;
