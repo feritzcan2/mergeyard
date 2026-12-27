@@ -64,10 +64,11 @@ Ask Assistant to prepare the project, or choose **Prepare environment** in the p
 
 ## First project
 
-Without a project, MergeYard opens the setup wizard. **Projects → Add project** opens it again for each further one. It has two steps:
+Without a project, MergeYard opens the setup wizard. **Projects → Add project** opens it again for each further one. It has three steps:
 
 - **Project**: enter a name and choose a GitHub repository. GitHub can be connected here to choose from your own repositories, with a GitHub App or a read-only token. Without either, enter a public repository.
 - **Computer**: connect the computer that runs the project's work, or do it later.
+- **Agent**: choose the model and reasoning of the default agent. Every project shares it, so later projects do not ask again. Agents, Assistant and Slack use it. Change it under **Agents → Change default**, or give a single agent its own model and reasoning there. A change applies to the next conversation.
 
 Then set up the rest:
 

@@ -1,5 +1,10 @@
 use super::*;
-use crate::{computers::Tools, review::read, runner::desk::Question, workflow::requests};
+use crate::{
+    computers::Tools,
+    review::read,
+    runner::{Record, desk::Question},
+    workflow::requests,
+};
 use std::collections::HashSet;
 
 /// Where a request is discussed.
@@ -76,7 +81,13 @@ const THREAD: &str = "This Slack thread is too long for the agent. Start a new t
 const SILENT: &str = "The agent finished without a reply. Choose Retry agent in Requests, or simplify the channel’s instructions in Slack settings.";
 /// How long the agent may work on one reply.
 const TIME: u64 = 1800;
-const RULES: &str = include_str!("agent.txt");
+/// What the agent is told besides the thread.
+pub(super) fn system(instructions: &str) -> String {
+    format!(
+        "{}\nThe channel owner's instructions:\n{instructions}",
+        include_str!("agent.txt")
+    )
+}
 
 enum Stop {
     /// The computer is not there. The request goes on when it is back.
@@ -122,7 +133,12 @@ async fn compose(db: &Store, r: &Request, messages: Vec<Value>) -> Result<Reply,
             "kind":{"type":"string","enum":["question","definition"]},
             "text":{"type":"string","description":"Plain text, 1 to 2500 characters."}}}
     }]));
-    let system = format!("{RULES}\nThe channel owner's instructions:\n{}", r.prompt);
+    let system = system(&r.prompt);
+    let record = Record::Request {
+        id: r.id,
+        revision: r.revision,
+    };
+    db.clear_activity(record).map_err(Stop::Failed)?;
     let work = desk.ask(Question {
         repo: &r.repo,
         code: code(db, r).map_err(storage)?,
@@ -132,6 +148,7 @@ async fn compose(db: &Store, r: &Request, messages: Vec<Value>) -> Result<Reply,
         ),
         seconds: TIME,
         tools: tools.token(),
+        record: Some((db, record)),
     });
     let mut work = std::pin::pin!(work);
     let mut reply = None;

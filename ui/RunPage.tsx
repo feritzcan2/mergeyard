@@ -3,7 +3,7 @@ import type { Run, Snapshot } from "./app";
 import { Activity, Changes } from "./Changes";
 import { Markdown } from "./Markdown";
 import { Branch, RunBrief, useBrief } from "./RunBrief";
-import { Mark, RunChain, mark, subject } from "./RunChain";
+import { Mark, RunChain, mark, stateText, subject } from "./RunChain";
 import { TrialReview } from "./TrialReview";
 import "./run-page.css";
 
@@ -320,7 +320,7 @@ export function RunPage({
           <div className="runHead">
             <p className="runState">
               <Mark kind={mark(run)} />
-              {run.state}
+              {stateText(run.state)}
               {run.answer !== null && (
                 <span className="runAnswer">
                   Answer: {run.answer ? "Yes" : "No"}

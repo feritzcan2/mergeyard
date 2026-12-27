@@ -1,5 +1,5 @@
 import { useMemo } from "react";
-import { stage, type Request } from "./RequestLane";
+import { requestText, stage, type Request } from "./RequestLane";
 import { plain, slackNames, type Intake } from "./Requests";
 import { Mark, mark, outcome, subject } from "./RunChain";
 import "./run-list.css";
@@ -32,6 +32,7 @@ type Props = {
   requests?: Request[];
   links?: Intake["links"];
   names?: Intake["names"];
+  problems: { repo: string; code: string }[];
   openRequest: (id: number) => void;
 };
 const marks = {
@@ -55,6 +56,7 @@ export function RunList({
   requests = [],
   links = [],
   names,
+  problems,
   openRequest,
 }: Props) {
   // The agent of a step is known only for the workflow version still saved.
@@ -133,7 +135,9 @@ export function RunList({
                   <span className="runWhere">
                     {r.repo} {subject(-r.id)} · {agents.get(r.repo) ?? "Define"}
                   </span>
-                  <span className={"runResult " + r.state}>{r.state}</span>
+                  <span className={"runResult " + r.state}>
+                    {requestText(r, links, problems)}
+                  </span>
                   <span className="runKind">Slack</span>
                 </button>
               );

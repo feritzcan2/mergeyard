@@ -270,6 +270,10 @@ where
             "/api/v1/slack/requests/{id}/retry",
             post(slack::replies::retry),
         )
+        .route(
+            "/api/v1/slack/requests/{id}",
+            get(slack::conversation::show),
+        )
         .route("/api/v1/slack/contacts", post(slack::notify::link))
         .route("/api/v1/slack/links", post(slack::link))
         .route("/api/v1/slack/links/remove", post(slack::unlink))
@@ -330,6 +334,7 @@ where
         .route("/api/v1/changes/apply", post(changes::apply))
         .route("/api/v1/changes/discard", post(changes::discard))
         .route("/api/v1/agents", post(agents::save))
+        .route("/api/v1/agents/default", post(agents::save_default))
         .route("/api/v1/profiles", post(workflow::profile))
         .route("/api/v1/assignments", post(assignments::create))
         .route("/api/v1/trials", post(api::trial))

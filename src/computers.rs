@@ -43,6 +43,8 @@ pub struct Reply {
 #[derive(Clone, Debug, Deserialize, Serialize)]
 pub struct Turn {
     pub model: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub effort: Option<crate::agents::Effort>,
     pub system: String,
     pub prompt: String,
     pub session: String,

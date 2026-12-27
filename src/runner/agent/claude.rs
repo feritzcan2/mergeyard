@@ -1,7 +1,8 @@
 //! One conversation with the Claude Code installed on the job's computer. It
 //! has all of its own tools and the sign-in of that computer's user.
-use super::cut;
+use super::{Record, cut};
 use crate::{
+    agents::Runtime,
     computers::{Op, Reply, Turn, folder},
     runner::Task,
     store::Store,
@@ -12,9 +13,11 @@ use std::{
     time::{Duration, Instant},
 };
 
-struct Log<'a> {
+/// Records what Claude Code reports while it works.
+pub(in crate::runner) struct Log<'a> {
     db: &'a Store,
-    run: i64,
+    of: Record,
+    /// The folder it works in.
     key: &'a str,
     commands: u32,
     calls: HashMap<String, i64>,
@@ -22,8 +25,20 @@ struct Log<'a> {
     used: u64,
     result: Option<Value>,
 }
-impl Log<'_> {
-    fn line(&mut self, line: &str) -> Result<(), String> {
+impl<'a> Log<'a> {
+    pub fn new(db: &'a Store, of: Record, key: &'a str) -> Self {
+        Self {
+            db,
+            of,
+            key,
+            commands: 0,
+            calls: HashMap::new(),
+            limit: None,
+            used: 0,
+            result: None,
+        }
+    }
+    pub fn line(&mut self, line: &str) -> Result<(), String> {
         let Ok(event) = serde_json::from_str::<Value>(line) else {
             return Ok(());
         };
@@ -35,8 +50,8 @@ impl Log<'_> {
                         "text" => {
                             let text = part["text"].as_str().unwrap_or_default().trim();
                             if !text.is_empty() {
-                                let row = self.db.log_start(self.run, "note", text)?;
-                                self.db.log_end(row, "", true)?;
+                                let row = self.db.log_start(self.of, "note", text)?;
+                                self.db.log_end(self.of, row, "", true)?;
                             }
                         }
                         "tool_use" => self.started(part)?,
@@ -51,7 +66,7 @@ impl Log<'_> {
                         && let Some(row) = self.calls.remove(id)
                     {
                         let ok = part["is_error"] != true;
-                        self.db.log_end(row, &text(&part["content"]), ok)?;
+                        self.db.log_end(self.of, row, &text(&part["content"]), ok)?;
                     }
                 }
             }
@@ -76,11 +91,11 @@ impl Log<'_> {
         let name = part["name"].as_str().unwrap_or("Tool");
         let (kind, title) = if let ("Bash", Some(command)) = (name, input["command"].as_str()) {
             self.commands += 1;
-            self.db.progress(
-                self.run,
+            if let Record::Run(run) = self.of {
                 // Everyone can see this line. The command itself is for administrators.
-                &format!("Agent · command {}", self.commands),
-            )?;
+                self.db
+                    .progress(run, &format!("Agent · command {}", self.commands))?;
+            }
             ("command", command.to_owned())
         } else {
             let detail = [
@@ -98,9 +113,10 @@ impl Log<'_> {
             let detail = detail
                 .split_once(&home)
                 .map_or(detail, |(_, inside)| inside);
+            let name = name.strip_prefix("mcp__mergeyard__").unwrap_or(name);
             ("tool", format!("{name} {detail}"))
         };
-        let row = self.db.log_start(self.run, kind, title.trim())?;
+        let row = self.db.log_start(self.of, kind, title.trim())?;
         if let Some(id) = part["id"].as_str() {
             self.calls.insert(id.into(), row);
         }
@@ -170,7 +186,7 @@ pub(in crate::runner) fn closing(
 pub(in crate::runner) struct Talk<'a> {
     db: &'a Store,
     task: &'a Task,
-    model: String,
+    runtime: Runtime,
     system: String,
     /// The most model tokens this conversation may use.
     limit: Option<u64>,
@@ -184,7 +200,7 @@ impl<'a> Talk<'a> {
     pub fn new(
         db: &'a Store,
         task: &'a Task,
-        model: String,
+        runtime: Runtime,
         system: String,
         limit: Option<u64>,
         time: Duration,
@@ -192,7 +208,7 @@ impl<'a> Talk<'a> {
         Self {
             db,
             task,
-            model,
+            runtime,
             system,
             limit,
             end: Instant::now() + time,
@@ -213,17 +229,14 @@ impl<'a> Talk<'a> {
         self.db
             .progress(id, &format!("Claude Code is working on {}", self.task.name))?;
         let mut log = Log {
-            db: self.db,
-            run: id,
-            key: &self.task.key,
             commands: self.commands,
-            calls: HashMap::new(),
             limit: self.limit,
             used: self.used,
-            result: None,
+            ..Log::new(self.db, Record::Run(id), &self.task.key)
         };
         let turn = Turn {
-            model: self.model.clone(),
+            model: self.runtime.model.clone(),
+            effort: self.runtime.effort,
             system: self.system.clone(),
             prompt: prompt.into(),
             session: self.session.clone(),

@@ -109,7 +109,7 @@ test("Templates — start an agent, a saved step and a workflow, edit them and s
   assert.equal(await button("Save workflow").isDisabled(), true);
   await page
     .getByLabel("Agent for Code review")
-    .selectOption({ label: "Our reviewer · Claude Code · opus" });
+    .selectOption({ label: "Our reviewer · Claude Code · Opus" });
   await page
     .getByLabel("Agent for QA check")
     .selectOption({ label: "New agent · QA tester…" });
@@ -168,7 +168,7 @@ test("Templates — start an agent, a saved step and a workflow, edit them and s
   await button("Create agent").click();
   await page
     .getByLabel("Agent for Code review")
-    .selectOption({ label: "Our reviewer · Claude Code · opus" });
+    .selectOption({ label: "Our reviewer · Claude Code · Opus" });
   await page.screenshot({ path: "target/templates-slack.png" });
   await button("Save workflow").click();
   await page

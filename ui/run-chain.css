@@ -148,7 +148,7 @@
 }
 .runChain .rcRow [data-result="No"],
 .runChain .rcRow [data-result="Blocked"],
-.runChain .rcRow [data-result="Trial ready"],
+.runChain .rcRow [data-result="Needs your review"],
 .runChain .rcRow [data-result="Awaiting approval"] {
   color: var(--warn);
 }

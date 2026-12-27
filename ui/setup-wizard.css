@@ -68,7 +68,7 @@
   display: grid;
   gap: 5px;
 }
-.setup form:not(.connForm) input:not([type="radio"]) {
+.setup form:not(.connForm) :is(select, input:not([type="radio"])) {
   width: 100%;
   min-width: 0;
   margin: 0;

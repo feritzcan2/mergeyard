@@ -1,4 +1,6 @@
 import { count } from "./ServerConnections";
+import { requestText } from "./RequestLane";
+import { stateText } from "./RunChain";
 import { Empty } from "./Shell";
 
 export type Link = {
@@ -164,7 +166,8 @@ export function Requests({
                     <>
                       {" · "}
                       <button onClick={() => openRun(last.id)}>
-                        Run #{last.id} · {last.label || "Step"} · {last.state}
+                        Run #{last.id} · {last.label || "Step"} ·{" "}
+                        {stateText(last.state)}
                       </button>
                     </>
                   )}
@@ -172,7 +175,7 @@ export function Requests({
               )}
               {problem && <p>{problem.detail}</p>}
             </div>
-            <span>{r.state}</span>
+            <span>{requestText(r, links, problems)}</span>
             {r.state === "Missing" && (
               <button
                 disabled={busy}

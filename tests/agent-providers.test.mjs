@@ -123,3 +123,30 @@ test("Assistant builds review, fix, test and push after correcting a refused pla
   assert.equal(steps[3].pushToBranch, true);
   assert.equal(api.sql("SELECT count(*) FROM preparations"), "1");
 });
+
+test("The default agent fills in what an agent and Assistant do not choose", async (t) => {
+  const api = await assistantServer(t);
+  const choose = (body, status = 204) =>
+    api.call("agents/default", body, status);
+  assert.deepEqual((await api.snapshot()).defaultAgent, []);
+  for (const model of ["", "--bad", "a b"]) await choose({ model }, 400);
+  await choose({ model: "opus", effort: "huge" }, 422);
+  await choose({ model: "opus", token: "x" }, 422);
+  await choose({ model: "opus", effort: "high" });
+  assert.deepEqual((await api.snapshot()).defaultAgent, [
+    { model: "opus", effort: "high" },
+  ]);
+  await api.call("projects", { repo });
+  const turn = async (message) => {
+    api.responses.set(message, { reply: "Hello", actions: [] });
+    await api.ask(repo, message);
+    const { model, effort } = api.computer.ops
+      .filter((o) => o.op === "claude")
+      .at(-1).turn;
+    return { model, effort };
+  };
+  assert.deepEqual(await turn("One"), { model: "opus", effort: "high" });
+  // The next conversation uses a new choice.
+  await choose({ model: "default" });
+  assert.deepEqual(await turn("Two"), { model: "default", effort: undefined });
+});

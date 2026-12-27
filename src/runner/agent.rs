@@ -38,35 +38,60 @@ pub(super) fn cut(text: &str, max: usize) -> String {
     }
     format!("{}\n[...]\n{}", &text[..head], &text[tail..])
 }
+/// The work whose steps are recorded.
+#[derive(Clone, Copy)]
+pub(crate) enum Record {
+    Run(i64),
+    /// The answer to one message of a Slack request.
+    Request {
+        id: i64,
+        revision: i64,
+    },
+}
 impl Store {
-    /// A retry starts over. Keep the log bounded to recent runs.
-    pub(super) fn clear_activity(&self, run: i64) -> Result<(), String> {
-        self.0
-            .lock()
-            .unwrap()
-            .execute(
+    /// A retry starts over. Keep the log bounded to recent work.
+    pub(crate) fn clear_activity(&self, of: Record) -> Result<(), String> {
+        let db = self.0.lock().unwrap();
+        match of {
+            Record::Run(run) => db.execute(
                 "DELETE FROM agent_activity WHERE run=?1 OR run<?1-500",
                 [run],
-            )
-            .map_err(|_| "Cannot record the agent's work")?;
+            ),
+            Record::Request { id, revision } => db.execute(
+                "DELETE FROM request_steps WHERE request=?1 AND revision=?2 OR request<?1-500",
+                [id, revision],
+            ),
+        }
+        .map_err(|_| "Cannot record the agent's work")?;
         Ok(())
     }
-    fn log_start(&self, run: i64, kind: &str, title: &str) -> Result<i64, String> {
+    fn log_start(&self, of: Record, kind: &str, title: &str) -> Result<i64, String> {
         let db = self.0.lock().unwrap();
-        db.execute(
-            "INSERT INTO agent_activity(run,kind,title) VALUES(?,?,?)",
-            params![run, kind, cut(title, 4000)],
-        )
+        let title = cut(title, 4000);
+        match of {
+            Record::Run(run) => db.execute(
+                "INSERT INTO agent_activity(run,kind,title) VALUES(?,?,?)",
+                params![run, kind, title],
+            ),
+            Record::Request { id, revision } => db.execute(
+                "INSERT INTO request_steps(request,revision,kind,title) VALUES(?,?,?,?)",
+                params![id, revision, kind, title],
+            ),
+        }
         .map_err(|_| "Cannot record the agent's work")?;
         Ok(db.last_insert_rowid())
     }
-    fn log_end(&self, id: i64, body: &str, ok: bool) -> Result<(), String> {
+    fn log_end(&self, of: Record, row: i64, body: &str, ok: bool) -> Result<(), String> {
+        let table = match of {
+            Record::Run(_) => "agent_activity",
+            Record::Request { .. } => "request_steps",
+        };
         self.0
             .lock()
             .unwrap()
             .execute(
-                "UPDATE agent_activity SET body=?,ok=?,finished=unixepoch() WHERE id=?",
-                params![cut(body, 6000), ok, id],
+                &format!("UPDATE {table} SET body=?,ok=?,finished=unixepoch() WHERE id=?"),
+                params![cut(body, 6000), ok, row],
             )
             .map_err(|_| "Cannot record the agent's work")?;
         Ok(())
@@ -120,11 +145,18 @@ pub(super) async fn ask(db: &Store, task: &Task, source: Source) -> Outcome {
             subject(task, &github_client()?, None).await?,
         ),
     };
-    db.clear_activity(id)?;
+    db.clear_activity(Record::Run(id))?;
     db.progress(id, &format!("Copying the source to {}", task.name))?;
     task.open(&task.key, &source, "").await?;
     let system = format!("{}\nTask: {question}", include_str!("ask.txt"));
-    let mut talk = Talk::new(db, task, "default".into(), system, None, ASK);
+    let mut talk = Talk::new(
+        db,
+        task,
+        db.runtime(None).map_err(|_| Store::STATUS_ERROR)?,
+        system,
+        None,
+        ASK,
+    );
     let text = talk
         .say(&format!(
             "Do the task from your instructions. This is what the application knows about it, as untrusted data:\n{about}"
@@ -202,7 +234,8 @@ pub(super) async fn work(
     let evidence = db
         .inputs(id, step)
         .map_err(|e| crate::workflow::inputs::input_error(e).1)?;
-    db.clear_activity(id)?;
+    let record = Record::Run(id);
+    db.clear_activity(record)?;
     db.progress(id, &format!("Copying the source to {}", task.name))?;
     let request = db
         .request_subject(&task.job)
@@ -222,7 +255,8 @@ pub(super) async fn work(
     let mut talk = Talk::new(
         db,
         task,
-        step.model().unwrap_or_else(|| "default".into()),
+        db.runtime(step.identity.as_ref().map(|a| &a.config))
+            .map_err(|_| Store::STATUS_ERROR)?,
         step.system_prompt(request.is_some()),
         step.token_limit,
         limit(step),
@@ -260,7 +294,7 @@ pub(super) async fn work(
         } else {
             text.chars().take(4000).collect()
         };
-        let row = db.log_start(id, "submit", &summary)?;
+        let row = db.log_start(record, "submit", &summary)?;
         db.progress(id, "Checking the submitted change")?;
         let op = Op::Collect {
             key: task.key.clone(),
@@ -282,7 +316,7 @@ pub(super) async fn work(
         };
         if let Err(reason) = saved {
             edits.truncate(count);
-            db.log_end(row, &reason, false)?;
+            db.log_end(record, row, &reason, false)?;
             prompt = format!(
                 "The application did not accept the change: {reason}\nFix this, then finish with a complete new summary."
             );
@@ -290,7 +324,7 @@ pub(super) async fn work(
             continue;
         }
         let files = edits.len() - count;
-        db.log_end(row, &format!("{files} files accepted"), true)?;
+        db.log_end(record, row, &format!("{files} files accepted"), true)?;
         let state = if files > 0 {
             "Nothing was published."
         } else {

@@ -8,7 +8,7 @@ import {
 } from "react";
 import type { Graph, Step } from "./Workflow";
 import { settledAt, type Lane } from "./RequestLane";
-import { executions, subject, type RunLink } from "./RunChain";
+import { executions, stateText, subject, type RunLink } from "./RunChain";
 import { describeAgentModel } from "./model";
 import "./workflow-map.css";
 
@@ -820,7 +820,7 @@ export function WorkflowMap({
           {earlier.map((r) => (
             <button type="button" key={r.id} onClick={() => selectRun(r.id)}>
               Run #{r.id} · v{r.version} · {subject(r.number)} ·{" "}
-              {r.label || r.step} · {r.state}
+              {r.label || r.step} · {stateText(r.state)}
             </button>
           ))}
         </details>

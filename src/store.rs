@@ -116,6 +116,8 @@ impl Store {
             created INTEGER NOT NULL DEFAULT(unixepoch()),UNIQUE(run,kind));
           CREATE INDEX IF NOT EXISTS request_runs ON runs(number) WHERE number<0;
           CREATE TABLE IF NOT EXISTS request_activity(request INTEGER PRIMARY KEY REFERENCES requests,touched INTEGER DEFAULT(unixepoch()));
+          CREATE TABLE IF NOT EXISTS request_steps(id INTEGER PRIMARY KEY,request INTEGER NOT NULL REFERENCES requests,revision INTEGER NOT NULL,kind TEXT NOT NULL,title TEXT NOT NULL,body TEXT,ok INTEGER,created INTEGER NOT NULL DEFAULT(unixepoch()),finished INTEGER);
+          CREATE INDEX IF NOT EXISTS request_step_turns ON request_steps(request,revision);
           CREATE TABLE IF NOT EXISTS request_retries(request INTEGER REFERENCES requests,revision INTEGER,device TEXT,resend INTEGER,created INTEGER DEFAULT(unixepoch()));
           CREATE TABLE IF NOT EXISTS responders(team TEXT,channel TEXT,after_id INTEGER,PRIMARY KEY(team,channel));
           CREATE TABLE IF NOT EXISTS replies(request INTEGER REFERENCES requests,revision INTEGER,kind TEXT,body TEXT,marker TEXT UNIQUE,delivery TEXT,ts TEXT,actor TEXT,decision TEXT,sender TEXT,refresh INTEGER DEFAULT 0,PRIMARY KEY(request,revision));
@@ -208,6 +210,7 @@ impl Store {
         db.execute_batch(crate::runner::environment::TABLES)?;
         db.execute_batch(crate::runner::TABLES)?;
         db.execute_batch(crate::computers::TABLES)?;
+        db.execute_batch(crate::agents::TABLES)?;
         crate::api::updates::install(&db)?;
         // Older MergeYard installations tracked just one branch per repository.
         // Preserve the exact cursor, without rereading history on first startup.

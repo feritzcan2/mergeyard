@@ -62,7 +62,7 @@ async function setup(t, { plans = {}, fork = false } = {}) {
           .map((p) => p.text ?? [p.content].flat().map((c) => c?.text ?? c))
           .flat()
           .join("\n");
-        const next = plans[n][turn](last, JSON.stringify(body.system));
+        const next = plans[n][turn](last, JSON.stringify(body.system), body);
         const reply = typeof next === "string" ? text(next) : next;
         return sse(
           res,
@@ -187,6 +187,7 @@ async function setup(t, { plans = {}, fork = false } = {}) {
   const invite = async () => (await post("computers/invite", {}, 200)).code;
 
   await post("projects/setup", { name: "Repo", repo: "org/repo" });
+  await post("agents/default", { model: "sonnet", effort: "low" });
   await post("agents", {
     version: 0,
     name: "Developer",
@@ -281,8 +282,11 @@ test(
   async (t) => {
     const plans = {
       1: [
-        (last, system) => {
+        (last, system, body) => {
           assert.match(system, /Task: Fix it/);
+          // The agent's own model with the effort of the default agent.
+          assert.match(body.model, /opus/);
+          assert.equal(body.output_config.effort, "low");
           return bash(
             'pwd; cat price.txt; echo "token=$GITHUB_TOKEN"; env | grep -c ^MERGEYARD_FIXTURE; git log --oneline | wc -l',
           );

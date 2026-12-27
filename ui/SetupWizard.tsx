@@ -1,6 +1,8 @@
 import { useEffect, useId, useRef, useState } from "react";
 import type { Snapshot } from "./app";
 import { computerOf, ConnectComputer, isOnline } from "./Computers";
+import { DefaultAgentFields, readModel } from "./DefaultAgent";
+import { describeAgentModel } from "./model";
 import { repositorySlug } from "./repository";
 import { githubService } from "./GitHub";
 import { ConnectionRow, serverServices } from "./ServerConnections";
@@ -15,9 +17,9 @@ type Send = (
   failed?: (reason: string) => void,
 ) => Promise<void>;
 
-const steps = ["Project", "Computer"];
+const steps = ["Project", "Computer", "Agent"];
 const GITHUB = "MERGEYARD_GITHUB_TOKEN";
-/** Adds a project: its name and repository, then the computer it runs on. */
+/** Adds a project: its name and repository, the computer it runs on, then its agent. */
 export function SetupWizard({
   snapshot,
   repo: saved,
@@ -30,7 +32,7 @@ export function SetupWizard({
   open,
 }: {
   snapshot: Snapshot;
-  /** The project once it exists. Only its computer is left then. */
+  /** The project once it exists. Its computer and agent are left then. */
   repo?: string;
   busy: boolean;
   send: Send;
@@ -45,22 +47,32 @@ export function SetupWizard({
   const connections = snapshot.connections ?? [];
   const has = (key: string) =>
     connections.some((c) => c.key === key && c.configured);
-  const step = saved ? 1 : 0;
   const [name, setName] = useState("");
   const [repo, setRepo] = useState("");
   const [error, setError] = useState("");
+  const [later, setLater] = useState(false);
+  const [change, setChange] = useState(false);
   const heading = useRef<HTMLHeadingElement>(null);
+
+  const project = projects.find((p) => p.repo === saved);
+  const computers = snapshot.computers ?? [];
+  const computer = computerOf(snapshot, project?.computer);
+  const ready = !!computer && isOnline(snapshot, computer.id);
+  // Every project shares the default agent, so only the first setup asks.
+  const agent = snapshot.defaultAgent?.[0];
+  const step = !saved
+    ? 0
+    : !ready && !later
+      ? 1
+      : !agent || change || !ready
+        ? 2
+        : 3;
   const shown = useRef(step);
   useEffect(() => {
     if (shown.current === step) return;
     shown.current = step;
     heading.current?.focus();
   }, [step]);
-
-  const project = projects.find((p) => p.repo === saved);
-  const computers = snapshot.computers ?? [];
-  const computer = computerOf(snapshot, project?.computer);
-  const ready = !!computer && isOnline(snapshot, computer.id);
   // An app that is not installed yet still needs its row on this page.
   const installed = snapshot.connectionChecks?.app?.state === "ok";
 
@@ -92,7 +104,7 @@ export function SetupWizard({
     <section className="setup" aria-label="Project setup">
       <ol className="setupSteps">
         {steps.map((label, i) => {
-          const done = i < step || (i === 1 && ready);
+          const done = i === 1 ? ready : i < step;
           return (
             <li
               key={label}
@@ -154,13 +166,9 @@ export function SetupWizard({
       {step === 1 && saved && (
         <>
           <h1 ref={heading} tabIndex={-1}>
-            {ready ? title + " is ready" : "Connect a computer"}
+            Connect a computer
           </h1>
-          {ready ? (
-            <p>
-              Agents, commands and tests of this project run on {computer.name}.
-            </p>
-          ) : computers.length ? (
+          {computers.length ? (
             <>
               <p>
                 {computer
@@ -204,6 +212,52 @@ export function SetupWizard({
         </>
       )}
 
+      {step === 2 && saved && (
+        <>
+          <h1 ref={heading} tabIndex={-1}>
+            Choose the default agent
+          </h1>
+          <p>
+            It does the work of this project with the Claude sign-in of its
+            computer.
+          </p>
+          <form
+            id={id}
+            onSubmit={(e) => {
+              e.preventDefault();
+              setError("");
+              void send(
+                "agents/default",
+                readModel(e.currentTarget),
+                () => {
+                  setChange(false);
+                  if (!ready) open(saved);
+                },
+                undefined,
+                setError,
+              );
+            }}
+          >
+            <DefaultAgentFields saved={agent} />
+          </form>
+        </>
+      )}
+
+      {step === 3 && computer && agent && (
+        <>
+          <h1 ref={heading} tabIndex={-1}>
+            {title} is ready
+          </h1>
+          <p>Agents, commands and tests of this project run there.</p>
+          <dl>
+            <dt>Computer</dt>
+            <dd>{computer.name}</dd>
+            <dt>Default agent</dt>
+            <dd>{describeAgentModel(agent)}</dd>
+          </dl>
+        </>
+      )}
+
       {error && <p role="alert">{error}</p>}
       <div className="setupButtons">
         {cancel && !saved && (
@@ -211,17 +265,29 @@ export function SetupWizard({
             Cancel
           </button>
         )}
-        {saved ? (
-          <button
-            className={ready ? "primary" : undefined}
-            onClick={() => open(saved)}
-          >
-            {ready ? "Open project" : "Do this later"}
+        {step === 1 && saved && (
+          <button onClick={() => (agent ? open(saved) : setLater(true))}>
+            Do this later
+          </button>
+        )}
+        {step === 2 && change && (
+          <button disabled={busy} onClick={() => setChange(false)}>
+            Cancel
+          </button>
+        )}
+        {step === 3 && (
+          <button onClick={() => setChange(true)}>Change agent</button>
+        )}
+        {step === 3 && saved ? (
+          <button className="primary" onClick={() => open(saved)}>
+            Open project
           </button>
         ) : (
-          <button className="primary" form={id} disabled={busy}>
-            Create project
-          </button>
+          step !== 1 && (
+            <button className="primary" form={id} disabled={busy}>
+              {step === 0 ? "Create project" : "Save agent"}
+            </button>
+          )
         )}
       </div>
     </section>

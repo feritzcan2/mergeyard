@@ -28,13 +28,91 @@ impl Provider {
     }
 }
 
+/// How much the model thinks. Claude Code takes the same names.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Deserialize, Serialize)]
+#[serde(rename_all = "lowercase")]
+pub enum Effort {
+    Low,
+    Medium,
+    High,
+    Xhigh,
+    Max,
+}
+impl Effort {
+    pub fn name(self) -> &'static str {
+        match self {
+            Self::Low => "low",
+            Self::Medium => "medium",
+            Self::High => "high",
+            Self::Xhigh => "xhigh",
+            Self::Max => "max",
+        }
+    }
+}
+
+/// The model and effort of one conversation. The model "default" and no
+/// effort leave the choice to Claude Code.
+#[derive(Clone, Debug, Deserialize, Serialize)]
+#[serde(deny_unknown_fields)]
+pub struct Runtime {
+    pub model: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub effort: Option<Effort>,
+}
+pub(crate) const TABLES: &str = "CREATE TABLE IF NOT EXISTS default_agent(id INTEGER PRIMARY KEY CHECK(id=1),body TEXT NOT NULL);";
+
+impl crate::store::Store {
+    /// What an agent chose itself, and the default agent for the rest. All
+    /// work without an agent of its own uses the default agent.
+    pub(crate) fn runtime(&self, own: Option<&Agent>) -> rusqlite::Result<Runtime> {
+        let saved = self
+            .0
+            .lock()
+            .unwrap()
+            .query_row("SELECT body FROM default_agent", [], |r| {
+                r.get::<_, String>(0)
+            })
+            .optional()?;
+        let mut runtime = match saved {
+            Some(body) => serde_json::from_str(&body).map_err(|_| rusqlite::Error::InvalidQuery)?,
+            None => Runtime {
+                model: "default".into(),
+                effort: None,
+            },
+        };
+        if let Some(own) = own {
+            if own.model != "default" {
+                runtime.model = own.model.clone();
+            }
+            runtime.effort = own.effort.or(runtime.effort);
+        }
+        Ok(runtime)
+    }
+}
+pub async fn save_default(
+    State(app): State<App>,
+    Json(input): Json<Runtime>,
+) -> changes::Result<StatusCode> {
+    if !valid_model(&input.model) {
+        return Err(Problem::invalid("Enter a valid model ID."));
+    }
+    app.db.0.lock().unwrap().execute(
+        "INSERT INTO default_agent VALUES(1,?) ON CONFLICT(id) DO UPDATE SET body=excluded.body",
+        [serde_json::to_string(&input).unwrap()],
+    )?;
+    Ok(StatusCode::NO_CONTENT)
+}
+
 /// An AI identity. No task, credentials, routing or publication authority.
 #[derive(Clone, Debug, Deserialize, Serialize)]
 #[serde(deny_unknown_fields, rename_all = "camelCase")]
 pub struct Agent {
     #[serde(default)]
     pub provider: Provider,
+    /// "default" follows the default agent, and so does a missing effort.
     pub model: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub effort: Option<Effort>,
     pub expertise: String,
     // Empty grants read-only access. Directories include the trailing separator.
     pub draft_paths: Vec<String>,
@@ -53,17 +131,20 @@ pub(crate) fn valid_paths(dirs: &[String]) -> bool {
         })
 }
 
+// It becomes a program argument, so it never starts with a dash.
+fn valid_model(model: &str) -> bool {
+    model
+        .as_bytes()
+        .first()
+        .is_some_and(u8::is_ascii_alphanumeric)
+        && model.len() <= 128
+        && model
+            .bytes()
+            .all(|b| b.is_ascii_alphanumeric() || b"._:-".contains(&b))
+}
 impl Agent {
     fn valid(&self) -> bool {
-        self.model
-            .as_bytes()
-            .first()
-            .is_some_and(u8::is_ascii_alphanumeric)
-            && self.model.len() <= 128
-            && self
-                .model
-                .bytes()
-                .all(|b| b.is_ascii_alphanumeric() || b"._:-".contains(&b))
+        valid_model(&self.model)
             && !self.expertise.trim().is_empty()
             && self.expertise.len() <= 8000
             && !self.expertise.contains('\0')
@@ -183,6 +264,14 @@ impl Edit {
                         old.model, next.model
                     ));
                 }
+                if old.effort != next.effort {
+                    let name = |e: Option<Effort>| e.map_or("default", Effort::name);
+                    impact.warnings.push(format!(
+                        "Reasoning changes from {} to {}.",
+                        name(old.effort),
+                        name(next.effort)
+                    ));
+                }
                 let added = next
                     .draft_paths
                     .iter()
@@ -225,6 +314,33 @@ impl Edit {
 
 #[cfg(test)]
 mod tests {
+    use super::*;
+    #[test]
+    fn an_agent_overrides_only_what_it_chooses() {
+        let db =
+            crate::store::Store::init(rusqlite::Connection::open_in_memory().unwrap()).unwrap();
+        let used = |body: Option<&str>| {
+            let own = body.map(|b| serde_json::from_str::<Agent>(b).unwrap());
+            let r = db.runtime(own.as_ref()).unwrap();
+            (r.model, r.effort)
+        };
+        assert_eq!(used(None), ("default".into(), None));
+        db.0.lock()
+            .unwrap()
+            .execute(
+                r#"INSERT INTO default_agent VALUES(1,'{"model":"opus","effort":"high"}')"#,
+                [],
+            )
+            .unwrap();
+        assert_eq!(used(None), ("opus".into(), Some(Effort::High)));
+        // Agents saved before the effort existed follow it too.
+        let old = r#"{"model":"default","expertise":"x","draftPaths":[]}"#;
+        assert_eq!(used(Some(old)), ("opus".into(), Some(Effort::High)));
+        let model = r#"{"model":"fable","expertise":"x","draftPaths":[]}"#;
+        assert_eq!(used(Some(model)), ("fable".into(), Some(Effort::High)));
+        let effort = r#"{"model":"default","effort":"low","expertise":"x","draftPaths":[]}"#;
+        assert_eq!(used(Some(effort)), ("opus".into(), Some(Effort::Low)));
+    }
     #[test]
     fn current_permissions_override_an_older_draft() {
         let db =

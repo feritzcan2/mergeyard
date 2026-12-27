@@ -93,12 +93,52 @@ test("Setup — the first visit starts in the wizard and ends with a connected c
     program.kill();
     rmSync(home, { recursive: true, force: true });
   });
+  // The default agent is chosen once, for every project.
+  await heading("Choose the default agent").waitFor();
+  await page.locator("select[name=model]").selectOption("opus");
+  await page.locator("select[name=effort]").selectOption("xhigh");
+  await page.screenshot({ path: "target/setup-agent.png" });
+  await page.setViewportSize({ width: 390, height: 820 });
+  await fits();
+  await page.setViewportSize({ width: 1280, height: 860 });
+  await button("Save agent").click();
   await heading("Payments is ready").waitFor();
+  await page.getByText("Claude Code · Opus · Extra high reasoning").waitFor();
+  await button("Change agent").click();
+  await page.locator("select[name=model]").selectOption("fable");
+  await button("Save agent").click();
+  await page.getByText("Claude Code · Fable · Extra high reasoning").waitFor();
   await page.screenshot({ path: "target/setup-ready.png" });
   await button("Open project").click();
   await heading("Payments").waitFor();
   await page.getByText("acme/payments", { exact: true }).first().waitFor();
   await page.screenshot({ path: "target/setup-opened.png" });
+
+  // New agents follow it, and it can be changed later.
+  await button("Agents").click();
+  await button("New agent").click();
+  assert.equal(
+    await page.locator("select[name=model]").inputValue(),
+    "default",
+  );
+  await page
+    .locator("option", { hasText: "Default agent (Fable)" })
+    .waitFor({ state: "attached" });
+  await page
+    .locator("option", { hasText: "Default agent (Extra high)" })
+    .waitFor({ state: "attached" });
+  await page.getByLabel("Agent name").fill("Reviewer");
+  await page.getByLabel("Expertise").fill("Review");
+  await button("Create agent").click();
+  await page.getByText("Fable · Extra high", { exact: true }).waitFor();
+  await button("Change default").click();
+  await page.locator("select[name=effort]").selectOption("");
+  await button("Save default").click();
+  await page
+    .getByText("Claude Code · Fable", { exact: true })
+    .first()
+    .waitFor();
+  await page.screenshot({ path: "target/agents-default.png" });
 
   // Its page says what is missing there and when it is gone.
   await button("Computers").click();

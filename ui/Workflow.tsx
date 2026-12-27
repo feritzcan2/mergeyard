@@ -4,6 +4,7 @@ import { describeAgentModel, type AgentModel } from "./model";
 import { useMemo, useState, type ReactNode } from "react";
 import { settledAt, type Lane } from "./RequestLane";
 import "./workflow.css";
+import { outcome } from "./RunChain";
 import { WorkflowMap, mergeTriggers, type MapRun } from "./WorkflowMap";
 import { WorkflowTrial } from "./WorkflowTrial";
 import { WorkflowTemplates, type Library } from "./WorkflowTemplates";
@@ -256,8 +257,6 @@ export function stepFacts(
   }
   return rows;
 }
-const outcome = (run: { answer: number | null; state: string }) =>
-  run.answer === null ? run.state : run.answer ? "Yes" : "No";
 
 export function Workflow({
   project: p,

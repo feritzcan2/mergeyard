@@ -1,5 +1,12 @@
 import { useState } from "react";
-import { agentProviders, describeAgentModel, type AgentModel } from "./model";
+import { ModelFields, readModel, type DefaultAgent } from "./DefaultAgent";
+import {
+  agentProviders,
+  describeAgentModel,
+  efforts,
+  modelName,
+  type AgentModel,
+} from "./model";
 import { templates, writesCode } from "./templates";
 import "./agents.css";
 
@@ -25,6 +32,8 @@ export const describeAccess = (c: AgentConfig) =>
       : "Read only";
 export type AgentProps = {
   agents: AgentRow[];
+  /** The default agent. It fills in what an agent does not choose. */
+  fallback?: DefaultAgent;
   busy: boolean;
   send: (path: string, data: unknown, done: () => void) => void;
   runs?: AgentRun[];
@@ -82,6 +91,7 @@ export function config(a: AgentRow): AgentConfig {
 }
 export function AgentEditor({
   current,
+  fallback,
   busy,
   send,
   close,
@@ -93,9 +103,6 @@ export function AgentEditor({
   close: (name?: string) => void;
 } & Omit<AgentProps, "agents">) {
   const original = current && config(current);
-  const saved = original?.model || "default";
-  const preset = saved === "default" || saved === "opus";
-  const [model, setModel] = useState(preset ? saved : "");
   const [access, setAccess] = useState(
     original?.fullRepository
       ? "full"
@@ -114,7 +121,7 @@ export function AgentEditor({
         const read = (key: string) => String(data.get(key) || "").trim();
         const agent: AgentConfig = {
           provider: "claude",
-          model: read("model"),
+          ...readModel(e.currentTarget),
           expertise: read("expertise"),
           draftPaths: read("paths")
             .split(",")
@@ -167,32 +174,10 @@ export function AgentEditor({
           defaultValue={current?.name ?? source?.name}
         />
       </label>
-      <label>
-        Model
-        <select
-          name={model ? "model" : undefined}
-          value={model}
-          onChange={(e) => setModel(e.target.value)}
-        >
-          <option value="default">Claude Code default</option>
-          <option value="opus">Opus</option>
-          <option value="">Other model ID</option>
-        </select>
-      </label>
-      {!model && (
-        <label>
-          Model ID
-          <input
-            name="model"
-            required
-            maxLength={80}
-            autoCapitalize="off"
-            spellCheck={false}
-            pattern="[a-zA-Z0-9][a-zA-Z0-9._\-]*"
-            defaultValue={preset ? "" : saved}
-          />
-        </label>
-      )}
+      <ModelFields
+        saved={original}
+        inherit={fallback ?? { model: "default" }}
+      />
       <label>
         Expertise
         <textarea
@@ -321,7 +306,18 @@ export function Agents(props: AgentProps) {
         )}
         {props.agents.map((a) => {
           const c = config(a);
-          const model = describeAgentModel(c);
+          // What the agent will really use, with the default agent filled in.
+          const follows = !c.model || c.model === "default";
+          const used = {
+            ...c,
+            model: follows ? (props.fallback?.model ?? "default") : c.model,
+            effort: c.effort ?? props.fallback?.effort,
+          };
+          const model = describeAgentModel(used);
+          const shown =
+            [modelName(used.model), efforts[used.effort ?? ""]]
+              .filter(Boolean)
+              .join(" · ") || "—";
           const access = describeAccess(c);
           const runtime = agentProviders[c.provider ?? "claude"];
           const use = seen.get(a.name);
@@ -347,8 +343,8 @@ export function Agents(props: AgentProps) {
                 {c.provider !== "codex" && <Burst />}
                 {runtime}
               </span>
-              <span title={c.model}>
-                {!c.model || c.model === "default" ? "—" : c.model}
+              <span title={follows ? "Follows the default agent" : c.model}>
+                {shown}
               </span>
               <span>{use ? ago(use.last) : "—"}</span>
               <span className="agentRuns">{use?.runs ?? 0}</span>

@@ -1001,8 +1001,10 @@ test("Workflow map · separate triggers, live attempts and assistant-only change
   await page.getByText("v2 · Automation off").waitFor();
   const prior = canvas.locator(".wfEarlier");
   await prior.getByText("2 active runs from earlier workflow versions").click();
-  await prior.getByRole("button", { name: /PR #91.*Trial ready/ }).waitFor();
-  await prior.getByRole("button", { name: /PR #88.*Reviewing/ }).waitFor();
+  await prior
+    .getByRole("button", { name: /PR #91.*Needs your review/ })
+    .waitFor();
+  await prior.getByRole("button", { name: /PR #88.*Working/ }).waitFor();
   assert.equal(await opened.locator(".line-card").count(), 3);
   assert.equal(
     await opened.getByRole("button", { name: "Go to Pause" }).count(),

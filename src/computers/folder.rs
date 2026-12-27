@@ -468,6 +468,9 @@ async fn claude(job: &Path, turn: super::Turn, line: Line<'_>) -> Result<Reply, 
     if turn.model != "default" {
         run.args(["--model", &turn.model]);
     }
+    if let Some(effort) = turn.effort {
+        run.args(["--effort", effort.name()]);
+    }
     if turn.partial {
         run.arg("--include-partial-messages");
     }

@@ -20,6 +20,7 @@ import {
 } from "./ProjectAssistant";
 import { useLibrary, SavedSteps, workflowDraft } from "./Shared";
 import { Agents, type AgentRow } from "./Agents";
+import { DefaultAgentBar, type DefaultAgent } from "./DefaultAgent";
 import { ProjectSwitcher } from "./ProjectSwitcher";
 import { Brand, Sidebar, Toolbar, Empty } from "./Shell";
 import { Requests, type Intake } from "./Requests";
@@ -97,6 +98,8 @@ type Device = {
 export type Snapshot = Intake & {
   me: Device;
   agents?: AgentRow[];
+  /** Empty until someone has chosen one. */
+  defaultAgent?: DefaultAgent[];
   profiles?: Profile[];
   server?: {
     sync: Record<string, number>;
@@ -884,6 +887,7 @@ function Workspace({
               requests={asked}
               links={snapshot.links}
               names={snapshot.names}
+              problems={snapshot.problems}
               openRequest={(id) => {
                 go(6);
                 requestAnimationFrame(() =>
@@ -1140,7 +1144,13 @@ function Workspace({
           ))}
         {page === 7 && admin && (
           <>
+            <DefaultAgentBar
+              saved={snapshot.defaultAgent?.[0]}
+              busy={busy}
+              send={send}
+            />
             <Agents
+              fallback={snapshot.defaultAgent?.[0] ?? { model: "default" }}
               agents={snapshot.agents ?? []}
               runs={runs}
               projects={projects}
@@ -1401,6 +1411,7 @@ function Workspace({
                   }}
                   settings={() => go(2, workflowProject.repo)}
                   library={{
+                    fallback: snapshot.defaultAgent?.[0],
                     busy,
                     send: shared,
                   }}

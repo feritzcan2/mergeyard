@@ -1,4 +1,5 @@
 pub(crate) mod brief;
+pub(crate) mod conversation;
 pub(crate) mod directory;
 pub(crate) mod edit;
 mod history;

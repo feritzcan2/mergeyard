@@ -64,6 +64,22 @@ export function stage(r: Request, link?: Link): [Settled, string, Tone] {
         : ["define", "recorded", ""];
   }
 }
+/** The state in words. A received request is with the agent, or it waits. */
+export function requestText(
+  r: Request,
+  links: Link[],
+  problems: { repo: string; code: string }[],
+) {
+  if (r.state !== "Received") return r.state;
+  if (
+    problems.some(
+      (p) => p.repo === r.repo && p.code === "slack-request-" + r.id,
+    )
+  )
+    return "Waiting";
+  const link = links.find((l) => l.team === r.team && l.channel === r.channel);
+  return stage(r, link)[2] === "live" ? "Working" : r.state;
+}
 const few = (names: string[]) =>
   names.slice(0, 3).join(", ") +
   (names.length > 3 ? " +" + (names.length - 3) : "");

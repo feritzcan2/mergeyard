@@ -107,13 +107,13 @@ pub(super) async fn prepare(db: &Store, task: &Task, source: Source) -> Outcome 
                 r.get::<_, String>(0)
             })
             .map_err(failed)?;
-    db.clear_activity(id)?;
+    db.clear_activity(agent::Record::Run(id))?;
     db.progress(id, &format!("Copying the source to {}", task.name))?;
     task.open(&task.key, &source, &saved).await?;
     let mut talk = agent::claude::Talk::new(
         db,
         task,
-        "default".into(),
+        db.runtime(None).map_err(failed)?,
         include_str!("environment.txt").into(),
         None,
         agent::PREPARE,

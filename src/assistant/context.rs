@@ -438,6 +438,7 @@ impl Turn<'_> {
             prompt: format!("{}\n\n{block}", input.message),
             seconds: TIME,
             tools: tools.token(),
+            record: None,
         });
         let mut work = std::pin::pin!(work);
         // The last plan that the agent proposed.
@@ -744,6 +745,7 @@ impl Source<'_, '_> {
             }
             Read::Agents { offset } => list(
                 "SELECT json_object('name',name,'version',version,'model',json_extract(body,'$.model'),
+                            'effort',json_extract(body,'$.effort'),
                             'provider',coalesce(json_extract(body,'$.provider'),'server'))
                    FROM agents ORDER BY name LIMIT 21 OFFSET ?2", *offset),
             Read::Agent { name } => {

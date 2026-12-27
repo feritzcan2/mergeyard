@@ -1,8 +1,9 @@
 //! A conversation outside the job queue, for Assistant and Slack. It is the
 //! same Claude Code as in a job, on the same computer, with MergeYard's own
 //! functions as extra tools.
-use super::agent::claude;
+use super::{Record, agent::claude};
 use crate::{
+    agents::Runtime,
     computers::{self, Op, Turn, folder},
     store::Store,
 };
@@ -13,6 +14,7 @@ use serde_json::Value;
 pub(crate) struct Desk {
     computer: String,
     name: String,
+    runtime: Runtime,
 }
 pub(crate) struct Question<'a> {
     pub repo: &'a str,
@@ -23,10 +25,13 @@ pub(crate) struct Question<'a> {
     pub seconds: u64,
     /// See [`computers::Tools`].
     pub tools: String,
+    /// Where its steps are kept. Without this nobody sees them.
+    pub record: Option<(&'a Store, Record)>,
 }
 impl Store {
     /// Without a project any connected computer will do.
     pub(crate) fn desk(&self, repo: &str) -> Result<Desk, String> {
+        let runtime = self.runtime(None).map_err(|_| Store::STATUS_ERROR)?;
         let db = self.0.lock().unwrap();
         let known = db
             .prepare(
@@ -40,6 +45,7 @@ impl Store {
                     Ok(Desk {
                         computer: r.get(0)?,
                         name: r.get(1)?,
+                        runtime: runtime.clone(),
                     })
                 })?
                 .collect::<rusqlite::Result<Vec<_>>>()
@@ -147,7 +153,8 @@ impl Desk {
         let op = Op::Claude {
             key: folder.key.clone(),
             turn: Turn {
-                model: "default".into(),
+                model: self.runtime.model.clone(),
+                effort: self.runtime.effort,
                 system,
                 prompt: question.prompt,
                 session: uuid::Uuid::new_v4().to_string(),
@@ -158,7 +165,13 @@ impl Desk {
             },
         };
         let mut result = None;
+        let mut log = question
+            .record
+            .map(|(db, of)| claude::Log::new(db, of, &folder.key));
         let reply = computers::call(&self.computer, op, Vec::new(), &mut |line| {
+            if let Some(log) = &mut log {
+                log.line(line)?;
+            }
             if let Ok(event) = serde_json::from_str::<Value>(line)
                 && event["type"] == "result"
             {

@@ -108,20 +108,15 @@ function chain(runs: ChainRun[], current: ChainRun) {
   return { rows, cut: root !== null && !runs.some((r) => r.id === root) };
 }
 
+/** The state in words that say who acts next. */
+export function stateText(state: string) {
+  if (["Preparing", "Reviewing"].includes(state)) return "Working";
+  return state === "Trial ready" ? "Needs your review" : state;
+}
 /** What a run answered. The first result of a step counts once it is accepted. */
-export function outcome(run: {
-  answer: number | null;
-  trialAnswer?: number | null;
-  state: string;
-}) {
+export function outcome(run: { answer: number | null; state: string }) {
   if (run.answer !== null) return run.answer ? "Yes" : "No";
-  if (
-    run.state === "Trial ready" &&
-    run.trialAnswer !== null &&
-    run.trialAnswer !== undefined
-  )
-    return (run.trialAnswer ? "Yes" : "No") + " · Review";
-  return run.state;
+  return stateText(run.state);
 }
 
 export function RunChain({

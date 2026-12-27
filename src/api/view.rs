@@ -163,6 +163,10 @@ pub(crate) fn dashboard(
 
 const ADMIN: &[(&str, &str)] = &[
     (
+        "defaultAgent",
+        "SELECT json_extract(body,'$.model') AS model,json_extract(body,'$.effort') AS effort FROM default_agent",
+    ),
+    (
         "agents",
         "SELECT id,name,version,body,EXISTS(SELECT 1 FROM library_previous WHERE kind='agent' AND key=agents.id AND version=agents.version) AS canUndo FROM agents ORDER BY name",
     ),

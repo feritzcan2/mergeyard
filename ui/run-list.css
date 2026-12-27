@@ -22,7 +22,7 @@
   display: grid;
   grid-template-columns:
     16px 40px minmax(110px, 0.9fr) minmax(0, 3fr) minmax(0, 1.5fr)
-    minmax(88px, 0.6fr) 68px;
+    minmax(116px, 0.6fr) 68px;
   align-items: center;
   gap: 12px;
   min-height: 35px;

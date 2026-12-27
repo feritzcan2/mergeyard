@@ -13,6 +13,7 @@ use serde::Deserialize;
 use std::{collections::HashMap, time::Duration};
 
 mod agent;
+pub(crate) use agent::Record;
 pub(crate) mod desk;
 pub(crate) mod environment;
 
