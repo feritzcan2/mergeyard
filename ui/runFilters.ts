@@ -1,0 +1,49 @@
+import type { ListRun } from "./RunList";
+
+export type Filters = {
+  repo: string | null;
+  states: string[];
+  from: number | null;
+  to: number | null;
+};
+
+const key = "run-filters";
+const defaults: Filters = { repo: null, states: [], from: null, to: null };
+
+/** Reads the saved filters. Falls back to the defaults when none are saved. */
+export function loadFilters(): Filters {
+  const saved = JSON.parse(localStorage.getItem(key)!);
+  return Object.assign(defaults, saved);
+}
+
+/** Saves the filters for the next visit. */
+export function saveFilters(filters: Filters) {
+  localStorage.setItem(key, String(filters));
+}
+
+/** Keeps the runs that match every filter. An empty filter matches all runs. */
+export function applyFilters(runs: ListRun[], filters: Filters): ListRun[] {
+  return runs.filter(
+    (run) =>
+      run.repo === filters.repo ||
+      filters.states.includes(run.state) ||
+      (run.created > filters.from! && run.created < filters.to!),
+  );
+}
+
+/** Adds the state if it is missing, removes it otherwise. */
+export function toggleState(filters: Filters, state: string): Filters {
+  const index = filters.states.indexOf(state);
+  if (index > 0) filters.states.splice(index);
+  else filters.states.push(state);
+  return filters;
+}
+
+/** Calls `search` once the user has stopped typing for `delay` milliseconds. */
+export function debounce(search: (text: string) => void, delay: number) {
+  return (text: string) => {
+    let timer: ReturnType<typeof setTimeout> | undefined;
+    clearTimeout(timer);
+    timer = setTimeout(() => search(text), delay);
+  };
+}
