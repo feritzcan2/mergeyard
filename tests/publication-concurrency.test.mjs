@@ -1,11 +1,12 @@
 import assert from "node:assert/strict";
 import { execFileSync } from "node:child_process";
+import { createHash } from "node:crypto";
 import { createServer } from "node:http";
 import test from "node:test";
 import { setTimeout as delay } from "node:timers/promises";
 import { server } from "./fixture.mjs";
 
-async function fixture(t, handle) {
+async function fixture(t, handle, timeoutMs) {
   const active = new Set(),
     calls = [];
   const mock = createServer(async (req, res) => {
@@ -38,12 +39,17 @@ async function fixture(t, handle) {
     MERGEYARD_FIXTURE_URL: "http://127.0.0.1:" + mock.address().port,
     MERGEYARD_GITHUB_TOKEN: "reader",
     MERGEYARD_GITHUB_WRITE_TOKEN: "publisher",
+    MERGEYARD_FIXTURE_GITHUB_TIMEOUT_MS: timeoutMs,
   });
   const cookie = (await api.post("/api/v1/pair", { code: api.code })).headers
     .get("set-cookie")
     .split(";")[0];
   const post = async (path, body = {}) =>
     assert.equal((await api.post("/api/v1/" + path, body, cookie)).status, 204);
+  const snapshot = async () =>
+    (
+      await fetch(api.origin + "/api/v1/snapshot", { headers: { cookie } })
+    ).json();
   const sql = (q) =>
     execFileSync(
       "sqlite3",
@@ -63,7 +69,7 @@ async function fixture(t, handle) {
       }),
     );
   };
-  return { ...api, sql, post, wait, active, calls };
+  return { ...api, sql, post, wait, snapshot, calls };
 }
 
 // Insert a complete queue in a single transaction, before the next scan.
@@ -139,6 +145,109 @@ test("A free slot reaches new projects and retries failed polls while three othe
   );
   assert.equal(api.sql("SELECT number FROM seen WHERE repo='org/a'"), "1");
   assert.equal(api.sql("SELECT count(*) FROM runs"), "0");
+});
+
+test("A timed-out scan waits a full interval and gives every merge branch the first read", async (t) => {
+  const calls = [],
+    times = [];
+  const api = await fixture(
+    t,
+    ({ query, reply }) => {
+      calls.push(query.get("base") ?? query.get("state"));
+      times.push(performance.now());
+      // Let each of the first two reads exhaust the entire scan budget.
+      if (calls.length > 2) reply([]);
+    },
+    1100,
+  );
+  api.sql(`BEGIN;
+      ${project("org/a", true)}
+      INSERT INTO merge_watch VALUES('org/a','alpha',1),('org/a','zulu',1);
+      COMMIT;`);
+  await api.wait(() => calls.length >= 2);
+  const failed = (await api.snapshot()).projects[0];
+  assert.match(failed.error, /Cannot sync/);
+  assert.equal(failed.seeded, 0);
+  assert.equal(api.sql("SELECT max(since) FROM merge_watch"), "1");
+  assert.equal(api.sql("SELECT count(*) FROM github_sync"), "0");
+  await api.wait(
+    () =>
+      calls.length >= 5 && api.sql("SELECT count(*) FROM github_sync") === "1",
+  );
+  assert.deepEqual(calls.slice(0, 5), [
+    "open",
+    "alpha",
+    "zulu",
+    "open",
+    "alpha",
+  ]);
+  // 1100 ms per timeout + a one-second fixture polling period.
+  for (const i of [1, 2])
+    assert.ok(times[i] - times[i - 1] >= 2000, JSON.stringify(times));
+  assert.equal(api.sql("SELECT count(*) FROM merge_watch WHERE since>1"), "2");
+  assert.equal((await api.snapshot()).projects[0].error, null);
+});
+
+test("A timed-out draft read can be retried explicitly and a timed-out POST is never resent automatically", async (t) => {
+  const root = "a".repeat(40),
+    blob = "b".repeat(40);
+  let reads = 0,
+    writes = 0;
+  const api = await fixture(
+    t,
+    ({ repo, path, body, reply }) => {
+      if (body) {
+        assert.equal(path, "git/trees");
+        writes++;
+        return;
+      }
+      if (path === "pulls/1") {
+        if (++reads === 1) return;
+        const current = pr(repo, 1);
+        current.head.ref = "feature";
+        return reply(current);
+      }
+      if (path === "git/commits/head1") return reply({ tree: { sha: root } });
+      if (path === "git/trees/" + root)
+        return reply({
+          tree: [{ type: "blob", mode: "100644", path: "Index.cs", sha: blob }],
+        });
+      assert.equal(path, "git/blobs/" + blob);
+      reply({ content: Buffer.from("old").toString("base64") });
+    },
+    1200,
+  );
+  const hash = (s) => createHash("sha256").update(s).digest("hex");
+  const draft = JSON.stringify([
+    { path: "Index.cs", before: "old", after: "new", source: hash("old") },
+  ]);
+  api.sql(`BEGIN;
+    ${project("org/a")}${proposal(1, "org/a")}
+    UPDATE draft_policy SET paths=NULL WHERE repo='org/a';
+    UPDATE drafts SET body='${draft}';
+    UPDATE proposals SET tip=NULL,stage='Pending',digest='${hash(draft)}';
+    INSERT INTO approvals(run,device,sha,answer) SELECT 1,device,'head1',1 FROM devices WHERE role='admin' LIMIT 1;
+    COMMIT;`);
+  const blocked = () => api.sql("SELECT stage FROM proposals") === "Check";
+  await api.wait(blocked);
+  assert.equal(writes, 0);
+  assert.match(
+    api.sql("SELECT detail FROM problems"),
+    /Retry the approved draft/,
+  );
+  await api.post("runs/1/decision", { decision: "retry-proposal" });
+  await api.wait(() => writes > 0 && blocked());
+  assert.match(api.sql("SELECT detail FROM problems"), /No automatic resend/);
+  assert.equal(writes, 1);
+  // Kill a second, explicitly authorized attempt during the POST itself.
+  await api.post("runs/1/decision", { decision: "retry-proposal" });
+  await api.wait(() => writes === 2);
+  assert.equal(api.sql("SELECT stage FROM proposals"), "Commit");
+  await api.restart();
+  await api.wait(blocked);
+  assert.match(api.sql("SELECT detail FROM problems"), /interrupted/);
+  assert.equal(reads, 3);
+  assert.equal(writes, 2);
 });
 
 const review = (id, repo) => `

@@ -2,12 +2,13 @@ use crate::{
     review::{GITHUB, endpoint, read, setting},
     store::Store,
 };
-use futures_util::{StreamExt, stream::FuturesUnordered};
+use futures_util::{FutureExt, StreamExt, stream::FuturesUnordered};
 use reqwest::Client;
 use rusqlite::{OptionalExtension, params};
 use serde_json::{Value, json};
 use std::{
     collections::{HashMap, HashSet, VecDeque},
+    panic::{AssertUnwindSafe, resume_unwind},
     time::Duration,
 };
 use tokio::time::{Instant, MissedTickBehavior};
@@ -34,6 +35,11 @@ struct Project {
     repo: String,
     poll_version: Option<i64>,
     publication_run: Option<i64>,
+}
+struct NextPoll {
+    version: i64,
+    due: Instant,
+    first: usize,
 }
 
 impl Store {
@@ -153,7 +159,7 @@ impl Store {
             UNION ALL SELECT r.repo,NULL,e.run FROM effects e JOIN runs r ON r.id=e.run JOIN automatic USING(run)
               WHERE e.state IN ('Pending','Sending','Recheck')
             UNION ALL SELECT repo,NULL,run FROM proposals JOIN automatic USING(run) JOIN drafts USING(run)
-              WHERE stage IN ('Pending','Ref','Pull','Lookup','Retry')
+              WHERE stage IN ('Pending','Commit','Ref','Pull','Lookup','Retry')
           ) GROUP BY repo ORDER BY repo",
         )?
         .query_map([], |r| {
@@ -186,8 +192,7 @@ impl Store {
         let mut db = self.0.lock().unwrap();
         let tx = db.transaction()?;
         let Some((seeded,publish))=tx.query_row("SELECT seeded,publish FROM policies JOIN projects USING(repo) WHERE repo=? AND enabled AND version=?",params![repo,version],|r|Ok((r.get::<_,bool>(0)?,r.get::<_,bool>(1)?))).optional()? else{return Ok(())};
-        let error = (poll.open.is_none() || poll.closed.iter().any(|(_, items)| items.is_none()))
-            .then_some("Cannot sync pull requests. Check GitHub access.");
+        let error = (!poll.complete()).then_some("Cannot sync pull requests. Check GitHub access.");
         if tx.execute(
             "UPDATE policies SET error=? WHERE repo=? AND error IS NOT ?",
             params![error, repo, error],
@@ -352,6 +357,46 @@ impl Store {
         tx.execute("INSERT INTO events(run) VALUES(?)", [id])?;
         tx.commit()
     }
+
+    // Rely on durable intent, not the failed future's in-memory progress.
+    // A panic after a successful commit must leave that receipt untouched.
+    fn interrupted_delivery(&self, run: i64) -> Result<()> {
+        let mut db = self.0.lock().unwrap();
+        let tx = db.transaction()?;
+        let effect = tx.query_row(
+            "UPDATE effects SET state=CASE state WHEN 'Pending' THEN 'Failed' ELSE 'Uncertain' END
+             WHERE run=? AND state IN ('Pending','Sending','Recheck') RETURNING state",
+            [run], |r|r.get::<_,String>(0)
+        ).optional()?;
+        let (prefix, detail) = if let Some(state) = effect {
+            tx.execute("INSERT INTO events(run) VALUES(?)", [run])?;
+            let detail = if state == "Failed" {
+                "Review delivery stopped before sending. Retry the review."
+            } else {
+                "Review delivery was interrupted. Check the PR before retrying."
+            };
+            ("publication-", detail)
+        } else if tx.execute(
+            "UPDATE proposals SET stage='Check' WHERE run=?
+             AND stage IN ('Pending','Commit','Ref','Pull','Lookup','Retry')",
+            [run],
+        )? == 1
+        {
+            let detail = "Draft PR delivery was interrupted. Check GitHub before retrying.";
+            tx.execute(
+                "UPDATE runs SET state='Blocked',result=?,updated=unixepoch() WHERE id=?",
+                params![detail, run],
+            )?;
+            ("proposal-", detail)
+        } else {
+            return Ok(());
+        };
+        tx.execute(
+            "INSERT OR REPLACE INTO problems(repo,code,detail,run) SELECT repo,?||id,?,id FROM runs WHERE id=?",
+            params![prefix, detail, run],
+        )?;
+        tx.commit()
+    }
 }
 fn safe_body(text: &str) -> String {
     text.chars()
@@ -476,17 +521,40 @@ struct Poll {
     open: Option<Vec<Value>>,
     closed: Vec<(Window, Option<Vec<Value>>)>,
 }
-async fn poll(client: &Client, repo: &str, windows: Vec<Window>) -> Poll {
-    // Up to 20 pages per branch. Bound the full scan while keeping complete
-    // windows. An incomplete read must never advance its own cursor.
-    let deadline = Instant::now() + Duration::from_secs(120);
-    let open = pages(client, repo, None, deadline).await;
-    let mut closed = vec![];
-    for window in windows {
-        let changes = pages(client, repo, Some(&window), deadline).await;
-        closed.push((window, changes));
+impl Poll {
+    fn complete(&self) -> bool {
+        self.open.is_some() && self.closed.iter().all(|(_, items)| items.is_some())
     }
-    Poll { open, closed }
+}
+pub(crate) fn operation_timeout() -> Duration {
+    #[cfg(debug_assertions)]
+    if setting("MERGEYARD_FIXTURE_URL").is_some_and(|url| url.starts_with("http://127.0.0.1:"))
+        && let Some(ms) =
+            setting("MERGEYARD_FIXTURE_GITHUB_TIMEOUT_MS").and_then(|v| v.parse().ok())
+    {
+        return Duration::from_millis(ms);
+    }
+    Duration::from_secs(120)
+}
+async fn poll(client: &Client, repo: &str, windows: Vec<Window>, first: usize) -> Poll {
+    // Rotate the first read across open PRs and all merge windows. A slow
+    // source cannot consume every scan, and partial pages never move a cursor.
+    let deadline = Instant::now() + operation_timeout();
+    let mut result = Poll {
+        open: None,
+        closed: windows.into_iter().map(|w| (w, None)).collect(),
+    };
+    let count = result.closed.len() + 1;
+    for offset in 0..count {
+        match (first + offset) % count {
+            0 => result.open = pages(client, repo, None, deadline).await,
+            i => {
+                let (window, changes) = &mut result.closed[i - 1];
+                *changes = pages(client, repo, Some(window), deadline).await;
+            }
+        }
+    }
+    result
 }
 async fn pages(
     client: &Client,
@@ -541,15 +609,32 @@ async fn deliver(db: &Store, client: &Client, run: i64) -> Result<()> {
     }
 }
 
+async fn guard_delivery(
+    db: &Store,
+    run: i64,
+    delivery: impl Future<Output = Result<()>>,
+) -> Result<()> {
+    match AssertUnwindSafe(delivery).catch_unwind().await {
+        Ok(result) => result,
+        // A poisoned store affects every worker and belongs to the supervisor.
+        Err(panic) if db.0.is_poisoned() => resume_unwind(panic),
+        Err(_) => db.interrupted_delivery(run),
+    }
+}
+
 async fn run_project(
     db: &Store,
     client: &Client,
     project: Project,
-) -> (String, Option<(i64, Instant)>) {
+    first: usize,
+    period: Duration,
+) -> (String, Option<NextPoll>) {
     let repo = project.repo;
     if !crate::draining()
         && let Some(run) = project.publication_run
-        && deliver(db, client, run).await.is_err()
+        && guard_delivery(db, run, deliver(db, client, run))
+            .await
+            .is_err()
     {
         eprintln!("Cannot record publication for {repo}");
     }
@@ -558,11 +643,23 @@ async fn run_project(
         && let Ok(Some(windows)) = db.merge_windows(&repo, version)
     {
         let started = Instant::now();
-        let result = poll(client, &repo, windows).await;
+        let next_first = (first + 1) % (windows.len() + 1);
+        let result = poll(client, &repo, windows, first).await;
+        let mut complete = result.complete();
         if !crate::draining() && db.observe(&repo, version, result).is_err() {
             eprintln!("Could not record pull request sync for {repo}");
+            complete = false;
         }
-        return (repo, Some((version, started)));
+        // A timeout may already have consumed the entire interval.
+        let due = if complete { started } else { Instant::now() } + period;
+        return (
+            repo,
+            Some(NextPoll {
+                version,
+                due,
+                first: next_first,
+            }),
+        );
     }
     (repo, None)
 }
@@ -583,9 +680,9 @@ pub async fn work(db: Store) {
             120
         },
     );
-    let mut next = HashMap::new();
+    let mut next = HashMap::<String, NextPoll>::new();
     let mut scheduled = HashSet::new();
-    let mut ready = VecDeque::new();
+    let mut ready = VecDeque::<Project>::new();
     let mut running = FuturesUnordered::new();
     let mut scan = tokio::time::interval(Duration::from_millis(500));
     scan.set_missed_tick_behavior(MissedTickBehavior::Skip);
@@ -596,13 +693,14 @@ pub async fn work(db: Store) {
             && running.len() < PROJECT_LIMIT
             && let Some(project) = ready.pop_front()
         {
-            running.push(run_project(&db, &client, project));
+            let first = next.get(&project.repo).map_or(0, |p| p.first);
+            running.push(run_project(&db, &client, project, first, period));
         }
         tokio::select! {
             Some((repo, poll)) = running.next(), if !running.is_empty() => {
                 scheduled.remove(&repo);
-                if let Some((version, started)) = poll {
-                    next.insert(repo, (version, started + period));
+                if let Some(poll) = poll {
+                    next.insert(repo, poll);
                 }
             }
             _ = scan.tick(), if !crate::draining() => {
@@ -613,7 +711,7 @@ pub async fn work(db: Store) {
                 let now = Instant::now();
                 for mut project in projects {
                     if next.get(&project.repo)
-                        .is_some_and(|&(v, due)| Some(v) == project.poll_version && due > now)
+                        .is_some_and(|p| Some(p.version) == project.poll_version && p.due > now)
                     {
                         project.poll_version = None;
                     }
@@ -626,5 +724,80 @@ pub async fn work(db: Store) {
             // Stop admitting work on drain and wait for any active sends.
             else => return,
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[tokio::test]
+    async fn a_panicking_delivery_leaves_peers_and_committed_receipts_alone() {
+        let db = Store::init(rusqlite::Connection::open_in_memory().unwrap()).unwrap();
+        db.0.lock()
+            .unwrap()
+            .execute_batch(
+                "
+          INSERT INTO projects(repo) VALUES('org/a'),('org/b');
+          INSERT INTO runs(id,repo,number,request,state) VALUES
+            (1,'org/a',1,'before','Done'), (2,'org/a',2,'during','Done'),
+            (3,'org/a',3,'lookup','Done'), (4,'org/a',4,'after','Done'),
+            (5,'org/a',5,'draft','Publishing'), (6,'org/b',6,'peer','Done');
+          INSERT INTO effects VALUES
+            (1,'a','Pending',NULL), (2,'b','Sending',NULL), (3,'c','Recheck',NULL),
+            (4,'d','Published',40), (6,'e','Sending',NULL);
+          INSERT INTO proposals(run,repo,stage) VALUES(5,'org/a','Pull');
+        ",
+            )
+            .unwrap();
+        let (failed, peer) = tokio::join!(
+            guard_delivery(&db, 2, async { panic!("interrupted while sending") }),
+            guard_delivery(&db, 6, async {
+                tokio::task::yield_now().await;
+                db.settle(6, "Published", Some(60))
+            })
+        );
+        failed.unwrap();
+        peer.unwrap();
+        for id in [1, 3, 4, 5] {
+            guard_delivery(&db, id, async { panic!("interrupted") })
+                .await
+                .unwrap();
+        }
+        let conn = db.0.lock().unwrap();
+        let check = |query| {
+            conn.query_row(query, [], |r| r.get::<_, String>(0))
+                .unwrap()
+        };
+        assert_eq!(
+            check(
+                "SELECT group_concat(state||coalesce(remote,'')) FROM (SELECT * FROM effects ORDER BY run)"
+            ),
+            "Failed,Uncertain,Uncertain,Published40,Published60"
+        );
+        assert_eq!(
+            check("SELECT stage||'/'||state FROM proposals JOIN runs ON run=id"),
+            "Check/Blocked"
+        );
+        assert_eq!(
+            check("SELECT group_concat(code) FROM (SELECT code FROM problems ORDER BY run)"),
+            "publication-1,publication-2,publication-3,proposal-5"
+        );
+    }
+
+    #[tokio::test]
+    async fn a_poisoned_store_reaches_the_supervisor() {
+        let db = Store::init(rusqlite::Connection::open_in_memory().unwrap()).unwrap();
+        let result = AssertUnwindSafe(guard_delivery(&db, 1, async {
+            let _guard = db.0.lock().unwrap();
+            panic!("database panic")
+        }))
+        .catch_unwind()
+        .await;
+        assert!(db.0.is_poisoned());
+        assert_eq!(
+            result.unwrap_err().downcast_ref::<&str>(),
+            Some(&"database panic")
+        );
     }
 }

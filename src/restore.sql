@@ -46,7 +46,7 @@ UPDATE effects SET state='Uncertain' WHERE state IN ('Pending','Sending','Rechec
 INSERT OR IGNORE INTO problems(repo,code,run,detail)
     SELECT repo,'publication-' || id,id,'Restored a pending publication. Check the original PR before any retry.'
     FROM effects JOIN runs ON runs.id=effects.run WHERE effects.state='Uncertain';
-UPDATE proposals SET stage='Check' WHERE stage IN ('Pending','Ref','Pull','Lookup','Retry');
+UPDATE proposals SET stage='Check' WHERE stage IN ('Pending','Commit','Ref','Pull','Lookup','Retry');
 UPDATE runs SET state='Blocked',result='Restored a pending draft. Look up the remote PR before taking action.'
     WHERE state='Publishing' AND id IN (SELECT run FROM proposals WHERE stage='Check');
 INSERT OR IGNORE INTO problems(repo,code,run,detail)
