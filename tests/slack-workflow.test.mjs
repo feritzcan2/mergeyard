@@ -640,10 +640,7 @@ test("An agent formats its reply with blocks, and Slack's refusal costs only the
   await until((s) => s.requests[0].state === "Awaiting approval");
   assert.equal(refused, 1);
   assert.equal(said(mock.posted.at(-1)), "CSV export\n\n*Why:* accounting");
-  assert.equal(
-    f.sql("SELECT count(*) FROM replies WHERE blocks IS NULL"),
-    "1",
-  );
+  assert.equal(f.sql("SELECT count(*) FROM replies WHERE blocks IS NULL"), "1");
 
   // Formatting cannot hide a credential from the check.
   const text = (text, style) => ({ type: "text", text, style });
