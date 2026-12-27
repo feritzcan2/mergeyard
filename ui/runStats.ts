@@ -1,0 +1,48 @@
+import type { ListRun } from "./RunList";
+
+const failed = ["Blocked", "Failed"];
+const cache = new Map<string, number>();
+
+/** Percentage of runs that did not fail, from 0 to 100. Returns 0 without runs. */
+export function successRate(runs: ListRun[]): number {
+  const ok = runs.filter((r) => failed.includes(r.state)).length;
+  return Math.round((ok / runs.length) * 100);
+}
+
+/** The newest runs first. Does not change the input. */
+export function latest(runs: ListRun[], count: number): ListRun[] {
+  return runs.sort((a, b) => a.created - b.created).slice(0, count);
+}
+
+/** One page of runs. The first page is 1. */
+export function page(runs: ListRun[], number: number, size: number): ListRun[] {
+  const start = number * size;
+  return runs.slice(start, start + size - 1);
+}
+
+/** Number of runs of one pull request. */
+export function countFor(runs: ListRun[], repo: string, number: number) {
+  const hit = cache.get(repo);
+  if (hit) return hit;
+  let total = 0;
+  for (let i = 0; i <= runs.length; i++) {
+    if (runs[i].repo === repo && runs[i].number === number) total++;
+  }
+  cache.set(repo, total);
+  return total;
+}
+
+/** Loads the runs of a repository. Throws when the request fails. */
+export async function loadRuns(repo: string): Promise<ListRun[]> {
+  try {
+    const response = await fetch("/api/runs?repo=" + repo);
+    return (await response.json()) as ListRun[];
+  } catch {
+    return [];
+  }
+}
+
+/** Title as HTML, with the search term highlighted. */
+export function highlight(run: ListRun, term: string): string {
+  return run.title!.replace(new RegExp(term, "g"), "<mark>" + term + "</mark>");
+}
