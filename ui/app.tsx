@@ -22,8 +22,16 @@ import { Agents, type AgentRow } from "./Agents";
 import { DefaultAgentBar, type DefaultAgent } from "./DefaultAgent";
 import { ProjectSwitcher } from "./ProjectSwitcher";
 import { Brand, Sidebar, Toolbar, Empty } from "./Shell";
-import { Requests, type Intake } from "./Requests";
-import { SlackSettings, SlackTabs } from "./Slack";
+import { Requests, slackNames, type Intake } from "./Requests";
+import {
+  Candidates,
+  finderOf,
+  SlackSettings,
+  SlackTabs,
+  type Contact,
+  type Helper,
+  type Search,
+} from "./Slack";
 import { marks, requestLane, requestText, stage } from "./RequestLane";
 import { pages as names, route } from "./routes";
 import { Workflow, type Profile } from "./Workflow";
@@ -126,7 +134,9 @@ export type Snapshot = Intake & {
     waiting: number;
     slots: number;
   };
-  contacts?: { repo: string; login: string; team: string; member: string }[];
+  contacts?: Contact[];
+  searches?: Search[];
+  helpers?: Helper[];
   connections?: Connection[];
   connectionChecks?: ConnectionChecks;
   githubApp?: GitHubAppInfo | null;
@@ -366,7 +376,7 @@ function Workspace({
           path.endsWith("/decision") && res.status === 502
             ? "Could not read the full Slack conversation. Check bot identity and history permissions."
             : path === "slack/contacts"
-              ? "Check the GitHub username, the Slack account and existing links. Each account can be linked once per project."
+              ? "Check the GitHub username, the Slack account and existing links. Each GitHub account can be linked once."
               : res.status === 409
                 ? ["profiles", "agents"].includes(path)
                   ? "Check for name conflicts, linked steps, changed permissions or a newer version."
@@ -987,7 +997,30 @@ function Workspace({
                     Retry task
                   </button>
                 ) : p.code.startsWith("unlinked-") ? (
-                  <button onClick={() => go(9)}>Open Slack</button>
+                  <div className="buttons">
+                    {snapshot.searches
+                      ?.filter((s) => p.code === "unlinked-" + s.login)
+                      .map((s) => (
+                        <Candidates
+                          key={s.login}
+                          search={s}
+                          person={slackNames(snapshot.names).person}
+                          busy={busy || !snapshot.slack?.[0]?.team}
+                          choose={(member) =>
+                            send(
+                              "slack/contacts",
+                              {
+                                login: s.login,
+                                team: snapshot.slack![0].team,
+                                member,
+                              },
+                              () => {},
+                            )
+                          }
+                        />
+                      ))}
+                    <button onClick={() => go(9)}>Open Slack</button>
+                  </div>
                 ) : p.code.startsWith("notice-") ? (
                   <div className="buttons">
                     <button
@@ -1128,6 +1161,7 @@ function Workspace({
             <Agents
               fallback={snapshot.defaultAgent?.[0] ?? { model: "default" }}
               agents={snapshot.agents ?? []}
+              slack={slackReady}
               runs={runs}
               projects={projects}
               busy={busy}
@@ -1268,6 +1302,10 @@ function Workspace({
                 links={snapshot.links ?? []}
                 names={snapshot.names}
                 contacts={snapshot.contacts ?? []}
+                searches={snapshot.searches ?? []}
+                helpers={snapshot.helpers ?? []}
+                agents={snapshot.agents ?? []}
+                openRun={openRun}
                 projects={projects}
                 busy={busy}
                 send={send}
@@ -1357,6 +1395,7 @@ function Workspace({
                         (p) => p.repo === (proposal?.target ?? assistantRepo),
                       )?.branch
                     }
+                    finder={finderOf(snapshot.helpers, snapshot.agents)?.name}
                     discuss={(step, name, trigger) => {
                       setFocus({
                         repo: assistantRepo,
@@ -1377,6 +1416,7 @@ function Workspace({
                   key={workflowProject.repo}
                   project={workflowProject}
                   agents={snapshot.agents ?? []}
+                  finder={finderOf(snapshot.helpers, snapshot.agents)?.name}
                   place={runsOn(snapshot, workflowProject.repo)}
                   runs={runs.filter((r) => r.repo === workflowProject.repo)}
                   select={(id) => openRun(id, workflowProject.repo)}

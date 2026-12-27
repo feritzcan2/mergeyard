@@ -4,6 +4,7 @@ import test from "node:test";
 import assert from "node:assert/strict";
 import { execFileSync } from "node:child_process";
 import { setTimeout as delay } from "node:timers/promises";
+import { addAgent } from "./fixture.mjs";
 import { change, channel, repo, workspace } from "./slack-fixture.mjs";
 
 test("Assistant links and changes a Slack channel by name, after a review", async (t) => {
@@ -163,12 +164,34 @@ test("Assistant links and changes a Slack channel by name, after a review", asyn
   assert.deepEqual(fields(plan), { "Slack account": ["Alan", "Ada Lovelace"] });
   await apply(plan);
   assert.deepEqual((await snap()).contacts, [
-    { repo, login: "octo", team: "T10001", member: "U10001" },
+    {
+      login: "octo",
+      team: "T10001",
+      member: "U10001",
+      run: null,
+      proof: null,
+      reason: null,
+    },
   ]);
   await apply(
     await propose(change("slackRecipient", { github: "octo", remove: true })),
   );
   assert.deepEqual((await snap()).contacts, []);
+
+  // Who looks for the people that nobody linked.
+  const agent = await addAgent(f.api, f.cookie);
+  const { name } = (await snap()).agents.find((a) => a.id === agent);
+  assert.match(
+    (await ask("Search", [change("slackFinder", { agent: "Nobody else" })]))
+      .reply,
+    /There is no agent “Nobody else”/,
+  );
+  plan = await propose(change("slackFinder", { agent: name.toUpperCase() }));
+  assert.deepEqual(fields(plan), { "Finds people": ["Nobody", name] });
+  await apply(plan);
+  assert.deepEqual((await snap()).helpers, [{ task: "people", agent }]);
+  await apply(await propose(change("slackFinder", { agent: "" })));
+  assert.deepEqual((await snap()).helpers, [{ task: "people", agent: null }]);
 
   await apply(await propose(channel({ code: true })));
   plan = await propose(change("removeSlackChannel", { channel: "billing" }));
@@ -259,11 +282,16 @@ test("The channel agent gets the project’s code only where that is on, and wai
           ],
         };
   };
+  await call("slack/finder", { agent: await addAgent(api, f.cookie) });
   await call("projects/" + repo + "/assistant", { message: "Why?" }, 200);
   const [settings, requests, request] = data().results.map((r) => r.data);
   assert.equal(settings.channels[0].readsCode, true);
   assert.equal(settings.channels[0].instructions, "Define exports");
   assert.deepEqual(settings.canBeLinked, ["#leads", "#support"]);
+  assert.deepEqual(
+    [settings.findsPeople, settings.recipients, settings.notFound],
+    ["Test agent", [], []],
+  );
   assert.equal(requests.items.length, 4);
   assert.match(request.messages[0].text, /While it is away/);
   assert.equal(request.messages[0].from, "Ada Lovelace");

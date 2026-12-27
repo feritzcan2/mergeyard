@@ -50,6 +50,8 @@ type Props = {
   lane?: Lane;
   /** Why approved requests cannot continue to the next steps now. */
   held?: string;
+  /** The agent that finds authors in Slack who are not linked yet. */
+  finder?: string;
   /** The repository's default branch, once GitHub named it. */
   branch?: string | null;
 };
@@ -104,12 +106,15 @@ function Owner({
   who,
   into,
   code,
+  finder,
 }: {
   step: Step;
   who?: string;
   into?: string;
   /** The branch that the agent works on. */
   code?: Code;
+  /** The agent that finds the person this message is for. */
+  finder?: string;
 }) {
   const kind = s.type;
   const hub = github(s, into);
@@ -170,6 +175,20 @@ function Owner({
           title={does}
         >
           {does}
+        </span>
+      )}
+      {finder && kind === "notify" && (
+        <span className="line-tools">
+          <i
+            className="finds"
+            title={
+              "If the author is not linked to a Slack account yet, " +
+              finder +
+              " looks for them first."
+            }
+          >
+            Agent finds new people
+          </i>
         </span>
       )}
       {(ai || code) && (
@@ -248,7 +267,12 @@ function Activity({
     [retrying.length, "retrying", "live"],
     [active.length, step.type === "read" ? "checking" : "running", "live"],
     [runs.filter((r) => r.state === "Queued").length, "queued", ""],
-    [runs.filter((r) => r.state === "Waiting").length, "waiting", ""],
+    // A message waits only while the agent looks for the person.
+    [
+      runs.filter((r) => r.state === "Waiting").length,
+      step.type === "notify" ? "finding the author in Slack" : "waiting",
+      step.type === "notify" ? "live" : "",
+    ],
     [runs.filter(asks).length, "need review", "waiting"],
     [runs.filter(blocked).length, "blocked", "bad"],
   ] as const;
@@ -415,6 +439,7 @@ export function WorkflowMap({
   selectRun,
   lane: channels,
   held,
+  finder,
   branch: main,
 }: Props) {
   const mapId = useId();
@@ -606,6 +631,7 @@ export function WorkflowMap({
                 <Owner
                   step={s}
                   who={settled?.who}
+                  finder={slack ? undefined : finder}
                   // A subflow does not know which trigger calls it.
                   into={subflow ? undefined : startOn(s, trigger, main)}
                   code={

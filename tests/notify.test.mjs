@@ -126,7 +126,7 @@ test("P03 — mapped DM, a trial that sends nothing, account reuse and lost ackn
     assert.fail(JSON.stringify([s.runs, s.problems]));
   };
   await post("projects", { repo });
-  const contact = { repo, team: "T1", member: "U7", login: "alex" };
+  const contact = { team: "T1", member: "U7", login: "alex" };
   await post("slack/contacts", { ...contact, team: "T2" }, 409);
   await post("slack/contacts", contact);
   await post("slack/contacts", contact, 409);
@@ -345,7 +345,6 @@ test("After a merge, a review is posted on the merged pull request and its autho
   };
   await post("projects", { repo });
   await post("slack/contacts", {
-    repo,
     team: "T1",
     member: "U7",
     login: "alex",
@@ -493,7 +492,6 @@ test("A message goes on to its next step, sent or skipped, also inside a paralle
   };
   await call("projects", { repo });
   await call("slack/contacts", {
-    repo,
     team: "T1",
     member: "U7",
     login: "alex",

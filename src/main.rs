@@ -260,6 +260,7 @@ where
     // Both delivery loops persist their sending markers before external
     // writes and reconcile unresolved deliveries on the next pass.
     workers.restartable("slack", slack::work);
+    workers.restartable("people", slack::people::work);
     workers.restartable("requests", workflow::requests::work);
     workers.restartable("publication", publication::work);
     for slot in 1..=3 {
@@ -277,6 +278,8 @@ where
             get(slack::conversation::show),
         )
         .route("/api/v1/slack/contacts", post(slack::notify::link))
+        .route("/api/v1/slack/finder", post(slack::people::choose))
+        .route("/api/v1/slack/searches/again", post(slack::people::again))
         .route("/api/v1/slack/links", post(slack::link))
         .route("/api/v1/slack/links/remove", post(slack::unlink))
         .route("/api/v1/slack/directory", get(slack::directory::show))

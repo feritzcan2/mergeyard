@@ -23,6 +23,8 @@ type Props = {
   place: string;
   /** The repository's default branch, once GitHub named it. */
   branch?: string | null;
+  /** The agent that finds authors in Slack who are not linked yet. */
+  finder?: string;
   discuss: (id: string, name: string, trigger: string) => void;
 };
 
@@ -37,6 +39,7 @@ export function WorkflowDraft({
   repo,
   place,
   branch,
+  finder,
   discuss,
 }: Props) {
   const byId = new Map(flow.steps.map((step) => [step.id, step]));
@@ -232,6 +235,7 @@ export function WorkflowDraft({
           denied={noProblem}
           detail={detail}
           selectRun={noRun}
+          finder={finder}
           branch={branch}
         />
       ) : (

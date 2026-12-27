@@ -24,6 +24,8 @@ export type AgentProps = {
   agents: AgentRow[];
   /** The default agent. It fills in what an agent does not choose. */
   fallback?: DefaultAgent;
+  /** Slack is connected. Its built-in agent exists only then. */
+  slack?: boolean;
   busy: boolean;
   send: (path: string, data: unknown, done: () => void) => void;
   runs?: AgentRun[];
@@ -86,6 +88,7 @@ export function AgentEditor({
   agents,
   current,
   fallback,
+  slack,
   busy,
   send,
   close,
@@ -101,7 +104,9 @@ export function AgentEditor({
   const source = templates.agents.find((t) => t.name === start);
   // The built-in agents exist from the start. A template brings back one that
   // was removed or renamed.
-  const missing = templates.agents.filter((t) => !agentNamed(agents, t.name));
+  const missing = templates.agents.filter(
+    (t) => !agentNamed(agents, t.name) && (slack || !t.integration),
+  );
   return (
     <form
       className="agentEdit"
