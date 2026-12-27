@@ -1,0 +1,183 @@
+/* Setup wizard: one column, one decision per step */
+.setup {
+  max-width: 600px;
+  margin: 0 auto;
+  padding: 28px var(--gutter) 40px;
+}
+.setup h1:focus {
+  outline: 0;
+}
+.setup > p {
+  margin: 4px 0 16px;
+}
+.setupSteps {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 8px 22px;
+  margin: 0 0 28px;
+  padding: 0;
+  list-style: none;
+  color: var(--muted);
+}
+.setupSteps li {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+}
+.setupSteps li > span[aria-hidden] {
+  display: grid;
+  place-items: center;
+  width: 20px;
+  height: 20px;
+  border: 1px solid var(--line);
+  border-radius: 50%;
+  font-size: 11px;
+  font-variant-numeric: tabular-nums;
+}
+.setupSteps li[aria-current] {
+  color: var(--text);
+  font-weight: 550;
+}
+.setupSteps li[aria-current] > span[aria-hidden] {
+  border-color: var(--accent);
+}
+.setupSteps li.done > span[aria-hidden] {
+  border-color: var(--ok);
+  color: var(--ok);
+}
+.setupHidden {
+  position: absolute;
+  width: 1px;
+  height: 1px;
+  overflow: hidden;
+  clip-path: inset(50%);
+}
+.body .setup form:not(.connForm) {
+  display: grid;
+  gap: 16px;
+  width: 100%;
+  max-width: none;
+  margin: 0 0 16px;
+  padding: 0;
+  border: 0;
+  background: none;
+  box-shadow: none;
+}
+.setup form:not(.connForm) > label,
+.setupRepos > label {
+  display: grid;
+  gap: 5px;
+}
+.setup form:not(.connForm) input:not([type="radio"]) {
+  width: 100%;
+  min-width: 0;
+  margin: 0;
+}
+.setupRepos {
+  display: grid;
+  gap: 8px;
+  min-width: 0;
+  margin: 0;
+  padding: 0;
+  border: 0;
+}
+.setupRepos > p {
+  margin: 0;
+  font-size: 12px;
+}
+.setupRepos [role="radiogroup"] {
+  max-height: 232px;
+  overflow-y: auto;
+  border: 1px solid var(--line);
+  border-radius: var(--radius);
+}
+.setupRepos [role="radiogroup"] label {
+  display: flex;
+  align-items: center;
+  gap: 4px;
+  min-height: 32px;
+  padding: 5px 10px;
+  font-weight: 400;
+}
+.setupRepos [role="radiogroup"] label + label {
+  border-top: 1px solid var(--line);
+}
+.setupRepos [role="radiogroup"] label:hover {
+  background: var(--hover);
+}
+.setupRepos [role="radiogroup"] label:has(:checked) {
+  background: var(--selected);
+}
+.setupRepos [role="radiogroup"] label:has(:disabled) {
+  color: var(--muted);
+}
+.setupRepos [role="radiogroup"] span {
+  flex: 1;
+  min-width: 0;
+  overflow-wrap: anywhere;
+}
+.setup .subs {
+  --gutter: 14px;
+  border: 1px solid var(--line);
+  border-radius: var(--radius);
+}
+.setup .subs + .subs {
+  margin-top: 12px;
+}
+.setup .conns li:first-child {
+  border-top: 0;
+}
+.setup .subs + p {
+  margin-top: 14px;
+}
+.setup dl {
+  display: grid;
+  grid-template-columns: auto 1fr;
+  gap: 6px 18px;
+  margin: 0 0 16px;
+}
+.setup dt {
+  color: var(--muted);
+}
+.setup dd {
+  margin: 0;
+  overflow-wrap: anywhere;
+}
+.setupState {
+  margin: 0 0 12px;
+  padding: 12px 14px;
+  border: 1px solid var(--line);
+  border-radius: var(--radius);
+  background: var(--surface);
+}
+.setupState strong {
+  font-weight: 550;
+}
+.setupState p {
+  margin: 4px 0 0;
+  overflow-wrap: anywhere;
+}
+.setupState button {
+  margin-top: 10px;
+}
+.setupButtons {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 8px;
+  margin-top: 24px;
+}
+.setupButtons .primary {
+  margin-left: auto;
+}
+@media (max-width: 480px) {
+  .setup dl {
+    grid-template-columns: 1fr;
+    gap: 2px;
+  }
+  .setup dd {
+    margin-bottom: 8px;
+  }
+}
+.setupRepos > button {
+  justify-self: start;
+}

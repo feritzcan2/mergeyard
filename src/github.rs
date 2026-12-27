@@ -1,0 +1,504 @@
+//! Who MergeYard is on GitHub. Where its own App is installed, it acts as the
+//! App, with tokens that last an hour and reach one repository. Elsewhere it
+//! uses the saved access tokens. An App that is installed but does not work is
+//! an error: the work never moves to another identity by itself.
+use crate::{
+    connections::{check, setting},
+    platform,
+    review::{GITHUB, Issue, TEMPORARY, endpoint, request_json},
+};
+use base64::{
+    Engine,
+    engine::general_purpose::{STANDARD, URL_SAFE_NO_PAD},
+};
+use reqwest::{Client, Method, RequestBuilder};
+use ring::signature::{RSA_PKCS1_SHA256, RsaKeyPair};
+use serde::{Deserialize, Serialize};
+use serde_json::{Value, json};
+use std::{
+    collections::HashMap,
+    sync::{LazyLock, Mutex},
+    time::{Duration, SystemTime, UNIX_EPOCH},
+};
+
+pub mod app;
+
+/// The App and its private key, in an owner-only file like the tokens.
+pub(crate) const APP: &str = "MERGEYARD_GITHUB_APP";
+const READ: &str = "MERGEYARD_GITHUB_TOKEN";
+const WRITE: &str = "MERGEYARD_GITHUB_WRITE_TOKEN";
+
+const UNREADABLE: Issue = (
+    "github",
+    "The saved GitHub App cannot be read. Remove it in Connections and create it again.",
+);
+const REJECTED: Issue = (
+    "github",
+    "GitHub no longer accepts the GitHub App. Check it in Connections.",
+);
+const SUSPENDED: Issue = (
+    "github",
+    "The GitHub App is suspended for this repository. Resume its installation on GitHub.",
+);
+const REFUSED: Issue = (
+    "github",
+    "GitHub refused the GitHub App access to this repository. Check its installation and permissions on GitHub.",
+);
+
+/// GitHub's tokens last an hour. The wall clock also runs while a Mac sleeps.
+const TOKEN_SECONDS: u64 = 50 * 60;
+const INSTALLED_SECONDS: u64 = 10 * 60;
+/// Short, so that a new installation is used soon.
+const ABSENT_SECONDS: u64 = 30;
+
+#[derive(Clone, Copy, PartialEq, Eq, Hash)]
+pub(crate) enum Access {
+    Read,
+    Publish,
+}
+
+#[derive(Clone, Serialize, Deserialize)]
+pub(crate) struct GitHubApp {
+    id: u64,
+    slug: String,
+    name: String,
+    owner: String,
+    organization: bool,
+    key: String,
+}
+
+#[derive(Clone)]
+struct Installation {
+    id: u64,
+    account: String,
+    suspended: bool,
+    permissions: Value,
+}
+
+/// A token and whose it is.
+#[derive(Clone, Default)]
+pub(crate) struct Credential {
+    token: String,
+    app: Option<Actor>,
+}
+#[derive(Clone)]
+struct Actor {
+    id: u64,
+    slug: String,
+    workflows: bool,
+}
+
+struct Kept<T> {
+    value: T,
+    until: u64,
+}
+#[derive(Default)]
+struct Cache {
+    app: u64,
+    installations: HashMap<String, Kept<Option<Installation>>>,
+    /// By installation, repository and use.
+    tokens: HashMap<(u64, String, Access), Kept<String>>,
+}
+static CACHE: LazyLock<Mutex<Cache>> = LazyLock::new(Default::default);
+static CLIENT: LazyLock<Option<Client>> = LazyLock::new(|| {
+    Client::builder()
+        .user_agent("MergeYard")
+        .redirect(reqwest::redirect::Policy::none())
+        .timeout(Duration::from_secs(15))
+        .build()
+        .ok()
+});
+
+fn now() -> u64 {
+    SystemTime::now()
+        .duration_since(UNIX_EPOCH)
+        .map_or(0, |d| d.as_secs())
+}
+
+impl Credential {
+    pub(crate) fn token(&self) -> &str {
+        &self.token
+    }
+    pub(crate) fn is_app(&self) -> bool {
+        self.app.is_some()
+    }
+    /// Is this still the connected App, or still the saved token?
+    pub(crate) fn current(&self) -> bool {
+        match &self.app {
+            Some(actor) => saved().is_ok_and(|app| app.is_some_and(|app| app.id == actor.id)),
+            None => {
+                !self.token.is_empty() && setting(WRITE).as_deref() == Some(self.token.as_str())
+            }
+        }
+    }
+    /// Where GitHub describes the account that this token writes as. An App
+    /// has no user of its own, it writes as its bot.
+    pub(crate) fn account(&self) -> String {
+        match &self.app {
+            Some(actor) => format!("/users/{}%5Bbot%5D", actor.slug),
+            None => "/user".into(),
+        }
+    }
+    /// GitHub refuses a change to these files without a separate permission.
+    pub(crate) fn may_change(&self, path: &str) -> bool {
+        self.app.as_ref().is_none_or(|actor| actor.workflows)
+            || !path.starts_with(".github/workflows/")
+    }
+}
+
+impl GitHubApp {
+    fn page(&self) -> String {
+        format!("https://github.com/apps/{}", self.slug)
+    }
+    fn install_page(&self) -> String {
+        self.page() + "/installations/new"
+    }
+    fn settings_page(&self) -> String {
+        if self.organization {
+            format!(
+                "https://github.com/organizations/{}/settings/apps/{}",
+                self.owner, self.slug
+            )
+        } else {
+            format!("https://github.com/settings/apps/{}", self.slug)
+        }
+    }
+    /// The names become part of addresses, and the key has to sign.
+    fn valid(&self) -> bool {
+        let plain = |s: &str| {
+            (1..=100).contains(&s.len())
+                && s.bytes()
+                    .all(|c| c.is_ascii_alphanumeric() || matches!(c, b'-' | b'_'))
+        };
+        self.id > 0
+            && plain(&self.slug)
+            && plain(&self.owner)
+            && !self.name.is_empty()
+            && signer(&self.key).is_some()
+    }
+    /// Proves to GitHub that this is the App. Valid for less than ten minutes,
+    /// and from a minute ago in case this clock runs ahead.
+    fn proof(&self) -> Option<String> {
+        let claims = json!({"iat":now() - 60,"exp":now() + 540,"iss":self.id.to_string()});
+        let text = format!(
+            "{}.{}",
+            URL_SAFE_NO_PAD.encode(r#"{"alg":"RS256","typ":"JWT"}"#),
+            URL_SAFE_NO_PAD.encode(claims.to_string())
+        );
+        let key = signer(&self.key)?;
+        let mut signature = vec![0; key.public().modulus_len()];
+        key.sign(
+            &RSA_PKCS1_SHA256,
+            &ring::rand::SystemRandom::new(),
+            text.as_bytes(),
+            &mut signature,
+        )
+        .ok()?;
+        Some(format!("{text}.{}", URL_SAFE_NO_PAD.encode(signature)))
+    }
+    async fn ask(
+        &self,
+        method: Method,
+        path: &str,
+        body: Option<Value>,
+    ) -> Result<(u16, Value), Issue> {
+        let request = CLIENT
+            .as_ref()
+            .ok_or(GITHUB)?
+            .request(
+                method,
+                format!("{}{path}", endpoint("https://api.github.com")),
+            )
+            .header("accept", "application/vnd.github+json")
+            .bearer_auth(self.proof().ok_or(UNREADABLE)?);
+        let request = match body {
+            Some(body) => request.json(&body),
+            None => request,
+        };
+        let (status, _, body) = check::reply("GitHub", request).await.map_err(|_| GITHUB)?;
+        if status == 401 {
+            return Err(REJECTED);
+        }
+        Ok((status, body))
+    }
+    async fn installation(&self, repo: &str) -> Result<Option<Installation>, Issue> {
+        let key = repo.to_ascii_lowercase();
+        if let Some(known) = cache(self.id).installations.get(&key)
+            && known.until > now()
+        {
+            return Ok(known.value.clone());
+        }
+        let (status, body) = self
+            .ask(Method::GET, &format!("/repos/{repo}/installation"), None)
+            .await?;
+        let found = match status {
+            200 => Some(Installation::read(&body).ok_or(GITHUB)?),
+            // GitHub uses other words when it does not know the App at all.
+            404 if body["message"] == "Not Found" => None,
+            404 => return Err(REJECTED),
+            _ => return Err(GITHUB),
+        };
+        let until = now()
+            + if found.is_some() {
+                INSTALLED_SECONDS
+            } else {
+                ABSENT_SECONDS
+            };
+        let mut cache = cache(self.id);
+        cache.installations.retain(|_, known| known.until > now());
+        cache.installations.insert(
+            key,
+            Kept {
+                value: found.clone(),
+                until,
+            },
+        );
+        Ok(found)
+    }
+    async fn installations(&self) -> Result<Vec<Installation>, Issue> {
+        let (status, body) = self
+            .ask(Method::GET, "/app/installations?per_page=100", None)
+            .await?;
+        if status != 200 {
+            return Err(GITHUB);
+        }
+        let list = body.as_array().ok_or(GITHUB)?;
+        Ok(list.iter().filter_map(Installation::read).collect())
+    }
+    /// A token for one repository, or for looking at every installed one.
+    async fn token(
+        &self,
+        installation: &Installation,
+        repo: Option<&str>,
+        access: Access,
+    ) -> Result<String, Issue> {
+        if installation.suspended {
+            return Err(SUSPENDED);
+        }
+        let key = (
+            installation.id,
+            repo.unwrap_or_default().to_ascii_lowercase(),
+            access,
+        );
+        if let Some(known) = cache(self.id).tokens.get(&key)
+            && known.until > now()
+        {
+            return Ok(known.value.clone());
+        }
+        let limits = match repo.and_then(|repo| repo.split_once('/')) {
+            Some((_, name)) => {
+                json!({"repositories":[name],"permissions":installation.permissions(access)})
+            }
+            None => json!({"permissions":{"metadata":"read"}}),
+        };
+        let path = format!("/app/installations/{}/access_tokens", installation.id);
+        let (status, body) = self.ask(Method::POST, &path, Some(limits)).await?;
+        let token = body["token"].as_str().filter(|s| {
+            status == 201
+                && !s.is_empty()
+                && s.len() <= 4096
+                && s.bytes().all(|c| c.is_ascii_graphic())
+        });
+        let mut cache = cache(self.id);
+        let Some(token) = token else {
+            // It was suspended, removed or changed since it was looked up.
+            cache.installations.clear();
+            return Err(match status {
+                403 | 404 | 422 => REFUSED,
+                _ => GITHUB,
+            });
+        };
+        cache.tokens.retain(|_, known| known.until > now());
+        cache.tokens.insert(
+            key,
+            Kept {
+                value: token.to_owned(),
+                until: now() + TOKEN_SECONDS,
+            },
+        );
+        Ok(token.to_owned())
+    }
+}
+impl Installation {
+    fn read(body: &Value) -> Option<Self> {
+        Some(Self {
+            id: body["id"].as_u64().filter(|id| *id > 0)?,
+            account: check::name(&body["account"]["login"]).unwrap_or_default(),
+            suspended: !body["suspended_at"].is_null(),
+            permissions: body["permissions"].clone(),
+        })
+    }
+    /// GitHub refuses a token that asks for more than the owner has granted.
+    fn permissions(&self, access: Access) -> Value {
+        let names: &[&str] = match access {
+            Access::Read => &["metadata", "contents", "pull_requests", "deployments"],
+            Access::Publish => &["metadata", "contents", "pull_requests", "workflows"],
+        };
+        let mut wanted = json!({});
+        for name in names {
+            if let Some(granted) = self.permissions[*name].as_str() {
+                wanted[*name] = json!(if access == Access::Read {
+                    "read"
+                } else {
+                    granted
+                });
+            }
+        }
+        wanted
+    }
+}
+
+/// GitHub issues PKCS#1 keys. A converted PKCS#8 key works as well.
+fn signer(pem: &str) -> Option<RsaKeyPair> {
+    let body = |label: &str| {
+        let text: String = pem
+            .trim()
+            .strip_prefix(&format!("-----BEGIN {label}-----"))?
+            .strip_suffix(&format!("-----END {label}-----"))?
+            .split_whitespace()
+            .collect();
+        STANDARD.decode(text).ok()
+    };
+    if let Some(key) = body("RSA PRIVATE KEY") {
+        return RsaKeyPair::from_der(&key).ok();
+    }
+    RsaKeyPair::from_pkcs8(&body("PRIVATE KEY")?).ok()
+}
+
+/// What is known about this App. Another App starts from nothing.
+fn cache(app: u64) -> std::sync::MutexGuard<'static, Cache> {
+    let mut cache = CACHE.lock().unwrap();
+    if cache.app != app {
+        *cache = Cache {
+            app,
+            ..Cache::default()
+        };
+    }
+    cache
+}
+/// Ask GitHub everything again. A token can end before its hour.
+pub(crate) fn forget() {
+    *CACHE.lock().unwrap() = Cache::default();
+}
+
+pub(crate) fn saved() -> Result<Option<GitHubApp>, Issue> {
+    platform::private_value(APP)
+        .map(|text| serde_json::from_str(&text).map_err(|_| UNREADABLE))
+        .transpose()
+}
+/// Values that must never reach a model, a log or a page.
+pub(crate) fn secrets() -> Vec<String> {
+    let key = saved().ok().flatten().map(|app| app.key);
+    let cache = CACHE.lock().unwrap();
+    key.into_iter()
+        .chain(cache.tokens.values().map(|known| known.value.clone()))
+        .collect()
+}
+
+pub(crate) async fn credential(repo: &str, access: Access) -> Result<Option<Credential>, Issue> {
+    if let Some(app) = saved()?
+        && let Some(installation) = app.installation(repo).await?
+    {
+        return Ok(Some(Credential {
+            token: app.token(&installation, Some(repo), access).await?,
+            app: Some(Actor {
+                id: app.id,
+                workflows: installation.permissions["workflows"] == "write",
+                slug: app.slug,
+            }),
+        }));
+    }
+    let key = match access {
+        Access::Read => READ,
+        Access::Publish => WRITE,
+    };
+    Ok(setting(key).map(|token| Credential { token, app: None }))
+}
+/// Reading a public repository needs no identity.
+pub(crate) async fn authorize(
+    request: RequestBuilder,
+    repo: &str,
+) -> Result<RequestBuilder, Issue> {
+    Ok(match credential(repo, Access::Read).await? {
+        Some(credential) => request.bearer_auth(credential.token),
+        None => request,
+    })
+}
+pub(crate) async fn read(request: RequestBuilder, repo: &str) -> Result<Value, Issue> {
+    fetch(request, repo, false).await
+}
+/// A step that keeps `checking` tries again while GitHub does not answer.
+pub(crate) async fn fetch(
+    request: RequestBuilder,
+    repo: &str,
+    checking: bool,
+) -> Result<Value, Issue> {
+    let request = authorize(request, repo).await.map_err(|issue| {
+        if checking && issue == GITHUB {
+            TEMPORARY
+        } else {
+            issue
+        }
+    })?;
+    request_json(request, GITHUB, checking).await
+}
+/// One pull request and what belongs to it.
+pub(crate) struct Pull<'a> {
+    client: &'a Client,
+    repo: &'a str,
+    url: String,
+}
+impl<'a> Pull<'a> {
+    pub(crate) fn new(client: &'a Client, repo: &'a str, number: impl std::fmt::Display) -> Self {
+        let url = format!(
+            "{}/repos/{repo}/pulls/{number}",
+            endpoint("https://api.github.com")
+        );
+        Self { client, repo, url }
+    }
+    pub(crate) async fn read(&self, part: &str) -> Result<Value, Issue> {
+        self.fetch(part, false).await
+    }
+    pub(crate) async fn fetch(&self, part: &str, checking: bool) -> Result<Value, Issue> {
+        let request = self.client.get(format!("{}{part}", self.url));
+        fetch(request, self.repo, checking).await
+    }
+}
+/// For what belongs to no repository, such as looking up a user.
+pub(crate) async fn general() -> Option<String> {
+    if let Some(token) = setting(READ) {
+        return Some(token);
+    }
+    let app = saved().ok()??;
+    let list = app.installations().await.ok()?;
+    let installation = list.iter().find(|i| !i.suspended)?;
+    app.token(installation, None, Access::Read).await.ok()
+}
+/// The accounts that installed the App.
+pub(crate) async fn accounts() -> Result<Vec<String>, Issue> {
+    let app = saved()?.ok_or(UNREADABLE)?;
+    let list = app.installations().await?;
+    Ok(list
+        .into_iter()
+        .map(|i| {
+            if i.suspended {
+                i.account + " (suspended)"
+            } else {
+                i.account
+            }
+        })
+        .collect())
+}
+/// Tokens that together list every repository the App is installed on.
+pub(crate) async fn listing() -> Result<Vec<String>, Issue> {
+    let Some(app) = saved()? else {
+        return Ok(Vec::new());
+    };
+    let mut tokens = Vec::new();
+    for installation in app.installations().await? {
+        if !installation.suspended {
+            tokens.push(app.token(&installation, None, Access::Read).await?);
+        }
+    }
+    Ok(tokens)
+}
