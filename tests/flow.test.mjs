@@ -16,7 +16,7 @@ import { tmpdir } from "node:os";
 import { delimiter, dirname, join } from "node:path";
 import { setTimeout as delay } from "node:timers/promises";
 import { acceptHeld, server, sse, tool } from "./fixture.mjs";
-import { gitObjects } from "./git-fixture.mjs";
+import { gitHttp } from "./git-fixture.mjs";
 import { slack } from "./slack-fixture.mjs";
 
 const installed = (process.env.PATH ?? "")
@@ -52,7 +52,6 @@ test(
     commit();
     const first = git("rev-parse", "HEAD");
     git("switch", "-q", "--detach", "main");
-    const objects = gitObjects(repo);
 
     let opened = false;
     const failures = [];
@@ -91,9 +90,14 @@ test(
         [
           (_, all) => {
             assert.match(all, /price\.txt:1 is negative/);
-            return bash("git stash list; echo 12 > price.txt; cat price.txt");
+            return bash(
+              "echo 12 > price.txt; git commit -qam 'Correct the price' && git push -q origin HEAD:feature; echo pushed=$?",
+            );
           },
-          () => "Set the price to 12.",
+          (last) => {
+            assert.match(last, /pushed=0/);
+            return "Set the price to 12.";
+          },
         ],
       ],
       [
@@ -133,7 +137,14 @@ test(
       ],
     ];
     const writes = [];
-    const mock = await slack(t);
+    const pushes = [];
+    const access = gitHttp(join(repo, ".git"), pushes);
+    const allowed = (contents) => ({ permissions: { contents } });
+    const tokens = new Map([
+      ["reader", allowed("read")],
+      ["writer", allowed("write")],
+    ]);
+    const mock = await slack(t, (req, res) => access(req, res, { tokens }));
     mock.other = (req, res, raw) => {
       const send = (data) => {
         res.end(JSON.stringify(data));
@@ -169,6 +180,7 @@ test(
           });
         }
       }
+      if (req.url === "/user") return send({ id: 7, login: "octo" });
       if (!req.url.startsWith("/repos/org/repo")) return false;
       const path = decodeURIComponent(
         req.url.slice("/repos/org/repo".length).split("?")[0],
@@ -191,20 +203,22 @@ test(
       });
       if (req.method !== "GET") {
         writes.push(req.method + " " + path);
-        const body = JSON.parse(raw);
-        if (path === "/git/refs/heads/feature") {
-          assert.equal(body.force, false);
-          git("update-ref", "refs/heads/feature", body.sha);
-          return send({ object: { sha: body.sha } });
-        }
-        return send(objects.write(path, body));
+        return false;
       }
       if (path === "") return send({ default_branch: "main" });
       if (path === "/pulls") return send(opened ? [pr()] : []);
       if (path === "/pulls/1") return send(pr());
       if (path === "/pulls/1/files")
         return send([{ filename: "price.txt", patch: "-10\n+-1" }]);
-      if (path.startsWith("/git/")) return send(objects.read(path));
+      const object = { type: "commit", sha: pr().head.sha };
+      if (path === "/git/matching-refs/heads/feature")
+        return send([{ ref: "refs/heads/feature", object }]);
+      if (path === "/git/ref/heads/main")
+        return send({ object: { ...object, sha: base } });
+      if (path.startsWith("/commits/")) {
+        const email = git("show", "-s", "--format=%ce", path.slice(9));
+        return send({ commit: { committer: { email } } });
+      }
       return send([]);
     };
 
@@ -253,16 +267,10 @@ test(
       }
     };
 
-    // A person connects a computer that has its own Git and Claude Code.
+    // A person connects a computer that has its own Git and Claude Code, but no
+    // sign-in for GitHub.
     const home = join(dir, "home");
     mkdirSync(home);
-    execFileSync("git", [
-      "config",
-      "--file",
-      join(home, ".gitconfig"),
-      `url.${repo}.insteadOf`,
-      "https://github.com/org/repo.git",
-    ]);
     const { code } = await post("computers/invite", {}, 200);
     const program = spawn(
       api.binary,
@@ -299,23 +307,9 @@ test(
         provider: "claude",
         model: "default",
         expertise: "Engineer",
-        draftPaths: [],
-        fullRepository: true,
       },
     });
     const actor = (await snapshot()).agents[0].id;
-    await post("projects/drafts", {
-      repo: "org/repo",
-      version: 0,
-      all: true,
-      paths: [],
-    });
-    execFileSync("sqlite3", [
-      "-cmd",
-      ".timeout 3000",
-      api.options.env.MERGEYARD_HOME + "/mergeyard.db",
-      "INSERT INTO push_policy(repo,mode) VALUES('org/repo',2) ON CONFLICT(repo) DO UPDATE SET mode=2",
-    ]);
     const steps = [
       { id: "review", agent: "read", name: "Review", actor, no: "fix" },
       {
@@ -325,16 +319,16 @@ test(
         actor,
         instructions: "Correct the finding",
         inputs: ["review"],
-        yes: "test",
+        pushToBranch: true,
+        yes: "again",
       },
+      { id: "again", agent: "read", name: "Check", actor, yes: "test" },
       {
         id: "test",
         agent: "command",
         name: "Test",
         instructions: "@check",
-        yes: "push",
       },
-      { id: "push", agent: "proposal", name: "Push", pushToBranch: true },
     ];
     await post("workflows", {
       repo: "org/repo",
@@ -345,22 +339,30 @@ test(
     await wait("first scan", (s) => s.projects[0].seeded);
     opened = true;
 
-    // The fix is reviewed again as a new commit of the pull request.
-    const done = await wait("second review", (s) => {
+    // Claude Code pushes the fix. The next steps check that commit.
+    const done = await wait("test of the fix", (s) => {
       const held = s.runs.some((r) => r.state === "Trial ready");
       if (held) void acceptHeld(api, cookie, s.runs).catch(() => {});
       const blocked = s.runs.find((r) => r.state === "Blocked");
       assert(!blocked, blocked?.result);
-      return s.runs.find(
-        (r) => r.sha && ![first, base].includes(r.sha) && r.state === "Done",
+      return (
+        s.runs.some((r) => r.step === "test" && r.state === "Done") && s.runs
       );
     });
-    assert.equal(done.result, "The price is right");
-    assert.equal(done.title, "Prices");
+    const tip = git("rev-parse", "feature");
+    const by = (step) => done.find((r) => r.step === step);
+    assert.equal(by("again").result, "The price is right");
+    assert.deepEqual([by("again").sha, by("fix").pushed], [tip, tip]);
+    assert.equal(by("test").answer, 1);
+    assert.equal(by("review").title, "Prices");
     assert.equal(git("show", "feature:price.txt"), "12");
     assert.equal(git("rev-parse", "feature~1"), first);
-    assert(writes.includes("PATCH /git/refs/heads/feature"));
-    assert(!writes.includes("POST /pulls"));
+    assert.equal(git("log", "-1", "--format=%an", "feature"), "octo");
+    // The server wrote nothing to GitHub, and the push started nothing.
+    assert.deepEqual(writes, []);
+    assert.deepEqual(pushes, ["writer"]);
+    await delay(2500);
+    assert.equal((await snapshot()).runs.length, done.length);
 
     // Assistant reads and proposes with MergeYard's tools. A person applies.
     const { reply, preview } = await post(

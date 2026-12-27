@@ -1,6 +1,7 @@
 //! The computers that do the work. A person connects their own computer. It
 //! opens the connection itself, so it needs no reachable address. The server
 //! keeps the queue, GitHub access and every decision.
+pub mod access;
 mod client;
 pub mod folder;
 mod server;
@@ -16,6 +17,7 @@ use std::{
 };
 use tokio::sync::mpsc;
 
+pub use access::Pass;
 pub use client::{allow, connect};
 pub use folder::prepare;
 pub use server::{assign, change, invite, link, pair};
@@ -60,15 +62,15 @@ pub struct Turn {
 pub enum Op {
     /// Whether the required programs are installed.
     Check,
-    /// The body holds the changes of earlier steps. Without a commit the
-    /// folder stays empty.
+    /// Without a commit the folder stays empty.
     Open {
         key: String,
         repo: String,
         commit: String,
         test: String,
-        /// The changes will be collected later.
-        collect: bool,
+        /// Without it Git uses the sign-in of the computer's user.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        pass: Option<Box<Pass>>,
     },
     Shell {
         key: String,
@@ -79,9 +81,6 @@ pub enum Op {
         key: String,
         turn: Turn,
     },
-    Collect {
-        key: String,
-    },
     /// The project's check as the agent left it.
     Script {
         key: String,
@@ -91,11 +90,11 @@ pub enum Op {
     },
 }
 
-/// Server to computer. A body follows its request as one binary message.
+/// Server to computer.
 #[derive(Debug, Deserialize, Serialize)]
 #[serde(rename_all = "camelCase")]
 enum Order {
-    Start { call: u64, op: Op, body: bool },
+    Start { call: u64, op: Op },
     Stop { call: u64 },
 }
 /// Computer to server.
@@ -106,14 +105,10 @@ enum Event {
     Done { call: u64, reply: Reply },
     Failed { call: u64, reason: String },
 }
-struct Outgoing {
-    order: Order,
-    body: Vec<u8>,
-}
 struct Peer {
     /// Distinguishes a new connection of the same computer from its old one.
     connection: u64,
-    orders: mpsc::UnboundedSender<Outgoing>,
+    orders: mpsc::UnboundedSender<Order>,
     calls: HashMap<u64, mpsc::UnboundedSender<Event>>,
 }
 static PEERS: LazyLock<Mutex<HashMap<String, Peer>>> = LazyLock::new(Default::default);
@@ -164,19 +159,39 @@ impl Drop for Call<'_> {
         if let Some(peer) = PEERS.lock().unwrap().get_mut(self.computer)
             && peer.calls.remove(&self.id).is_some()
         {
-            let _ = peer.orders.send(Outgoing {
-                order: Order::Stop { call: self.id },
-                body: Vec::new(),
-            });
+            let _ = peer.orders.send(Order::Stop { call: self.id });
         }
     }
 }
-pub async fn call(computer: &str, op: Op, body: Vec<u8>, line: Line<'_>) -> Result<Reply, String> {
+/// Runs one operation. A job knows its GitHub token and can print it, so what
+/// comes back is free of tokens before anyone keeps or shows it.
+pub async fn call(computer: &str, op: Op, line: Line<'_>) -> Result<Reply, String> {
+    let saved = crate::connections::secrets();
+    let clean = |text: &str| {
+        // The job can get another token while it runs.
+        let mut text = text.to_owned();
+        for secret in saved.iter().cloned().chain(crate::github::issued()) {
+            if secret.len() >= 8 && text.contains(&secret) {
+                text = text.replace(&secret, "[redacted]");
+            }
+        }
+        text
+    };
+    let mut line = |text: &str| line(&clean(text));
+    match send(computer, op, &mut line).await {
+        Ok(reply) => Ok(Reply {
+            out: clean(&reply.out),
+            ..reply
+        }),
+        Err(reason) => Err(clean(&reason)),
+    }
+}
+async fn send(computer: &str, op: Op, line: Line<'_>) -> Result<Reply, String> {
     if computer == LOCAL {
         if !online(LOCAL) {
             return Err(LOST.into());
         }
-        return folder::run(op, body, line).await;
+        return folder::run(op, line).await;
     }
     let id = NEXT.fetch_add(1, Ordering::Relaxed);
     let (events, mut inbox) = mpsc::unbounded_channel();
@@ -184,13 +199,8 @@ pub async fn call(computer: &str, op: Op, body: Vec<u8>, line: Line<'_>) -> Resu
         let mut peers = PEERS.lock().unwrap();
         let peer = peers.get_mut(computer).ok_or(LOST)?;
         peer.calls.insert(id, events);
-        let order = Order::Start {
-            call: id,
-            op,
-            body: !body.is_empty(),
-        };
         peer.orders
-            .send(Outgoing { order, body })
+            .send(Order::Start { call: id, op })
             .map_err(|_| LOST)?;
     }
     let call = Call { computer, id };

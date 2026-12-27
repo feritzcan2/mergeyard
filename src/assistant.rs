@@ -13,7 +13,6 @@ use crate::{
     Access, App,
     changes::{self, Change, Impact, Problem, Project, Result},
     connections,
-    edits::fingerprint,
     workflow::{self, Flow, StepKind},
 };
 use axum::{
@@ -155,7 +154,6 @@ impl Scope {
             coalesce((SELECT version FROM policies WHERE repo=p.repo),0),
             p.publish,coalesce((SELECT enabled FROM policies WHERE repo=p.repo),0),
             coalesce((SELECT max(revision) FROM scopes WHERE repo=p.repo),1),
-            coalesce((SELECT version FROM draft_policy WHERE repo=p.repo),0),
             coalesce((SELECT computer FROM project_computers WHERE repo=p.repo),''),
             (SELECT json_group_array(json_array(id,version)) FROM (SELECT id,version FROM agents ORDER BY id)),
             (SELECT json_group_array(json_array(name,version)) FROM (SELECT name,version FROM profiles ORDER BY name)),
@@ -166,7 +164,7 @@ impl Scope {
         };
         Ok(Self {
             repo: repo.into(),
-            guard: fingerprint(&versions),
+            guard: changes::fingerprint(&versions),
             read_diagnostics: false,
             edited: None,
             selected_run: None,
@@ -605,7 +603,7 @@ pub fn workflow_change(
             |r| r.get::<_, String>(0),
         )
         .optional()?
-        .map(|s| serde_json::from_str::<Flow>(&s))
+        .map(workflow::decode)
         .transpose()
         .map_err(|_| Problem::conflict("Cannot load this workflow."))?;
     if workflow::save_in(tx, repo, version, flow)? != 1 {
@@ -642,11 +640,13 @@ pub fn workflow_change(
         steps: vec![],
         trials: vec![],
     };
-    let publishing = tx.query_row("SELECT publish FROM projects WHERE repo=?", [repo], |r| {
-        r.get(0)
-    })?;
+    let publishing: bool =
+        tx.query_row("SELECT publish FROM projects WHERE repo=?", [repo], |r| {
+            r.get(0)
+        })?;
     for s in &flow.steps {
-        if workflow::trials::requires_trial(s, true, publishing) {
+        let thread = publishing && flow.serves_requests(&s.id);
+        if workflow::trials::requires_trial(s, true, thread) {
             let digest = workflow::trials::digest(tx, repo, s, flow)?;
             if !tx.query_row("SELECT EXISTS(SELECT 1 FROM first_trials WHERE repo=? AND digest=? AND accepted IS NOT NULL)",params![repo,digest],|r|r.get::<_,bool>(0))? {
                 project.trials.push(s.name.clone());
@@ -666,13 +666,11 @@ pub fn workflow_change(
                 impact.separate("Changes a step that executes repository code.")
             }
             StepKind::Notify => impact.separate("Changes a step that can send Slack messages."),
-            StepKind::Proposal if s.push => {
-                impact.separate("Changes a step that can push to the pull request branch.")
+            StepKind::Write if s.push => impact
+                .separate("Changes a step that writes code and pushes it to the pull request."),
+            StepKind::Write => {
+                impact.separate("Changes a step that writes code and opens a draft pull request.")
             }
-            StepKind::Proposal => {
-                impact.separate("Changes a step that can open a draft pull request.")
-            }
-            StepKind::Write => impact.separate("Changes a step that writes code."),
             _ if s.publish => impact.separate("Changes a step that can publish a GitHub review."),
             _ => (),
         }
@@ -690,7 +688,7 @@ pub fn workflow_change(
         let reviews = !asked || flow.serves_pulls(&s.id);
         if s.publish && !before.is_some_and(|p| p.publish) {
             if reviews {
-                warn("Enables publishing a GitHub review when project publication is on.")
+                warn("The agent posts its review on GitHub when project publication is on.")
             }
             if asked {
                 warn(
@@ -728,30 +726,26 @@ pub fn workflow_change(
                     warn("Can write in the Slack thread of the request.")
                 }
             }
-            StepKind::Proposal if s.push && !before.is_some_and(|p| p.push) => warn(
-                "Can push a commit to the pull request branch. The project must allow it under Draft access. The new commit starts the workflow again.",
-            ),
-            StepKind::Proposal if changed_kind || before.is_some_and(|p| p.push != s.push) => warn(
-                "Can open a draft PR after human approval, or automatically if the project allows it.",
-            ),
             StepKind::Write
                 if changed_kind
                     || before.is_some_and(|p| {
-                        p.path != s.path
+                        p.push != s.push
                             || p.actor != s.actor
                             || p.time_limit != s.time_limit
                             || p.token_limit != s.token_limit
                             || p.start != s.start
                     }) =>
             {
-                warn(
-                    "Runs Claude Code with all of its tools on the project's computer. Its change is accepted within the current draft permissions.",
-                );
+                warn(if s.push {
+                    "Runs Claude Code with all of its tools on the project's computer. When project publication is on, it pushes its commits to the pull request by itself, before later steps check them. One pull request receives at most 3 fixes."
+                } else {
+                    "Runs Claude Code with all of its tools on the project's computer. When project publication is on, it pushes a branch and opens a draft PR by itself, before later steps check the change."
+                });
                 // For a request this is the default branch, where it starts anyway.
                 let usual = asked && !reviews && s.start == workflow::TARGET;
                 if !s.start.is_empty() && !usual {
                     impact.warnings.push(format!(
-                        "{} · Starts from {}{}. A draft PR will target that branch.",
+                        "{} · Starts from {}{}. Its draft PR targets that branch.",
                         s.name,
                         if s.start == workflow::TARGET {
                             "the pull request's target branch"
@@ -884,7 +878,7 @@ pub fn workflow_change(
         .extend(flow.new_approval_warnings(old.as_ref()));
     impact
         .dependencies
-        .push(fingerprint(&json!(saved).to_string()));
+        .push(changes::fingerprint(&json!(saved).to_string()));
     impact.project(tx, project)
 }
 

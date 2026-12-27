@@ -882,9 +882,6 @@ impl Intent {
                 let has_model = fields.as_ref().is_some_and(|f| f.contains_key("model"));
                 let mut body = merge(&mode, old.as_ref().map(|r| r.2.as_str()), fields)?;
                 if let Some(data) = body.as_mut() {
-                    if mode == Mode::Create && data.get("draftPaths").is_none() {
-                        data["draftPaths"] = json!([]);
-                    }
                     let provider: agents::Provider = data
                         .get("provider")
                         .map(|p| serde_json::from_value(p.clone()))

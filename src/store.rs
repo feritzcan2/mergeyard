@@ -61,12 +61,8 @@ impl Store {
           CREATE INDEX IF NOT EXISTS run_state ON runs(state);
           CREATE TABLE IF NOT EXISTS project_names(repo TEXT PRIMARY KEY REFERENCES projects,name TEXT NOT NULL);
           CREATE TABLE IF NOT EXISTS github_sync(repo TEXT PRIMARY KEY,success INTEGER);
-          CREATE TABLE IF NOT EXISTS draft_policy(repo TEXT PRIMARY KEY REFERENCES projects,version INTEGER NOT NULL,paths TEXT);
-          CREATE TABLE IF NOT EXISTS code_policy(repo TEXT PRIMARY KEY REFERENCES projects,auto_publish INTEGER NOT NULL DEFAULT 0,automation INTEGER NOT NULL DEFAULT 0);
           CREATE TABLE IF NOT EXISTS agent_activity(id INTEGER PRIMARY KEY,run INTEGER NOT NULL REFERENCES runs,kind TEXT NOT NULL,title TEXT NOT NULL,body TEXT,ok INTEGER,created INTEGER NOT NULL DEFAULT(unixepoch()),finished INTEGER);
           CREATE INDEX IF NOT EXISTS agent_activity_run ON agent_activity(run);
-          CREATE TRIGGER IF NOT EXISTS new_project_drafts AFTER INSERT ON projects BEGIN
-            INSERT INTO draft_policy VALUES(new.repo,0,'[]'); END;
           CREATE TABLE IF NOT EXISTS agents(id TEXT PRIMARY KEY,name TEXT UNIQUE COLLATE NOCASE NOT NULL,version INTEGER NOT NULL,body TEXT NOT NULL);
           CREATE TABLE IF NOT EXISTS subflows(name TEXT PRIMARY KEY COLLATE NOCASE,version INTEGER NOT NULL,body TEXT);
           CREATE TABLE IF NOT EXISTS profiles(name TEXT PRIMARY KEY COLLATE NOCASE,version INTEGER NOT NULL,body TEXT);
@@ -122,6 +118,7 @@ impl Store {
           CREATE TABLE IF NOT EXISTS responders(team TEXT,channel TEXT,after_id INTEGER,PRIMARY KEY(team,channel));
           CREATE TABLE IF NOT EXISTS replies(request INTEGER REFERENCES requests,revision INTEGER,kind TEXT,body TEXT,marker TEXT UNIQUE,delivery TEXT,ts TEXT,actor TEXT,decision TEXT,sender TEXT,refresh INTEGER DEFAULT 0,PRIMARY KEY(request,revision));
           CREATE TABLE IF NOT EXISTS request_messages(id INTEGER PRIMARY KEY,request INTEGER REFERENCES requests,team TEXT,event TEXT,ts TEXT,author TEXT,body TEXT,UNIQUE(team,event),UNIQUE(request,ts));
+          -- Earlier versions published from the server. `published` reads what they left.
           CREATE TABLE IF NOT EXISTS proposals(run INTEGER PRIMARY KEY REFERENCES runs,repo TEXT,number INTEGER,sha TEXT,branch TEXT UNIQUE,target TEXT,stage TEXT,tip TEXT,remote INTEGER,digest TEXT,UNIQUE(repo,number,sha));
           CREATE TABLE IF NOT EXISTS drafts(run INTEGER PRIMARY KEY REFERENCES runs,body TEXT NOT NULL);
           CREATE TABLE IF NOT EXISTS step_outputs(run INTEGER PRIMARY KEY REFERENCES runs, data TEXT NOT NULL);
@@ -166,7 +163,6 @@ impl Store {
           END;
           CREATE TABLE IF NOT EXISTS connection_log(device TEXT,key TEXT,removed INTEGER,created INTEGER DEFAULT(unixepoch()));
           CREATE TABLE IF NOT EXISTS senders(run INTEGER PRIMARY KEY REFERENCES runs,actor INTEGER NOT NULL);
-          CREATE TABLE IF NOT EXISTS effects(run INTEGER PRIMARY KEY,marker TEXT UNIQUE NOT NULL,state TEXT NOT NULL,remote INTEGER);
           DROP VIEW IF EXISTS step_info;
           CREATE VIEW step_info AS SELECT b.run AS run_id,b.workflow,b.step,json_extract(j.value,'$.agent') AS agent,json_extract(j.value,'$.name') AS label,coalesce(json_extract(j.value,'$.pushToBranch'),0) AS push FROM bindings b JOIN runs r ON r.id=b.run JOIN workflows w ON w.repo=r.repo AND w.version=b.workflow JOIN json_each(w.body,'$.steps') j ON json_extract(j.value,'$.id')=b.step;
           CREATE TABLE IF NOT EXISTS events(seq INTEGER PRIMARY KEY AUTOINCREMENT,run INTEGER,created INTEGER NOT NULL DEFAULT(unixepoch()));
@@ -177,7 +173,6 @@ impl Store {
           CREATE TABLE IF NOT EXISTS merged(run INTEGER PRIMARY KEY,branch TEXT NOT NULL);
           CREATE TABLE IF NOT EXISTS starts(run INTEGER PRIMARY KEY,branch TEXT NOT NULL,sha TEXT NOT NULL);
           CREATE TABLE IF NOT EXISTS run_branches(run INTEGER PRIMARY KEY,head TEXT NOT NULL,base TEXT NOT NULL);
-          CREATE TABLE IF NOT EXISTS push_policy(repo TEXT PRIMARY KEY REFERENCES projects,mode INTEGER NOT NULL);
           CREATE TABLE IF NOT EXISTS checks(run INTEGER PRIMARY KEY,due INTEGER NOT NULL,deadline INTEGER NOT NULL,trial_base TEXT);
 
           CREATE TABLE IF NOT EXISTS decisions(id INTEGER PRIMARY KEY,run INTEGER,decision TEXT,created INTEGER DEFAULT(unixepoch()));
@@ -210,6 +205,7 @@ impl Store {
         db.execute_batch(crate::runner::environment::TABLES)?;
         db.execute_batch(crate::runner::TABLES)?;
         db.execute_batch(crate::computers::TABLES)?;
+        db.execute_batch(crate::published::TABLES)?;
         db.execute_batch(crate::agents::TABLES)?;
         crate::api::updates::install(&db)?;
         // Older MergeYard installations tracked just one branch per repository.
@@ -417,7 +413,7 @@ impl Store {
             };
             tx.execute("INSERT INTO problems(repo,code,detail,run) VALUES(?,?,?,?) ON CONFLICT(repo,code) DO UPDATE SET hits=hits+1,run=excluded.run,detail=excluded.detail",params![job.repo,key,detail,job.id])?;
         } else if !standalone {
-            tx.execute("DELETE FROM problems WHERE repo=? AND code NOT LIKE 'subscription-%' AND code NOT LIKE 'assignment-%' AND code NOT LIKE 'publication-%' AND code NOT LIKE 'proposal-%' AND code NOT LIKE 'notice-%' AND code NOT LIKE 'unlinked-%' AND run IN (SELECT id FROM runs WHERE number=? AND id<=?
+            tx.execute("DELETE FROM problems WHERE repo=? AND code NOT LIKE 'subscription-%' AND code NOT LIKE 'assignment-%' AND code NOT LIKE 'fix-limit-%' AND code NOT LIKE 'notice-%' AND code NOT LIKE 'unlinked-%' AND run IN (SELECT id FROM runs WHERE number=? AND id<=?
               AND NOT (state='Blocked' AND EXISTS(SELECT 1 FROM parallel_branches WHERE tip=id OR fork=id))
               AND (id IN (SELECT run FROM commands))=(? IN (SELECT run FROM commands)))",params![job.repo,job.number,job.id,job.id])?;
         }

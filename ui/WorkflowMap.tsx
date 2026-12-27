@@ -1,11 +1,4 @@
-import {
-  useId,
-  useLayoutEffect,
-  useRef,
-  useState,
-  type PointerEvent,
-  type ReactNode,
-} from "react";
+import { useId, useState, type PointerEvent, type ReactNode } from "react";
 import type { Graph, Step } from "./Workflow";
 import { settledAt, type Lane } from "./RequestLane";
 import { executions, stateText, subject, type RunLink } from "./RunChain";
@@ -50,7 +43,6 @@ const descriptions = {
   parallel: "Parallel",
   wait: "Wait",
   notify: "Slack message",
-  proposal: "Open draft PR",
   deployment: "GitHub deployment",
   newrelic: "New Relic",
 };
@@ -105,11 +97,9 @@ function Owner({
       ? "bot"
       : command
         ? "command"
-        : kind === "proposal"
-          ? "open"
-          : kind === "deployment" || kind === "newrelic"
-            ? "check"
-            : kind;
+        : kind === "deployment" || kind === "newrelic"
+          ? "check"
+          : kind;
   const label = who
     ? who
     : ai
@@ -121,9 +111,7 @@ function Owner({
             " · " +
             s.condition.rules.length +
             (s.condition.rules.length === 1 ? " rule" : " rules")
-          : s.pushToBranch
-            ? "Push to PR branch"
-            : descriptions[kind];
+          : descriptions[kind];
   return (
     <>
       <span className="line-who">
@@ -165,7 +153,11 @@ function Owner({
           ) : kind === "write" ? (
             <i
               className="write"
-              title="Runs on the project’s computer. Pushes nothing."
+              title={
+                s.pushToBranch
+                  ? "Pushes to the pull request’s branch"
+                  : "Pushes a branch and opens a draft PR"
+              }
             >
               Write
             </i>
@@ -297,11 +289,10 @@ function recent(
   return byStep;
 }
 type Trigger = { branch?: string; slack?: boolean };
-type Path = "yes" | "no" | "next" | "start" | "join" | "push";
+type Path = "yes" | "no" | "next" | "start" | "join";
 const words: Partial<Record<Path, string>> = {
   yes: "Yes",
   no: "No",
-  push: "New commit",
 };
 function way(route: Path, ...leads: ReactNode[]) {
   return (
@@ -370,57 +361,6 @@ function pan(e: PointerEvent<HTMLElement>) {
   window.addEventListener("pointercancel", end, { signal });
 }
 
-/**
- * The way back from a push, below the whole line and up into its first card.
- * The push is often far to the right, so its label stands at the first card.
- */
-function Return({ card, name }: { card: string; name: string }) {
-  const rail = useRef<HTMLDivElement>(null);
-  const [drawn, draw] = useState({ x: 0, low: 0, line: "", tip: "" });
-  useLayoutEffect(() => {
-    const line = rail.current?.parentElement;
-    const first = document.getElementById(card);
-    if (!line || !first) return;
-    const measure = () => {
-      const box = line.getBoundingClientRect();
-      const to = first.getBoundingClientRect();
-      const x = Math.round(to.left - box.left) + 24.5;
-      const top = Math.round(to.bottom - box.top) + 3;
-      const low = Math.round(box.height) - 24.5;
-      const words = line.querySelectorAll('[data-route="push"] > .line-word');
-      const next = {
-        x,
-        low,
-        line: Array.from(words, (word) => {
-          const from = word.getBoundingClientRect();
-          const start = Math.round(from.left - box.left + from.width / 2) + 0.5;
-          return `M${start} ${Math.round(from.bottom - box.top)}V${low - 8}q0 8-8 8H${x + 8}q-8 0-8-8V${top}`;
-        }).join(""),
-        tip: `M${x - 4} ${top + 5}l4-5 4 5`,
-      };
-      draw((old) =>
-        old.line === next.line && old.tip === next.tip ? old : next,
-      );
-    };
-    measure();
-    const watch = new ResizeObserver(measure);
-    watch.observe(line);
-    return () => watch.disconnect();
-  });
-  // The link at the push says the same to a screen reader.
-  return (
-    <div className="line-back" ref={rail} aria-hidden="true">
-      <svg>
-        <path d={drawn.line} strokeDasharray="4 3" />
-        <path d={drawn.tip} />
-      </svg>
-      <span style={{ left: drawn.x + 14, top: drawn.low - 10 }}>
-        New commit · back to {name}
-      </span>
-    </div>
-  );
-}
-
 export function WorkflowMap({
   graph,
   subflow,
@@ -459,7 +399,6 @@ export function WorkflowMap({
       selection?.entry === lane ? byId.get(selection.id) : undefined;
     const activity = recent(runs, version, trigger);
     const seen = new Set<string>();
-    let pushes = false;
     let selectedJoin: string | undefined;
     const choose = (id: string) => select({ entry: lane, id });
     const cardId = (id: string) => mapId + "-card-" + lane + "-" + id;
@@ -554,7 +493,7 @@ export function WorkflowMap({
       const outputs = Object.keys(s.outputs ?? {}).join(", ");
       // These steps have one way on and no answer.
       const single = s.agent === "wait" || s.agent === "define";
-      const terminal = single || s.agent === "notify" || s.agent === "proposal";
+      const terminal = single || s.agent === "notify";
       const loops = source && retry && s.yes === source.id && !s.no && !s.retry;
       const returns =
         join &&
@@ -578,11 +517,6 @@ export function WorkflowMap({
               (s.no || join) && lead(s.no, { join, after: s.retry.limit }),
             )
           : way("no", lead(s.no, { join })));
-      // The pushed commit updates the pull request, which starts this line
-      // again. The entry is already drawn, so this is always a link to it.
-      const again =
-        s.pushToBranch && !branch && !subflow && way("push", lead(entry));
-      pushes ||= !!again;
       return (
         <li
           key={key}
@@ -710,11 +644,10 @@ export function WorkflowMap({
               </ul>
             </>
           )}
-          {(yes || no || again) && (
+          {(yes || no) && (
             <ul className="line-ways" role="list">
               {yes}
               {no}
-              {again}
             </ul>
           )}
         </li>
@@ -747,13 +680,7 @@ export function WorkflowMap({
           aria-label={label}
           tabIndex={0}
         >
-          <div
-            className={
-              "line" +
-              (slack ? " asked" : branch ? "" : " opens") +
-              (pushes ? " returns" : "")
-            }
-          >
+          <div className={"line" + (slack ? " asked" : branch ? "" : " opens")}>
             {!subflow && (
               <div className="line-event">
                 <h3>
@@ -784,12 +711,6 @@ export function WorkflowMap({
             <ul className="line-ways" role="list">
               {subflow ? tree : way("start", tree)}
             </ul>
-            {pushes && (
-              <Return
-                card={cardId(entry)}
-                name={byId.get(entry)?.name ?? entry}
-              />
-            )}
           </div>
         </div>
         {picked && seen.has(picked.id) && (

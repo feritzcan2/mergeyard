@@ -20,7 +20,6 @@ export type Brief = {
   task?: string;
   criteria?: string;
   system?: string;
-  unpushed?: boolean;
   inputs?: Earlier[];
 };
 
@@ -130,11 +129,7 @@ export function RunBrief({
   const inputs = brief.inputs ?? [];
   const given = pr
     ? reads
-      ? "The diff of #" +
-        run.number +
-        (brief.unpushed
-          ? " and what earlier steps changed without pushing it yet"
-          : "")
+      ? "The diff of #" + run.number
       : "#" + run.number + " with its title, description and diff"
     : reads
       ? "Its title, its definition from Slack and the changes made for it so far"

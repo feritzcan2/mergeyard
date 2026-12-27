@@ -19,6 +19,7 @@ const flow = {
       agent: "write",
       instructions: "Fix the findings",
       inputs: ["review"],
+      pushToBranch: true,
       yes: "test",
     },
     {
@@ -26,10 +27,8 @@ const flow = {
       name: "Test",
       agent: "command",
       instructions: "npm test || exit 10",
-      yes: "push",
       retry: { target: "fix", limit: 2 },
     },
-    { id: "push", name: "Push", agent: "proposal", pushToBranch: true },
   ],
 };
 const check = {
@@ -39,26 +38,25 @@ const check = {
   actor: "@only",
   instructions: "Are all findings fixed?",
 };
+// It would open a second place for the same work.
+const second = {
+  id: "more",
+  name: "Polish",
+  agent: "write",
+  actor: "@only",
+  instructions: "Polish the fix",
+};
 const add = (after, step) => ({ kind: "addStep", after, branch: "yes", step });
 
 async function fixture(t) {
   const api = await assistantServer(t);
   await api.call("projects", { repo });
-  await api.call("projects/drafts", {
-    repo,
-    version: 0,
-    all: true,
-    paths: [],
-    branchPush: "ask",
-  });
   await api.call("agents", {
     version: 0,
     name: "Developer",
     agent: {
       model: "fixture",
       expertise: "Engineer",
-      draftPaths: [],
-      fullRepository: true,
     },
   });
   const [{ id }] = (await api.snapshot()).agents;
@@ -79,12 +77,11 @@ function answers(api, message, ...plans) {
 
 test("Assistant · a plan that breaks a rule goes back to the model, and the next one is proposed", async (t) => {
   const api = await fixture(t);
-  const message = "After the test return to the review";
+  const message = "Check the fix before the test";
   answers(
     api,
     message,
-    // A review cannot stand between the test and the push.
-    [add("Test", check)],
+    [add("Fix findings", second)],
     [
       add("Fix findings", {
         ...check,
@@ -96,7 +93,7 @@ test("Assistant · a plan that breaks a rule goes back to the model, and the nex
   assert.match(reply, /Review the proposed change/);
   assert.equal(api.requests.length, 2);
   const { rejected } = assistantData(api.requests[1]);
-  assert.match(rejected.reason, /“Push” publishes a tested change/);
+  assert.match(rejected.reason, /same path/);
   const [{ change }] = preview.groups[0].items;
   assert.deepEqual(
     change.flow.steps.map((s) => [s.id, s.yes ?? null, s.retry?.target]),
@@ -104,20 +101,19 @@ test("Assistant · a plan that breaks a rule goes back to the model, and the nex
       ["review", null, undefined],
       ["fix", "check", undefined],
       ["check", "test", "fix"],
-      ["test", "push", "fix"],
-      ["push", null, undefined],
+      ["test", null, "fix"],
     ],
   );
   await api.apply({ repo, id: preview.id });
   const [project] = (await api.snapshot()).projects;
-  assert.equal(JSON.parse(project.graph).steps.length, 5);
+  assert.equal(JSON.parse(project.graph).steps.length, 4);
 });
 
 test("Assistant · a plan that stays wrong is reported after two more chances and changes nothing", async (t) => {
   const api = await fixture(t);
-  answers(api, "Break it", [add("Test", check)]);
+  answers(api, "Break it", [add("Fix findings", second)]);
   const { error } = await api.ask(repo, "Break it", 400);
-  assert.match(error, /“Push” publishes a tested change/);
+  assert.match(error, /same path/);
   assert.equal(api.requests.length, 3);
   // A refused plan is no suggestion.
   assert.equal(api.sql("SELECT count(*) FROM assistant_changes"), "0");
@@ -127,11 +123,11 @@ test("Assistant · a plan that stays wrong is reported after two more chances an
   let turn = 0;
   api.responses.set("Explain it", () =>
     turn++
-      ? { reply: "The push needs a test directly before it." }
-      : { reply: "Plan", actions: [add("Test", check)] },
+      ? { reply: "Both steps must publish in the same place." }
+      : { reply: "Plan", actions: [add("Fix findings", second)] },
   );
   const { reply, preview } = await api.ask(repo, "Explain it");
-  assert.match(reply, /needs a test directly before it/);
+  assert.match(reply, /publish in the same place/);
   assert.equal(preview, undefined);
 });
 

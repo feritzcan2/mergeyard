@@ -5,7 +5,7 @@ import { chromium } from "playwright-core";
 import { server } from "./fixture.mjs";
 
 // A coding agent's run without a VM: its recorded work and changes in Chrome.
-test("browser — follow a coding agent and review its files", async (t) => {
+test("browser — follow a coding agent and open what it published", async (t) => {
   const api = await server(t);
   const cookie = (await api.post("/api/v1/pair", { code: api.code })).headers
     .get("set-cookie")
@@ -16,26 +16,6 @@ test("browser — follow a coding agent and review its files", async (t) => {
       ".timeout 2000",
       text,
     ]);
-  const encode = (text) => Buffer.from(text).toString("base64");
-  const long = Array.from({ length: 60 }, (_, n) => "line " + n);
-  const file = (path, base, before, content, mode = "100644") => ({
-    path,
-    mode: content === null ? "000000" : mode,
-    base,
-    content: content === null ? null : encode(content),
-    ...(before === null ? {} : { before: encode(before) }),
-  });
-  const draft = [
-    file(
-      "src/Prices.cs",
-      "a",
-      long.join("\n"),
-      long.with(30, "changed line").toSpliced(50, 1).join("\n"),
-    ),
-    file("tests/PricesTests.cs", null, null, "new test\n"),
-    file("src/Old.cs", "b", "gone\n", null),
-    file("assets/logo.bin", "c", "a\0b", "a\0c"),
-  ];
   sql(`BEGIN;
     INSERT INTO projects VALUES('org/repo',0);
     INSERT INTO runs(id,repo,number,request,sha,state,result) VALUES(1,'org/repo',7,'agent','${"a".repeat(40)}','Preparing','Agent · command 2');
@@ -79,31 +59,18 @@ test("browser — follow a coding agent and review its files", async (t) => {
 
   sql(`BEGIN;
     UPDATE agent_activity SET finished=unixepoch(),ok=1 WHERE finished IS NULL;
-    INSERT INTO drafts(run,body) VALUES(1,'${JSON.stringify(draft)}');
+    INSERT INTO published(run,repo,number,branch,target,start,email,tip,remote,open)
+      VALUES(1,'org/repo',7,'mergeyard/7-abc','feature','${"a".repeat(40)}','','${"b".repeat(40)}',8,0);
     UPDATE runs SET state='Done',result='Work finished' WHERE id=1;
     COMMIT;`);
   await page.goto("about:blank");
   await page.goto(api.origin + "/#/runs");
   await page.getByText("Fix prices", { exact: true }).first().click();
-  const changes = page.getByRole("region", { name: "Changed files" });
-  await changes.getByText("4 changed files").waitFor();
-  await changes.getByText(/1 is a test file/).waitFor();
-  const open = (path) => changes.getByText(path, { exact: true }).click();
-  await open("src/Prices.cs");
-  const lines = changes.locator(".chLines").first();
-  await lines.getByText("+ changed line").waitFor();
-  assert.deepEqual(await lines.locator(".old").allTextContents(), [
-    "- line 30\n",
-    "- line 50\n",
-  ]);
-  assert.equal(await lines.locator(".gap").count(), 3);
-  await open("src/Prices.cs");
-  await open("src/Old.cs");
-  await changes.getByText("- gone").waitFor();
-  await open("assets/logo.bin");
-  await changes.getByText(/No preview is available/).waitFor();
-  await open("src/Prices.cs");
-  await page.screenshot({ path: "target/changed-files.png" });
+  const link = (name) => page.getByRole("link", { name });
+  const site = "https://github.com/org/repo/";
+  assert.equal(await link(/#8/).getAttribute("href"), site + "pull/8");
+  await link(/b{7}/).waitFor();
+  await page.screenshot({ path: "target/published-work.png" });
   await page.setViewportSize({ width: 390, height: 800 });
   assert(
     await page.evaluate(

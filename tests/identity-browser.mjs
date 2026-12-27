@@ -7,16 +7,14 @@ import { assistantData, assistantServer } from "./assistant-fixture.mjs";
 
 const actor = "Senior .NET Developer";
 const expertise = "Review .NET services and write minimal source edits.";
-const paths = ["tests/", "src/"];
 const repo = "org/billing";
 const message =
-  "org/billing projesini oluştur. Senior .NET Developer ile güvenlik ve performans incelemelerini, test ve hata düzeltme taslaklarını kur. tests/ ve src/ için taslak izni ver.";
+  "org/billing projesini oluştur. Senior .NET Developer ile güvenlik ve performans incelemelerini, test ve hata düzeltme taslaklarını kur.";
 const follow = "Seçtiğim adımda pahalı sorguları da incele.";
 const change = "Yavaş sorguları ve gereksiz tahsisleri incele.";
 const update =
   "Ortak Senior .NET Developer için veri tutarlılığı uzmanlığı ekle.";
 const upgraded = "Validate .NET services and database consistency.";
-const revoke = "Bu projede src/ taslak iznini kaldır.";
 const tasks = [
   ["security", "Security Review", "Check authorization boundaries."],
   ["performance", "Performance Review", "Review allocations."],
@@ -36,17 +34,12 @@ function arrange(api) {
     name: actor,
     fields: { expertise: upgraded },
   });
-  api.suggest(revoke, {
-    kind: "project",
-    operation: { type: "draftAccess", remove: ["src/"] },
-  });
   const steps = tasks.map(([id, name, instructions, path], i) => ({
     id,
     name,
     actor,
     instructions,
     agent: path ? "write" : "read",
-    path,
     yes: tasks[i + 1]?.[0],
     inputs: i ? ["security"] : [],
   }));
@@ -58,9 +51,8 @@ function arrange(api) {
         kind: "agent",
         mode: "create",
         name: actor,
-        fields: { expertise, draftPaths: paths },
+        fields: { expertise },
       },
-      { kind: "project", operation: { type: "draftAccess", add: paths } },
       { kind: "workflow", flow: { entry: "security", steps } },
     ],
   });
@@ -77,7 +69,6 @@ async function exercise({
   follow,
   update,
   upgraded,
-  revoke,
   tasks,
   actor,
   change,
@@ -121,8 +112,8 @@ async function exercise({
     box.dispatchEvent(new Event("input", { bubbles: true }));
     await press("Send", one(".assistant"));
   };
-  const inspect = async () => {
-    await press("Review change", one(".assistant"));
+  const inspect = async (open = "Review change", save = "Apply changes") => {
+    await press(open, one(".assistant"));
     const dialog = await wait("review dialog", () => one("dialog[open]"));
     const box = dialog.querySelector('input[type="checkbox"]');
     assert(box, "Risk acknowledgement is missing");
@@ -131,7 +122,7 @@ async function exercise({
       "Skipped acknowledgement",
     );
     box.click();
-    await press("Apply changes", dialog);
+    await press(save, dialog);
     await wait("application", () => !one("dialog[open]"));
   };
   await press("Assistant");
@@ -162,9 +153,9 @@ async function exercise({
       draft.textContent.includes(change) ||
       one(".wfDraft")?.textContent.includes(change),
   );
-  // The new Agent's write access, the project's paths and the workflow
-  // using them each require a separate decision after project creation.
-  for (let remaining = 3; remaining >= 0; remaining--) {
+  // The agent and the workflow each require a separate decision after the
+  // project was created.
+  for (let remaining = 1; remaining >= 0; remaining--) {
     await wait(
       "remaining approvals " + remaining,
       () =>
@@ -172,17 +163,18 @@ async function exercise({
         document.querySelectorAll(".paPlan .separateApprovals > div").length ===
           remaining,
     );
-    if (remaining < 3)
+    if (remaining < 1)
       assert(
         one(".paReason")?.textContent,
         "Missing reason for a separate approval",
       );
-    await inspect();
+    if (remaining) await inspect("Review plan", "Save 2 changes");
+    else await inspect();
   }
   await wait("saved workflow", () =>
     one(".wfHead")?.textContent.includes("v1"),
   );
-  for (const [i, [, name, task, path]] of tasks.entries()) {
+  for (const [i, [, name, task]] of tasks.entries()) {
     const card = await wait(name, () =>
       one('.wf button[aria-label="Step ' + (i + 1) + ": " + name + '"]'),
     );
@@ -192,8 +184,6 @@ async function exercise({
       one('.wfDetail[aria-label="Step ' + (i + 1) + ' details"]'),
     );
     assert(detail.textContent.includes(actor), "Wrong Agent for " + name);
-    if (path)
-      assert(detail.textContent.includes(path), "Missing path in " + name);
     const summary = detail.querySelector("summary");
     if (!summary.parentElement.open) summary.click();
     const prompt = await wait("preview " + name, () =>
@@ -225,23 +215,6 @@ async function exercise({
   await wait("updated prompt", () =>
     fix.querySelector(".wfPreview pre")?.textContent.includes(upgraded),
   );
-  await send(revoke);
-  await inspect();
-  await wait("permission change", () =>
-    one(".wfDetail [role=alert]")?.textContent.includes("excludes this file"),
-  );
-  assert(!one(".wfDetail .wfPreview"), "Disallowed draft still has a prompt");
-  const permitted = one('.wf button[aria-label^="Step 3:"]');
-  permitted.scrollIntoView({ block: "nearest", inline: "center" });
-  permitted.click();
-  const detail = await wait("unchanged access to tests", () =>
-    one('.wfDetail[aria-label="Step 3 details"]'),
-  );
-  assert(
-    !detail.querySelector("[role=alert]"),
-    "Revocation affected a sibling path",
-  );
-  assert(detail.querySelector("summary"), "Missing permitted preview");
   return "verified";
 }
 
@@ -281,7 +254,6 @@ async function verify(t, webview) {
     follow,
     update,
     upgraded,
-    revoke,
     tasks,
     actor,
     change,
@@ -330,24 +302,17 @@ async function verify(t, webview) {
     steps.map((s) => s.agent),
     ["read", "read", "write", "write"],
   );
-  assert.deepEqual(
-    steps.map((s) => s.path || ""),
-    ["", "", ...tasks.slice(2).map((v) => v[3])],
-  );
   assert.equal(runs.length, 0);
   assert.deepEqual(
     api.requests.map((payload) => payload.messages[0].content),
-    [message, follow, update, revoke],
+    [message, follow, update],
   );
   assert.equal(assistantData(api.requests[1]).history.at(-1).message, message);
   assert.equal(assistantData(api.requests[1]).scope, "@workspace");
   assert.equal(assistantData(api.requests[2]).scope, repo);
   assert.ok(github.length > 0);
   assert.ok(github.every((request) => request === "GET /repos/" + repo));
-  assert.deepEqual(JSON.parse(projects[0].draftPaths), ["tests/"]);
-  assert.equal(projects[0].draftVersion, 2);
   assert.ok(steps.every((s) => s.identity.config.expertise === upgraded));
-  await api.call("workflows/preview", { repo, step: steps[3] }, 403);
   const trial = (step, version) =>
     api.call(
       "step-trials",
@@ -361,11 +326,6 @@ async function verify(t, webview) {
       },
       200,
     );
-  const refused = await trial("fix", 2);
-  const blocked = await api.snapshot();
-  assert.equal(blocked.runs.find((r) => r.id === refused.id).state, "Blocked");
-  assert.ok(blocked.problems.some((p) => p.code === "draft-access"));
-  assert.equal(api.requests.length, 4);
   const untouched = github.length;
   // Read trials use their pinned settings even after the library changes.
   for (const [step, version, role, task] of [
@@ -384,8 +344,8 @@ async function verify(t, webview) {
     assert.ok(call.system.includes("Expertise: " + role + "\nTask: " + task));
     assert.equal(call.model, "default");
   }
-  assert.equal(api.requests.length, 6);
-  assert.equal((await api.snapshot()).runs.length, 3);
+  assert.equal(api.requests.length, 5);
+  assert.equal((await api.snapshot()).runs.length, 2);
   assert.ok(github.length > untouched);
   assert.ok(github.every((request) => request.startsWith("GET ")));
 }

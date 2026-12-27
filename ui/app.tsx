@@ -66,7 +66,10 @@ export type Run = BoundStep & {
   scope: number | null;
   setup: number | null;
   automatic: number;
-  delivery: string | null;
+  /** What a coding step published: its draft PR, its branch and its commit. */
+  pull: number | null;
+  branch: string | null;
+  pushed: string | null;
   id: number;
   repo: string;
   number: number;
@@ -80,7 +83,6 @@ type Problem = BoundStep & {
   assignment: string | null;
   setup: number | null;
   automatic: number;
-  delivery: string | null;
   repo: string;
   number: number;
   code: string;
@@ -133,13 +135,8 @@ export type Snapshot = Intake & {
     revision: number;
     workflow: number;
     graph: string | null;
-    draftPaths: string | null;
-    draftVersion: number;
     /** JSON, only for administrators. */
     environment?: string | null;
-    autoPublish?: number;
-    branchPush?: number;
-    automation?: number;
     excluded?: string;
     publish: number;
     error: string | null;
@@ -1017,69 +1014,8 @@ function Workspace({
                   <button onClick={() => command(p.repo, p.number)}>
                     Retry tests
                   </button>
-                ) : p.agent === "proposal" ? (
-                  <div className="buttons">
-                    <button
-                      onClick={() => {
-                        if (
-                          confirm(
-                            p.push
-                              ? "Check GitHub first, then push the tested commit if it is missing?"
-                              : "Check GitHub first, then retry creating the approved draft if it is missing?",
-                          )
-                        )
-                          send(
-                            "runs/" + p.run + "/decision",
-                            { decision: "retry-proposal" },
-                            () => {},
-                          );
-                      }}
-                    >
-                      {p.push ? "Retry push" : "Retry approved draft"}
-                    </button>
-                    <button
-                      onClick={() =>
-                        send(
-                          "runs/" + p.run + "/decision",
-                          { decision: "lookup" },
-                          () => {},
-                        )
-                      }
-                    >
-                      Check GitHub
-                    </button>
-                    <button
-                      onClick={() => {
-                        if (
-                          confirm(
-                            "Stop tracking this draft? Existing branches and PRs will stay on GitHub.",
-                          )
-                        )
-                          send(
-                            "runs/" + p.run + "/decision",
-                            { decision: "abandon" },
-                            () => {},
-                          );
-                      }}
-                    >
-                      Stop tracking
-                    </button>
-                  </div>
                 ) : p.automatic ? (
                   <>
-                    {p.delivery === "Uncertain" && (
-                      <button
-                        onClick={() =>
-                          send(
-                            "runs/" + p.run + "/decision",
-                            { decision: "delivered" },
-                            () => {},
-                          )
-                        }
-                      >
-                        Mark delivered
-                      </button>
-                    )}
                     <button
                       onClick={() => {
                         if (
@@ -1089,7 +1025,7 @@ function Workspace({
                         )
                           send(
                             "runs/" + p.run + "/decision",
-                            { decision: p.delivery ? "retry" : "resume" },
+                            { decision: "resume" },
                             () => {},
                           );
                       }}

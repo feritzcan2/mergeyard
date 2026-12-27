@@ -136,7 +136,6 @@
   padding-bottom: 56px;
 }
 .runMain > section,
-.runMain > .chDecide,
 .runMain > [role="alert"] {
   margin: 0;
   padding: 16px var(--gutter) 22px;

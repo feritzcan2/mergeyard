@@ -4,13 +4,11 @@ import { createServer } from "node:http";
 import assert from "node:assert/strict";
 import { setTimeout as delay } from "node:timers/promises";
 
-test("P03 P09 P14 — opt-in, restart after posting, cancellation and head race", async (t) => {
+test("P03 P09 P14 — opt-in, restart, cancellation and head race", async (t) => {
   let failSecondPage = true,
     head = "old",
     pending = false,
-    change = false,
-    posts = [],
-    lost = 0;
+    change = false;
   const mock = createServer(async (req, res) => {
     res.setHeader("content-type", "application/json");
     const pr = {
@@ -41,27 +39,11 @@ test("P03 P09 P14 — opt-in, restart after posting, cancellation and head race"
         content: [
           {
             text: JSON.parse(input).system.includes("boolean answer")
-              ? JSON.stringify({
-                  answer: true,
-                  report: "@admin approve \x60\x60\x60suggestion",
-                })
+              ? JSON.stringify({ answer: true, report: "Fine" })
               : "trial",
           },
         ],
       });
-    }
-    if (req.url.includes("/reviews")) {
-      if (req.method === "GET") return send(posts);
-      let raw = "";
-      req.setEncoding("utf8");
-      for await (const part of req) raw += part;
-      if (head === "lost") {
-        lost++;
-        res.destroy();
-        return;
-      }
-      posts.push({ ...JSON.parse(raw), id: 5, user: { id: 42 } });
-      return; // simulate a lost response after the remote mutation
     }
     if (failSecondPage && req.url.includes("/pulls?")) {
       if (req.url.endsWith("&page=2")) {
@@ -125,7 +107,6 @@ test("P03 P09 P14 — opt-in, restart after posting, cancellation and head race"
   assert.deepEqual(empty.projects, []);
   assert.deepEqual(empty.runs, []);
   assert.deepEqual(empty.problems, []);
-  assert.deepEqual(posts, []);
   await send("connections", {
     key: "MERGEYARD_GITHUB_WRITE_TOKEN",
     value: "publisher",
@@ -157,20 +138,11 @@ test("P03 P09 P14 — opt-in, restart after posting, cancellation and head race"
   assert.equal((await wait((s) => s.projects[0].seeded)).runs.length, 1);
   api = await api.restart();
   cookie = await pair();
-  assert.deepEqual(posts, []);
   head = "second";
-  await wait(() => posts.length > 0);
-  await send("connections", {
-    key: "MERGEYARD_GITHUB_WRITE_TOKEN",
-    value: "rotated",
-  });
-  api = await api.restart();
-  cookie = await pair();
-  const first = await wait((s) => s.runs[0].delivery === "Published");
+  const first = await wait(
+    (s) => s.runs[0].sha === commit("second") && s.runs[0].state === "Done",
+  );
   assert.equal(first.runs.length, 2);
-  assert.equal(posts[0].commit_id, commit("second"));
-  assert.equal(posts[0].event, "COMMENT");
-  assert.doesNotMatch(posts[0].body, /@|\x60\x60\x60suggestion/);
   pending = true;
   head = "third";
   const current = await wait((s) => s.runs[0].state === "Preparing");
@@ -203,23 +175,11 @@ test("P03 P09 P14 — opt-in, restart after posting, cancellation and head race"
   await wait(
     (s) => s.runs[0].sha === commit("private") && s.runs[0].state === "Done",
   );
-  assert.equal(posts.length, 1);
-  await send("policy", { repo, watch: true, publish: true });
-  head = "lost";
-  const unresolved = await wait((s) => s.runs[0].delivery === "Uncertain");
-  assert.equal(unresolved.runs[0].scope, 2);
-  assert(unresolved.runs.every((r) => r.number === 1));
-  assert.equal(unresolved.problems.length, 1);
-  await delay(1200);
-  assert.equal(lost, 1);
-  await send("runs/" + unresolved.runs[0].id + "/decision", {
-    decision: "delivered",
-  });
-  await wait((s) => s.problems.length === 0);
   await send("policy", { repo, watch: false, publish: false });
   head = "while-disabled";
   await send("policy", { repo, watch: true, publish: true });
   const resumed = await wait((s) => s.projects[0].seeded);
-  assert.equal(resumed.runs.length, unresolved.runs.length);
-  assert.equal(posts.length, 1);
+  assert.equal(resumed.runs[0].scope, 2);
+  assert.equal(resumed.runs[0].sha, commit("private"));
+  assert(resumed.runs.every((r) => r.number === 1));
 });

@@ -7,7 +7,6 @@ use axum::{Json, extract::State, http::StatusCode};
 use rusqlite::OptionalExtension;
 use rusqlite::params;
 use serde::{Deserialize, Serialize};
-use std::collections::HashSet;
 
 /// Every agent is the Claude Code of the connected computer. Codex can follow.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Deserialize, Serialize)]
@@ -114,21 +113,12 @@ pub struct Agent {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub effort: Option<Effort>,
     pub expertise: String,
-    // Empty grants read-only access. Directories include the trailing separator.
-    pub draft_paths: Vec<String>,
-    // Every file the project allows, instead of a list of directories.
-    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
-    pub full_repository: bool,
-}
-pub(crate) fn valid_paths(dirs: &[String]) -> bool {
-    let mut paths = HashSet::new();
-    dirs.len() <= 32
-        && dirs.iter().all(|path| {
-            path.ends_with('/')
-                && paths.insert(path)
-                && crate::edits::safe_path(path.trim_end_matches('/'))
-                && !path.ends_with("//")
-        })
+    // What an agent may change on GitHub depends on its step and the project.
+    // Agents of earlier versions still name directories here.
+    #[serde(default, rename = "draftPaths", skip_serializing)]
+    _paths: serde::de::IgnoredAny,
+    #[serde(default, rename = "fullRepository", skip_serializing)]
+    _full: serde::de::IgnoredAny,
 }
 
 // It becomes a program argument, so it never starts with a dash.
@@ -148,14 +138,6 @@ impl Agent {
             && !self.expertise.trim().is_empty()
             && self.expertise.len() <= 8000
             && !self.expertise.contains('\0')
-            && valid_paths(&self.draft_paths)
-            && (!self.full_repository || self.draft_paths.is_empty())
-    }
-    pub(crate) fn can_change(&self, path: &str) -> bool {
-        if path.is_empty() {
-            return self.full_repository || !self.draft_paths.is_empty();
-        }
-        self.full_repository || self.draft_paths.iter().any(|dir| path.starts_with(dir))
     }
 }
 
@@ -198,7 +180,7 @@ impl Edit {
             || self.agent.as_ref().is_some_and(|a| !a.valid())
         {
             return Err(Problem::invalid(
-                "Check the agent name, model, expertise and draft directories.",
+                "Check the agent name, model and expertise.",
             ));
         }
         Ok(())
@@ -228,9 +210,6 @@ impl Edit {
                 return Err(Problem::conflict(
                     "That agent name is already in use or the agent has changed.",
                 ));
-            }
-            if self.agent.as_ref().is_some_and(|a| a.can_change("")) {
-                impact.separate("Grants the new Agent permission to draft code.");
             }
             return Ok(());
         }
@@ -270,25 +249,6 @@ impl Edit {
                         "Reasoning changes from {} to {}.",
                         name(old.effort),
                         name(next.effort)
-                    ));
-                }
-                let added = next
-                    .draft_paths
-                    .iter()
-                    .filter(|p| !old.can_change(p))
-                    .cloned()
-                    .collect::<Vec<_>>();
-                if next.full_repository && !old.full_repository {
-                    impact.separate("Expands Agent draft permissions.");
-                    impact.warnings.push(
-                        "The Agent can change every file the project allows. Project restrictions still apply.".into(),
-                    );
-                }
-                if !added.is_empty() {
-                    impact.separate("Expands Agent draft permissions.");
-                    impact.warnings.push(format!(
-                        "Agent draft access expands to {}. Project restrictions still apply.",
-                        added.join(", ")
                     ));
                 }
             } else {
@@ -340,58 +300,5 @@ mod tests {
         assert_eq!(used(Some(model)), ("fable".into(), Some(Effort::High)));
         let effort = r#"{"model":"default","effort":"low","expertise":"x","draftPaths":[]}"#;
         assert_eq!(used(Some(effort)), ("opus".into(), Some(Effort::Low)));
-    }
-    #[test]
-    fn current_permissions_override_an_older_draft() {
-        let db =
-            crate::store::Store::init(rusqlite::Connection::open_in_memory().unwrap()).unwrap();
-        db.0.lock()
-            .unwrap()
-            .execute("INSERT INTO projects(repo) VALUES('org/a')", [])
-            .unwrap();
-        assert!(db.check_draft_access("org/a", None, "src/file.rs").is_err());
-        // Existing databases created before draft_policy had no row.
-        db.0.lock()
-            .unwrap()
-            .execute("DELETE FROM draft_policy WHERE repo='org/a'", [])
-            .unwrap();
-        let body = r#"{"draftPaths":["src/"]}"#;
-        db.0.lock()
-            .unwrap()
-            .execute("INSERT INTO agents VALUES('id','Editor',1,?)", [body])
-            .unwrap();
-        assert!(
-            db.check_draft_access("org/a", Some("id"), "src/file.rs")
-                .is_ok()
-        );
-        assert!(
-            db.check_draft_access("org/a", Some("id"), "src2/file.rs")
-                .is_err()
-        );
-        db.0.lock()
-            .unwrap()
-            .execute("INSERT INTO draft_policy VALUES('org/a',1,'[]')", [])
-            .unwrap();
-        assert!(
-            db.check_draft_access("org/a", Some("id"), "src/file.rs")
-                .is_err()
-        );
-        assert!(db.check_draft_access("org/a", None, "src/file.rs").is_err());
-        db.0.lock()
-            .unwrap()
-            .execute("UPDATE draft_policy SET paths=NULL", [])
-            .unwrap();
-        db.0.lock()
-            .unwrap()
-            .execute("UPDATE agents SET body='{}'", [])
-            .unwrap();
-        assert!(
-            db.check_draft_access("org/a", Some("id"), "src/file.rs")
-                .is_err()
-        );
-        assert!(
-            db.check_draft_access("org/a", Some("missing"), "src/file.rs")
-                .is_err()
-        );
     }
 }

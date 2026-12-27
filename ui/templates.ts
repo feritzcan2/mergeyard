@@ -23,8 +23,6 @@ export const templates = data as unknown as {
 };
 export const stepTemplate = (name?: string) =>
   templates.steps.find((t) => t.name === name);
-export const writesCode = (role: string) =>
-  templates.steps.some((t) => t.role === role && t.agent === "write");
 /** A new step with the template's text. The caller chooses the agent. */
 export function copyStep(own: FlowStep, actor?: string): Step {
   const { template, ...fields } = own;

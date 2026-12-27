@@ -5,8 +5,6 @@ import {
   type AgentConfig,
   type AgentRow,
   type AgentProps,
-  canDraft,
-  describeAccess,
 } from "./Agents";
 import { describeAgentModel } from "./model";
 import type { Graph, Profile, Step } from "./Workflow";
@@ -311,7 +309,6 @@ export function Definition({
       <>
         <b>{describeAgentModel(a)}</b>
         <pre>{a.expertise}</pre>
-        <small>{describeAccess(a)}</small>
       </>
     );
   if (s)
@@ -331,10 +328,10 @@ export function Definition({
         )}
         <pre>{s.instructions}</pre>
         {s.criteria && <p>Success criteria · {s.criteria}</p>}
-        {(s.project || s.path) && (
+        {s.project && (
           <small>
-            Default for new steps · {s.project || s.path}. Linked projects keep
-            their own paths.
+            Default for new steps · {s.project}. Linked projects keep their own
+            paths.
           </small>
         )}
         {s.exclusive && <small>Runs alone on its computer</small>}
@@ -363,11 +360,7 @@ export function SavedSteps({
       body: JSON.stringify(
         copyStep(
           { id: "profile", name, template: name },
-          agents.find(
-            (a) =>
-              a.name === stepTemplate(name)?.role &&
-              (stepTemplate(name)?.agent === "read" || canDraft(config(a))),
-          )?.id,
+          agents.find((a) => a.name === stepTemplate(name)?.role)?.id,
         ),
       ),
     });
@@ -447,11 +440,7 @@ export function SavedSteps({
                 {agents.map((a) => {
                   const c = config(a);
                   return (
-                    <option
-                      key={a.id}
-                      value={a.id}
-                      disabled={source.agent === "write" && !canDraft(c)}
-                    >
+                    <option key={a.id} value={a.id}>
                       {a.name} · v{a.version} · {describeAgentModel(c)}
                     </option>
                   );

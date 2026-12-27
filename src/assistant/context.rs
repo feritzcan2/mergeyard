@@ -4,7 +4,7 @@ use super::{
     Answer, App, Flow, INSTRUCTIONS, Message, Problem, Result, Scope, WORKSPACE, changes, intent,
     workflow,
 };
-use crate::{computers::Tools, projects, runner::desk::Question, slack::brief};
+use crate::{computers::Tools, runner::desk::Question, slack::brief};
 use rusqlite::{OptionalExtension, Transaction, params};
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
@@ -685,18 +685,15 @@ impl Source<'_, '_> {
                     "SELECT coalesce(a.enabled,0),p.publish,(SELECT computer FROM project_computers WHERE repo=p.repo),
                             (SELECT count(*) FROM runs WHERE repo=p.repo AND state='Blocked'),
                             (SELECT count(*) FROM runs WHERE repo=p.repo AND state='Queued'),
-                            (SELECT count(*) FROM problems WHERE repo=p.repo),d.paths,
+                            (SELECT count(*) FROM problems WHERE repo=p.repo),
                             (SELECT excluded FROM scopes WHERE repo=p.repo ORDER BY revision DESC LIMIT 1)
-                       FROM projects p LEFT JOIN policies a USING(repo) LEFT JOIN draft_policy d USING(repo) WHERE p.repo=?",
+                       FROM projects p LEFT JOIN policies a USING(repo) WHERE p.repo=?",
                     [repo], |r| {
-                        let paths = r.get::<_, Option<String>>(6)?.map(|s| serde_json::from_str::<Vec<String>>(&s))
-                            .transpose().map_err(|_| rusqlite::Error::InvalidQuery)?;
-                        let excluded = r.get::<_,Option<String>>(7)?.unwrap_or_default();
+                        let excluded = r.get::<_,Option<String>>(6)?.unwrap_or_default();
                         Ok(json!({
                             "watch":r.get::<_,bool>(0)?, "publish":r.get::<_,bool>(1)?,
                             "computerChosen":r.get::<_,Option<String>>(2)?.is_some(),
                             "blocked":r.get::<_,i64>(3)?, "queued":r.get::<_,i64>(4)?, "problems":r.get::<_,i64>(5)?,
-                            "draftAll":paths.is_none(), "draftPaths":paths,
                             "excludedDevelopers":excluded.split(',').filter(|s| !s.is_empty()).collect::<Vec<_>>(),
                         }))
                     })?;
@@ -713,9 +710,6 @@ impl Source<'_, '_> {
                     .optional()?
                     .unwrap_or_default();
                 status["computers"] = json!(crate::computers::connected().len());
-                status["autoPublish"] = json!(projects::publishes_drafts(tx, repo)?);
-                status["branchPush"] = json!(projects::push_mode(tx, repo)?);
-                status["actionsFiles"] = json!(projects::allows_automation(tx, repo)?);
                 Ok(status)
             }
             Read::Overview {} => Ok(tx.query_row(

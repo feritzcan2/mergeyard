@@ -8,7 +8,7 @@ Use an Apple Silicon Mac. Open MergeYard.dmg, copy MergeYard to Applications and
 
 The app starts a separate engine. Closing the window keeps the engine running. In Health, choose **Stop after active jobs** before updating. Once the engine exits, close the app and open the new copy. Each build keeps its engine under ~/Library/Application Support/MergeYard/runtime. An older build can continue using its files while jobs finish.
 
-The Mac app also runs jobs on this Mac. It uses the Claude Code, Git and GitHub sign-in of your user account. On a server, connect a computer instead.
+The Mac app also runs jobs on this Mac. It uses the Claude Code of your user account, and Git with the GitHub access that MergeYard gives each job. On a server, connect a computer instead.
 
 ## Linux preview
 
@@ -36,7 +36,8 @@ MergeYard does not run agents or tests on the server. A computer that you connec
 It needs:
 
 - The `mergeyard` program from the same release as the server. Linux or macOS.
-- Git with access to the repositories. `gh auth login` and `gh auth setup-git` are enough for GitHub.
+- Git. It needs no GitHub sign-in of its own once [GitHub is connected](#github-app) in MergeYard, because every job then brings its own access. Without that connection, jobs use the computer user's Git sign-in, for example from `gh auth login` and `gh auth setup-git`, and publish nothing.
+- Optionally the GitHub CLI `gh`. Agents use it to open pull requests and to post reviews. Without it they call GitHub's API directly.
 - Claude Code, signed in once with `claude`. MergeYard uses this sign-in as it is and never reads or copies it. A personal subscription is meant for one person's own use. If the work serves a team, sign in with an API key of your organization, and check Anthropic's current terms.
 - Whatever the projects need to build and test, for example Node, .NET or Docker.
 
@@ -52,7 +53,17 @@ The code works once and for 15 minutes. After that, `mergeyard connect` alone co
 
 MergeYard keeps one shared copy of each repository and gives every job its own folder, so several jobs can run side by side without seeing each other's changes. The folders are deleted afterwards. Choose the number of jobs at once under **Computers**. Everything lives in `~/.mergeyard`. Set `MERGEYARD_WORK` to use another place. Services that tests start still share the computer's ports and Docker.
 
-An agent hands its changed files back. The server checks them against the project's allowed directories, asks for approval where the project requires it, and pushes to GitHub itself. A reviewer's changes are thrown away.
+**Agents use Git and GitHub themselves.** A coding step commits, pushes a branch and opens a draft pull request, or pushes to the pull request's own branch if the step is set up to fix that pull request. A review step posts its own review. The server does not check or rewrite what an agent made. It gives each job a credential for its one repository, and that credential and the repository's own rules, such as branch protection, are the only limits:
+
+| Job                                                                          | Access to the repository              |
+| ---------------------------------------------------------------------------- | ------------------------------------- |
+| Coding step, publication on                                                  | Read and write code and pull requests |
+| Review step, publication on                                                  | Read code, write to pull requests     |
+| Everything else, such as commands, trials, Assistant and Slack conversations | Read                                  |
+
+The credential reaches every process of the job as `GH_TOKEN` and `GITHUB_TOKEN`, and Git uses it for the job's own repository. It does not change the computer's own Git settings and is not written into the repository. For every other repository Git keeps the sign-in of the computer's user, so a build can still fetch what it depends on. `gh` uses the job's credential for everything. Git and `gh` ask the server for a fresh token when they need one, so a push also works at the end of a long job. A program that read the variable itself keeps the token it started with. Commits carry the name of the account that the credential belongs to. With a saved token, the split between reading and publishing is only as strict as the tokens you saved.
+
+Without write access a coding step is a dry run: the agent is told that nothing can be published, and the step answers No.
 
 If a computer goes offline, its running jobs stop as interrupted and new ones wait. **Remove** under **Computers** ends its access at once.
 
@@ -78,22 +89,26 @@ Then set up the rest:
 
    A linked channel adds a path to the project's **Workflow** map. **Define** is the channel agent, which settles the request with the people in the thread. **Approve** asks the channel's approvers under the definition. Every step type of the other paths can follow or go between them. Add them by asking Assistant, for example "after the approval an agent writes the code, runs the tests and opens a draft PR". Without automation, a request ends with its approval.
 
-   This work belongs to the request and not to a pull request. It starts at the current commit of the default branch, or of the branch that the coding step names, and keeps that commit until the end. If the branch moves on in the meantime, conflicts appear in the draft PR. All limits of the other paths apply: automation, the review of first results, draft access and publication. The thread shows when the work starts, waits, stops or opens a PR. If the work could not start or was stopped, choose **Start work** under **Slack → Requests**. MergeYard's own draft PRs do not start the pull request path.
+   This work belongs to the request and not to a pull request. It starts at the current commit of the default branch, or of the branch that the coding step names, and keeps that commit until the end. The coding step opens a draft PR to that branch, and later steps work on the commit it pushed. If the branch moves on in the meantime, conflicts appear in the draft PR. Automation, publication and the review of first results apply as on the other paths. The thread shows when the work starts, waits, stops or opens a PR. If the work could not start or was stopped, choose **Start work** under **Slack → Requests**. MergeYard's own draft PRs do not start the pull request path.
 
 2. Open the project's Workflow. Describe the trigger, steps and Yes/No destinations in Assistant. Select **Discuss this step** to focus a request. You can refine an unsaved workflow over several messages. Assistant is a Claude Code on the project's computer that can also read MergeYard and propose changes. Names, the selected step and pending suggestions are resolved locally. Keep credentials out of messages.
+   A coding step opens a draft PR to the pull request's branch, or pushes to that branch itself if you ask for it. Later coding steps of the same run continue on the same branch and PR. MergeYard reads the result from GitHub, and the next steps run on the pushed commit. The run page links to it. If an agent forgot to push or to open the PR, it is reminded once. Coding steps cannot run in parallel branches.
+
+   A draft PR from a job does not start the pull request path, and a commit that a job pushed does not start the workflow again. MergeYard recognizes the commit by the job's branch and the committer's email. A pull request receives at most three fixes on its own branch. If a person pushes a newer commit during a job, that commit wins and the workflow starts again there.
+
 3. Choose **Review change** to inspect and confirm the full proposal. Shared Agent and saved step changes reach every linked workflow. Running jobs keep their original definitions. A pending suggestion stays available on that device for 30 minutes of inactivity or until the service restarts.
 
    The conversation itself is saved for each device and scope, up to the last 100 exchanges, until 30 days pass without a new one. **New chat** deletes it. Each message starts a new Claude Code with up to six recent exchanges of the conversation.
 
 4. Ask Assistant to try a step on a specific PR. Trials never advance the workflow or publish results. Commands run repository code on the connected computer. Use trusted repositories only.
 5. Enable monitoring in Projects. The first successful scan records current PR commits without launching jobs. The same applies after monitoring resumes. New commits trigger the saved workflow.
-6. Keep publication off during testing. Only one installation should publish to a repository. Publishing requires the GitHub App or a separate GitHub write token, and explicit permission.
+6. Keep publication off during testing. Only one installation should publish to a repository. Publishing requires the GitHub App or a separate GitHub write token, and explicit permission. With publication on, every coding step can write to the repository, and reviews appear on GitHub as soon as the agent posts them. The first result of a step with new settings still waits for you before the workflow goes on. It does not hold back what the agent already published. A report in a Slack thread is held.
 
 ### GitHub App
 
 Private organizations should connect GitHub with an app instead of personal access tokens. It does not depend on one person's account, and its owner chooses the repositories on GitHub. Under **Integrations → GitHub**, enter the organization and choose **Create GitHub App**. An owner of the organization confirms it on GitHub and installs it on the repositories. Every installation of MergeYard creates its own app. The app can only be installed in the account that owns it.
 
-The app asks for write access to Contents and Pull requests, and read access to Deployments and Metadata. It has no webhook. For each repository MergeYard requests separate tokens for reading and for publishing. They last an hour, reach only that repository and never leave the server. Commits, draft PRs and reviews appear under the app's name. To let agents change files in `.github/workflows`, give the app write access to Workflows on GitHub and accept the new permission in its installation.
+The app asks for write access to Contents and Pull requests, and read access to Deployments and Metadata. It has no webhook. For each repository MergeYard requests separate tokens for reading, reviewing and writing code. They last an hour and reach only that repository. A job on a connected computer receives the one for its step. The app's private key never leaves the server. Commits, draft PRs and reviews appear under the app's name. To let agents change files in `.github/workflows`, give the app write access to Workflows on GitHub and accept the new permission in its installation.
 
 Where the app is not installed, MergeYard uses the saved tokens. If the app is installed but suspended or rejected, work on that repository stops. It does not continue with a token. The private key is stored in an owner-only file and is not part of backups. **Remove GitHub App** deletes the key from this installation. Delete the app itself on GitHub.
 
@@ -109,7 +124,7 @@ backup="$HOME/mergeyard-$(date -u +%Y%m%dT%H%M%SZ).backup"
 if command -v shasum >/dev/null; then shasum -a 256 "$backup"; else sha256sum "$backup"; fi
 ```
 
-Record the digest independently and verify it before restoring a trusted backup. Keep the backup private. It contains project settings, prompts, draft code, run output and Slack history in plain text. It also contains Assistant conversations, which a restore removes. The database copy includes committed changes in the write-ahead log. It excludes connection files, environment settings, the folders on connected computers and runtime binaries. Choose a new file outside the installation directory. Existing files are never overwritten.
+Record the digest independently and verify it before restoring a trusted backup. Keep the backup private. It contains project settings, prompts, run output and Slack history in plain text. It also contains Assistant conversations, which a restore removes. The database copy includes committed changes in the write-ahead log. It excludes connection files, environment settings, the folders on connected computers and runtime binaries. Choose a new file outside the installation directory. Existing files are never overwritten.
 
 To verify recovery in a different, empty directory, keep the same shell and use a separate path. After an interrupted restore, inspect any partial staging files and retry in a fresh directory. Opening a database after a crash may create SQLite shared-memory files beside it.
 

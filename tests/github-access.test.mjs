@@ -1,0 +1,235 @@
+import test from "node:test";
+import assert from "node:assert/strict";
+import { agents } from "./agent-fixture.mjs";
+
+const READ = {
+  metadata: "read",
+  contents: "read",
+  pull_requests: "read",
+  deployments: "read",
+};
+const REVIEW = { metadata: "read", contents: "read", pull_requests: "write" };
+const WRITE = { metadata: "read", contents: "write", pull_requests: "write" };
+const REMOTE = "https://github.com/org/repo.git";
+
+async function project(api, steps) {
+  await api.json("agents", {
+    version: 0,
+    name: "Developer",
+    agent: { model: "default", expertise: "Engineer" },
+  });
+  const actor = (await api.get("snapshot")).agents[0].id;
+  await api.json("workflows", {
+    repo: "org/repo",
+    version: 0,
+    flow: {
+      entry: steps[0].id,
+      steps: steps.map((s) =>
+        ["read", "write"].includes(s.agent) ? { ...s, actor } : s,
+      ),
+    },
+  });
+}
+/** Monitors the project. The first scan only remembers what is open. */
+async function watch(api, publish) {
+  await api.json("policy", { repo: "org/repo", watch: true, publish });
+  await api.wait("first scan", () =>
+    Number(api.db("select seeded from policies where repo='org/repo'")),
+  );
+}
+const trial = (api, step, number = 7) =>
+  api.json(
+    "step-trials",
+    {
+      key: "trial-" + step,
+      repo: "org/repo",
+      number,
+      version: 1,
+      step,
+      approve: true,
+    },
+    200,
+  );
+/** The branch that the server gave this step. */
+const place = (turn) => turn.system.match(/HEAD:refs\/heads\/(\S+)/)[1];
+const limits = (api, token) => api.app.tokens.get(token)?.permissions;
+const fix = { id: "fix", name: "Fix", agent: "write", instructions: "Fix it" };
+
+test("a coding step pushes with the credential of its job", async (t) => {
+  let out;
+  const api = await agents(t, {
+    agent: (turn) => {
+      if (turn.out === undefined)
+        return {
+          run: `echo "$GH_TOKEN $GITHUB_TOKEN"
+            grep -rl "$GH_TOKEN" . && echo "It is in the repository"
+            echo 12 > price.txt
+            git commit -qam "Fix the price"
+            git log -1 --format="%an <%ae> %cn"
+            git push -q ${REMOTE} HEAD:refs/heads/${place(turn)} 2>&1
+            gh pr create ${place(turn)} feature
+            echo; gh pr`,
+        };
+      out = turn.out;
+      return { say: "Pushed with " + turn.out };
+    },
+  });
+  await project(api, [fix]);
+  await watch(api, true);
+  api.github.open("feature");
+  const run = await api.ended(1);
+  const [first, author, opened, gh] = out.trim().split("\n");
+  assert.equal(opened, "201");
+  const [token, same] = first.split(" ");
+  assert.deepEqual(limits(api, token), WRITE);
+  assert.deepEqual(api.app.tokens.get(token).repositories, ["repo"]);
+  assert.equal(same, token);
+  // The commits belong to the account that pushes, not to the computer's user.
+  const bot = "mergeyard-org[bot]";
+  assert.equal(
+    author,
+    `${bot} <9001+${bot}@users.noreply.github.com> ${bot}`,
+    out,
+  );
+  assert.equal(gh, `gh ${token} ${token}`);
+  assert.deepEqual(api.github.pushes, [token]);
+  assert.equal(api.git("show", run.branch + ":price.txt"), "12");
+  // What the agent printed is kept without the token.
+  assert.match(run.result, /Pushed with \[redacted\]/);
+  const kept = api.db("select title,body from agent_activity");
+  assert.match(kept, /\[redacted\]/);
+  assert.doesNotMatch(kept + JSON.stringify(run), /ghs_/);
+});
+
+test("a credential that ends is replaced while the job still works", async (t) => {
+  const seen = [];
+  // Time passes for the job.
+  const age = `sed -i.old 's/"fetched":[0-9]*/"fetched":1/' ../github.json`;
+  const api = await agents(t, {
+    agent: (turn) => {
+      if (turn.out === undefined) return { run: 'echo "$GH_TOKEN"' };
+      seen.push(turn.out.trim());
+      if (seen.length === 1) {
+        // GitHub no longer accepts what the job started with.
+        api.app.tokens.delete(seen[0]);
+        return { run: age };
+      }
+      if (seen.length === 2) return { run: 'echo "$GH_TOKEN"' };
+      if (seen.length === 3)
+        return {
+          run: `${age}; git push -q ${REMOTE} HEAD:refs/heads/late 2>&1; ${age}; gh pr`,
+        };
+      seen.length = 4;
+      return { say: "Done" };
+    },
+  });
+  // Too short to be handed out twice.
+  api.app.minutes = 35;
+  await project(api, [fix]);
+  await watch(api, true);
+  api.github.open("feature");
+  await api.ended(1);
+  const [old, , current, gh] = seen;
+  assert.notEqual(current, old);
+  assert.deepEqual(limits(api, current), WRITE);
+  assert.equal(api.github.pushes.length, 1, gh);
+  const used = [old, current, api.github.pushes[0], gh.split(" ")[1]];
+  assert.equal(new Set(used).size, 4);
+  assert.equal(api.head("late"), api.head("feature"));
+});
+
+test("each job gets the access that its step needs", async (t) => {
+  let out;
+  const api = await agents(t, {
+    agent: (turn) => {
+      if (turn.out === undefined)
+        return {
+          run: `echo "$GH_TOKEN"; git push ${REMOTE} HEAD:refs/heads/denied 2>&1`,
+        };
+      out = turn.out;
+      return turn.system.includes("Look closely")
+        ? { say: JSON.stringify({ answer: false, report: "Not fine" }) }
+        : { say: "Nothing to do" };
+    },
+  });
+  const used = () => {
+    assert.match(out, /403/);
+    return limits(api, out.split("\n")[0]);
+  };
+  await project(api, [
+    {
+      id: "review",
+      name: "Review",
+      agent: "read",
+      instructions: "Look closely",
+      yes: "check",
+      no: "fix",
+    },
+    { id: "check", name: "Check", agent: "command", instructions: "env" },
+    fix,
+  ]);
+  api.github.open("feature");
+  await watch(api, true);
+  // A trial never writes, also when the project publishes.
+  await trial(api, "fix");
+  await api.ended(1);
+  assert.deepEqual(used(), READ);
+  await trial(api, "check");
+  const checked = await api.ended(2);
+  assert.match(checked.result, /GH_TOKEN=\[redacted\]/);
+  assert.doesNotMatch(checked.result, /computer-secret|owner-token|ghs_/);
+
+  api.commit("second", { "second.txt": "2\n" }, "main");
+  api.github.open("second");
+  await api.ended(3);
+  assert.deepEqual(used(), REVIEW);
+  // Without publication nothing writes.
+  await watch(api, false);
+  api.commit("third", { "third.txt": "3\n" }, "main");
+  api.github.open("third");
+  await api.ended(4);
+  assert.deepEqual(used(), READ);
+  assert.deepEqual(api.github.pushes, []);
+});
+
+test("without a credential the computer uses its own sign-in", async (t) => {
+  const api = await agents(t, { settings: { app: false } });
+  api.github.open("feature");
+  await project(api, [
+    {
+      id: "check",
+      name: "Check",
+      agent: "command",
+      instructions:
+        'cat note.txt; echo "own=$GITHUB_TOKEN"; git config user.name; ls ..',
+    },
+  ]);
+  await trial(api, "check");
+  const run = await api.ended(1);
+  assert.equal(run.state, "Done", run.result);
+  assert.match(run.result, /^new\nown=computer-secret\nOwner\n/);
+  assert.doesNotMatch(run.result, /github\.json/);
+});
+
+test("only the job's own repository uses the credential of the job", async (t) => {
+  const api = await agents(t, {});
+  api.github.open("feature");
+  await project(api, [
+    {
+      id: "check",
+      name: "Check",
+      agent: "command",
+      instructions: [
+        `url=$(git ls-remote --get-url ${REMOTE})`,
+        "ask() { printf 'url=%s\\n\\n' \"$1\" | git credential fill 2>/dev/null | sed -n 's/^password=//p' || true; }",
+        'mine=$(ask "$url")',
+        'if [ -n "$mine" ] && [ "$mine" != owner-token ]; then echo repo=job; fi',
+        // A build fetches what it depends on with the computer's own sign-in.
+        'if [ "$(ask "${url%/org/repo.git}/org/other.git")" = owner-token ]; then echo other=own; fi',
+      ].join("\n"),
+    },
+  ]);
+  await trial(api, "check");
+  const run = await api.ended(1);
+  assert.match(run.result, /repo=job\nother=own\n/, run.result);
+});

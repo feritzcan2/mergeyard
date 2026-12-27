@@ -45,15 +45,20 @@ const REFUSED: Issue = (
     "GitHub refused the GitHub App access to this repository. Check its installation and permissions on GitHub.",
 );
 
-/// GitHub's tokens last an hour. The wall clock also runs while a Mac sleeps.
-const TOKEN_SECONDS: u64 = 50 * 60;
+/// GitHub's tokens last an hour. The last ten minutes are not used. The wall
+/// clock also runs while a Mac sleeps.
+const TOKEN_SECONDS: u64 = 60 * 60;
+/// A job keeps its token for a while before it asks for a new one.
+const JOB_SECONDS: u64 = 30 * 60;
 const INSTALLED_SECONDS: u64 = 10 * 60;
 /// Short, so that a new installation is used soon.
 const ABSENT_SECONDS: u64 = 30;
 
-#[derive(Clone, Copy, PartialEq)]
+#[derive(Clone, Copy, Debug, PartialEq)]
 pub(crate) enum Access {
     Read,
+    /// Read the code and write to pull requests.
+    Review,
     Publish,
 }
 
@@ -79,13 +84,8 @@ struct Installation {
 #[derive(Clone, Default)]
 pub(crate) struct Credential {
     token: String,
-    app: Option<Actor>,
-}
-#[derive(Clone)]
-struct Actor {
-    id: u64,
-    slug: String,
-    workflows: bool,
+    /// The name of the App that this token belongs to.
+    app: Option<String>,
 }
 
 struct Kept<T> {
@@ -100,6 +100,8 @@ struct Cache {
     tokens: HashMap<(u64, String), Kept<String>>,
 }
 static CACHE: LazyLock<Mutex<Cache>> = LazyLock::new(Default::default);
+/// Every token of the last hour, also after another one took its place.
+static ISSUED: LazyLock<Mutex<HashMap<String, u64>>> = LazyLock::new(Default::default);
 static CLIENT: LazyLock<Option<Client>> = LazyLock::new(|| {
     Client::builder()
         .user_agent("MergeYard")
@@ -115,6 +117,23 @@ fn now() -> u64 {
         .map_or(0, |d| d.as_secs())
 }
 
+/// Reads GitHub's form of a time, such as 2026-01-31T08:30:00Z.
+fn seconds(text: &str) -> Option<u64> {
+    let part = |from: usize, to: usize| text.get(from..to)?.parse::<u64>().ok();
+    let (year, month, day) = (part(0, 4)?, part(5, 7)?, part(8, 10)?);
+    if text.len() != 20 || !(1970..10000).contains(&year) || !(1..=12).contains(&month) {
+        return None;
+    }
+    // Counting from March puts the leap day at the end of the year.
+    let (y, m) = if month > 2 {
+        (year, month - 3)
+    } else {
+        (year - 1, month + 9)
+    };
+    let days = y * 365 + y / 4 - y / 100 + y / 400 + (m * 153 + 2) / 5 + day - 1 - 719_468;
+    Some(days * 86400 + part(11, 13)? * 3600 + part(14, 16)? * 60 + part(17, 19)?)
+}
+
 impl Credential {
     pub(crate) fn token(&self) -> &str {
         &self.token
@@ -122,27 +141,13 @@ impl Credential {
     pub(crate) fn is_app(&self) -> bool {
         self.app.is_some()
     }
-    /// Is this still the connected App, or still the saved token?
-    pub(crate) fn current(&self) -> bool {
-        match &self.app {
-            Some(actor) => saved().is_ok_and(|app| app.is_some_and(|app| app.id == actor.id)),
-            None => {
-                !self.token.is_empty() && setting(WRITE).as_deref() == Some(self.token.as_str())
-            }
-        }
-    }
     /// Where GitHub describes the account that this token writes as. An App
     /// has no user of its own, it writes as its bot.
     pub(crate) fn account(&self) -> String {
         match &self.app {
-            Some(actor) => format!("/users/{}%5Bbot%5D", actor.slug),
+            Some(slug) => format!("/users/{slug}%5Bbot%5D"),
             None => "/user".into(),
         }
-    }
-    /// GitHub refuses a change to these files without a separate permission.
-    pub(crate) fn may_change(&self, path: &str) -> bool {
-        self.app.as_ref().is_none_or(|actor| actor.workflows)
-            || !path.starts_with(".github/workflows/")
     }
 }
 
@@ -273,6 +278,7 @@ impl GitHubApp {
         installation: &Installation,
         repo: Option<&str>,
         access: Access,
+        least: u64,
     ) -> Result<String, Issue> {
         if installation.suspended {
             return Err(SUSPENDED);
@@ -286,12 +292,14 @@ impl GitHubApp {
         // A permission that was granted since then needs another token.
         let key = (installation.id, limits.to_string());
         if let Some(known) = cache(self.id).tokens.get(&key)
-            && known.until > now()
+            && known.until > now() + least
         {
             return Ok(known.value.clone());
         }
         let path = format!("/app/installations/{}/access_tokens", installation.id);
         let (status, body) = self.ask(Method::POST, &path, Some(limits)).await?;
+        let end = body["expires_at"].as_str().and_then(seconds);
+        let end = end.unwrap_or(u64::MAX).min(now() + TOKEN_SECONDS);
         let token = body["token"].as_str().filter(|s| {
             status == 201
                 && !s.is_empty()
@@ -307,12 +315,15 @@ impl GitHubApp {
                 _ => GITHUB,
             });
         };
+        let mut issued = ISSUED.lock().unwrap();
+        issued.retain(|_, until| *until > now());
+        issued.insert(token.to_owned(), end + 600);
         cache.tokens.retain(|_, known| known.until > now());
         cache.tokens.insert(
             key,
             Kept {
                 value: token.to_owned(),
-                until: now() + TOKEN_SECONDS,
+                until: end.saturating_sub(600),
             },
         );
         Ok(token.to_owned())
@@ -331,19 +342,29 @@ impl Installation {
     fn permissions(&self, access: Access) -> Value {
         let names: &[&str] = match access {
             Access::Read => &["metadata", "contents", "pull_requests", "deployments"],
+            Access::Review => &["metadata", "contents", "pull_requests"],
             Access::Publish => &["metadata", "contents", "pull_requests", "workflows"],
         };
         let mut wanted = json!({});
         for name in names {
             if let Some(granted) = self.permissions[*name].as_str() {
-                wanted[*name] = json!(if access == Access::Read {
-                    "read"
-                } else {
-                    granted
-                });
+                let read = match access {
+                    Access::Read => true,
+                    Access::Review => *name != "pull_requests",
+                    Access::Publish => false,
+                };
+                wanted[*name] = json!(if read { "read" } else { granted });
             }
         }
         wanted
+    }
+    fn allows(&self, access: Access) -> bool {
+        let writes = |name: &str| self.permissions[name] == "write";
+        match access {
+            Access::Read => true,
+            Access::Review => writes("pull_requests"),
+            Access::Publish => writes("contents") && writes("pull_requests"),
+        }
     }
 }
 
@@ -388,30 +409,60 @@ pub(crate) fn saved() -> Result<Option<GitHubApp>, Issue> {
 /// Values that must never reach a model, a log or a page.
 pub(crate) fn secrets() -> Vec<String> {
     let key = saved().ok().flatten().map(|app| app.key);
-    let cache = CACHE.lock().unwrap();
-    key.into_iter()
-        .chain(cache.tokens.values().map(|known| known.value.clone()))
-        .collect()
+    key.into_iter().chain(issued()).collect()
+}
+pub(crate) fn issued() -> Vec<String> {
+    ISSUED.lock().unwrap().keys().cloned().collect()
 }
 
 pub(crate) async fn credential(repo: &str, access: Access) -> Result<Option<Credential>, Issue> {
+    Ok(find(repo, access, 0).await?.map(|(found, _)| found))
+}
+/// For a job, which keeps the token for a while. Where the wanted access was
+/// not granted, the job can only read.
+pub(crate) async fn lend(
+    repo: &str,
+    access: Access,
+) -> Result<Option<(Credential, Access)>, Issue> {
+    match find(repo, access, JOB_SECONDS).await? {
+        Some((found, true)) => Ok(Some((found, access))),
+        _ => Ok(find(repo, Access::Read, JOB_SECONDS)
+            .await?
+            .map(|(found, _)| (found, Access::Read))),
+    }
+}
+/// The name and address for commits of the account that a token writes as.
+pub(crate) async fn identity(credential: &Credential) -> Result<(String, String), Issue> {
+    let request = CLIENT
+        .as_ref()
+        .ok_or(GITHUB)?
+        .get(endpoint("https://api.github.com") + &credential.account())
+        .bearer_auth(credential.token());
+    let found = request_json(request, GITHUB, false).await?;
+    let name = found["login"]
+        .as_str()
+        .filter(|s| !s.is_empty() && !s.contains(|c: char| c.is_control() || "<>".contains(c)))
+        .ok_or(GITHUB)?;
+    let id = found["id"].as_u64().ok_or(GITHUB)?;
+    let email = format!("{id}+{name}@users.noreply.github.com");
+    Ok((name.into(), email))
+}
+/// The credential, and whether it has the wanted access.
+async fn find(repo: &str, access: Access, least: u64) -> Result<Option<(Credential, bool)>, Issue> {
     if let Some(app) = saved()?
         && let Some(installation) = app.installation(repo).await?
     {
-        return Ok(Some(Credential {
-            token: app.token(&installation, Some(repo), access).await?,
-            app: Some(Actor {
-                id: app.id,
-                workflows: installation.permissions["workflows"] == "write",
-                slug: app.slug,
-            }),
-        }));
+        let credential = Credential {
+            token: app.token(&installation, Some(repo), access, least).await?,
+            app: Some(app.slug),
+        };
+        return Ok(Some((credential, installation.allows(access))));
     }
     let key = match access {
         Access::Read => READ,
-        Access::Publish => WRITE,
+        Access::Review | Access::Publish => WRITE,
     };
-    Ok(setting(key).map(|token| Credential { token, app: None }))
+    Ok(setting(key).map(|token| (Credential { token, app: None }, true)))
 }
 /// Reading a public repository needs no identity.
 pub(crate) async fn authorize(
@@ -471,7 +522,7 @@ pub(crate) async fn general() -> Option<String> {
     let app = saved().ok()??;
     let list = app.installations().await.ok()?;
     let installation = list.iter().find(|i| !i.suspended)?;
-    app.token(installation, None, Access::Read).await.ok()
+    app.token(installation, None, Access::Read, 0).await.ok()
 }
 /// The accounts that installed the App, and whether each has suspended it.
 pub(crate) async fn accounts() -> Result<Vec<(String, bool)>, Issue> {
@@ -487,8 +538,20 @@ pub(crate) async fn listing() -> Result<Vec<String>, Issue> {
     let mut tokens = Vec::new();
     for installation in app.installations().await? {
         if !installation.suspended {
-            tokens.push(app.token(&installation, None, Access::Read).await?);
+            tokens.push(app.token(&installation, None, Access::Read, 0).await?);
         }
     }
     Ok(tokens)
+}
+
+#[cfg(test)]
+mod tests {
+    #[test]
+    fn reads_the_end_of_a_token() {
+        let read = super::seconds;
+        assert_eq!(read("1970-01-01T00:00:00Z"), Some(0));
+        assert_eq!(read("2000-02-29T00:00:01Z"), Some(951_782_401));
+        assert_eq!(read("2026-12-27T11:10:36Z"), Some(1_798_369_836));
+        assert_eq!(read("2026-12-27"), None);
+    }
 }

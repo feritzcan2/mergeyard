@@ -98,7 +98,7 @@ export function ConnectComputer({
           <ol>
             <li>
               Install MergeYard, Git and Claude Code there. Sign in with{" "}
-              <code>claude</code> and <code>gh auth login</code>.
+              <code>claude</code>.
             </li>
             <li>
               <label htmlFor={id}>Run this command in its terminal</label>

@@ -200,15 +200,16 @@ pub(crate) fn linked(db: &Connection, repo: &str) -> rusqlite::Result<bool> {
         |r| r.get(0),
     )
 }
-/// The graph of a project in the snapshot, with the steps of its channels.
+/// The graph of a project in the snapshot, in its present form and with the
+/// steps of its channels. None leaves the saved one.
 pub(crate) fn shown(db: &Connection, project: &Value) -> rusqlite::Result<Option<String>> {
-    let saved = project["graph"].as_str().map(str::to_owned);
-    if !linked(db, project["repo"].as_str().unwrap_or_default())? {
-        return Ok(None);
-    }
+    let saved = project["graph"].as_str();
+    let linked = linked(db, project["repo"].as_str().unwrap_or_default())?;
     let flow = match saved {
-        Some(body) => decode(body)?.with_requests(),
-        None => Flow::only_requests(),
+        Some(body) if linked => decode(body.to_owned())?.with_requests(),
+        Some(body) if super::outdated(body) => decode(body.to_owned())?,
+        None if linked => Flow::only_requests(),
+        _ => return Ok(None),
     };
     Ok(Some(json!(flow).to_string()))
 }
@@ -266,7 +267,7 @@ pub(crate) fn release(
 pub(crate) fn restart(tx: &Transaction<'_>, id: i64) -> rusqlite::Result<bool> {
     let again = tx.execute(
         // A draft that reached GitHub is continued there, never opened twice.
-        "UPDATE request_work SET state='Pending' WHERE request=?1 AND NOT EXISTS(SELECT 1 FROM proposals WHERE number=-?1)
+        "UPDATE request_work SET state='Pending' WHERE request=?1 AND NOT EXISTS(SELECT 1 FROM published WHERE number=-?1 AND tip IS NOT NULL)
          AND (state='Blocked' OR (state='Started'
            AND (SELECT state FROM runs WHERE number=-?1 ORDER BY id DESC LIMIT 1) IN ('Superseded','Cancelled')
            AND NOT EXISTS(SELECT 1 FROM runs WHERE number=-?1 AND state NOT IN ('Superseded','Cancelled','Done','Skipped'))))",
@@ -334,12 +335,7 @@ impl Store {
         let Some(id) = job.request() else {
             return Ok(None);
         };
-        let edits = self
-            .inherited_edits(job.id)
-            .map_err(|_| rusqlite::Error::InvalidQuery)?;
-        let mut paths: Vec<_> = edits.iter().map(|e| e.path()).collect();
-        paths.sort_unstable();
-        paths.dedup();
+        let paths = self.published_files(job.id)?;
         self.read(|db| {
             let text = text(db, id)?;
             let (branch, sha, author) = db.query_row(
@@ -630,25 +626,22 @@ mod tests {
 
     #[test]
     fn a_slack_path_takes_any_step_but_has_no_pull_request_branch() {
-        let path = |last: Value, after: &str| {
+        let path = |push: bool, after: &str| {
             json!({"entry":"","slack":"d","steps":[
                 {"id":"d","name":"Define","agent":"define","yes":after,"no":null},
                 {"id":"ok","name":"Approve","agent":"approval","instructions":"Go?","yes":"code","no":null},
-                {"id":"code","name":"Code","agent":"write","actor":"a","instructions":"Do it","yes":"test","no":null},
-                {"id":"test","name":"Test","agent":"command","instructions":"npm test","yes":"pr","no":"tell"},
-                {"id":"tell","name":"Tell","agent":"notify","instructions":"Failed","yes":null,"no":null},
-                last]})
+                {"id":"code","name":"Code","agent":"write","actor":"a","instructions":"Do it","pushToBranch":push,"yes":"test","no":null},
+                {"id":"test","name":"Test","agent":"command","instructions":"npm test","yes":null,"no":"tell"},
+                {"id":"tell","name":"Tell","agent":"notify","instructions":"Failed","yes":null,"no":null}]})
         };
-        let draft = json!({"id":"pr","name":"PR","agent":"proposal","yes":null,"no":null});
-        let good = flow(path(draft.clone(), "ok"));
+        let good = flow(path(false, "ok"));
         assert_eq!(reason(good.validate()), "");
         assert_eq!(first(&good, true).unwrap().id, "code");
         assert!(first(&good, false).is_none());
         assert_eq!(good.request_branch("code"), None);
-        let push = json!({"id":"pr","name":"PR","agent":"proposal","pushToBranch":true,"yes":null,"no":null});
-        assert!(error(path(push, "ok")).contains("no pull request branch"));
+        assert!(error(path(true, "ok")).contains("no pull request branch"));
         // Without an approval the work starts from the definition alone.
-        let mut open = path(draft, "code");
+        let mut open = path(false, "code");
         open["steps"].as_array_mut().unwrap().remove(1);
         let open = flow(open);
         assert_eq!(reason(open.validate()), "");

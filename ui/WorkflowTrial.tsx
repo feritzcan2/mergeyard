@@ -20,7 +20,6 @@ const unsupported: Record<Step["agent"], string> = {
   command: "runs a command",
   dotnet: "runs .NET tests",
   write: "changes code",
-  proposal: "opens a draft pull request",
   notify: "sends a Slack message",
   wait: "uses a timer",
   deployment: "checks an external deployment",

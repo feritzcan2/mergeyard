@@ -183,7 +183,6 @@ async fn session(connection: &Connection) -> Result<(), Stop> {
     // Dropping the set ends every job when the connection is gone.
     let mut jobs = tokio::task::JoinSet::new();
     let mut calls = HashMap::<u64, AbortHandle>::new();
-    let mut waiting = None;
     loop {
         tokio::select! {
             message = tokio::time::timeout(Duration::from_secs(75), inbox.next()) => {
@@ -191,9 +190,8 @@ async fn session(connection: &Connection) -> Result<(), Stop> {
                 let Ok(Some(Ok(message))) = message else { return Ok(()) };
                 match message {
                     Message::Text(text) => match serde_json::from_str(&text) {
-                        Ok(Order::Start { call, op, body: true }) => waiting = Some((call, op)),
-                        Ok(Order::Start { call, op, body: false }) => {
-                            let task = work(call, op, Vec::new(), events.clone());
+                        Ok(Order::Start { call, op }) => {
+                            let task = work(call, op, events.clone());
                             calls.insert(call, jobs.spawn(task));
                         }
                         Ok(Order::Stop { call }) => {
@@ -203,10 +201,6 @@ async fn session(connection: &Connection) -> Result<(), Stop> {
                         }
                         // A newer server. This program needs an update.
                         Err(_) => return Err(Stop::Lost),
-                    },
-                    Message::Binary(body) => if let Some((call, op)) = waiting.take() {
-                        let task = work(call, op, body.into(), events.clone());
-                        calls.insert(call, jobs.spawn(task));
                     },
                     Message::Close(_) => return Ok(()),
                     _ => {}
@@ -225,7 +219,7 @@ async fn session(connection: &Connection) -> Result<(), Stop> {
         }
     }
 }
-async fn work(call: u64, op: Op, body: Vec<u8>, events: mpsc::UnboundedSender<Event>) {
+async fn work(call: u64, op: Op, events: mpsc::UnboundedSender<Event>) {
     // Every job starts with its source, so this one place covers all of them.
     if let Op::Open { repo, .. } = &op {
         // Read again for each job, so a project can be added at any time.
@@ -252,7 +246,7 @@ async fn work(call: u64, op: Op, body: Vec<u8>, events: mpsc::UnboundedSender<Ev
             })
             .map_err(|_| "Disconnected".to_owned())
     };
-    let event = match folder::run(op, body, &mut line).await {
+    let event = match folder::run(op, &mut line).await {
         Ok(reply) => Event::Done { call, reply },
         Err(reason) => Event::Failed { call, reason },
     };

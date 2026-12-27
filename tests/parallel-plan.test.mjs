@@ -84,7 +84,7 @@ function unchanged(api) {
     "assistant_changes",
     "policies",
     "runs",
-    "effects",
+    "published",
   ];
   const present = tables.map(
     (table) => `SELECT '${table}' WHERE EXISTS (SELECT 1 FROM ${table})`,
@@ -131,7 +131,6 @@ test("P25 · one Assistant message resolves a shared parallel risk check and its
     ...agent.fields,
     provider: "claude",
     model: "default",
-    draftPaths: [],
   });
   assert.equal(shared.name, subflow.name);
   assert.deepEqual(
@@ -338,6 +337,6 @@ test("P25 · manual trials use all three results and route on numeric risk indep
       branches.map((branch) => ["check__" + branch, finding(branch)]),
     );
   }
-  assert.equal(api.sql("SELECT count(*) FROM effects"), "0");
+  assert.equal(api.sql("SELECT count(*) FROM published"), "0");
   assert.deepEqual(api.other, []);
 });

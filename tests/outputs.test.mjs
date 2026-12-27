@@ -269,7 +269,7 @@ test("P25 · a saved output schema follows links and invalidates dependent trial
   assert.deepEqual(saved.steps[0].outputs, { ...outputs, extra: "boolean" });
 });
 
-test("P25 · standalone trials stay isolated and publication includes only the approved report", async (t) => {
+test("P25 · standalone trials stay isolated from the held result", async (t) => {
   const api = await firstTrial(t, undefined, {
     decision: (n) => ({ data: { internal: "private-" + n } }),
   });
@@ -295,11 +295,9 @@ test("P25 · standalone trials stay isolated and publication includes only the a
   assert.equal(api.posts.length, 0);
   assert.equal(await api.accept(held), 204);
   await api.wait((s) =>
-    s.runs.some((r) => r.id === held.id && r.delivery === "Published"),
+    s.runs.some((r) => r.id === held.id && r.state === "Done"),
   );
-  assert.equal(api.posts.length, 1);
-  assert.match(api.posts[0].body, /Evidence 1/);
-  assert.doesNotMatch(api.posts[0].body, /private-|internal/);
+  assert.equal(api.posts.length, 0);
 });
 
 test("P25B · reject credential names on new workflows, saved steps and subflows before approval", async (t) => {

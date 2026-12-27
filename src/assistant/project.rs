@@ -3,8 +3,8 @@
 use super::intent;
 use crate::{
     assignments::Assignment,
-    changes::{Field, Impact, Problem, Result},
-    projects::{self, DraftPolicy, Project, PushMode},
+    changes::{Impact, Problem, Result},
+    projects::Project,
     publication::Policy,
     store::{Store, Trial},
     workflow::{self, StepTrial},
@@ -26,22 +26,6 @@ pub enum Operation {
         remove: Vec<String>,
         #[serde(default)]
         clear: bool,
-    },
-    DraftAccess {
-        #[serde(default)]
-        all: bool,
-        #[serde(default)]
-        add: Vec<String>,
-        #[serde(default)]
-        remove: Vec<String>,
-        #[serde(default)]
-        clear: bool,
-        #[serde(default, rename = "autoPublish")]
-        auto_publish: Option<bool>,
-        #[serde(default, rename = "branchPush")]
-        branch_push: Option<PushMode>,
-        #[serde(default, rename = "actionsFiles")]
-        actions_files: Option<bool>,
     },
     PrepareEnvironment {
         #[serde(default)]
@@ -179,76 +163,6 @@ fn adjust(old: &[String], add: &[String], remove: &[String], clear: bool) -> Res
     }
     Ok(next)
 }
-/// Settings beside the directories. Returns whether one of them changes.
-fn switch(
-    tx: &Transaction<'_>,
-    repo: &str,
-    auto_publish: Option<bool>,
-    branch_push: Option<PushMode>,
-    actions_files: Option<bool>,
-    impact: &mut Impact,
-) -> Result<bool> {
-    let mut change = |label, before: &str, after: &str| {
-        impact.fields.push(Field {
-            label,
-            before: Some(before.into()),
-            after: Some(after.into()),
-        });
-    };
-    let mut reasons = Vec::new();
-    let opens = |auto: bool| {
-        if auto {
-            "Opened automatically after the tests pass"
-        } else {
-            "Wait for approval"
-        }
-    };
-    let now = projects::publishes_drafts(tx, repo)?;
-    if let Some(next) = auto_publish.filter(|next| *next != now) {
-        change("Draft PRs", opens(now), opens(next));
-        if next {
-            reasons.push("Draft PRs open without your approval. Each change must still pass the workflow’s tests. A new branch can start repository CI with access to secrets.");
-        }
-    }
-    let pushes = |mode: PushMode| match mode {
-        PushMode::Off => "Not allowed",
-        PushMode::Ask => "Wait for approval",
-        PushMode::Auto => "Pushed automatically after the tests pass",
-    };
-    let now = projects::push_mode(tx, repo)?;
-    if let Some(next) = branch_push.filter(|next| *next != now) {
-        change("Pushes to pull request branches", pushes(now), pushes(next));
-        match next {
-            PushMode::Off => (),
-            PushMode::Ask => reasons.push("Tested changes can be pushed to a pull request’s own branch after your approval. One pull request receives at most 3 fixes."),
-            PushMode::Auto => reasons.push("Tested changes are pushed to a pull request’s own branch without your approval. Each push can start repository CI with access to secrets. One pull request receives at most 3 fixes."),
-        }
-    }
-    let files = |allowed: bool| {
-        if allowed {
-            "Agents may change them"
-        } else {
-            "Protected"
-        }
-    };
-    let now = projects::allows_automation(tx, repo)?;
-    if let Some(next) = actions_files.filter(|next| *next != now) {
-        change("GitHub Actions files", files(now), files(next));
-        if next {
-            reasons.push(
-                "Agents may change GitHub Actions files. These files can use repository secrets.",
-            );
-        }
-    }
-    let changed = !impact.fields.is_empty();
-    if !reasons.is_empty() {
-        impact.separate("Expands what may happen to tested code changes.");
-        impact
-            .warnings
-            .extend(reasons.into_iter().map(str::to_owned));
-    }
-    Ok(changed)
-}
 impl Operation {
     pub(super) fn bind_run(&mut self, selected: Option<SelectedRun>) -> Result<()> {
         if let Self::StepTrial { number, .. } | Self::Assignment { number, .. } = self {
@@ -328,7 +242,7 @@ impl Operation {
                 }
                 if publish && !live {
                     impact.separate("Enables external publication.");
-                    impact.warnings.push("Enables GitHub and Slack delivery. A second installation could duplicate these actions.".into())
+                    impact.warnings.push("Coding agents push and open pull requests, reviews are posted on GitHub, and messages go to Slack. Each push can start repository CI with access to secrets. A second installation could duplicate these actions.".into())
                 }
                 if !watch {
                     impact.separate("Stops project monitoring.");
@@ -375,101 +289,6 @@ impl Operation {
                     return Err(missing());
                 }
                 Some(revision + 1)
-            }
-            Self::DraftAccess {
-                all,
-                add,
-                remove,
-                clear,
-                auto_publish,
-                branch_push,
-                actions_files,
-            } => {
-                let switches = switch(
-                    tx,
-                    repo,
-                    *auto_publish,
-                    *branch_push,
-                    *actions_files,
-                    impact,
-                )?;
-                let directories = *all || *clear || !add.is_empty() || !remove.is_empty();
-                let (version, raw) = tx
-                    .query_row(
-                        "SELECT version,paths FROM draft_policy WHERE repo=?",
-                        [repo],
-                        |r| Ok((r.get::<_, i64>(0)?, r.get::<_, Option<String>>(1)?)),
-                    )
-                    .optional()?
-                    .unwrap_or((0, None));
-                let old = raw
-                    .as_deref()
-                    .map(serde_json::from_str::<Vec<String>>)
-                    .transpose()
-                    .map_err(|_| missing())?;
-                if !directories && !switches {
-                    return Err(Problem::invalid("These settings are already in effect."));
-                }
-                if directories
-                    && ((*all
-                        && (*clear || old.is_none() || !add.is_empty() || !remove.is_empty()))
-                        || (old.is_none() && (!*clear || !add.is_empty() || !remove.is_empty())))
-                {
-                    return Err(Problem::invalid(
-                        "Clear unrestricted access before adding individual directories.",
-                    ));
-                }
-                let all = if directories { *all } else { old.is_none() };
-                let paths = match &old {
-                    Some(old) if !directories => old.clone(),
-                    Some(old) if !all => adjust(old, add, remove, *clear)?,
-                    _ => Vec::new(),
-                };
-                if directories {
-                    let unrestricted = || vec!["All files".to_string()];
-                    impact.lists = Some([
-                        old.unwrap_or_else(unrestricted),
-                        if all { unrestricted() } else { paths.clone() },
-                    ]);
-                }
-                let policy = DraftPolicy {
-                    repo: repo.into(),
-                    version,
-                    all,
-                    paths: paths.clone(),
-                    auto_publish: *auto_publish,
-                    automation: *actions_files,
-                    branch_push: *branch_push,
-                };
-                if !policy.valid() {
-                    return Err(invalid());
-                }
-                let mut wider = directories && all;
-                for path in &paths {
-                    wider |= !crate::projects::allows_draft(tx, repo, path)?;
-                }
-                if wider {
-                    impact.separate("Expands project draft access.");
-                    impact.warnings.push(
-                        "Expands project draft access. Existing Agent restrictions still apply."
-                            .into(),
-                    )
-                }
-                if !policy.save(tx)? {
-                    return Err(missing());
-                }
-                workflow::refresh_draft_problem(tx, repo)?;
-                if let Some(detail) = tx
-                    .query_row(
-                        "SELECT detail FROM problems WHERE repo=? AND code='draft-access'",
-                        [repo],
-                        |r| r.get::<_, String>(0),
-                    )
-                    .optional()?
-                {
-                    impact.warnings.push(detail);
-                }
-                Some(version + 1)
             }
             Self::PrepareEnvironment { note } => {
                 impact.separate("Runs Claude Code on the project's computer.");

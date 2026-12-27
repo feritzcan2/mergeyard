@@ -220,11 +220,6 @@ pub fn filter(
                 }
                 if field == "projects" {
                     for row in items {
-                        row.as_object_mut().unwrap().remove("draftPaths");
-                        row.as_object_mut().unwrap().remove("draftVersion");
-                        row.as_object_mut().unwrap().remove("autoPublish");
-                        row.as_object_mut().unwrap().remove("branchPush");
-                        row.as_object_mut().unwrap().remove("automation");
                         row.as_object_mut().unwrap().remove("excluded");
                         row.as_object_mut().unwrap().remove("graph");
                     }

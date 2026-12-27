@@ -78,8 +78,6 @@ test("templates — a new installation saves nothing, and the assistant copies a
   const saved = await api.snapshot();
   const agent = JSON.parse(saved.agents[0].body);
   assert.equal(agent.expertise, catalog.agents[0].expertise);
-  assert.deepEqual(agent.draftPaths, []);
-  assert.equal(agent.fullRepository, undefined);
   const qa = JSON.parse(saved.profiles[0].body);
   assert.equal(qa.instructions, step("QA check").instructions);
   assert.equal(qa.criteria, "Mine");
@@ -92,7 +90,7 @@ test("templates — a new installation saves nothing, and the assistant copies a
   assert.deepEqual(saved.runs, []);
 });
 
-test("templates — a coding template needs an agent with code access", async (t) => {
+test("templates — any agent can take a coding template, but not an agent's own", async (t) => {
   const api = await assistantServer(t);
   await api.call("projects", { repo, excluded: [], revision: 0 });
   await addAgent(api, api.cookie);
@@ -104,7 +102,8 @@ test("templates — a coding template needs an agent with code access", async (t
     },
   });
   api.suggest("Fix it", flow("Fix the findings"));
-  await api.ask(repo, "Fix it", 409);
+  const { preview } = await api.ask(repo, "Fix it");
+  assert.equal(preview.change.flow.steps[0].agent, "write");
   api.suggest("Wrong name", flow("Code reviewer"));
   await api.ask(repo, "Wrong name", 400);
   assert.equal((await api.snapshot()).projects[0].workflow, 0);

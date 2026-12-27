@@ -1,16 +1,10 @@
 // The real `mergeyard connect` with a server of this test. Each job gets its
-// own folder, and what the work changed there comes back as one change.
+// own copy of the code.
 import { after, before, test } from "node:test";
 import assert from "node:assert/strict";
 import { execFileSync, spawn } from "node:child_process";
 import { once } from "node:events";
-import {
-  existsSync,
-  mkdirSync,
-  mkdtempSync,
-  rmSync,
-  writeFileSync,
-} from "node:fs";
+import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
 import { createServer } from "node:http";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
@@ -22,12 +16,7 @@ const binary = join(
   "mergeyard",
 );
 const dir = mkdtempSync(join(tmpdir(), "mergeyard-workspace-"));
-const blob = (text) =>
-  execFileSync("git", ["hash-object", "--stdin"], { input: text })
-    .toString()
-    .trim();
-const b64 = (text) => Buffer.from(text).toString("base64");
-const repos = ["org/files", "org/links", "org/endings", "org/jobs", "org/gone"];
+const repos = ["org/jobs", "org/gone"];
 let http, sockets, program, socket, env;
 
 before(async () => {
@@ -67,7 +56,7 @@ after(async () => {
 });
 
 let calls = 0;
-function run(op, fields, body) {
+function run(op, fields) {
   const call = ++calls;
   return new Promise((resolve, reject) => {
     const lines = [];
@@ -81,10 +70,7 @@ function run(op, fields, body) {
       }
     };
     socket.on("message", listen);
-    socket.send(
-      JSON.stringify({ start: { call, op: { op, ...fields }, body: !!body } }),
-    );
-    if (body) socket.send(Buffer.from(body));
+    socket.send(JSON.stringify({ start: { call, op: { op, ...fields } } }));
   });
 }
 function project(repo, files) {
@@ -108,13 +94,9 @@ function project(repo, files) {
   mkdirSync(root, { recursive: true });
   git("init", "-qb", "main");
   const first = save(files);
-  const open = async (edits = [], commit = first) => {
+  const open = async (commit = first) => {
     const key = "job-" + ++calls;
-    const opened = await run(
-      "open",
-      { key, repo, commit, test: "", collect: true },
-      edits.length && JSON.stringify(edits),
-    );
+    const opened = await run("open", { key, repo, commit, test: "" });
     return {
       key,
       opened,
@@ -123,109 +105,11 @@ function project(repo, files) {
         assert.equal(r.code, 0, r.lines.join("\n") + r.out);
         return r.lines.join("\n");
       },
-      collect: async () => {
-        const r = await run("collect", { key });
-        return r.code ? r : JSON.parse(r.out);
-      },
       close: () => run("close", { key }),
     };
   };
   return { open, git, save, first };
 }
-
-test("workspace · collects added, changed, deleted, binary and executable files", async () => {
-  const { open } = project("org/files", {
-    "src/a.txt": "one\n",
-    "old.txt": "gone\n",
-    ".gitignore": "bin/\nkept.log\n",
-    "kept.log": "tracked although ignored\n",
-  });
-  const job = await open();
-  assert.equal(job.opened.code, 0, job.opened.out);
-  assert.deepEqual(await job.collect(), []);
-  await job.sh(`echo two >> src/a.txt; rm old.txt; mkdir -p bin new/deep
-    echo built > bin/out; printf 'a\\0b' > new/deep/data.bin
-    echo changed >> kept.log
-    printf '#!/bin/sh\\n' > run.sh; chmod +x run.sh; touch .gitignore
-    git -c user.name=A -c user.email=a@a.invalid commit -qam 'My own commit'
-    git config core.fsmonitor 'touch ${dir}/never'; mkdir -p .git/info; echo '*' > .git/info/exclude`);
-  const changes = await job.collect();
-  assert.deepEqual(
-    changes.map((c) => [c.path, c.mode, c.content]),
-    [
-      ["kept.log", "100644", b64("tracked although ignored\nchanged\n")],
-      ["new/deep/data.bin", "100644", b64("a\0b")],
-      ["old.txt", "000000", null],
-      ["run.sh", "100755", b64("#!/bin/sh\n")],
-      ["src/a.txt", "100644", b64("one\ntwo\n")],
-    ],
-  );
-  assert(!existsSync(join(dir, "never")));
-  assert.equal(changes[4].base, blob("one\n"));
-  assert.equal(changes[4].before, b64("one\n"));
-  // The next step starts from the same commit with these changes applied.
-  const next = await open(changes);
-  assert.equal(next.opened.code, 0, next.opened.out);
-  assert.equal(
-    await next.sh("cat src/a.txt; test -x run.sh; ls; git status --short"),
-    "one\ntwo\nkept.log\nnew\nrun.sh\nsrc",
-  );
-  assert.deepEqual(await next.collect(), []);
-  await next.sh("echo three >> src/a.txt");
-  const [second] = await next.collect();
-  assert.equal(second.base, blob("one\ntwo\n"));
-});
-
-test("workspace · rejects links, nested repositories and oversized changes", async () => {
-  const { open } = project("org/links", { "src/a.txt": "one\n" });
-  await Promise.all(
-    [
-      ["ln -s /etc/passwd link", /Symbolic links/],
-      ["rm -r src; ln -s /etc src", /Symbolic links/],
-      ["git init -q inner; echo x > inner/y", /Nested Git/],
-      ["head -c 9000000 /dev/zero > big", /exceeds 8 MB/],
-      ["for i in $(seq 101); do echo $i > f$i; done", /limit of 100/],
-      ["mkfifo pipe", null],
-    ].map(async ([command, reason]) => {
-      const job = await open();
-      await job.sh(command);
-      const result = await job.collect();
-      if (!reason) return assert.deepEqual(result, []);
-      assert.equal(result.code, 3, command);
-      assert.match(result.out, reason);
-      assert(!result.out.includes("root:"));
-    }),
-  );
-});
-
-test("workspace · refuses stale and unsafe saved changes, keeps stored line endings", async () => {
-  const { open } = project("org/endings", {
-    ".gitattributes": "*.cs text eol=crlf\n",
-    "a.cs": "one\r\ntwo\r\n",
-  });
-  const job = await open();
-  await job.sh("printf 'three\\r\\n' >> a.cs");
-  const [change] = await job.collect();
-  assert.equal(change.base, blob("one\ntwo\n"));
-  assert.equal(change.content, b64("one\ntwo\nthree\n"));
-  assert.equal((await open([change])).opened.code, 0);
-  for (const bad of [
-    { ...change, base: blob("other") },
-    { ...change, base: null },
-    { ...change, path: "../a.cs", base: null },
-    { ...change, path: ".git/hooks/x", base: null },
-  ])
-    assert.equal((await open([bad])).opened.code, 3);
-  // Pending single replacements from earlier versions stay applicable.
-  const source = execFileSync("shasum", ["-a", "256"], { input: "one\ntwo\n" })
-    .toString()
-    .split(" ")[0];
-  const legacy = await open([
-    { path: "a.cs", before: "one", after: "ONE", source },
-  ]);
-  assert.equal(legacy.opened.code, 0, legacy.opened.out);
-  assert.equal(await legacy.sh("cat a.cs | tr -d '\\r'"), "ONE\ntwo");
-});
 
 test("workspace · parallel jobs share the download, not branches, stashes or files", async () => {
   const p = project("org/jobs", { "a.txt": "one\n" });
@@ -235,7 +119,7 @@ test("workspace · parallel jobs share the download, not branches, stashes or fi
   const jobs = await Promise.all([
     p.open(),
     p.open(),
-    p.open([], second),
+    p.open(second),
     p.open(),
   ]);
   for (const job of jobs) assert.equal(job.opened.code, 0, job.opened.out);
@@ -253,16 +137,7 @@ test("workspace · parallel jobs share the download, not branches, stashes or fi
     "1\nfeature\n2\n2",
     "1\none\n3\n2",
   ]);
-  const changes = await Promise.all(jobs.map((job) => job.collect()));
-  assert.deepEqual(
-    changes.map(([c]) => c.content),
-    ["one\n0\n", "one\n1\n", "feature\n2\n", "one\n3\n"].map(b64),
-  );
-  // Nobody pushes from a job, and nothing of it reaches the shared copy.
-  assert.match(
-    await jobs[0].sh("git push origin HEAD 2>&1 || true"),
-    /mergeyard-delivers/,
-  );
+  // Nothing of a job reaches the shared copy.
   await Promise.all(jobs.map((job) => job.close()));
   const cache = join(dir, "work/repos/org/jobs.git");
   const branches = execFileSync("git", [
@@ -279,13 +154,13 @@ test("workspace · parallel jobs share the download, not branches, stashes or fi
 
 test("workspace · says what to do without access, and for a commit that is gone", async () => {
   const p = project("org/gone", { "a.txt": "one\n" });
-  const gone = await p.open([], "a".repeat(40));
+  const gone = await p.open("a".repeat(40));
   assert.equal(gone.opened.code, 3);
   assert.match(gone.opened.out, /no longer has commit a{40}/);
   rmSync(join(dir, "org/gone"), { recursive: true });
   // What is known already does not need GitHub.
   assert.equal((await p.open()).opened.code, 0);
-  const lost = await p.open([], "b".repeat(40));
+  const lost = await p.open("b".repeat(40));
   assert.equal(lost.opened.code, 3);
   assert.match(lost.opened.out, /cannot read org\/gone\. Run “gh auth login”/);
   // The owner of the computer chose the projects.
@@ -295,7 +170,6 @@ test("workspace · says what to do without access, and for a commit that is gone
     repo: "org/other",
     commit: p.first,
     test: "",
-    collect: false,
   };
   await assert.rejects(run("open", open), /mergeyard allow org\/other/);
   execFileSync(binary, ["allow", "org/other"], { env });

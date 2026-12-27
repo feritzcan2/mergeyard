@@ -94,12 +94,14 @@ pub(crate) fn input_error(error: rusqlite::Error) -> crate::review::Issue {
     match error {
         rusqlite::Error::QueryReturnedNoRows => (
             "input",
-            "A selected step has no completed result for this revision. Check Previous results in the workflow.",
+            "A selected step has no completed result in this workflow run. Check Previous results in the workflow.",
         ),
         _ => crate::review::STORAGE,
     }
 }
 
+// The chain alone ties its results together. A coding step's push moves the
+// revision along for the steps after it.
 // A joined history is a DAG. Deduplicate shared ancestors and use the most
 // recent occurrence of a step, even when it ran in a nested fork or retry.
 const EARLIER: &str = concat!(include_str!("history.sql"),
@@ -111,7 +113,7 @@ const EARLIER: &str = concat!(include_str!("history.sql"),
           LEFT JOIN workflows w ON w.repo=r.repo AND w.version=b.workflow
           JOIN runs current ON current.id=?1 JOIN bindings root ON root.run=current.id
           WHERE b.step=?2 AND b.workflow=root.workflow AND r.repo=current.repo AND r.number=current.number
-            AND r.sha=current.sha AND r.state='Done' AND b.answer IS NOT NULL ORDER BY c.id DESC LIMIT 1");
+            AND r.state='Done' AND b.answer IS NOT NULL ORDER BY c.id DESC LIMIT 1");
 
 #[derive(serde::Serialize)]
 pub(super) struct Earlier<'a> {
@@ -237,7 +239,7 @@ mod tests {
     }
 
     #[test]
-    fn empty_result_keeps_answer_but_a_different_revision_is_not_evidence() {
+    fn an_empty_result_keeps_its_answer_after_a_push_but_another_pull_request_is_no_evidence() {
         let db =
             crate::store::Store::init(rusqlite::Connection::open_in_memory().unwrap()).unwrap();
         db.0.lock().unwrap().execute_batch("
@@ -254,6 +256,11 @@ mod tests {
         db.0.lock()
             .unwrap()
             .execute("UPDATE runs SET sha='def' WHERE id=2", [])
+            .unwrap();
+        assert_eq!(db.inputs(2, &step).unwrap()[0]["answer"], false);
+        db.0.lock()
+            .unwrap()
+            .execute("UPDATE runs SET number=4 WHERE id=2", [])
             .unwrap();
         assert_eq!(
             super::input_error(db.inputs(2, &step).unwrap_err()).0,

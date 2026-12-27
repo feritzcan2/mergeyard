@@ -194,7 +194,7 @@ const ADMIN: &[(&str, &str)] = &[
             (SELECT body FROM request_messages WHERE request=r.id ORDER BY id LIMIT 1) AS title,
             (SELECT body FROM request_messages WHERE request=r.id ORDER BY id DESC LIMIT 1) AS latest,
             (SELECT state FROM request_work WHERE request=r.id) AS work,
-            (SELECT max(remote) FROM proposals WHERE repo=r.repo AND number=-r.id) AS pull
+            (SELECT max(remote) FROM published WHERE repo=r.repo AND number=-r.id) AS pull
          FROM requests r ORDER BY id DESC LIMIT 100",
     ),
     (
@@ -206,11 +206,6 @@ const ADMIN: &[(&str, &str)] = &[
 
 const PROJECTS: &str = "SELECT repo,publish,enabled,seeded,error,
     (SELECT name FROM project_names WHERE repo=projects.repo) AS name,
-    (SELECT paths FROM draft_policy WHERE repo=projects.repo) AS draftPaths,
-    coalesce((SELECT version FROM draft_policy WHERE repo=projects.repo),0) AS draftVersion,
-    coalesce((SELECT auto_publish FROM code_policy WHERE repo=projects.repo),0) AS autoPublish,
-    coalesce((SELECT automation FROM code_policy WHERE repo=projects.repo),0) AS automation,
-    coalesce((SELECT mode FROM push_policy WHERE repo=projects.repo),0) AS branchPush,
     coalesce((SELECT max(version) FROM workflows WHERE repo=projects.repo),0) AS workflow,
     (SELECT body FROM workflows WHERE repo=projects.repo ORDER BY version DESC LIMIT 1) AS graph,
     coalesce((SELECT max(revision) FROM scopes WHERE repo=projects.repo),1) AS revision,
@@ -224,8 +219,7 @@ const PROBLEMS: &str = "SELECT p.*,(SELECT kind FROM assignments WHERE run=r.id)
     r.number,i.label,i.step,i.workflow AS version,
     coalesce(i.agent,(SELECT 'prepare' FROM preparations WHERE run=r.id)) AS agent,i.push,CASE WHEN EXISTS(SELECT 1 FROM asks WHERE run=r.id) OR EXISTS(SELECT 1 FROM preparations WHERE run=r.id)
         OR (SELECT agent FROM step_info WHERE run_id=r.id) NOT IN ('command','dotnet') THEN NULL ELSE (SELECT setup FROM commands WHERE run=r.id) END AS setup,
-    EXISTS(SELECT 1 FROM automatic WHERE run=r.id) AS automatic,
-    (SELECT state FROM effects WHERE run=r.id) AS delivery
+    EXISTS(SELECT 1 FROM automatic WHERE run=r.id) AS automatic
     FROM problems p LEFT JOIN runs r ON r.id=p.run LEFT JOIN step_info i ON i.run_id=p.run
     WHERE ?1 IS NULL OR (p.repo=?1 AND (p.run IS NULL OR r.repo=?1)
         AND NOT EXISTS(SELECT 1 FROM assignments WHERE run=p.run))
@@ -254,7 +248,9 @@ const RUNS: &str = "SELECT id,repo,number,title,sha,state,result,created,updated
     (SELECT publish FROM automatic WHERE run=id) AS canPublish,
     CASE WHEN EXISTS(SELECT 1 FROM asks WHERE run=runs.id) OR EXISTS(SELECT 1 FROM preparations WHERE run=runs.id)
         OR (SELECT agent FROM step_info WHERE run_id=runs.id) NOT IN ('command','dotnet') THEN NULL ELSE (SELECT setup FROM commands WHERE run=runs.id) END AS setup,
-    (SELECT state FROM effects WHERE run=id) AS delivery,
+    (SELECT remote FROM published WHERE run=id) AS pull,
+    (SELECT branch FROM published WHERE run=id AND tip IS NOT NULL) AS branch,
+    (SELECT tip FROM published WHERE run=id) AS pushed,
     EXISTS(SELECT 1 FROM automatic WHERE run=id) AS automatic
     FROM runs WHERE id IN (SELECT value FROM json_each(?2))
         AND (?1 IS NULL OR (repo=?1 AND NOT EXISTS(SELECT 1 FROM assignments WHERE run=id)))
@@ -264,16 +260,22 @@ const RUNS: &str = "SELECT id,repo,number,title,sha,state,result,created,updated
 fn server(db: &Connection) -> Result<Value> {
     let (pending, active, waiting, slots) = db.query_row(
         "SELECT count(*) FILTER(WHERE state='Queued'),
-                count(*) FILTER(WHERE state IN ('Preparing','Reviewing','Sending','Publishing')),
+                count(*) FILTER(WHERE state IN ('Preparing','Reviewing','Sending')),
                 count(*) FILTER(WHERE state='Waiting'), (SELECT count(*) FROM leases)
-         FROM runs WHERE state IN ('Queued','Preparing','Reviewing','Sending','Publishing','Waiting')",
+         FROM runs WHERE state IN ('Queued','Preparing','Reviewing','Sending','Waiting')",
         [],
-        |r| Ok((r.get::<_,i64>(0)?, r.get::<_,i64>(1)?, r.get::<_,i64>(2)?, r.get::<_,i64>(3)?)),
+        |r| {
+            Ok((
+                r.get::<_, i64>(0)?,
+                r.get::<_, i64>(1)?,
+                r.get::<_, i64>(2)?,
+                r.get::<_, i64>(3)?,
+            ))
+        },
     )?;
     let (blocked, uncertain) = db.query_row(
         "SELECT (SELECT count(*) FROM runs WHERE state='Blocked'),
-                (SELECT count(*) FROM runs WHERE state='Uncertain')
-                + (SELECT count(*) FROM effects WHERE state='Uncertain')",
+                (SELECT count(*) FROM runs WHERE state='Uncertain')",
         [],
         |r| Ok((r.get::<_, i64>(0)?, r.get::<_, i64>(1)?)),
     )?;

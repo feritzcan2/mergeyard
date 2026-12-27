@@ -7,21 +7,17 @@ export async function makeWorkflowExample(api) {
     const p = await api.ask(repo, message);
     await api.apply(p.preview);
   };
-  for (const [name, expertise, draftPaths] of [
-    ["PR Reviewer", "Review the changes and report actionable defects.", []],
-    ["Code Fixer", "Draft a small correction based on the review.", ["src/"]],
-    ["Environment Verifier", "Check changes for deployment risks.", []],
+  for (const [name, expertise] of [
+    ["PR Reviewer", "Review the changes and report actionable defects."],
+    ["Code Fixer", "Draft a small correction based on the review."],
+    ["Environment Verifier", "Check changes for deployment risks."],
   ])
     await commit("Create " + name, {
       kind: "agent",
       mode: "create",
       name,
-      fields: { expertise, draftPaths },
+      fields: { expertise },
     });
-  await commit("Enable drafts", {
-    kind: "project",
-    operation: { type: "draftAccess", add: ["src/"] },
-  });
   await commit("Review and verify changes", {
     kind: "workflow",
     flow: {
@@ -42,7 +38,6 @@ export async function makeWorkflowExample(api) {
           agent: "write",
           actor: "Code Fixer",
           inputs: ["review"],
-          path: "src/Invoices.cs",
           instructions: "Address the reported defect.",
           yes: "review",
         },

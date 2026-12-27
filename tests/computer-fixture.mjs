@@ -27,7 +27,6 @@ export async function computer(t, api) {
     checks: () => state.ops.filter((o) => o.op === "check").length,
     // What a script returns, and what the coding agent changed.
     shell: () => ({ code: 0, out: "ok" }),
-    collect: () => [],
     script: () => "npm test || exit 10",
     disconnect: () => socket?.terminate(),
   };
@@ -133,8 +132,6 @@ export async function computer(t, api) {
         return { code: 0, out: "{}" };
       case "shell":
         return await state.shell(input.script, key, stop);
-      case "collect":
-        return { code: 0, out: JSON.stringify(await state.collect(key)) };
       case "script":
         return { code: 0, out: state.script() };
       case "claude": {

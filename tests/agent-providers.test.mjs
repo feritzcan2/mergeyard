@@ -6,7 +6,7 @@ const repo = "org/billing";
 
 test("P25 · an agent is Claude Code with one model name and no account of its own", async (t) => {
   const api = await assistantServer(t);
-  const agent = { expertise: "Review tax calculations.", draftPaths: [] };
+  const agent = { expertise: "Review tax calculations." };
   const save = (extra, status, name = "Accountant") =>
     api.call(
       "agents",
@@ -45,17 +45,13 @@ test("Assistant builds review, fix, test and push after correcting a refused pla
     kind: "agent",
     mode: "create",
     name,
-    fields: { expertise: name, draftPaths: [], ...fields },
+    fields: { expertise: name, ...fields },
   });
   const plan = (reviewer) => ({
     reply: "Plan",
     actions: [
       agent("PR Reviewer", reviewer),
-      agent("PR Fixer", { fullRepository: true }),
-      {
-        kind: "project",
-        operation: { type: "draftAccess", all: true, branchPush: "ask" },
-      },
+      agent("PR Fixer"),
       {
         kind: "workflow",
         flow: {
@@ -76,6 +72,7 @@ test("Assistant builds review, fix, test and push after correcting a refused pla
               agent: "write",
               actor: "PR Fixer",
               instructions: "Fix the findings",
+              pushToBranch: true,
               yes: "test",
             },
             {
@@ -83,14 +80,7 @@ test("Assistant builds review, fix, test and push after correcting a refused pla
               name: "Test",
               agent: "command",
               instructions: "cargo test || exit 10",
-              yes: "push",
               retry: { target: "fix", limit: 2 },
-            },
-            {
-              id: "push",
-              name: "Push",
-              agent: "proposal",
-              pushToBranch: true,
             },
           ],
         },
@@ -102,7 +92,7 @@ test("Assistant builds review, fix, test and push after correcting a refused pla
   api.responses.set("Build it", () => answers.shift());
   const { preview } = await api.ask(repo, "Build it");
   assert.equal(api.requests.length, 2);
-  assert.match(api.requests[1].messages[1].content, /Edit 1 of 5.*rights/);
+  assert.match(api.requests[1].messages[1].content, /Edit 1 of 4.*rights/);
   let last = preview;
   while (last) {
     const response = await api.post(
@@ -117,10 +107,9 @@ test("Assistant builds review, fix, test and push after correcting a refused pla
   const { steps } = JSON.parse(project.graph);
   assert.deepEqual(
     steps.map((s) => s.identity?.config.provider ?? null),
-    ["claude", "claude", null, null],
+    ["claude", "claude", null],
   );
-  assert.equal(steps[1].identity.config.fullRepository, true);
-  assert.equal(steps[3].pushToBranch, true);
+  assert.equal(steps[1].pushToBranch, true);
   assert.equal(api.sql("SELECT count(*) FROM preparations"), "1");
 });
 

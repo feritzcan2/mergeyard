@@ -3,7 +3,6 @@
 // local. tests/computers.test.mjs covers real programs.
 import test from "node:test";
 import assert from "node:assert/strict";
-import { createHash } from "node:crypto";
 import { execFileSync } from "node:child_process";
 import { setTimeout as delay } from "node:timers/promises";
 import { acceptHeld, addAgent } from "./fixture.mjs";
@@ -66,19 +65,11 @@ async function linked(t) {
     await call("policy", { repo, watch, publish });
     if (watch) await f.until((s) => row(s).seeded);
   };
-  const drafts = () =>
-    call("projects/drafts", {
-      repo,
-      version: 0,
-      all: true,
-      paths: [],
-      branchPush: "off",
-    });
   const accept = () =>
     f
       .until((s) => s.runs.some((r) => r.state === "Trial ready"))
       .then((s) => acceptHeld(api, cookie, s.runs));
-  return { ...f, sql, row, graph, posted, approve, automation, accept, drafts };
+  return { ...f, sql, row, graph, posted, approve, automation, accept };
 }
 
 test("The Slack path is part of the workflow, and Assistant edits it with the same operations", async (t) => {
@@ -100,8 +91,7 @@ test("The Slack path is part of the workflow, and Assistant edits it with the sa
   assert.equal(f.sql("SELECT count(*) FROM request_notes"), "0");
 
   // The sentence of the operator: write the code, test it and open a PR.
-  await addAgent(api, f.cookie, ["src/"]);
-  await f.drafts();
+  await addAgent(api, f.cookie);
   let plan = await propose(
     {
       kind: "addStep",
@@ -126,12 +116,6 @@ test("The Slack path is part of the workflow, and Assistant edits it with the sa
         instructions: "npm test",
       },
     },
-    {
-      kind: "addStep",
-      after: "Test",
-      branch: "yes",
-      step: { id: "pr", name: "Open PR", agent: "proposal" },
-    },
   );
   let warnings = plan.impact.warnings.join("\n");
   assert.match(
@@ -148,7 +132,6 @@ test("The Slack path is part of the workflow, and Assistant edits it with the sa
   assert.deepEqual(names(now).toSorted(), [
     "Approve",
     "Define",
-    "Open PR",
     "Test",
     "Write code",
   ]);
@@ -186,7 +169,7 @@ test("The Slack path is part of the workflow, and Assistant edits it with the sa
       /Every Slack request starts with “Clarify”/,
     ],
     [
-      { kind: "step", name: "Open PR", fields: { pushToBranch: true } },
+      { kind: "step", name: "Write code", fields: { pushToBranch: true } },
       /no pull request branch/,
     ],
     [
@@ -362,11 +345,11 @@ test("Steps after an approved request run for it, and its thread shows every tur
   );
 });
 
-test("A tested change for a request becomes a draft PR on the starting branch", async (t) => {
+test("The agent opens a draft PR for a request on the starting branch, and the tests follow", async (t) => {
   const f = await linked(t);
   const { mock, api, call, snap, until, approve, posted, sql } = f;
-  const { automation, drafts } = f;
-  const actor = await addAgent(api, f.cookie, ["src/"]);
+  const { automation, accept } = f;
+  const actor = await addAgent(api, f.cookie);
   const flow = {
     entry: "",
     slack: "define",
@@ -394,63 +377,42 @@ test("A tested change for a request becomes a draft PR on the starting branch", 
         name: "Test",
         agent: "command",
         instructions: "npm test",
-        yes: "pr",
       },
-      { id: "pr", name: "Open PR", agent: "proposal" },
     ],
   };
-  await drafts();
   await call("workflows", { repo, version: 0, flow });
   await automation(true, true);
   const define = mock.answer;
-  mock.answer = (p) =>
-    isReview(p) ? { answer: true, report: "Fine." } : define;
+  // tests/published.test.mjs has agents that really push. This one only says
+  // so, and GitHub shows what it would have done.
+  const tip = "d".repeat(40);
+  mock.answer = (p) => {
+    const branch = p.system.match(/HEAD:refs\/heads\/(\S+)/)?.[1];
+    if (!branch)
+      return isReview(p) ? { answer: true, report: "Fine." } : define;
+    const head = { ref: branch, sha: tip, repo: { full_name: repo } };
+    mock.pulls = [{ number: 77, state: "open", head }];
+    return "Opened";
+  };
   mock.branches = { "release/2": "f".repeat(40) };
   await approve("100.001");
   await until((s) => s.runs.some((r) => r.state === "Trial ready"));
   assert.equal(sql("SELECT branch FROM starts LIMIT 1"), "release/2");
   assert.equal((await snap()).runs[0].sha, "f".repeat(40));
 
-  // tests/flow.test.mjs runs real programs. Here the step
-  // before has passed its tests and holds the change.
-  const source = createHash("sha256").update("old").digest("hex");
-  const draft = JSON.stringify([
-    { path: "export.js", before: "old", after: "new", source },
-  ]);
-  const run = sql("SELECT max(id)+1 FROM runs");
-  sql(`BEGIN;
-    UPDATE runs SET state='Done';
-    INSERT INTO runs(id,repo,number,request,sha,state,result) VALUES(${run},'${repo}',-1,'deliver','${"f".repeat(40)}','Awaiting approval','Tests passed. Waiting');
-    INSERT INTO automatic SELECT ${run},base,version,publish FROM automatic WHERE run=${run}-1;
-    INSERT INTO starts SELECT ${run},branch,sha FROM starts WHERE run=${run}-1;
-    INSERT INTO run_scope SELECT ${run},revision,author FROM run_scope WHERE run=${run}-1;
-    INSERT INTO drafts VALUES(${run},'${draft}');
-    INSERT INTO bindings(run,workflow,parent,step) VALUES(${run},1,${run}-1,'pr');
-    COMMIT;`);
-  await posted("The change is ready and tested");
-  await call("runs/" + run + "/answer", {
-    sha: "f".repeat(40),
-    yes: true,
-    proposal: true,
-  });
+  await accept();
+  const held = await until(
+    (s) => s.runs[0].step === "code" && s.runs[0].state === "Trial ready" && s,
+  );
+  assert.equal(held.runs[0].pull, 77);
+  const { system } = mock.turns.at(-1);
+  assert.match(system, /from mergeyard\/request-1-\w+ to release\/2/);
+  // The PR is already there. The workflow waits for the first acceptance.
+  await accept();
   await posted(
     "Draft PR #77 is open for review.\nhttps://github.com/org/repo/pull/77",
   );
-  const [, pull] = mock.writes.find(([path]) => path === "/pulls");
-  assert.deepEqual([pull.base, pull.draft], ["release/2", true]);
-  assert.equal(pull.title, "Export the *invoices* of a month");
-  assert.match(pull.head, /^mergeyard\/request-1-/);
-  // The definition is quoted, and it cannot notify anyone on GitHub.
-  assert.match(
-    pull.body,
-    /^Slack request 1\n\nExport ＠team invoices as CSV\./,
-  );
-  const [, commits] = mock.writes.find(([path]) => path === "/git/commits");
-  assert.deepEqual(commits.parents, ["f".repeat(40)]);
-  assert.match(
-    commits.message,
-    /^Export the \*invoices\*[^]*Slack request 1\n/,
-  );
+  await until((s) => s.runs[0].step === "test" && s.runs[0].state !== "Queued");
   const s = await until((s) => s.requests[0].pull === 77);
   assert.equal(s.requests[0].work, "Started");
   // It is delivered, so the request cannot build it a second time.

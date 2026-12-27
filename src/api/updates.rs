@@ -19,7 +19,6 @@ pub(crate) fn install(db: &Connection) -> Result<()> {
     tx.execute_batch(
         "CREATE INDEX IF NOT EXISTS recent_by_repo ON runs(repo,id);
          CREATE INDEX IF NOT EXISTS problem_run ON problems(run);
-         CREATE INDEX IF NOT EXISTS uncertain_delivery ON effects(state) WHERE state='Uncertain';
          CREATE INDEX IF NOT EXISTS device_expiry ON devices(expires) WHERE revoked IS NULL;
          CREATE TRIGGER IF NOT EXISTS removed_run AFTER DELETE ON runs BEGIN
              INSERT INTO events(run,topic) VALUES(OLD.id,'prune'); END;",
@@ -29,7 +28,7 @@ pub(crate) fn install(db: &Connection) -> Result<()> {
     for (topic, tables, key) in [
         (
             "projects",
-            "projects project_names draft_policy code_policy push_policy policies workflows scopes environments project_computers",
+            "projects project_names policies workflows scopes environments project_computers",
             "",
         ),
         ("agents", "agents", ""),
@@ -41,7 +40,7 @@ pub(crate) fn install(db: &Connection) -> Result<()> {
         ("names", "slack_names", ""),
         (
             "requests",
-            "requests replies request_messages request_work proposals",
+            "requests replies request_messages request_work published",
             "",
         ),
         ("computers", "computers", ""),
@@ -51,7 +50,7 @@ pub(crate) fn install(db: &Connection) -> Result<()> {
         ("server", "github_sync", ""),
         (
             "runs",
-            "step_outputs manual_chains merged run_scope bindings first_trials automatic commands preparations effects",
+            "step_outputs manual_chains merged run_scope bindings first_trials automatic commands preparations published",
             "run",
         ),
         ("runs", "parallel_branches", "root"),

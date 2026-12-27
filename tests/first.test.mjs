@@ -23,7 +23,6 @@ test("P06 P21 — promote the exact held No once, after crash, with no second mo
   const held = (await wait((s) => s.runs[0]?.state === "Trial ready")).runs[0];
   assert.equal(held.trialAnswer, 0);
   assert.equal(held.answer, null);
-  assert.equal(held.delivery, null);
   assert.equal(held.canPublish, 1);
   assert.equal(held.result, "Evidence 1");
   assert.match(
@@ -43,14 +42,13 @@ test("P06 P21 — promote the exact held No once, after crash, with no second mo
     (await Promise.all([accept(held), accept(held)])).sort(),
     [204, 409],
   );
-  const s = await wait((s) => s.runs.at(-1)?.delivery === "Published");
+  const s = await wait((s) => s.runs.length === 2);
   assert.equal(s.runs.length, 2);
   assert.equal(s.runs[0].parent, held.id);
   assert.equal(s.runs[0].state, "Awaiting approval");
   assert.equal(s.runs[1].answer, 0);
-  assert.equal(posts.length, 1);
-  assert.equal(posts[0].commit_id, held.sha);
-  assert.match(posts[0].body, /Evidence 1/);
+  // The agent posts its review itself, before anyone accepts the result.
+  assert.match(calls[0].system, /Post your report as one review on pull/);
   assert.equal(calls.length, 1);
   const renamed = { ...step, name: "Renamed", no: null, yes: gate.id };
   assert.equal(
@@ -63,11 +61,9 @@ test("P06 P21 — promote the exact held No once, after crash, with no second mo
   );
   heads.set(1, "label");
   await wait(
-    (s) =>
-      s.runs[0]?.sha === commit("label") && s.runs[0].delivery === "Published",
+    (s) => s.runs[0]?.sha === commit("label") && s.runs[0].state === "Done",
   );
   assert.equal(calls.length, 2);
-  assert.equal(posts.length, 2);
   assert.equal(
     await updateAgent({
       id: actor,
@@ -76,7 +72,6 @@ test("P06 P21 — promote the exact held No once, after crash, with no second mo
       agent: {
         model: "fixture",
         expertise: "Different expertise",
-        draftPaths: [],
       },
     }),
     204,
@@ -91,7 +86,6 @@ test("P06 P21 — promote the exact held No once, after crash, with no second mo
   ).runs[0];
   assert.notEqual(next.trialKey, held.trialKey);
   assert.equal(calls.length, 3);
-  assert.equal(posts.length, 2);
   assert.equal(await post("runs/" + next.id + "/cancel", {}), 204);
   assert.equal(await accept(next), 409);
   assert.equal(
@@ -109,7 +103,6 @@ test("P06 P21 — promote the exact held No once, after crash, with no second mo
     await wait((s) => !s.runs[0].automatic && s.runs[0].state === "Done")
   ).runs[0];
   assert.equal(await accept(manual), 409);
-  assert.equal(posts.length, 2);
   assert.equal(calls.length, 4);
 });
 
@@ -137,15 +130,12 @@ test("P06 P09 — a superseded first trial cannot grant permission for the new h
 
 test("P21 — a matching in-flight calculation may reuse the approval, a closed PR cannot", async (t) => {
   let resume;
-  const { heads, posts, calls, wait, accept } = await firstTrial(
-    t,
-    async (n) => {
-      if (n === 2)
-        await new Promise((resolve) => {
-          resume = resolve;
-        });
-    },
-  );
+  const { heads, calls, wait, accept } = await firstTrial(t, async (n) => {
+    if (n === 2)
+      await new Promise((resolve) => {
+        resume = resolve;
+      });
+  });
   t.after(() => resume?.());
   heads.set(1, "a");
   heads.set(2, "b");
@@ -155,7 +145,7 @@ test("P21 — a matching in-flight calculation may reuse the approval, a closed 
   assert.equal(await accept(held), 204);
   resume();
   const after = await wait(
-    (s) => s.runs.filter((r) => r.delivery === "Published").length === 2,
+    (s) => s.runs.filter((r) => r.state === "Awaiting approval").length === 2,
   );
   assert.equal(
     after.runs.filter((r) => r.state === "Awaiting approval").length,
@@ -169,5 +159,4 @@ test("P21 — a matching in-flight calculation may reuse the approval, a closed 
         (r) => r.state === "Superseded" && /no longer open/.test(r.result),
       ).length === 2,
   );
-  assert.equal(posts.length, 2);
 });

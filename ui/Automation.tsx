@@ -107,7 +107,7 @@ export function Automation({
                 Start v{p.workflow} on its configured triggers. Its agents and
                 commands run on the project’s computer.{" "}
                 {mode === "publish"
-                  ? "Configured steps can send Slack messages, comment on pull requests, push to their branch or open draft PRs, as set in the draft access. Turn off publication in other installations first."
+                  ? "Coding agents push and open draft PRs by themselves, reviews are posted on pull requests and Slack messages are sent. Each push can start repository CI with access to secrets. Turn off publication in other installations first."
                   : "Publication stays off."}
               </p>
               {starts.pulls && (

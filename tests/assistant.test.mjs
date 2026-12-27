@@ -161,7 +161,6 @@ test("P22A · model cannot address a second project, the server, a tool or an ap
               config: {
                 model: "fixture",
                 expertise: "untrusted",
-                draftPaths: [],
               },
             },
           },

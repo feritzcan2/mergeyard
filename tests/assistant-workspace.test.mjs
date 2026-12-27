@@ -167,7 +167,6 @@ test("P25 · inspect, revise and save a complete workspace plan with one approva
   const state = await api.snapshot();
   assert.equal(state.agents[0].id, changes[1].id);
   assert.deepEqual(JSON.parse(state.projects[0].graph), changes[2].flow);
-  assert.equal(api.sql("select paths from draft_policy"), "[]");
   assert.equal(api.sql("select publish from projects"), "0");
   assert.equal(api.sql("select count(*) from runs"), "0");
   assert.equal(api.sql("select count(*) from policies where enabled"), "1");
@@ -201,7 +200,6 @@ test("P25 · failure of the final audit write rolls back the project, workflow, 
     "workflows",
     "policies",
     "scopes",
-    "draft_policy",
     "runs",
     "assistant_changes",
     "workspace_changes",
@@ -398,13 +396,13 @@ test("P24C · only the originating administrator recovers a pending sequence and
     return (await res.json()).continuations ?? [];
   };
   const msg =
-    "add acme/orders then create Auditor, allow drafts, start reviews and publish";
+    "add acme/orders then create Auditor, prepare the checks, start reviews and publish";
   api.responses.set(msg, {
     reply: "Review.",
     actions: [
       create,
       agent,
-      { kind: "project", operation: { type: "draftAccess", add: ["src/"] } },
+      { kind: "project", operation: { type: "prepareEnvironment" } },
       workflow,
       {
         kind: "project",
@@ -413,11 +411,11 @@ test("P24C · only the originating administrator recovers a pending sequence and
     ],
   });
   const { preview } = await ask(api, msg);
-  assert.equal(preview.total, 4);
+  assert.equal(preview.total, 3);
   const { next, createdProject } = await api.apply(preview, 200);
   assert.equal(createdProject, repo);
   assert.equal(next.repo, repo);
-  assert.equal(next.change.operation.type, "draftAccess");
+  assert.equal(next.change.operation.type, "prepareEnvironment");
   assert.ok(next.groups[0].reason);
   assert.deepEqual(next.groups, preview.groups.slice(1));
   assert.equal(
@@ -426,12 +424,12 @@ test("P24C · only the originating administrator recovers a pending sequence and
   );
   await api.apply({ ...next, repo: workspace }, 409);
   await api.apply(next, 400, undefined, false);
-  assert.deepEqual(await links(), [{ repo, count: 3 }]);
-  assert.deepEqual(await links(api.admin2), []);
-  assert.equal(next.total, 4);
-  const { next: flow } = await api.apply(next, 200);
   assert.deepEqual(await links(), [{ repo, count: 2 }]);
-  assert.equal(flow.total, 4);
+  assert.deepEqual(await links(api.admin2), []);
+  assert.equal(next.total, 3);
+  const { next: publish } = await api.apply(next, 200);
+  assert.deepEqual(await links(), [{ repo, count: 1 }]);
+  assert.equal(publish.total, 3);
   await api.call(
     "projects",
     { repo, revision: 1, excluded: ["dev2"] },
@@ -439,8 +437,8 @@ test("P24C · only the originating administrator recovers a pending sequence and
     api.admin2,
   );
   assert.deepEqual(await links(), []);
-  await api.apply(flow, 409);
-  assert.equal((await api.snapshot()).projects[0].workflow, 0);
+  await api.apply(publish, 409);
+  assert.equal((await api.snapshot()).projects[0].publish, 0);
   assert.equal(api.requests.length, 1);
 });
 
@@ -501,62 +499,34 @@ test("P24D · rehearsed preparation and trial never reach workers or the live ev
     assert.equal(api.sql("SELECT count(*) FROM " + name), "0", name);
 });
 
-test("P25 · Agent draft access, project draft access and a write workflow stay independently reviewable", async (t) => {
+test("P25 · a workflow that writes code is reviewed separately from its agent", async (t) => {
   const api = await assistantServer(t, (_, res) => res.end("[]"));
-  const message = "Create acme/orders and grant draft access to src/";
-  const editor = {
-    ...agent,
-    fields: { ...agent.fields, draftPaths: ["src/"] },
-  };
-  const grant = {
-    kind: "project",
-    operation: { type: "draftAccess", add: ["src/"] },
-  };
+  const message = "Create acme/orders and let Auditor fix orders";
   const write = {
     kind: "workflow",
     flow: {
       entry: "check",
-      steps: [
-        { ...workflow.flow.steps[0], agent: "write", path: "src/lib.rs" },
-      ],
+      steps: [{ ...workflow.flow.steps[0], agent: "write" }],
     },
   };
   api.responses.set(message, {
     reply: "Review.",
-    actions: [write, grant, create, editor],
+    actions: [write, create, agent],
   });
   const { preview } = await ask(api, message);
   assert.deepEqual(
     preview.groups.map((g) => g.items.map((i) => i.change.kind)),
-    [["createProject"], ["agent"], ["project"], ["workflow"]],
+    [["createProject", "agent"], ["workflow"]],
   );
-  assert.match(preview.groups[1].reason, /draft/);
-  assert.match(preview.groups[2].reason, /draft/);
-  assert.match(preview.groups[3].reason, /writes code/);
-  const draft = preview.groups[3].items[0].change;
-  const { next: agentPlan, createdProject } = await api.apply(preview, 200);
+  assert.match(preview.groups[1].reason, /opens a draft pull request/);
+  const draft = preview.groups[1].items[0].change;
+  const { next, createdProject } = await api.apply(preview, 200);
   assert.equal(createdProject, repo);
-  assert.equal(api.sql("select count(*) from agents"), "0");
-  assert.equal(api.sql("select paths from draft_policy"), "[]");
-  assert.equal(agentPlan.change.id, draft.flow.steps[0].actor);
-  await api.apply(agentPlan, 400, undefined, false);
-  const { next: permission } = await api.apply(agentPlan, 200);
-  assert.equal(api.sql("select paths from draft_policy"), "[]");
-  await api.apply(permission, 400, undefined, false);
-  const { next: flow } = await api.apply(permission, 200);
-  assert.deepEqual(flow.change, draft);
-  assert.equal(api.sql("select paths from draft_policy"), '["src/"]');
+  assert.deepEqual(next.change, draft);
   assert.equal(api.sql("select count(*) from workflows"), "0");
-  await api.apply(flow, 400, undefined, false);
-  await api.call(
-    "projects/drafts",
-    { repo, version: 1, paths: [], all: false },
-    204,
-    api.admin2,
-  );
-  await api.apply(flow, 409);
-  assert.equal(api.sql("select count(*) from workflows"), "0");
-  assert.equal(api.sql("select count(*) from assistant_changes"), "3");
+  await api.apply(next, 400, undefined, false);
+  await api.apply(next);
+  assert.equal(api.sql("select count(*) from workflows"), "1");
   assert.equal(api.sql("select count(*) from runs"), "0");
 });
 

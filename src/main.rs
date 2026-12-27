@@ -8,13 +8,12 @@ mod changes;
 mod checks;
 mod computers;
 mod connections;
-mod edits;
 mod github;
 mod maintenance;
 mod platform;
 mod projects;
-mod proposal;
 mod publication;
+mod published;
 mod review;
 mod runner;
 mod slack;
@@ -90,7 +89,8 @@ async fn gate(State(app): State<App>, mut req: Request, next: Next) -> Response 
     let path = req.uri().path();
     if draining()
         && req.method() != "GET"
-        && !matches!(path, "/api/v1/pair" | "/api/v1/logout")
+        // A job that is still running has to be able to finish its work.
+        && !matches!(path, "/api/v1/pair" | "/api/v1/logout" | "/computers/credential")
         && !(path.starts_with("/api/v1/runs/") && path.ends_with("/cancel"))
     {
         return StatusCode::SERVICE_UNAVAILABLE.into_response();
@@ -184,6 +184,9 @@ async fn main() -> std::io::Result<()> {
     }
     if args.first().is_some_and(|cmd| cmd == "allow") {
         return computers::allow(&env::args().skip(2).collect::<Vec<_>>());
+    }
+    if args.first().is_some_and(|cmd| cmd == "credential") {
+        return computers::access::print(env::args().nth(2).as_deref()).await;
     }
     match args.as_slice() {
         [cmd] if cmd == "pair" => return platform::print_code(),
@@ -288,7 +291,6 @@ where
         .route("/api/v1/updates", get(api::updates))
         .route("/api/v1/events", get(api::events))
         .route("/api/v1/runs/{id}", get(api::run))
-        .route("/api/v1/runs/{id}/draft", get(api::draft))
         .route("/api/v1/runs/{id}/activity", get(api::activity))
         .route("/api/v1/runs/{id}/brief", get(workflow::brief::brief))
         .route("/api/v1/runs/{id}/answer", post(workflow::answer))
@@ -321,7 +323,6 @@ where
             "/api/v1/projects/{owner}/{project}/assistant/stop",
             post(assistant::stop),
         )
-        .route("/api/v1/projects/drafts", post(projects::drafts))
         .route("/api/v1/policy", post(api::policy))
         .route(
             "/api/v1/projects/environment",
@@ -382,6 +383,7 @@ where
         .route("/health", get(move || async move { health.response() }))
         .route("/computers/pair", post(computers::pair))
         .route("/computers/link", get(computers::link))
+        .route("/computers/credential", post(computers::access::serve))
         .route("/computers/tools", post(computers::tools::serve))
         .route("/api/v1/computers/invite", post(computers::invite))
         .route("/api/v1/computers", post(computers::change))

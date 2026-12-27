@@ -107,7 +107,6 @@ test("P06 — pinned helper, immediate idempotent entry, cancellation and standa
   assert.equal(s.runs.length, 2);
   assert.equal(s.runs[1].state, "Cancelled");
   assert.equal(s.runs[0].automatic, 0);
-  assert.equal(s.runs[0].delivery, null);
   assert.equal(s.runs[0].result, "Answer");
   assert.ok(calls[1].system.includes(manual.question));
   assert.ok(calls[1].messages[0].content.includes("+diff"));

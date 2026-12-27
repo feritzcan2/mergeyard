@@ -13,7 +13,7 @@ import {
 
 type Operation =
   | { type: "automation"; watch: boolean; publish: boolean }
-  | { type: "developers" | "draftAccess" }
+  | { type: "developers" }
   | { type: "prepareEnvironment"; note: string }
   | { type: "assignment"; number: number; question: string }
   | { type: "stepTrial"; number: number; step: string }
@@ -66,9 +66,8 @@ function destinations(steps: Step[], subflow: boolean) {
           : subflow
             ? "Exit to caller"
             : "End";
-    if (["notify", "proposal"].includes(step.agent) && !join)
-      return "Ends here";
-    if (["wait", "define", "notify", "proposal"].includes(step.agent))
+    if (step.agent === "notify" && !join) return "Ends here";
+    if (["wait", "define", "notify"].includes(step.agent))
       return "Next → " + next(step.yes);
     if (!step.yes && !step.no)
       return join
@@ -129,14 +128,9 @@ function ProjectAction({
         </>
       );
     case "developers":
-    case "draftAccess":
       return (
         <>
-          <b>
-            {op.type === "developers"
-              ? "Excluded GitHub accounts"
-              : "Draft access"}
-          </b>
+          <b>Excluded GitHub accounts</b>
           {lists?.map((items, i) => (
             <p key={i}>
               {i ? "After" : "Before"} · {items.join(", ") || "None"}
@@ -255,7 +249,13 @@ export function AssistantSummary({
         (s.agent === "write" && serves(flow, s.id).requests)) && (
         <p>Starts from · {startOf(s, serves(flow, s.id))}</p>
       )}
-      {s.path && <p>Source · {s.path}</p>}
+      {s.agent === "write" && (
+        <p>
+          {s.pushToBranch
+            ? "Pushes to the pull request’s own branch"
+            : "Pushes a new branch and opens a draft PR"}
+        </p>
+      )}
       {s.project && <p>Test project · {s.project}</p>}
       {s.delayMinutes && (
         <p>
@@ -281,7 +281,9 @@ export function AssistantSummary({
         </p>
       )}
       {s.exclusive && <p>Runs alone on its computer</p>}
-      {s.publish && serves(flow, s.id).pulls && <p>May post a GitHub review</p>}
+      {s.publish && serves(flow, s.id).pulls && (
+        <p>The agent posts its review on GitHub</p>
+      )}
       {s.publish && serves(flow, s.id).requests && (
         <p>May post its report in the request’s Slack thread</p>
       )}

@@ -6,7 +6,6 @@ use super::{
     project::Operation,
     protected,
 };
-use crate::projects::PushMode;
 use serde_json::{Value, json};
 use std::{collections::HashMap, time::Instant};
 
@@ -32,7 +31,6 @@ impl Proposal {
                 } => "Start monitoring".into(),
                 Operation::Automation { .. } => "Change automation".into(),
                 Operation::Developers { .. } => "Developer exclusions".into(),
-                Operation::DraftAccess { .. } => "Draft permissions".into(),
                 Operation::PrepareEnvironment { .. } => "Prepare environment".into(),
                 Operation::StepTrial { number, .. } => format!("Step trial · PR #{number}"),
                 Operation::Assignment { number, .. } => format!("Read-only task · PR #{number}"),
@@ -80,24 +78,6 @@ fn order(action: &Intent) -> u8 {
             mode: Mode::Remove, ..
         } => 5,
         Intent::Subflow { .. } => 3,
-        Intent::Project {
-            operation:
-                Operation::DraftAccess {
-                    all,
-                    add,
-                    auto_publish,
-                    branch_push,
-                    actions_files,
-                    ..
-                },
-        } if *all
-            || !add.is_empty()
-            || *auto_publish == Some(true)
-            || *actions_files == Some(true)
-            || branch_push.is_some_and(|mode| mode != PushMode::Off) =>
-        {
-            3
-        }
         // Keep a publication-free start with its workflow, before any
         // separately approved job. A publish request is always independent.
         Intent::Project {

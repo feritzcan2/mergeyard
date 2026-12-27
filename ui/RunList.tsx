@@ -18,7 +18,6 @@ export type ListRun = {
   agent: string | null;
   setup: number | null;
   automatic: number;
-  delivery: string | null;
   step: string | null;
   version: number | null;
 };
@@ -157,7 +156,7 @@ export function RunList({
               : r.setup !== null
                 ? "Command"
                 : r.automatic
-                  ? r.delivery || "Auto"
+                  ? "Auto"
                   : "Trial";
             const who =
               (r.step &&

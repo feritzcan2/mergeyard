@@ -11,7 +11,8 @@ import { server } from "./fixture.mjs";
 export const SCOPES =
   "app_mentions:read,channels:history,channels:join,channels:read,chat:write," +
   "groups:history,groups:read,im:history,im:write,users:read";
-export async function slack(t) {
+/** `early` may answer a request before its body is read. */
+export async function slack(t, early) {
   const state = {
     url: "",
     scopes: SCOPES,
@@ -53,6 +54,7 @@ export async function slack(t) {
     { id: "U10005", name: "guest", is_restricted: true },
   ];
   const mock = createServer(async (req, res) => {
+    if (early?.(req, res)) return;
     let raw = "";
     req.setEncoding("utf8");
     for await (const part of req) raw += part;
@@ -66,7 +68,7 @@ export async function slack(t) {
     };
     // A test can answer a call itself.
     if (state.other?.(req, res, raw)) return;
-    if (url.pathname === "/users/octo")
+    if (["/user", "/users/octo"].includes(url.pathname))
       return res.end(JSON.stringify({ id: 7, login: "octo", type: "User" }));
     if (state.files && url.pathname.startsWith("/repos/org/repo"))
       return repository(
@@ -190,27 +192,15 @@ export async function slack(t) {
     if (branch) return send({ object: { type: "commit", sha: branch } });
     if (path === "/git/ref/heads/main")
       return send({ object: { sha: commit } });
-    // Every Git object that the app writes has this ID.
-    const made = "d".repeat(40);
-    if (path === "/pulls" && body) {
-      const pull = {
-        number: 77,
-        body: body.body,
-        head: { ref: body.head, sha: made, repo: { full_name: "org/repo" } },
-        base: { ref: body.base },
-      };
-      state.pulls = [pull];
-      return send(pull);
-    }
-    if (path === "/pulls")
+    const [pull] = state.pulls ?? [];
+    if (path.startsWith("/git/matching-refs/heads/"))
       return send(
-        url.searchParams.get("state") === "all" ? (state.pulls ?? []) : [],
+        pull ? [{ ref: "refs/heads/" + pull.head.ref, object: pull.head }] : [],
       );
-    if (body) return send({ sha: made });
-    if (path.startsWith("/git/ref/heads/mergeyard/"))
-      return send({ object: { type: "commit", sha: made } });
-    if (path.startsWith("/git/commits/"))
-      return send({ tree: { sha: path.split("/").at(-1) } });
+    if (path === "/pulls")
+      return send(url.searchParams.has("head") && pull ? [pull] : []);
+    if (path.startsWith("/compare/"))
+      return send({ files: [{ filename: "export.js" }] });
     if (path.startsWith("/git/trees/"))
       return send({
         tree: Object.entries(state.files).map(([path, body]) => ({

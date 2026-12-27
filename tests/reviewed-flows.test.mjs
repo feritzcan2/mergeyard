@@ -12,7 +12,7 @@ const gate = (id, fields = {}) =>
 const find = (s, n, id) => s.runs.find((r) => r.number === n && r.step === id);
 const target = (n) => n.toString(16).padStart(40, "0");
 
-async function fixture(t) {
+async function fixture(t, env) {
   const pulls = new Map();
   const create = (number, title = "Change") =>
     pulls.set(number, {
@@ -46,9 +46,10 @@ async function fixture(t) {
       return send(pulls.get(Number(req.url.split("/").pop())));
     },
     () => ({ answer: true, report: "Evidence" }),
+    env,
   );
   await api.call("projects", { repo });
-  const actor = await addAgent(api, api.cookie, ["src/"]);
+  const actor = await addAgent(api, api.cookie);
   const read = (id, fields = {}) =>
     step(id, "read", { actor, instructions: "Review", ...fields });
   const wait = async (test) => {
@@ -173,8 +174,10 @@ test("P25 · only a confirmed Assistant version runs read-only branches, conditi
   assert.deepEqual(api.other, []);
 });
 
-test("P25 · activating publication restores the review gate without giving the model or the old run permission to publish", async (t) => {
-  const api = await fixture(t);
+test("P25 · activating publication lets the agent post without a new gate and gives the old run nothing", async (t) => {
+  const api = await fixture(t, {
+    MERGEYARD_GITHUB_WRITE_TOKEN: "publisher",
+  });
   const graph = flow(
     api.read("review", { publish: true, yes: "decision" }),
     gate("decision"),
@@ -191,28 +194,24 @@ test("P25 · activating publication restores the review gate without giving the 
   assert.equal(find(local, 1, "review").canPublish, 0);
   await api.monitor(true);
   api.create(2);
-  const held = await api.wait(
-    (s) => find(s, 2, "review")?.state === "Trial ready",
+  const s = await api.wait(
+    (s) => find(s, 2, "decision")?.state === "Awaiting approval",
   );
-  assert.equal(find(held, 1, "decision").state, "Superseded");
-  const review = find(held, 2, "review");
-  assert.equal(review.canPublish, 1);
-  assert.equal(review.answer, null);
-  assert.equal(review.trialAnswer, 1);
-  assert.equal(find(held, 2, "decision"), undefined);
-  await api.call(
-    "runs/" + review.id + "/accept-trial",
-    { sha: target(1) },
-    409,
-  );
-  assert.equal(api.sql("SELECT count(*) FROM effects"), "0");
+  assert.equal(find(s, 1, "decision").state, "Superseded");
+  assert.equal(find(s, 2, "review").canPublish, 1);
+  assert.equal(find(s, 2, "review").trialKey, null);
+  // The agent is told to post only where its credential allows it.
+  const [first, second] = api.requests.slice(-2).map((r) => r.system);
+  assert.match(first, /Do not write to GitHub/);
+  assert.match(second, /one review on pull request #2, for the commit/);
+  assert.equal(api.sql("SELECT count(*) FROM published"), "0");
   graph.steps[1].instructions = "Continue after review?";
   const changed = await api.propose(graph);
-  assert.deepEqual(changed.impact.projects[0].trials, ["review"]);
+  assert.deepEqual(changed.impact.projects[0].trials, []);
   assert.deepEqual(api.other, []);
 });
 
-test("P25 · approved routing never bypasses drafts, commands, test execution or notifications", async (t) => {
+test("P25 · approved routing never bypasses coding, commands, test execution or notifications", async (t) => {
   const api = await fixture(t);
   const route = (id, yes, no) =>
     step(id, "condition", {
@@ -229,37 +228,23 @@ test("P25 · approved routing never bypasses drafts, commands, test execution or
     route("chooseTests", "tests", "chooseNotify"),
     route("chooseNotify", "notify", "query"),
     step("draft", "write", {
-      path: "src/a.rs",
       actor: api.actor,
       instructions: "Edit",
     }),
-    step("script", "command", { instructions: "echo test", yes: "proposal" }),
+    step("script", "command", { instructions: "echo test" }),
     step("tests", "dotnet"),
     step("notify", "notify", { instructions: "Review done" }),
     step("query", "newrelic", {
       instructions: "SELECT count(*) AS result FROM Transaction",
       check: { account: 1, region: "EU", interval: 1, timeout: 3 },
     }),
-    step("proposal", "proposal"),
   );
-  api.suggest("Enable drafts", {
-    kind: "project",
-    operation: { type: "draftAccess", all: false, add: ["src/"] },
-  });
-  const access = (await api.ask(repo, "Enable drafts")).preview;
-  await api.apply(access, 400, api.cookie, false);
-  assert.equal(api.sql("SELECT paths FROM draft_policy"), "[]");
-  await api.apply(access);
   const preview = await api.propose(graph);
   const protectedSteps = ["draft", "script", "tests", "notify"];
   assert.deepEqual(preview.impact.projects[0].trials, protectedSteps);
   await api.apply(preview, 400, api.cookie, false);
   assert.equal(api.sql("SELECT count(*) FROM reviewed_flows"), "0");
   await api.apply(preview);
-  const text = Buffer.from("fixed\n").toString("base64");
-  api.computer.collect = () => [
-    { path: "src/a.rs", mode: "100644", content: text },
-  ];
   await api.monitor();
   protectedSteps.forEach((name, index) => api.create(index + 1, name));
   const snapshot = await api.wait((s) =>
@@ -273,7 +258,7 @@ test("P25 · approved routing never bypasses drafts, commands, test execution or
     assert.equal(r.answer, null);
   }
   assert.equal(api.sql("SELECT count(*) FROM first_trials"), "4");
-  for (const table of ["notices", "effects", "proposals"])
+  for (const table of ["notices", "published"])
     assert.equal(api.sql("SELECT count(*) FROM " + table), "0");
   assert.deepEqual(api.other, []);
 });
@@ -297,13 +282,11 @@ test("P25 · a shared agent update cannot transfer approval to a propagated vers
       agent: {
         model: "fixture",
         expertise: "Changed expertise",
-        draftPaths: ["src/", "tests/"],
       },
     },
     200,
   );
   assert.deepEqual(update.impact.projects[0].trials, ["review"]);
-  await api.apply(update, 400, api.cookie, false);
   await api.apply(update);
   await api.monitor();
   api.create(1);

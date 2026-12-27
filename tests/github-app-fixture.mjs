@@ -38,7 +38,7 @@ export function saveApp(api, change = {}) {
 }
 
 /** `route` answers what belongs to a repository. It gets the token's limits. */
-export async function appGithub(t, route = () => undefined) {
+export async function appGithub(t, route = () => undefined, git) {
   const state = {
     codes: ["good-code"],
     installed: ["org/repo"],
@@ -52,8 +52,11 @@ export async function appGithub(t, route = () => undefined) {
     },
     /** token → what it was asked for */
     tokens: new Map(),
+    made: 0,
     calls: [],
     url: "",
+    /** How long a new token lasts, in minutes. */
+    minutes: 60,
   };
   const signed = (header = "") => {
     const [head, claims, signature] = header.replace("Bearer ", "").split(".");
@@ -71,6 +74,7 @@ export async function appGithub(t, route = () => undefined) {
     );
   };
   const mock = createServer(async (req, res) => {
+    if (git?.(req, res, state)) return;
     let raw = "";
     req.setEncoding("utf8");
     for await (const chunk of req) raw += chunk;
@@ -124,9 +128,11 @@ export async function appGithub(t, route = () => undefined) {
           (level === "write" && state.permissions[name] !== "write")
         )
           return send({ message: "Not granted" }, 422);
-      const made = "ghs_app" + state.tokens.size;
+      const made = "ghs_app" + state.made++;
       state.tokens.set(made, body);
-      return send({ token: made, expires_at: "2030-01-01T00:00:00Z" }, 201);
+      const end = new Date(Date.now() + state.minutes * 60000);
+      const expires_at = end.toISOString().slice(0, 19) + "Z";
+      return send({ token: made, expires_at }, 201);
     }
     const limits = state.tokens.get(token);
     if (token?.startsWith("ghs_") && !limits) return send({}, 401);
@@ -141,7 +147,9 @@ export async function appGithub(t, route = () => undefined) {
       });
     // An app has no user of its own.
     if (pathname === "/user")
-      return limits ? send({}, 403) : send({ id: 7, login: "octo" });
+      return token?.startsWith("ghs_")
+        ? send({}, 403)
+        : send({ id: 7, login: "octo" });
     if (pathname === "/users/mergeyard-org%5Bbot%5D" && limits)
       return send({ id: 9001, login: "mergeyard-org[bot]", type: "Bot" });
     const answer = await route({ ...call, body, limits });

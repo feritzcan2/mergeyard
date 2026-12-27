@@ -21,7 +21,7 @@ test("P22B · project settings apply once, no scope switch and no stale limit af
   const before = await snapshot();
   for (const op of [
     { type: "developers", add: ["invalid name"] },
-    { type: "draftAccess", add: ["../"] },
+    { type: "draftAccess", all: true },
     { type: "developers", add: ["dev"], repo: b },
     { type: "setupRunner" },
     { type: "runnerLimit", max: 1 },
@@ -45,17 +45,6 @@ test("P22B · project settings apply once, no scope switch and no stale limit af
   assert.equal(
     sql("SELECT repo,max(revision) FROM scopes GROUP BY repo ORDER BY repo"),
     "org/a|5\norg/b|1",
-  );
-  const draft = await propose({
-    type: "draftAccess",
-    all: false,
-    add: ["src/"],
-  });
-  await apply(draft, 400, undefined, false);
-  await apply(draft);
-  assert.equal(
-    sql("SELECT repo,paths FROM draft_policy ORDER BY repo"),
-    'org/a|["src/"]\norg/b|[]',
   );
   assert.equal(sql("SELECT count(*) FROM runs"), "0");
   assert.equal(
@@ -110,7 +99,7 @@ test("P22B · trials and assignments only enqueue after approval, no posting and
   assert.equal(sql("SELECT count(*) FROM bindings"), "1");
   assert.equal(sql("SELECT count(*) FROM assignments"), "1");
   assert.equal(sql("SELECT count(*) FROM automatic"), "0");
-  assert.equal(sql("SELECT count(*) FROM effects"), "0");
+  assert.equal(sql("SELECT count(*) FROM published"), "0");
   assert.ok(!other.some((r) => r.startsWith("POST ")));
   assert.doesNotMatch(sql("SELECT * FROM assistant_changes"), /performance/);
   // The unknown step went back to the model twice.
@@ -178,29 +167,15 @@ test("P22B · automation approval pins the actual set of superseded runs", async
 test("P22B · add and remove only the named list entries, show both lists and flag model-authored text", async (t) => {
   const { propose, call, apply, sql } = await fixture(t);
   await call("projects", { repo: a, revision: 1, excluded: ["alice"] });
-  await call("projects/drafts", {
-    repo: a,
-    version: 0,
-    paths: ["src/"],
-    all: false,
-  });
   const users = await propose({ type: "developers", add: ["Bob"] });
   assert.deepEqual(users.impact.lists, [["alice"], ["alice", "bob"]]);
   await apply(users);
-  const directories = await propose({ type: "draftAccess", add: ["tests/"] });
-  assert.deepEqual(directories.impact.lists, [["src/"], ["src/", "tests/"]]);
-  await apply(directories);
   await apply(await propose({ type: "developers", remove: ["BOB"] }));
-  await apply(await propose({ type: "draftAccess", remove: ["src/"] }));
   assert.equal(
     sql(
       "SELECT excluded FROM scopes WHERE repo='org/a' ORDER BY revision DESC LIMIT 1",
     ),
     "alice",
-  );
-  assert.equal(
-    sql("SELECT paths FROM draft_policy WHERE repo='org/a'"),
-    '["tests/"]',
   );
   await propose({ type: "developers", excluded: ["another"] }, 400);
   const task = await propose({

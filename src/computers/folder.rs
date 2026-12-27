@@ -1,8 +1,6 @@
 //! Runs a job in its own folder on this computer, with the rights of the user
 //! who connected it. The folder keeps jobs apart. It is not a security boundary.
 use super::{Op, Reply};
-use crate::edits::{Edit, FileEdit, MAX_FILES, TextEdit, blob_id, safe_path};
-use base64::{Engine, engine::general_purpose::STANDARD};
 use std::{
     collections::BTreeSet,
     env, fs,
@@ -22,11 +20,10 @@ use tokio::{
     sync::OnceCell,
 };
 
-const MAX_BYTES: usize = 8 * 1024 * 1024;
 const MAX_LINE: usize = 8 * 1024 * 1024;
 const MAX_SCRIPT: u64 = 64 * 1024;
 const TAIL: usize = 64 * 1024;
-/// The exit status of a change or file that cannot be accepted as it is.
+/// The exit status of an operation that this computer cannot do.
 pub const REFUSED: i32 = 3;
 /// The exit status of a process that used up its time.
 pub const TIMEOUT: i32 = 124;
@@ -96,7 +93,7 @@ pub fn prepare(owner: &Path) -> io::Result<()> {
     Ok(())
 }
 
-pub async fn run(op: Op, body: Vec<u8>, line: Line<'_>) -> Result<Reply, String> {
+pub async fn run(op: Op, line: Line<'_>) -> Result<Reply, String> {
     match op {
         Op::Check => check().await,
         Op::Open {
@@ -104,10 +101,10 @@ pub async fn run(op: Op, body: Vec<u8>, line: Line<'_>) -> Result<Reply, String>
             repo,
             commit,
             test,
-            collect,
+            pass,
         } => {
             let job = folder(&key)?;
-            match open(&job, &repo, &commit, &body, &test, collect).await {
+            match open(&job, &repo, &commit, &test, pass).await {
                 Ok(()) => Ok(Reply::default()),
                 Err(reason) => Ok(Reply {
                     code: REFUSED,
@@ -121,13 +118,6 @@ pub async fn run(op: Op, body: Vec<u8>, line: Line<'_>) -> Result<Reply, String>
             seconds,
         } => shell(&folder(&key)?, &script, seconds, line).await,
         Op::Claude { key, turn } => claude(&folder(&key)?, turn, line).await,
-        Op::Collect { key } => Ok(match collect(&folder(&key)?).await {
-            Ok(files) => Reply {
-                code: 0,
-                out: serde_json::to_string(&files).map_err(|_| "Cannot read the change")?,
-            },
-            Err(out) => Reply { code: REFUSED, out },
-        }),
         Op::Script { key } => Ok(script(&folder(&key)?)),
         Op::Close { key } => {
             let job = folder(&key)?;
@@ -213,33 +203,34 @@ async fn environment() -> &'static Vec<(String, String)> {
             if values.is_empty() {
                 values = env::vars().collect();
             }
-            // The server's own settings and any GitHub access stay out of a job.
+            // The server's own settings stay out of a job.
             values.retain(|(key, _)| {
                 !key.starts_with("MERGEYARD_")
-                    && !matches!(
-                        key.as_str(),
-                        "GH_TOKEN" | "GITHUB_TOKEN" | "CLAUDECODE" | "PWD" | "OLDPWD" | "SHLVL"
-                    )
+                    && !matches!(key.as_str(), "CLAUDECODE" | "PWD" | "OLDPWD" | "SHLVL")
             });
             values
         })
         .await
 }
-async fn command(program: &str, job: &Path) -> Command {
-    let values = environment().await;
-    let path = values
-        .iter()
-        .find(|(key, _)| key == "PATH")
-        .map(|(_, value)| value.as_str())
-        .unwrap_or("/usr/local/bin:/usr/bin:/bin");
-    // The search uses the user's PATH, not the one of this process.
-    let program = env::split_paths(path)
+/// The search uses the user's PATH, not the one of this process.
+pub(super) async fn installed(program: &str) -> Option<PathBuf> {
+    env::split_paths(search(environment().await))
         .map(|dir| dir.join(program))
         .find(|file| {
             file.metadata()
                 .is_ok_and(|m| m.is_file() && m.permissions().mode() & 0o111 != 0)
         })
-        .unwrap_or_else(|| program.into());
+}
+fn search(values: &[(String, String)]) -> &str {
+    values
+        .iter()
+        .find(|(key, _)| key == "PATH")
+        .map(|(_, value)| value.as_str())
+        .unwrap_or("/usr/local/bin:/usr/bin:/bin")
+}
+async fn command(program: &str, job: &Path) -> Command {
+    let values = environment().await;
+    let program = installed(program).await.unwrap_or_else(|| program.into());
     let mut command = Command::new(program);
     command
         .env_clear()
@@ -250,6 +241,7 @@ async fn command(program: &str, job: &Path) -> Command {
         .env("GIT_PAGER", "cat")
         .env("PAGER", "cat")
         .current_dir(job.join("source"));
+    super::access::apply(&mut command, job, values, search(values)).await;
     command
 }
 
@@ -496,57 +488,8 @@ fn script(job: &Path) -> Reply {
     }
 }
 
-async fn git(job: &Path, index: Option<&Path>, args: &[&str], input: &[u8]) -> GitResult {
-    let mut child = command("git", job)
-        .await
-        .args([
-            "-c",
-            "core.hooksPath=/dev/null",
-            "-c",
-            "core.fsmonitor=false",
-            "-c",
-            "core.safecrlf=false",
-            "-c",
-            "advice.addEmbeddedRepo=false",
-        ])
-        .args(args)
-        .env("GIT_DIR", job.join("base.git"))
-        .env("GIT_WORK_TREE", job.join("source"))
-        .env("GIT_CONFIG_NOSYSTEM", "1")
-        .env("GIT_CONFIG_GLOBAL", "/dev/null")
-        .env("GIT_LITERAL_PATHSPECS", "1")
-        .env("LC_ALL", "C")
-        .envs(index.map(|path| ("GIT_INDEX_FILE", path)))
-        .stdin(Stdio::piped())
-        .stdout(Stdio::piped())
-        .stderr(Stdio::piped())
-        .kill_on_drop(true)
-        .spawn()
-        .map_err(|_| "Git is not installed on this computer.")?;
-    let mut stdin = child.stdin.take().unwrap();
-    let input = input.to_vec();
-    let write = tokio::spawn(async move {
-        let _ = stdin.write_all(&input).await;
-    });
-    let done = child
-        .wait_with_output()
-        .await
-        .map_err(|_| "Git stopped unexpectedly.")?;
-    let _ = write.await;
-    if !done.status.success() {
-        return Err(format!(
-            "Git failed. {}",
-            String::from_utf8_lossy(&done.stderr).trim()
-        ));
-    }
-    Ok(done.stdout)
-}
-type GitResult = Result<Vec<u8>, String>;
-fn text(bytes: Vec<u8>) -> String {
-    String::from_utf8_lossy(&bytes).trim().to_owned()
-}
-
-/// Git with the user's own settings and GitHub access, but never a question.
+/// Git with the user's own settings and the job's GitHub access. Without that
+/// it uses the user's sign-in. It never asks a question.
 async fn user_git(job: &Path, args: &[&str]) -> Result<Reply, String> {
     let mut run = command("git", job).await;
     run.current_dir(job)
@@ -617,8 +560,13 @@ async fn checkout(job: &Path, repo: &str, commit: &str) -> Result<(), String> {
         if fetched.code == 0 {
             return Err(format!("GitHub no longer has commit {commit}."));
         }
+        let advice = if super::access::given(job) {
+            "Check the GitHub connection of the server and the network of this computer."
+        } else {
+            "Run “gh auth login” there with an account that has access, or check its network."
+        };
         return Err(format!(
-            "Git on this computer cannot read {repo}. Run “gh auth login” there with an account that has access, or check its network. {}",
+            "Git on this computer cannot read {repo}. {advice} {}",
             fetched.out.trim()
         ));
     }
@@ -634,17 +582,7 @@ async fn checkout(job: &Path, repo: &str, commit: &str) -> Result<(), String> {
             cache,
             source,
         ][..],
-        // The agent can fetch. The application delivers the change.
         &["-C", source, "remote", "set-url", "origin", &url],
-        &[
-            "-C",
-            source,
-            "remote",
-            "set-url",
-            "--push",
-            "origin",
-            "mergeyard-delivers-the-change",
-        ],
         &["-C", source, "checkout", "-q", "--detach", commit],
     ] {
         let done = user_git(job, args).await?;
@@ -655,14 +593,13 @@ async fn checkout(job: &Path, repo: &str, commit: &str) -> Result<(), String> {
     Ok(())
 }
 
-/// `changes` are the edits of earlier steps. Without a project the folder is empty.
+/// Without a project the folder is empty.
 async fn open(
     job: &Path,
     repo: &str,
     commit: &str,
-    changes: &[u8],
     test: &str,
-    collect: bool,
+    pass: Option<Box<super::Pass>>,
 ) -> Result<(), String> {
     let failed = |_| "Cannot create the job folder. Check the free disk space.".to_owned();
     if job.exists() {
@@ -677,269 +614,10 @@ async fn open(
     if !test.is_empty() {
         fs::write(job.join("environment/test.sh"), format!("{test}\n")).map_err(failed)?;
     }
-    checkout(job, repo, commit).await?;
-    let edits: Vec<Edit> = if changes.is_empty() {
-        Vec::new()
-    } else {
-        serde_json::from_slice(changes).map_err(|_| "Invalid change")?
-    };
-    let bare = job.join("base.git");
-    private(&bare).map_err(failed)?;
-    git(job, None, &["init", "-q"], b"").await?;
-    // Changing an attribute alone does not make a file modified.
-    git(job, None, &["config", "core.trustctime", "false"], b"").await?;
-    git(job, None, &["config", "core.checkStat", "minimal"], b"").await?;
-    for edit in &edits {
-        apply(job, edit).await?;
+    if let Some(pass) = pass {
+        super::access::keep(job, repo, *pass)
+            .await
+            .map_err(failed)?;
     }
-    if collect {
-        // Files ignored by .gitignore can still be tracked upstream.
-        git(job, None, &["add", "--all", "--force", "--", "."], b"").await?;
-    }
-    if !edits.is_empty() {
-        let source = job.join("source");
-        let source = source.to_str().ok_or("Invalid work folder")?;
-        for args in [
-            &["-C", source, "add", "-A", "-f", "."][..],
-            &[
-                "-C",
-                source,
-                "-c",
-                "user.name=MergeYard",
-                "-c",
-                "user.email=agent@mergeyard.invalid",
-                "-c",
-                "commit.gpgsign=false",
-                "commit",
-                "-q",
-                "--allow-empty",
-                "-m",
-                "Changes of earlier steps",
-            ],
-        ] {
-            let done = user_git(job, args).await?;
-            if done.code != 0 {
-                return Err(format!("Cannot prepare the source. {}", done.out.trim()));
-            }
-        }
-    }
-    Ok(())
-}
-
-/// Where a saved change goes. No directory on the way may be a link.
-fn target(source: &Path, name: &str) -> Result<PathBuf, String> {
-    if !safe_path(name) {
-        return Err(format!("Invalid path in the saved change: {name}"));
-    }
-    let mut path = source.to_owned();
-    let mut parts = name.split('/').peekable();
-    while let Some(part) = parts.next() {
-        path.push(part);
-        let last = parts.peek().is_none();
-        if let Ok(info) = path.symlink_metadata()
-            && (info.is_symlink() || info.is_file() != last)
-        {
-            return Err(format!("A saved change no longer applies: {name}"));
-        }
-    }
-    Ok(path)
-}
-async fn apply(job: &Path, edit: &Edit) -> Result<(), String> {
-    let name = edit.path();
-    let path = target(&job.join("source"), name)?;
-    let stale = || format!("A saved change no longer applies: {name}");
-    match edit {
-        Edit::Text(edit) => {
-            let old = fs::read_to_string(&path).map_err(|_| stale())?;
-            let new = replaced(&old, edit).ok_or_else(stale)?;
-            fs::write(&path, new).map_err(|_| stale())
-        }
-        Edit::File(edit) => {
-            let current = if path.exists() {
-                // The attributes of the checkout decide the stored line endings.
-                let args = [
-                    "hash-object",
-                    &format!("--path={name}"),
-                    "--",
-                    path.to_str().ok_or_else(stale)?,
-                ];
-                Some(text(git(job, None, &args, b"").await?))
-            } else {
-                None
-            };
-            if current != edit.base {
-                return Err(stale());
-            }
-            let Some(content) = edit.bytes()? else {
-                return fs::remove_file(&path).map_err(|_| stale());
-            };
-            if let Some(parent) = path.parent() {
-                fs::create_dir_all(parent).map_err(|_| stale())?;
-            }
-            fs::write(&path, content).map_err(|_| stale())?;
-            let mode = if edit.mode == "100755" { 0o755 } else { 0o644 };
-            fs::set_permissions(&path, fs::Permissions::from_mode(mode)).map_err(|_| stale())
-        }
-    }
-}
-/// One replacement of an earlier version, whatever the line endings are.
-fn replaced(old: &str, edit: &TextEdit) -> Option<String> {
-    let hash = ring::digest::digest(&ring::digest::SHA256, old.replace("\r\n", "\n").as_bytes());
-    let hash: String = hash.as_ref().iter().map(|b| format!("{b:02x}")).collect();
-    if hash != edit.source || edit.before.is_empty() {
-        return None;
-    }
-    let (mut before, mut after) = (edit.before.clone(), edit.after.clone());
-    if !old.contains(&before) {
-        let ending = if old.contains("\r\n") { "\r\n" } else { "\n" };
-        let convert = |text: &str| text.replace("\r\n", "\n").replace('\n', ending);
-        (before, after) = (convert(&before), convert(&after));
-    }
-    (old.matches(&before).count() == 1).then(|| old.replacen(&before, &after, 1))
-}
-
-/// The changed files, or the reason why they cannot be submitted.
-async fn collect(job: &Path) -> Result<Vec<FileEdit>, String> {
-    const LARGE: &str = "The change exceeds 8 MB. Remove generated files or ignore them.";
-    let source = job.join("source");
-    // Look at names and sizes first. Nothing large is read or hashed.
-    let mut raw = git(
-        job,
-        None,
-        &["diff-files", "--name-only", "--no-renames", "-z"],
-        b"",
-    )
-    .await?;
-    raw.extend(
-        git(
-            job,
-            None,
-            &["ls-files", "--others", "--exclude-standard", "-z"],
-            b"",
-        )
-        .await?,
-    );
-    let touched = String::from_utf8(raw)
-        .map_err(|_| "A file name is not valid UTF-8 text.")?
-        .split_terminator('\0')
-        .map(str::to_owned)
-        .collect::<BTreeSet<_>>();
-    if touched.len() > 5000 {
-        return Err(format!(
-            "More than {MAX_FILES} changed files. Remove generated files or ignore them."
-        ));
-    }
-    let mut total = 0;
-    for name in &touched {
-        if name.ends_with('/') {
-            return Err(format!(
-                "Nested Git repositories cannot be submitted: {name}"
-            ));
-        }
-        let Ok(info) = source.join(name).symlink_metadata() else {
-            continue;
-        };
-        if info.is_symlink() {
-            return Err(format!("Symbolic links cannot be submitted: {name}"));
-        }
-        if !info.is_file() && !info.is_dir() {
-            return Err(format!("Only regular files can be submitted: {name}"));
-        }
-        total += if info.is_file() { info.len() } else { 0 };
-        // Untouched files can appear here when only their timestamp moved.
-        if total > 4 * MAX_BYTES as u64 {
-            return Err(LARGE.into());
-        }
-    }
-    // Work on a copy so a rejected submission leaves the baseline intact.
-    let index = job.join("base.git/submit.index");
-    fs::copy(job.join("base.git/index"), &index).map_err(|_| "Cannot read the change")?;
-    let base = text(git(job, None, &["write-tree"], b"").await?);
-    if !touched.is_empty() {
-        let names = touched
-            .iter()
-            .flat_map(|n| n.bytes().chain([0]))
-            .collect::<Vec<_>>();
-        let args = [
-            "update-index",
-            "--add",
-            "--remove",
-            "--replace",
-            "-z",
-            "--stdin",
-        ];
-        git(job, Some(&index), &args, &names).await?;
-    }
-    let args = [
-        "diff-index",
-        "--cached",
-        "--raw",
-        "--no-renames",
-        "--no-abbrev",
-        "-z",
-        &base,
-    ];
-    let raw = git(job, Some(&index), &args, b"").await?;
-    let raw = String::from_utf8(raw).map_err(|_| "A file name is not valid UTF-8 text.")?;
-    let fields = raw.split_terminator('\0').collect::<Vec<_>>();
-    if fields.len() / 2 > MAX_FILES {
-        return Err(format!(
-            "{} changed files exceed the limit of {MAX_FILES}. Remove generated files or ignore them.",
-            fields.len() / 2
-        ));
-    }
-    let (mut files, mut size, mut shown) = (Vec::new(), 0, 0);
-    for row in fields.chunks_exact(2) {
-        let meta = row[0]
-            .trim_start_matches(':')
-            .split(' ')
-            .collect::<Vec<_>>();
-        let (&[old_mode, new_mode, old, new, _], path) = (meta.as_slice(), row[1]) else {
-            return Err("Cannot read the change".into());
-        };
-        if !safe_path(path) {
-            return Err(format!("This file name cannot be submitted: {path:?}"));
-        }
-        if [old_mode, new_mode].contains(&"160000") {
-            return Err(format!("Submodules cannot be changed: {path}"));
-        }
-        if [old_mode, new_mode].contains(&"120000") {
-            return Err(format!("Symbolic links cannot be submitted: {path}"));
-        }
-        let blob = async |id: &str| git(job, None, &["cat-file", "blob", id], b"").await;
-        let content = if new_mode == "000000" {
-            None
-        } else {
-            let data = blob(new).await?;
-            size += data.len();
-            if size > MAX_BYTES {
-                return Err(LARGE.into());
-            }
-            if blob_id(&data) != new {
-                return Err(format!("Could not read a changed file: {path}"));
-            }
-            Some(STANDARD.encode(data))
-        };
-        let base = (!old.bytes().all(|b| b == b'0')).then(|| old.to_owned());
-        // Previous text is only shown for review.
-        let mut before = None;
-        if base.is_some() {
-            let length = text(git(job, None, &["cat-file", "-s", old], b"").await?)
-                .parse::<usize>()
-                .unwrap_or(usize::MAX);
-            if length <= 512 * 1024 && shown + length <= MAX_BYTES / 2 {
-                shown += length;
-                before = Some(STANDARD.encode(blob(old).await?));
-            }
-        }
-        files.push(FileEdit {
-            actor: None,
-            path: path.into(),
-            mode: new_mode.into(),
-            base,
-            content,
-            before,
-        });
-    }
-    Ok(files)
+    checkout(job, repo, commit).await
 }

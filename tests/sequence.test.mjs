@@ -147,41 +147,6 @@ test("P24C · a missing workflow step is caught before creating even the prerequ
   assert.equal(api.sql("select count(*) from workflows"), "0");
 });
 
-test("P25D · widening an existing Agent draft path is separate, narrowing it can be grouped", async (t) => {
-  const change = (path, max) => [
-    { ...agent, mode: "update", fields: { draftPaths: [path] } },
-    { kind: "project", operation: { type: "developers", add: ["dev" + max] } },
-  ];
-  const api = await prepare(t, change("src/", 2));
-  await api.call("agents", {
-    name: agent.name,
-    version: 0,
-    agent: { ...agent.fields, model: "fixture", draftPaths: ["src/core/"] },
-  });
-  const { preview } = await api.ask(repo, message);
-  assert.equal(preview.groups.length, 2);
-  assert.match(preview.groups[0].reason, /draft/i);
-  assert.match(preview.impact.warnings.join(" "), /expands to src\//);
-  await api.apply(preview, 400, undefined, false);
-  assert.equal(api.sql("select version from agents"), "1");
-  const { next } = await api.apply(preview, 200);
-  assert.equal(api.sql("select count(*) from scopes where revision>1"), "0");
-  await api.apply(next);
-  api.responses.set("Narrow scope", {
-    reply: "Review.",
-    actions: change("src/core/", 1),
-  });
-  const { preview: narrower } = await api.ask(repo, "Narrow scope");
-  assert.equal(narrower.groups.length, 1);
-  assert.equal(narrower.groups[0].reason, null);
-  assert.equal(narrower.groups[0].items.length, 2);
-  await api.apply(narrower);
-  assert.equal(
-    api.sql("select json_extract(body,'$.draftPaths[0]') from agents"),
-    "src/core/",
-  );
-});
-
 test("P24C · no partial plan when a hidden, unsafe or out-of-scope operation follows", async (t) => {
   const api = await prepare(t, []);
   for (const bad of [
@@ -243,7 +208,7 @@ test("P24C · preserve the selected step across a new Agent and do not replace a
   await api.call("agents", {
     version: 0,
     name: "Original",
-    agent: { model: "fixture", expertise: "Look closely.", draftPaths: [] },
+    agent: { model: "fixture", expertise: "Look closely." },
   });
   const old = (await api.snapshot()).agents[0].id;
   await api.call("workflows", {
@@ -355,7 +320,7 @@ test("P25 · a new linked project changes the approval boundary and rolls back a
   await api.call("agents", {
     version: 0,
     name: "Backend",
-    agent: { model: "fixture", expertise: "Read only", draftPaths: [] },
+    agent: { model: "fixture", expertise: "Read only" },
   });
   const actor = (await api.snapshot()).agents[0].id;
   const flow = {
@@ -500,7 +465,7 @@ test("P25 · a job has no authority in a setup approval and cannot target a spec
   await api.call("changes/discard", { repo, id: next.id });
   await api.apply(next, 409);
   assert.equal(api.sql("select count(*) from runs"), "0");
-  assert.equal(api.sql("select count(*) from effects"), "0");
+  assert.equal(api.sql("select count(*) from published"), "0");
 });
 
 test("P25 · a shared command, linked command step, job and publication require separate approvals", async (t) => {
@@ -555,5 +520,5 @@ test("P25 · only the second approval enables publication and it cannot be repla
     api.sql("select enabled,publish from policies join projects using(repo)"),
     "1|1",
   );
-  assert.equal(api.sql("select count(*) from effects"), "0");
+  assert.equal(api.sql("select count(*) from published"), "0");
 });

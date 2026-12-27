@@ -34,6 +34,7 @@ pub enum StepKind {
     Command,
     Approval,
     Wait,
+    /// Workflows of earlier versions publish with it. `modernize` drops it.
     Proposal,
     /// The channel agent and the people in Slack settle what to do.
     Define,
@@ -89,8 +90,9 @@ pub struct Step {
     pub criteria: String,
     #[serde(default)]
     pub project: String,
-    #[serde(default)]
-    pub path: String,
+    /// The one file that a step of an earlier version could change.
+    #[serde(default, skip_serializing_if = "String::is_empty")]
+    path: String,
     #[serde(default)]
     pub publish: bool,
     #[serde(default)]
@@ -112,7 +114,8 @@ pub struct Step {
         skip_serializing_if = "String::is_empty"
     )]
     pub start: String,
-    /// Add the tested change to the pull request branch, not to a draft PR.
+    /// A coding agent pushes to the pull request that it fixes. Otherwise it
+    /// opens a draft PR of its own.
     #[serde(
         default,
         rename = "pushToBranch",
@@ -255,11 +258,11 @@ impl Flow {
                     .all(|b| b.is_ascii_alphanumeric() || b"._/-".contains(&b))
                 || self.steps.iter().any(|s| {
                     merged.contains(s.id.as_str())
-                        && (matches!(s.agent, StepKind::Proposal | StepKind::Notify) || s.publish)
+                        && (s.agent == StepKind::Notify || s.publish || s.push)
                 })
             {
                 return Err(Problem::invalid(
-                    "Use a valid merge branch and keep publication, notifications and draft PRs off the merge path.",
+                    "Use a valid merge branch and keep reviews on GitHub, notifications and pushes to the pull request off the merge path. A coding step there opens a draft PR.",
                 ));
             }
         }
@@ -308,7 +311,8 @@ impl Flow {
                 && (s.agent == StepKind::Write
                     || (s.time_limit.is_none() && s.token_limit.is_none() && s.start.is_empty()))
                 && (s.start.is_empty() || valid_start(&s.start))
-                && (s.agent == StepKind::Proposal || !s.push)
+                && (!s.push || (s.agent == StepKind::Write && s.start.is_empty()))
+                && s.path.is_empty()
                 && s.time_limit.is_none_or(|n| (5..=720).contains(&n))
                 && s.token_limit
                     .is_none_or(|n| (50_000..=100_000_000).contains(&n))
@@ -325,7 +329,6 @@ impl Flow {
                             && !s.publish
                             && !s.exclusive
                             && s.project.is_empty()
-                            && s.path.is_empty()
                             && s.check.is_none()
                             && s.instructions.is_empty()
                     }
@@ -333,7 +336,6 @@ impl Flow {
                         !s.publish
                             && !s.exclusive
                             && s.project.is_empty()
-                            && s.path.is_empty()
                             && s.check.is_none()
                             && s.instructions.is_empty()
                             && s.condition.as_ref().is_some_and(|c| c.valid(self, s))
@@ -342,7 +344,6 @@ impl Flow {
                         !s.publish
                             && !s.exclusive
                             && s.project.is_empty()
-                            && s.path.is_empty()
                             && s.check.is_none()
                             && s.instructions.is_empty()
                             && s.no.is_none()
@@ -353,7 +354,6 @@ impl Flow {
                             && !s.publish
                             && s.project.is_empty()
                             && s.check.is_none()
-                            && s.path.is_empty()
                             && s.instructions.is_empty()
                             && !s.exclusive
                             && s.no.is_none()
@@ -374,10 +374,7 @@ impl Flow {
                             && s.check.as_ref().is_some_and(|c| c.valid(s))
                     }
                     StepKind::Write => {
-                        !s.publish
-                            && s.project.is_empty()
-                            && !s.instructions.trim().is_empty()
-                            && (s.path.is_empty() || crate::edits::safe_path(&s.path))
+                        !s.publish && s.project.is_empty() && !s.instructions.trim().is_empty()
                     }
                     StepKind::Read => s.project.is_empty(),
                     StepKind::Command => {
@@ -386,23 +383,7 @@ impl Flow {
                             && !s.instructions.trim().is_empty()
                             && !s.instructions.contains('\0')
                     }
-                    StepKind::Proposal => {
-                        !s.publish
-                            && s.project.is_empty()
-                            && s.instructions.is_empty()
-                            && s.yes.is_none()
-                            && s.no.is_none()
-                            && s.retry.is_none()
-                            && s.id != self.entry
-                            && self.steps.iter().all(|other| {
-                                other.no.as_ref() != Some(&s.id)
-                                    && (other.yes.as_ref() != Some(&s.id)
-                                        || matches!(
-                                            other.agent,
-                                            StepKind::Dotnet | StepKind::Command
-                                        ))
-                            })
-                    }
+                    StepKind::Proposal => false,
                     StepKind::Approval => {
                         !s.publish && s.project.is_empty() && !s.instructions.trim().is_empty()
                     }
@@ -419,8 +400,10 @@ impl Flow {
                         s.name
                     )
                 } else if s.agent == StepKind::Proposal {
+                    format!("A coding step publishes its own work. Remove “{}”.", s.name)
+                } else if s.push && !s.start.is_empty() {
                     format!(
-                        "“{}” publishes a tested change. Put it directly on the Yes of a command or .NET test step, with nothing after it.",
+                        "“{}” starts from another branch, so it cannot push to the pull request. Let it open a draft PR instead.",
                         s.name
                     )
                 } else if s.agent == StepKind::Define {
@@ -454,14 +437,14 @@ impl Flow {
         self.validate_requests()?;
         self.validate_retries()
     }
-    // Later steps build, test and publish on the commit where the coding
-    // began. One path can therefore have a single starting branch.
+    // Later steps go on with what a coding step pushed. The coding steps of
+    // one path therefore work on one branch.
     fn validate_starts(&self) -> Result<(), Problem> {
         let layout = self.parallel_layout()?;
         for step in self.steps.iter().filter(|s| s.agent == StepKind::Write) {
-            if !step.start.is_empty() && layout.get(step.id.as_str()).is_some_and(|s| s.is_some()) {
+            if layout.get(step.id.as_str()).is_some_and(|s| s.is_some()) {
                 return Err(Problem::invalid(format!(
-                    "Move “{}” out of the parallel branch, or let it start from the pull request.",
+                    "Move “{}” out of the parallel branch. A coding step pushes its work, and the steps after it go on from there.",
                     step.name
                 )));
             }
@@ -475,9 +458,9 @@ impl Flow {
                         step.name, next.name
                     )));
                 }
-                if next.push && !step.start.is_empty() {
+                if next.agent == StepKind::Write && next.push != step.push {
                     return Err(Problem::invalid(format!(
-                        "“{}” starts from another branch, so “{}” cannot push to the pull request. Open a draft PR instead.",
+                        "“{}” and “{}” are on the same path. Let both push to the pull request, or both to a draft PR.",
                         step.name, next.name
                     )));
                 }
@@ -533,7 +516,55 @@ impl Flow {
         Ok(())
     }
 }
+impl Flow {
+    /// In earlier versions a coding step handed in its files, and a separate
+    /// step at the end pushed them or opened a draft PR. Now the coding step
+    /// does both itself, so that last step is not needed.
+    pub(crate) fn modernize(&mut self) {
+        let old: Vec<(String, bool)> = self
+            .steps
+            .iter()
+            .filter(|s| s.agent == StepKind::Proposal)
+            .map(|s| (s.id.clone(), s.push))
+            .collect();
+        if old.iter().any(|(_, push)| *push) {
+            let pushes: Vec<_> = self
+                .steps
+                .iter()
+                .map(|s| {
+                    let after = self.reachable(s.routes(), None);
+                    s.agent == StepKind::Write
+                        && old
+                            .iter()
+                            .any(|(id, push)| *push && after.contains(id.as_str()))
+                })
+                .collect();
+            for (step, push) in self.steps.iter_mut().zip(pushes) {
+                step.push |= push;
+            }
+        }
+        self.steps.retain(|s| s.agent != StepKind::Proposal);
+        for step in &mut self.steps {
+            for route in [&mut step.yes, &mut step.no] {
+                if route
+                    .as_ref()
+                    .is_some_and(|to| old.iter().any(|(id, _)| id == to))
+                {
+                    *route = None;
+                }
+            }
+            step.modernize();
+        }
+    }
+}
 impl Step {
+    pub(crate) fn modernize(&mut self) {
+        if self.agent == StepKind::Write && !self.path.is_empty() {
+            self.instructions
+                .push_str(&format!("\n\nChange only the file {}.", self.path));
+        }
+        self.path.clear();
+    }
     fn ordinary_routes(&self) -> impl Iterator<Item = &str> {
         self.yes
             .iter()
@@ -606,12 +637,10 @@ pub(crate) fn save_in(
     version: i64,
     flow: &mut Flow,
 ) -> changes::Result<usize> {
+    flow.modernize();
     subflows::verify(tx, flow)?;
     for s in &mut flow.steps {
-        if !s.resolve(tx, true)?
-            || !s.has_required_actor()
-            || (s.agent == StepKind::Write && !crate::projects::allows_step(tx, repo, &s.path)?)
-        {
+        if !s.resolve(tx, true)? || !s.has_required_actor() {
             return Ok(0);
         }
     }
@@ -633,7 +662,6 @@ pub(crate) fn save_in(
     )?;
     if n > 0 {
         sync_trigger(tx, repo)?;
-        refresh_draft_problem(tx, repo)?;
     }
     Ok(n)
 }
@@ -642,42 +670,21 @@ impl Store {
         self.read(|db| Self::step_in(db, id))
     }
     pub(crate) fn step_in(db: &rusqlite::Connection, id: i64) -> rusqlite::Result<Option<Step>> {
-        db.query_row("SELECT body,step FROM bindings b JOIN runs r ON r.id=b.run JOIN workflows w ON w.repo=r.repo AND w.version=b.workflow WHERE run=?",[id],|r|{
-            let flow=decode(r.get(0)?)?;
-            flow.find(&r.get::<_,String>(1)?).cloned().ok_or(rusqlite::Error::InvalidQuery)
-        }).optional()
+        let found = db.query_row("SELECT body,step FROM bindings b JOIN runs r ON r.id=b.run JOIN workflows w ON w.repo=r.repo AND w.version=b.workflow WHERE run=?",[id],|r|{
+            Ok(decode(r.get(0)?)?.find(&r.get::<_,String>(1)?).cloned())
+        }).optional()?;
+        Ok(found.flatten())
     }
 }
 pub(crate) fn decode(body: String) -> rusqlite::Result<Flow> {
-    serde_json::from_str(&body).map_err(|_| rusqlite::Error::InvalidQuery)
+    let mut flow: Flow = serde_json::from_str(&body).map_err(|_| rusqlite::Error::InvalidQuery)?;
+    flow.modernize();
+    Ok(flow)
 }
-
-pub(crate) fn refresh_draft_problem(tx: &Transaction<'_>, repo: &str) -> rusqlite::Result<()> {
-    let body = tx
-        .query_row(
-            "SELECT body FROM workflows WHERE repo=? ORDER BY version DESC LIMIT 1",
-            [repo],
-            |r| r.get::<_, String>(0),
-        )
-        .optional()?;
-    let mut count = 0;
-    if let Some(body) = body {
-        for step in decode(body)?.steps {
-            if step.agent == StepKind::Write && !crate::projects::allows_step(tx, repo, &step.path)?
-            {
-                count += 1;
-            }
-        }
-    }
-    if count == 0 {
-        tx.execute(
-            "DELETE FROM problems WHERE repo=? AND code='draft-access'",
-            [repo],
-        )?;
-    } else {
-        tx.execute("INSERT INTO problems(repo,code,detail) VALUES(?,'draft-access',?) ON CONFLICT(repo,code) DO UPDATE SET detail=excluded.detail",params![repo,format!("Draft access blocks {count} workflow step(s). Change the source path or update Draft access in Projects.")])?;
-    }
-    Ok(())
+/// Whether a saved graph still has what `modernize` replaces.
+pub(crate) fn outdated(body: &str) -> bool {
+    body.contains(r#""agent":"proposal""#)
+        || body.replace(r#""path":"""#, "").contains(r#""path":""#)
 }
 
 // The parent, policy and graph are pinned before dispatch. Only the selected
@@ -701,10 +708,6 @@ fn bind(
         "INSERT INTO bindings(run,workflow,parent,step)
          VALUES(?1,?2,nullif(?3,(SELECT fork FROM parallel_branches WHERE root=?1)),?4)",
         params![id, version, parent, step.id],
-    )?;
-    tx.execute(
-        "INSERT INTO drafts(run,body) SELECT ?,body FROM drafts WHERE run=?",
-        params![id, parent],
     )?;
     tx.execute(
         "INSERT INTO merged SELECT ?,branch FROM merged WHERE run=?",
@@ -735,10 +738,10 @@ fn bind(
     if step.agent == StepKind::Parallel {
         return parallel::start(tx, id, version, step, flow);
     }
-    trials::register(tx, id, step, flow)?;
-    if step.agent == StepKind::Proposal {
-        crate::proposal::bind(tx, id, step.push)?;
+    if step.agent == StepKind::Write && crate::published::full(tx, id, step.push)? {
+        return Ok(());
     }
+    trials::register(tx, id, step, flow)?;
     if step.agent == StepKind::Approval {
         tx.execute(
             "UPDATE runs SET state='Awaiting approval',result=? WHERE id=?",
@@ -750,21 +753,6 @@ fn bind(
         StepKind::Dotnet | StepKind::Command | StepKind::Write | StepKind::Read
     ) {
         tx.execute("INSERT INTO commands(run,setup) VALUES(?,0)", [id])?;
-        if step.agent == StepKind::Write {
-            let repo = tx.query_row("SELECT repo FROM runs WHERE id=?", [id], |r| {
-                r.get::<_, String>(0)
-            })?;
-            if let Err(reason) =
-                crate::edits::check_step(tx, &repo, step.actor.as_deref(), &step.path)
-            {
-                tx.execute(
-                    "UPDATE runs SET state='Blocked',result=? WHERE id=?",
-                    params![reason, id],
-                )?;
-                tx.execute("INSERT INTO problems(repo,code,detail) VALUES(?,'draft-access',?) ON CONFLICT(repo,code) DO UPDATE SET hits=hits+1",params![repo,reason])?;
-                return Ok(());
-            }
-        }
     }
     Ok(())
 }
@@ -903,8 +891,6 @@ fn enqueue(
 
 #[derive(Deserialize)]
 pub struct Answer {
-    #[serde(default)]
-    proposal: bool,
     sha: String,
     yes: bool,
 }
@@ -1008,17 +994,6 @@ async fn record_answer(
         "INSERT INTO approvals(run,device,sha,answer) VALUES(?,?,?,?)",
         params![id, device, input.sha, input.yes],
     )?;
-    let proposal: bool = tx.query_row(
-        "SELECT agent='proposal' FROM step_info WHERE run_id=?",
-        [id],
-        |r| r.get(0),
-    )?;
-    if proposal
-        && input.yes
-        && (!input.proposal || !crate::proposal::enqueue(&tx, &job, &input.sha, &pr)?)
-    {
-        return Ok(StatusCode::CONFLICT);
-    }
     advance(&tx, &job, input.yes)?;
     tx.commit()?;
     Ok(StatusCode::NO_CONTENT)
@@ -1078,11 +1053,7 @@ impl Store {
         };
         if matches!(
             step.agent,
-            StepKind::Approval
-                | StepKind::Proposal
-                | StepKind::Wait
-                | StepKind::Parallel
-                | StepKind::Define
+            StepKind::Approval | StepKind::Wait | StepKind::Parallel | StepKind::Define
         ) || matches!(
             step.agent,
             StepKind::Dotnet | StepKind::Command | StepKind::Write | StepKind::Read
@@ -1152,7 +1123,9 @@ impl ProfileEdit {
                     "Check the saved step name, type, agent and instructions.",
                 ));
             }
+            s.modernize();
             s.inputs.clear();
+            s.push = false;
             s.origin = None;
             s.identity = None;
             s.name = self.name.clone();
@@ -1231,5 +1204,73 @@ impl ProfileEdit {
             ));
         }
         Ok(())
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use serde_json::{Value, json};
+
+    fn flow(steps: Value) -> Flow {
+        decode(json!({"entry":"review","steps":steps}).to_string()).unwrap()
+    }
+    fn problem(steps: Value) -> String {
+        flow(steps)
+            .validate()
+            .err()
+            .map_or(String::new(), |p| p.to_string())
+    }
+
+    #[test]
+    fn a_workflow_that_published_with_its_last_step_goes_on_without_it() {
+        let old = |push: bool| {
+            json!([
+                {"id":"review","name":"Review","agent":"read","actor":"a","yes":null,"no":"fix"},
+                {"id":"fix","name":"Fix","agent":"write","actor":"a","path":"src/a.rs","instructions":"Fix it","yes":"test","no":null},
+                {"id":"test","name":"Test","agent":"command","instructions":"test","yes":"publish","no":null,"retry":{"target":"fix","limit":1}},
+                {"id":"publish","name":"Publish","agent":"proposal","pushToBranch":push,"yes":null,"no":null}])
+        };
+        for push in [true, false] {
+            let flow = flow(old(push));
+            assert!(flow.valid());
+            assert_eq!(flow.steps.len(), 3);
+            assert_eq!(flow.steps[1].push, push);
+            assert!(
+                flow.steps[1]
+                    .instructions
+                    .ends_with("Change only the file src/a.rs.")
+            );
+            assert!(flow.steps[2].yes.is_none());
+            let saved = json!(flow).to_string();
+            assert!(!outdated(&saved) && outdated(&old(push).to_string()));
+        }
+    }
+
+    #[test]
+    fn coding_steps_of_one_path_publish_in_one_place() {
+        let steps = |second: Value| {
+            json!([
+                {"id":"review","name":"Review","agent":"write","actor":"a","instructions":"Do it","pushToBranch":true,"yes":"more","no":null},
+                second])
+        };
+        let more = json!({"id":"more","name":"More","agent":"write","actor":"a","instructions":"Go on","pushToBranch":true,"yes":null,"no":null});
+        assert_eq!(problem(steps(more.clone())), "");
+        let mut other = more.clone();
+        other["pushToBranch"] = json!(false);
+        assert!(problem(steps(other)).contains("same path"));
+        let mut other = more;
+        other["startFrom"] = json!("main");
+        assert!(problem(steps(other)).contains("cannot push to the pull request"));
+    }
+
+    #[test]
+    fn a_coding_step_stays_out_of_parallel_branches() {
+        let text = problem(json!([
+            {"id":"review","name":"Fork","agent":"parallel","branches":["left","right"],"join":"end"},
+            {"id":"left","name":"Left","agent":"write","actor":"a","instructions":"Edit","yes":null,"no":null},
+            {"id":"right","name":"Right","agent":"read","actor":"a","yes":null,"no":null},
+            {"id":"end","name":"End","agent":"command","instructions":"test"}]));
+        assert!(text.contains("out of the parallel branch"), "{text}");
     }
 }

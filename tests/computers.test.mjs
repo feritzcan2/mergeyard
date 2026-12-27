@@ -195,17 +195,9 @@ async function setup(t, { plans = {}, fork = false } = {}) {
       provider: "claude",
       model: "opus",
       expertise: "Engineer",
-      draftPaths: [],
-      fullRepository: true,
     },
   });
   const actor = (await snapshot()).agents[0].id;
-  await post("projects/drafts", {
-    repo: "org/repo",
-    version: 0,
-    all: true,
-    paths: [],
-  });
   const command = (id, instructions) => ({
     id,
     agent: "command",
@@ -284,22 +276,26 @@ test(
       1: [
         (last, system, body) => {
           assert.match(system, /Task: Fix it/);
+          // A single step is a trial, and a trial publishes nothing.
+          assert.match(system, /This is a dry run/);
           // The agent's own model with the effort of the default agent.
           assert.match(body.model, /opus/);
           assert.equal(body.output_config.effort, "low");
           return bash(
-            'pwd; cat price.txt; echo "token=$GITHUB_TOKEN"; env | grep -c ^MERGEYARD_FIXTURE; git log --oneline | wc -l',
+            'pwd; cat price.txt; echo "token=$GITHUB_TOKEN"; env | grep -c ^MERGEYARD_FIXTURE; echo "$PATH" | tr : "\\n" | grep -c "/work/.*/bin$"; git log --oneline | wc -l',
           );
         },
         (last) => {
-          assert.match(last, /\/source\n-1\ntoken=\n0\n\s*1/);
-          return bash("ln -s price.txt link; echo 12 > price.txt; rm old.txt");
+          // Claude Code runs the job's own settings before each command, so
+          // its folder is in the path twice.
+          assert.match(last, /\/source\n-1\ntoken=host-only\n0\n2\n\s*1/);
+          return bash(
+            "echo 12 > price.txt; git commit -qam x; git log --oneline | wc -l",
+          );
         },
-        () => "First summary",
-        // The same conversation goes on after the application refused.
         (last) => {
-          assert.match(last, /Symbolic links cannot be submitted: link/);
-          return bash("rm link; mkdir new; echo hi > new/a.txt");
+          assert.match(last, /\s2/);
+          return bash("cat price.txt");
         },
         () => "Set the price to 12.",
       ],
@@ -325,31 +321,11 @@ test(
 
     assert.equal(fix.state, "Done", fix.result);
     assert.match(fix.result, /^Set the price to 12\./);
-    assert.equal(fix.answer, 1);
-    const edits = JSON.parse(
-      api.db("SELECT body FROM drafts WHERE run=" + fix.id),
-    );
-    const content = Object.fromEntries(
-      edits.map((e) => [
-        e.path,
-        e.content === undefined || e.content === null
-          ? null
-          : Buffer.from(e.content, "base64").toString(),
-      ]),
-    );
-    assert.deepEqual(content, {
-      "new/a.txt": "hi\n",
-      "old.txt": null,
-      "price.txt": "12\n",
-    });
-
+    assert.match(fix.result, /Nothing was published/);
+    assert.equal(fix.answer, 0);
     assert.equal(review.state, "Done", review.result);
     assert.equal(review.answer, 0);
     assert.equal(review.result, "price.txt:1 is -1");
-    assert.equal(
-      api.db("SELECT count(*) FROM drafts WHERE run=" + review.id).trim(),
-      "0",
-    );
     await api.wait("cleanup", () => api.folders().length === 0);
     const kept = join(api.home, ".claude/projects");
     assert.deepEqual(existsSync(kept) ? readdirSync(kept) : [], []);
@@ -372,7 +348,8 @@ test("a connected computer runs only allowed work and can be stopped", async (t)
   const done = await api.ended(1);
   assert.equal(done.state, "Done", done.result);
   assert.equal(done.answer, 0);
-  assert.match(done.result, /secret=\n/);
+  // The server's token replaces the user's own, and nobody sees it.
+  assert.match(done.result, /secret=\[redacted\]\n/);
   await api.wait("solved", (_, s) => s.problems.length === 0);
 
   // A code works once.

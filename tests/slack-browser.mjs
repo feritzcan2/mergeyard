@@ -431,7 +431,7 @@ test("Workflow — the steps behind an approved request are proposed, drawn and 
   const { mock, api, apply, propose, until, say, press } = f;
   mock.files = { "export.js": "old" };
   mock.answer = { kind: "definition", text: "Export invoices as CSV." };
-  await addAgent(api, f.cookie, ["src/"]);
+  await addAgent(api, f.cookie);
   await apply(
     await propose(
       channel({
@@ -473,7 +473,6 @@ test("Workflow — the steps behind an approved request are proposed, drawn and 
   mock.plan = () => ({
     reply: "The approved request is built, tested and opened as a draft PR.",
     actions: [
-      change("draftAccess", { all: true }),
       add("Approve", {
         id: "code",
         name: "Write code",
@@ -487,7 +486,6 @@ test("Workflow — the steps behind an approved request are proposed, drawn and 
         agent: "command",
         instructions: "npm test",
       }),
-      add("Test", { id: "pr", name: "Open PR", agent: "proposal" }),
     ],
   });
   await page
@@ -497,19 +495,15 @@ test("Workflow — the steps behind an approved request are proposed, drawn and 
   const draft = page.getByRole("region", {
     name: "Workflow draft for org/repo",
   });
-  await draft.getByRole("button", { name: /: Open PR$/ }).waitFor();
+  await draft.getByRole("button", { name: /: Test$/ }).waitFor();
   await draft.getByText("Slack request", { exact: true }).waitFor();
   await page.screenshot({ path: "target/slack-path-draft.png" });
-  // Wider draft access is a decision of its own, before the workflow.
   const review = page.getByRole("dialog");
   const accept = async () => {
     await review.getByLabel("I understand the change").check();
     await review.getByRole("button", { name: "Apply changes" }).click();
     await review.waitFor({ state: "detached" });
   };
-  await button("Review change").click();
-  await review.getByText("After · All files").waitFor();
-  await accept();
   await button("Review change").click();
   await review.getByText("Slack request · Define").waitFor();
   await review.getByText("Human approval · In Slack").waitFor();
@@ -520,7 +514,7 @@ test("Workflow — the steps behind an approved request are proposed, drawn and 
   await button("Assistant").click();
 
   // The saved path has the same cards. Nothing can start yet.
-  await card("Open PR").waitFor();
+  await card("Test").waitFor();
   await lane.getByText("Automation is off").waitFor();
   assert.equal(await page.getByText("No workflow yet").count(), 0);
   await card("Write code").click();
@@ -543,9 +537,7 @@ test("Workflow — the steps behind an approved request are proposed, drawn and 
   await page.getByText(/approved, but automation is off/).waitFor();
   await f.call("policy", { repo: "org/repo", watch: true, publish: true });
   await button("Open Requests").click();
-  api.computer.collect = () => {
-    throw new Error("The folder is gone");
-  };
+  mock.model = { status: 400 };
   await button("Start work").click();
   await until((s) => s.runs.some((r) => r.state === "Blocked"));
   const run = page.getByRole("button", { name: /^Run #\d+ · Write code/ });

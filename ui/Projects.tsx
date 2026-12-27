@@ -2,7 +2,6 @@ import { useState } from "react";
 import type { Snapshot } from "./app";
 import { Automation } from "./Automation";
 import { computerOf, isOnline } from "./Computers";
-import { DraftPolicy } from "./DraftPolicy";
 import { Environment } from "./Environment";
 import { Field, Settings } from "./Field";
 import "./projects.css";
@@ -253,12 +252,6 @@ export function ProjectDetail({
         runs={snapshot.runs}
         openRun={openRun}
         project={p}
-        busy={busy}
-        send={send}
-      />
-      <DraftPolicy
-        project={p}
-        key={"drafts:" + p.draftVersion}
         busy={busy}
         send={send}
       />

@@ -110,13 +110,13 @@ export async function approveDefinition(api, cookie, kind, input) {
     await api.post("/api/v1/changes/apply", { id, acknowledge: true }, cookie)
   ).status;
 }
-export async function addAgent(api, cookie, draftPaths = []) {
+export async function addAgent(api, cookie) {
   const res = await api.post(
     "/api/v1/agents",
     {
       version: 0,
       name: "Test agent",
-      agent: { model: "fixture", expertise: "Review carefully", draftPaths },
+      agent: { model: "fixture", expertise: "Review carefully" },
     },
     cookie,
   );

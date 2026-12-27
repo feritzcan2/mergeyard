@@ -246,7 +246,7 @@ test("P22C · compose before the first save, resolve implicit agent and named in
   await call("agents", {
     version: 0,
     name: "Another",
-    agent: { model: "fixture", expertise: "Check totals", draftPaths: [] },
+    agent: { model: "fixture", expertise: "Check totals" },
   });
   const err = await call(
     path,

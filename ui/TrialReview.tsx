@@ -32,7 +32,6 @@ export function TrialReview({
 }) {
   const [include, setInclude] = useState<string>("");
   const message = current.agent === "notify" && publishing;
-  const comment = !!current.canPublish;
   const same =
     current.trialKey && !["notify", "write"].includes(current.agent ?? "")
       ? runs.filter(
@@ -51,9 +50,7 @@ export function TrialReview({
     ? "Approve and recheck"
     : message
       ? "Accept and send DM"
-      : comment
-        ? "Accept and publish"
-        : "Accept result";
+      : "Accept result";
   return (
     <section className="trialReview" aria-label="Review first result">
       <h2>
@@ -66,8 +63,8 @@ export function TrialReview({
           ? "Approving checks this rule again. The current pull request determines the next step."
           : message
             ? "Accepting sends this message to the person shown above."
-            : comment
-              ? "Accepting posts this review to GitHub and follows the recorded outcome."
+            : current.canPublish || current.agent === "write"
+              ? "Accepting continues the workflow with this result. What the agent published on GitHub is already there."
               : "Accepting continues the workflow with this result."}
       </p>
       <p>

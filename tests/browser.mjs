@@ -90,28 +90,12 @@ test("browser — pair, trial, access problem and successful retry", async (t) =
     await page.screenshot({ path: "target/projects-" + width + ".png" });
   }
   await page.setViewportSize(desktop);
-  assert.equal(
-    await page.getByLabel("Project draft permission").inputValue(),
-    "none",
-  );
-  await page.getByLabel("Project draft permission").selectOption("limit");
-  await page.getByLabel("Allowed directories").fill("src");
-  await page.getByRole("button", { name: "Save draft access" }).click();
-  await page
-    .getByRole("button", { name: "Save draft access" })
-    .waitFor({ state: "detached" });
-  assert.equal(
-    await page.getByLabel("Allowed directories").inputValue(),
-    "src/",
-  );
   await page.getByRole("button", { name: "Agents", exact: true }).click();
   await page.getByRole("button", { name: "New agent" }).click();
   await page.getByLabel("Agent name").fill("Senior .NET Developer");
   await page.locator("select[name=model]").selectOption("");
   await page.getByRole("textbox", { name: /^Model ID/ }).fill("example");
   await page.getByLabel("Expertise").fill("Review .NET for reliability");
-  await page.getByLabel("Code access").selectOption("limit");
-  await page.getByLabel("Directories it may change").fill("src/, tests/");
   await page.getByRole("button", { name: "Create agent" }).click();
   await page.getByText("Senior .NET Developer · v1").waitFor();
   await page.screenshot({ path: "target/agents.png" });
@@ -227,7 +211,7 @@ test("browser — pair, trial, access problem and successful retry", async (t) =
 });
 
 test("P21 — review three held results together and navigate only their own chain", async (t) => {
-  const { origin, cookie, heads, wait, calls, posts } = await firstTrial(t);
+  const { origin, cookie, heads, wait, calls } = await firstTrial(t);
   heads.set(31, "31a5");
   heads.set(32, "32a6");
   heads.set(33, "33a7");
@@ -249,11 +233,10 @@ test("P21 — review three held results together and navigate only their own cha
   await page.goto(origin);
   await page.getByRole("button", { name: "Review 3 first results" }).click();
   await page.getByText("First result · No").waitFor();
-  assert.equal(posts.length, 0);
   const optIn = page.getByRole("checkbox", { name: /Also accept 2/ });
   assert.equal(await optIn.isChecked(), false);
   await optIn.check();
-  const act = page.getByRole("button", { name: "Accept and publish (3)" });
+  const act = page.getByRole("button", { name: "Accept result (3)" });
   await act.waitFor();
   await page.screenshot({ path: "target/first-ready.png" });
   await page.setViewportSize({ width: 390, height: 700 });
@@ -268,15 +251,10 @@ test("P21 — review three held results together and navigate only their own cha
   await chain.getByRole("button", { name: /Manual check/ }).click();
   await page.getByText("Resolve this issue?").waitFor();
   const complete = await wait(
-    (s) => s.runs.filter((r) => r.delivery === "Published").length === 3,
+    (s) => s.runs.filter((r) => r.state === "Done").length === 3,
   );
   const approved = complete.runs.find((r) => r.number === 31 && r.parent);
   assert.equal(calls.length, 3);
-  assert.equal(posts.length, 3);
-  assert.deepEqual(
-    posts.map((p) => p.commit_id).sort(),
-    [...heads.values()].map(commit).sort(),
-  );
   assert.equal(await chain.getByRole("button").count(), 2);
   assert.match(page.url(), new RegExp("local/" + approved.id + "$"));
   await page.setViewportSize({ width: 1280, height: 800 });
@@ -331,13 +309,10 @@ test("P21D · review a shared edit, respect local edits in another tab and resto
   const modal = page.getByRole("dialog", { name: "Review library change" });
   await btn("Edit").click();
   await page.getByLabel("Expertise").fill("Identify duplicate invoices.");
-  await page.getByLabel("Code access").selectOption("limit");
-  await page.getByLabel("Directories it may change").fill("src/");
   await btn("Save agent").click();
   await modal.getByText("org/analytics", { exact: true }).waitFor();
   await modal.getByText(repo, { exact: true }).waitFor();
   assert.equal(await modal.getByText("New workflow v2").count(), 2);
-  assert(await btn("Apply changes").isDisabled());
   await page.screenshot({ path: "target/impact.png" });
   await page.keyboard.press("Escape");
   await modal.waitFor({ state: "hidden" });
@@ -347,7 +322,7 @@ test("P21D · review a shared edit, respect local edits in another tab and resto
   await page.setViewportSize({ width: 390, height: 700 });
   assert(await modal.evaluate((e) => e.scrollWidth <= e.clientWidth));
   assert(
-    await modal.getByLabel("I understand the change").evaluate((e) => {
+    await btn("Apply changes").evaluate((e) => {
       const r = e.getBoundingClientRect();
       return (
         document.elementFromPoint(r.x + r.width / 2, r.y + r.height / 2) === e
@@ -355,7 +330,6 @@ test("P21D · review a shared edit, respect local edits in another tab and resto
     }),
   );
   await page.screenshot({ path: "target/impact-390.png" });
-  await modal.getByLabel("I understand the change").check();
   await btn("Apply changes").click();
   await modal.waitFor({ state: "hidden" });
   await other.getByText(/v2 · /).first().waitFor();
@@ -459,7 +433,7 @@ test("P22D · design, refine, approve and inspect a workflow through the scoped 
     kind: "agent",
     mode: "create",
     name: "Payments",
-    fields: { expertise: "Look for concurrency issues.", draftPaths: ["src/"] },
+    fields: { expertise: "Look for concurrency issues." },
   });
   await send("Create the Payments reviewer");
   await review.click();
@@ -467,15 +441,6 @@ test("P22D · design, refine, approve and inspect a workflow through the scoped 
   assert.equal((await snapshot()).agents.length, 0);
   await submit();
   assert.equal((await snapshot()).agents.length, 1);
-  suggest("Allow drafts in src", {
-    kind: "project",
-    operation: { type: "draftAccess", add: ["src/"] },
-  });
-  await send("Allow drafts in src");
-  await review.click();
-  await modal.getByText("Before · None").waitFor();
-  await modal.getByText("After · src/").waitFor();
-  await submit();
   const flow = {
     entry: "verify",
     merged: { entry: "deployed", branch: "dev" },
@@ -484,7 +449,6 @@ test("P22D · design, refine, approve and inspect a workflow through the scoped 
         agent: "dotnet",
         id: "verify",
         name: "Verify invoices",
-        yes: "propose",
         no: "review",
         retry: { target: "fix", limit: 2 },
       },
@@ -501,13 +465,11 @@ test("P22D · design, refine, approve and inspect a workflow through the scoped 
         agent: "write",
         id: "fix",
         actor: "Payments",
-        path: "src/Invoices.cs",
         name: "Repair invoice",
         instructions: "Repair only the failed check.",
         yes: "verify",
         inputs: ["verify"],
       },
-      { agent: "proposal", id: "propose", name: "Propose verified changes" },
       {
         agent: "deployment",
         id: "deployed",
@@ -562,7 +524,7 @@ test("P22D · design, refine, approve and inspect a workflow through the scoped 
   await page.screenshot({ path: "target/assistant-review.png" });
   await page.setViewportSize({ width: 390, height: 720 });
   assert(await modal.evaluate((e) => e.clientWidth >= e.scrollWidth - 1));
-  await modal.getByText(/Creates workflow v1 with 7 steps/).waitFor();
+  await modal.getByText(/Creates workflow v1 with 6 steps/).waitFor();
   const warnings = modal.getByRole("region", { name: "Warnings" });
   assert(
     await warnings.evaluate((e) => {
@@ -595,16 +557,16 @@ test("P22D · design, refine, approve and inspect a workflow through the scoped 
   await page.getByRole("group", { name: "Step 1 details" }).waitFor();
   await page.screenshot({ path: "target/workflow.png" });
   await pick(3);
-  await page.getByText("src/Invoices.cs", { exact: true }).waitFor();
+  await page.getByText("Repair only the failed check.").first().waitFor();
   await page.getByText("Preview prompt").click();
   await page.getByText(/System instructions/).waitFor();
   assert.match(
     await page.locator(".wfPreview").innerText(),
     /Look for concurrency issues/,
   );
-  await pick(6);
+  await pick(5);
   await page.getByText(/Account 314 · EU/).waitFor();
-  await pick(7);
+  await pick(6);
   await page.getByText("5 minutes", { exact: true }).waitFor();
   await button("Discuss this step").click();
   await panel.getByText(/Step · Settle · v1/).waitFor();
@@ -761,8 +723,8 @@ test("P22D · keep suggestions across navigation, cancel late responses and reco
   await modal.getByText("Wait 4 minutes").waitFor();
   assert.equal(await modal.getByText("Wait 60 minutes").count(), 0);
   await call(
-    "projects/drafts",
-    { repo, version: 0, all: false, paths: ["docs0/"] },
+    "projects",
+    { repo, revision: 1, excluded: ["dev0"] },
     204,
     admin2,
   );
@@ -780,8 +742,8 @@ test("P22D · keep suggestions across navigation, cancel late responses and reco
   await send("Add a timer");
   await review.waitFor();
   await call(
-    "projects/drafts",
-    { repo, version: 1, all: false, paths: ["docs1/"] },
+    "projects",
+    { repo, revision: 2, excluded: ["dev1"] },
     204,
     admin2,
   );
@@ -957,7 +919,7 @@ test("Workflow map · separate triggers, live attempts and assistant-only change
   );
   await opened.getByRole("button", { name: "Step 2: Fix it" }).click();
   const info = page.getByRole("group", { name: "Step 2 details" });
-  await info.getByText("src/Invoices.cs", { exact: true }).waitFor();
+  await info.getByText("Address the reported defect.").first().waitFor();
   await info.getByRole("button", { name: "Discuss this step" }).click();
   await page.getByText("Step · Fix it · v1").waitFor();
   await page.getByRole("button", { name: "Close assistant" }).click();
@@ -1022,52 +984,6 @@ test("Workflow map · separate triggers, live attempts and assistant-only change
       .getByRole("button", { name: "Step 2: Pause" })
       .getAttribute("aria-expanded"),
     "false",
-  );
-  // A push to the pull request starts its line again. The map shows it.
-  assert.equal(await canvas.getByText("New commit").count(), 0);
-  await api.call("workflows", {
-    repo,
-    version: 2,
-    flow: {
-      entry: "suite",
-      steps: [
-        {
-          agent: "command",
-          id: "suite",
-          name: "Suite",
-          instructions: "test",
-          yes: "deliver",
-        },
-        {
-          agent: "proposal",
-          id: "deliver",
-          name: "Deliver",
-          pushToBranch: true,
-        },
-      ],
-    },
-  });
-  await opened.getByText("New commit", { exact: true }).waitFor();
-  // The way back is drawn into the first card, also while the push is far away.
-  await opened.getByText("New commit · back to Suite").waitFor();
-  const gap = await opened.locator(".line-back svg").evaluate((svg) => {
-    const [line, tip] = svg.querySelectorAll("path");
-    const card = svg.closest(".line").querySelector(".line-card");
-    const [a, b] = [tip, card].map((e) => e.getBoundingClientRect());
-    return {
-      drawn: line.getTotalLength() > 200,
-      inside: a.left > b.left && a.right < b.right,
-      below: a.top - b.bottom,
-    };
-  });
-  assert.deepEqual([gap.drawn, gap.inside], [true, true]);
-  assert(gap.below > 0 && gap.below < 8, "gap " + gap.below);
-  await opened.getByRole("button", { name: "Go to Suite" }).click();
-  assert.equal(
-    await opened
-      .getByRole("button", { name: "Step 1: Suite" })
-      .getAttribute("aria-expanded"),
-    "true",
   );
   assert.deepEqual(errors, []);
 });

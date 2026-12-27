@@ -90,20 +90,29 @@ impl Store {
 struct Folder {
     computer: String,
     key: String,
+    /// The conversation can read the project on GitHub while it is open.
+    _grant: Option<computers::access::Grant>,
 }
 impl Drop for Folder {
     fn drop(&mut self) {
         let computer = std::mem::take(&mut self.computer);
         let key = std::mem::take(&mut self.key);
         tokio::spawn(async move {
-            let _ =
-                computers::call(&computer, Op::Close { key }, Vec::new(), &mut |_| Ok(())).await;
+            let _ = computers::call(&computer, Op::Close { key }, &mut |_| Ok(())).await;
         });
     }
 }
 impl Desk {
     async fn open(&self, repo: &str, commit: String) -> Result<Folder, String> {
+        let (pass, grant) = if repo.is_empty() {
+            (None, None)
+        } else {
+            computers::access::grant(repo, crate::github::Access::Read)
+                .await?
+                .unzip()
+        };
         let folder = Folder {
+            _grant: grant,
             computer: self.computer.clone(),
             key: format!("chat-{}", &uuid::Uuid::new_v4().simple().to_string()[..12]),
         };
@@ -112,9 +121,9 @@ impl Desk {
             repo: repo.into(),
             commit,
             test: String::new(),
-            collect: false,
+            pass: pass.map(Box::new),
         };
-        let reply = computers::call(&self.computer, op, Vec::new(), &mut |_| Ok(())).await?;
+        let reply = computers::call(&self.computer, op, &mut |_| Ok(())).await?;
         if reply.code == 0 {
             Ok(folder)
         } else {
@@ -168,7 +177,7 @@ impl Desk {
         let mut log = question
             .record
             .map(|(db, of)| claude::Log::new(db, of, &folder.key));
-        let reply = computers::call(&self.computer, op, Vec::new(), &mut |line| {
+        let reply = computers::call(&self.computer, op, &mut |line| {
             if let Some(log) = &mut log {
                 log.line(line)?;
             }

@@ -81,7 +81,6 @@ test("P08 — project scope, viewer denial and revocation of a live stream", asy
   assert.equal(snapshot.devices, undefined);
   assert.equal(snapshot.runs[0].trialKey, undefined);
   assert.equal(snapshot.runs[0].canPublish, undefined);
-  assert.equal(snapshot.projects[0].draftPaths, undefined);
   assert.equal(snapshot.projects[0].draftVersion, undefined);
   assert.deepEqual(Object.keys(snapshot).sort(), [
     "cursor",
@@ -106,7 +105,6 @@ test("P08 — project scope, viewer denial and revocation of a live stream", asy
     "runs/1/answer",
     "runs/1/accept-trial",
     "projects",
-    "projects/drafts",
     "trials",
     "policy",
     "runs/1/cancel",
@@ -117,7 +115,6 @@ test("P08 — project scope, viewer denial and revocation of a live stream", asy
   ]) {
     assert.equal((await post("/api/v1/" + path, {}, cookie)).status, 403, path);
   }
-  assert.equal((await read("runs/1/draft")).status, 403);
   assert.equal((await read("runs/1/brief")).status, 403);
   assert.equal((await read("slack/directory")).status, 403);
   const stream = await read("events");

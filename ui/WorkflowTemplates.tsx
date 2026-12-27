@@ -1,6 +1,5 @@
 import { useState } from "react";
-import { AgentEditor, canDraft, config, type AgentProps } from "./Agents";
-import { draftPaths, type ProjectAccess } from "./DraftPolicy";
+import { AgentEditor, config, type AgentProps } from "./Agents";
 import { describeAgentModel } from "./model";
 import { settledAt } from "./RequestLane";
 import {
@@ -14,11 +13,10 @@ import "./workflow-templates.css";
 
 export type Library = Pick<AgentProps, "busy" | "send" | "fallback">;
 type Props = {
-  project: ProjectAccess & { repo: string };
+  project: { repo: string };
   graph: Graph;
   agents: AgentProps["agents"];
   library: Library;
-  settings: () => void;
 };
 
 const starts = {
@@ -49,13 +47,7 @@ function build(
 }
 
 /** Starting points for a project that has no workflow yet. */
-export function WorkflowTemplates({
-  project,
-  graph,
-  agents,
-  library,
-  settings,
-}: Props) {
+export function WorkflowTemplates({ project, graph, agents, library }: Props) {
   const [picked, pick] = useState<WorkflowTemplate>();
   // Agent names, because a new agent has no ID here before the next refresh.
   const [chosen, choose] = useState<Record<string, string>>({});
@@ -98,28 +90,21 @@ export function WorkflowTemplates({
       </div>
     );
 
-  const roles = new Map<string, { steps: string[]; writes: boolean }>();
+  const roles = new Map<string, string[]>();
   for (const step of picked.steps) {
     const source = stepTemplate(step.template);
     if (!source) continue;
-    const role = roles.get(source.role) ?? { steps: [], writes: false };
-    role.steps.push(step.name);
-    role.writes ||= source.agent === "write";
-    roles.set(source.role, role);
+    roles.set(source.role, [...(roles.get(source.role) ?? []), step.name]);
   }
-  const writes = [...roles.values()].some((r) => r.writes);
-  const usable = (role: string) => (a: (typeof agents)[number]) =>
-    !roles.get(role)?.writes || canDraft(config(a));
   const agentFor = (role: string) =>
-    agents.filter(usable(role)).find((a) => a.name === (chosen[role] ?? role));
+    agents.find((a) => a.name === (chosen[role] ?? role));
   const flow = build(
     picked,
     graph,
     branch.trim(),
     (role) => agentFor(role)?.id,
   );
-  const closed = writes && draftPaths(project)?.length === 0;
-  const ready = [...roles.keys()].every(agentFor) && !closed;
+  const ready = [...roles.keys()].every(agentFor);
   return (
     <form
       className="wfTemplates agentEdit"
@@ -157,7 +142,7 @@ export function WorkflowTemplates({
           />
         </label>
       )}
-      {[...roles].map(([role, { steps, writes }]) => (
+      {[...roles].map(([role, steps]) => (
         <label key={role}>
           Agent for {steps.join(", ")}
           <select
@@ -171,25 +156,14 @@ export function WorkflowTemplates({
           >
             <option value="">Select an agent</option>
             {agents.map((a) => (
-              <option key={a.id} value={a.name} disabled={!usable(role)(a)}>
+              <option key={a.id} value={a.name}>
                 {a.name} · {describeAgentModel(config(a))}
-                {usable(role)(a) ? "" : " · read only"}
               </option>
             ))}
             <option value={NEW}>New agent · {role}…</option>
           </select>
-          {writes && <small>This agent needs code access.</small>}
         </label>
       ))}
-      {closed && (
-        <p role="alert">
-          This project does not let agents change code. Change it under Draft
-          access in Projects.{" "}
-          <button type="button" onClick={settings}>
-            Project settings
-          </button>
-        </p>
-      )}
       <small>
         {picked.steps.some((s) => s.instructions === "@check") &&
           "Run checks uses the project’s saved check. Prepare it under Tools and tests in Projects. "}

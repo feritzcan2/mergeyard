@@ -105,7 +105,7 @@ impl Edit {
                 .optional()
             })?;
             let body = serde_json::to_string(flow).unwrap();
-            impact.dependencies.push(crate::edits::fingerprint(&body));
+            impact.dependencies.push(crate::changes::fingerprint(&body));
             // The same reviewed edit is resolved again during application.
             for s in &mut flow.steps {
                 s.identity = None;
@@ -219,10 +219,7 @@ fn instantiate(mut flow: Flow, link: &Link) -> Result<Vec<Step>> {
             ));
         }
         let terminal = internal.contains(&step.id)
-            || matches!(
-                step.agent,
-                StepKind::Parallel | StepKind::Notify | StepKind::Proposal
-            );
+            || matches!(step.agent, StepKind::Parallel | StepKind::Notify);
         for id in step.branches.iter_mut().chain(&mut step.join) {
             *id = rename(id);
         }
@@ -436,7 +433,7 @@ pub(super) fn refresh_definitions(tx: &Transaction<'_>, impact: &mut Impact) -> 
             "UPDATE subflows SET version=?,body=? WHERE name=?",
             params![next, body, name],
         )?;
-        impact.dependencies.push(crate::edits::fingerprint(&body));
+        impact.dependencies.push(crate::changes::fingerprint(&body));
         impact
             .warnings
             .push(format!("Update shared subflow “{name}” to version {next}."));
@@ -777,16 +774,9 @@ mod tests {
     }
 
     #[test]
-    fn updates_cannot_bypass_a_project_draft_policy_or_merge_restriction() {
+    fn updates_cannot_bypass_a_merge_restriction() {
         let store = db();
         let mut db = store.0.lock().unwrap();
-        db.execute_batch(
-            r#"
-            UPDATE agents SET body=json_set(body,'$.draftPaths',json('["src/"]'));
-            UPDATE draft_policy SET paths='["src/"]' WHERE repo='org/a';
-        "#,
-        )
-        .unwrap();
         let read: Flow = serde_json::from_value(json!({"entry":"review","steps":[
             {"id":"review","name":"Review","agent":"read","actor":"acct"}
         ]}))
@@ -804,14 +794,9 @@ mod tests {
             assert_eq!(ok(save_in(&tx, repo, 0, &mut flow)), 1);
         }
         tx.commit().unwrap();
-        let mut publish = read.clone();
+        let mut publish = read;
         publish.steps[0].publish = true;
         fail(edit(&mut db, 1, Some(publish)), StatusCode::CONFLICT);
-        let mut draft = read;
-        draft.steps[0].agent = StepKind::Write;
-        draft.steps[0].path = "src/file.rs".into();
-        draft.steps[0].instructions = "Update the comment".into();
-        fail(edit(&mut db, 1, Some(draft)), StatusCode::CONFLICT);
         assert_eq!(ok(definition(&db, "Check")).0, 1);
         assert_eq!(saved(&db, "org/a").0, 1);
         assert_eq!(saved(&db, "org/b").0, 1);

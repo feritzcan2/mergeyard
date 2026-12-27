@@ -45,7 +45,7 @@
 .agentList > li {
   display: grid;
   grid-template-columns:
-    minmax(0, 3.2fr) 84px minmax(0, 1fr) minmax(0, 1.1fr) minmax(0, 1fr)
+    minmax(0, 3.2fr) 84px minmax(0, 1.1fr) minmax(0, 1fr)
     minmax(0, 0.9fr) 40px auto;
   align-items: center;
   gap: 16px;

@@ -163,7 +163,7 @@ test("Updates · viewer cannot inspect assignments, another project, credentials
   await get("runs/210", viewer, 404);
   await get("runs/211", viewer, 404);
   await get("runs/211?repo=org%2Fa", viewer, 404);
-  await get("runs/209/draft", viewer, 403);
+  await get("runs/209/brief", viewer, 403);
   sql("update runs set result='private' where id in (210,211)");
   const hidden = await updates(current.cursor, viewer);
   assert.ok(hidden.cursor > current.cursor);

@@ -55,7 +55,8 @@ type ChainRun = RunLink & {
   trialAnswer?: number | null;
 };
 
-/** Same trigger: a step run of the same repository, PR, commit and workflow version. */
+/** Same trigger: a step run of the same repository, PR and workflow version.
+ *  The commit differs once a coding step has pushed. */
 function linked(a: RunLink, b: RunLink) {
   return (
     !!a.step &&
@@ -64,7 +65,6 @@ function linked(a: RunLink, b: RunLink) {
     a.repo === b.repo &&
     (a.merged ?? null) === (b.merged ?? null) &&
     a.number === b.number &&
-    a.sha === b.sha &&
     a.version === b.version
   );
 }

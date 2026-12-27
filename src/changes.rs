@@ -204,7 +204,7 @@ impl Change {
                     ));
                 }
                 impact.warnings.push(format!(
-                    "New project {name} starts with monitoring, publication and draft access off unless this plan enables them."
+                    "New project {name} starts with monitoring and publication off unless this plan enables them."
                 ));
                 return Ok(());
             }
@@ -232,10 +232,11 @@ impl Change {
                                     | StepKind::Dotnet
                                     | StepKind::Notify
                                     | StepKind::Write
-                                    | StepKind::Proposal
                             )
                     }) {
-                        impact.separate("Defines a shared subflow with code execution, drafting or external effects.");
+                        impact.separate(
+                            "Defines a shared subflow with code execution or external effects.",
+                        );
                     }
                 } else {
                     impact.separate("Removes a shared subflow.");
@@ -250,9 +251,8 @@ impl Change {
                         StepKind::Command | StepKind::Dotnet => {
                             impact.separate("Defines a shared step that runs repository code.")
                         }
-                        StepKind::Write => {
-                            impact.separate("Defines a shared step that can draft code.")
-                        }
+                        StepKind::Write => impact
+                            .separate("Defines a shared step that writes code and publishes it."),
                         _ => (),
                     }
                 } else {
@@ -646,4 +646,13 @@ pub async fn previous(
             .map_err(|_| Problem::conflict("The previous version is incompatible."))?,
     )
     .await
+}
+/// Names a content independent of its line endings.
+pub(crate) fn fingerprint(text: &str) -> String {
+    use ring::digest::{SHA256, digest};
+    digest(&SHA256, text.replace("\r\n", "\n").as_bytes())
+        .as_ref()
+        .iter()
+        .map(|b| format!("{b:02x}"))
+        .collect()
 }

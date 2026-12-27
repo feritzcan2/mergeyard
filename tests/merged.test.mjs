@@ -230,7 +230,7 @@ test("P05 — merge commit, deployment, missing connection, durable wait and ope
   assert.equal(queries, 5);
   assert.equal(s.runs[0].version, 1);
   assert.equal(s.runs.length, 3);
-  assert.ok(s.runs.every((r) => r.sha === sha && r.delivery === null));
+  assert.ok(s.runs.every((r) => r.sha === sha));
   await post("runs/" + s.runs[0].id + "/answer", { sha, yes: true });
   status = "pending";
   closed.push({ ...pr, number: 11, merged_at });

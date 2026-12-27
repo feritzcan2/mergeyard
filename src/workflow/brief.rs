@@ -75,11 +75,7 @@ impl Store {
             return Ok(Some((job, brief)));
         };
         let request = number < 0;
-        let system = step.system_prompt(request);
-        // Files that earlier steps changed and nobody pushed yet.
-        let unpushed = self
-            .inherited_edits(id)
-            .is_ok_and(|edits| !edits.is_empty());
+        let system = step.system_prompt(request, self.duty(id)?.as_ref());
         let secrets = crate::connections::secrets();
         let clean = |text: &str| {
             secrets.iter().fold(text.to_owned(), |text, secret| {
@@ -104,7 +100,6 @@ impl Store {
         brief["task"] = json!(clean(&step.instructions));
         brief["criteria"] = json!(clean(&step.criteria));
         brief["system"] = json!(clean(&system));
-        brief["unpushed"] = json!(unpushed);
         brief["inputs"] = json!(inputs);
         Ok(Some((job, brief)))
     }
@@ -125,7 +120,7 @@ async fn pull_request(job: &Job) -> Option<Value> {
         .filter(|pr| pr["head"]["ref"].is_string() && pr["base"]["ref"].is_string())
 }
 
-// The route gate permits only administrators, as for the draft. An earlier
+// The route gate permits only administrators, as for the activity. An earlier
 // result can quote source.
 pub async fn brief(State(app): State<App>, Path(id): Path<i64>) -> Result<Json<Value>, StatusCode> {
     let (job, mut brief) = app
@@ -196,8 +191,19 @@ mod tests {
         assert_eq!(brief["task"], "Fix every finding.");
         assert_eq!(brief["criteria"], "The tests pass.");
         let step = db.step(2).unwrap().unwrap();
-        assert_eq!(brief["system"], step.system_prompt(false));
-        assert_eq!(brief["unpushed"], false);
+        assert_eq!(brief["system"], step.system_prompt(false, None));
+        let duty = crate::published::Duty::Push {
+            branch: "fix/run-filters".into(),
+        };
+        db.note_duty(2, &duty).unwrap();
+        let system = &db.brief(2).unwrap().unwrap().1["system"];
+        assert_eq!(*system, step.system_prompt(false, Some(&duty)));
+        assert!(
+            system
+                .as_str()
+                .unwrap()
+                .contains("push origin HEAD:fix/run-filters")
+        );
         assert_eq!(
             brief["inputs"],
             json!([{"step":"review","name":"PR review","answer":false,

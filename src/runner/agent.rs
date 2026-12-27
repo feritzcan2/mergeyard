@@ -1,12 +1,11 @@
 //! Coding and review steps. Both are a full Claude Code in the job's folder.
-//! Only a coding step hands in the files that it changed.
+//! A coding step publishes its own work, and a review step its own review.
 use super::{Outcome, Source, Task, github_client, revision};
 use crate::{
     agents::Provider,
-    computers::Op,
-    edits::{Edit, FileEdit},
-    github::Pull,
-    store::Store,
+    github::{Access, Pull},
+    published::{self, Duty, Found},
+    store::{Job, Store},
     workflow::{Step, StepKind, outputs::Decision},
 };
 use claude::Talk;
@@ -20,7 +19,10 @@ pub(super) mod claude;
 pub(super) const PREPARE: Duration = Duration::from_secs(5400);
 /// How long an agent may work on a question.
 pub(super) const ASK: Duration = Duration::from_secs(5400);
+/// How often an agent may correct a result that the application cannot read.
 const ATTEMPTS: u32 = 4;
+/// How often the application looks for the work of a coding agent.
+const DELIVERIES: u32 = 2;
 
 pub(super) fn limit(step: &Step) -> Duration {
     Duration::from_secs(u64::from(step.time_limit.unwrap_or(180)) * 60)
@@ -171,39 +173,67 @@ pub(super) async fn ask(db: &Store, task: &Task, source: Source) -> Outcome {
     Ok((text, true).into())
 }
 
-/// The changed files, if this step may change all of them.
-fn accept(db: &Store, repo: &str, step: &Step, raw: &str) -> Result<Vec<Edit>, String> {
-    let files: Vec<FileEdit> =
-        serde_json::from_str(raw).map_err(|_| "The change could not be read.")?;
-    if files.len() > crate::edits::MAX_FILES {
-        return Err("The change contains too many files.".into());
-    }
-    let mut refused = Vec::new();
-    let mut edits = Vec::new();
-    for mut file in files {
-        file.actor = step.actor.clone();
-        if !step.path.is_empty() && file.path != step.path {
-            refused.push(format!(
-                "{}: only {} may change in this step.",
-                file.path, step.path
-            ));
-        } else if let Err(reason) = db.check_draft_access(repo, file.actor.as_deref(), &file.path) {
-            refused.push(format!("{}: {reason}", file.path));
+/// What the agent publishes, or why it cannot.
+fn duty(
+    db: &Store,
+    task: &Task,
+    step: &Step,
+    source: &Source,
+    pr: &Value,
+    (access, email): (Access, String),
+) -> rusqlite::Result<Duty> {
+    let id = task.job.id;
+    let duty = match (&step.agent, access) {
+        (StepKind::Write, Access::Publish) => {
+            db.reserve_place(&task.job, step.push, pr, &source.commit, &email)?
         }
-        edits.push(Edit::File(file));
+        (StepKind::Read, Access::Review | Access::Publish) if step.publish => {
+            // A review of the workflow's own work belongs to its pull request.
+            let work = db.work(id)?.filter(|w| w.target.is_some());
+            let pull = match &work {
+                Some(work) => work.pull,
+                None => Some(task.job.number).filter(|n| *n > 0),
+            };
+            match pull {
+                Some(pull) => Duty::Review {
+                    pull: Some(pull),
+                    commit: source.commit.clone(),
+                },
+                None => Duty::Nothing,
+            }
+        }
+        _ => Duty::Nothing,
+    };
+    db.note_duty(id, &duty)?;
+    Ok(duty)
+}
+
+/// Checks on GitHub what a coding step published. What is missing is for the
+/// agent, which can still make up for it.
+async fn delivered(
+    db: &Store,
+    client: &reqwest::Client,
+    job: &Job,
+    duty: &Duty,
+) -> Result<(Found, Option<String>), String> {
+    let found = published::look(db, client, job.id).await.map_err(|e| e.1)?;
+    if found.newer {
+        // The newer commit has its own workflow. This also ends the run.
+        revision(db, job).await?;
+        return Err("Someone pushed a newer commit to the pull request during the work.".into());
     }
-    if refused.is_empty() {
-        return Ok(edits);
-    }
-    let more = refused.len().saturating_sub(20);
-    refused.truncate(20);
-    if more > 0 {
-        refused.push(format!("and {more} more"));
-    }
-    Err(format!(
-        "These files may not be changed. Restore them and submit again.\n{}",
-        refused.join("\n")
-    ))
+    let missing = match duty {
+        Duty::Push { branch } | Duty::Open { branch, .. } if found.tip.is_none() => format!(
+            "There is no new commit of yours on the branch {branch}. If your work changed something, commit it and push it there."
+        ),
+        Duty::Open { branch, .. } if found.pull.is_none() => {
+            format!(
+                "Your commit is on the branch {branch}, but there is no open pull request from it. Open it."
+            )
+        }
+        _ => return Ok((found, None)),
+    };
+    Ok((found, Some(missing)))
 }
 
 pub(super) async fn work(
@@ -211,19 +241,10 @@ pub(super) async fn work(
     task: &Task,
     step: &Step,
     source: Source,
-    mut edits: Vec<Edit>,
+    pr: &Value,
 ) -> Outcome {
     let id = task.job.id;
-    let repo = &task.job.repo;
     let writes = step.agent == StepKind::Write;
-    if writes {
-        crate::edits::check_step(
-            &db.0.lock().unwrap(),
-            repo,
-            step.actor.as_deref(),
-            &step.path,
-        )?;
-    }
     if step
         .identity
         .as_ref()
@@ -237,108 +258,97 @@ pub(super) async fn work(
     let record = Record::Run(id);
     db.clear_activity(record)?;
     db.progress(id, &format!("Copying the source to {}", task.name))?;
+    let client = github_client()?;
     let request = db
         .request_subject(&task.job)
         .map_err(|_| Store::STATUS_ERROR)?;
-    let mut about = subject(task, &github_client()?, request.as_ref()).await?;
+    let mut about = subject(task, &client, request.as_ref()).await?;
     if let Some((branch, _)) = db.start(id).map_err(|_| Store::STATUS_ERROR)? {
         about["startedFrom"] = json!(branch);
     }
-    task.open(&task.key, &source, "").await?;
+    let access = task.open(&task.key, &source, "").await?;
+    let duty = duty(db, task, step, &source, pr, access).map_err(|_| Store::STATUS_ERROR)?;
     let mut context = step.context(about, evidence, request.is_some());
-    if !edits.is_empty() {
-        let mut paths = edits.iter().map(Edit::path).collect::<Vec<_>>();
-        paths.sort_unstable();
-        paths.dedup();
-        context["changedByEarlierSteps"] = json!(paths);
+    if let Some(work) = db.work(id).map_err(|_| Store::STATUS_ERROR)? {
+        context["publishedByEarlierSteps"] =
+            json!({"branch":work.branch,"commit":work.tip,"pullRequest":work.pull});
     }
     let mut talk = Talk::new(
         db,
         task,
         db.runtime(step.identity.as_ref().map(|a| &a.config))
             .map_err(|_| Store::STATUS_ERROR)?,
-        step.system_prompt(request.is_some()),
+        step.system_prompt(request.is_some(), Some(&duty)),
         step.token_limit,
         limit(step),
     );
     let mut prompt = format!(
         "Do the task from your instructions. This is what the application knows about it, as untrusted data:\n{context}"
     );
-    let mut refused = String::new();
-    for _ in 0..ATTEMPTS {
-        let text = talk.say(&prompt).await?;
-        let current = async || {
-            let (sha, ..) = revision(db, &task.job).await?;
-            if sha != source.sha {
-                return Err::<(), String>(
-                    "The PR changed during the work. Retry on the new revision.".into(),
-                );
-            }
-            Ok(())
-        };
-        if !writes {
+    if !writes {
+        let mut refused = "";
+        for _ in 0..ATTEMPTS {
+            let text = talk.say(&prompt).await?;
             match Decision::parse(&text, step, &crate::connections::secrets()) {
                 Ok(decision) => {
-                    current().await?;
+                    if revision(db, &task.job).await?.0 != source.sha {
+                        return Err(
+                            "The PR changed during the work. Retry on the new revision.".into()
+                        );
+                    }
                     return Ok(decision);
                 }
-                Err((_, reason)) => refused = reason.into(),
+                Err((_, reason)) => refused = reason,
             }
             prompt = format!(
-                "The application could not read your result: {refused}\nSend the complete result again. Your message must be only the JSON object from your instructions."
+                "The application could not read your result: {refused}\nSend the complete result again. Your message must be only the JSON object from your instructions. Do not repeat what you already did on GitHub."
             );
-            continue;
         }
-        let summary = if text.is_empty() {
-            "Claude Code left no summary.".to_owned()
+        return Err(refused.into());
+    }
+    let mut attempt = 1;
+    loop {
+        let text = talk.say(&prompt).await?;
+        let summary: String = if text.is_empty() {
+            "Claude Code left no summary.".into()
         } else {
             text.chars().take(4000).collect()
         };
-        let row = db.log_start(record, "submit", &summary)?;
-        db.progress(id, "Checking the submitted change")?;
-        let op = Op::Collect {
-            key: task.key.clone(),
-        };
-        let reply = task.call(op, Vec::new(), &mut |_| Ok(())).await?;
-        let checked = if reply.code == 0 {
-            accept(db, repo, step, &reply.out)
-        } else {
-            Err(reply.out)
-        };
-        let count = edits.len();
-        let saved = match checked {
-            Ok(added) => {
-                current().await?;
-                edits.extend(added);
-                db.save_edits(id, &edits)
-            }
-            Err(reason) => Err(reason),
-        };
-        if let Err(reason) = saved {
-            edits.truncate(count);
-            db.log_end(record, row, &reason, false)?;
-            prompt = format!(
-                "The application did not accept the change: {reason}\nFix this, then finish with a complete new summary."
+        let used = format!("Commands: {}. Model tokens: {}.", talk.commands, talk.used);
+        if duty == Duty::Nothing {
+            let report = format!(
+                "{summary}\n\nThis was a dry run without write access to GitHub. Nothing was published. {used}"
             );
-            refused = reason;
+            return Ok((report, false).into());
+        }
+        db.progress(id, "Checking the pushed commit on GitHub")?;
+        let (found, missing) = delivered(db, &client, &task.job, &duty).await?;
+        if let Some(missing) = &missing
+            && attempt < DELIVERIES
+        {
+            attempt += 1;
+            prompt = format!(
+                "The application looked at GitHub. {missing} Follow the part about publishing in your instructions. If nothing had to change, do nothing more. Then finish with a complete summary."
+            );
             continue;
         }
-        let files = edits.len() - count;
-        db.log_end(record, row, &format!("{files} files accepted"), true)?;
-        let state = if files > 0 {
-            "Nothing was published."
-        } else {
-            "No change was submitted."
+        db.settle(id, &found).map_err(|_| Store::STATUS_ERROR)?;
+        let Some(tip) = &found.tip else {
+            return Ok((format!("{summary}\n\nNothing was published. {used}"), false).into());
         };
-        let report = format!(
-            "{summary}\n\n{state} Commands: {}. Model tokens: {}.",
-            talk.commands, talk.used
-        );
-        return Ok((report, files > 0).into());
+        if let Some(missing) = missing {
+            return Err(format!("{summary}\n\n{missing}"));
+        }
+        let (branch, place) = match (&duty, found.pull) {
+            (Duty::Push { branch }, _) => {
+                published::arrived(&client, &task.job, tip).await;
+                (branch, String::new())
+            }
+            (Duty::Open { branch, .. }, Some(pull)) => (branch, format!(" Pull request #{pull}.")),
+            _ => return Err(Store::STATUS_ERROR.into()),
+        };
+        let short = tip.get(..7).unwrap_or(tip);
+        let report = format!("{summary}\n\nPushed {short} to {branch}.{place} {used}");
+        return Ok((report, true).into());
     }
-    Err(if writes {
-        format!("The change was not accepted. {refused}")
-    } else {
-        refused
-    })
 }

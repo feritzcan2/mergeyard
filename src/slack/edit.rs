@@ -879,7 +879,7 @@ impl Retry {
             self.resend && state != "Blocked",
         )? {
             return Err(Problem::conflict(
-                "This request cannot be retried now. Its channel must accept requests, and the agent only continues requests that started after its replies were turned on. Work that followed an approval starts again only if it stopped and no draft PR was prepared.",
+                "This request cannot be retried now. Its channel must accept requests, and the agent only continues requests that started after its replies were turned on. Work that followed an approval starts again only if it stopped before a coding step pushed something.",
             ));
         }
         Ok(format!("request:{}", self.id))

@@ -44,16 +44,6 @@ test("Templates — start an agent, a saved step and a workflow, edit them and s
       await post("projects", { repo, excluded: [], revision: 0 }),
       204,
     );
-  assert.equal(
-    await post("projects/drafts", {
-      repo: "team/chat",
-      version: 0,
-      paths: [],
-      all: true,
-    }),
-    204,
-  );
-
   // Agents: a template fills the form, and the user edits it.
   await page.goto(api.origin + "/#/agents");
   await button("New agent").click();
@@ -66,7 +56,6 @@ test("Templates — start an agent, a saved step and a workflow, edit them and s
   await page.getByLabel(/^Template/).selectOption("Code reviewer");
   await field("Agent name").fill("Our reviewer");
   await page.locator("select[name=model]").selectOption("opus");
-  assert.equal(await page.getByLabel(/^Code access/).inputValue(), "none");
   await page.screenshot({ path: "target/templates-agent.png" });
   await button("Create agent").click();
   await page.getByRole("heading", { name: /^Our reviewer/ }).waitFor();
@@ -74,13 +63,6 @@ test("Templates — start an agent, a saved step and a workflow, edit them and s
   // Saved steps: a different template replaces the text.
   await button("New saved step").click();
   await page.getByLabel(/^Template/).selectOption("Fix the findings");
-  assert.equal(
-    await page
-      .getByLabel("Shared agent")
-      .locator("option", { hasText: "Our reviewer" })
-      .isDisabled(),
-    true,
-  );
   await page.getByLabel(/^Template/).selectOption("Dependency review");
   await field("Step name").fill("Check packages");
   await page.getByLabel("Shared agent").selectOption({ index: 1 });
@@ -143,7 +125,7 @@ test("Templates — start an agent, a saved step and a workflow, edit them and s
   );
   assert.deepEqual(state.runs, []);
 
-  // A Slack path follows the channel's approval and needs code access.
+  // A Slack path follows the channel's approval .
   execFileSync("sqlite3", [
     "-cmd",
     ".timeout 3000",
@@ -156,15 +138,8 @@ test("Templates — start an agent, a saved step and a workflow, edit them and s
   await page.screenshot({ path: "target/templates-slack-list.png" });
   await page.getByRole("button", { name: /^Build Slack requests/ }).click();
   const coder = page.getByLabel("Agent for Implement the request");
-  assert.equal(
-    await coder.locator("option", { hasText: "Our reviewer" }).isDisabled(),
-    true,
-  );
   await coder.selectOption({ label: "New agent · Software engineer…" });
   await page.locator("select[name=model]").selectOption("opus");
-  assert.equal(await page.getByLabel(/^Code access/).inputValue(), "none");
-  await page.getByText("Give it code access").waitFor();
-  await page.getByLabel(/^Code access/).selectOption("full");
   await button("Create agent").click();
   await page
     .getByLabel("Agent for Code review")

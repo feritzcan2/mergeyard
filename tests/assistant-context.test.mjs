@@ -136,7 +136,7 @@ test("P25 · three rounds read only requested application records, keep data unt
     "assistant_changes",
     "commands",
     "approvals",
-    "effects",
+    "published",
   ]) {
     assert.equal(api.sql("select count(*) from " + table), "0");
   }

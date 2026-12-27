@@ -96,7 +96,7 @@ pub(crate) const REQUESTS: &str =
     "SELECT json_object('id',r.id,'state',r.state,'channel',coalesce('#'||n.name,r.channel),
         'title',substr((SELECT body FROM request_messages WHERE request=r.id ORDER BY id LIMIT 1),1,300),
         'work',(SELECT state FROM request_work WHERE request=r.id),
-        'draftPullRequest',(SELECT max(remote) FROM proposals p WHERE p.repo=r.repo AND p.number=-r.id),
+        'draftPullRequest',(SELECT max(remote) FROM published p WHERE p.repo=r.repo AND p.number=-r.id),
         'problem',(SELECT detail FROM problems p WHERE p.repo=r.repo AND p.code='slack-request-'||r.id))
        FROM requests r LEFT JOIN slack_names n ON n.id=r.channel WHERE r.repo=?1 ORDER BY r.id DESC LIMIT 21 OFFSET ?2";
 

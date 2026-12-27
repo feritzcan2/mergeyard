@@ -38,7 +38,7 @@ export function githubService(
       {
         key: WRITE,
         label: "Publication token (optional)",
-        hint: "Separate token with write access to Pull requests, and to Contents for publishing drafts. The check confirms the account, not write access. Each project and workflow must also allow publishing.",
+        hint: "Separate token with write access to Contents and Pull requests. Agents of projects with publication on receive it and can use all that it allows. The check confirms the account, not write access.",
       },
     ],
     removals: [

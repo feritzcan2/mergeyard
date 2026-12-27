@@ -1039,7 +1039,7 @@ test("P24D · a clean workspace builds, revises and runs a conversation-defined 
   assert.equal(api.sql("select count(*) from first_trials"), "0");
   assert.equal(done.problems.length, 0);
   assert.deepEqual(writes, []);
-  assert.equal(api.sql("select count(*) from effects"), "0");
+  assert.equal(api.sql("select count(*) from published"), "0");
 
   await btn("Back to Runs").click();
   await btn("Workflow").click();
@@ -1143,7 +1143,7 @@ test("P24D · a clean workspace builds, revises and runs a conversation-defined 
   assert.equal(api.sql("select count(*) from approvals"), "3");
   assert.equal(api.sql("select count(*) from first_trials"), "0");
   assert.equal(all.problems.length, 0);
-  assert.equal(api.sql("select count(*) from effects"), "0");
+  assert.equal(api.sql("select count(*) from published"), "0");
   assert.deepEqual(writes, []);
 });
 

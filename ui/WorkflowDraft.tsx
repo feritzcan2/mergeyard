@@ -69,8 +69,7 @@ export function WorkflowDraft({ flow, version, repo, discuss }: Props) {
     if (
       step.agent === "wait" ||
       step.agent === "define" ||
-      step.agent === "notify" ||
-      step.agent === "proposal"
+      step.agent === "notify"
     )
       rows.push(["Next", destination(step.yes)]);
     else {
@@ -109,7 +108,6 @@ export function WorkflowDraft({ flow, version, repo, discuss }: Props) {
             : "No agent chosen"),
       ],
       ["Starts from", step.agent === "write" && startOf(step, reach)],
-      ["Only file", step.agent === "write" && step.path],
       [
         "Limits",
         step.agent === "write" &&

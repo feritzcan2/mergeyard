@@ -1,6 +1,6 @@
 import { useEffect, useMemo, useRef, type ReactNode } from "react";
 import type { Run, Snapshot } from "./app";
-import { Activity, Changes } from "./Changes";
+import { Activity } from "./Activity";
 import { Markdown } from "./Markdown";
 import { Branch, RunBrief, useBrief } from "./RunBrief";
 import { Mark, RunChain, mark, stateText, subject } from "./RunChain";
@@ -144,8 +144,7 @@ export function RunPage({
     send("runs/" + run.id + "/answer", { sha: run.sha, yes }, () => {});
 
   function rerun() {
-    if (!admin || run.agent === "proposal" || run.state === "Trial ready")
-      return null;
+    if (!admin || run.state === "Trial ready") return null;
     if (
       (run.automatic || run.manualOwner) &&
       run.agent !== "parallel" &&
@@ -245,11 +244,6 @@ export function RunPage({
     rerun(),
   ].filter(Boolean);
 
-  const decline = approval && run.agent === "proposal" && (
-    <button disabled={busy} onClick={() => answer(false)}>
-      {run.push ? "Decline change" : "Decline draft"}
-    </button>
-  );
   const facts: [string, ReactNode][] = [["Project", run.repo]];
   if (run.number)
     facts.push([run.number > 0 ? "Pull request" : "Request", target]);
@@ -272,7 +266,27 @@ export function RunPage({
         " · No publication" +
         (run.manualOwner ? "" : " · Started on another device"),
     ]);
-  if (run.delivery) facts.push(["Delivery", run.delivery]);
+  const github = "https://github.com/" + run.repo;
+  const link = (to: string, text: ReactNode) => (
+    <a href={github + to} target="_blank" rel="noreferrer">
+      {text}
+    </a>
+  );
+  if (run.pull)
+    facts.push(["Draft PR", link("/pull/" + run.pull, "#" + run.pull)]);
+  if (run.pushed)
+    facts.push([
+      "Pushed",
+      <>
+        {link("/commit/" + run.pushed, <code>{run.pushed.slice(0, 8)}</code>)}
+        {run.branch && (
+          <>
+            {" to "}
+            <code>{run.branch}</code>
+          </>
+        )}
+      </>,
+    ]);
 
   return (
     <section className="body runPage" ref={page}>
@@ -429,28 +443,6 @@ export function RunPage({
               active={run.state === "Preparing"}
             />
           )}
-          {admin &&
-          run.step &&
-          ["Done", "Trial ready", "Awaiting approval"].includes(run.state) ? (
-            <Changes
-              key={run.id}
-              id={run.id}
-              push={!!run.push}
-              approve={
-                run.agent === "proposal" && run.state === "Awaiting approval"
-                  ? () =>
-                      send(
-                        "runs/" + run.id + "/answer",
-                        { sha: run.sha, yes: true, proposal: true },
-                        () => {},
-                      )
-                  : undefined
-              }
-              decline={decline}
-            />
-          ) : (
-            decline && <div className="chDecide">{decline}</div>
-          )}
         </div>
 
         <div className="runRail">
@@ -467,7 +459,7 @@ export function RunPage({
                 cancel={cancel}
               />
             )}
-            {approval && run.agent !== "proposal" && (
+            {approval && (
               <section className="runDecide" aria-label="Approval">
                 <h2>Your answer is needed</h2>
                 <p>The workflow continues with the answer you give.</p>

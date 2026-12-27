@@ -1,6 +1,6 @@
 //! The server's side of a connected computer: pairing, its connection and the
 //! choice of a computer for a project.
-use super::{Event, LOCAL, NEXT, Op, Outgoing, PEERS, Peer};
+use super::{Event, LOCAL, NEXT, Op, Order, PEERS, Peer};
 use crate::{
     App,
     access::digest,
@@ -23,8 +23,8 @@ use serde_json::{Value, json};
 use std::{collections::HashMap, sync::atomic::Ordering, time::Duration};
 use tokio::sync::mpsc;
 
-/// The changes of earlier steps, or the changes that a step made.
-pub(super) const MAX_MESSAGE: usize = 128 * 1024 * 1024;
+/// One line of output, with every character escaped.
+pub(super) const MAX_MESSAGE: usize = 64 * 1024 * 1024;
 
 fn secret() -> String {
     uuid::Uuid::new_v4().simple().to_string()
@@ -175,7 +175,7 @@ fn seen(db: &Store, id: &str, info: Option<&str>) {
 }
 async fn serve(db: Store, id: String, socket: WebSocket) {
     let connection = NEXT.fetch_add(1, Ordering::Relaxed);
-    let (orders, mut queue) = mpsc::unbounded_channel::<Outgoing>();
+    let (orders, mut queue) = mpsc::unbounded_channel::<Order>();
     // A new connection replaces an old one. Dropping it ends its calls.
     PEERS.lock().unwrap().insert(
         id.clone(),
@@ -188,7 +188,7 @@ async fn serve(db: Store, id: String, socket: WebSocket) {
     seen(&db, &id, None);
     let (checked, computer) = (db.clone(), id.clone());
     tokio::spawn(async move {
-        if let Ok(reply) = super::call(&computer, Op::Check, Vec::new(), &mut |_| Ok(())).await {
+        if let Ok(reply) = super::call(&computer, Op::Check, &mut |_| Ok(())).await {
             seen(&checked, &computer, Some(&reply.out));
         }
     });
@@ -198,12 +198,9 @@ async fn serve(db: Store, id: String, socket: WebSocket) {
         tokio::select! {
             order = queue.recv() => {
                 // The peer was replaced or removed.
-                let Some(Outgoing { order, body }) = order else { break };
+                let Some(order) = order else { break };
                 let Ok(text) = serde_json::to_string(&order) else { break };
                 if out.send(Message::text(text)).await.is_err() {
-                    break;
-                }
-                if !body.is_empty() && out.send(Message::binary(body)).await.is_err() {
                     break;
                 }
             }

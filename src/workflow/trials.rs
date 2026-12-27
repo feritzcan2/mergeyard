@@ -1,5 +1,5 @@
 //! An approved Assistant plan covers read-only results for that exact version.
-//! Other automated steps retain their first-result gate before routing or publication.
+//! Other automated steps retain their first-result gate before the workflow goes on.
 //! Manual trials are never eligible for promotion.
 use super::{Answer, Flow, Step, StepKind, record_answer};
 use crate::{Access, App, store::Job};
@@ -25,26 +25,14 @@ pub(crate) fn digest(tx: &Transaction<'_>, repo: &str, s: &Step, flow: &Flow) ->
         identity.name.clear();
         identity.version = 0;
     }
-    let scope = if s.agent == StepKind::Write {
-        tx.query_row("SELECT paths FROM draft_policy WHERE repo=?", [repo], |r| {
-            r.get::<_, Option<String>>(0)
-        })
-        .optional()?
-        .flatten()
-    } else {
-        None
-    };
-    let publishing = (s.agent == StepKind::Notify || s.publish)
+    let publishing = (matches!(s.agent, StepKind::Notify | StepKind::Write) || s.publish)
         && tx.query_row("SELECT publish FROM projects WHERE repo=?", [repo], |r| {
             r.get::<_, bool>(0)
         })?;
     let prompt =
         matches!(s.agent, StepKind::Read | StepKind::Write).then(|| super::prompt::version(s));
     // Keep existing proofs for steps whose input contract did not change.
-    let mut settings = json!([definition, scope, publishing, prompt]);
-    if s.agent == StepKind::Write && crate::projects::allows_automation(tx, repo)? {
-        settings.as_array_mut().unwrap().push(json!("automation"));
-    }
+    let mut settings = json!([definition, null, publishing, prompt]);
     // A step for Slack requests reads a definition instead of a pull request.
     if prompt.is_some() && flow.serves_requests(&s.id) {
         settings.as_array_mut().unwrap().push(json!("request"));
@@ -53,30 +41,34 @@ pub(crate) fn digest(tx: &Transaction<'_>, repo: &str, s: &Step, flow: &Flow) ->
     if !schemas.is_empty() {
         settings.as_array_mut().unwrap().push(json!(schemas));
     }
-    Ok(crate::edits::fingerprint(&settings.to_string()))
+    Ok(crate::changes::fingerprint(&settings.to_string()))
 }
 
-// The preview and dispatch must classify effects identically. Publishing can
-// be enabled later without editing the graph, so check the live permission
-// again for each bound run. This grant never creates a reusable trial digest.
-pub(crate) fn requires_trial(step: &Step, reviewed: bool, publishing: bool) -> bool {
+// The preview and dispatch must classify effects identically. An agent that
+// may write to GitHub does so before anyone sees its first result. The gate
+// only decides whether the workflow goes on from there. A report for a Slack
+// thread is different, because the server posts it after the acceptance. This
+// grant never creates a reusable trial digest.
+pub(crate) fn requires_trial(step: &Step, reviewed: bool, thread: bool) -> bool {
     match step.agent {
-        StepKind::Read => !reviewed || (step.publish && publishing),
-        StepKind::Condition | StepKind::Deployment | StepKind::Newrelic => !reviewed,
+        StepKind::Read if step.publish && thread => true,
+        StepKind::Read | StepKind::Condition | StepKind::Deployment | StepKind::Newrelic => {
+            !reviewed
+        }
         StepKind::Write | StepKind::Dotnet | StepKind::Command | StepKind::Notify => true,
         // Human decisions already have a gate. Timers and forks have no decision.
         StepKind::Approval
-        | StepKind::Proposal
         | StepKind::Wait
         | StepKind::Parallel
-        | StepKind::Define => false,
+        | StepKind::Define
+        | StepKind::Proposal => false,
     }
 }
 
 pub(super) fn register(tx: &Transaction<'_>, id: i64, step: &Step, flow: &Flow) -> Result<()> {
-    let Some((repo, reviewed, publishing)) = tx
+    let Some((repo, reviewed, thread)) = tx
         .query_row(
-            "SELECT r.repo,v.version IS NOT NULL,a.publish FROM runs r
+            "SELECT r.repo,v.version IS NOT NULL,a.publish AND r.number<0 FROM runs r
              JOIN automatic a ON a.run=r.id JOIN bindings b ON b.run=r.id
              LEFT JOIN reviewed_flows v ON v.repo=r.repo AND v.version=b.workflow
              WHERE r.id=?",
@@ -93,7 +85,7 @@ pub(super) fn register(tx: &Transaction<'_>, id: i64, step: &Step, flow: &Flow) 
     else {
         return Ok(());
     };
-    if !requires_trial(step, reviewed, publishing) {
+    if !requires_trial(step, reviewed, thread) {
         return Ok(());
     }
     let key = digest(tx, &repo, step, flow)?;
@@ -107,7 +99,6 @@ pub(crate) fn release(tx: &Transaction<'_>, job: &Job, answer: bool) -> Result<(
     if job.request().is_some() {
         return crate::slack::progress::publish(tx, job);
     }
-    tx.execute("INSERT INTO effects(run,marker,state) SELECT run,?,'Pending' FROM automatic WHERE run=? AND publish",params![format!("<!-- mergeyard:{} -->",uuid::Uuid::new_v4()),job.id])?;
     Ok(())
 }
 // A matching result may already have been accepted while this job was
@@ -142,22 +133,6 @@ pub(super) fn promote(tx: &Transaction<'_>, job: &Job, device: &str, pr: &Value)
         return obsolete(
             "Step settings or project permissions changed. This first result is no longer valid.",
         );
-    }
-    if let Some(body) = tx
-        .query_row("SELECT body FROM drafts WHERE run=?", [job.id], |r| {
-            r.get::<_, String>(0)
-        })
-        .optional()?
-    {
-        let drafts: Vec<crate::edits::Edit> =
-            serde_json::from_str(&body).map_err(|_| rusqlite::Error::InvalidQuery)?;
-        for edit in drafts {
-            if let Err(reason) =
-                crate::edits::check_access(tx, &job.repo, edit.actor(), edit.path())
-            {
-                return obsolete(reason);
-            }
-        }
     }
     let sending = step.agent == StepKind::Notify
         && tx.query_row(
@@ -222,7 +197,6 @@ pub async fn accept(
         id,
         &actor.device,
         Answer {
-            proposal: false,
             sha: request.sha,
             yes: true,
         },

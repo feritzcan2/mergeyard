@@ -36,12 +36,12 @@ pub(crate) fn add(
     )?;
     Ok(())
 }
-/// A step that publishes its review has no pull request to comment on yet.
+/// Without a pull request to comment on, a review goes to the thread.
 pub(crate) fn publish(tx: &rusqlite::Transaction<'_>, job: &Job) -> Db<()> {
     let report = tx
         .query_row(
             "SELECT i.label,r.result FROM automatic a JOIN runs r ON r.id=a.run JOIN step_info i ON i.run_id=r.id
-             WHERE a.run=? AND a.publish AND i.agent='read'",
+             WHERE a.run=? AND a.publish AND i.agent='read' AND NOT EXISTS(SELECT 1 FROM published p WHERE p.number=r.number AND p.remote IS NOT NULL)",
             [job.id],
             |r| Ok((r.get::<_, String>(0)?, r.get::<_, String>(1)?)),
         )
@@ -72,7 +72,6 @@ impl Event {
         let Self { label, repo, .. } = self;
         match self.kind.as_str() {
             "approval" => self.result.clone(),
-            "ready" => format!("“{label}”: The change is ready and tested. An administrator reviews it in MergeYard before the draft PR opens."),
             "trial" => format!("“{label}” has its first result. An administrator reviews it in MergeYard before the work goes on."),
             "problem" => format!("“{label}” needs attention. An administrator can see the reason in MergeYard."),
             "skipped" => format!("“{label}” was skipped. {}", self.result),
@@ -91,19 +90,18 @@ fn events(db: &rusqlite::Connection) -> Db<Vec<Event>> {
     db.prepare_cached(
         "SELECT * FROM (SELECT r.id,r.repo,-r.number,i.label,coalesce(r.result,''),p.remote,CASE
            WHEN r.state='Awaiting approval' AND i.agent='approval' THEN 'approval'
-           WHEN r.state='Awaiting approval' AND i.agent='proposal' AND NOT coalesce(c.auto_publish,0) THEN 'ready'
            WHEN r.state='Trial ready' THEN 'trial'
            WHEN r.state IN ('Blocked','Interrupted') THEN 'problem'
            WHEN r.state='Skipped' THEN 'skipped'
-           WHEN r.state='Done' AND p.remote IS NOT NULL THEN 'pull'
+           WHEN r.state='Done' AND p.remote IS NOT NULL AND NOT EXISTS(SELECT 1 FROM request_notes WHERE request=-r.number AND kind='pull') THEN 'pull'
            WHEN r.state IN ('Superseded','Cancelled') AND r.id=(SELECT max(id) FROM runs WHERE number=r.number) THEN 'stopped'
-           WHEN r.state='Done' AND i.agent NOT IN ('notify','proposal') AND b.answer IS NOT NULL
+           WHEN r.state='Done' AND i.agent<>'notify' AND b.answer IS NOT NULL
              AND NOT EXISTS(SELECT 1 FROM bindings WHERE parent=r.id)
              AND NOT EXISTS(SELECT 1 FROM parallel_branches WHERE fork=r.id OR tip=r.id)
              THEN CASE WHEN b.answer THEN 'end' ELSE 'refused' END
            END AS kind
          FROM runs r JOIN bindings b ON b.run=r.id JOIN step_info i ON i.run_id=r.id
-           LEFT JOIN proposals p ON p.run=r.id LEFT JOIN code_policy c ON c.repo=r.repo
+           LEFT JOIN published p ON p.run=r.id
          WHERE r.number<0 AND r.updated>unixepoch()-172800) AS e
          WHERE kind IS NOT NULL AND NOT EXISTS(SELECT 1 FROM request_notes n WHERE n.run=e.id AND n.kind=e.kind)
          ORDER BY id LIMIT 20",
@@ -154,7 +152,7 @@ fn next(db: &Store, team: &str) -> Db<Option<Note>> {
     let conn = db.0.lock().unwrap();
     // A decision in the app can overtake its question in Slack.
     conn.execute(
-        "UPDATE request_notes SET delivery='Dropped' WHERE delivery='Pending' AND kind IN ('approval','ready','trial')
+        "UPDATE request_notes SET delivery='Dropped' WHERE delivery='Pending' AND kind IN ('approval','trial')
            AND NOT EXISTS(SELECT 1 FROM runs WHERE id=run AND state IN ('Awaiting approval','Trial ready'))",
         [],
     )?;

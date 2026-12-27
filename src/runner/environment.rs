@@ -129,7 +129,7 @@ pub(super) async fn prepare(db: &Store, task: &Task, source: Source) -> Outcome 
         let op = Op::Script {
             key: task.key.clone(),
         };
-        problem = match task.call(op, Vec::new(), &mut |_| Ok(())).await? {
+        problem = match task.call(op, &mut |_| Ok(())).await? {
             reply if reply.code != 0 => reply.out,
             reply if reply.out.is_empty() => {
                 "$MERGEYARD_JOB/environment/test.sh is missing or empty.".into()

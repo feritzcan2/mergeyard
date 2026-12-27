@@ -264,40 +264,6 @@
 .wfMap .line-way[data-route="no"] {
   --way: #a76a65;
 }
-/* A push starts the line again from its trigger, outside the graph. */
-.wfMap .line-way[data-route="push"] {
-  --word: 104px;
-}
-.wfMap .line-way[data-route="push"]::before {
-  border-bottom-style: dashed;
-}
-.wfMap .line-way[data-route="push"] > .line-word {
-  text-transform: none;
-}
-.wfMap .line.returns {
-  position: relative;
-  padding-bottom: 58px;
-}
-.wfMap .line-back {
-  position: absolute;
-  inset: 0;
-  pointer-events: none;
-}
-.wfMap .line-back svg {
-  width: 100%;
-  height: 100%;
-  fill: none;
-  stroke: var(--taken);
-}
-.wfMap .line-back span {
-  position: absolute;
-  padding: 0 7px;
-  background: var(--ground);
-  font-size: 12px;
-  line-height: 20px;
-  color: var(--dim);
-  white-space: nowrap;
-}
 .wfMap .line-way + .line-way {
   --above: 20px;
 }

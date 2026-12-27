@@ -250,10 +250,7 @@ impl<'a> Talk<'a> {
             key: self.task.key.clone(),
             turn,
         };
-        let reply = self
-            .task
-            .call(op, Vec::new(), &mut |line| log.line(line))
-            .await?;
+        let reply = self.task.call(op, &mut |line| log.line(line)).await?;
         self.commands = log.commands;
         if log.result.is_none() && reply.code == folder::TIMEOUT {
             return Err(OUT_OF_TIME.into());

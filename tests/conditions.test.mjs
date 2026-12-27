@@ -25,7 +25,6 @@ const held = async (api, name, answer) => {
   assert.equal(r.step, name);
   assert.equal(r.trialAnswer, answer);
   assert.equal(r.answer, null);
-  assert.equal(r.delivery, null);
   return r;
 };
 

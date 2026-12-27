@@ -1,7 +1,6 @@
 import test from "node:test";
 import assert from "node:assert/strict";
 import { execFileSync } from "node:child_process";
-import { createHash } from "node:crypto";
 import { existsSync, statSync } from "node:fs";
 import { setTimeout as delay } from "node:timers/promises";
 import { server } from "./fixture.mjs";
@@ -169,225 +168,34 @@ test("GitHub App — a device that lost its access cannot finish the creation", 
   assert(!existsSync(api.options.env.MERGEYARD_HOME + "/" + APP + ".secret"));
 });
 
-const sha = "a".repeat(40),
-  root = "b".repeat(40),
-  blob = "c".repeat(40),
-  tip = "d".repeat(40);
-const pull = (repo, head = sha) => ({
-  number: 7,
-  title: "Prices",
-  state: "open",
-  draft: false,
-  changed_files: 1,
-  user: { login: "dev" },
-  head: { ref: "feature/x", sha: head, repo: { full_name: repo } },
-  base: { ref: "main", sha: "base", repo: { default_branch: "main" } },
-});
-/** One repository whose pull request can receive a commit and a review. */
-function repository(repo) {
-  const state = { head: sha, reviews: [], lose: false };
-  const route = ({ method, path, url, body }) => {
-    const part = decodeURIComponent(path.replace("/repos/" + repo, ""));
-    const data = (data) => ({ data });
-    if (part === "/pulls/7") return data(pull(repo, state.head));
-    if (part === "/pulls")
-      return data(url.includes("state=open") ? [pull(repo, state.head)] : []);
-    if (part === "/git/commits/" + sha) return data({ tree: { sha: root } });
-    if (part === "/git/trees/" + root)
-      return data({
-        tree: [
-          { type: "blob", mode: "100644", path: "Index.cs", sha: blob },
-          { type: "tree", mode: "040000", path: ".github", sha: root },
-        ],
-      });
-    if (part === "/git/blobs/" + blob)
-      return data({ content: Buffer.from("old").toString("base64") });
-    if (part === "/git/trees") return data({ sha: root });
-    if (part === "/git/commits") return data({ sha: tip });
-    if (part === "/git/ref/heads/feature/x")
-      return data({ object: { type: "commit", sha: state.head } });
-    if (part === "/git/refs/heads/feature/x" && method === "PATCH") {
-      state.head = body.sha;
-      return data({ object: { sha: body.sha } });
-    }
-    if (part === "/pulls/7/reviews") {
-      if (method === "GET") return data(state.reviews);
-      state.reviews.push({ ...body, id: 5, user: { id: 9001 } });
-      return state.lose ? { status: 500 } : data({ id: 5 });
-    }
-  };
-  return { state, route };
-}
-const hash = (s) => createHash("sha256").update(s).digest("hex");
-const flow = {
-  entry: "r",
-  steps: [
-    { id: "r", name: "Review", agent: "command", instructions: "x", no: "w" },
-    { id: "w", name: "Fix", agent: "write", instructions: "Fix", yes: "t" },
-    { id: "t", name: "Test", agent: "command", instructions: "t", yes: "p" },
-    { id: "p", name: "Deliver", agent: "proposal", pushToBranch: true },
-  ],
-};
-/** A tested change that waits to be pushed. */
-const change = (repo, path = "Index.cs") => {
-  const draft = JSON.stringify([
-    { path, before: "old", after: "new", source: hash("old") },
-  ]);
-  return `BEGIN;
-    INSERT INTO projects VALUES('${repo}',1);
-    UPDATE draft_policy SET paths=NULL WHERE repo='${repo}';
-    INSERT INTO code_policy(repo,automation) VALUES('${repo}',1);
-    INSERT INTO workflows VALUES('${repo}',1,'${JSON.stringify(flow)}');
-    INSERT INTO seen VALUES('${repo}',7,'${sha}');
-    INSERT INTO push_policy VALUES('${repo}',2);
-    INSERT INTO policies(repo,enabled,seeded) VALUES('${repo}',1,1);
-    INSERT INTO runs(id,repo,number,request,sha,state,result) VALUES
-      (4,'${repo}',7,'deliver','${sha}','Awaiting approval','Tests passed. Waiting');
-    INSERT INTO automatic VALUES(4,'base',1,0);
-    INSERT INTO drafts VALUES(4,'${draft}');
-    INSERT INTO bindings(run,workflow,parent,step) VALUES(4,1,NULL,'p');
-    COMMIT;`;
-};
 const tokens = { [READ]: "person-read", [WRITE]: "person-write" };
 
-test("GitHub App — it reads and pushes with its own tokens, limited to the repository and the task", async (t) => {
-  const { state, route } = repository("org/repo");
-  const github = await appGithub(t, route);
-  const { api, sql, wait } = await start(t, github, tokens);
-  saveApp(api);
-  sql(change("org/repo"));
-  await wait(() => sql("select state from runs where id=4") === "Done", "push");
-  assert.equal(state.head, tip);
-  const used = github.calls.filter((c) =>
-    c.path.startsWith("/repos/org/repo/"),
-  );
-  assert(!used.some((c) => c.token?.startsWith("person")));
-  const writes = used.filter((c) => c.method !== "GET");
-  assert.deepEqual(
-    writes.map((c) => c.method),
-    ["POST", "POST", "PATCH"],
-  );
-  for (const { token } of writes)
-    assert.deepEqual(github.tokens.get(token), {
-      repositories: ["repo"],
-      permissions: {
-        metadata: "read",
-        contents: "write",
-        pull_requests: "write",
-      },
-    });
-  const polled = used.find((c) => c.path === "/repos/org/repo/pulls");
-  assert.deepEqual(github.tokens.get(polled.token), {
-    repositories: ["repo"],
-    permissions: {
-      metadata: "read",
-      contents: "read",
-      pull_requests: "read",
-      deployments: "read",
-    },
-  });
-  // Tokens are used again instead of asking for one per request.
-  assert.equal(github.tokens.size, 2);
-});
-
-test("GitHub App — a repository without it uses the saved tokens", async (t) => {
-  const { state, route } = repository("other/repo");
-  const github = await appGithub(t, route);
-  const { api, sql, wait } = await start(t, github, tokens);
-  saveApp(api);
-  sql(change("other/repo"));
-  await wait(() => sql("select state from runs where id=4") === "Done", "push");
-  assert.equal(state.head, tip);
-  const used = github.calls.filter(
-    (c) =>
-      c.path.startsWith("/repos/other/repo/") &&
-      !c.path.endsWith("/installation"),
-  );
-  assert.deepEqual([...new Set(used.map((c) => c.token))].sort(), [
-    "person-read",
-    "person-write",
-  ]);
-  assert.equal(github.tokens.size, 0);
-});
-
 test("GitHub App — a suspended or damaged app stops the work instead of using a person's token", async (t) => {
-  const { state, route } = repository("org/repo");
-  const github = await appGithub(t, route);
+  const github = await appGithub(t, ({ path }) =>
+    path.endsWith("/pulls") ? { data: [] } : undefined,
+  );
   const { api, sql, get, snapshot } = await start(t, github, tokens);
-  const pulls = () => get("projects/org/repo/pulls");
+  const pulls = async () => (await get("projects/org/repo/pulls"))[0];
+  sql("INSERT INTO projects VALUES('org/repo',1)");
   saveApp(api);
   github.suspended = true;
-  sql(change("org/repo"));
-  await delay(1500);
-  assert.equal(sql("select state from runs where id=4"), "Awaiting approval");
+  assert.equal(await pulls(), 502);
   saveApp(api, { key: "damaged" });
-  assert.equal((await pulls())[0], 502);
+  assert.equal(await pulls(), 502);
   saveApp(api, { id: "damaged" });
   assert.deepEqual((await snapshot()).githubApp, { unreadable: true });
-  assert.equal((await pulls())[0], 502);
-  assert.equal(state.head, sha);
+  assert.equal(await pulls(), 502);
   assert(!github.calls.some((c) => c.token?.startsWith("person")));
 });
 
-test("GitHub App — workflow files need a permission of their own", async (t) => {
-  const { state, route } = repository("org/repo");
-  const github = await appGithub(t, route);
-  const { api, sql, wait, post } = await start(t, github);
-  saveApp(api);
-  sql(change("org/repo", ".github/workflows/ci.yml"));
-  await wait(
-    () => sql("select state from runs where id=4") === "Blocked",
-    "blocked",
+test("GitHub App — a token that GitHub ended early is replaced", async (t) => {
+  const github = await appGithub(t, ({ path }) =>
+    path.endsWith("/pulls") ? { data: [] } : undefined,
   );
-  assert.match(
-    sql("select result from runs where id=4"),
-    /may not change workflow files.*sent no writes/,
-  );
-  assert.equal(state.head, sha);
-  assert(!github.calls.some((c) => c.path.startsWith("/repos/") && c.body));
-
-  // The owner grants it on GitHub. A check looks at the installation again.
-  github.permissions = { ...github.permissions, workflows: "write" };
-  await post("connections/check", { service: "github", values: {} });
-  assert.equal((await post("runs/4/decision", { decision: "lookup" }))[0], 204);
-  await wait(
-    () => sql("select state from runs where id=4") !== "Publishing",
-    "lookup",
-  );
-  assert.equal(
-    (await post("runs/4/decision", { decision: "retry-proposal" }))[0],
-    204,
-  );
-  await wait(
-    () => [...github.tokens.values()].some((v) => v.permissions?.workflows),
-    "token with the new permission",
-  );
-});
-
-test("GitHub App — a review is published as its bot and found again after a lost answer", async (t) => {
-  const { state, route } = repository("org/repo");
-  const github = await appGithub(t, route);
-  const { api, sql, wait, get } = await start(t, github);
-  saveApp(api);
-  state.lose = true;
-  sql(`BEGIN;
-    INSERT INTO projects VALUES('org/repo',1);
-    INSERT INTO workflows VALUES('org/repo',1,'${JSON.stringify(flow)}');
-    INSERT INTO seen VALUES('org/repo',7,'${sha}');
-    INSERT INTO policies(repo,enabled,seeded) VALUES('org/repo',1,1);
-    INSERT INTO runs(id,repo,number,request,sha,state,result) VALUES
-      (4,'org/repo',7,'review','${sha}','Done','Looks good');
-    INSERT INTO automatic VALUES(4,'base',1,1);
-    INSERT INTO effects(run,marker,state) VALUES(4,'<!-- mark -->','Pending');
-    COMMIT;`);
-  const effect = () => sql("select state from effects where run=4");
-  await wait(() => effect() === "Published", "review");
-  assert.equal(sql("select actor from senders where run=4"), "9001");
-  assert.equal(state.reviews.length, 1);
-  assert(!github.calls.some((c) => c.path === "/user"));
-
-  // GitHub can end a token early. The next request asks for a new one.
+  const { api, sql, get } = await start(t, github, tokens);
   const pulls = async () => (await get("projects/org/repo/pulls"))[0];
+  sql("INSERT INTO projects VALUES('org/repo',1)");
+  saveApp(api);
   assert.equal(await pulls(), 200);
   github.tokens.clear();
   await pulls();

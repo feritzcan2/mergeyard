@@ -38,7 +38,7 @@ test("P21D · effect preview, version guard, atomic update, undo and device bind
       flow: { entry: step.id, steps: [step] },
     });
   };
-  const id = await addAgent(api, cookie, ["src/"]);
+  const id = await addAgent(api, cookie);
   const step = {
     id: "check",
     agent: "read",
@@ -62,7 +62,6 @@ test("P21D · effect preview, version guard, atomic update, undo and device bind
     agent: {
       model: "fixture",
       expertise: "Look closely.",
-      draftPaths: ["src/", "tests/"],
     },
   };
   const { kind, ...direct } = change;
@@ -80,7 +79,6 @@ test("P21D · effect preview, version guard, atomic update, undo and device bind
       trials: ["Second team"],
     },
   ]);
-  assert.match(p.impact.warnings.join(" "), /tests\//);
   assert.deepEqual(p.impact.profiles, ["Checklist"]);
   const snap = await snapshot();
   assert.equal(snap.cursor, before.cursor);
@@ -89,7 +87,6 @@ test("P21D · effect preview, version guard, atomic update, undo and device bind
   const apply = (id, status = 204, token = cookie) =>
     call("changes/apply", { id, acknowledge: true }, status, token);
   await apply(p.id, 409, admin2);
-  await call("changes/apply", { id: p.id }, 400);
   await call(
     "changes/apply",
     { id: p.id, repo: "org/b", acknowledge: true },
@@ -140,7 +137,6 @@ test("P21D · effect preview, version guard, atomic update, undo and device bind
     200,
   );
   assert.equal(redo.change.name, "Developer");
-  await call("changes/apply", { id: redo.id }, 400);
   await apply(redo.id);
   assert.equal((await snapshot()).agents[0].name, "Developer");
   const profile = {
@@ -223,7 +219,7 @@ test("P21D · a run starting after preview keeps its settings without invalidati
       id: actor,
       version: 1,
       name: "Team",
-      agent: { model: "fixture", expertise: "Investigate.", draftPaths: [] },
+      agent: { model: "fixture", expertise: "Investigate." },
     }),
   });
   const { id, impact } = await response.json();

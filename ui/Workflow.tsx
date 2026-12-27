@@ -1,5 +1,4 @@
-import { draftPaths, type ProjectAccess } from "./DraftPolicy";
-import { canDraft, config, describeAccess, type AgentRow } from "./Agents";
+import { config, type AgentRow } from "./Agents";
 import { describeAgentModel, type AgentModel } from "./model";
 import { useMemo, useState, type ReactNode } from "react";
 import { settledAt, type Lane } from "./RequestLane";
@@ -35,7 +34,6 @@ export type Step = {
     | "command"
     | "write"
     | "notify"
-    | "proposal"
     | "deployment"
     | "newrelic"
     | "define";
@@ -73,7 +71,6 @@ export type Step = {
     account: number;
     region: string;
   };
-  path?: string;
   timeLimit?: number;
   tokenLimit?: number;
   startFrom?: string;
@@ -97,9 +94,10 @@ export type Graph = {
 };
 type Props = {
   agents: AgentRow[];
-  project: ProjectAccess & {
+  project: {
     repo: string;
     enabled: number;
+    publish: number;
     workflow: number;
     graph: string | null;
   };
@@ -124,7 +122,6 @@ export const kinds: Record<Step["agent"], string> = {
   deployment: "Check · GitHub deployment",
   newrelic: "Check · New Relic",
   notify: "Notification · Slack DM to PR author",
-  proposal: "Action · Open draft PR",
   define: "Slack request · Agent defines the work",
 };
 /** The triggers whose runs can reach a step. */
@@ -163,7 +160,7 @@ export const kindOf = (
   { pulls, requests, gate }: Serves = { pulls: true, requests: false },
 ) =>
   step.pushToBranch
-    ? "Action · Push to PR branch"
+    ? "Coding agent · Push to the PR"
     : gate
       ? "Human approval · In Slack"
       : step.agent === "read" && !pulls
@@ -277,36 +274,16 @@ export function Workflow({
     } catch {}
     return { entry: "", steps: [] };
   }, [p.graph]);
-  const allowed = draftPaths(p);
   const named = (id: string | null | undefined) =>
     graph.steps.find((x) => x.id === id);
   const agentOf = (step: Step) => agents.find((a) => a.id === step.actor);
   function denied(step: Step) {
     if ((step.agent === "read" || step.agent === "write") && !step.actor)
       return "No agent is chosen for this AI step.";
-    if (step.agent !== "write") return "";
-    const path = step.path ?? "";
-    if (
-      allowed &&
-      !(path ? allowed.some((dir) => path.startsWith(dir)) : allowed.length)
-    )
-      return path
-        ? "Project draft access excludes this file."
-        : "Project draft access is read only.";
-    const actor = agentOf(step);
-    const own = actor && config(actor);
-    if (!own || !canDraft(own)) return "This agent is read only.";
-    if (
-      path &&
-      !own.fullRepository &&
-      !own.draftPaths.some((dir) => path.startsWith(dir))
-    )
-      return "The agent cannot change files in this directory.";
     return "";
   }
   /** What the step may read, run or publish, in plain sentences. */
   function access(step: Step): string[] {
-    const actor = agentOf(step);
     const { pulls, requests } = serves(graph, step.id);
     if (settledAt(graph, step.id) === "gate")
       return ["Decided in Slack, under the definition."];
@@ -317,34 +294,24 @@ export function Workflow({
         if (requests)
           return [
             (pulls ? "Reads the pull request diff, or the" : "Reads the") +
-              " definition of a Slack request and the change made for it. Runs no commands and changes no files.",
+              " definition of a Slack request and the change made for it. Its file changes are thrown away.",
             step.publish
-              ? "May post its report" +
-                (pulls ? " on the PR or" : "") +
-                " in the request’s thread when project publication is on."
+              ? "Posts its report on the pull request, or in the request’s thread while there is none, when project publication is on."
               : "Posts nothing.",
           ];
         return [
           "Runs Claude Code on the project’s computer in its own copy of the code. It can run commands there. Its file changes are thrown away.",
           step.publish
-            ? "May post a PR comment when project publication is on."
+            ? "Posts its review on the pull request itself when project publication is on."
             : "Cannot post PR comments.",
         ];
       case "write":
         return [
           "Works on its own copy of the code on the project’s computer, with that user’s rights. It can run any command and use the network.",
-          step.path
-            ? "Can submit changes to " + step.path + " only."
-            : "Can submit changes to every file that the project and the agent allow.",
-          "Runs Claude Code with all its tools. MergeYard collects the changes. This step pushes nothing.",
-          "Project draft access: " +
-            (allowed === null
-              ? "all files"
-              : allowed.length
-                ? allowed.join(", ")
-                : "read only") +
-            ".",
-          "Agent: " + (actor ? describeAccess(config(actor)) : "none") + ".",
+          !requests && step.pushToBranch
+            ? "Commits and pushes to the pull request’s own branch by itself when project publication is on. One pull request receives at most 3 fixes."
+            : "Commits, pushes a branch and opens a draft PR by itself when project publication is on. Later coding steps go on with the same PR.",
+          "With publication off this is a dry run, and nothing reaches GitHub. The rules of the repository, such as branch protection, apply to the agent.",
         ];
       case "command":
       case "dotnet":
@@ -373,21 +340,6 @@ export function Workflow({
               ? (pulls ? ", or writes" : "") + " in the request’s Slack thread"
               : "") +
             " when project publication is on.",
-        ];
-      case "proposal":
-        if (step.pushToBranch)
-          return [
-            !p.branchPush
-              ? "This project does not allow pushes to pull request branches yet. Change it under Draft access in Projects."
-              : p.branchPush === 2
-                ? "Adds a commit to the pull request branch without approval once the tests pass. Publication must be on."
-                : "Adds a commit to the pull request branch after an administrator approves the change. Publication must be on.",
-            "Never forces a push and never writes to forks or the default branch. The new commit starts this workflow again. One pull request receives at most 3 fixes.",
-          ];
-        return [
-          p.autoPublish
-            ? "Opens a draft PR without approval once the tests pass. Publication must be on."
-            : "Opens a draft PR after an administrator approves the changes. Publication must be on.",
         ];
       case "deployment":
         return ["Reads deployment status from GitHub for the exact commit."];
@@ -430,10 +382,6 @@ export function Workflow({
               : "Not chosen"),
       ],
       ["Starts from", step.agent === "write" && startOf(step, reach)],
-      [
-        "Only file",
-        step.agent === "write" && step.path && <code>{step.path}</code>,
-      ],
       [
         "Limits",
         step.agent === "write" &&
@@ -534,7 +482,7 @@ export function Workflow({
         </dl>
         {(step.agent === "read" || step.agent === "write") && !problem && (
           <PromptPreview
-            key={JSON.stringify([step, p.draftVersion, actor?.version])}
+            key={JSON.stringify([step, p.publish, actor?.version])}
             step={step}
             repo={p.repo}
           />
@@ -626,7 +574,6 @@ export function Workflow({
           graph={graph}
           agents={agents}
           library={library}
-          settings={settings}
         />
       )}
     </section>

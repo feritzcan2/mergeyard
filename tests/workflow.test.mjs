@@ -106,15 +106,6 @@ test("P01/P02 — user-defined routes, pinned run and explicit answers", async (
   const c = { id: "c", name: "Inspect logging", actor, agent: "read" };
   const edit = (version, steps, entry = "a", status = 204) =>
     send("workflows", { version, flow: { entry, steps } }, status);
-  const proposal = { id: "b", name: "Draft PR", agent: "proposal" };
-  await edit(0, [proposal], "b", 400);
-  await edit(0, [a, proposal, c], "a", 400);
-  await edit(
-    0,
-    [{ ...a, agent: "command", no: "b", yes: "c" }, proposal, c],
-    "a",
-    400,
-  );
   await edit(0, [a, b], "a", 400);
   await edit(0, [a, b, { ...c, no: "a" }], "a", 400);
   await edit(0, [a, b, c, b], "a", 400);
@@ -238,7 +229,6 @@ test("P01/P02 — user-defined routes, pinned run and explicit answers", async (
   s = await wait((s) => s.runs[0].state === "Done" && !s.runs[0].automatic);
   assert.equal(s.runs[0].step, "a");
   assert.equal(s.runs[0].answer, 1);
-  assert.equal(s.runs[0].delivery, null);
   assert.equal(s.runs.filter((r) => !r.automatic).length, 1);
   assert(!s.runs.some((r) => r.parent === s.runs[0].id));
 

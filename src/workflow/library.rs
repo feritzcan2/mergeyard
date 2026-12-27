@@ -39,8 +39,9 @@ impl Step {
             if saving && origin.version != version {
                 return Ok(false);
             }
-            let source: Step =
+            let mut source: Step =
                 serde_json::from_str(&body).map_err(|_| rusqlite::Error::InvalidQuery)?;
+            source.modernize();
             if self.agent != source.agent {
                 return Ok(false);
             }
@@ -78,10 +79,7 @@ impl Step {
             };
             let config: Agent =
                 serde_json::from_str(&body).map_err(|_| rusqlite::Error::InvalidQuery)?;
-            if self.agent == StepKind::Write
-                && (config.provider == crate::agents::Provider::Codex
-                    || !config.can_change(&self.path))
-            {
+            if self.agent == StepKind::Write && config.provider == crate::agents::Provider::Codex {
                 return Ok(false);
             }
             self.identity = Some(Identity {
@@ -109,7 +107,7 @@ pub(crate) fn propagate(
         })?;
         if !step.resolve(tx, false)? {
             return Err(Problem::conflict(format!(
-                "Saved step {name} requires its linked agent and access to its draft path."
+                "Saved step {name} requires its linked agent."
             )));
         }
         if agent.is_some() && step.actor.as_deref() == agent {
@@ -136,7 +134,7 @@ pub(crate) fn propagate(
         for step in &mut flow.steps {
             if !step.resolve(tx, false)? {
                 return Err(Problem::conflict(format!(
-                    "{repo} · {} requires its saved step, agent and draft permissions. Unlink it or adjust the scope first.",
+                    "{repo} · {} requires its saved step and agent. Unlink it first.",
                     step.name
                 )));
             }
@@ -179,7 +177,7 @@ pub(crate) fn propagate(
             }
             if super::save_in(tx, &repo, version, &mut flow)? != 1 {
                 return Err(Problem::conflict(format!(
-                    "The edit conflicts with the workflow or draft permissions in {repo}."
+                    "The edit conflicts with the workflow in {repo}."
                 )));
             }
             for warning in flow.new_approval_warnings(Some(&previous)) {

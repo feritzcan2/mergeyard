@@ -197,5 +197,5 @@ test("P21 · timer survives restart, follows its original route once and never c
     s.runs.some((r) => r.number === 4 && r.state === "Superseded"),
   );
   assert.deepEqual(unexpected, []);
-  assert.equal(sql("SELECT count(*) FROM effects"), "0");
+  assert.equal(sql("SELECT count(*) FROM published"), "0");
 });

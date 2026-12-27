@@ -93,15 +93,11 @@ mod tests {
             }
         }
         for t in list("agents") {
-            // An agent template never brings code access of its own.
-            assert!(t.get("draftPaths").is_none() && t.get("fullRepository").is_none());
             assert!(text(&t["expertise"]).len() <= 8000);
             let mut fields = Map::from_iter([("template".to_owned(), t["name"].clone())]);
             filled("agents", &mut fields);
             fields.insert("model".into(), json!("m"));
-            fields.insert("draftPaths".into(), json!([]));
-            let agent: Agent = serde_json::from_value(Value::Object(fields)).unwrap();
-            assert!(!agent.can_change(""));
+            serde_json::from_value::<Agent>(Value::Object(fields)).unwrap();
         }
         for t in list("steps") {
             assert!(find("agents", text(&t["role"])).is_some());
@@ -137,7 +133,7 @@ mod tests {
             if let Err(problem) = flow.validate() {
                 panic!("{}: {problem}", t["name"]);
             }
-            // Publishing in GitHub or Slack stays the user's own decision.
+            // Reviews on GitHub and pushes to a pull request stay the user's own decision.
             assert!(flow.steps.iter().all(|s| !s.publish && !s.push));
         }
     }

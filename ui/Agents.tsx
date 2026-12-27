@@ -7,7 +7,7 @@ import {
   modelName,
   type AgentModel,
 } from "./model";
-import { templates, writesCode } from "./templates";
+import { templates } from "./templates";
 import "./agents.css";
 
 export type AgentRow = {
@@ -19,17 +19,7 @@ export type AgentRow = {
 };
 export type AgentConfig = AgentModel & {
   expertise: string;
-  draftPaths: string[];
-  fullRepository?: boolean;
 };
-export const canDraft = (c: AgentConfig) =>
-  !!c.fullRepository || c.draftPaths.length > 0;
-export const describeAccess = (c: AgentConfig) =>
-  c.fullRepository
-    ? "Can change the full repository"
-    : c.draftPaths.length
-      ? "Can change " + c.draftPaths.join(", ")
-      : "Read only";
 export type AgentProps = {
   agents: AgentRow[];
   /** The default agent. It fills in what an agent does not choose. */
@@ -103,13 +93,6 @@ export function AgentEditor({
   close: (name?: string) => void;
 } & Omit<AgentProps, "agents">) {
   const original = current && config(current);
-  const [access, setAccess] = useState(
-    original?.fullRepository
-      ? "full"
-      : original?.draftPaths.length
-        ? "limit"
-        : "none",
-  );
   const [start, setStart] = useState(template ?? "");
   const source = templates.agents.find((t) => t.name === start);
   return (
@@ -123,12 +106,6 @@ export function AgentEditor({
           provider: "claude",
           ...readModel(e.currentTarget),
           expertise: read("expertise"),
-          draftPaths: read("paths")
-            .split(",")
-            .map((x) => x.trim())
-            .filter(Boolean)
-            .map((x) => (x.endsWith("/") ? x : x + "/")),
-          ...(access === "full" ? { fullRepository: true } : {}),
         };
         const name = read("name");
         send(
@@ -189,32 +166,10 @@ export function AgentEditor({
           placeholder="What should this agent know across tasks?"
         />
       </label>
-      <label>
-        Code access
-        <select value={access} onChange={(e) => setAccess(e.target.value)}>
-          <option value="none">Read only</option>
-          <option value="limit">Selected directories</option>
-          <option value="full">Full repository</option>
-        </select>
-        {source && access === "none" && writesCode(source.name) && (
-          <small>Give it code access if it should change files.</small>
-        )}
-      </label>
-      {access === "limit" && (
-        <label>
-          Directories it may change
-          <input
-            name="paths"
-            required
-            defaultValue={original?.draftPaths.join(", ")}
-            placeholder="src/, tests/"
-          />
-        </label>
-      )}
       <small>
         Runs Claude Code with all its tools on the project’s computer, with that
-        user’s rights and Claude sign-in. Code access decides which changes
-        MergeYard accepts. The project’s draft access still applies.
+        user’s rights and Claude sign-in. What it may do on GitHub depends on
+        its step and on the project’s publication.
       </small>
       <div className="buttons">
         <button className="primary" disabled={busy}>
@@ -291,7 +246,6 @@ export function Agents(props: AgentProps) {
         <li className="agentCols" aria-hidden="true">
           <span>Agent</span>
           <span>Status</span>
-          <span>Access</span>
           <span>Runtime</span>
           <span>Model</span>
           <span>Last active</span>
@@ -318,7 +272,6 @@ export function Agents(props: AgentProps) {
             [modelName(used.model), efforts[used.effort ?? ""]]
               .filter(Boolean)
               .join(" · ") || "—";
-          const access = describeAccess(c);
           const runtime = agentProviders[c.provider ?? "claude"];
           const use = seen.get(a.name);
           return (
@@ -338,7 +291,6 @@ export function Agents(props: AgentProps) {
                   {use?.busy ? "Working" : "Idle"}
                 </b>
               </span>
-              <span title={access}>{access}</span>
               <span className="agentModel" title={model} aria-label={model}>
                 {c.provider !== "codex" && <Burst />}
                 {runtime}

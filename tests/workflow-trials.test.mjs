@@ -46,13 +46,7 @@ async function until(ready) {
 const state = (api, id) => api.sql("SELECT state FROM runs WHERE id=" + id);
 const waitFor = (api, id, wanted) => until(() => state(api, id) === wanted);
 const dry = (api) => {
-  for (const table of [
-    "first_trials",
-    "automatic",
-    "effects",
-    "drafts",
-    "proposals",
-  ])
+  for (const table of ["first_trials", "automatic", "published", "drafts"])
     assert.equal(count(api, table), 0, table);
   assert.deepEqual(api.other, []);
 };
@@ -85,19 +79,13 @@ async function fixture(t, reply) {
   await api.call("projects", { repo });
   return { ...api, pr, reads };
 }
-test("Workflow trials reject publishing, drafts, commands, notifications and timers before fetching a PR or saving a run", async (t) => {
+test("Workflow trials reject publishing, coding, commands, notifications and timers before fetching a PR or saving a run", async (t) => {
   const api = await fixture(t);
-  const actor = await addAgent(api, api.cookie, ["src/"]);
-  await api.call("projects/drafts", {
-    repo,
-    version: 0,
-    all: false,
-    paths: ["src/"],
-  });
+  const actor = await addAgent(api, api.cookie);
   let version = 0;
   for (const invalid of [
     read("bad", actor, { publish: true }),
-    read("bad", actor, { agent: "write", path: "src/bill.cs" }),
+    read("bad", actor, { agent: "write" }),
     { id: "bad", name: "bad", agent: "command", instructions: "echo test" },
     { id: "bad", name: "bad", agent: "notify", instructions: "Notify me." },
     { id: "bad", name: "bad", agent: "wait", delayMinutes: 2 },

@@ -58,8 +58,6 @@ function describe({ change, impact }: ChangeDetail): string {
     switch (op.type) {
       case "developers":
         return "Excluded GitHub accounts";
-      case "draftAccess":
-        return "Draft permissions";
       case "automation":
         return (
           "Monitoring " +

@@ -189,23 +189,7 @@ pub async fn command(
         .ok_or(StatusCode::CONFLICT)?;
     Ok(Json(json!({"id":id})))
 }
-// The route gate permits only administrators to fetch source excerpts.
-pub async fn draft(State(app): State<App>, Path(id): Path<i64>) -> Result<Json<Value>, StatusCode> {
-    use rusqlite::OptionalExtension;
-    let body=app.db.0.lock().unwrap().query_row(
-        "SELECT body FROM drafts JOIN runs ON run=id WHERE run=? AND state IN ('Done','Awaiting approval','Trial ready')",
-        [id],|row|row.get::<_,String>(0)).optional().map_err(|_|StatusCode::INTERNAL_SERVER_ERROR)?;
-    match body {
-        Some(text) => {
-            let changes: Vec<crate::edits::Edit> =
-                serde_json::from_str(&text).map_err(|_| StatusCode::INTERNAL_SERVER_ERROR)?;
-            Ok(Json(json!(crate::edits::review(&changes))))
-        }
-        None => Ok(Json(json!([]))),
-    }
-}
-
-// What a coding agent did, oldest first. Administrators only, like the draft.
+// What a coding agent did, oldest first. Administrators only, because it can quote source.
 pub async fn activity(
     State(app): State<App>,
     Path(id): Path<i64>,

@@ -85,7 +85,6 @@ INSERT INTO runs(id,repo,number,request,state,result) VALUES
  (4,'org/private',5,'test-d','Sending',NULL);
 INSERT INTO notices(run,team,member,marker) VALUES(4,'T1','U1','dm-mark');
 INSERT INTO merge_watch VALUES('org/private','dev',1);
-INSERT INTO effects VALUES(1,'mark','Sending',NULL);
 INSERT INTO automatic VALUES(1,'original',1,1);
 INSERT INTO proposals(run,repo,number,sha,branch,target,stage) VALUES(3,'org/private',4,'a','reserved','work','Pull');
 INSERT INTO computers(id,name,digest,pending,expires) VALUES('c1','Desk','x',0,0);
@@ -161,16 +160,14 @@ os._exit(0)
   const read = (q) => sql(db(dest), q);
   assert.equal(
     read("SELECT state FROM runs ORDER BY id"),
-    "Done\nSuperseded\nBlocked\nSending",
+    "Done\nSuperseded\nSuperseded\nSending",
   );
   assert.equal(read("SELECT result FROM runs WHERE id=1"), "prior result");
-  assert.equal(read("SELECT state FROM effects"), "Uncertain");
   // The work of a Slack request waits for a person and tells no thread.
   assert.equal(
     read("SELECT group_concat(state) FROM request_work"),
     "Blocked,Started",
   );
-  assert.equal(read("SELECT stage FROM proposals"), "Check");
   assert.equal(read("SELECT count(*) FROM responders"), "0");
   assert.equal(read("SELECT enabled FROM slack_links"), "0");
   assert.equal(

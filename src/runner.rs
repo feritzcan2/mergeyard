@@ -3,6 +3,8 @@
 //! means. The computer only gets a folder with the source and works in it.
 use crate::{
     computers::{self, Op, folder},
+    github::Access,
+    published,
     review::{GITHUB, endpoint, setting},
     store::{Job, Store, Trial},
     workflow::StepKind,
@@ -10,6 +12,7 @@ use crate::{
 use reqwest::Client;
 use rusqlite::{OptionalExtension, params};
 use serde::Deserialize;
+use serde_json::Value;
 use std::{collections::HashMap, time::Duration};
 
 mod agent;
@@ -47,37 +50,50 @@ struct Task {
     prepare: bool,
     /// A question of the operator, without a workflow step.
     asked: bool,
+    /// What the job may do on GitHub.
+    access: Access,
+    /// Its folders can ask for new GitHub tokens until the job ends.
+    grants: std::sync::Mutex<Vec<computers::access::Grant>>,
 }
 impl Task {
-    async fn call(
-        &self,
-        op: Op,
-        body: Vec<u8>,
-        line: folder::Line<'_>,
-    ) -> Result<computers::Reply, String> {
-        computers::call(&self.computer, op, body, line).await
+    async fn call(&self, op: Op, line: folder::Line<'_>) -> Result<computers::Reply, String> {
+        computers::call(&self.computer, op, line).await
     }
     /// An operation without output lines. A refusal becomes an error.
-    async fn ask(&self, op: Op, body: Vec<u8>) -> Result<String, String> {
-        let reply = self.call(op, body, &mut |_| Ok(())).await?;
+    async fn ask(&self, op: Op) -> Result<String, String> {
+        let reply = self.call(op, &mut |_| Ok(())).await?;
         if reply.code == 0 {
             Ok(reply.out)
         } else {
             Err(reply.out)
         }
     }
-    async fn open(&self, key: &str, source: &Source, test: &str) -> Result<(), String> {
+    /// Returns what the job may really do on GitHub, and the address of the
+    /// commits that it makes to publish.
+    async fn open(
+        &self,
+        key: &str,
+        source: &Source,
+        test: &str,
+    ) -> Result<(Access, String), String> {
+        let grant = computers::access::grant(&self.job.repo, self.access).await?;
+        let (pass, granted) = match grant {
+            Some((pass, grant)) => {
+                let granted = (grant.access(), pass.email().to_owned());
+                self.grants.lock().unwrap().push(grant);
+                (Some(Box::new(pass)), granted)
+            }
+            None => (None, (Access::Read, String::new())),
+        };
         let op = Op::Open {
             key: key.into(),
             repo: self.job.repo.clone(),
             commit: source.commit.clone(),
             test: test.into(),
-            collect: self
-                .step
-                .as_ref()
-                .is_some_and(|s| s.agent == StepKind::Write),
+            pass,
         };
-        self.ask(op, source.changes.clone()).await.map(drop)
+        self.ask(op).await?;
+        Ok(granted)
     }
     /// Runs a check and keeps the end of its output.
     async fn check(&self, key: &str, script: &str) -> Result<(i32, String), String> {
@@ -88,7 +104,7 @@ impl Task {
             seconds: CHECK_TIME.as_secs(),
         };
         let reply = self
-            .call(op, Vec::new(), &mut |line| {
+            .call(op, &mut |line| {
                 out.push_str(line);
                 out.push('\n');
                 if out.len() > 128 * 1024 {
@@ -105,7 +121,7 @@ impl Task {
     }
     /// Best effort. An unreachable computer removes the folder when it starts.
     async fn close(&self, key: String) {
-        let done = self.ask(Op::Close { key }, Vec::new());
+        let done = self.ask(Op::Close { key });
         let _ = tokio::time::timeout(Duration::from_secs(120), done).await;
     }
 }
@@ -115,7 +131,6 @@ struct Source {
     sha: String,
     /// The commit that the work starts from.
     commit: String,
-    changes: Vec<u8>,
 }
 
 impl Store {
@@ -255,12 +270,15 @@ impl Store {
                 [job.id],
                 |r| Ok((r.get(0)?, r.get(1)?)),
             )?;
+            let job_id = job.id;
             let suffix = &uuid::Uuid::new_v4().simple().to_string()[..8];
             Some(Task {
                 key: format!("{}-{suffix}", job.id),
                 job,
                 computer,
                 name,
+                access: Self::access_in(&tx, job_id, step.as_ref())?,
+                grants: Default::default(),
                 step,
                 prepare,
                 asked,
@@ -275,6 +293,25 @@ impl Store {
             tx.commit()?;
         }
         Ok(task)
+    }
+    /// Only the steps of a started workflow write to GitHub, and only while the
+    /// project publishes. Trials and questions read.
+    fn access_in(
+        tx: &rusqlite::Transaction<'_>,
+        run: i64,
+        step: Option<&crate::workflow::Step>,
+    ) -> rusqlite::Result<Access> {
+        let wanted = match step.map(|s| &s.agent) {
+            Some(StepKind::Write) => Access::Publish,
+            Some(StepKind::Read) => Access::Review,
+            _ => return Ok(Access::Read),
+        };
+        let publishes: bool = tx.query_row(
+            "SELECT EXISTS(SELECT 1 FROM automatic a JOIN runs r ON r.id=a.run JOIN projects p USING(repo) WHERE a.run=? AND p.publish)",
+            [run],
+            |r| r.get(0),
+        )?;
+        Ok(if publishes { wanted } else { Access::Read })
     }
     fn release(&self, id: i64) -> rusqlite::Result<()> {
         let db = self.0.lock().unwrap();
@@ -310,8 +347,9 @@ fn github_client() -> Result<Client, String> {
         .build()
         .map_err(|_| "HTTP initialization failed".into())
 }
-/// The pinned commit, a client and the pull request's target branch.
-async fn revision(db: &Store, job: &Job) -> Result<(String, Client, String), String> {
+/// The pinned commit, a client and the pull request. A push of the workflow's
+/// own coding step moves the pin along, any other new commit ends the workflow.
+async fn revision(db: &Store, job: &Job) -> Result<(String, Client, Value), String> {
     let github = endpoint("https://api.github.com");
     let client = github_client()?;
     let request = db
@@ -368,7 +406,6 @@ async fn revision(db: &Store, job: &Job) -> Result<(String, Client, String), Str
         db.0.lock().unwrap().execute("UPDATE runs SET state='Superseded',result='The pull request changed. This step no longer applies.' WHERE id=? AND state='Preparing'",[job.id]).map_err(|_|"Cannot update test run")?;
         return Err("Outdated workflow revision".into());
     }
-    let target = pr["base"]["ref"].as_str().unwrap_or_default().to_owned();
     db.note_branches(job, &pr);
     db.0.lock()
         .unwrap()
@@ -377,7 +414,7 @@ async fn revision(db: &Store, job: &Job) -> Result<(String, Client, String), Str
             params![pr["title"].as_str(), job.id],
         )
         .map_err(|_| "Cannot save revision")?;
-    Ok((sha.to_owned(), client, target))
+    Ok((sha.to_owned(), client, pr))
 }
 /// Where the code comes from when a step does not start from the pull request.
 /// The first coding step pins the commit for everything that follows it.
@@ -433,18 +470,32 @@ impl Store {
             .optional()
     }
 }
-/// The revision of the job and the commit to start from.
-async fn commits(db: &Store, task: &Task) -> Result<(String, String), String> {
+/// The revision of the job, the commit to start from and the pull request.
+async fn commits(db: &Store, task: &Task) -> Result<(String, String, Value), String> {
     let job = &task.job;
     if task.prepare || (task.asked && task.job.number == 0) {
         let (_, sha) = crate::workflow::requests::commit(&job.repo, None)
             .await
             .map_err(|_| "Cannot read the default branch. Check the GitHub connection.")?;
-        return Ok((sha.clone(), sha));
+        return Ok((sha.clone(), sha, Value::Null));
     }
-    let (sha, client, target) = revision(db, job).await?;
-    let commit = start(db, task, &client, &target).await?;
-    Ok((sha.clone(), commit.unwrap_or(sha)))
+    let push = task.step.as_ref().is_some_and(|s| s.push);
+    if task.access == Access::Publish {
+        // An earlier attempt of this run may have pushed before it stopped.
+        published::finish(db, &github_client()?, job.id)
+            .await
+            .map_err(|e| e.1)?;
+    }
+    let (sha, client, pr) = revision(db, job).await?;
+    if push {
+        return Ok((sha.clone(), sha, pr));
+    }
+    let target = pr["base"]["ref"].as_str().unwrap_or_default();
+    let started = start(db, task, &client, target).await?;
+    // Later steps go on with what a coding step pushed.
+    let work = db.work(job.id).map_err(|_| Store::STATUS_ERROR)?;
+    let commit = work.map(|w| w.tip).or(started);
+    Ok((sha.clone(), commit.unwrap_or(sha), pr))
 }
 
 type Outcome = Result<crate::workflow::outputs::Decision, String>;
@@ -458,7 +509,7 @@ async fn execute(db: &Store, t: &Task) -> Outcome {
             "Fetching the pull request commit"
         },
     )?;
-    let (sha, commit) = commits(db, t).await?;
+    let (sha, commit, pr) = commits(db, t).await?;
     let pinned = db.0.lock()
         .unwrap()
         .execute(
@@ -471,11 +522,7 @@ async fn execute(db: &Store, t: &Task) -> Outcome {
             "The job stopped or the PR changed. Start a new run for the current commit.".into(),
         );
     }
-    let mut source = Source {
-        sha,
-        commit,
-        changes: Vec::new(),
-    };
+    let source = Source { sha, commit };
     if t.prepare {
         // A coding job is large. On the heap it cannot exhaust a worker's stack.
         return Box::pin(environment::prepare(db, t, source)).await;
@@ -483,12 +530,9 @@ async fn execute(db: &Store, t: &Task) -> Outcome {
     if t.asked {
         return Box::pin(agent::ask(db, t, source)).await;
     }
-    let edits = db.inherited_edits(id)?;
-    db.check_draft(&t.job.repo, &edits)?;
-    source.changes = crate::edits::job_changes(&edits)?;
     let kind = t.step.as_ref().map(|s| (s, &s.agent));
     if let Some((step, StepKind::Write | StepKind::Read)) = kind {
-        return Box::pin(agent::work(db, t, step, source, edits)).await;
+        return Box::pin(agent::work(db, t, step, source, &pr)).await;
     }
     let script = match kind {
         Some((step, StepKind::Command)) if step.instructions.trim() == environment::CHECK => db
@@ -514,8 +558,8 @@ async fn execute(db: &Store, t: &Task) -> Outcome {
     t.open(&t.key, &source, "").await?;
     db.progress(id, &format!("Running the check on {}", t.name))?;
     let (code, out) = t.check(&t.key, &script).await?;
-    // A long-running check may have raced a push. Re-read before any
-    // decision or draft can enter the next step.
+    // A long-running check may have raced a push. Re-read before its result
+    // decides the next step.
     if t.step.is_some() && matches!(code, 0 | 10) {
         let (current, ..) = revision(db, &t.job).await?;
         if current != source.sha {

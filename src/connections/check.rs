@@ -374,7 +374,7 @@ async fn github_read(client: &Client, token: &str, repos: Vec<String>) -> Probe<
     })
 }
 async fn github_publish(client: &Client, token: &str) -> Probe<Passed> {
-    // Publishing needs a user account to recognize its own reviews.
+    // The commits of a coding step belong to the account behind the token.
     match ask("GitHub", github(client, token, "/user")).await? {
         (200, user) if user["id"].is_u64() => Ok(connected(
             name(&user["login"]).map_or("Connected".into(), |n| format!("Connected as {n}")),

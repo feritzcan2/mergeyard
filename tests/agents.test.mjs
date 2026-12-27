@@ -1,7 +1,7 @@
 import { server, approveDefinition, commit } from "./fixture.mjs";
 import { test } from "node:test";
 import assert from "node:assert/strict";
-test("P21A — identities have scoped draft permissions and stable IDs across edits", async (t) => {
+test("P21A — identities keep stable IDs across edits and ignore the permissions of earlier versions", async (t) => {
   const api = await server(t);
   const cookie = (await api.post("/api/v1/pair", { code: api.code })).headers
     .get("set-cookie")
@@ -16,7 +16,6 @@ test("P21A — identities have scoped draft permissions and stable IDs across ed
     agent = {
       model: "test-model",
       expertise: "Review .NET code",
-      draftPaths: ["src/", "tests/"],
     };
   const put = async (data, status = 204) =>
     assert.equal(
@@ -26,14 +25,13 @@ test("P21A — identities have scoped draft permissions and stable IDs across ed
   const create = { name, agent, version: 0 };
   await put({ ...create, agent: { ...agent, provider: "codex" } }, 400);
   assert.deepEqual(await list(), []);
-  for (const path of ["../", "/", "src", "src//", "src/.git/", "src/../"])
-    await put({ ...create, agent: { ...agent, draftPaths: [path] } }, 400);
   await put({ ...create, agent: { ...agent, publish: true } }, 422);
-  await put(create);
+  const old = { draftPaths: ["src/"], fullRepository: false };
+  await put({ ...create, agent: { ...agent, ...old } });
   await put(create, 409);
   const [{ id, body }] = await list();
   assert.deepEqual(JSON.parse(body), { provider: "claude", ...agent });
-  const change = { id, name, version: 1, agent: { ...agent, draftPaths: [] } };
+  const change = { id, name, version: 1, agent: { ...agent } };
   await put(change);
   await put(change, 409);
   await put({ id, name, version: 2 }, 400);
@@ -122,7 +120,7 @@ test("P21B — shared edits atomically refresh two current graphs and preserve t
     assert.fail(JSON.stringify((await snapshot()).runs));
   };
   const name = "Developer",
-    agent = { expertise: "Old role", model: "first", draftPaths: ["src/"] };
+    agent = { expertise: "Old role", model: "first" };
   await post("agents", { name, version: 0, agent });
   const [{ id }] = (await snapshot()).agents;
   const step = {
@@ -136,13 +134,6 @@ test("P21B — shared edits atomically refresh two current graphs and preserve t
   await post("profiles", { name: "Shared", version: 0, step });
   for (const repo of ["org/a", "org/b"]) {
     await post("projects", { repo });
-    if (repo === "org/b")
-      await post("projects/drafts", {
-        repo,
-        version: 0,
-        all: false,
-        paths: ["src/"],
-      });
     const next =
       repo === "org/a"
         ? { ...step, id: "next", instructions: "Performance" }
@@ -151,7 +142,6 @@ test("P21B — shared edits atomically refresh two current graphs and preserve t
             agent: "write",
             name: "Draft",
             actor: id,
-            path: "src/a.cs",
             instructions: "Fix",
           };
     await post("workflows", {
@@ -191,11 +181,7 @@ test("P21B — shared edits atomically refresh two current graphs and preserve t
   assert.equal(calls.length, 0);
   await trial(1);
   await wait(() => release);
-  await post(
-    "agents",
-    { id, name, version: 1, agent: { ...agent, draftPaths: [] } },
-    409,
-  );
+  await post("agents", { id, name, version: 1, agent: { ...agent } }, 409);
   await post("agents", { id, name, version: 1, remove: true }, 409);
   await post("profiles", { name: "Shared", version: 1, step: null }, 409);
   assert((await snapshot()).projects.every((p) => p.workflow === 1));
@@ -297,111 +283,7 @@ test("P21B — local targets stay local when shared settings change", async (t) 
   }
 });
 
-test("P21C — draft scope is the intersection of project, identity and selected file", async (t) => {
-  const api = await server(t);
-  const cookie = (await api.post("/api/v1/pair", { code: api.code })).headers
-    .get("set-cookie")
-    .split(";")[0];
-  const snapshot = async () =>
-    await (
-      await fetch(api.origin + "/api/v1/snapshot", { headers: { cookie } })
-    ).json();
-  const post = async (path, data, status = 204) =>
-    assert.equal(
-      (await api.post("/api/v1/" + path, data, cookie)).status,
-      status,
-      JSON.stringify(data),
-    );
-  const repo = "org/locked";
-  await post("projects", { repo });
-  const agent = {
-    model: "fixture",
-    expertise: "Writer",
-    draftPaths: ["src/", "tests/"],
-  };
-  await post("agents", { version: 0, name: "Writer", agent });
-  const [{ id }] = (await snapshot()).agents;
-  const policy = (version, paths, status, all = false) =>
-    post("projects/drafts", { repo, version, paths, all }, status);
-  const save = (version, path, status = 409) =>
-    post(
-      "workflows",
-      {
-        repo,
-        version,
-        flow: {
-          entry: "w",
-          steps: [
-            {
-              id: "w",
-              name: "Draft",
-              agent: "write",
-              actor: id,
-              identity: {
-                name: "forged",
-                version: 42,
-                config: { ...agent, draftPaths: ["docs/"], model: "other" },
-              },
-              instructions: "write",
-              path,
-            },
-          ],
-        },
-      },
-      status,
-    );
-  await save(0, "src/code/foo.cs");
-  assert.equal((await snapshot()).projects[0].draftPaths, "[]");
-  await policy(0, ["src/../"], 400);
-  await policy(0, ["src/", "src/"], 400);
-  await policy(0, ["src/"], 400, true);
-  await policy(0, ["src/code/", "docs/"]);
-  await policy(0, ["tests/"], 409);
-  await save(0, "src/other.cs");
-  await save(0, "tests/foo.cs");
-  await save(0, "docs/foo.cs");
-  await save(0, "src/code2/foo.cs");
-  await save(0, "src/code/foo.cs", 204);
-  const [p] = (await snapshot()).projects;
-  assert.equal(p.draftVersion, 1);
-  assert.deepEqual(JSON.parse(p.draftPaths), ["src/code/", "docs/"]);
-  assert.deepEqual(JSON.parse(p.graph).steps[0].identity.config, {
-    provider: "claude",
-    ...agent,
-  });
-  await policy(1, []);
-  for (const number of [10, 11, 12])
-    await post(
-      "step-trials",
-      {
-        repo,
-        step: "w",
-        version: 1,
-        number,
-        key: "draft-trial-" + number,
-        approve: true,
-      },
-      200,
-    );
-  const blocked = await snapshot();
-  assert.equal(blocked.problems.length, 1);
-  assert.equal(blocked.problems[0].code, "draft-access");
-  assert.equal(
-    blocked.runs.filter(
-      (r) => r.state === "Blocked" && /no longer allows drafts/.test(r.result),
-    ).length,
-    3,
-  );
-  await save(1, "src/code/foo.cs");
-  await api.restart();
-  assert.equal((await snapshot()).projects[0].draftPaths, "[]");
-  await policy(2, [], 204, true);
-  assert.equal((await snapshot()).problems.length, 0);
-  await save(1, "docs/foo.cs");
-  await save(1, "tests/foo.cs", 204);
-});
-
-test("a full repository agent needs no path, and project settings still decide", async (t) => {
+test("a coding step needs an agent and sensible limits, but no permission of its own", async (t) => {
   const api = await server(t);
   const cookie = (await api.post("/api/v1/pair", { code: api.code })).headers
     .get("set-cookie")
@@ -418,19 +300,9 @@ test("a full repository agent needs no path, and project settings still decide",
     );
   const repo = "org/free";
   await post("projects", { repo });
-  const agent = { model: "fixture", expertise: "Developer", draftPaths: [] };
-  const create = (name, extra, status) =>
-    post("agents", { version: 0, name, agent: { ...agent, ...extra } }, status);
-  await create("Both", { fullRepository: true, draftPaths: ["src/"] }, 400);
-  await create(
-    "Personal",
-    { fullRepository: true, provider: "codex", model: "default" },
-    400,
-  );
-  await create("Reader", {});
-  await create("Developer", { fullRepository: true });
-  const { agents } = await snapshot();
-  const id = (name) => agents.find((a) => a.name === name).id;
+  const agent = { model: "fixture", expertise: "Developer" };
+  await post("agents", { version: 0, name: "Developer", agent });
+  const [{ id: actor }] = (await snapshot()).agents;
   const save = (version, step, status) =>
     post(
       "workflows",
@@ -452,32 +324,19 @@ test("a full repository agent needs no path, and project settings still decide",
       },
       status,
     );
-  await save(0, { actor: id("Developer") }, 409);
-  const access = (version, more, status) =>
-    post(
-      "projects/drafts",
-      { repo, version, all: true, paths: [], ...more },
-      status,
-    );
-  await access(0, { autoPublish: true });
-  await save(0, { actor: id("Reader") }, 409);
-  await save(0, { actor: id("Developer"), timeLimit: 2 }, 400);
-  await save(0, { actor: id("Developer"), tokenLimit: 10 }, 400);
-  await save(0, { actor: id("Developer"), path: "a/../b" }, 400);
-  await save(0, {
-    actor: id("Developer"),
-    timeLimit: 60,
-    tokenLimit: 1000000,
-  });
-  // GitHub Actions files need their own project setting.
-  const ci = { actor: id("Developer"), path: ".github/workflows/ci.yml" };
-  await save(1, ci, 409);
-  // Omitted settings keep their value.
-  await access(1, { automation: true });
-  await save(1, ci);
+  await save(0, {}, 409);
+  await save(0, { actor, timeLimit: 2 }, 400);
+  await save(0, { actor, tokenLimit: 10 }, 400);
+  await save(0, { actor, startFrom: "main", pushToBranch: true }, 400);
+  const identity = { name: "forged", version: 42, config: { model: "other" } };
+  await save(0, { actor, timeLimit: 60, tokenLimit: 1000000 });
+  await save(1, { actor, identity: { ...identity, config: agent } });
   const [p] = (await snapshot()).projects;
-  assert.deepEqual([p.autoPublish, p.automation], [1, 1]);
-  assert.equal(JSON.parse(p.graph).steps[0].path, ci.path);
+  assert.deepEqual(JSON.parse(p.graph).steps[0].identity, {
+    name: "Developer",
+    version: 1,
+    config: { provider: "claude", ...agent },
+  });
 });
 
 test("P21C — one agent supplies four task prompts, credentials never appear in preview", async (t) => {
@@ -494,19 +353,12 @@ test("P21C — one agent supplies four task prompts, credentials never appear in
     if (status === 200) return res.json();
   };
   await send("projects", { repo });
-  await send("projects/drafts", {
-    repo,
-    version: 0,
-    all: false,
-    paths: ["src/", "tests/"],
-  });
   await send("agents", {
     version: 0,
     name: "Senior .NET Developer",
     agent: {
       model: "fixture",
       expertise: "C# expert",
-      draftPaths: ["src/", "tests/"],
     },
   });
   const snap = async () =>
@@ -517,16 +369,15 @@ test("P21C — one agent supplies four task prompts, credentials never appear in
   const steps = [
     ["Security Review", "Check access control."],
     ["Performance Review", "Review query plans."],
-    ["Write Unit Tests", "Extend boundary coverage.", "tests/Orders.cs"],
-    ["Fix Bugs", "Resolve the reported defect.", "src/Orders.cs"],
-  ].map(([name, instructions, path], i) => ({
+    ["Write Unit Tests", "Extend boundary coverage.", true],
+    ["Fix Bugs", "Resolve the reported defect.", true],
+  ].map(([name, instructions, writes], i) => ({
     id: "work" + i,
     name,
     instructions,
     criteria: "Criteria " + i,
     actor,
-    agent: path ? "write" : "read",
-    path,
+    agent: writes ? "write" : "read",
     yes: i < 3 ? "work" + (i + 1) : null,
   }));
   const flow = { entry: "work0", steps };
@@ -554,12 +405,12 @@ test("P21C — one agent supplies four task prompts, credentials never appear in
         "Expertise: C# expert\nTask: " +
           step.instructions +
           "\nSuccess criteria: " +
-          step.criteria +
-          (step.path ? "\nOnly file you may submit: " + step.path : ""),
+          step.criteria,
       ),
     );
-    assert.equal(/Handing in your work/.test(view.system), !!step.path);
-    if (step.path) assert(JSON.parse(view.content).pullRequest);
+    const writes = step.agent === "write";
+    assert.equal(/open one draft pull request/.test(view.system), writes);
+    if (writes) assert(JSON.parse(view.content).pullRequest);
     else assert.match(view.content, /PR diff/);
   }
   const masked = await send(

@@ -182,7 +182,7 @@
     },
     {
       "name": "Review and fix",
-      "about": "An agent fixes what the review finds. The tested fix becomes a draft PR.",
+      "about": "An agent fixes what the review finds and opens a draft PR. A second look and your checks follow.",
       "source": "OpenHands/extensions skills/iterate",
       "trigger": "pull",
       "steps": [
@@ -214,16 +214,10 @@
           "name": "Run checks",
           "agent": "command",
           "instructions": "@check",
-          "yes": "publish",
           "retry": {
             "target": "fix",
             "limit": 1
           }
-        },
-        {
-          "id": "publish",
-          "name": "Open draft PR",
-          "agent": "proposal"
         }
       ]
     },
@@ -286,7 +280,7 @@
     },
     {
       "name": "Build Slack requests",
-      "about": "An agent builds an approved request, a review and your checks follow, then a draft PR opens.",
+      "about": "An agent builds an approved request and opens a draft PR. A review and your checks follow.",
       "source": "multica-ai/multica docs tutorial, squad",
       "trigger": "slack",
       "steps": [
@@ -312,16 +306,10 @@
           "name": "Run checks",
           "agent": "command",
           "instructions": "@check",
-          "yes": "publish",
           "retry": {
             "target": "build",
             "limit": 1
           }
-        },
-        {
-          "id": "publish",
-          "name": "Open draft PR",
-          "agent": "proposal"
         }
       ]
     }

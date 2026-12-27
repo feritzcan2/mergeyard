@@ -269,7 +269,7 @@ test("The channel agent gets the project’s code only where that is on, and wai
   assert.equal(request.messages[0].from, "Ada Lovelace");
 });
 
-test("Assistant fixes a stopped request and changes how tested changes are published", async (t) => {
+test("Assistant fixes a stopped request", async (t) => {
   const f = await workspace(t);
   const { mock, say, until, call, propose, apply, fields, ask, snap } = f;
   await call("slack/links", {
@@ -307,42 +307,4 @@ test("Assistant fixes a stopped request and changes how tested changes are publi
   assert.match(mock.turns.at(-1).system, /New task/);
   await ask("Again", [change("retryRequest", { id: 1 })], 409);
   await ask("Foreign", [change("retryRequest", { id: 9 })], 400);
-
-  const draft = await propose(
-    change("draftAccess", {
-      autoPublish: true,
-      branchPush: "ask",
-      actionsFiles: true,
-    }),
-  );
-  assert.deepEqual(fields(draft), {
-    "Draft PRs": [
-      "Wait for approval",
-      "Opened automatically after the tests pass",
-    ],
-    "Pushes to pull request branches": ["Not allowed", "Wait for approval"],
-    "GitHub Actions files": ["Protected", "Agents may change them"],
-  });
-  assert.match(draft.groups[0].reason, /Expands what may happen/);
-  await apply(draft, 400, false);
-  await apply(draft);
-  let [project] = (await snap()).projects.filter((p) => p.repo === repo);
-  assert.deepEqual(
-    [
-      project.autoPublish,
-      project.branchPush,
-      project.automation,
-      project.draftPaths,
-    ],
-    [1, 1, 1, "[]"],
-  );
-  await ask("Same", [change("draftAccess", { branchPush: "ask" })], 400);
-  await apply(
-    await propose(change("draftAccess", { add: ["src/"], branchPush: "off" })),
-  );
-  [project] = (await snap()).projects.filter((p) => p.repo === repo);
-  assert.deepEqual(
-    [project.autoPublish, project.branchPush, project.draftPaths],
-    [1, 0, '["src/"]'],
-  );
 });
