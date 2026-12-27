@@ -1,5 +1,6 @@
 //! An approved Assistant plan covers read-only results for that exact version.
 //! Other automated steps retain their first-result gate before the workflow goes on.
+//! An administrator can switch that gate off for a project.
 //! Manual trials are never eligible for promotion.
 use super::{Answer, Flow, Step, StepKind, record_answer};
 use crate::{Access, App, store::Job};
@@ -70,6 +71,40 @@ pub(crate) fn requires_trial(step: &Step, reviewed: bool, thread: bool) -> bool 
     }
 }
 
+/// Whether nobody has to review the first result of a step with these settings:
+/// it was accepted before, or the project always accepts.
+pub(crate) fn settled(tx: &Transaction<'_>, repo: &str, digest: &str) -> Result<bool> {
+    tx.query_row(
+        "SELECT EXISTS(SELECT 1 FROM first_trials WHERE repo=?1 AND digest=?2 AND accepted IS NOT NULL)
+             OR EXISTS(SELECT 1 FROM always_accept WHERE repo=?1)",
+        params![repo, digest],
+        |r| r.get(0),
+    )
+}
+
+/// Returns whether the project exists. Results that already wait keep waiting,
+/// because a person was asked about them.
+fn always(tx: &Transaction<'_>, repo: &str, device: &str) -> Result<bool> {
+    tx.execute(
+        "INSERT INTO always_accept(repo,device) SELECT repo,?2 FROM projects WHERE repo=?1
+         ON CONFLICT(repo) DO NOTHING",
+        params![repo, device],
+    )?;
+    // `hold` settles the steps that are at work. A message has to know before
+    // it starts, because it is only sent once nothing holds it.
+    tx.execute(
+        "DELETE FROM first_trials WHERE repo=? AND accepted IS NULL AND answer IS NULL
+         AND run IN (SELECT id FROM runs WHERE state='Queued')
+         AND run NOT IN (SELECT run FROM trial_recipients)",
+        [repo],
+    )?;
+    tx.query_row(
+        "SELECT EXISTS(SELECT 1 FROM always_accept WHERE repo=?)",
+        [repo],
+        |r| r.get(0),
+    )
+}
+
 pub(super) fn register(tx: &Transaction<'_>, id: i64, step: &Step, flow: &Flow) -> Result<()> {
     let Some((repo, reviewed, thread)) = tx
         .query_row(
@@ -94,9 +129,12 @@ pub(super) fn register(tx: &Transaction<'_>, id: i64, step: &Step, flow: &Flow) 
         return Ok(());
     }
     let key = digest(step, flow);
-    tx.execute("INSERT INTO first_trials(run,repo,digest)
-        SELECT ?1,?2,?3 WHERE NOT EXISTS(SELECT 1 FROM first_trials WHERE repo=?2 AND digest=?3 AND accepted IS NOT NULL)",
-        params![id,repo,key])?;
+    if !settled(tx, &repo, &key)? {
+        tx.execute(
+            "INSERT INTO first_trials(run,repo,digest) VALUES(?,?,?)",
+            params![id, repo, key],
+        )?;
+    }
     Ok(())
 }
 pub(crate) fn release(tx: &Transaction<'_>, job: &Job, answer: bool) -> Result<()> {
@@ -110,7 +148,8 @@ pub(crate) fn release(tx: &Transaction<'_>, job: &Job, answer: bool) -> Result<(
 // computing. Only results produced in the same mode can use that proof.
 pub(crate) fn hold(tx: &Transaction<'_>, job: &Job, answer: bool) -> Result<bool> {
     tx.execute("DELETE FROM first_trials AS f WHERE run=? AND accepted IS NULL
-      AND EXISTS(SELECT 1 FROM first_trials a WHERE a.repo=f.repo AND a.digest=f.digest AND a.accepted IS NOT NULL)
+      AND (EXISTS(SELECT 1 FROM first_trials a WHERE a.repo=f.repo AND a.digest=f.digest AND a.accepted IS NOT NULL)
+        OR EXISTS(SELECT 1 FROM always_accept a WHERE a.repo=f.repo))
       AND EXISTS(SELECT 1 FROM step_info WHERE run_id=f.run AND type<>'notify')",
        [job.id])?;
     Ok(tx.execute(
@@ -119,9 +158,24 @@ pub(crate) fn hold(tx: &Transaction<'_>, job: &Job, answer: bool) -> Result<bool
     )? == 1)
 }
 
+/// What an acceptance covers besides the result itself.
+#[derive(Clone, Copy, PartialEq)]
+pub(super) enum Grant {
+    /// Later runs of the step with the same settings.
+    Settings,
+    /// Every later first result of the project.
+    Project,
+}
+
 // The caller commits both successful promotions and permanent invalidations.
 // Permission and identity checks must be complete before recording acceptance.
-pub(super) fn promote(tx: &Transaction<'_>, job: &Job, device: &str, pr: &Value) -> Result<bool> {
+pub(super) fn promote(
+    tx: &Transaction<'_>,
+    job: &Job,
+    device: &str,
+    pr: &Value,
+    grant: Grant,
+) -> Result<bool> {
     let obsolete = |reason: &str| -> Result<bool> {
         tx.execute(
             "UPDATE runs SET state='Superseded',result=?,updated=unixepoch() WHERE id=?",
@@ -162,6 +216,10 @@ pub(super) fn promote(tx: &Transaction<'_>, job: &Job, device: &str, pr: &Value)
         "UPDATE first_trials SET device=?,accepted=unixepoch() WHERE run=?",
         params![device, job.id],
     )?;
+    // Before the release, which starts the next step.
+    if grant == Grant::Project {
+        always(tx, &job.repo, device)?;
+    }
     // Labels and titles can change without a new head. The administrator
     // accepts the rule; the live PR selects the path once the run resumes.
     if sending || step.kind == StepKind::Condition {
@@ -185,6 +243,9 @@ pub(super) fn promote(tx: &Transaction<'_>, job: &Job, device: &str, pr: &Value)
 #[serde(deny_unknown_fields)]
 pub struct Accept {
     sha: String,
+    /// Also accept every later first result of the project.
+    #[serde(default)]
+    always: bool,
 }
 pub async fn accept(
     State(app): State<App>,
@@ -199,9 +260,38 @@ pub async fn accept(
         Answer {
             sha: request.sha,
             yes: true,
+            always: false,
         },
-        true,
+        Some(if request.always {
+            Grant::Project
+        } else {
+            Grant::Settings
+        }),
     )
     .await
     .unwrap_or(StatusCode::INTERNAL_SERVER_ERROR)
+}
+
+/// Whether the first results of a project wait for a review.
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct Choice {
+    repo: String,
+    always: bool,
+}
+pub async fn choose(
+    State(app): State<App>,
+    Extension(actor): Extension<Access>,
+    Json(choice): Json<Choice>,
+) -> crate::changes::Result<StatusCode> {
+    let mut db = app.db.0.lock().unwrap();
+    let tx = db.transaction()?;
+    crate::changes::verify_admin(&tx, &actor.device)?;
+    if !choice.always {
+        tx.execute("DELETE FROM always_accept WHERE repo=?", [&choice.repo])?;
+    } else if !always(&tx, &choice.repo, &actor.device)? {
+        return Ok(StatusCode::CONFLICT);
+    }
+    tx.commit()?;
+    Ok(StatusCode::NO_CONTENT)
 }

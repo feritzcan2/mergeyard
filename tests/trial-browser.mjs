@@ -131,7 +131,8 @@ test("Workflow page · try one step or run the whole workflow on an open PR", as
   );
   // The map shows it like every other run.
   await page.goto(url);
-  await card(/^Step 1: Check/)
+  await page
+    .locator(".line-card", { has: card(/^Step 1: Check/) })
     .getByText("1 needs review")
     .waitFor();
   await page.screenshot({ path: "target/workflow-map-run.png" });

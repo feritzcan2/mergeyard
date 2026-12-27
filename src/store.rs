@@ -194,6 +194,10 @@ impl Store {
           CREATE TABLE IF NOT EXISTS drafts(run INTEGER PRIMARY KEY REFERENCES runs,body TEXT NOT NULL);
           CREATE TABLE IF NOT EXISTS step_outputs(run INTEGER PRIMARY KEY REFERENCES runs, data TEXT NOT NULL);
           CREATE TABLE IF NOT EXISTS first_trials(run INTEGER PRIMARY KEY REFERENCES runs,repo TEXT NOT NULL,digest TEXT NOT NULL,answer INTEGER,device TEXT,accepted INTEGER);
+          -- Projects whose first results nobody reviews any more.
+          CREATE TABLE IF NOT EXISTS always_accept(repo TEXT PRIMARY KEY REFERENCES projects,device TEXT NOT NULL,created INTEGER NOT NULL DEFAULT(unixepoch()));
+          -- Approval steps that go on with Yes. A changed question is asked again.
+          CREATE TABLE IF NOT EXISTS always_approve(repo TEXT REFERENCES projects,step TEXT,question TEXT NOT NULL,device TEXT NOT NULL,created INTEGER NOT NULL DEFAULT(unixepoch()),PRIMARY KEY(repo,step));
           CREATE TABLE IF NOT EXISTS trial_recipients(run INTEGER PRIMARY KEY REFERENCES first_trials,contact INTEGER NOT NULL);
           CREATE INDEX IF NOT EXISTS first_trials_key ON first_trials(repo,digest,accepted);
           CREATE TABLE IF NOT EXISTS bindings(run INTEGER PRIMARY KEY REFERENCES runs,workflow INTEGER NOT NULL,parent INTEGER UNIQUE REFERENCES runs,step TEXT NOT NULL,answer INTEGER);
@@ -264,12 +268,12 @@ impl Store {
           -- Work that a restart interrupted ended with the last recorded event.
           -- The time the server was down is not work.
           UPDATE run_work SET worked=worked+max(0,coalesce((SELECT created FROM events ORDER BY seq DESC LIMIT 1),since)-since),since=NULL WHERE since IS NOT NULL;
-          UPDATE runs SET state='Interrupted',result='Service restarted. Resume this workflow trial from its original device.'
-           WHERE state IN ('Queued','Preparing','Reviewing') AND id IN(SELECT run FROM manual_chains);
           UPDATE runs SET state='Waiting' WHERE state IN ('Preparing','Reviewing') AND id IN(SELECT run FROM checks);
-          UPDATE runs SET state='Queued' WHERE state IN ('Preparing','Reviewing') AND id IN (SELECT run FROM automatic)
-            AND id NOT IN (SELECT run FROM commands WHERE run NOT IN (SELECT run_id FROM step_info WHERE type='read'));
-           UPDATE runs SET state='Interrupted',result='The server restarted during the work. Start it again.' WHERE state IN ('Preparing','Reviewing');")?;
+          -- Other work that the restart interrupted starts again by itself. A
+          -- task reads the newest commit, as when a person retries it.
+          UPDATE runs SET state='Queued',result=NULL,updated=unixepoch(),
+              sha=CASE WHEN id IN(SELECT run FROM assignments) THEN NULL ELSE sha END
+            WHERE state IN ('Preparing','Reviewing');")?;
         db.execute_batch(
             "BEGIN IMMEDIATE;
           PRAGMA user_version=1;
@@ -684,6 +688,43 @@ mod work_tests {
             (&request["worked"], &request["workingSince"]),
             (&65.into(), &Value::Null)
         );
+    }
+
+    #[test]
+    fn work_that_a_restart_interrupted_starts_again() {
+        let folder = std::env::temp_dir().join(format!("mergeyard-{}", uuid::Uuid::new_v4()));
+        std::fs::create_dir(&folder).unwrap();
+        let open = || Store::init(Connection::open(folder.join("mergeyard.db")).unwrap()).unwrap();
+        open()
+            .0
+            .lock()
+            .unwrap()
+            .execute_batch(
+                "INSERT INTO projects(repo) VALUES('org/repo');
+                 INSERT INTO runs(id,repo,number,request,state,sha,result) VALUES
+                   (1,'org/repo',1,'step','Preparing','a','Agent'),
+                   (2,'org/repo',2,'review','Reviewing','a',NULL),
+                   (3,'org/repo',3,'lost','Interrupted','a','The computer disconnected.'),
+                   (4,'org/repo',4,'failed','Blocked','a','Failed');
+                 INSERT INTO commands(run,setup) VALUES(1,0);",
+            )
+            .unwrap();
+        let store = open();
+        let db = store.0.lock().unwrap();
+        let states: String = db
+            .query_row(
+                "SELECT group_concat(state||':'||coalesce(result,'')||':'||sha,'|') FROM (SELECT * FROM runs ORDER BY id)",
+                [],
+                |r| r.get(0),
+            )
+            .unwrap();
+        assert_eq!(
+            states,
+            "Queued::a|Queued::a|Interrupted:The computer disconnected.:a|Blocked:Failed:a"
+        );
+        drop(db);
+        drop(store);
+        std::fs::remove_dir_all(&folder).unwrap();
     }
 
     #[test]

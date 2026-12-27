@@ -279,6 +279,26 @@ test("P25 · reads reject forged scopes, unsupported tools, and other projects",
   assert.equal(api.sql("SELECT count(*) FROM workflows"), "0");
 });
 
+test("only the workspace offers the list of projects", async (t) => {
+  const api = await fixture(t);
+  const views = () =>
+    api.computer.tools.find((tool) => tool.name === "read").inputSchema
+      .properties.view.enum;
+  const ask = async (path, message) => {
+    rounds(api, message, read("projects", "overview"), { reply: "Done." });
+    await api.call(path, { message }, 200);
+    return assistantData(api.requests.at(-1)).results;
+  };
+  const [refused, overview] = await ask(path, "Project question");
+  assert.match(refused.error, /There is no view/);
+  assert(overview.data);
+  assert(!views().includes("projects"));
+  assert(views().includes("overview"));
+  const [list] = await ask("assistant", "Workspace question");
+  assert(list.data.items.length);
+  assert(views().includes("projects"));
+});
+
 test("P25 · workspace can read a bounded project page without selecting a project or receiving its runs", async (t) => {
   const api = await fixture(t);
   api.sql(

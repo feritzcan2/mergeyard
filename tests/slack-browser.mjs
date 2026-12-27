@@ -230,7 +230,11 @@ test("Workflow — Slack requests start a path of the map and are followed there
   await post("projects", { repo: "org/other" });
   const lane = page.getByRole("region", { name: "Slack requests" });
   const step = (name) =>
-    lane.getByRole("button", { name: RegExp("^Step \\d+: " + name + "$") });
+    lane.locator(".line-card", {
+      has: page.getByRole("button", {
+        name: RegExp("^Step \\d+: " + name + "$"),
+      }),
+    });
 
   // Nothing is drawn for a project without a channel.
   await page.getByRole("button", { name: "Projects", exact: true }).click();
@@ -490,7 +494,11 @@ test("Workflow — the steps behind an approved request are proposed, drawn and 
   const button = (name) => page.getByRole("button", { name, exact: true });
   const lane = page.getByRole("region", { name: "Slack requests" });
   const card = (name) =>
-    lane.getByRole("button", { name: RegExp("^Step \\d+: " + name + "$") });
+    lane.locator(".line-card", {
+      has: page.getByRole("button", {
+        name: RegExp("^Step \\d+: " + name + "$"),
+      }),
+    });
   await card("Approve").waitFor();
 
   // One sentence in the chat adds the whole path behind the approval.

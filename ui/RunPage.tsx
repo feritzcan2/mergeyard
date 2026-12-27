@@ -38,7 +38,10 @@ type Props = {
   ) => unknown;
   start: (repo: string, pr: string) => void;
   retryStep: (run: Run) => void;
-  accept: (held: { id: number; sha: string | null }[]) => void;
+  accept: (
+    held: { id: number; sha: string | null }[],
+    always?: boolean,
+  ) => void;
   fail: (message: string) => void;
 };
 
@@ -105,8 +108,8 @@ export function RunPage({
   const owner = !run.manualChain || !!run.manualOwner;
   const approval = admin && owner && run.state === "Awaiting approval";
   const cancel = () => send("runs/" + run.id + "/cancel", {}, () => {});
-  const answer = (yes: boolean) =>
-    send("runs/" + run.id + "/answer", { sha: run.sha, yes }, () => {});
+  const answer = (yes: boolean, always = false) =>
+    send("runs/" + run.id + "/answer", { sha: run.sha, yes, always }, () => {});
 
   function rerun() {
     if (!admin || run.state === "Trial ready") return null;
@@ -393,12 +396,20 @@ export function RunPage({
             <section className="runDecide" aria-label="Approval">
               <h2>Your answer is needed</h2>
               <p>The workflow continues with the answer you give.</p>
+              <p>
+                <b>Always approve</b> also approves this step in every later run
+                without asking, until its question changes. Change it back in
+                Projects.
+              </p>
               <div>
                 <button disabled={busy} onClick={() => answer(true)}>
                   Approve
                 </button>
                 <button disabled={busy} onClick={() => answer(false)}>
                   Decline
+                </button>
+                <button disabled={busy} onClick={() => answer(true, true)}>
+                  Always approve
                 </button>
               </div>
             </section>
