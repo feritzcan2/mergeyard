@@ -60,6 +60,13 @@ async function linked(t) {
     for (let i = 0; mock.posted.length === before && i < 100; i++)
       await delay(50);
     const message = mock.posted.at(-1);
+    // Slack has the message a moment before MergeYard knows that. A person is
+    // not that fast.
+    await f.until((s) =>
+      s.requests.some(
+        (r) => r.thread === ts && r.state === "Awaiting approval",
+      ),
+    );
     await f.press(message, name);
     return message;
   };
