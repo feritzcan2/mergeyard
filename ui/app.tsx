@@ -868,7 +868,8 @@ function Workspace({
                 {admin && p.code.startsWith("recipient-") && (
                   <button onClick={() => go(2)}>Open Projects</button>
                 )}
-                {!admin ? null : p.code === "draft-access" ? (
+                {!admin || p.code.startsWith("worker-") ? null : p.code ===
+                  "draft-access" ? (
                   <button
                     onClick={() => {
                       setFilter(p.repo);

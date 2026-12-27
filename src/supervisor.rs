@@ -176,7 +176,6 @@ pub(crate) fn report(
             rusqlite::params![code, detail, failures],
         )?;
     }
-    tx.execute("INSERT INTO events(run) VALUES(NULL)", [])?;
     tx.commit()
 }
 
@@ -260,7 +259,12 @@ mod tests {
         );
         workers.once("runner", |_| async {});
         timeout(Duration::from_secs(2), async {
-            while db.cursor().unwrap() < 3 {
+            // The number of event rows is not a recovery signal. Wait for
+            // the replacement to be stable and the other incident to remain.
+            while attempts.load(Ordering::Acquire) != 2
+                || workers.health.failures.load(Ordering::Acquire) != 1
+                || db.snapshot(None).unwrap()["problems"][0]["code"] != "worker-runner"
+            {
                 sleep(Duration::from_millis(5)).await;
             }
         })
