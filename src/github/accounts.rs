@@ -25,7 +25,7 @@ use std::{
 const ACCOUNTS: &str = "MERGEYARD_GITHUB_ACCOUNTS";
 const UNREADABLE: Issue = (
     "github",
-    "The saved GitHub accounts cannot be read. Delete MERGEYARD_GITHUB_ACCOUNTS.secret in the server's data folder and add them again.",
+    "The saved GitHub accounts cannot be read. Make MERGEYARD_GITHUB_ACCOUNTS.secret in the server's data folder readable only for its owner, or delete it and add them again.",
 );
 const GONE: &str = "This GitHub account was removed. Add it again.";
 
@@ -54,9 +54,11 @@ impl Account {
 static RESULTS: LazyLock<Mutex<HashMap<String, Value>>> = LazyLock::new(Default::default);
 
 pub(crate) fn saved() -> std::result::Result<Vec<Account>, Issue> {
-    platform::private_value(ACCOUNTS).map_or(Ok(Vec::new()), |text| {
-        serde_json::from_str(&text).map_err(|_| UNREADABLE)
-    })
+    match platform::saved_value(ACCOUNTS) {
+        Ok(None) => Ok(Vec::new()),
+        Ok(Some(text)) => serde_json::from_str(&text).map_err(|_| UNREADABLE),
+        Err(_) => Err(UNREADABLE),
+    }
 }
 /// The account that this project chose.
 pub(super) fn chosen(repo: &str) -> std::result::Result<Option<Account>, Issue> {

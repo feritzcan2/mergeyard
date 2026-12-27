@@ -1,7 +1,8 @@
 import test from "node:test";
 import assert from "node:assert/strict";
 import { execFileSync } from "node:child_process";
-import { existsSync, statSync } from "node:fs";
+import { chmodSync, existsSync, statSync } from "node:fs";
+import { join } from "node:path";
 import { setTimeout as delay } from "node:timers/promises";
 import { server } from "./fixture.mjs";
 import { appGithub, saveApp } from "./github-app-fixture.mjs";
@@ -183,6 +184,11 @@ test("GitHub App — a suspended or damaged app stops the work instead of using 
   saveApp(api, { key: "damaged" });
   assert.equal(await pulls(), 502);
   saveApp(api, { id: "damaged" });
+  assert.deepEqual((await snapshot()).githubApp, { unreadable: true });
+  assert.equal(await pulls(), 502);
+  saveApp(api);
+  const file = join(api.options.env.MERGEYARD_HOME, APP + ".secret");
+  chmodSync(file, 0o644);
   assert.deepEqual((await snapshot()).githubApp, { unreadable: true });
   assert.equal(await pulls(), 502);
   assert(!github.calls.some((c) => c.token?.startsWith("person")));

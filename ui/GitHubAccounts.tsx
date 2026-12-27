@@ -44,8 +44,9 @@ export function GitHubAccounts({
           <h3>Other accounts</h3>
           <p role="alert">
             The saved GitHub accounts cannot be read, so work on GitHub has
-            stopped. Delete <code>MERGEYARD_GITHUB_ACCOUNTS.secret</code> in the
-            server’s data folder and add the accounts again.
+            stopped. Make <code>MERGEYARD_GITHUB_ACCOUNTS.secret</code> in the
+            server’s data folder readable only for its owner, or delete it and
+            add the accounts again.
           </p>
         </div>
       </li>

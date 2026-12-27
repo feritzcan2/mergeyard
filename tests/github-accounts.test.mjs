@@ -1,7 +1,7 @@
 import test from "node:test";
 import assert from "node:assert/strict";
 import { createServer } from "node:http";
-import { readFile, stat, writeFile } from "node:fs/promises";
+import { chmod, readFile, stat, writeFile } from "node:fs/promises";
 import { server } from "./fixture.mjs";
 
 const READ = "MERGEYARD_GITHUB_TOKEN";
@@ -180,13 +180,30 @@ test("GitHub accounts — each project works only as the account it chose", asyn
   await post("github-accounts", { id, write: "" });
   assert.equal((await accounts())[0].writes, false);
 
+  // A file that is there but cannot be used stops the work. It never counts as
+  // "no accounts", and adding one does not replace what it holds.
+  const text = await readFile(file, "utf8");
+  const stopped = async () => {
+    assert.equal(await accounts(), null);
+    state.calls.length = 0;
+    await get("projects/home/shop/pulls").catch(() => {});
+    assert(!state.calls.some(([path]) => path.startsWith("/repos/")));
+    await post("github-accounts", { read: "read-home", name: "New" }, 409);
+  };
+  await chmod(file, 0o644);
+  await stopped();
+  assert.equal(await readFile(file, "utf8"), text);
+  await chmod(file, 0o600);
+  await writeFile(file, "");
+  await stopped();
+  await writeFile(file, text);
+  assert.deepEqual(await used("home/shop"), ["read-home"]);
+
   await post("github-accounts/remove", { id: second.id }, 204);
   assert.deepEqual(await used("home/shop"), ["read-work"]);
   await writeFile(file, "damaged");
-  assert.equal(await accounts(), null);
-  state.calls.length = 0;
-  await get("projects/home/shop/pulls").catch(() => {});
-  assert(!state.calls.some(([path]) => path.startsWith("/repos/")));
+  await chmod(file, 0o600);
+  await stopped();
 });
 
 test("GitHub accounts — a new project uses the account that lists its repository", async (t) => {

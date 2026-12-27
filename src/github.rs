@@ -101,7 +101,8 @@ struct Cache {
     tokens: HashMap<(u64, String), Kept<String>>,
 }
 static CACHE: LazyLock<Mutex<Cache>> = LazyLock::new(Default::default);
-/// Every token of the last hour, also after another one took its place.
+/// Every token of the last hour, and every saved one that a job received, also
+/// after another one took its place. The job may still have it and print it.
 static ISSUED: LazyLock<Mutex<HashMap<String, u64>>> = LazyLock::new(Default::default);
 static CLIENT: LazyLock<Option<Client>> = LazyLock::new(|| {
     Client::builder()
@@ -403,7 +404,8 @@ pub(crate) fn forget() {
 }
 
 pub(crate) fn saved() -> Result<Option<GitHubApp>, Issue> {
-    platform::private_value(APP)
+    platform::saved_value(APP)
+        .map_err(|_| UNREADABLE)?
         .map(|text| serde_json::from_str(&text).map_err(|_| UNREADABLE))
         .transpose()
 }
@@ -428,12 +430,19 @@ pub(crate) async fn lend(
     repo: &str,
     access: Access,
 ) -> Result<Option<(Credential, Access)>, Issue> {
-    match find(repo, access, JOB_SECONDS).await? {
-        Some((found, true)) => Ok(Some((found, access))),
-        _ => Ok(find(repo, Access::Read, JOB_SECONDS)
+    let lent = match find(repo, access, JOB_SECONDS).await? {
+        Some((found, true)) => Some((found, access)),
+        _ => find(repo, Access::Read, JOB_SECONDS)
             .await?
-            .map(|(found, _)| (found, Access::Read))),
+            .map(|(found, _)| (found, Access::Read)),
+    };
+    if let Some((credential, _)) = &lent
+        && !credential.is_app()
+    {
+        let token = credential.token.clone();
+        ISSUED.lock().unwrap().insert(token, u64::MAX);
     }
+    Ok(lent)
 }
 /// The name and address for commits of the account that a token writes as.
 pub(crate) async fn identity(credential: &Credential) -> Result<(String, String), Issue> {

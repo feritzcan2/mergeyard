@@ -167,12 +167,24 @@ pub async fn listen() -> io::Result<tokio::net::TcpListener> {
 }
 
 pub fn private_value(key: &str) -> Option<String> {
+    saved_value(key).ok().flatten()
+}
+/// None only if nothing was saved. A file that is there but cannot be used is
+/// an error, for values whose absence means something else.
+pub fn saved_value(key: &str) -> io::Result<Option<String>> {
     let path = home().join(format!("{key}.secret"));
-    let meta = path.symlink_metadata().ok()?;
+    let meta = match path.symlink_metadata() {
+        Err(e) if e.kind() == io::ErrorKind::NotFound => return Ok(None),
+        other => other?,
+    };
     if !meta.is_file() || meta.permissions().mode() & 0o077 != 0 {
-        return None;
+        return Err(io::ErrorKind::PermissionDenied.into());
     }
-    fs::read_to_string(path).ok().filter(|v| !v.is_empty())
+    let value = fs::read_to_string(path)?;
+    if value.is_empty() {
+        return Err(io::ErrorKind::InvalidData.into());
+    }
+    Ok(Some(value))
 }
 pub fn save_private(key: &str, value: Option<&str>) -> io::Result<()> {
     use std::{io::Write, os::unix::fs::OpenOptionsExt};
