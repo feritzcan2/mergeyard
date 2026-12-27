@@ -114,7 +114,13 @@ Private organizations should connect GitHub with an app instead of personal acce
 
 The app asks for write access to Contents and Pull requests, and read access to Deployments and Metadata. It has no webhook. For each repository MergeYard requests separate tokens for reading, reviewing and writing code. They last an hour and reach only that repository. A job on a connected computer receives the one for its step. The app's private key never leaves the server. Commits, draft PRs and reviews appear under the app's name. To let agents change files in `.github/workflows`, give the app write access to Workflows on GitHub and accept the new permission in its installation.
 
-Where the app is not installed, MergeYard uses the saved tokens. The saved read token then goes to the connected computers, so give it no more access than reading needs. If the app is installed but suspended or rejected, work on that repository stops. It does not continue with a token. The private key is stored in an owner-only file and is not part of backups. **Remove GitHub App** deletes the key from this installation. Delete the app itself on GitHub.
+Where the app is not installed, MergeYard uses the default tokens. The saved read token then goes to the connected computers, so give it no more access than reading needs. If the app is installed but suspended or rejected, work on that repository stops. It does not continue with a token. The private key is stored in an owner-only file and is not part of backups. **Remove GitHub App** deletes the key from this installation. Delete the app itself on GitHub.
+
+### Several GitHub accounts
+
+Add another account under **Integrations → GitHub → Add account** when some projects are out of reach of the first connection, or should work as someone else. Enter a read-only token, a publication token if its agents may write, and choose the projects that use the account. A new project uses the account that lists its repository. The same user can be added more than once under different names, for example with one fine-grained token for each organization.
+
+A project that chose an account uses only its tokens, also where the GitHub App is installed. If they stop working, work on that project stops. It does not continue with the app or the default tokens. Without a publication token, its agents can only read. The tokens are stored in an owner-only file and are not part of backups. After a restore on another computer, add the accounts and choose their projects again before you start automation.
 
 ## Offline maintenance
 

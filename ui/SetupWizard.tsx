@@ -8,7 +8,12 @@ import { githubService } from "./GitHub";
 import { ConnectionRow } from "./ServerConnections";
 import "./setup-wizard.css";
 
-type Repository = { repo: string; private: boolean };
+type Repository = {
+  repo: string;
+  private: boolean;
+  /** The added GitHub account that sees it. Missing for the default access. */
+  account?: { id: string; name: string };
+};
 type Send = (
   path: string,
   body: unknown,
@@ -49,6 +54,7 @@ export function SetupWizard({
     connections.some((c) => c.key === key && c.configured);
   const [name, setName] = useState("");
   const [repo, setRepo] = useState("");
+  const [listed, setListed] = useState<Repository[]>([]);
   const [error, setError] = useState("");
   const [later, setLater] = useState(false);
   const [change, setChange] = useState(false);
@@ -76,6 +82,8 @@ export function SetupWizard({
   // An app that is not installed yet still needs its row on this page.
   const installed = snapshot.connectionChecks?.app?.state === "ok";
 
+  const added = !!snapshot.githubAccounts?.length;
+
   function chooseProject() {
     const slug = repositorySlug(repo);
     if (!name.trim()) return setError("Enter a project name.");
@@ -89,7 +97,12 @@ export function SetupWizard({
     setError("");
     void send(
       "projects/setup",
-      { name: name.trim(), repo: slug },
+      {
+        name: name.trim(),
+        repo: slug,
+        account: listed.find((r) => r.repo.toLowerCase() === slug.toLowerCase())
+          ?.account?.id,
+      },
       () => created(slug),
       undefined,
       setError,
@@ -154,12 +167,14 @@ export function SetupWizard({
                 setRepo(next);
               }}
               taken={projects.map((p) => p.repo.toLowerCase())}
-              connected={has(GITHUB) || !!snapshot.githubApp}
+              connected={has(GITHUB) || !!snapshot.githubApp || added}
+              list={listed}
+              setList={setListed}
               checked={snapshot.connectionChecks?.app?.checked}
               signedOut={signedOut}
             />
           </form>
-          {!has(GITHUB) && !installed && service}
+          {!has(GITHUB) && !installed && !added && service}
         </>
       )}
 
@@ -333,6 +348,8 @@ function Repositories({
   value,
   choose,
   taken,
+  list,
+  setList,
   connected,
   checked,
   signedOut,
@@ -340,13 +357,16 @@ function Repositories({
   value: string;
   choose: (repo: string) => void;
   taken: string[];
+  /** What GitHub shows. */
+  list: Repository[];
+  setList: (list: Repository[]) => void;
   connected: boolean;
   /** When the app was last checked. Its repositories may differ since. */
   checked?: number;
   signedOut: () => void;
 }) {
   const help = useId();
-  const [list, setList] = useState<Repository[]>([]);
+  const [failed, setFailed] = useState<string[]>([]);
   const [more, setMore] = useState(false);
   const [state, setState] = useState<"loading" | "ready" | "failed">("loading");
   const [reason, setReason] = useState("");
@@ -367,6 +387,7 @@ function Repositories({
         if (response.ok) {
           setList(body.repositories);
           setMore(body.more);
+          setFailed(body.failed);
           setState("ready");
           return;
         }
@@ -415,8 +436,14 @@ function Repositories({
                   onChange={() => choose(r.repo)}
                 />
                 <span>{r.repo}</span>
-                {(used || r.private) && (
-                  <small>{used ? "Already added" : "Private"}</small>
+                {(used || r.private || r.account) && (
+                  <small>
+                    {used
+                      ? "Already added"
+                      : [r.account?.name, r.private && "Private"]
+                          .filter(Boolean)
+                          .join(" · ")}
+                  </small>
                 )}
               </label>
             );
@@ -436,6 +463,12 @@ function Repositories({
                   ? "Showing your most recently updated repositories. Enter owner/repository for others."
                   : "Choose from the list, or enter a GitHub URL."}
       </p>
+      {connected && state === "ready" && failed.length > 0 && (
+        <p>
+          GitHub did not list the repositories of {failed.join(", ")}. Check it
+          under Integrations → GitHub.
+        </p>
+      )}
       {connected && state === "failed" && (
         <button type="button" onClick={() => setAttempt(attempt + 1)}>
           Try again

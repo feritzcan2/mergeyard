@@ -4,7 +4,7 @@ use crate::{
     connections::{check, setting},
     store::Store,
 };
-use axum::{Json, extract::State, http::StatusCode};
+use axum::{Extension, Json, extract::State, http::StatusCode};
 use rusqlite::{OptionalExtension, params};
 use serde::Deserialize;
 use serde_json::{Value, json};
@@ -85,10 +85,12 @@ pub async fn save(State(app): State<App>, Json(p): Json<Project>) -> StatusCode 
 pub struct Setup {
     name: String,
     repo: String,
+    /// The added GitHub account that listed the repository.
+    account: Option<String>,
 }
 impl Store {
     // One transaction: the wizard never leaves a project without its name.
-    fn setup_project(&self, input: Setup) -> crate::changes::Result<()> {
+    fn setup_project(&self, input: &Setup) -> crate::changes::Result<()> {
         let mut db = self.0.lock().unwrap();
         let tx = db.transaction()?;
         // A repeated request after a lost answer changes nothing.
@@ -122,6 +124,7 @@ impl Store {
 }
 pub async fn setup(
     State(app): State<App>,
+    Extension(actor): Extension<crate::Access>,
     Json(input): Json<Setup>,
 ) -> crate::changes::Result<StatusCode> {
     let name = input.name.trim();
@@ -133,11 +136,15 @@ pub async fn setup(
     if !valid_repo(&input.repo) {
         return Err(Problem::invalid("Choose a GitHub repository."));
     }
-    app.db.setup_project(input)?;
+    app.db.setup_project(&input)?;
+    if let Some(account) = &input.account {
+        let db = app.db.0.lock().unwrap();
+        crate::github::accounts::assign(&db, &actor.device, account, &input.repo)?;
+    }
     Ok(StatusCode::NO_CONTENT)
 }
 
-/// The repositories that the GitHub App and the saved read-only token can list,
+/// The repositories that the GitHub App and the saved read-only tokens can list,
 /// newest first.
 pub async fn repositories() -> crate::changes::Result<Json<Value>> {
     const PAGES: usize = 5;
@@ -152,20 +159,33 @@ pub async fn repositories() -> crate::changes::Result<Json<Value>> {
             "GitHub did not list the repositories of the GitHub App. Check it under Integrations → GitHub.",
         )
     })? {
-        sources.push((token, "/installation/repositories?"));
+        sources.push((token, "/installation/repositories?", None));
     }
     if let Some(token) = setting("MERGEYARD_GITHUB_TOKEN") {
-        sources.push((token, "/user/repos?sort=pushed&"));
+        sources.push((token, "/user/repos?sort=pushed&", None));
+    }
+    // Last, so that a repository keeps the usual access where that reaches it.
+    let accounts = crate::github::accounts::saved().map_err(|issue| Problem::conflict(issue.1))?;
+    for account in accounts {
+        let of = json!({"id":account.id(),"name":account.name});
+        sources.push((account.read, "/user/repos?sort=pushed&", Some(of)));
     }
     let mut found = Vec::new();
     let mut seen = HashSet::new();
     let mut more = false;
-    for (token, path) in sources {
+    // An added account that fails does not hide the repositories of the others.
+    let mut failed = Vec::new();
+    'sources: for (token, path, account) in sources {
         for page in 1..=PAGES {
             let path = format!("{path}per_page=100&page={page}");
-            let (status, _, body) = check::reply("GitHub", check::github(&client, &token, &path))
-                .await
-                .map_err(|e| Problem::upstream(e.message()))?;
+            let reply = check::reply("GitHub", check::github(&client, &token, &path)).await;
+            if let Some(account) = &account
+                && !matches!(reply, Ok((200, ..)))
+            {
+                failed.push(account["name"].clone());
+                continue 'sources;
+            }
+            let (status, _, body) = reply.map_err(|e| Problem::upstream(e.message()))?;
             // An installation wraps its list in an object.
             let list = body["repositories"].as_array().or(body.as_array());
             let Some(items) = list.filter(|_| status == 200) else {
@@ -179,7 +199,11 @@ pub async fn repositories() -> crate::changes::Result<Json<Value>> {
                     && seen.insert(repo.to_ascii_lowercase())
                 {
                     let pushed = r["pushed_at"].as_str().unwrap_or_default().to_owned();
-                    found.push((pushed, json!({"repo":repo,"private":r["private"]==true})));
+                    let mut item = json!({"repo":repo,"private":r["private"]==true});
+                    if let Some(account) = &account {
+                        item["account"] = account.clone();
+                    }
+                    found.push((pushed, item));
                 }
             }
             if items.len() < 100 {
@@ -191,7 +215,9 @@ pub async fn repositories() -> crate::changes::Result<Json<Value>> {
     // The two lists are ordered differently.
     found.sort_by(|a, b| b.0.cmp(&a.0));
     let found: Vec<_> = found.into_iter().map(|(_, repo)| repo).collect();
-    Ok(Json(json!({"repositories":found,"more":more})))
+    Ok(Json(
+        json!({"repositories":found,"more":more,"failed":failed}),
+    ))
 }
 
 impl Project {

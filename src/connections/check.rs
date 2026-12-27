@@ -63,6 +63,11 @@ fn now() -> u64 {
         .map_or(0, |d| d.as_secs())
 }
 
+/// Drops the results whose text is about something that changed.
+pub(crate) fn forget(about: impl Fn(&str) -> bool) {
+    RESULTS.lock().unwrap().retain(|_, o| !about(&o.detail));
+}
+
 pub fn results() -> Value {
     let known = RESULTS.lock().unwrap();
     let mut out = json!({});
@@ -141,14 +146,19 @@ pub async fn check(
         .build()
         .map_err(|_| Problem::upstream("Could not start the check."))?;
     let mut results = Vec::new();
+    // A project with an account of its own uses neither the App nor these tokens.
     let projects = || {
-        app.db
+        let mut repos = app
+            .db
             .0
             .lock()
             .unwrap()
             .prepare("SELECT repo FROM projects ORDER BY repo")?
             .query_map([], |r| r.get(0))?
-            .collect::<rusqlite::Result<Vec<String>>>()
+            .collect::<rusqlite::Result<Vec<String>>>()?;
+        let accounts = crate::github::accounts::saved().unwrap_or_default();
+        repos.retain(|repo| !accounts.iter().any(|a| a.has(repo)));
+        crate::changes::Result::Ok(repos)
     };
     for (_, part, keys) in parts {
         let values: Vec<_> = keys.iter().map(|k| candidate(k)).collect();
@@ -323,6 +333,20 @@ async fn github_app(client: &Client, repos: Vec<String>) -> Probe<Passed> {
         detail: detail.join(" · "),
     })
 }
+async fn reads(client: &Client, token: &str, repo: &str) -> bool {
+    let path = format!("/repos/{repo}/pulls?per_page=1");
+    let answer = ask("GitHub", github(client, token, &path)).await;
+    matches!(answer, Ok((200, _)))
+}
+/// The projects whose pull requests this token cannot read.
+pub(crate) async fn unreadable(client: &Client, token: &str, repos: Vec<String>) -> Vec<String> {
+    stream::iter(repos)
+        .map(|repo| async move { (!reads(client, token, &repo).await).then_some(repo) })
+        .buffered(6)
+        .filter_map(|repo| async { repo })
+        .collect()
+        .await
+}
 /// The projects whose pull requests stay unreadable. Without a token, this is
 /// about the App. Each answers only for the projects that it works on.
 async fn closed(client: &Client, token: Option<&str>, repos: Vec<String>) -> Vec<String> {
@@ -338,9 +362,7 @@ async fn closed(client: &Client, token: Option<&str>, repos: Vec<String>) -> Vec
                 (Some(_), Some(_)) => return None,
                 (None, None) => return setting(READ).is_none().then_some(repo),
             };
-            let path = format!("/repos/{repo}/pulls?per_page=1");
-            let answer = ask("GitHub", github(client, token, &path)).await;
-            (!matches!(answer, Ok((200, _)))).then_some(repo)
+            (!reads(client, token, &repo).await).then_some(repo)
         })
         .buffered(6)
         .filter_map(|repo| async { repo })

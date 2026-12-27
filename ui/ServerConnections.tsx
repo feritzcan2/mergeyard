@@ -20,7 +20,7 @@ type Field = {
 };
 type Removal = { label: string; keys: string[]; impact: string };
 export type Status = { text: string; tone?: "ok" | "warn" };
-type Check = {
+export type Check = {
   state: "ok" | "warning" | "rejected" | "unavailable";
   detail: string;
   checked: number;

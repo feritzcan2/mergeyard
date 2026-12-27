@@ -210,7 +210,12 @@ test("Updates · sparse collections include deletion, device invitation, setting
     key: "MERGEYARD_SLACK_APP_TOKEN",
     value: "stub",
   });
-  await expect("connections", "connectionChecks", "githubApp");
+  await expect(
+    "connections",
+    "connectionChecks",
+    "githubAccounts",
+    "githubApp",
+  );
   sql(
     "insert into contacts(repo,account,login,team,member) values('org/a',1,'test','t','user');" +
       "insert into requests(id,repo,team,channel,thread) values(1,'org/a','t','c','th');" +
