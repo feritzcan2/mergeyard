@@ -174,7 +174,7 @@ test("P22B · automation approval pins the actual set of superseded runs", async
   assert.equal(sql("SELECT repo,enabled,version FROM policies"), "org/a|0|3");
 });
 
-test("P22B · add and remove only the named list entries, show both lists and flag model-authored text", async (t) => {
+test("P22B · add and remove only the named list entries, and show both lists", async (t) => {
   const { propose, call, apply, sql } = await fixture(t);
   await call("projects", { repo: a, revision: 1, excluded: ["alice"] });
   const users = await propose({ type: "developers", add: ["Bob"] });
@@ -188,12 +188,6 @@ test("P22B · add and remove only the named list entries, show both lists and fl
     "alice",
   );
   await propose({ type: "developers", excluded: ["another"] }, 400);
-  const task = await propose({
-    type: "assignment",
-    number: 3,
-    question: "Model generated question.",
-  });
-  assert.match(task.impact.warnings.join(" "), /reworded/);
 });
 
 test("P25 · only selected run metadata is sent initially, even with a pending suggestion", async (t) => {
@@ -369,7 +363,7 @@ test("P24C · the selected job supplies the PR locally, and a retry names the ex
   );
 });
 
-test("P25 · deleting a workflow step needs its own single-use approval", async (t) => {
+test("P25 · deleting a workflow step applies once, together with the rest of the plan", async (t) => {
   const api = await fixture(t);
   const step = {
     id: "one",
@@ -399,15 +393,14 @@ test("P25 · deleting a workflow step needs its own single-use approval", async 
     ],
   });
   const { preview } = await api.ask(a, message);
-  assert.equal(preview.total, 3);
-  assert.match(preview.groups[1].reason, /Removes/);
-  const { next: removal } = await api.apply(preview, 200);
-  await api.apply(preview, 409);
-  await api.apply(removal, 400, undefined, false);
+  assert.equal(preview.total, 1);
+  assert.match(preview.groups[0].items[1].impact.reason, /Removes/);
+  await api.apply(preview, 400, undefined, false);
   assert.equal(api.sql("select max(version) from workflows"), "1");
-  const { next: limit } = await api.apply(removal, 200);
+  assert.equal(api.sql("select count(*) from agents"), "0");
+  await api.apply(preview);
+  await api.apply(preview, 409);
   assert.equal(api.sql("select max(version) from workflows"), "2");
-  await api.apply(removal, 409);
-  await api.call("changes/discard", { repo: a, id: limit.id });
-  assert.equal(api.sql("select count(*) from scopes where revision>1"), "0");
+  assert.equal(api.sql("select count(*) from agents"), "1");
+  assert.equal(api.sql("select count(*) from scopes where revision>1"), "1");
 });

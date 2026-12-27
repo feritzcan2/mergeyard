@@ -264,18 +264,46 @@
 .assistant .paPlan .paReady b {
   color: var(--text);
 }
-.assistant .paPlan .paReason {
-  color: var(--warn);
-  font-size: 12px;
-}
-.assistant .paPlan ul {
-  margin: 0;
-  padding: 0;
-  list-style: none;
-}
 .assistant .paPlan small {
   display: block;
   overflow-wrap: anywhere;
+}
+.assistant .paWhat > :is(p, .paWarn, .paDetails) {
+  margin: 4px 0 0;
+}
+.assistant .paWarn {
+  display: grid;
+  gap: 4px;
+  padding: 0;
+  font-size: 12px;
+  list-style: none;
+}
+.assistant .paWarn li {
+  padding-left: 10px;
+  border-left: 2px solid var(--warn);
+}
+/* What someone opens to read gets the room for it. */
+.assistant .paPlan:has(.paDetails[open]) {
+  max-height: 60dvh;
+}
+.assistant .paDetails section {
+  font-size: 13px;
+}
+.assistant .paDetails section + section {
+  padding-top: 10px;
+  border-top: 1px solid var(--line);
+}
+.assistant .paDetails h4 {
+  margin: 0 0 4px;
+}
+.assistant .paDetails :is(p, pre) {
+  margin: 4px 0 0;
+}
+.assistant .paDetails .proposalStep {
+  margin-top: 10px;
+}
+.assistant .paDetails .wfDetail {
+  scroll-margin-bottom: 48px;
 }
 /* What saving a workflow does, as far as its map cannot show it */
 .assistant .paNotes {
@@ -289,6 +317,11 @@
 .assistant .paNotes p {
   margin: 0;
   color: var(--muted);
+}
+.assistant .paNotes ul {
+  margin: 0;
+  padding: 0;
+  list-style: none;
 }
 .assistant .paNotes li {
   padding-left: 10px;

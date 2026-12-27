@@ -141,6 +141,14 @@ impl Conversations {
         });
         conversations
     }
+    /// Deletes a project and ends the conversations about it. No turn can save
+    /// an answer in between.
+    pub fn end(&self, repo: &str, delete: impl FnOnce() -> Result<()>) -> Result<()> {
+        let mut threads = self.0.lock().unwrap();
+        delete()?;
+        threads.retain(|(_, of), _| of != repo);
+        Ok(())
+    }
 }
 // Bring back a saved conversation that is not active.
 fn revive(threads: &mut Threads, db: &Connection, key: &(String, String)) -> Result<()> {
@@ -211,23 +219,6 @@ impl Scope {
     }
 }
 
-fn generated(value: &Value, message: &str) -> bool {
-    match value {
-        Value::Array(values) => values.iter().any(|v| generated(v, message)),
-        Value::Object(object) => object.iter().any(|(key, v)| {
-            if matches!(
-                key.as_str(),
-                "question" | "instructions" | "criteria" | "expertise"
-            ) {
-                v.as_str()
-                    .is_some_and(|s| !s.is_empty() && !message.contains(s))
-            } else {
-                generated(v, message)
-            }
-        }),
-        _ => false,
-    }
-}
 fn protected(value: &Value, secrets: &[String]) -> bool {
     match value {
         Value::String(s) => {
@@ -584,7 +575,7 @@ pub async fn respond(
             let place = if current.is_some_and(changes::Pending::saves_workflow) {
                 "Look through the map and use Save workflow."
             } else {
-                "Use Review change and confirm there."
+                "Use the button beside the change."
             };
             let mut response = json!({"thread":thread.thread,"reply":format!("{place} A chat message cannot approve a change.")});
             if let Some(p) = current {
@@ -775,14 +766,15 @@ pub fn workflow_change(
         // Classify the resolved graph. A saved step has the same authority
         // as a directly supplied step after its shared fields are loaded.
         match s.kind {
-            StepKind::Command => impact.separate("Changes a step that executes repository code."),
-            StepKind::Notify => impact.separate("Changes a step that can send Slack messages."),
-            StepKind::Write if s.push => impact
-                .separate("Changes a step that writes code and pushes it to the pull request."),
-            StepKind::Write => {
-                impact.separate("Changes a step that writes code and opens a draft pull request.")
+            StepKind::Command => impact.note("Changes a step that executes repository code."),
+            StepKind::Notify => impact.note("Changes a step that can send Slack messages."),
+            StepKind::Write if s.push => {
+                impact.note("Changes a step that writes code and pushes it to the pull request.")
             }
-            _ if s.publish => impact.separate("Changes a step that can publish a GitHub review."),
+            StepKind::Write => {
+                impact.note("Changes a step that writes code and opens a draft pull request.")
+            }
+            _ if s.publish => impact.note("Changes a step that can publish a GitHub review."),
             _ => (),
         }
         project.steps.push(s.name.clone());
@@ -886,7 +878,7 @@ pub fn workflow_change(
     if let Some(name) = &after
         && before != after
     {
-        impact.separate("Changes what an approved Slack request starts.");
+        impact.note("Changes what an approved Slack request starts.");
         impact.warnings.push(format!(
             "“{name}” starts once the definition of a Slack request is approved. Automation must be on for this project."
         ));
@@ -914,7 +906,7 @@ pub fn workflow_change(
     }
     if let Some(old) = &old {
         if removed > 0 {
-            impact.separate("Removes existing workflow steps.");
+            impact.note("Removes existing workflow steps.");
         }
         if replacement {
             impact.warnings.insert(
@@ -928,7 +920,7 @@ pub fn workflow_change(
         }
         if flow.entry != old.entry {
             if flow.entry.is_empty() {
-                impact.separate("Removes the pull request trigger.");
+                impact.note("Removes the pull request trigger.");
             }
             impact.warnings.push(format!(
                 "Pull request trigger: {} → {}",
@@ -942,7 +934,7 @@ pub fn workflow_change(
                 .iter()
                 .filter(|m| !flow.merged.iter().any(|next| next.branch == m.branch))
             {
-                impact.separate("Removes an existing merge trigger.");
+                impact.note("Removes an existing merge trigger.");
                 impact.warnings.push(format!("Remove merge trigger for {}. Restoring it later starts from that time and skips intervening merges.",removed.branch));
             }
             let merge = |f: &Flow| {
@@ -976,7 +968,7 @@ pub fn workflow_change(
                         && flow.bypasses(&gate.id, &s.id)
                 })
             {
-                impact.separate("Allows a route to skip an existing gate.");
+                impact.note("Allows a route to skip an existing gate.");
                 impact.warnings.push(format!(
                     "A route can skip the previous gate: {}.",
                     gate.name

@@ -121,6 +121,13 @@ pub(crate) fn assign(
     db.execute("INSERT INTO events(topic) VALUES('connections')", [])?;
     Ok(())
 }
+/// A deleted project has no account any more, also if it is added again.
+pub(crate) fn release(db: &rusqlite::Connection, device: &str, repo: &str) -> Result<()> {
+    if load()?.iter().any(|a| a.has(repo)) {
+        assign(db, device, None, &[repo.to_owned()])?;
+    }
+    Ok(())
+}
 
 /// Without `id` this adds an account. With only `id` it checks the saved one.
 #[derive(Deserialize)]

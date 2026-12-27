@@ -111,6 +111,37 @@ fn upgrade_steps(db: &Connection) -> Result<()> {
     }
     tx.commit()
 }
+/// Links, Slack and work that still runs know a run or a request by its ID. In
+/// earlier versions SQLite would give the highest ones out again after their
+/// project was deleted. It can only change that for a new table.
+fn keep_ids(db: &Connection) -> Result<()> {
+    for table in ["runs", "requests"] {
+        let saved = db
+            .query_row(
+                "SELECT sql FROM sqlite_master WHERE type='table' AND name=? AND sql NOT LIKE '%AUTOINCREMENT%'",
+                [table],
+                |r| r.get::<_, String>(0),
+            )
+            .optional()?;
+        let Some((_, columns)) = saved.as_deref().and_then(|sql| sql.split_once('(')) else {
+            continue;
+        };
+        let columns = columns.replacen("PRIMARY KEY", "PRIMARY KEY AUTOINCREMENT", 1);
+        // Other tables, views and triggers go on with the name. The indexes and
+        // triggers of the table itself are created again with the others.
+        db.execute_batch(&format!(
+            "PRAGMA foreign_keys=OFF; PRAGMA legacy_alter_table=ON;
+             BEGIN IMMEDIATE;
+             CREATE TABLE new_{table}({columns};
+             INSERT INTO new_{table} SELECT * FROM {table};
+             DROP TABLE {table};
+             ALTER TABLE new_{table} RENAME TO {table};
+             COMMIT;
+             PRAGMA legacy_alter_table=OFF; PRAGMA foreign_keys=ON;"
+        ))?;
+    }
+    Ok(())
+}
 impl Store {
     pub fn open() -> Result<Self> {
         let db = Connection::open(platform::home().join("mergeyard.db"))?;
@@ -125,9 +156,10 @@ impl Store {
             return Err(rusqlite::Error::InvalidQuery);
         }
         upgrade_steps(&db)?;
+        keep_ids(&db)?;
         db.execute_batch("PRAGMA journal_mode=WAL; PRAGMA synchronous=FULL; PRAGMA foreign_keys=ON;
           CREATE TABLE IF NOT EXISTS projects(repo TEXT PRIMARY KEY);
-          CREATE TABLE IF NOT EXISTS runs(id INTEGER PRIMARY KEY, repo TEXT NOT NULL REFERENCES projects, number INTEGER NOT NULL, request TEXT UNIQUE NOT NULL, sha TEXT, title TEXT, state TEXT NOT NULL, result TEXT, created INTEGER NOT NULL DEFAULT(unixepoch()), updated INTEGER NOT NULL DEFAULT(unixepoch()));
+          CREATE TABLE IF NOT EXISTS runs(id INTEGER PRIMARY KEY AUTOINCREMENT, repo TEXT NOT NULL REFERENCES projects, number INTEGER NOT NULL, request TEXT UNIQUE NOT NULL, sha TEXT, title TEXT, state TEXT NOT NULL, result TEXT, created INTEGER NOT NULL DEFAULT(unixepoch()), updated INTEGER NOT NULL DEFAULT(unixepoch()));
           CREATE INDEX IF NOT EXISTS run_state ON runs(state);
           CREATE TABLE IF NOT EXISTS project_names(repo TEXT PRIMARY KEY REFERENCES projects,name TEXT NOT NULL);
           CREATE TABLE IF NOT EXISTS default_branches(repo TEXT PRIMARY KEY REFERENCES projects,name TEXT NOT NULL);
@@ -175,7 +207,7 @@ impl Store {
           CREATE TABLE IF NOT EXISTS slack_code(team TEXT,channel TEXT,PRIMARY KEY(team,channel));
           CREATE TABLE IF NOT EXISTS slack_names(id TEXT PRIMARY KEY,name TEXT NOT NULL);
           CREATE TABLE IF NOT EXISTS slack_links(repo TEXT REFERENCES projects,team TEXT,channel TEXT,requesters TEXT,approvers TEXT,prompt TEXT,enabled INTEGER,oldest INTEGER DEFAULT(unixepoch()),PRIMARY KEY(team,channel));
-          CREATE TABLE IF NOT EXISTS requests(id INTEGER PRIMARY KEY,repo TEXT REFERENCES projects,team TEXT,channel TEXT,thread TEXT,author TEXT,prompt TEXT,state TEXT,revision INTEGER DEFAULT 0,UNIQUE(team,channel,thread));
+          CREATE TABLE IF NOT EXISTS requests(id INTEGER PRIMARY KEY AUTOINCREMENT,repo TEXT REFERENCES projects,team TEXT,channel TEXT,thread TEXT,author TEXT,prompt TEXT,state TEXT,revision INTEGER DEFAULT 0,UNIQUE(team,channel,thread));
           CREATE TABLE IF NOT EXISTS request_work(request INTEGER PRIMARY KEY REFERENCES requests,answer INTEGER NOT NULL,state TEXT NOT NULL);
           CREATE TABLE IF NOT EXISTS request_notes(id INTEGER PRIMARY KEY,request INTEGER NOT NULL REFERENCES requests,run INTEGER REFERENCES runs,kind TEXT NOT NULL,body TEXT NOT NULL,
             marker TEXT UNIQUE NOT NULL,delivery TEXT NOT NULL DEFAULT 'Pending',due INTEGER NOT NULL DEFAULT(unixepoch()),tries INTEGER NOT NULL DEFAULT 0,sender TEXT,ts TEXT,closed INTEGER NOT NULL DEFAULT 0,
@@ -572,6 +604,49 @@ impl Store {
     #[cfg(test)]
     pub(crate) fn snapshot(&self, viewer_repo: Option<&str>) -> Result<serde_json::Value> {
         self.read(|db| crate::api::view::dashboard(db, viewer_repo, None, crate::api::view::WINDOW))
+    }
+}
+
+#[cfg(test)]
+mod id_tests {
+    use super::*;
+
+    #[test]
+    fn an_earlier_database_keeps_its_rows_and_gives_no_id_out_twice() {
+        let db = Connection::open_in_memory().unwrap();
+        db.execute_batch(
+            "CREATE TABLE projects(repo TEXT PRIMARY KEY);
+             CREATE TABLE runs(id INTEGER PRIMARY KEY, repo TEXT NOT NULL REFERENCES projects, number INTEGER NOT NULL, request TEXT UNIQUE NOT NULL, sha TEXT, title TEXT, state TEXT NOT NULL, result TEXT, created INTEGER NOT NULL DEFAULT(unixepoch()), updated INTEGER NOT NULL DEFAULT(unixepoch()));
+             CREATE TABLE requests(id INTEGER PRIMARY KEY,repo TEXT REFERENCES projects,team TEXT,channel TEXT,thread TEXT,author TEXT,prompt TEXT,state TEXT,revision INTEGER DEFAULT 0,UNIQUE(team,channel,thread));
+             CREATE TABLE approvals(run INTEGER PRIMARY KEY REFERENCES runs,device TEXT NOT NULL,sha TEXT NOT NULL,answer INTEGER NOT NULL,created INTEGER DEFAULT(unixepoch()));
+             CREATE VIEW earlier AS SELECT id FROM runs;
+             INSERT INTO projects VALUES('org/a');
+             INSERT INTO runs(id,repo,number,request,state,title) VALUES(4,'org/a',1,'one','Done','Kept'),(9,'org/a',2,'two','Done',NULL);
+             INSERT INTO requests(id,repo,thread) VALUES(7,'org/a','1.0');
+             INSERT INTO approvals(run,device,sha,answer) VALUES(4,'d','s',1);",
+        )
+        .unwrap();
+        let store = Store::init(db).unwrap();
+        let db = store.0.lock().unwrap();
+        db.execute_batch(
+            "DELETE FROM runs WHERE id=9; DELETE FROM requests;
+             INSERT INTO runs(repo,number,request,state) VALUES('org/a',3,'three','Queued');
+             INSERT INTO requests(repo,thread) VALUES('org/a','2.0');",
+        )
+        .unwrap();
+        let found: (String, i64) = db
+            .query_row(
+                "SELECT (SELECT group_concat(id||coalesce(title,'')) FROM runs),(SELECT id FROM requests)",
+                [],
+                |r| Ok((r.get(0)?, r.get(1)?)),
+            )
+            .unwrap();
+        assert_eq!(found, ("4Kept,10".into(), 8));
+        // The references to the table hold, and its triggers are there again.
+        assert!(db.execute("DELETE FROM runs WHERE id=4", []).is_err());
+        let events = "SELECT count(*) FROM events WHERE run=10";
+        let events: i64 = db.query_row(events, [], |r| r.get(0)).unwrap();
+        assert!(events > 0);
     }
 }
 

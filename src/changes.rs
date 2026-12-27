@@ -93,8 +93,17 @@ pub struct Impact {
     // selected agent. Never give these internal guards to the model.
     #[serde(skip)]
     pub dependencies: Vec<String>,
-    #[serde(skip)]
+    /// What matters most about this change, shown without opening it.
+    #[serde(skip_serializing_if = "Option::is_none")]
     reason: Option<&'static str>,
+    // The change starts or stops work, or removes something. It never applies
+    // together with others.
+    #[serde(skip)]
+    alone: bool,
+    // The runs in progress of each project, so that a project which several
+    // changes touch counts once.
+    #[serde(skip)]
+    runs: Vec<(String, i64)>,
 }
 #[derive(Clone, Serialize, PartialEq)]
 pub struct Field {
@@ -111,8 +120,12 @@ pub struct Project {
     pub trials: Vec<String>,
 }
 impl Impact {
-    pub(crate) fn separate(&mut self, reason: &'static str) {
+    pub(crate) fn note(&mut self, reason: &'static str) {
         self.reason.get_or_insert(reason);
+    }
+    pub(crate) fn alone(&mut self, reason: &'static str) {
+        self.reason = Some(reason);
+        self.alone = true;
     }
 
     // Informational activity counts change continuously. Only the settings
@@ -125,10 +138,13 @@ impl Impact {
             && self.fields == other.fields
             && self.dependencies == other.dependencies
             && self.reason == other.reason
+            && self.alone == other.alone
     }
     pub fn project(&mut self, tx: &Transaction<'_>, project: Project) -> Result<()> {
-        self.active+=tx.query_row("SELECT count(*) FROM runs WHERE repo=? AND state IN ('Preparing','Reviewing','Waiting','Queued','Trial ready','Awaiting approval','Sending')",
+        let active = tx.query_row("SELECT count(*) FROM runs WHERE repo=? AND state IN ('Preparing','Reviewing','Waiting','Queued','Trial ready','Awaiting approval','Sending')",
             [&project.repo],|r|r.get::<_,i64>(0))?;
+        self.active += active;
+        self.runs.push((project.repo.clone(), active));
         self.projects.push(project);
         Ok(())
     }
@@ -234,12 +250,12 @@ impl Change {
                                 StepKind::Command | StepKind::Notify | StepKind::Write
                             )
                     }) {
-                        impact.separate(
+                        impact.note(
                             "Defines a shared subflow with code execution or external effects.",
                         );
                     }
                 } else {
-                    impact.separate("Removes a shared subflow.");
+                    impact.alone("Removes a shared subflow.");
                 }
                 None
             }
@@ -249,14 +265,15 @@ impl Change {
                     use crate::workflow::StepKind;
                     match step.kind {
                         StepKind::Command => {
-                            impact.separate("Defines a shared step that runs repository code.")
+                            impact.note("Defines a shared step that runs repository code.")
                         }
-                        StepKind::Write => impact
-                            .separate("Defines a shared step that writes code and publishes it."),
+                        StepKind::Write => {
+                            impact.note("Defines a shared step that writes code and publishes it.")
+                        }
                         _ => (),
                     }
                 } else {
-                    impact.separate("Removes a shared step.");
+                    impact.alone("Removes a shared step.");
                 }
                 None
             }
@@ -279,7 +296,7 @@ impl Change {
         library::propagate(tx, impact, agent)?;
         if let Some(scope) = scope {
             if impact.projects.iter().any(|p| p.repo != scope.repo) {
-                impact.separate("Changes linked workflows in other projects.");
+                impact.note("Changes linked workflows in other projects.");
             }
             let count = impact.projects.len();
             let noun = if count == 1 { "workflow" } else { "workflows" };
@@ -306,7 +323,7 @@ impl Pending {
     pub(crate) fn belongs(&self, id: &str, scope: &Scope, now: Instant) -> bool {
         self.id == id && self.current(scope, now)
     }
-    /// Whether the next approval is given on the map of a workflow.
+    /// Whether the next approval saves a workflow.
     pub(crate) fn saves_workflow(&self) -> bool {
         (self.plan.groups.front()).is_some_and(|group| {
             (group.items.iter()).any(|item| matches!(item.change, Change::Workflow { .. }))
@@ -445,7 +462,7 @@ pub async fn direct(app: App, actor: Access, mut change: Change) -> Result<Statu
         &app,
         &actor,
         None,
-        &mut [Item::new(String::new(), change, false)],
+        &mut [Item::new(String::new(), change)],
         None,
     )?;
     Ok(StatusCode::NO_CONTENT)
@@ -453,7 +470,7 @@ pub async fn direct(app: App, actor: Access, mut change: Change) -> Result<Statu
 
 pub async fn plan(app: &App, actor: &Access, mut change: Change) -> Result<Json<Value>> {
     change.check_fields()?;
-    let mut item = Item::new(String::new(), change, false);
+    let mut item = Item::new(String::new(), change);
     {
         let mut db = app.db.0.lock().unwrap();
         let tx = db.transaction()?;

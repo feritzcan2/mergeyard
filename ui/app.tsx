@@ -328,6 +328,7 @@ function Workspace({
   // The run whose page is open is what a question there is about, until
   // someone takes it off the line.
   const [cleared, setCleared] = useState<number>();
+  useEffect(() => setCleared(undefined), [current?.id]);
   const followed = useRef(WORKSPACE);
   const [proposal, setProposal] = useState<AssistantPlan>();
   const [compare, setCompare] = useState(false);
@@ -350,6 +351,20 @@ function Workspace({
       ? snapshot.projects.find((p) => p.repo === filter)
       : undefined;
   const assistantRepo = workflowProject?.repo ?? assistantTarget;
+  // Someone may delete the project that is open here, or the one that Assistant
+  // is about. One that was just added can still be missing in the list.
+  const known = useRef<string[]>([]);
+  useEffect(() => {
+    if (!snapshot) return;
+    const now = snapshot.projects.map((p) => p.repo);
+    const gone = known.current.filter((repo) => !now.includes(repo));
+    known.current = now;
+    if (gone.includes(assistantTarget)) setAssistantTarget(WORKSPACE);
+    if (!gone.includes(current?.repo ?? filter)) return;
+    // A page of the server only loses its choice.
+    if ([0, 1, 2, 4, 6].includes(page)) location.replace(pageHash(0));
+    else setFilter("");
+  }, [snapshot?.projects]);
   useEffect(() => {
     if (!signed || snapshot?.me.role !== "admin") {
       setAssistantTarget(WORKSPACE);
@@ -479,7 +494,7 @@ function Workspace({
           : undefined;
       });
   }, [draft]);
-  const { shared, modal, content, reviewAssistant } = useLibrary(
+  const { shared, modal, content, applyAssistant } = useLibrary(
     send,
     busy,
     error,
@@ -1810,16 +1825,16 @@ function Workspace({
             assistantRepo.split("/").pop()!
           }
           focus={focus?.repo === assistantRepo ? focus : undefined}
-          clear={() => {
+          clear={(byHand) => {
             setFocus(undefined);
-            setCleared(current?.id);
+            if (byHand) setCleared(current?.id);
           }}
           expired={signOut}
           close={() => setDiscuss(false)}
           content={content}
-          preview={(preview, done, cancel, conflict) => {
+          apply={(preview, done, cancel, conflict) => {
             setError("");
-            reviewAssistant(preview, done, cancel, conflict);
+            applyAssistant(preview, done, cancel, conflict);
           }}
           applied={() => {
             setFocus(undefined);

@@ -66,6 +66,13 @@ A step type is a way to work, not a tool: run an agent, run a command, wait, bra
 
 Before adding a step type, a connection or a setting, check that a project in any language on any stack would use it. If only some would, it is one of the cases above.
 
+## Everything is written in English
+
+- Write everything in this repository in English: prompts, agent and step templates, texts of the app, errors, logs, comments, tests, documentation and commit messages. This also holds when the user talks to you in another language.
+- What the Assistant saves for a customer is English too: names, expertise, instructions, criteria, labels and messages. It uses another language only when the operator asks for it. `src/assistant/instructions.txt` says so. Keep that rule.
+- The Assistant still talks with the operator in the operator's language.
+- What stands for a person's own words may be in any language, such as test messages and the replies that the server recognizes.
+
 ## Work on the current branch
 
 This is about agents that develop MergeYard in this repository, not about the jobs MergeYard runs.

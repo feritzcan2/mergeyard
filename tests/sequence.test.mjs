@@ -310,7 +310,7 @@ test("P25 · a saved step and the complete workflow resolve in dependency order"
   assert.equal(api.count(), 3);
 });
 
-test("P25 · a new linked project changes the approval boundary and rolls back an earlier definition", async (t) => {
+test("P25 · a new linked project ends the approval and rolls back an earlier definition", async (t) => {
   const update = {
     ...agent,
     mode: "update",
@@ -358,14 +358,21 @@ test("P25 · a new linked project changes the approval boundary and rolls back a
   await api.apply(preview, 409);
 
   const { preview: fresh, thread } = await api.ask(repo, message);
-  assert.equal(fresh.total, 3);
-  assert.equal(fresh.groups[0].items.length, 1);
-  assert.match(fresh.groups[1].reason, /other projects/);
+  assert.equal(fresh.total, 1);
+  const [, shared, local] = fresh.groups[0].items;
+  assert.match(shared.impact.reason, /other projects/);
   assert.deepEqual(
-    fresh.groups[1].items[0].impact.projects.map((p) => p.repo),
+    shared.impact.projects.map((p) => p.repo),
     [repo, other],
   );
-  assert.equal(fresh.groups[2].items[0].change.version, 2);
+  assert.deepEqual(
+    fresh.impact.projects.map((p) => [p.repo, p.version]),
+    [
+      [repo, 3],
+      [other, 2],
+    ],
+  );
+  assert.equal(local.change.version, 2);
   api.suggest("Change that name", {
     kind: "step",
     name: "@selected",
@@ -379,15 +386,15 @@ test("P25 · a new linked project changes the approval boundary and rolls back a
     { ...edit, focus: { step: "check", version: 2 } },
     200,
   );
-  assert.deepEqual(revised.groups.slice(0, 2), fresh.groups.slice(0, 2));
+  assert.deepEqual(
+    revised.groups[0].items.slice(0, 2),
+    fresh.groups[0].items.slice(0, 2),
+  );
+  assert.equal(changes(revised)[2].flow.steps[0].name, "API access");
   await api.apply(fresh, 409);
-  const { next: shared } = await api.apply(revised, 200);
-  await api.apply(shared, 400, undefined, false);
+  await api.apply(revised, 400, undefined, false);
   assert.equal(api.sql("select max(version) from workflows"), "1");
-  const { next: local } = await api.apply(shared, 200);
-  assert.equal(api.sql("select count(*) from workflows where version=2"), "2");
-  assert.equal(local.change.flow.steps[0].name, "API access");
-  await api.apply(local);
+  await api.apply(revised);
   assert.equal(
     api.sql("select max(version) from workflows where repo='team/storage'"),
     "2",
@@ -399,7 +406,7 @@ test("P25 · a new linked project changes the approval boundary and rolls back a
   assert.equal(api.count(), 4);
 });
 
-test("P25 · a revision that adds publishing separates the workflow before any approval", async (t) => {
+test("P25 · a revision that adds publishing says so before any approval", async (t) => {
   const api = await prepare(t, [agent, workflow, watch]);
   const { thread, preview } = await api.ask(repo, message);
   const edit = async (plan, publish) => {
@@ -419,12 +426,12 @@ test("P25 · a revision that adds publishing separates the workflow before any a
   const sensitive = await edit(preview, true);
   assert.deepEqual(
     sensitive.groups.map((g) => g.items.map((i) => i.change.kind)),
-    [["agent"], ["workflow"]],
+    [["agent", "workflow"]],
   );
-  assert.match(sensitive.groups[1].reason, /publish/);
-  assert.equal(sensitive.groups[1].items[0].change.flow.steps[0].publish, true);
+  assert.match(sensitive.groups[0].items[1].impact.reason, /publish/);
+  assert.equal(changes(sensitive)[1].flow.steps[0].publish, true);
   const safe = await edit(sensitive, false);
-  assert.equal(safe.total, 1);
+  assert.equal(safe.groups[0].items[1].impact.reason, undefined);
   assert.equal(changes(safe)[1].flow.steps[0].publish, false);
   await api.apply(sensitive, 409);
   await api.apply(preview, 409);
@@ -466,7 +473,7 @@ test("P25 · a job has no authority in a setup approval and cannot target a spec
   assert.equal(api.sql("select count(*) from published"), "0");
 });
 
-test("P25 · a shared command, linked command step and job require separate approvals", async (t) => {
+test("P25 · a shared command and its linked step apply together, and a job on its own", async (t) => {
   const saved = {
     kind: "savedStep",
     mode: "create",
@@ -479,49 +486,41 @@ test("P25 · a shared command, linked command step and job require separate appr
   };
   const api = await prepare(t, [graph, job, saved, agent]);
   const { preview } = await api.ask(repo, message);
-  assert.equal(preview.total, 4);
   assert.deepEqual(
-    preview.groups.map((g) => g.items[0].change.kind),
-    ["agent", "savedStep", "workflow", "project"],
+    preview.groups.map((g) => g.items.map((i) => i.change.kind)),
+    [["agent", "savedStep", "workflow"], ["project"]],
   );
-  for (const g of preview.groups.slice(1)) {
-    assert.ok(g.reason);
-    assert.ok(g.items[0].impact.warnings.length);
-    assert.equal(g.items.length, 1);
+  for (const { impact } of preview.groups[0].items.slice(1)) {
+    assert.ok(impact.reason);
+    assert.ok(impact.warnings.length);
   }
-  assert.equal(
-    preview.groups[2].items[0].change.flow.steps[0].instructions,
-    "true",
-  );
+  assert.ok(preview.groups[1].reason);
+  assert.equal(changes(preview)[2].flow.steps[0].instructions, "true");
   await api.call("changes/discard", { repo, id: preview.id });
   assert.equal(api.sql("select count(*) from commands"), "0");
   assert.equal(api.count(), 0);
 });
 
-test("P25 · a first workflow whose step posts starts automation with its own approval, and it cannot be replayed", async (t) => {
+test("P25 · a first workflow whose step posts starts automation with one approval that cannot be replayed", async (t) => {
   const posting = structuredClone(workflow);
   posting.flow.steps[0].publish = true;
   const api = await prepare(t, [agent, posting, watch]);
   const { preview } = await api.ask(repo, message);
   assert.deepEqual(
     preview.groups.map((g) => g.items.map((i) => i.change.kind)),
-    [["agent"], ["workflow"]],
+    [["agent", "workflow"]],
   );
-  const { next } = await api.apply(preview, 200);
-  assert.deepEqual(next.groups, preview.groups.slice(1));
-  assert.equal(next.change.kind, "workflow");
   // Starting is what lets the step post.
   assert.match(
-    next.impact.warnings.join(" "),
+    preview.groups[0].items[1].impact.warnings.join(" "),
     /Automation starts with this first workflow.*reviews are posted on GitHub/,
   );
+  await api.apply(preview, 400, undefined, false);
+  await api.apply(preview, 409, api.admin2);
   assert.equal(api.sql("select count(*) from policies"), "0");
+  assert.equal(api.count(), 0);
+  await api.apply(preview);
   await api.apply(preview, 409);
-  await api.apply(next, 400, undefined, false);
-  await api.apply(next, 409, api.admin2);
-  assert.equal(api.count(), 1);
-  await api.apply(next);
-  await api.apply(next, 409);
   assert.equal(api.count(), 2);
   assert.equal(api.sql("select enabled from policies"), "1");
   assert.equal(api.sql("select count(*) from published"), "0");

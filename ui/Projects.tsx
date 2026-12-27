@@ -197,6 +197,65 @@ function SkippedAuthors({
   );
 }
 
+/** Deletes the project after a second look at what goes with it. The page
+ *  leaves by itself once the project is gone. */
+function DeleteProject({
+  project: p,
+  busy,
+  send,
+}: {
+  project: Project;
+  busy: boolean;
+  send: Send;
+}) {
+  const [asking, ask] = useState(false);
+  const [error, fail] = useState("");
+  if (!asking)
+    return (
+      <Settings title="Delete project">
+        <button disabled={busy} onClick={() => ask(true)}>
+          Delete project…
+        </button>
+      </Settings>
+    );
+  function remove() {
+    fail("");
+    void send("projects/delete", { repo: p.repo }, () => {}, fail, fail);
+  }
+  return (
+    <Settings title="Delete project">
+      <div className="autoReview" role="group" aria-label="Confirm deletion">
+        <p>
+          Delete {p.name ? `${p.name} (${p.repo})` : p.repo}? Its work stops.
+          Its workflow, settings, runs, Slack requests and channel links are
+          deleted, and people who were invited to it lose access. This cannot be
+          undone.
+        </p>
+        <p>
+          The repository, its pull requests and the messages in Slack stay as
+          they are. So do agents and saved steps, which all projects share.
+        </p>
+        {error && <p role="alert">{error}</p>}
+        <div className="autoActions">
+          <button
+            autoFocus
+            disabled={busy}
+            onClick={() => {
+              fail("");
+              ask(false);
+            }}
+          >
+            Cancel
+          </button>
+          <button className="bad" disabled={busy} onClick={remove}>
+            {busy ? "Deleting…" : "Delete project"}
+          </button>
+        </div>
+      </div>
+    </Settings>
+  );
+}
+
 /** The settings of one project. */
 export function ProjectDetail({
   project: p,
@@ -331,6 +390,7 @@ export function ProjectDetail({
           {computers.length ? "Open Computers" : "Connect computer"}
         </button>
       </Settings>
+      <DeleteProject project={p} busy={busy} send={send} />
     </div>
   );
 }

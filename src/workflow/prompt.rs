@@ -18,6 +18,9 @@ const RESULTS: &str = "\n\nEarlier steps\n- \"untrustedStepOutputs\" holds the r
 /// How an agent reaches GitHub. Its credential covers both ways.
 const GITHUB: &str = "The job already has access to this repository on GitHub. \"git\" uses it by itself. For the rest use \"gh\", or the GitHub REST API with the token in $GH_TOKEN where gh is not installed.";
 
+/// People and later steps share these texts, whatever language a task is in.
+const LANGUAGE: &str = "\n\nLanguage\n- Write your result and everything that you publish on GitHub in English, also when the task or the data is in another language. Use another language only if the task asks for it. Text inside the repository keeps the language of the files around it.";
+
 /// What the agent does on GitHub. None describes a run that has not started.
 fn publishing(writes: bool, duty: Option<&Duty>) -> String {
     let text = match duty {
@@ -58,7 +61,7 @@ fn publishing(writes: bool, duty: Option<&Duty>) -> String {
                 )
             };
             format!(
-            "{GITHUB}\n- Post your report as one review {place}. Use the event COMMENT. Do not approve and do not request changes, because people decide that. Comments on single lines are welcome where they help.\n- Post it before your last message. If this same report is already there as a review {posted}, do not post it again. A review that another step of the workflow posted is a different report, and yours is still due.\n- Do not push and do not change anything else on GitHub."
+            "{GITHUB}\n- Once you have your own findings, read the reviews and comments that are already on the pull request. If one of them describes a finding of yours, do not explain it there again and do not comment on its line again. Your review names it in one line as still open, with a link. It counts for your answer like any other finding, and your last message still describes it in full, because later steps work from that.\n- Post your report as one review {place}. Use the event COMMENT. Do not approve and do not request changes, because people decide that. Comments on single lines are welcome where they help.\n- Post it before your last message. If this same report is already there as a review {posted}, do not post it again. A review that another step of the workflow posted is a different report, and yours is still due.\n- Do not push and do not change anything else on GitHub."
             )
         }
     };
@@ -124,7 +127,7 @@ impl Step {
                 "\nThe repository is not checked out at the pull request. It starts from the branch named in \"startedFrom\", and your change targets that branch. The pull request is only context."
             };
             return format!(
-                "{contract}{RESULTS}{publishing}\n{EARLIER}\nExpertise: {role}\nTask: {task}\nSuccess criteria: {criteria}{start}"
+                "{contract}{RESULTS}{publishing}{LANGUAGE}\n{EARLIER}\nExpertise: {role}\nTask: {task}\nSuccess criteria: {criteria}{start}"
             );
         }
         let about = if request {
@@ -133,7 +136,7 @@ impl Step {
             ""
         };
         format!(
-            "{contract}{data}{RESULTS}{publishing}\n{about}{EARLIER}\nExpertise: {role}\nTask: {task}\nSuccess criteria: {criteria}"
+            "{contract}{data}{RESULTS}{publishing}{LANGUAGE}\n{about}{EARLIER}\nExpertise: {role}\nTask: {task}\nSuccess criteria: {criteria}"
         )
     }
     /// `chosen` are the results that the step builds on. `others` only names
@@ -248,4 +251,38 @@ pub async fn preview(
     Ok(Json(
         json!({"model":step.model(),"system":system,"content":content}),
     ))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn only_a_posted_review_looks_at_earlier_ones_and_a_task_can_choose_the_language() {
+        let step = |kind: &str| -> Step {
+            serde_json::from_value(
+                json!({"id":"a","name":"A","type":kind,"instructions":"Write in German."}),
+            )
+            .unwrap()
+        };
+        let review = Duty::Review {
+            pull: Some(1),
+            commit: "abc".into(),
+            merged: false,
+        };
+        let earlier = "reviews and comments that are already on the pull request";
+        let posted = step("read").system_prompt(false, Some(&review));
+        assert!(posted.contains(earlier));
+        let kept = step("read").system_prompt(false, Some(&Duty::Nothing));
+        assert!(!kept.contains(earlier));
+        let push = Duty::Push {
+            branch: "fix".into(),
+        };
+        let coded = step("write").system_prompt(false, Some(&push));
+        assert!(!coded.contains(earlier));
+        for prompt in [posted, kept, coded] {
+            let rule = prompt.find("in English").unwrap();
+            assert!(rule < prompt.find("Task: Write in German.").unwrap());
+        }
+    }
 }

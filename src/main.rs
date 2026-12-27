@@ -381,6 +381,7 @@ where
         .route("/api/v1/workflows/preview", post(workflow::prompt::preview))
         .route("/api/v1/projects", post(projects::save))
         .route("/api/v1/projects/setup", post(projects::setup))
+        .route("/api/v1/projects/delete", post(projects::delete::delete))
         .route("/api/v1/projects/leave-introduction", post(projects::leave))
         .route("/api/v1/repositories", get(projects::repositories))
         .route(

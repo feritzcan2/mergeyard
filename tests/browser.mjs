@@ -416,8 +416,8 @@ test("P22D · design, refine, approve and inspect a workflow through the scoped 
   const button = (name) => page.getByRole("button", { name, exact: true });
   const panel = page.getByRole("region", { name: "Assistant for " + repo });
   const field = panel.getByLabel("Message", { exact: true });
-  const review = button("Review change");
-  const modal = page.getByRole("dialog", { name: "Review assistant change" });
+  const review = button("Apply");
+  const plan = page.getByRole("group", { name: "Proposed plan" });
   const send = async (message, status = 200) => {
     const done = page.waitForResponse((r) =>
       r.url().endsWith("/" + repo + "/assistant"),
@@ -435,19 +435,6 @@ test("P22D · design, refine, approve and inspect a workflow through the scoped 
     await button(name).click();
     assert.equal((await confirmation).postDataJSON().acknowledge, true);
   };
-  // A change without a map has a dialog.
-  const submit = async () => {
-    await modal.waitFor();
-    assert(await button("Apply changes").isDisabled());
-    const checkbox = modal.getByLabel("I understand the change");
-    await checkbox.check();
-    await checkbox.uncheck();
-    assert(await button("Apply changes").isDisabled());
-    await checkbox.check();
-    await press("Apply changes");
-    await modal.waitFor({ state: "hidden" });
-    await review.waitFor({ state: "hidden" });
-  };
   // A workflow is saved below its map.
   const draft = page.getByRole("region", {
     name: "Workflow draft for " + repo,
@@ -456,7 +443,6 @@ test("P22D · design, refine, approve and inspect a workflow through the scoped 
   const save = async () => {
     await press("Save workflow");
     await draft.waitFor({ state: "hidden" });
-    assert.equal(await modal.count(), 0);
   };
   const snap = async () =>
     (await snapshot()).projects.find((p) => p.repo === repo);
@@ -483,10 +469,12 @@ test("P22D · design, refine, approve and inspect a workflow through the scoped 
     fields: { expertise: "Look for concurrency issues." },
   });
   await send("Create the Payments reviewer");
-  await review.click();
-  await modal.getByText("Look for concurrency issues.").waitFor();
+  await plan.getByText("Details", { exact: true }).click();
+  await plan.getByText("Look for concurrency issues.").waitFor();
   assert.equal((await snapshot()).agents.length, 0);
-  await submit();
+  await press("Apply");
+  await review.waitFor({ state: "hidden" });
+  assert.equal(await page.getByRole("dialog").count(), 0);
   assert.equal((await snapshot()).agents.length, 1);
   const flow = {
     entry: "verify",
@@ -566,7 +554,6 @@ test("P22D · design, refine, approve and inspect a workflow through the scoped 
   await panel.getByText(/chat message cannot approve/).waitFor();
   assert.equal((await snap()).workflow, 0);
   await draft.getByText("Wait 5 min").waitFor();
-  await notes.getByText(/^The assistant drafted or reworded text/).waitFor();
   await notes.getByText(/ notes about single steps$/).click();
   await notes
     .getByText(/^Repair invoice · Runs a coding agent/)
@@ -649,9 +636,8 @@ test("P22D · design, refine, approve and inspect a workflow through the scoped 
     operation: { type: "developers", add: ["bob"] },
   });
   await send("Exclude bob");
-  await review.click();
-  await modal.getByText("After · bob").waitFor();
-  await button("Cancel").click();
+  await plan.getByText("Details", { exact: true }).click();
+  await plan.getByText("After · bob").waitFor();
   await button("Discard").click();
   await panel.getByText("Excluded GitHub accounts · Discarded").waitFor();
   await panel.getByText("Settle · Wait 9 minutes · Applied").waitFor();
@@ -764,9 +750,7 @@ test("P22D · keep suggestions across navigation, cancel late responses and reco
   await page.reload();
   await review.waitFor();
   await btn("Conversation").click();
-  await page
-    .getByText("Your previous suggestion is ready to review.")
-    .waitFor();
+  await page.getByText("Your previous suggestion is still here.").waitFor();
   assert.equal(requests.length, 1);
   let release, seen;
   const started = new Promise((resolve) => (seen = resolve));

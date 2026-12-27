@@ -84,7 +84,7 @@ test("P24D · reject a disconnected workflow before offering the first approval 
   const { reply, preview } = await ask(api, message);
   assert.doesNotMatch(reply, /already created|enabled publication/);
   // The first workflow starts automation, so the start after it is left out.
-  assert.match(reply, /3 changes.*review/i);
+  assert.match(reply, /3 changes are ready/);
   assert.equal(preview.change.kind, "createProject");
   assert.equal(preview.total, 1);
   assert.deepEqual(preview.later, []);
@@ -507,7 +507,7 @@ test("P24D · a rehearsed task and trial never reach workers or the live event s
     assert.equal(api.sql("SELECT count(*) FROM " + name), "0", name);
 });
 
-test("P25 · a workflow that writes code is reviewed separately from its agent", async (t) => {
+test("P25 · a workflow that writes code is saved with its agent and says what it does", async (t) => {
   const api = await assistantServer(t, (_, res) => res.end("[]"));
   const message = "Create acme/orders and let Auditor fix orders";
   const write = {
@@ -524,16 +524,16 @@ test("P25 · a workflow that writes code is reviewed separately from its agent",
   const { preview } = await ask(api, message);
   assert.deepEqual(
     preview.groups.map((g) => g.items.map((i) => i.change.kind)),
-    [["createProject", "agent"], ["workflow"]],
+    [["createProject", "agent", "workflow"]],
   );
-  assert.match(preview.groups[1].reason, /opens a draft pull request/);
-  const draft = preview.groups[1].items[0].change;
-  const { next, createdProject } = await api.apply(preview, 200);
+  assert.match(
+    preview.groups[0].items[2].impact.reason,
+    /opens a draft pull request/,
+  );
+  await api.apply(preview, 400, undefined, false);
+  assert.equal(api.sql("select count(*) from projects"), "0");
+  const { createdProject } = await api.apply(preview, 200);
   assert.equal(createdProject, repo);
-  assert.deepEqual(next.change, draft);
-  assert.equal(api.sql("select count(*) from workflows"), "0");
-  await api.apply(next, 400, undefined, false);
-  await api.apply(next);
   assert.equal(api.sql("select count(*) from workflows"), "1");
   assert.equal(api.sql("select count(*) from runs"), "0");
 });

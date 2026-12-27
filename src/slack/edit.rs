@@ -612,10 +612,10 @@ impl Channel {
             impact.warnings.push(format!(
                 "The agent replies in {name}, from the next request on. Everyone in the channel can read its replies. It works on the project's computer and can use everything that a job can reach there. Only people who can ask reach it."
             ));
-            impact.separate("Lets Slack requests start an agent on the project's computer.");
+            impact.note("Lets Slack requests start an agent on the project's computer.");
         }
         if next.code && !old(|s| s.code) {
-            impact.separate("Lets the channel agent read this project’s code.");
+            impact.note("Lets the channel agent read this project’s code.");
             impact.warnings.push(format!(
                 "The agent gets a private copy of the default branch of {repo}. Everyone in {name} can read its replies. Its changes to the copy are thrown away."
             ));
@@ -696,7 +696,7 @@ impl Removal {
             return Err(Problem::conflict("This channel is no longer linked."));
         }
         forget_channel(tx, &self.team, &self.channel)?;
-        impact.separate("Removes a linked Slack channel.");
+        impact.alone("Removes a linked Slack channel.");
         impact.warnings.push(format!(
             "Mentions in {} no longer start requests, and open requests there stop. Earlier requests stay in Requests.",
             self.name
@@ -936,6 +936,7 @@ impl Retry {
             .optional()?
             .ok_or_else(|| Problem::invalid("Choose a Slack request of the selected project."))?;
         impact.dependencies.push(format!("{state}/{revision}"));
+        impact.alone("Continues a Slack request.");
         impact.warnings.push(match (state.as_str(), self.resend) {
             ("Approved" | "Declined" | "Defined", _) => format!(
                 "Starts the steps that follow the definition of request #{} with the present workflow.",

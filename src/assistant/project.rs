@@ -240,7 +240,7 @@ impl Operation {
                     ));
                 }
                 if !active.is_empty() {
-                    impact.separate("Supersedes active automation runs.");
+                    impact.alone("Supersedes active automation runs.");
                     impact.warnings.push(format!(
                         "Changing automation supersedes the following runs: {active:?}."
                     ));
@@ -254,7 +254,7 @@ impl Operation {
                     impact.warnings.push("Monitoring will process new commits and merges. The initial scan skips existing PR heads.".into());
                     impact.warnings.push(WRITES.into())
                 } else if chosen == Some(true) {
-                    impact.separate("Stops project monitoring.");
+                    impact.note("Stops project monitoring.");
                 } else {
                     impact.warnings.push(
                         "Automation stays off. The first workflow will not start by itself.".into(),
@@ -292,7 +292,7 @@ impl Operation {
                     })
                     .collect();
                 if !enabled.is_empty() {
-                    impact.separate("Allows more developers to trigger automation.");
+                    impact.note("Allows more developers to trigger automation.");
                     impact.warnings.push(format!(
                         "New PR activity from {} can trigger automation again.",
                         enabled.join(", ")
@@ -304,7 +304,7 @@ impl Operation {
                 Some(revision + 1)
             }
             Self::StepTrial { number, step } => {
-                impact.separate("Runs a workflow step on a pull request.");
+                impact.alone("Runs a workflow step on a pull request.");
                 let (version, flow) = intent::saved_workflow(tx, repo)?;
                 let flow = flow.ok_or_else(missing)?;
                 let s = &flow.steps[intent::index(&flow, step)?];
@@ -331,7 +331,7 @@ impl Operation {
                 return Ok((format!("run:{id}"), Some(version)));
             }
             Self::Assignment { number, question } => {
-                impact.separate("Starts a separate task.");
+                impact.alone("Starts a separate task.");
                 let task = Assignment {
                     repo: repo.into(),
                     number: *number,
@@ -370,13 +370,13 @@ impl Operation {
                     .ok_or_else(missing)?;
                 impact.dependencies.push(format!("{id}/{seq}"));
                 let changed = if matches!(self, Self::CancelRun { .. }) {
-                    impact.separate("Cancels a run.");
+                    impact.alone("Cancels a run.");
                     impact.warnings.push(format!(
                         "Cancel run #{id} ({state}). Its remaining steps will not run."
                     ));
                     Store::cancel_in(tx, id)?
                 } else {
-                    impact.separate("Retries a run.");
+                    impact.alone("Retries a run.");
                     let original = workflow.map_or_else(
                         || "its original settings".to_owned(),
                         |v| format!("the original workflow v{v}"),

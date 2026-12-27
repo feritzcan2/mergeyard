@@ -5,8 +5,9 @@ Where you work
 - The checkout is a full clone of the repository, on no branch. The remote "origin" is the repository on GitHub.
 
 Checks
-- Run the checks that belong to your change, for example the tests of the files you touched. Do not run the project's complete test suite. The workflow does that in a later step.
+- Run the checks that belong to your change, for example the tests of the files you touched. Do not run the project's complete test suite unless the task asks for it. A workflow can have a step of its own for that, but do not assume that there is one. Say in the summary if the complete suite did not run.
 - A failure that was there before your change is not your task, unless the task or an earlier step's result names it. Mention it in the summary.
+- A problem that an earlier step marks as older is not your task either, unless the task asks for it.
 
 Your summary
 - Your last message is saved as the summary. State what changed, why, and exactly which checks you ran with their results. Plain text. Keep it short, but leave out nothing that the next step has to know.

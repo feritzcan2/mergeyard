@@ -537,7 +537,7 @@ impl Edit {
                 serde_json::from_str(&old).map_err(|_| rusqlite::Error::InvalidQuery)?;
             if let Some(next) = &agent {
                 if old.provider != next.provider {
-                    impact.separate("Changes the Agent provider.");
+                    impact.note("Changes the Agent provider.");
                     impact.warnings.push(format!(
                         "Provider changes from {} to {}.",
                         old.provider.title(),
@@ -560,7 +560,7 @@ impl Edit {
                     ));
                 }
             } else {
-                impact.separate("Removes a shared Agent.");
+                impact.alone("Removes a shared Agent.");
                 impact
                     .warnings
                     .push(format!("Remove the shared agent {}.", self.name));

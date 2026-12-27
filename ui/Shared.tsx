@@ -35,6 +35,7 @@ export type ChangeDetail = {
     | { kind: "createProject"; name: string };
 };
 type Approval = {
+  /** Why its only change applies on its own. */
   reason: string | null;
   items: (ChangeDetail & { title: string })[];
 };
@@ -45,7 +46,7 @@ export type Preview = ChangeDetail & {
   groups?: Approval[];
 };
 
-/** The changes that the next approval of a plan saves together. */
+/** The changes that one press saves together. */
 export const approvalOf = (
   preview: Preview,
 ): (ChangeDetail & { title?: string })[] =>
@@ -57,7 +58,7 @@ const isWorkflow = (
   change: Extract<AssistantChange, { kind: "workflow" }>;
 } => item.change.kind === "workflow";
 
-/** A workflow is approved on its map. Everything else has a dialog. */
+/** A workflow is saved beside its map, with everything that belongs to it. */
 export const savedOnMap = (preview: Preview) =>
   approvalOf(preview).some(isWorkflow);
 
@@ -70,21 +71,6 @@ export function workflowItem(preview?: Preview) {
 }
 export const workflowDraft = (preview?: Preview) =>
   workflowItem(preview)?.change;
-
-export function SeparateApprovals({ groups }: { groups: Approval[] }) {
-  if (groups.length < 2) return null;
-  return (
-    <div className="separateApprovals">
-      <strong>Requires separate approval</strong>
-      {groups.slice(1).map((group, i) => (
-        <div key={i}>
-          {group.items.map((item) => item.title).join(" · ")}
-          {group.reason && <small>{group.reason}</small>}
-        </div>
-      ))}
-    </div>
-  );
-}
 
 export type Applied = {
   createdProject?: string;
@@ -113,24 +99,19 @@ export function useLibrary(
     preview: Preview;
     done: (status?: Applied | null) => void;
     undo: boolean;
-    cancel?: () => void;
-    conflict?: (reason: string) => void;
   }>();
-  const scoped = item?.preview.repo;
   useEffect(() => {
-    if (!signed || (scoped && scoped !== project)) open(undefined);
-  }, [signed, scoped, project]);
-  function reviewAssistant(
+    if (!signed) open(undefined);
+  }, [signed]);
+  /** The change was shown beside the button that was pressed. */
+  function applyAssistant(
     preview: Preview,
     done: (status?: Applied | null) => void,
     cancel: (problem?: string) => void,
     conflict: (reason: string) => void,
   ) {
-    if (!project || preview.repo !== project || !signed || busy)
-      return cancel();
-    if (!savedOnMap(preview))
-      return open({ preview, done, cancel, conflict, undo: false });
-    // The map had its notes beside the button that was pressed.
+    if (!project || preview.repo !== project || !signed) return cancel();
+    if (busy) return cancel("Something else is still being saved. Try again.");
     send(
       "changes/apply",
       { id: preview.id, repo: preview.repo, acknowledge: true },
@@ -159,7 +140,7 @@ export function useLibrary(
       },
     );
   };
-  const modal = item && (!scoped || scoped === project) && (
+  const modal = item && (
     <ReviewDialog
       key={item.preview.id}
       agents={agents}
@@ -168,10 +149,7 @@ export function useLibrary(
       busy={busy}
       error={error}
       undo={item.undo}
-      cancel={() => {
-        open(undefined);
-        item.cancel?.();
-      }}
+      cancel={() => open(undefined)}
       apply={(acknowledge) =>
         send(
           "changes/apply",
@@ -180,12 +158,6 @@ export function useLibrary(
             open(undefined);
             item.done(status);
           },
-          item.conflict
-            ? (reason) => {
-                open(undefined);
-                item.conflict?.(reason);
-              }
-            : undefined,
         )
       }
     />
@@ -193,7 +165,7 @@ export function useLibrary(
   const content = (item: ChangeDetail, items: ChangeDetail[]) => (
     <ChangeContent item={item} items={items} agents={agents} runsOn={runsOn} />
   );
-  return { shared, modal, content, reviewAssistant };
+  return { shared, modal, content, applyAssistant };
 }
 
 export function subflowLabel({ name, version, flow }: SubflowChange) {
@@ -202,11 +174,7 @@ export function subflowLabel({ name, version, flow }: SubflowChange) {
   return "Update subflow · " + name + " · v" + version + " → v" + (version + 1);
 }
 
-function actionTitle(change: ChangeDetail["change"], undo: boolean) {
-  if (change.kind === "subflow") return subflowLabel(change);
-  if (change.kind === "createProject") return "Create project";
-  if (change.kind === "project") return "Review project change";
-  if (change.kind === "workflow") return "Save workflow";
+function actionTitle(change: Shared, undo: boolean) {
   return (
     (undo
       ? "Restore previous version of "
@@ -243,17 +211,11 @@ function ReviewDialog({
     dialog.showModal();
     return () => dialog.close();
   }, []);
-  const { change, impact, groups = [] } = preview;
-  const current = groups[0];
-  const items = current?.items ?? [preview];
-  const together = items.length > 1;
-  const scope = preview.target ?? preview.repo;
+  const { change, impact } = preview;
   return (
     <dialog
       className="changeDialog"
-      aria-label={
-        preview.repo ? "Review assistant change" : "Review library change"
-      }
+      aria-label="Review library change"
       ref={ref}
       onCancel={(e) => {
         e.preventDefault();
@@ -261,36 +223,19 @@ function ReviewDialog({
       }}
     >
       <LibraryImpact
-        title={together ? "Review plan" : actionTitle(change, undo)}
-        repo={scope === "@workspace" ? "Workspace" : scope}
-        together={together ? items.length : undefined}
-        kind={change.kind}
+        title={actionTitle(change as Shared, undo)}
         impact={impact}
         busy={busy}
         onCancel={cancel}
         onApply={apply}
       >
         {error && <p role="alert">{error}</p>}
-        {current?.reason && <p className="approvalReason">{current.reason}</p>}
-        <SeparateApprovals groups={groups} />
-        {items.map(({ change, impact }, index) => (
-          <div className="approvalItem" key={index}>
-            {together && (
-              <h3>
-                {index + 1}.{" "}
-                {change.kind === "subflow"
-                  ? subflowLabel(change)
-                  : current.items[index].title}
-              </h3>
-            )}
-            <ChangeContent
-              item={{ change, impact }}
-              items={items}
-              agents={agents}
-              runsOn={runsOn}
-            />
-          </div>
-        ))}
+        <ChangeContent
+          item={preview}
+          items={[preview]}
+          agents={agents}
+          runsOn={runsOn}
+        />
       </LibraryImpact>
     </dialog>
   );

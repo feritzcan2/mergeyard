@@ -6,6 +6,7 @@ A workflow is a map of steps. It starts when a pull request is opened or updated
 - [Agents](#agents)
 - [Design a workflow with Assistant](#design-a-workflow-with-assistant)
 - [Steps that write code](#steps-that-write-code)
+- [Review steps](#review-steps)
 - [Test steps](#test-steps)
 - [Try a step or run the whole workflow](#try-a-step-or-run-the-whole-workflow)
 - [Automation](#automation)
@@ -28,6 +29,8 @@ With the first project, the window shows only this conversation. The menu appear
 
 In the menu, the frame at the top holds the project you chose and the pages that show only this project: **Workflow**, **Runs**, **Needs attention** and **Settings**. MergeYard opens with the workflow of the project you chose last. The list there also says how much needs attention in each project, and which ones run only what you start (**Manual**). **All projects** shows the runs and problems of every project together. **Workflow** and **Settings** then open for the project you chose last. Everything under **Server** is shared by all projects.
 
+To delete a project, open its **Settings** and choose **Delete project…** at the end. Its work stops, and MergeYard deletes its workflow, settings, runs, Slack requests and channel links. People who were invited to it lose access. This cannot be undone, but a [backup](maintenance.md) from before still has it all. The repository, its pull requests and the messages in Slack stay, and so do the agents and saved steps that all projects share. A computer that worked for the project keeps its copy of the repository. If you add the same repository again, it starts without a workflow or history.
+
 ## Agents
 
 Agents, Assistant and Slack use the default agent. Change it under **Agents → Change default**, or give a single agent its own model and reasoning there. A change applies to the next conversation.
@@ -40,9 +43,9 @@ MergeYard comes with six shared agents: Code reviewer, QA tester, Security revie
 
 ## Design a workflow with Assistant
 
-Open the project's **Workflow** and describe the trigger, the steps and where Yes and No lead on the line below the map. The conversation opens above that line, and **Conversation** closes and opens it. The same line is on every other page. It follows the project of the page, and on the page of a run it asks about that run. An entry of **Needs attention**, a step of the map or an agent that you select is what your next message is about, until you take it off the line. Select a step to see its details beside the map, and **Discuss this step** to focus a request. You can refine an unsaved workflow over several messages. The proposal is drawn as a draft of the map. Select a step to read its full instructions. In a saved workflow, the cards say which steps are new or changed. What the map cannot show, such as automation that starts, is listed beside **Save workflow** below it.
+Open the project's **Workflow** and describe the trigger, the steps and where Yes and No lead on the line below the map. The conversation opens above that line, and **Conversation** closes and opens it. The same line is on every other page. It follows the project of the page, and on the page of a run it asks about that run. An entry of **Needs attention**, a step of the map or an agent that you select is what your next message is about, until you take it off the line. Select a step to see its details beside the map, and **Discuss this step** to focus a request. You can refine an unsaved workflow over several messages. The proposal is drawn as a draft of the map. Select a step to read its full instructions. In a saved workflow, the cards say which steps are new or changed. What the map cannot show, such as automation that starts, is listed beside the button below it.
 
-A change without a map, such as a new agent, a Slack channel or a project setting, opens under **Review change** instead.
+A suggestion is saved with one press on that line, and never by a chat message. **Save workflow** saves the workflow. When agents, saved steps or settings belong to it, **Apply all** saves everything together or, if something changed meanwhile, nothing. The line names what matters most, such as an effect on other projects, and **Details** shows the texts and every workflow that changes. What starts or stops work or removes something comes afterwards with a button of its own, such as **Start task**, **Cancel run** or **Remove agent**.
 
 Assistant runs on the project's computer, with the default agent unless you chose another model below the message field. It can also read MergeYard and propose changes. Names, the selected step and pending suggestions are resolved locally. Keep credentials out of messages.
 
@@ -60,9 +63,15 @@ A draft PR from a job does not start the pull request path, and a commit that a 
 
 An agent's prompt holds the results that its step builds on: those chosen in the workflow and, for a coding step, the result of the step that answered No before it. A long text, such as the output of a failed test, is shortened there. All of it is in a file in the job's folder, next to the checkout and not in it. The other steps that ran before are only named, each with its file. MergeYard keeps up to 4 MB of a script's output for this. Of longer outputs it keeps the latest 200.
 
+## Review steps
+
+A review answers No only for problems of the change itself: those that it adds, makes worse, makes reachable or was meant to solve and does not. Older problems are mentioned separately, and a coding step leaves them alone unless its instructions ask for them. If an earlier review on the PR already describes a finding, the new one names it in one line and links to it. The full report is on the run page and goes to the next steps.
+
+Agents write their results and what they publish on GitHub in English, whatever the language of their instructions. For another language, say so in the instructions of the step.
+
 ## Test steps
 
-An agent finds out by itself how a project is built and tested, from the project's own documentation and build files. A test step is optional. Add one after the coding step if an exact command should decide how the workflow goes on, for example `npm ci && { npm test || exit 10; }`. It runs on the commit that the agent pushed. Exit status 0 answers Yes and 10 answers No.
+An agent finds out by itself how a project is built and tested, from the project's own documentation and build files. A test step is optional. Add one after the coding step if an exact command should decide how the workflow goes on, for example `npm ci && { npm test || exit 10; }`. Without one, MergeYard runs the complete test suite only if the instructions of an agent step ask for it. A test step runs on the commit that the agent pushed. Exit status 0 answers Yes and 10 answers No.
 
 ## Try a step or run the whole workflow
 
@@ -122,7 +131,7 @@ It links a person only with proof: the same e-mail address, a Slack profile that
 
 ### Requests in a channel
 
-A linked channel has an agent, the default agent on the project's computer. With **Give the agent this project’s code** it also gets a copy of the default branch. Everyone who can ask in the channel can then make it work with that computer's rights. **Runs** lists every request, and **From Slack** shows only them. Open one to read the thread and each step that the agent took for an answer.
+A linked channel has an agent, the default agent on the project's computer. With **Give the agent this project’s code** it also gets a copy of the default branch. Everyone who can ask in the channel can then make it work with that computer's rights. The agent writes in the language of the thread, unless the channel's instructions name another one. **Runs** lists every request, and **From Slack** shows only them. Open one to read the thread and each step that the agent took for an answer.
 
 The channel adds a path to the project's **Workflow** map. **Define** is the channel agent, which settles the request with the people in the thread. **Approve** asks the channel's approvers under the definition. Every step type of the other paths can follow or go between them. Add them by asking Assistant, for example "after the approval an agent writes the code, runs the tests and opens a draft PR". Without automation, a request ends with its approval.
 

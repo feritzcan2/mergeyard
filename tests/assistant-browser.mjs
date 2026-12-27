@@ -306,8 +306,8 @@ test("P25 · one approval saves the proposed agent, its workflow and monitoring"
     ],
   });
   const { preview } = await send(message);
-  const save = btn("Save workflow");
-  await panel.getByText("Agent · API reviewer").waitFor();
+  const save = btn("Apply all");
+  await panel.getByText("Agent · API reviewer").first().waitFor();
   // The first workflow starts automation, so the plan has no start of its own.
   assert.equal(await panel.getByText("Automation on").count(), 0);
   const draft = page.getByRole("region", {
@@ -327,8 +327,8 @@ test("P25 · one approval saves the proposed agent, its workflow and monitoring"
   // What is saved with the workflow, and what the map cannot show about it, is
   // beside the button.
   const plan = page.getByRole("group", { name: "Proposed plan" });
-  await plan.getByText("Save 2 changes together").waitFor();
-  await plan.getByText("Agent · API reviewer").click();
+  await plan.getByText("2 changes").waitFor();
+  await plan.getByText("Details", { exact: true }).click();
   await plan.getByText("Assess backwards compatibility.").waitFor();
   await plan.getByText(/Automation starts with this first workflow/).waitFor();
   await plan.getByText(/Coding agents push and open pull requests/).waitFor();
@@ -400,7 +400,7 @@ test("P25 · refine the map of a new project from an empty workspace before crea
   await map.getByRole("button", { name: /^Step 1: Settle/ }).click();
   await map.getByText("5 minutes", { exact: true }).first().waitFor();
   assert.equal((await snapshot()).projects.length, 0);
-  await btn("Save workflow").click();
+  await btn("Apply all").click();
   await map.waitFor({ state: "hidden" });
   await page.getByRole("region", { name: "Assistant for " + repo }).waitFor();
   assert.equal(await scope.inputValue(), repo);
@@ -729,12 +729,7 @@ test("P25 · losing the save response preserves a separate approval", async (t) 
   await btn("Skip for now").click();
   await btn("Conversation").click();
   await send(message);
-  await panel.getByText("Requires separate approval").waitFor();
-  assert.match(
-    await panel.locator(".separateApprovals").innerText(),
-    /separate task/i,
-  );
-  const dialog = page.getByRole("dialog", { name: "Review assistant change" });
+  await panel.getByText(/Asked separately after this/).waitFor();
   await page.route(
     "**/api/v1/changes/apply",
     async (route) => {
@@ -744,17 +739,14 @@ test("P25 · losing the save response preserves a separate approval", async (t) 
     },
     { times: 1 },
   );
-  await btn("Save workflow").click();
+  await btn("Apply all").click();
   await panel.getByText(/Could not confirm the change/).waitFor();
   await btn("Continue in " + repo).click();
   await panel.getByText("Read-only task · PR #7").waitFor();
   assert.equal((await snapshot()).projects[0].workflow, 1);
   assert.equal((await snapshot()).runs.length, 0);
-  await btn("Review change").click();
-  await dialog.getByText("Read-only task on PR #7").waitFor();
-  assert(await btn("Apply changes").isDisabled());
-  await btn("Cancel").click();
-  await dialog.waitFor({ state: "hidden" });
+  await panel.getByText(/An agent answers this question about PR #7/).waitFor();
+  await btn("Start task").waitFor();
   await btn("Discard").click();
   await panel.getByText(/Discarded/).waitFor();
   await page.getByLabel("Assistant scope").selectOption("@workspace");
@@ -766,6 +758,82 @@ test("P25 · losing the save response preserves a separate approval", async (t) 
   assert.equal(state.projects[0].workflow, 1);
   assert.equal(state.runs.length, 0);
   assert.equal(requests.length, 1);
+});
+
+test("one press saves a whole plan, and what starts work has its own button", async (t) => {
+  const { btn, panel, page, send, responses, sql } = await start(
+    t,
+    "projects/org%2Fa/workflow",
+    async (a) => {
+      for (const repo of ["org/a", "org/b"]) await a.call("projects", { repo });
+      const steps = [];
+      for (const name of ["Auditor", "Checker"]) {
+        const agent = { expertise: "Old text.", model: "default" };
+        await a.call("agents", { version: 0, name, agent });
+        const actor = a.sql(`SELECT id FROM agents WHERE name='${name}'`);
+        steps.push({
+          id: name.toLowerCase(),
+          name: name + " step",
+          type: "read",
+          actor,
+          instructions: "Look.",
+        });
+      }
+      steps[0].yes = "checker";
+      const flow = { entry: "auditor", steps };
+      await a.call("workflows", { repo: "org/b", version: 0, flow });
+    },
+  );
+  const agent = (name) => ({
+    kind: "agent",
+    mode: "update",
+    name,
+    fields: { expertise: "New text for " + name + "." },
+  });
+  const wait = { id: "settle", type: "wait", delayMinutes: 2, name: "Settle" };
+  responses.set("Rewrite both and add a wait", {
+    reply: "Review.",
+    actions: [
+      agent("Auditor"),
+      agent("Checker"),
+      { kind: "workflow", flow: { entry: "settle", steps: [wait] } },
+      {
+        kind: "project",
+        operation: { type: "assignment", number: 7, question: "Is it safe?" },
+      },
+    ],
+  });
+  await send("Rewrite both and add a wait");
+  const plan = page.getByRole("group", { name: "Proposed plan" });
+  const versions = () => sql("SELECT group_concat(version) FROM agents");
+  await plan.getByText("3 changes").waitFor();
+  await plan
+    .getByText(
+      "Agent · Auditor, Agent · Checker · Changes linked workflows in other projects.",
+    )
+    .waitFor();
+  await plan
+    .getByText("Asked separately after this · Read-only task · PR #7")
+    .waitFor();
+  const text = plan.getByText("New text for Checker.");
+  assert(!(await text.isVisible()));
+  await page.screenshot({ path: "target/assistant-apply-all.png" });
+  await plan.getByText("Details", { exact: true }).click();
+  await text.waitFor();
+  await page.screenshot({ path: "target/assistant-apply-details.png" });
+  assert.equal(versions(), "1,1");
+
+  // The second click of a double click does not start the task.
+  await btn("Apply all").dblclick();
+  await btn("Start task").waitFor();
+  assert.equal(await page.getByRole("dialog").count(), 0);
+  assert.equal(versions(), "2,2");
+  assert.equal(sql("SELECT count(*) FROM workflows WHERE repo='org/a'"), "1");
+  assert.equal(sql("SELECT count(*) FROM runs"), "0");
+  await page.screenshot({ path: "target/assistant-start-task.png" });
+  await btn("Start task").click();
+  await plan.waitFor({ state: "hidden" });
+  assert.equal(sql("SELECT count(*) FROM runs"), "1");
 });
 
 test("the line of the Assistant is on every page and follows the project and the run", async (t) => {
@@ -870,6 +938,11 @@ test("what someone selects on a page is what the Assistant is asked about", asyn
   assert.equal(asked().selectedProblem.detail, "Disk is full");
   assert.equal(asked().selectedRun.id, 75);
   await close();
+
+  // Taken off the line, a run is chosen again when its page is opened again.
+  await selected.getByRole("button").click();
+  await visit("#/runs/local/75");
+  await btn("Discuss this run").waitFor();
   sql("UPDATE runs SET state='Done' WHERE id=75");
   await visit("#/problems");
   await history.waitFor();
@@ -917,7 +990,7 @@ test("what someone selects on a page is what the Assistant is asked about", asyn
   assert.equal((await snapshot()).projects[0].workflow, 2);
 });
 
-test("P24C · discuss an explicitly selected run and cancel it only through review", async (t) => {
+test("P24C · discuss an explicitly selected run and cancel it only with its button", async (t) => {
   const { btn, panel, page, send, suggest, requests, sql } = await start(
     t,
     "runs/local/75",
@@ -949,14 +1022,10 @@ test("P24C · discuss an explicitly selected run and cancel it only through revi
     operation: { type: "cancelRun" },
   });
   await send("Bu işi iptal et");
-  await btn("Review change").click();
-  const dialog = page.getByRole("dialog", { name: "Review assistant change" });
-  await dialog.getByText(/Cancel run #75 \(Waiting\)/).waitFor();
+  await panel.getByText(/Cancel run #75 \(Waiting\)/).waitFor();
   assert.equal(sql("SELECT state FROM runs WHERE id=75"), "Waiting");
-  assert.ok(await btn("Apply changes").isDisabled());
-  await dialog.getByRole("checkbox").check();
-  await btn("Apply changes").click();
-  await dialog.waitFor({ state: "hidden" });
+  await btn("Cancel run").click();
+  await btn("Cancel run").waitFor({ state: "detached" });
   await selected.waitFor({ state: "detached" });
   assert.equal(sql("SELECT state FROM runs WHERE id=75"), "Cancelled");
   assert.equal(sql("SELECT state FROM runs WHERE id=76"), "Waiting");
@@ -1144,16 +1213,13 @@ test("P24D · a clean workspace builds, revises and runs a conversation-defined 
     .waitFor();
   await page.screenshot({ path: "target/assistant-live-draft.png" });
   const plan = page.getByRole("group", { name: "Proposed plan" });
-  await plan.getByText("Save 3 changes together").waitFor();
-  assert.equal(
-    await plan.locator("ul:first-of-type > li > details").count(),
-    2,
-  );
+  await plan.getByText("3 changes").waitFor();
+  assert.equal(await plan.locator(".paDetails section").count(), 2);
   assert.equal((await snapshot()).projects.length, 0);
   assert.equal((await snapshot()).agents.length, 0);
   assert.equal((await snapshot()).runs.length, 0);
   assert.equal(api.sql("SELECT count(*) FROM policies WHERE enabled"), "0");
-  await btn("Save workflow").click();
+  await btn("Apply all").click();
   await draft.waitFor({ state: "hidden" });
   const state = await snapshot();
   const saved = JSON.parse(state.projects[0].graph);

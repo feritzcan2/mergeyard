@@ -106,11 +106,9 @@ test("Subflow review · inspecting the map never submits an approval", async (t)
   assert.equal(response.status(), 200, await response.text());
   const { preview } = await response.json();
   await page.getByText(/Update subflow · Release checks · v1 → v2/).waitFor();
-  await page
-    .getByRole("button", { name: "Review change", exact: true })
-    .click();
-  const modal = page.getByRole("dialog", { name: "Review assistant change" });
-  const map = modal.getByRole("region", {
+  const plan = page.getByRole("group", { name: "Proposed plan" });
+  await plan.getByText("Details", { exact: true }).click();
+  const map = plan.getByRole("region", {
     name: "Subflow map · Release checks",
   });
   await map.waitFor();
@@ -118,17 +116,15 @@ test("Subflow review · inspecting the map never submits an approval", async (t)
   assert.equal(await map.locator('[data-route="start"]').count(), 0);
   assert.equal(await map.locator(".line-return").count(), 2);
   assert.equal(await map.locator(".line-card").count(), 5);
-  await modal.getByText(/no trigger of its own/).waitFor();
-  await modal.getByText("Linked workflows · org/payments v2").waitFor();
-  await modal
+  await plan.getByText(/no trigger of its own/).waitFor();
+  await plan.getByText("Linked workflows · org/payments v2").waitFor();
+  await plan
     .getByText("In parallel · Security, Performance · Join at Compare")
     .waitFor();
-  // Make Apply live before navigating, so a missing type="button" fails here.
-  await modal.getByRole("checkbox").check();
-  const apply = modal.getByRole("button", { name: "Apply changes" });
+  const apply = plan.getByRole("button", { name: "Apply", exact: true });
   assert.ok(await apply.isEnabled());
   await map.getByRole("button", { name: "Step 2: Security" }).click();
-  const detail = modal.getByRole("group", { name: "Subflow step details" });
+  const detail = plan.getByRole("group", { name: "Subflow step details" });
   await detail.getByText(/Test agent v1/).waitFor();
   await detail.getByText("Join at Compare").waitFor();
   await page.screenshot({ path: "target/subflow-review.png" });
@@ -140,18 +136,18 @@ test("Subflow review · inspecting the map never submits an approval", async (t)
       (panel) =>
         panel.getBoundingClientRect().bottom <=
         panel
-          .closest("dialog")
-          .querySelector(".impactConfirm")
+          .closest(".paPlan")
+          .querySelector(".paDecide")
           .getBoundingClientRect().top +
           1,
     ),
   );
-  assert.ok(await modal.evaluate((e) => e.scrollWidth <= e.clientWidth + 1));
+  assert.ok(await plan.evaluate((e) => e.scrollWidth <= e.clientWidth + 1));
   assert.deepEqual(commits, []);
   assert.equal((await api.snapshot()).projects[0].workflow, 1);
   await page.screenshot({ path: "target/subflow-review-390.png" });
   await apply.click();
-  await modal.waitFor({ state: "hidden" });
+  await plan.waitFor({ state: "hidden" });
   assert.deepEqual(commits, [{ id: preview.id, repo, acknowledge: true }]);
   assert.equal((await api.snapshot()).projects[0].workflow, 2);
   assert.deepEqual(errors, []);

@@ -10,16 +10,13 @@ pub(crate) struct Item {
     pub title: String,
     pub change: Change,
     pub impact: Impact,
-    #[serde(skip)]
-    pub reworded: bool,
 }
 
 impl Item {
-    pub fn new(title: String, change: Change, reworded: bool) -> Self {
+    pub fn new(title: String, change: Change) -> Self {
         Self {
             title,
             change,
-            reworded,
             impact: Impact::default(),
         }
     }
@@ -45,9 +42,6 @@ impl Item {
             {
                 impact.warnings.push(reason.into());
             }
-            if self.reworded {
-                impact.warnings.push("The assistant drafted or reworded text. Read the full instructions, question or script before applying.".into());
-            }
             if scope.read_diagnostics {
                 impact.warnings.push("Assistant read untrusted run or problem details. Check that each proposed change matches your request before approving.".into());
             }
@@ -58,6 +52,7 @@ impl Item {
 
 #[derive(Clone, Serialize)]
 pub(crate) struct Group {
+    /// Why its only change applies on its own.
     reason: Option<&'static str>,
     pub items: Vec<Item>,
 }
@@ -73,8 +68,8 @@ impl Group {
 
     pub fn needs_acknowledgement(&self) -> bool {
         self.items.len() > 1
-            || self.reason.is_some()
-            || self.items.iter().any(|i| !i.impact.warnings.is_empty())
+            || (self.items.iter())
+                .any(|i| i.impact.reason.is_some() || !i.impact.warnings.is_empty())
     }
 
     // Keep individual lists and effects on each item. The review header
@@ -93,8 +88,6 @@ impl Group {
         let mut summary = Impact::default();
         for item in &self.items {
             let impact = &item.impact;
-            // Cross-project propagation always has a dedicated approval.
-            // A combined group can therefore touch at most one project.
             for project in &impact.projects {
                 if let Some(known) = summary.projects.iter_mut().find(|p| p.repo == project.repo) {
                     known.version = project.version;
@@ -102,7 +95,12 @@ impl Group {
                     merge(&mut known.trials, &project.trials);
                 } else {
                     summary.projects.push(project.clone());
-                    summary.active += impact.active;
+                }
+            }
+            for (repo, active) in &impact.runs {
+                if !summary.runs.iter().any(|(known, _)| known == repo) {
+                    summary.runs.push((repo.clone(), *active));
+                    summary.active += active;
                 }
             }
             merge(&mut summary.profiles, &impact.profiles);
@@ -119,8 +117,10 @@ pub(crate) struct Plan {
 }
 
 impl Plan {
+    /// Everything applies together, in one transaction. Only a change that
+    /// starts or stops work, or removes something, has an approval of its own.
     pub fn push(&mut self, item: Item) {
-        let reason = item.impact.reason;
+        let reason = item.impact.reason.filter(|_| item.impact.alone);
         if reason.is_none()
             && let Some(group) = self.groups.back_mut().filter(|g| g.reason.is_none())
         {

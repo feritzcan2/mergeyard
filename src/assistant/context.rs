@@ -733,14 +733,42 @@ fn flow_data(tx: &Transaction<'_>, flow: &Flow, detailed: bool) -> Result<Value>
     Ok(data)
 }
 
+/// The state in the words of the app. The stored name of a run that an agent
+/// works on reads as if nothing had begun.
+const STATE: &str = "CASE WHEN r.state IN ('Preparing','Reviewing','Sending') THEN 'Working'
+    WHEN r.state='Trial ready' THEN 'Needs your review' ELSE r.state END";
+
+/// What the agent of a run did last, oldest first, and what it does now.
+fn activity(tx: &Transaction<'_>, id: i64) -> Result<Value> {
+    let mut steps = tx
+        .prepare(
+            "SELECT kind,substr(title,1,300),ok,finished IS NULL,unixepoch()-created,unixepoch()-finished
+               FROM agent_activity WHERE run=? ORDER BY id DESC LIMIT 6",
+        )?
+        .query_map([id], |r| {
+            let mut step = json!({"kind":r.get::<_,String>(0)?, "title":r.get::<_,String>(1)?});
+            if r.get(3)? {
+                step["runningForSeconds"] = json!(r.get::<_, i64>(4)?);
+            } else {
+                step["ok"] = json!(r.get::<_, Option<bool>>(2)?);
+                step["endedSecondsAgo"] = json!(r.get::<_, i64>(5)?);
+            }
+            Ok(step)
+        })?
+        .collect::<rusqlite::Result<Vec<_>>>()?;
+    steps.reverse();
+    Ok(json!(steps))
+}
+
 fn run(tx: &Transaction<'_>, repo: &str, id: i64, detailed: bool) -> Result<Value> {
     let mut record = tx
         .query_row(
-            "SELECT r.number,r.state,b.workflow,b.step,b.answer,
-                CASE WHEN ?3 THEN coalesce(l.text,r.result) END, CASE WHEN ?3 THEN o.data END
-           FROM runs r LEFT JOIN bindings b ON b.run=r.id LEFT JOIN step_outputs o ON o.run=r.id
+            &format!("SELECT r.number,{STATE},b.workflow,b.step,b.answer,
+                CASE WHEN ?3 THEN coalesce(l.text,r.result) END, CASE WHEN ?3 THEN o.data END,
+                datetime(r.created,'unixepoch'),w.worked+coalesce(unixepoch()-w.since,0)
+           FROM runs r LEFT JOIN run_work w ON w.run=r.id LEFT JOIN bindings b ON b.run=r.id LEFT JOIN step_outputs o ON o.run=r.id
            LEFT JOIN long_outputs l ON l.run=r.id
-          WHERE r.repo=?1 AND r.id=?2",
+          WHERE r.repo=?1 AND r.id=?2"),
             params![repo, id, detailed],
             |r| {
                 let number = r.get::<_, i64>(0)?;
@@ -748,7 +776,8 @@ fn run(tx: &Transaction<'_>, repo: &str, id: i64, detailed: bool) -> Result<Valu
                     "id":id, "number":(number >= 0).then_some(number),
                     "request":(number < 0).then_some(-number), "state":r.get::<_,String>(1)?,
                     "workflow":r.get::<_,Option<i64>>(2)?, "step":r.get::<_,Option<String>>(3)?,
-                    "answer":r.get::<_,Option<bool>>(4)?
+                    "answer":r.get::<_,Option<bool>>(4)?,
+                    "createdUtc":r.get::<_,String>(7)?, "workedSeconds":r.get::<_,Option<i64>>(8)?
                 });
                 if detailed {
                     value["result"] = json!(r.get::<_, Option<String>>(5)?);
@@ -762,6 +791,11 @@ fn run(tx: &Transaction<'_>, repo: &str, id: i64, detailed: bool) -> Result<Valu
         )
         .optional()?
         .ok_or_else(|| Problem::invalid("Choose a run from the selected project."))?;
+    if detailed && record["state"] == "Working" {
+        // It has no result yet, only a line about its progress.
+        record["progress"] = record["result"].take();
+        record["activity"] = activity(tx, id)?;
+    }
     // The bound step may have been renamed or removed from the current graph.
     if detailed && let Some(step) = crate::store::Store::step_in(tx, id)? {
         record["stepName"] = json!(step.name);
@@ -933,8 +967,9 @@ impl Source<'_, '_> {
             Read::Templates {} => Ok(crate::templates::names()),
             Read::Template { name } => Ok(crate::templates::show(name)),
             Read::Runs { offset } if project => list(
-                "SELECT json_object('id',r.id,'number',iif(r.number<0,NULL,r.number),'request',iif(r.number<0,-r.number,NULL),'state',r.state,'workflow',b.workflow,'step',b.step)
-                   FROM runs r LEFT JOIN bindings b ON b.run=r.id WHERE r.repo=?1 ORDER BY r.id DESC LIMIT 21 OFFSET ?2", *offset),
+                &format!("SELECT json_object('id',r.id,'number',iif(r.number<0,NULL,r.number),'request',iif(r.number<0,-r.number,NULL),'state',{STATE},'workflow',b.workflow,'step',b.step,
+                         'createdUtc',datetime(r.created,'unixepoch'),'workedSeconds',w.worked+coalesce(unixepoch()-w.since,0))
+                   FROM runs r LEFT JOIN run_work w ON w.run=r.id LEFT JOIN bindings b ON b.run=r.id WHERE r.repo=?1 ORDER BY r.id DESC LIMIT 21 OFFSET ?2"), *offset),
             Read::Run { id, offset } if project => {
                 let id = id.or(self.input.run).filter(|id| *id > 0).ok_or_else(invalid)?;
                 let mut record = run(tx, repo, id, true)?;

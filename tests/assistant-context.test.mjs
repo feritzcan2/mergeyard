@@ -844,7 +844,7 @@ test("P25A · short answers can clarify a question, and never approve a pending 
         200,
       );
       assert.equal(reply.preview.id, preview.id);
-      assert.match(reply.reply, /Review change/);
+      assert.match(reply.reply, /Use the button beside the change/);
     }
     assert.equal(api.requests.length, count);
     assert.equal(api.sql("select count(*) from scopes where revision>1"), "0");

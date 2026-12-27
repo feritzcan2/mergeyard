@@ -39,8 +39,9 @@ export type Contact = {
   login: string;
   team: string;
   member: string;
-  /** The message that made the agent look. Null for a link made by hand. */
+  /** The message that made the agent look, while its run is there. */
   run: number | null;
+  /** Null for a link made by hand. */
   proof: string | null;
   reason: string | null;
 };

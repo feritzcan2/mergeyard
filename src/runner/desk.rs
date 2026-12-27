@@ -98,7 +98,8 @@ impl Store {
     pub(crate) fn waits(&self, repo: &str, code: &str, reason: &str) -> rusqlite::Result<()> {
         let db = self.0.lock().unwrap();
         let changed = db.execute(
-            "INSERT INTO problems(repo,code,detail) VALUES(?,?,?)
+            // The project may be deleted by now.
+            "INSERT INTO problems(repo,code,detail) SELECT repo,?2,?3 FROM projects WHERE repo=?1
              ON CONFLICT(repo,code) DO UPDATE SET detail=excluded.detail WHERE detail IS NOT excluded.detail",
             params![repo, code, reason],
         )?;

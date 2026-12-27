@@ -21,7 +21,8 @@ use std::{
 };
 
 /// `run` is the message that needed the person first, NULL for a link that
-/// somebody made by hand. A refused account is not found again.
+/// somebody made by hand and once that run is deleted. Only a link by hand has
+/// no `proof`. A refused account is not found again.
 const TABLES: &str = "CREATE TABLE IF NOT EXISTS contacts(
         id INTEGER PRIMARY KEY AUTOINCREMENT,account INTEGER UNIQUE NOT NULL,login TEXT UNIQUE NOT NULL,
         team TEXT NOT NULL,member TEXT NOT NULL,run INTEGER,proof TEXT,reason TEXT);
@@ -196,6 +197,17 @@ fn wake(tx: &Transaction<'_>) -> Db<()> {
         [],
     )?;
     Ok(())
+}
+
+/// Runs were deleted, together with the searches that they started. Who was
+/// found for them stays linked. Other messages that waited for one of the
+/// searches start their own.
+pub(crate) fn without_runs(tx: &Transaction<'_>) -> Db<()> {
+    tx.execute(
+        "UPDATE contacts SET run=NULL WHERE run NOT IN (SELECT id FROM runs)",
+        [],
+    )?;
+    wake(tx)
 }
 
 /// The author of the pull request is not linked. Their message waits for the
@@ -861,6 +873,37 @@ mod tests {
         assert_eq!(after(&busy, &tried), Some(2));
         busy.extend([2, 3]);
         assert_eq!(after(&busy, &tried), None);
+    }
+
+    #[test]
+    fn a_message_looks_by_itself_once_the_run_that_did_is_deleted() {
+        let store = store(2);
+        let steps = "INSERT INTO workflows VALUES('org/a',1,'{\"steps\":[{\"id\":\"dm\",\"type\":\"notify\"}]}');
+             INSERT INTO bindings(run,workflow,step) VALUES(2,1,'dm');";
+        store.0.lock().unwrap().execute_batch(steps).unwrap();
+        missing(&store, 1);
+        let user = json!({"login":"user1","type":"User"});
+        super::missing(&store, &message(2), &user, 1).unwrap_err();
+        link(&store, 5);
+        {
+            let mut db = store.0.lock().unwrap();
+            let tx = db.transaction().unwrap();
+            tx.execute_batch(
+                "UPDATE contacts SET run=1,proof='email';
+                 DELETE FROM searches WHERE run=1; DELETE FROM checks WHERE run=1; DELETE FROM runs WHERE id=1;",
+            )
+            .unwrap();
+            without_runs(&tx).unwrap();
+            tx.commit().unwrap();
+        }
+        let kept = "SELECT count(*) FROM contacts WHERE run IS NULL AND proof='email'";
+        assert_eq!(count(&store, kept), 1);
+        let due = "SELECT count(*) FROM checks WHERE run=2 AND due<=unixepoch()";
+        assert_eq!(count(&store, due), 1);
+        let again = "UPDATE runs SET state='Reviewing' WHERE id=2";
+        store.0.lock().unwrap().execute(again, []).unwrap();
+        super::missing(&store, &message(2), &user, 1).unwrap_err();
+        assert_eq!(count(&store, "SELECT run FROM searches"), 2);
     }
 
     #[test]

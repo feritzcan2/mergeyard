@@ -11,9 +11,9 @@ import {
 import "./project-assistant.css";
 import { slackLabel } from "./AssistantSummary";
 import { WorkflowNotes } from "./WorkflowNotes";
+import { trialsText, type Impact } from "./LibraryImpact";
 
 import {
-  SeparateApprovals,
   approvalOf,
   savedOnMap,
   subflowLabel,
@@ -106,69 +106,138 @@ function summary(plan: AssistantPlan) {
 
 type Content = (item: ChangeDetail, together: ChangeDetail[]) => ReactNode;
 
+/** The button says what it does when it starts, stops or removes something. */
+function action(plan: AssistantPlan) {
+  const items = approvalOf(plan);
+  if (items.length > 1) return "Apply all";
+  const { change } = items[0];
+  if (change.kind === "workflow") return "Save workflow";
+  if (change.kind === "agent" && !change.agent) return "Remove agent";
+  if (change.kind === "savedStep" && !change.step) return "Remove saved step";
+  if (change.kind === "subflow" && !change.flow) return "Remove subflow";
+  if (change.kind !== "project") return "Apply";
+  switch (change.operation.type) {
+    case "assignment":
+      return "Start task";
+    case "stepTrial":
+      return "Start test";
+    case "cancelRun":
+      return "Cancel run";
+    case "retryRun":
+      return "Retry run";
+    case "retryRequest":
+      return "Retry request";
+    case "removeSlackChannel":
+      return "Remove channel";
+    default:
+      return "Apply";
+  }
+}
+
+/** What an item changes beyond itself. */
+function Effects({ impact, all }: { impact: Impact; all: boolean }) {
+  const trials = impact.projects.reduce((n, p) => n + p.trials.length, 0);
+  return (
+    <>
+      {impact.projects.map((p) => (
+        <p key={p.repo}>
+          {p.repo} · New workflow v{p.version}
+          {p.steps.length > 0 && " · " + p.steps.join(", ")}
+        </p>
+      ))}
+      {trials > 0 && <p>{trialsText(trials)}</p>}
+      {all && impact.warnings.map((text) => <p key={text}>{text}</p>)}
+    </>
+  );
+}
+
+/** Everything about a plan in one place. What matters most is in view, and the
+ *  rest opens below it. */
 function PlanSummary({
   plan,
   content,
+  onMap,
 }: {
   plan: AssistantPlan;
-  /** Beside its map a workflow is approved right here, with everything that is
-   *  saved together with it. */
-  content?: Content;
+  content: Content;
+  /** The map of its workflow is beside it. */
+  onMap: boolean;
 }) {
-  const groups = plan.groups ?? [];
-  const reason = groups[0]?.reason;
+  const [group, ...later] = plan.groups ?? [];
+  const alone = !!group?.reason;
   const items = approvalOf(plan);
+  const several = items.length > 1;
+  const others = items.filter((item) => item.change.kind !== "workflow");
+  const workflow = items.find((item) => item.change.kind === "workflow");
+  const change =
+    workflow?.change.kind === "workflow" ? workflow.change : undefined;
+  // Several items often share the same effect, which is one line then.
+  const reasons = new Map<string, string[]>();
+  for (const item of others)
+    if (item.impact.reason)
+      reasons.set(item.impact.reason, [
+        ...(reasons.get(item.impact.reason) ?? []),
+        describe(item),
+      ]);
+  const notes = alone
+    ? items[0].impact.warnings
+    : [...reasons].map(
+        ([reason, names]) => (several ? names.join(", ") + " · " : "") + reason,
+      );
   return (
     <>
-      {items.length > 1 && <h3>Save {items.length} changes together</h3>}
-      {reason && !content && <strong className="paReason">{reason}</strong>}
-      <ul>
-        {items.map((item, index) => {
-          if (content && item.change.kind !== "workflow")
-            return (
-              <li key={index}>
-                <details>
-                  <summary>{describe(item)}</summary>
-                  {content(item, items)}
-                </details>
-              </li>
-            );
-          if (
-            (item.change.kind !== "workflow" &&
-              item.change.kind !== "subflow") ||
-            !item.change.flow
-          )
-            return <li key={index}>{describe(item)}</li>;
-          const { steps } = item.change.flow;
-          return (
-            <li key={index}>
-              <span>
-                {item.change.kind === "subflow"
-                  ? describe(item)
-                  : "Unsaved workflow"}{" "}
-                · {steps.length} {steps.length === 1 ? "step" : "steps"}
-              </span>
-              {content ? (
-                <WorkflowNotes
-                  flow={item.change.flow}
-                  version={item.change.version}
-                  impact={item.impact}
-                  reason={reason}
-                />
-              ) : (
-                <small>
-                  {steps
-                    .slice(0, 4)
-                    .map((s) => s.name)
-                    .join(" · ")}
-                  {steps.length > 4 && " · +" + (steps.length - 4)}
-                </small>
-              )}
-            </li>
-          );
-        })}
-      </ul>
-      <SeparateApprovals groups={groups} />
+      {several && <h3>{items.length} changes</h3>}
+      {others.length > 0 && <p>{others.map(describe).join(", ")}</p>}
+      {change && (
+        <div>
+          <span>
+            Unsaved workflow · {change.flow.steps.length}{" "}
+            {change.flow.steps.length === 1 ? "step" : "steps"}
+          </span>
+          {onMap ? (
+            <WorkflowNotes
+              flow={change.flow}
+              version={change.version}
+              impact={workflow!.impact}
+              reason={workflow!.impact.reason}
+            />
+          ) : (
+            <small>
+              {change.flow.steps
+                .slice(0, 4)
+                .map((s) => s.name)
+                .join(" · ")}
+              {change.flow.steps.length > 4 &&
+                " · +" + (change.flow.steps.length - 4)}
+            </small>
+          )}
+        </div>
+      )}
+      {notes.length > 0 && (
+        <ul className="paWarn">
+          {notes.map((note) => (
+            <li key={note}>{note}</li>
+          ))}
+        </ul>
+      )}
+      {others.length > 0 && (
+        <details className="paDetails">
+          <summary>Details</summary>
+          {others.map((item, index) => (
+            <section key={index}>
+              {several && <h4>{describe(item)}</h4>}
+              {content(item, items)}
+              <Effects impact={item.impact} all={!alone} />
+            </section>
+          ))}
+        </details>
+      )}
+      {later.length > 0 && (
+        <small>
+          Asked separately after this ·{" "}
+          {later.flatMap((g) => g.items.map((i) => i.title)).join(", ")}
+        </small>
+      )}
     </>
   );
 }
@@ -191,8 +260,8 @@ function AssistantIcon() {
   );
 }
 
-// Mount by device and scope. A workflow is approved beside its map, everything
-// else in the dialog of the parent.
+// Mount by device and scope. A change is saved right here, beside what it does,
+// and a workflow beside its map.
 const words = (focus: Selection) =>
   "run" in focus
     ? {
@@ -226,7 +295,7 @@ export function ProjectAssistant({
   talking,
   show,
   close,
-  preview,
+  apply,
   content,
   applied,
   focus,
@@ -270,7 +339,7 @@ export function ProjectAssistant({
   talking: boolean;
   show: () => void;
   close: () => void;
-  preview: (
+  apply: (
     plan: Preview,
     applied: (status?: Applied | null) => void,
     cancelled: (problem?: string) => void,
@@ -279,7 +348,8 @@ export function ProjectAssistant({
   /** What a change saves, in full. */
   content: Content;
   focus?: Selection;
-  clear: () => void;
+  /** `byHand` also takes off the run whose page is open. */
+  clear: (byHand?: boolean) => void;
   expired: () => void;
   changed: (plan?: AssistantPlan) => void;
   targets: string[];
@@ -451,8 +521,8 @@ export function ProjectAssistant({
             {
               from: "note",
               text: stopped
-                ? "The request finished before it could be stopped. Review the updated suggestion."
-                : "Your previous suggestion is ready to review.",
+                ? "The request finished before it could be stopped. Look at the updated suggestion."
+                : "Your previous suggestion is still here.",
             },
           ]);
       } else {
@@ -669,9 +739,9 @@ export function ProjectAssistant({
       }
     }
   }
-  function review(current: AssistantPlan) {
+  function save(current: AssistantPlan) {
     setReviewing(true);
-    preview(
+    apply(
       current,
       (status) => {
         if (!mounted.current) return;
@@ -978,8 +1048,10 @@ export function ProjectAssistant({
               </p>
             )}
             <PlanSummary
+              key={plan.id}
               plan={plan}
-              content={onMap && onWorkflow ? content : undefined}
+              content={content}
+              onMap={onWorkflow}
             />
           </div>
           <div className="paDecide">
@@ -987,13 +1059,13 @@ export function ProjectAssistant({
               <button
                 className="primary"
                 disabled={reviewing}
-                onClick={() => review(plan)}
+                // What follows takes the place of this button, so the second
+                // click of a double click lands on it.
+                onClick={(e) => {
+                  if (e.detail < 2) save(plan);
+                }}
               >
-                {onMap
-                  ? "Save workflow"
-                  : approvalOf(plan).length > 1
-                    ? "Review plan"
-                    : "Review change"}
+                {action(plan)}
               </button>
             )}
             {draft && (open || !onWorkflow) && (
@@ -1006,7 +1078,9 @@ export function ProjectAssistant({
               </button>
             )}
             <button disabled={reviewing} onClick={() => reset(false)}>
-              {(plan.groups?.length ?? 0) > 1 ? "Discard plan" : "Discard"}
+              {approvalOf(plan).length > 1 || (plan.groups?.length ?? 0) > 1
+                ? "Discard plan"
+                : "Discard"}
             </button>
           </div>
         </div>
@@ -1050,7 +1124,7 @@ export function ProjectAssistant({
                   }
                   disabled={pending || reviewing}
                   onClick={() => {
-                    clear();
+                    clear(true);
                     field.current?.focus();
                   }}
                 >

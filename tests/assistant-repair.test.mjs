@@ -90,7 +90,7 @@ test("Assistant · a plan that breaks a rule goes back to the model, and the nex
     ],
   );
   const { preview, reply } = await api.ask(repo, message);
-  assert.match(reply, /Review the proposed change/);
+  assert.match(reply, /The change is ready/);
   assert.equal(api.requests.length, 2);
   const { rejected } = assistantData(api.requests[1]);
   assert.match(rejected.reason, /same path/);

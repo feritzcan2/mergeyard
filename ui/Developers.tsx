@@ -196,7 +196,7 @@ export function Developers({
             <p title={contact.reason ?? undefined}>
               Slack: <b>{nameOf(contact.member)}</b>
               {" · "}
-              {contact.run === null
+              {contact.proof === null
                 ? "Linked by hand"
                 : "Found by the agent · " + (proofs[contact.proof ?? ""] ?? "")}
             </p>

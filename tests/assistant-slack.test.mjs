@@ -62,7 +62,7 @@ test("Assistant links and changes a Slack channel by name, after a review", asyn
     channel({ ...people, channel: "#Billing", reply: true }),
   );
   assert.equal(
-    plan.groups[0].reason,
+    plan.groups[0].items[0].impact.reason,
     "Lets Slack requests start an agent on the project's computer.",
   );
   assert.deepEqual(fields(plan), {
@@ -100,7 +100,6 @@ test("Assistant links and changes a Slack channel by name, after a review", asyn
     "Can approve": ["Alan", "Alan, Ada Lovelace"],
     "Agent instructions": [link.prompt, text],
   });
-  assert.match(plan.impact.warnings.join(), /drafted or reworded/);
   await apply(plan);
   plan = await propose(channel({ approve: { only: ["Ada"] }, accept: false }));
   await apply(plan);
@@ -324,12 +323,14 @@ test("Assistant fixes a stopped request", async (t) => {
     change("retryRequest", {}),
     channel({ instructions: "New task" }),
   );
-  assert.equal(plan.groups.length, 1);
+  // It starts work, so it is asked for on its own.
   assert.deepEqual(
-    plan.groups[0].items.map((i) => i.title),
-    ["Slack channel · #billing", "Retry Slack request #1"],
+    plan.groups.map((g) => g.items.map((i) => i.title)),
+    [["Slack channel · #billing"], ["Retry Slack request #1"]],
   );
-  await apply(plan);
+  const { next } = await apply(plan, 200);
+  assert.equal((await snap()).requests[0].state, "Blocked");
+  await apply(next);
   const s = await until((s) => s.requests[0].state === "Waiting for reply");
   assert.equal(s.problems.length, 0);
   assert.match(mock.turns.at(-1).system, /New task/);

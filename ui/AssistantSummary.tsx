@@ -171,21 +171,9 @@ function ProjectAction({
   }
 }
 
-// The confirmation controls stay pinned over the lower part of the dialog.
-// Reveal the selected step there without scrolling the whole page.
-function revealStep(panel: HTMLDivElement | null) {
-  const dialog = panel?.closest("dialog");
-  const controls = dialog?.querySelector(".impactConfirm");
-  if (!panel || !dialog || !controls) return;
-  const { top, bottom } = panel.getBoundingClientRect();
-  const overlap = bottom - controls.getBoundingClientRect().top;
-  if (overlap > 0) {
-    dialog.scrollTop += Math.min(
-      overlap,
-      top - dialog.getBoundingClientRect().top,
-    );
-  }
-}
+// The details open in a small scrolling part of the page, below the map.
+const revealStep = (panel: HTMLDivElement | null) =>
+  panel?.scrollIntoView({ block: "nearest" });
 
 export function AssistantSummary({
   change,

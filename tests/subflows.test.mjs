@@ -137,7 +137,7 @@ test("P25 · shared subflow approval updates both projects atomically and preser
   const before = records(api);
   api.suggest("Check release instead", definition("update", "release"));
   const { preview } = await api.ask(app, "Check release instead");
-  assert.match(preview.groups[0].reason, /other projects/);
+  assert.match(preview.groups[0].items[0].impact.reason, /other projects/);
   assert.deepEqual(
     preview.impact.projects.map((p) => [p.repo, p.version]),
     [

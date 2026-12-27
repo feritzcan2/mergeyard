@@ -11,6 +11,8 @@ export type Impact = {
   warnings: string[];
   active: number;
   profiles: string[];
+  /** What matters most about the change. */
+  reason?: string;
   lists?: [string[], string[]];
   /** Settings that change. A new one has nothing before. */
   fields?: { label: string; before: string | null; after: string | null }[];
@@ -36,9 +38,6 @@ export const activeText = (runs: number) =>
  */
 export function LibraryImpact({
   title,
-  repo,
-  kind,
-  together,
   impact,
   busy,
   onApply,
@@ -46,9 +45,6 @@ export function LibraryImpact({
   children,
 }: {
   title: string;
-  repo?: string | null;
-  kind?: string;
-  together?: number;
   impact: Impact;
   busy: boolean;
   onApply: (acknowledge: boolean) => void;
@@ -80,14 +76,9 @@ export function LibraryImpact({
     >
       <h2 id={heading}>{title}</h2>
       <p className="impactLead">
-        {repo && <span className="impactScope">{repo}</span>}
-        {together
-          ? "Saves all " + together + " changes together."
-          : kind === "project" || kind === "createProject"
-            ? null
-            : impact.projects.length
-              ? "Updates " + count(impact.projects.length, "workflow") + "."
-              : "No saved workflow uses this definition."}
+        {impact.projects.length
+          ? "Updates " + count(impact.projects.length, "workflow") + "."
+          : "No saved workflow uses this definition."}
         {trials > 0 && " " + trialsText(trials)}
       </p>
       {children && <div className="impactChange">{children}</div>}
@@ -173,7 +164,7 @@ export function LibraryImpact({
             Cancel
           </button>
           <button className="primary" disabled={blocked}>
-            {together ? "Save " + together + " changes" : "Apply changes"}
+            Apply changes
           </button>
         </div>
       </div>

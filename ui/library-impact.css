@@ -140,12 +140,7 @@
   padding: 10px 0;
 }
 
-.impact .impactScope {
-  display: block;
-  color: var(--text);
-  margin-bottom: 4px;
-}
-.impact .proposalStep {
+.proposalStep {
   border-top: 1px solid var(--line);
   margin-top: 10px;
   padding-top: 10px;
@@ -154,7 +149,7 @@
   margin: 3px 0;
   white-space: pre-wrap;
 }
-.impact .proposalStep strong {
+.proposalStep strong {
   display: block;
 }
 .impact .impactChange pre {
@@ -162,50 +157,23 @@
   margin: 6px 0;
   line-height: 1.55;
 }
-.impact .impactFields {
+.impactFields {
   margin: 8px 0 0;
 }
-.impact .impactFields > div + div {
+.impactFields > div + div {
   margin-top: 8px;
 }
-.impact .impactFields dt {
+.impactFields dt {
   color: var(--muted);
   font-size: 12px;
 }
-.impact .impactFields dd {
+.impactFields dd {
   margin: 0;
   max-height: 160px;
   overflow: auto;
   overflow-wrap: anywhere;
   white-space: pre-wrap;
 }
-.impact .impactFields del {
+.impactFields del {
   color: var(--muted);
-}
-.separateApprovals {
-  width: 100%;
-  padding-left: 10px;
-  border-left: 2px solid var(--warn);
-  overflow-wrap: anywhere;
-}
-.separateApprovals strong,
-.impact .approvalReason {
-  color: var(--warn);
-  font-size: 12px;
-}
-.separateApprovals > div {
-  margin-top: 5px;
-}
-.separateApprovals small {
-  display: block;
-}
-.impact .approvalItem + .approvalItem,
-.impact .separateApprovals + .approvalItem {
-  margin-top: 12px;
-  padding-top: 12px;
-  border-top: 1px solid var(--line);
-}
-.impact .approvalItem h3 {
-  margin-bottom: 4px;
-  font-weight: 600;
 }

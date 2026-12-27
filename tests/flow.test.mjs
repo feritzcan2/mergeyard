@@ -370,7 +370,7 @@ test(
       { message: "Let the fixer explain its change" },
       200,
     );
-    assert.match(reply, /^Review the proposed change/);
+    assert.match(reply, /^The change is ready/);
     assert.equal((await snapshot()).projects[0].workflow, 1);
     await post("changes/apply", {
       repo: "org/repo",

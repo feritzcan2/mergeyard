@@ -112,19 +112,6 @@ async function exercise({
     box.dispatchEvent(new Event("input", { bubbles: true }));
     await press("Send", one(".assistant"));
   };
-  const inspect = async (open = "Review change", save = "Apply changes") => {
-    await press(open, one(".assistant"));
-    const dialog = await wait("review dialog", () => one("dialog[open]"));
-    const box = dialog.querySelector('input[type="checkbox"]');
-    assert(box, "Risk acknowledgement is missing");
-    assert(
-      dialog.querySelector("button.primary").disabled,
-      "Skipped acknowledgement",
-    );
-    box.click();
-    await press(save, dialog);
-    await wait("application", () => !one("dialog[open]"));
-  };
   await press("Skip for now");
   await wait("conversation", () =>
     one('.assistant button[aria-label="Conversation"]'),
@@ -156,24 +143,10 @@ async function exercise({
       draft.textContent.includes(change) ||
       one(".wfDraft")?.textContent.includes(change),
   );
-  // The agent and the workflow each require a separate decision after the
-  // project was created.
-  for (let remaining = 1; remaining >= 0; remaining--) {
-    await wait(
-      "remaining approvals " + remaining,
-      () =>
-        one(".paPlan") &&
-        document.querySelectorAll(".paPlan .separateApprovals > div").length ===
-          remaining,
-    );
-    if (remaining) await inspect("Review plan", "Save 2 changes");
-    else {
-      await wait("notes about saving", () =>
-        one(".paNotes")?.textContent.includes("Automation starts"),
-      );
-      await press("Save workflow", one(".assistant"));
-    }
-  }
+  await wait("notes about saving", () =>
+    one(".paNotes")?.textContent.includes("Automation starts"),
+  );
+  await press("Apply all", one(".assistant"));
   await wait("saved workflow", () =>
     one(".wfHead")?.textContent.includes("v1"),
   );
@@ -202,7 +175,8 @@ async function exercise({
     );
   }
   await send(update);
-  await inspect();
+  await wait("suggestion", () => one(".paPlan"));
+  await press("Apply", one(".assistant"));
   await wait("new workflow revision", () =>
     one(".wfHead")?.textContent.includes("v2"),
   );

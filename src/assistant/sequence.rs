@@ -1,7 +1,8 @@
 //! Resolve every dependency inside one rollback transaction. Each edit has
-//! one concrete effect, and edits with independent risks form approval boundaries.
+//! one concrete effect. They apply together, except what starts or stops work or
+//! removes something.
 use super::{
-    Access, App, Change, Flow, Problem, Result, Scope, changes, connections, generated,
+    Access, App, Change, Flow, Problem, Result, Scope, changes, connections,
     intent::{self, Intent, Mode},
     project::Operation,
     protected,
@@ -13,7 +14,6 @@ use std::{collections::HashMap, time::Instant};
 // One concrete change can contain several connected workflow edits.
 struct Proposal {
     edits: Vec<Intent>,
-    reworded: bool,
 }
 impl Proposal {
     fn title(&self) -> String {
@@ -186,7 +186,6 @@ pub(super) async fn first(
                 "Remove sensitive or hidden text from the proposed changes.",
             ));
         }
-        let reworded = generated(&data, message);
         if action.workflow_edit()
             && let Some(group) = proposals.last_mut().filter(|g| g.edits[0].workflow_edit())
         {
@@ -196,11 +195,9 @@ pub(super) async fn first(
                 ));
             }
             group.edits.push(action);
-            group.reworded |= reworded;
         } else {
             proposals.push(Proposal {
                 edits: vec![action],
-                reworded,
             });
         }
     }
@@ -212,10 +209,10 @@ pub(super) async fn first(
         verified.report(&mut plan.groups[0].items[0].impact);
     }
     let count = plan.items().count();
-    *reply = match (count, plan.groups.len()) {
-        (1, _) => "Review the proposed change before applying it.".to_owned(),
-        (_, 1) => format!("{count} changes to review and apply together."),
-        (_, n) => format!("{count} changes to review in {n} separate approvals."),
+    *reply = if count == 1 {
+        "The change is ready. Nothing is saved yet.".to_owned()
+    } else {
+        format!("{count} changes are ready. Nothing is saved yet.")
     };
     Ok(Some(plan))
 }
@@ -235,10 +232,9 @@ fn rehearse(
         plan.approved = prior.approved;
         for item in prior.groups.into_iter().flat_map(|group| group.items) {
             if matches!(item.change, Change::Workflow { .. }) {
-                let mut revision = proposals
+                let revision = proposals
                     .pop()
                     .ok_or_else(|| Problem::invalid("Expected a workflow revision."))?;
-                revision.reworded |= item.reworded;
                 inputs.push(Input::Requested(revision));
             } else {
                 inputs.push(Input::Retained(Box::new(item)));
@@ -274,7 +270,7 @@ fn rehearse(
                 let title = group.title();
                 let change =
                     resolve(&tx, &mut current, group.edits, &mut draft).map_err(annotate)?;
-                let mut item = changes::Item::new(title, change, group.reworded);
+                let mut item = changes::Item::new(title, change);
                 item.resolve().map_err(annotate)?;
                 item
             }

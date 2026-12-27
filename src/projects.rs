@@ -10,6 +10,8 @@ use serde::Deserialize;
 use serde_json::{Value, json};
 use std::collections::HashSet;
 
+pub mod delete;
+
 #[derive(Deserialize)]
 pub struct Project {
     pub(crate) repo: String,
