@@ -9,16 +9,18 @@ export function watch(
       .then(() => {
         if (!closed) online(true);
       })
-      .catch(() => online(false));
+      .catch(() => {
+        if (!closed) online(false);
+      });
   const visible = () => {
     if (!document.hidden) void sync();
   };
   document.addEventListener("visibilitychange", visible);
   const controller = new AbortController();
   let interval: number | undefined;
-  const poll = () => {
+  const poll = (tick: () => void = sync) => {
     if (!closed && interval === undefined)
-      interval = window.setInterval(sync, 3000);
+      interval = window.setInterval(tick, 3000);
   };
   const channel =
     typeof BroadcastChannel === "function"
@@ -26,6 +28,7 @@ export function watch(
       : null;
   if (channel && navigator.locks) {
     channel.onmessage = (event) => {
+      if (closed) return;
       if (event.data === "offline") {
         online(false);
         void sync();
@@ -41,14 +44,18 @@ export function watch(
           channel.postMessage("refresh");
           void sync();
         };
-        stream.onopen = () => online(true);
+        stream.onopen = () => {
+          if (!closed) online(true);
+        };
         stream.onmessage = notify;
         stream.onerror = () => {
           if (closed) return;
           online(false);
           channel.postMessage("offline");
           void sync();
-          if (stream.readyState === EventSource.CLOSED) poll();
+          // A closed stream still owns the tab lock. Its fallback must wake
+          // the other tabs just as an event would.
+          if (stream.readyState === EventSource.CLOSED) poll(notify);
         };
         await new Promise<void>((resolve) =>
           controller.signal.addEventListener("abort", () => resolve(), {
@@ -57,7 +64,7 @@ export function watch(
         );
         stream.close();
       })
-      .catch(poll);
+      .catch(() => poll());
   } else {
     void sync();
     poll();

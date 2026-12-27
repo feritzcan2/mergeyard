@@ -1172,7 +1172,7 @@ test("P24D · a clean workspace builds, revises and runs a conversation-defined 
 });
 
 test("P24D · a local link arriving before the live update opens only that run", async (t) => {
-  const { btn, page, origin, sql, call, login } = await start(
+  const { btn, page, origin, sql, call, login, snapshot } = await start(
     t,
     "runs",
     async (a) => {
@@ -1182,16 +1182,25 @@ test("P24D · a local link arriving before the live update opens only that run",
   );
   await page.getByText("No runs yet", { exact: true }).waitFor();
   await page.getByText("Connected", { exact: true }).waitFor();
+  // Hold the list at its old cursor so the link always wins the SSE race.
+  const { cursor, me } = await snapshot();
+  await page.route("**/api/v1/updates?*", (route) =>
+    route.fulfill({ json: { cursor, me } }),
+  );
   let snapshots = 0;
+  const details = [];
   page.on("request", (r) => {
     if (r.url() === origin + "/api/v1/snapshot") snapshots++;
+    if (/\/api\/v1\/runs\/\d+$/.test(r.url()))
+      details.push(r.url().split("/").at(-1));
   });
   sql(
     "INSERT INTO runs(id,repo,number,request,state,result) VALUES (812,'org/one',23,'pending812','Waiting','Pending here')",
   );
   await page.goto(origin + "/#/runs/local/812");
   await page.getByRole("heading", { name: "Run #812", exact: true }).waitFor();
-  assert.equal(snapshots, 1);
+  assert.deepEqual(details, ["812"]);
+  assert.equal(snapshots, 0);
   await page.setViewportSize({ width: 390, height: 780 });
   const discuss = btn("Discuss this run");
   assert(await discuss.evaluate((el) => el.scrollWidth <= el.clientWidth));
@@ -1200,13 +1209,14 @@ test("P24D · a local link arriving before the live update opens only that run",
   assert.equal(await discuss.count(), 0);
   await btn("Runs").click();
   const response = page.waitForResponse(
-    (r) => r.url() === origin + "/api/v1/snapshot",
+    (r) => r.url() === origin + "/api/v1/runs/999",
   );
   await page.goto(origin + "/#/runs/local/999");
-  await response;
+  assert.equal((await response).status(), 404);
   await page.getByRole("alert").filter({ hasText: "does not match" }).waitFor();
   assert.equal(await discuss.count(), 0);
-  assert.equal(snapshots, 2);
+  assert.deepEqual(details, ["812", "999"]);
+  assert.equal(snapshots, 0);
   const { code } = await call(
     "devices/invite",
     { repo: "org/two", name: "Restricted viewer" },

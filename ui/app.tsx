@@ -18,7 +18,8 @@ import { Brand, Sidebar, Toolbar, Empty } from "./Shell";
 import { Requests, type Intake } from "./Requests";
 import { pages as names, route } from "./routes";
 import { Workflow, type Profile, type Graph } from "./Workflow";
-import { watch } from "./live";
+import { useWorkspace } from "./workspace";
+import { missingLink, useSelectedRun } from "./selectedRun";
 import { useEffect, useState, useRef } from "react";
 import { createRoot } from "react-dom/client";
 import "./app.css";
@@ -90,7 +91,7 @@ type BoundStep = {
   repo: string;
   number: number;
 };
-type Run = BoundStep & {
+export type Run = BoundStep & {
   manualChain?: number | null;
   manualOwner?: boolean;
   branchRoot?: string | null;
@@ -142,7 +143,7 @@ type Device = {
   role: "admin" | "viewer";
   repo: string | null;
 };
-type Snapshot = Intake & {
+export type Snapshot = Intake & {
   me: Device;
   agents?: AgentRow[];
   profiles?: Profile[];
@@ -229,12 +230,38 @@ function Icon({ n }: { n: number }) {
   );
 }
 function App() {
+  // Changing principals must also discard open dialogs, drafts and selections.
+  const [session, setSession] = useState({ id: 0, expired: false });
+  return (
+    <Workspace
+      key={session.id}
+      expired={session.expired}
+      restart={(expired) => setSession({ id: session.id + 1, expired })}
+    />
+  );
+}
+function Workspace({
+  expired,
+  restart,
+}: {
+  expired: boolean;
+  restart: (expired: boolean) => void;
+}) {
   const [invite, setInvite] = useState("");
-  const [snapshot, setSnapshot] = useState<Snapshot>();
   const [error, setError] = useState("");
-  const [signed, setSigned] = useState<boolean>();
+  const session = useWorkspace(expired, restart, setError);
+  const {
+    snapshot,
+    latest,
+    signed,
+    connected,
+    online,
+    refresh,
+    signOut,
+    signal,
+  } = session;
+  const { current, select } = useSelectedRun(session, setError);
   const [page, setPage] = useState(0);
-  const [selected, select] = useState<number>();
   const [testStep, setTestStep] = useState<{
     step: string;
     version: number;
@@ -253,7 +280,6 @@ function App() {
   const [repo, setRepo] = useState("");
   const [number, setNumber] = useState("");
   const [busy, wait] = useState(false);
-  const [connected, online] = useState(false);
   const [key, setKey] = useState(() => crypto.randomUUID());
   const [filter, setFilter] = useState("");
   const [adding, setAdding] = useState(false);
@@ -344,19 +370,6 @@ function App() {
     snapshot?.agents ?? [],
     assistantRepo,
   );
-  async function refresh() {
-    const res = await fetch("/api/v1/snapshot");
-    if (res.status === 401) {
-      setSigned(false);
-      setSnapshot(undefined);
-      return;
-    }
-    if (!res.ok) throw Error("Could not load this workspace.");
-    const next: Snapshot = await res.json();
-    setSnapshot((old) => (old && old.cursor > next.cursor ? old : next));
-    setSigned(true);
-    return next;
-  }
   async function send(
     path: string,
     body: unknown,
@@ -372,10 +385,12 @@ function App() {
         method: "POST",
         headers: { "Content-Type": "application/json" },
         body: JSON.stringify(body),
+        signal,
       });
+      if (signal.aborted) return;
       received = true;
       if (res.status === 401) {
-        setSigned(false);
+        if (signed) return signOut();
         throw Error("Use a new pairing code to connect.");
       }
       if (
@@ -411,9 +426,14 @@ function App() {
                           : "This request has changed. Check its current status."
                     : "Could not save this request. Check the details and try again.",
         );
-      done(res.status === 204 ? null : await res.json());
+      const value = res.status === 204 ? null : await res.json();
+      if (signal.aborted) return;
+      if (path === "logout" || path === "pair") session.changedSession();
+      done(value);
+      if (signal.aborted) return;
       await refresh();
     } catch (e) {
+      if (signal.aborted) return;
       if (!received && path === "changes/apply" && conflict) {
         conflict(
           "Could not confirm the change. Check the current version before trying again.",
@@ -425,72 +445,30 @@ function App() {
     }
   }
   useEffect(() => {
-    Promise.resolve(window.mergeyardReady)
-      .then(refresh)
-      .catch(() => setError("Service unavailable. Reopen MergeYard."));
-  }, []);
-  useEffect(() => {
-    if (!signed) return;
-    return watch(async () => {
-      await refresh();
-    }, online);
-  }, [signed]);
-  useEffect(() => {
     if (!invite) return;
     const timeout = setTimeout(() => setInvite(""), 120000);
     return () => clearTimeout(timeout);
   }, [invite]);
   useEffect(() => {
-    if (!signed) {
-      setInvite("");
-      setPage(0);
-      select(undefined);
-      open(false);
-      setFilter("");
-      setSnapshot(undefined);
-    }
-  }, [signed]);
-  const latest = useRef(snapshot);
-  useEffect(() => {
-    latest.current = snapshot;
-  }, [snapshot]);
-  useEffect(() => {
     if (!signed || !snapshot) return;
-    let closed = false;
-    const apply = async () => {
-      const hash = location.hash;
-      const r = route(hash);
-      let snapshot = latest.current;
+    const apply = () => {
+      const r = route(location.hash);
+      const snapshot = latest.current;
       if (!snapshot) return;
-      // A link in another tab can arrive before the first event for a run.
-      // Refresh once. Never leave a missing ID selected for a future run.
-      if (r.run && !snapshot.runs.some((x) => x.id === r.run)) {
-        const fresh = await refresh().catch(() => undefined);
-        if (closed || hash !== location.hash) return;
-        if (!fresh) {
-          select(undefined);
-          setError("Could not verify the run link. Reconnect and try again.");
-          return;
-        }
-        snapshot = fresh;
-      }
       const allowed = snapshot.me.role === "admin" || r.page < 3;
       const project =
         r.repo && snapshot.projects.find((p) => p.repo === r.repo)?.repo;
       const workspace = r.page === 4 && r.repo === WORKSPACE;
-      const missing =
-        r.unresolved ||
-        (!!r.repo && !project && !workspace) ||
-        (!!r.run && !snapshot.runs.some((x) => x.id === r.run));
+      const missing = r.unresolved || (!!r.repo && !project && !workspace);
       setError(
         !allowed
           ? "Administrator access required."
           : missing
-            ? "This link does not match a project or recent run on this server."
+            ? missingLink
             : "",
       );
       setPage(allowed ? r.page : 0);
-      select(!missing && allowed ? r.run : undefined);
+      select(!missing && allowed ? r.run : undefined, r.repo);
       setFilter(
         allowed && r.page === 4 && !workspace
           ? (r.repo ?? snapshot.projects[0]?.repo ?? "")
@@ -511,12 +489,9 @@ function App() {
         setTask({});
       }
     };
-    void apply();
+    apply();
     window.addEventListener("hashchange", apply);
-    return () => {
-      closed = true;
-      window.removeEventListener("hashchange", apply);
-    };
+    return () => window.removeEventListener("hashchange", apply);
   }, [signed, snapshot?.me.device]);
   const note = error && <p role="alert">{error}</p>;
   if (!signed || !snapshot)
@@ -560,7 +535,6 @@ function App() {
     );
   const { runs, projects, problems } = snapshot;
   const admin = snapshot.me.role === "admin";
-  const current = runs.find((r) => r.id === selected);
   function showFlow(project: string) {
     const workspace = project === WORKSPACE;
     setFilter(workspace ? "" : project);
@@ -646,7 +620,7 @@ function App() {
       ({ id }) => {
         go(0);
         setFilter("");
-        select(id);
+        select(id, repo);
       },
     );
   }
@@ -676,11 +650,15 @@ function App() {
   }
   const list = runs.filter((r) => !filter || r.repo === filter);
   const pending = admin ? list.filter((r) => r.state === "Trial ready") : [];
-  function openRun(id: number) {
-    history.pushState(null, "", "#/runs/local/" + id);
+  function openRun(id: number, expectedRepo?: string) {
+    const project = expectedRepo
+      ? "?project=" + encodeURIComponent(expectedRepo)
+      : "";
+    history.pushState(null, "", "#/runs/local/" + id + project);
+    if (expectedRepo) setFilter(expectedRepo);
     setPage(0);
     setError("");
-    select(id);
+    select(id, expectedRepo);
   }
   async function acceptResults(held: { id: number; sha: string | null }[]) {
     if (busy) return;
@@ -693,9 +671,10 @@ function App() {
           method: "POST",
           headers: { "Content-Type": "application/json" },
           body: JSON.stringify({ sha: run.sha }),
+          signal,
         });
         if (res.status === 401) {
-          setSigned(false);
+          signOut();
           return;
         }
         if (!res.ok) failed.push(run.id);
@@ -772,7 +751,7 @@ function App() {
         }}
         draft={!!draft}
         connected={connected}
-        signOut={() => send("logout", {}, () => setSigned(false))}
+        signOut={() => send("logout", {}, signOut)}
       />
       <section className="body">
         <Toolbar title={names[page]} scope={scope}>
@@ -843,10 +822,7 @@ function App() {
               </div>
             )}
             {admin && !projects.length && !runs.length ? (
-              <Subscriptions
-                signedOut={() => setSigned(false)}
-                loaded={source.loaded}
-              />
+              <Subscriptions signedOut={signOut} loaded={source.loaded} />
             ) : null}
             {!list.length && (
               <Empty
@@ -883,6 +859,11 @@ function App() {
                     {p.hits} occurrence
                     {p.hits === 1 ? "" : "s"}
                   </small>
+                  {p.run > 0 && (
+                    <button onClick={() => openRun(p.run, p.repo)}>
+                      Run #{p.run}
+                    </button>
+                  )}
                 </div>
                 {admin && p.code.startsWith("recipient-") && (
                   <button onClick={() => go(2)}>Open Projects</button>
@@ -897,7 +878,7 @@ function App() {
                     Open workflow
                   </button>
                 ) : p.assignment && p.code.startsWith("subscription-") ? (
-                  <button onClick={() => openRun(p.run)}>
+                  <button onClick={() => openRun(p.run, p.repo)}>
                     Review personal task
                   </button>
                 ) : p.assignment ? (
@@ -909,7 +890,7 @@ function App() {
                         { decision: "retry-assignment" },
                         () => {
                           go(0);
-                          select(p.run);
+                          select(p.run, p.repo);
                         },
                       )
                     }
@@ -1554,10 +1535,7 @@ function App() {
         )}
         {page === 5 && admin && (
           <>
-            <Subscriptions
-              signedOut={() => setSigned(false)}
-              loaded={source.loaded}
-            />
+            <Subscriptions signedOut={signOut} loaded={source.loaded} />
             <div className="bar">Server connections</div>
             <article>
               <div>
@@ -1713,7 +1691,7 @@ function App() {
                   project={workflowProject}
                   agents={snapshot.agents ?? []}
                   runs={runs.filter((r) => r.repo === workflowProject.repo)}
-                  select={select}
+                  select={(id) => select(id, workflowProject.repo)}
                   trialStarted={(id) => {
                     openRun(id);
                     void refresh().catch(() => online(false));
@@ -1874,7 +1852,7 @@ function App() {
           hidden={!discuss || Boolean(current)}
           focus={focus?.repo === assistantRepo ? focus : undefined}
           clear={() => setFocus(undefined)}
-          expired={() => setSigned(false)}
+          expired={signOut}
           close={() => {
             setDiscuss(false);
             requestAnimationFrame(() =>
@@ -1963,7 +1941,19 @@ function App() {
                   Workflow v{current.version} · Developer scope v{current.scope}
                 </small>
               )}
-              <RunChain runs={runs} current={current} select={openRun} />
+              {current.parent !== null &&
+                !runs.some((r) => r.id === current.parent) && (
+                  <button
+                    onClick={() => openRun(current.parent!, current.repo)}
+                  >
+                    Open parent run #{current.parent}
+                  </button>
+                )}
+              <RunChain
+                runs={runs.includes(current) ? runs : [...runs, current]}
+                current={current}
+                select={openRun}
+              />
               <span className={current.state + " runStatus"}>
                 {current.state}
               </span>
@@ -2206,7 +2196,7 @@ function App() {
                   open(false);
                   setFilter("");
                   go(0);
-                  select(id);
+                  select(id, repo.trim());
                 },
               );
             }}
