@@ -15,7 +15,8 @@ use std::{
 
 const ROUNDS: usize = 3;
 const BATCH: usize = 4;
-// Chances to repair a response that does not follow the format.
+// Chances to repair a response that does not follow the format or whose plan
+// breaks a rule of the workflow.
 const REPAIRS: usize = 2;
 const MAX_CONTEXT: usize = 64 * 1024;
 const MAX_RESULT: usize = 12 * 1024;
@@ -399,14 +400,16 @@ impl Turn<'_> {
         Ok(())
     }
 
+    /// Returns the first answer whose plan passes. A plan that breaks a rule
+    /// goes back to the model with the reason.
     pub(super) async fn ask(
         &self,
-        scope: &Scope,
-        input: &Message,
+        rehearsal: &super::Rehearsal<'_>,
         draft: Option<&Flow>,
         secrets: &[String],
         held: &mut super::chat::Held,
-    ) -> Result<(Answer, bool)> {
+    ) -> Result<super::Outcome> {
+        let super::Rehearsal { scope, input, .. } = *rehearsal;
         let (version, saved, mut data) = self.checked(scope, input, |tx, history| {
             let (version, saved) = intent::saved_workflow(tx, &scope.repo)?;
             let mut data = json!({
@@ -471,7 +474,7 @@ impl Turn<'_> {
             }
             // Keep the system instructions static on both transports. No CLI
             // tools, native provider callbacks or server fallback are needed.
-            let response = if let Some(binding) = &scope.personal {
+            let text = if let Some(binding) = &scope.personal {
                 let mut fresh = data.clone();
                 let fields = fresh.as_object_mut().unwrap();
                 fields.remove("history");
@@ -493,42 +496,56 @@ impl Turn<'_> {
             } else {
                 server_reply(&input.message, &block).await?
             };
-            let response = match interpret(&response) {
-                Ok(response) => {
-                    data.as_object_mut().unwrap().remove("rejected");
-                    response
+            let mut reject = |data: &mut Value, reason: &str| {
+                if repairs == REPAIRS {
+                    return false;
                 }
-                Err(reason) => {
-                    let reason = clip(&mask(&reason, secrets), 600);
-                    if repairs == REPAIRS {
-                        return Err(Problem::invalid(format!(
-                            "Assistant returned an unsupported request or suggestion. Nothing was changed. {reason}"
-                        )));
-                    }
-                    repairs += 1;
-                    let room = MAX_CONTEXT.saturating_sub(data.to_string().len() + 4096);
-                    let previous = mask(&response, secrets);
-                    data["rejected"] = json!({"reason":reason});
-                    // Escaping can at most double ordinary text.
-                    if previous.len() * 2 < room {
-                        data["rejected"]["response"] = json!(previous);
-                    }
-                    continue;
+                repairs += 1;
+                data.as_object_mut().unwrap().remove("rejected");
+                let room = MAX_CONTEXT.saturating_sub(data.to_string().len() + 4096);
+                let previous = mask(&text, secrets);
+                data["rejected"] = json!({"reason":clip(&mask(reason, secrets), 600)});
+                // Escaping can at most double ordinary text.
+                if previous.len() * 2 < room {
+                    data["rejected"]["response"] = json!(previous);
                 }
+                true
             };
-            let batch = match response {
-                Response::Finish(answer) => return self.checked(scope, input, |_, _| {
-                    if partial_workflow && answer.action.iter().chain(&answer.actions)
-                        .any(|a| matches!(a, intent::Intent::Workflow { .. }))
-                    {
-                        return Err(Problem::invalid(
-                            "Assistant only received part of the workflow or draft because it exceeded the context limit. It cannot safely replace the whole workflow. Ask for edits to specific steps instead."
-                        ));
+            let batch = match interpret(&text) {
+                Err(reason) => {
+                    if reject(&mut data, &reason) {
+                        continue;
                     }
-                    Ok((answer, read_diagnostics))
-                }),
-                Response::Read(batch) if round < ROUNDS => batch,
-                _ => {
+                    let reason = clip(&mask(&reason, secrets), 600);
+                    return Err(Problem::invalid(format!(
+                        "Assistant returned an unsupported request or suggestion. Nothing was changed. {reason}"
+                    )));
+                }
+                Ok(Response::Finish(answer)) => {
+                    self.checked(scope, input, |_, _| {
+                        if partial_workflow && answer.action.iter().chain(&answer.actions)
+                            .any(|a| matches!(a, intent::Intent::Workflow { .. }))
+                        {
+                            return Err(Problem::invalid(
+                                "Assistant only received part of the workflow or draft because it exceeded the context limit. It cannot safely replace the whole workflow. Ask for edits to specific steps instead."
+                            ));
+                        }
+                        Ok(())
+                    })?;
+                    match rehearsal.run(answer, read_diagnostics).await {
+                        Err(problem)
+                            if problem.is_invalid() && reject(&mut data, &problem.to_string()) =>
+                        {
+                            continue;
+                        }
+                        outcome => return outcome,
+                    }
+                }
+                Ok(Response::Read(batch)) if round < ROUNDS => {
+                    data.as_object_mut().unwrap().remove("rejected");
+                    batch
+                }
+                Ok(Response::Read(_)) => {
                     return Err(Problem::invalid(
                         "Assistant reached the application read limit. Ask a narrower question.",
                     ));
@@ -734,6 +751,21 @@ impl Source<'_, '_> {
                         }))
                     })?;
                 status["version"] = json!(self.version);
+                // Null means that no agent has prepared this project yet.
+                status["environment"] = tx
+                    .query_row(
+                        "SELECT setup,test,docker FROM environments WHERE repo=?",
+                        [repo],
+                        |r| {
+                            Ok(json!({"setup":r.get::<_, String>(0)?,"check":r.get::<_, String>(1)?,
+                                "docker":r.get::<_, bool>(2)?}))
+                        },
+                    )
+                    .optional()?
+                    .unwrap_or_default();
+                status["codingSignIn"] =
+                    json!(crate::review::setting(crate::connections::CLAUDE_TOKEN).is_some());
+                status["macAccount"] = json!(crate::workflow::local_watch::active(tx, repo)?);
                 status["autoPublish"] = json!(projects::publishes_drafts(tx, repo)?);
                 status["branchPush"] = json!(projects::push_mode(tx, repo)?);
                 status["actionsFiles"] = json!(projects::allows_automation(tx, repo)?);

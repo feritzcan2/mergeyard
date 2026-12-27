@@ -1,48 +1,69 @@
-/* Run chain: a vertical mini timeline for the run drawer. Selectors carry two
-   classes so they outrank the drawer's element rules in app.css. */
-.runChain,
-.rcData {
+/* Outcome mark: the glyph a run carries in the list, in a chain and on its
+   page. */
+.runMark {
+  flex: none;
+  display: flex;
+}
+.runMark svg {
+  width: 14px;
+  height: 14px;
+  fill: none;
+  stroke-width: 1.6;
+  stroke-linecap: round;
+  stroke-linejoin: round;
+}
+.runMark circle {
+  stroke: none;
+  fill: #5d5f66;
+}
+.runMark path {
+  stroke: var(--surface);
+}
+.runMark.yes circle {
+  fill: #57ab5a;
+}
+.runMark.no circle {
+  fill: #e5695f;
+}
+.runMark.idle circle,
+.runMark.held circle,
+.runMark.live circle {
+  fill: none;
+  stroke: #6b6d75;
+  stroke-width: 1.4;
+}
+.runMark.idle path {
+  stroke: #6b6d75;
+}
+.runMark.held circle {
+  stroke: #c9a052;
+}
+.runMark.held path.half {
+  fill: #c9a052;
+  stroke: none;
+}
+.runMark.live circle {
+  stroke: var(--accent);
+}
+.runMark.live circle.dot {
+  fill: var(--accent);
+  stroke: none;
+}
+
+/* Run chain: the steps of one workflow run as a vertical timeline in the
+   rail of the run page. Selectors carry two classes so they outrank the
+   element rules in app.css. */
+.runChain {
   min-width: 0;
-  margin: 14px 0 0;
-  padding-top: 12px;
-  border-top: 1px solid var(--line);
-}
-.runChain h4,
-.rcData h4 {
-  margin: 0 0 6px;
-  font-size: 11px;
-  font-weight: 600;
-  color: var(--muted);
-}
-.rcData dl,
-.rcData dd {
-  margin: 0;
-}
-.rcData dl {
-  max-height: min(28dvh, 232px);
-  overflow: auto;
-}
-.rcData dl > div {
-  display: grid;
-  grid-template-columns: minmax(0, 1fr) minmax(0, 2fr);
-  gap: 12px;
-  padding: 2px 0;
-  font: 12px/1.5 var(--mono);
-  overflow-wrap: anywhere;
-}
-.rcData dt {
-  color: var(--muted);
-}
-.rcData dd {
-  white-space: pre-wrap;
 }
 .runChain .rcNote {
   margin: 0 0 6px;
   font-size: 12px;
   color: var(--muted);
 }
+/* Rows reach past the heading, so their marks line up with its text. */
 .runChain ol {
-  margin: 0;
+  margin: 0 -8px;
   padding: 0;
   list-style: none;
 }
@@ -50,37 +71,48 @@
   position: relative;
   display: flex;
 }
-.runChain .rcBranch {
-  position: relative;
-  flex: none;
-  left: 11px;
-  height: 15px;
-  border: solid var(--line);
-  border-width: 0 0 1px 1px;
-  border-bottom-left-radius: 4px;
-  pointer-events: none;
-}
+/* The line from one mark to the next */
 .runChain li:not(:last-child)::after {
   content: "";
   position: absolute;
-  left: 11px;
-  top: 20px;
-  bottom: -9px;
+  left: 14.5px;
+  top: 26px;
+  bottom: -8px;
   width: 1px;
   background: var(--line);
   pointer-events: none;
 }
+.runChain li:has(> .rcBranch):not(:last-child)::after {
+  top: 0;
+}
+/* A parallel branch leaves the line with an elbow. */
+.runChain .rcBranch {
+  flex: none;
+  position: relative;
+  pointer-events: none;
+}
+.runChain .rcBranch::after {
+  content: "";
+  position: absolute;
+  left: calc(100% - 2px);
+  top: 0;
+  width: 8px;
+  height: 17px;
+  border: solid var(--line);
+  border-width: 0 0 1px 1px;
+  border-bottom-left-radius: 5px;
+}
 .runChain .rcRow {
   min-width: 0;
   display: grid;
-  grid-template-columns: 7px minmax(0, 1fr) auto;
-  gap: 0 10px;
-  align-items: baseline;
+  grid-template-columns: 14px minmax(0, 1fr) auto;
+  gap: 1px 10px;
+  align-items: center;
   justify-content: stretch;
   width: 100%;
   min-height: 0;
   margin: 0;
-  padding: 5px 8px;
+  padding: 7px 8px;
   border: 0;
   background: none;
   font-weight: 400;
@@ -96,32 +128,29 @@
 .runChain .rcRow:focus-visible {
   outline-offset: -2px;
 }
-.runChain .rcRow i {
-  position: relative;
-  align-self: start;
-  margin-top: 6px;
-}
-.runChain li:has(> .rcBranch):not(:last-child)::after {
-  top: 0;
-}
 .runChain .rcRow b {
   min-width: 0;
   overflow: hidden;
-  font-weight: 550;
+  font-weight: 500;
   white-space: nowrap;
   text-overflow: ellipsis;
 }
-.runChain .rcRow span {
+.runChain .rcRow[aria-current] b {
+  font-weight: 600;
+}
+.runChain .rcRow span[data-result] {
   font-size: 12px;
   color: var(--muted);
   white-space: nowrap;
 }
 .runChain .rcRow [data-result="Yes"] {
-  color: var(--ok, #6dbb8c);
+  color: var(--ok);
 }
 .runChain .rcRow [data-result="No"],
-.runChain .rcRow [data-result="Blocked"] {
-  color: var(--warn, #d9a25e);
+.runChain .rcRow [data-result="Blocked"],
+.runChain .rcRow [data-result="Trial ready"],
+.runChain .rcRow [data-result="Awaiting approval"] {
+  color: var(--warn);
 }
 .runChain .rcRow .rcMeta {
   display: block;

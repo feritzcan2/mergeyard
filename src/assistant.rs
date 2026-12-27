@@ -149,6 +149,7 @@ fn revive(threads: &mut Threads, db: &Connection, key: &(String, String)) -> Res
     Ok(())
 }
 
+#[derive(Clone)]
 pub(crate) struct Scope {
     pub repo: String,
     guard: String,
@@ -359,6 +360,53 @@ fn current(app: &App, device: String, repo: String, stop: Option<Stop>) -> Resul
     Ok(Json(response))
 }
 
+/// Turns an answer into a plan on a copy of the scope, so that a refused plan
+/// leaves nothing behind.
+struct Rehearsal<'a> {
+    app: &'a App,
+    actor: &'a Access,
+    scope: &'a Scope,
+    input: &'a Message,
+    prior: Option<&'a (Flow, bool)>,
+}
+struct Outcome {
+    scope: Scope,
+    reply: String,
+    plan: Option<changes::Plan>,
+    local_display: bool,
+    read_diagnostics: bool,
+}
+impl Rehearsal<'_> {
+    async fn run(&self, answer: Answer, read_diagnostics: bool) -> Result<Outcome> {
+        let (mut reply, actions) = answer.into_parts()?;
+        let local_display = matches!(actions.as_slice(), [intent::Intent::Inspect { .. }]);
+        let mut scope = self.scope.clone();
+        scope.read_diagnostics |= read_diagnostics;
+        let draft = sequence::Draft {
+            focus: self.input.focus.as_ref().map(|f| f.step.clone()),
+            prior: self.prior.cloned(),
+            has_prior: self.input.prior.is_some(),
+        };
+        let plan = sequence::first(
+            self.app,
+            self.actor,
+            &mut scope,
+            actions,
+            &self.input.message,
+            draft,
+            &mut reply,
+        )
+        .await?;
+        Ok(Outcome {
+            scope,
+            reply,
+            plan,
+            local_display,
+            read_diagnostics,
+        })
+    }
+}
+
 pub async fn respond(
     State(app): State<App>,
     Extension(actor): Extension<Access>,
@@ -526,31 +574,23 @@ pub async fn respond(
         Some(Change::Workflow { flow, .. }) => Some(flow),
         _ => prior.as_ref().map(|(flow, _)| flow),
     };
-    let (answer, read_diagnostics) = tokio::select! {
-        biased;
-        problem = turn.stopped() => return Err(problem),
-        result = turn.ask(&scope, &input, draft, &secrets, &mut held) => result?,
+    let rehearsal = Rehearsal {
+        app: &app,
+        actor: &actor,
+        scope: &scope,
+        input: &input,
+        prior: prior.as_ref(),
     };
-    scope.read_diagnostics |= read_diagnostics;
-    let (mut reply, actions) = answer.into_parts()?;
-    let local_display = matches!(actions.as_slice(), [intent::Intent::Inspect { .. }]);
-    let proposal = sequence::first(
-        &app,
-        &actor,
-        &mut scope,
-        actions,
-        &input.message,
-        sequence::Draft {
-            focus: input.focus.map(|f| f.step),
-            prior,
-            has_prior: input.prior.is_some(),
-        },
-        &mut reply,
-    );
-    let suggestion = tokio::select! {
+    let Outcome {
+        scope,
+        reply,
+        plan: suggestion,
+        local_display,
+        read_diagnostics,
+    } = tokio::select! {
         biased;
         problem = turn.stopped() => return Err(problem),
-        result = proposal => result?,
+        result = turn.ask(&rehearsal, draft, &secrets, &mut held) => result?,
     };
     let mut threads = app.conversations.lock().unwrap();
     let thread = threads
@@ -624,6 +664,7 @@ pub fn workflow_change(
         .map(|s| serde_json::from_str::<Flow>(&s))
         .transpose()
         .map_err(|_| Problem::conflict("Cannot load this workflow."))?;
+    let stopped = workflow::local_watch::end(tx, repo, impact)?;
     if workflow::save_in(tx, repo, version, flow)? != 1 {
         return Err(Problem::conflict(
             "Check this workflow's version, linked steps, agents and project permissions.",
@@ -646,7 +687,12 @@ pub fn workflow_change(
     };
     let saved = flow;
     let flow = &shown;
-    let previous = old.as_ref().map(|f| f.steps.as_slice()).unwrap_or_default();
+    // The first saved workflow already finds the steps of the channels.
+    let plain = (old.is_none() && filled && workflow::requests::linked(tx, repo)?)
+        .then(Flow::only_requests);
+    let previous = (old.as_ref().or(plain.as_ref()))
+        .map(|f| f.steps.as_slice())
+        .unwrap_or_default();
     let mut project = Project {
         repo: repo.into(),
         version: version + 1,
@@ -769,7 +815,9 @@ pub fn workflow_change(
                 warn(
                     "Runs a coding agent with internet access in the project VM. It can change files within the current draft permissions.",
                 );
-                if !s.start.is_empty() && !(asked && !reviews && s.start == workflow::TARGET) {
+                // For a request this is the default branch, where it starts anyway.
+                let usual = asked && !reviews && s.start == workflow::TARGET;
+                if !s.start.is_empty() && !usual {
                     impact.warnings.push(format!(
                         "{} · Starts from {}{}. A draft PR will target that branch.",
                         s.name,
@@ -905,6 +953,9 @@ pub fn workflow_change(
     impact
         .dependencies
         .push(fingerprint(&json!(saved).to_string()));
+    if stopped {
+        impact.separate(workflow::library::STOPS);
+    }
     impact.project(tx, project)
 }
 

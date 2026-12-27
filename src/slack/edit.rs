@@ -591,7 +591,7 @@ impl Channel {
             && (account.owner() != plan.device || !account.available(tx, &plan.device))
         {
             return Err(Problem::conflict(
-                "The subscription for this channel changed. Check Personal subscriptions, then ask again.",
+                "The subscription sign-in that this channel used has ended. Choose Use current sign-in on the Slack page, then ask again.",
             ));
         }
         let none = Vec::new();

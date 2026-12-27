@@ -25,7 +25,7 @@ const steps = (push) => [
 ];
 
 async function start(t, { mode, push = true, refuse, base = "main" } = {}) {
-  const github = { head: sha, writes: [], prs: [] };
+  const github = { head: sha, writes: [], prs: [], reviews: [] };
   const mock = createServer(async (req, res) => {
     const path = decodeURIComponent(req.url.replace("/repos/" + repo, ""));
     const send = (data, status = 200) => {
@@ -35,6 +35,14 @@ async function start(t, { mode, push = true, refuse, base = "main" } = {}) {
     let raw = "";
     for await (const chunk of req) raw += chunk;
     const body = raw ? JSON.parse(raw) : undefined;
+    if (path === "/v1/messages") {
+      github.reviews.push(body);
+      const text = JSON.stringify({ answer: true, report: "Fixed." });
+      return send({
+        stop_reason: "end_turn",
+        content: [{ type: "text", text }],
+      });
+    }
     if (req.method !== "GET")
       github.writes.push([req.method + " " + path, body]);
     const pr = {
@@ -42,6 +50,7 @@ async function start(t, { mode, push = true, refuse, base = "main" } = {}) {
       title: "Prices",
       state: "open",
       draft: false,
+      changed_files: 1,
       user: { login: "dev" },
       head: { ref: "feature/x", sha: github.head, repo: { full_name: repo } },
       base: { ref: base, sha: "base", repo: { default_branch: "main" } },
@@ -49,6 +58,8 @@ async function start(t, { mode, push = true, refuse, base = "main" } = {}) {
     if (path.startsWith("/pulls?state=open")) return send([pr]);
     if (path.startsWith("/pulls?state=all")) return send(github.prs);
     if (path === "/pulls/7") return send(pr);
+    if (path.startsWith("/pulls/7/files"))
+      return send([{ filename: "Index.cs", patch: "@@ -0,0 +1 @@\n+old" }]);
     if (path === "/git/commits/" + sha || path === "/git/commits/" + started)
       return send({ tree: { sha: root } });
     if (path === "/git/trees/" + root)
@@ -94,6 +105,9 @@ async function start(t, { mode, push = true, refuse, base = "main" } = {}) {
   const api = await server(t, {
     MERGEYARD_FIXTURE_URL: "http://127.0.0.1:" + mock.address().port,
     MERGEYARD_GITHUB_WRITE_TOKEN: "fixture",
+    MERGEYARD_GITHUB_TOKEN: "fixture",
+    MERGEYARD_ANTHROPIC_KEY: "fixture",
+    MERGEYARD_MODEL: "fixture",
   });
   const cookie = (await api.post("/api/v1/pair", { code: api.code })).headers
     .get("set-cookie")
@@ -317,4 +331,34 @@ test("Push · project setting, fix limit and workflow rules", async (t) => {
   };
   await save(second("release/2"), 400);
   await save(second("main"), 204);
+});
+
+test("Push · a review before the push sees the fix that is not on GitHub yet", async (t) => {
+  const { state, wait, github, sql } = await start(t, { mode: 1 });
+  const again = [
+    { id: "r", name: "Review", agent: "read", instructions: "Look", no: "w" },
+    { id: "w", name: "Fix", agent: "write", instructions: "Fix it", yes: "c" },
+    { id: "c", name: "Check", agent: "read", instructions: "Fixed?", yes: "t" },
+    ...steps(true).slice(2),
+  ];
+  sql(`BEGIN;
+    UPDATE workflows SET body='${JSON.stringify({ entry: "r", steps: again })}';
+    INSERT INTO policies(repo,enabled,seeded) VALUES('${repo}',1,1);
+    INSERT INTO runs(id,repo,number,request,sha,state,result) VALUES
+      (3,'${repo}',7,'fix','${sha}','Done','Changed Index.cs'),
+      (4,'${repo}',7,'check','${sha}','Queued',NULL);
+    INSERT INTO automatic VALUES(3,'base',1,0),(4,'base',1,0);
+    INSERT INTO drafts VALUES(3,'${draft}'),(4,'${draft}');
+    INSERT INTO bindings(run,workflow,parent,step) VALUES(3,1,NULL,'w'),(4,1,3,'c');
+    COMMIT;`);
+  await wait(() => github.reviews.length > 0, "review");
+  const [{ system, messages }] = github.reviews;
+  const seen = JSON.parse(messages[0].content);
+  assert.equal(seen.diff[0].path, "Index.cs");
+  assert.deepEqual(
+    seen.unpushedChanges.map((c) => [c.path, c.before, c.after]),
+    [["Index.cs", "old", "new"]],
+  );
+  assert.match(system, /unpushedChanges.*Judge the pull request with these/);
+  await wait(() => ["Trial ready", "Done"].includes(state()), "answer");
 });

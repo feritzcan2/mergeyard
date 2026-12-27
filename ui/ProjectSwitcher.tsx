@@ -4,11 +4,11 @@ import "./project-switcher.css";
 const short = (repo: string) => repo.slice(repo.lastIndexOf("/") + 1);
 const owner = (repo: string) => repo.slice(0, repo.lastIndexOf("/"));
 
-function Avatar({ repo }: { repo?: string }) {
+function Avatar({ name }: { name?: string }) {
   return (
-    <span className={"projectAvatar" + (repo ? "" : " all")} aria-hidden="true">
-      {repo ? (
-        short(repo).slice(0, 1).toUpperCase()
+    <span className={"projectAvatar" + (name ? "" : " all")} aria-hidden="true">
+      {name ? (
+        [...name][0].toUpperCase()
       ) : (
         <svg viewBox="0 0 16 16" fill="currentColor">
           <path d="M3 3h4v4H3zM9 3h4v4H9zM3 9h4v4H3zM9 9h4v4H9z" />
@@ -21,15 +21,19 @@ function Avatar({ repo }: { repo?: string }) {
 /** Sidebar project scope. An empty `value` means every project. */
 export function ProjectSwitcher({
   projects,
+  names = {},
   value,
   choose,
   add,
 }: {
   projects: readonly string[];
+  /** Chosen names by repository. Others go by their repository. */
+  names?: Record<string, string>;
   value: string;
   choose: (repo: string) => void;
   add?: () => void;
 }) {
+  const title = (repo: string) => names[repo] || short(repo);
   const trigger = useRef<HTMLButtonElement>(null);
   const menu = useRef<HTMLDivElement>(null);
   // The sidebar scrolls, so the menu is placed against the window instead.
@@ -39,7 +43,7 @@ export function ProjectSwitcher({
   const label = !known
     ? "Choose a project"
     : value
-      ? short(value)
+      ? title(value)
       : "All projects";
   function open() {
     const box = trigger.current?.getBoundingClientRect();
@@ -91,10 +95,10 @@ export function ProjectSwitcher({
         choose(repo);
       }}
     >
-      <Avatar repo={repo} />
+      <Avatar name={repo && title(repo)} />
       <span className="projectCopy">
-        <span>{repo ? short(repo) : "All projects"}</span>
-        {repo && <small>{owner(repo)}</small>}
+        <span>{repo ? title(repo) : "All projects"}</span>
+        {repo && <small>{names[repo] ? repo : owner(repo)}</small>}
       </span>
       <span className="projectMark" aria-hidden="true">
         {repo === value && "✓"}
@@ -119,7 +123,7 @@ export function ProjectSwitcher({
             open();
           }}
         >
-          <Avatar repo={known ? value : undefined} />
+          <Avatar name={known && value ? title(value) : undefined} />
           <span className="projectCopy">
             <span>{label}</span>
           </span>

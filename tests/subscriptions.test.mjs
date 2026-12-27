@@ -2,7 +2,7 @@ import test from "node:test";
 import assert from "node:assert/strict";
 import {
   existsSync,
-  readdirSync,
+  mkdirSync,
   readFileSync,
   renameSync,
   symlinkSync,
@@ -49,10 +49,10 @@ if (mac)
     );
     assert.equal(row.state, "unavailable");
     assert.match(row.problem, /Anthropic signature/);
-    const rejected = await api.action("claude", "disconnect", {}, 502);
-    assert.match(rejected.error, /Anthropic signature/);
+    // Disconnecting only deletes the token and never needs the program.
+    await api.action("claude", "disconnect");
     assert.deepEqual(api.events(), before);
-    assert(!empty(api.dir));
+    assert(empty(api.dir));
     api.original();
   });
 
@@ -83,9 +83,10 @@ if (mac)
         assert.equal((await api.get(provider)).state, "signedOut");
         await act("login", attempt());
         const account = await api.get(provider);
-        assert.equal(account.state, "confirm");
-        assert.equal(account.email, "owner@example.invalid");
-        assert.equal(account.plan, provider === "claude" ? "max" : "plus");
+        const claude = provider === "claude";
+        assert.equal(account.state, claude ? "connected" : "confirm");
+        assert.equal(account.email, claude ? null : "owner@example.invalid");
+        assert.equal(account.plan, claude ? null : "plus");
         assert.equal((await api.get(provider, api.admin2)).state, "signedOut");
         const { identity } = account;
         await act("confirm", { identity }, 409, api.admin2);
@@ -93,14 +94,17 @@ if (mac)
         await act("confirm", { identity });
         assert.equal((await api.get(provider)).state, "connected");
         api.mode("changed");
-        assert.equal((await api.get(provider)).state, "confirm");
+        assert.equal(
+          (await api.get(provider)).state,
+          claude ? "signedOut" : "confirm",
+        );
         await act("confirm", { identity }, 409);
         api.mode("normal");
         await act("login", attempt(), 409);
         assert.equal((await api.get(provider)).state, "connected");
         assert.doesNotMatch(
           JSON.stringify(await api.snapshot()),
-          /owner@example|fake-login-secret|private-org/,
+          /owner@example|fake-login-secret|private-org|sk-ant-oat/,
         );
         assert.deepEqual(api.requests, []);
         const later = await api.restart();
@@ -122,7 +126,7 @@ if (mac)
         api.original();
         assert.deepEqual(
           api.events().map((e) => e.type),
-          ["login", "logout"],
+          claude ? ["login"] : ["login", "logout"],
         );
       },
     );
@@ -140,7 +144,9 @@ if (mac)
         }
         assert.deepEqual(
           api.events().map((e) => e.type),
-          ["login", "logout", "login", "logout"],
+          provider === "claude"
+            ? ["login", "login"]
+            : ["login", "logout", "login", "logout"],
           "Unsafe program must not start a sign-in",
         );
         for (const cancel of [true, false]) {
@@ -230,13 +236,13 @@ if (mac) {
         headers: { cookie: api.cookie },
       })
     ).json();
-    await connect(api, "claude");
-    await api.action("claude", "login", attempt(), 204, api.admin2);
-    const { identity } = await api.get("claude", api.admin2);
-    await api.action("claude", "confirm", { identity }, 204, api.admin2);
+    await connect(api, "codex");
+    await api.action("codex", "login", attempt(), 204, api.admin2);
+    const { identity } = await api.get("codex", api.admin2);
+    await api.action("codex", "confirm", { identity }, 204, api.admin2);
     await api.call("devices/" + device + "/revoke", {}, 204, api.admin2);
-    await until(() => !existsSync(join(api.dir, "accounts", device, "claude")));
-    assert.equal((await api.get("claude", api.admin2)).state, "connected");
+    await until(() => !existsSync(join(api.dir, "accounts", device, "codex")));
+    assert.equal((await api.get("codex", api.admin2)).state, "connected");
     assert.deepEqual(
       api.events().map((e) => e.type),
       ["login", "login", "logout"],
@@ -391,7 +397,7 @@ if (mac)
     ).json();
     await api.get();
     assert(!existsSync(join(api.dir, "accounts")));
-    await api.action("claude", "login", attempt());
+    await api.action("codex", "login", attempt());
     api.mode("logout-fails");
     await api.call("devices/" + device + "/revoke", {}, 204, api.admin2);
     const failures = () =>
@@ -414,47 +420,63 @@ if (mac)
   });
 
 if (mac)
-  test("The coding sign-in stores its own token and leaves the connected account alone", async (t) => {
+  test("One Claude sign-in serves this Mac and the project VMs", async (t) => {
+    const api = await personal(t);
+    const { cookie, device } = await desktop(api);
+    const secret = join(api.dir, "MERGEYARD_CLAUDE_TOKEN.secret");
+    const get = (who = cookie, app = api) => api.get("claude", who, app);
+    api.mode("reject");
+    const denied = await api.action("claude", "login", attempt(), 502, cookie);
+    assert.match(denied.error, /not completed/);
+    assert(!existsSync(secret));
+    api.mode("normal");
+
+    await api.action("claude", "login", attempt(), 204, cookie);
+    assert.equal((await get()).state, "connected");
+    assert.match(readFileSync(secret, "utf8"), /^sk-ant-oat01-/);
+    assert(!JSON.stringify(await api.snapshot()).includes("sk-ant-oat"));
+    // Nothing of the temporary configuration is left.
+    assert(!files(join(api.dir, "accounts")).some((v) => /setup-tr/.test(v)));
+
+    // The token stays while another device uses it.
+    await api.action("claude", "login", attempt(), 204, api.admin2);
+    await api.action("claude", "disconnect", {}, 204, api.admin2);
+    assert(!existsSync(secret));
+    assert.equal((await get()).state, "signedOut");
+    await api.action("claude", "login", attempt(), 204, cookie);
+    await api.action("claude", "login", attempt(), 204, api.admin2);
+    await api.call("devices/" + device + "/revoke", {}, 204, api.admin2);
+    const profiles = () =>
+      files(join(api.dir, "accounts")).filter((v) => v.endsWith("/linked"));
+    await until(() => profiles().length === 1);
+    assert.equal((await get(api.admin2)).state, "connected");
+    assert(existsSync(secret));
+    api.original();
+  });
+
+if (mac)
+  test("An earlier Mac sign-in ends and its app takes over the token of the VMs", async (t) => {
     const api = await personal(t);
     const { cookie } = await desktop(api);
-    const configured = async () =>
-      (await api.snapshot()).connections.find(
-        (c) => c.key === "MERGEYARD_CLAUDE_TOKEN",
-      ).configured;
-    await api.action("claude", "login", attempt(), 204, cookie);
-    const { identity } = await api.get("claude", cookie);
-    writeFileSync(join(api.dir, "deny-token"), "");
-    const denied = await api.call("coding-token", {}, 502, cookie);
-    assert.match(denied.error, /not completed/);
-    assert.equal(await configured(), false);
-    rmSync(join(api.dir, "deny-token"));
-
-    // Leaving the page ends the program.
-    writeFileSync(join(api.dir, "slow-token"), "");
-    const leave = new AbortController();
-    const request = fetch(api.origin + "/api/v1/coding-token", {
-      method: "POST",
-      headers: { cookie, origin: api.origin },
-      signal: leave.signal,
-    }).catch(() => {});
-    const { pid } = await until(() =>
-      api.events().find((e) => e.type === "coding sign-in" && e.slow),
+    const profile = api.sql("select profile from desktop");
+    const secret = join(api.dir, "MERGEYARD_CLAUDE_TOKEN.secret");
+    const token = "sk-ant-oat01-" + "fixture_".repeat(12);
+    writeFileSync(secret, token, { mode: 0o600 });
+    const old = join(api.dir, "accounts", profile, "claude");
+    const id = crypto.randomUUID();
+    const config = join(old, id);
+    mkdirSync(config, { recursive: true, mode: 0o700 });
+    writeFileSync(join(config, "test-session"), "earlier");
+    writeFileSync(join(old, "confirmed"), "0".repeat(64));
+    writeFileSync(join(old, "linked"), id);
+    await until(
+      async () => (await api.get("claude", cookie)).state === "connected",
     );
-    leave.abort();
-    await request;
-    await until(() => gone(pid));
-    assert.equal(await configured(), false);
-    rmSync(join(api.dir, "slow-token"));
-
-    await api.call("coding-token", {}, 204, cookie);
-    assert.equal(await configured(), true);
-    assert(!JSON.stringify(await api.snapshot()).includes("sk-ant-oat"));
-    assert.equal((await api.get("claude", cookie)).identity, identity);
-    // Nothing of the temporary configuration is left.
-    assert(
-      !readdirSync(join(api.dir, "accounts"), { recursive: true }).some((v) =>
-        /setup-trace/.test(v),
-      ),
+    assert(!existsSync(join(config, "test-session")));
+    assert.equal(readFileSync(secret, "utf8"), token);
+    assert.deepEqual(
+      api.events().map((e) => e.type),
+      ["logout"],
     );
     api.original();
   });

@@ -1,5 +1,6 @@
-//! Interactive, local subscription programs. MergeYard never reads a token.
-//! Only the installed CLI may write or discard its own sign-in.
+//! Interactive, local subscription programs. Codex keeps its own sign-in.
+//! Claude Code creates one model-only token for this Mac and the project VMs.
+//! Each device's profile only records which token its administrator approved.
 mod token;
 mod turn;
 use super::{TOOL_PATH, home};
@@ -53,8 +54,9 @@ const UNSAFE: &str =
 const WRONG: &str = "Use your own subscription in the official program. This connection cannot use API credentials.";
 
 pub struct Account {
-    pub email: String,
-    pub plan: String,
+    /// A model-only token does not name its account.
+    pub email: Option<String>,
+    pub plan: Option<String>,
     pub identity: String,
 }
 
@@ -63,7 +65,21 @@ pub struct Profile {
     program: PathBuf,
     root: PathBuf,
     dir: PathBuf,
-    keychain: Option<(PathBuf, PathBuf)>,
+    /// The executable whose signature was checked for this turn.
+    verified: Option<PathBuf>,
+    token: Option<String>,
+}
+const TOKEN_ENV: &str = "CLAUDE_CODE_OAUTH_TOKEN";
+fn digest(text: &str) -> String {
+    let digest = ring::digest::digest(&ring::digest::SHA256, text.as_bytes());
+    digest.as_ref().iter().map(|b| format!("{b:02x}")).collect()
+}
+fn token_account(token: &str) -> Account {
+    Account {
+        email: None,
+        plan: None,
+        identity: digest(&json!([Provider::Claude, token]).to_string()),
+    }
 }
 
 fn private(path: &Path) -> Result<()> {
@@ -113,7 +129,10 @@ impl Profile {
             program,
             root,
             dir,
-            keychain: None,
+            verified: None,
+            token: (provider == Provider::Claude)
+                .then(|| crate::connections::setting(crate::connections::CLAUDE_TOKEN))
+                .flatten(),
         })
     }
     pub fn linked(&self) -> bool {
@@ -122,11 +141,44 @@ impl Profile {
     pub fn pending(&self) -> bool {
         self.root.join("pending").is_file()
     }
+    /// A sign-in from before the token was shared with this Mac's requests.
+    pub fn legacy(&self) -> bool {
+        self.provider == Provider::Claude && self.linked() && !self.root.join("token").is_file()
+    }
+    /// Another device signed in after this one. Its token took the place.
+    pub fn replaced(&self) -> bool {
+        self.provider == Provider::Claude
+            && self.linked()
+            && !self.legacy()
+            && !self
+                .token
+                .as_deref()
+                .is_some_and(|t| self.approved(&token_account(t).identity))
+    }
+    pub fn token(&self) -> Option<&str> {
+        self.token.as_deref()
+    }
+    /// Let this device use the current token.
+    pub fn adopt(&self) -> Result<()> {
+        let account = token_account(self.token().ok_or(FAILED)?);
+        let parent = self.root.parent().ok_or(PROFILE)?;
+        private(parent.parent().ok_or(PROFILE)?)?;
+        private(parent)?;
+        private(&self.root)?;
+        private(&self.dir)?;
+        self.write("token", "")?;
+        self.confirm(&account)?;
+        self.write("linked", self.dir.file_name().unwrap().to_str().unwrap())
+    }
     pub fn confirmed(&self, account: &Account) -> bool {
         self.approved(&account.identity)
     }
     pub fn approved(&self, identity: &str) -> bool {
         self.linked()
+            && (self.provider != Provider::Claude
+                || self
+                    .token()
+                    .is_some_and(|t| token_account(t).identity == identity))
             && fs::read_to_string(self.root.join("confirmed"))
                 .ok()
                 .as_deref()
@@ -180,10 +232,9 @@ impl Profile {
             .stderr(Stdio::null());
         match self.provider {
             Provider::Claude => {
-                // macOS resolves the login keychain via HOME. Giving security(1)
-                // a scratch HOME opens a "Reset To Defaults" dialog on save.
-                // Claude scopes BOTH the keychain service and its files by
-                // CLAUDE_CONFIG_DIR. Keep that private for the whole login.
+                // macOS resolves the login keychain via HOME. A scratch HOME
+                // could open a "Reset To Defaults" dialog. Claude scopes both
+                // its keychain service and its files by CLAUDE_CONFIG_DIR.
                 if let Some(home) = env::var_os("HOME") {
                     cmd.env("HOME", home);
                 }
@@ -233,43 +284,8 @@ impl Profile {
         Ok(Some(exe))
     }
 
-    // securityd needs read access to the default login keychain. Individual
-    // entries are separated by Claude's config directory and the OS ACL,
-    // not by the file-level sandbox rule.
-    async fn claude_keychain(&self, work: &Path) -> Result<Option<(PathBuf, PathBuf)>> {
-        let Some(exe) = self.signed_claude(work).await? else {
-            return Ok(None);
-        };
-        const KEYCHAIN: &str = "The Mac login keychain is not available. Open MergeYard from your normal Mac account. Do not reset the keychain.";
-        let (ok, bytes) = output(self.launcher(work).args([
-            "/usr/bin/security",
-            "default-keychain",
-            "-d",
-            "user",
-        ]))
-        .await?;
-        let path = PathBuf::from(
-            std::str::from_utf8(&bytes)
-                .map_err(|_| KEYCHAIN)?
-                .trim()
-                .trim_matches('"'),
-        );
-        let dir = PathBuf::from(env::var_os("HOME").ok_or(KEYCHAIN)?).join("Library/Keychains");
-        if !ok
-            || !path.is_absolute()
-            || path.parent() != Some(&dir)
-            || !matches!(
-                path.file_name().and_then(|v| v.to_str()),
-                Some("login.keychain-db" | "login.keychain")
-            )
-            || !path.symlink_metadata().is_ok_and(|s| s.is_file())
-        {
-            return Err(KEYCHAIN);
-        }
-        Ok(Some((exe, path)))
-    }
-    pub async fn login(&self) -> Result<()> {
-        if self.linked() {
+    pub async fn login(&mut self) -> Result<()> {
+        if self.linked() && !self.replaced() {
             return Err("Disconnect the current account first.");
         }
         if self.pending() {
@@ -283,20 +299,28 @@ impl Profile {
         private(&self.root)?;
         private(&self.dir)?;
         let work = Work::new(&self.root)?;
-        self.claude_keychain(&work.0).await?;
         // Validate the effective account location before opening a browser.
-        if self.account_in(&work.0, None).await?.is_some() {
+        if self.account_in(&work.0, None, None).await?.is_some() {
             return Err(UNSAFE);
+        }
+        if self.provider == Provider::Claude {
+            let token = self.setup_token(&work).await?;
+            self.account_in(&work.0, None, Some(&token))
+                .await?
+                .ok_or(WRONG)?;
+            self.token = Some(token);
+            return self.adopt();
         }
         // Persist the isolated directory name before the program can write
         // to the Keychain. An interrupted attempt can now be signed out.
         self.write("pending", self.dir.file_name().unwrap().to_str().unwrap())?;
         let mut login = self.command(&work.0).await?;
-        match self.provider {
-            Provider::Claude => login.args(["--safe-mode", "auth", "login", "--claudeai"]),
-            Provider::Codex => login.args(CODEX_CONFIG).arg("login"),
-        };
-        let code = login.status().await.map_err(|_| FAILED)?;
+        let code = login
+            .args(CODEX_CONFIG)
+            .arg("login")
+            .status()
+            .await
+            .map_err(|_| FAILED)?;
         if !code.success() {
             return Err("Sign-in was not completed. Try again.");
         }
@@ -304,17 +328,29 @@ impl Profile {
         fs::rename(self.root.join("pending"), self.root.join("linked")).map_err(|_| PROFILE)
     }
     pub async fn account(&self) -> Result<Account> {
+        if self.legacy() || self.replaced() {
+            return Err("Disconnect and sign in again.");
+        }
         let work = Work::new(&self.root)?;
-        self.account_in(&work.0, None)
+        self.account_in(&work.0, None, self.token())
             .await?
             .ok_or("The account is signed out. Disconnect and sign in again.")
     }
-    async fn account_in(&self, work: &Path, home: Option<&Path>) -> Result<Option<Account>> {
+    async fn account_in(
+        &self,
+        work: &Path,
+        home: Option<&Path>,
+        token: Option<&str>,
+    ) -> Result<Option<Account>> {
         let command = || async {
-            match home {
-                Some(home) => self.isolated(home, work),
-                None => self.command(work).await,
+            let mut command = match home {
+                Some(home) => self.isolated(home, work)?,
+                None => self.command(work).await?,
+            };
+            if let Some(token) = token {
+                command.env(TOKEN_ENV, token);
             }
+            Result::Ok(command)
         };
         let (_, v) = output(command().await?.arg("--version")).await?;
         let version = String::from_utf8_lossy(&v);
@@ -338,7 +374,7 @@ impl Profile {
                 "Unsupported program version. Use Claude Code 2.1.358 or later in 2.1, or Codex 0.180.x.",
             );
         }
-        let (email, plan, account) = match self.provider {
+        match self.provider {
             Provider::Claude => {
                 let (success, bytes) =
                     output(command().await?.args(["--safe-mode", "auth", "status"])).await?;
@@ -359,26 +395,26 @@ impl Profile {
                 }
                 if !success
                     || data["loggedIn"] != true
-                    || data["authMethod"] != "claude.ai"
+                    || data["authMethod"]
+                        != if token.is_some() {
+                            "oauth_token"
+                        } else {
+                            "claude.ai"
+                        }
                     || data["apiProvider"] != "firstParty"
                 {
                     return Err(WRONG);
                 }
-                (
-                    data["email"].clone(),
-                    data["subscriptionType"].clone(),
-                    data["orgId"].clone(),
-                )
+                Ok(Some(token_account(token.unwrap_or_default())))
             }
             Provider::Codex => {
                 let mut server = self.codex(command().await?).await?;
                 let data = server
                     .request("account/read", json!({"refreshToken":false}))
                     .await?;
-                return self.codex_account(&data);
+                self.codex_account(&data)
             }
-        };
-        self.identity(email, plan, account).map(Some)
+        }
     }
     fn codex_account(&self, data: &Value) -> Result<Option<Account>> {
         let account = data.get("account").ok_or(FAILED)?;
@@ -415,22 +451,24 @@ impl Profile {
             })
             .ok_or(WRONG)?;
         let value = json!([self.provider, self.program, email, plan, account]).to_string();
-        let digest = ring::digest::digest(&ring::digest::SHA256, value.as_bytes());
-        let identity = digest.as_ref().iter().map(|b| format!("{b:02x}")).collect();
         Ok(Account {
-            email: email.to_owned(),
-            plan: plan.to_owned(),
-            identity,
+            email: Some(email.to_owned()),
+            plan: Some(plan.to_owned()),
+            identity: digest(&value),
         })
     }
     pub async fn disconnect(&self) -> Result<()> {
         if !self.root.exists() {
             return Ok(());
         }
-        // Never follow a changed profile to a different Keychain entry.
+        // The caller removes a token. Only a program's own sign-in needs its
+        // logout. Never follow a changed profile to a different Keychain entry.
+        if self.root.join("token").is_file() {
+            return self.discard();
+        }
         if self.linked() || self.pending() {
             let work = Work::new(&self.root)?;
-            let account = self.account_in(&work.0, None).await;
+            let account = self.account_in(&work.0, None, None).await;
             if !matches!(account, Ok(None)) {
                 if let Err(e) = account
                     && e != WRONG
@@ -468,6 +506,18 @@ impl Profile {
         }
         Ok(())
     }
+}
+
+/// Whether a device still uses the saved token.
+pub fn token_used() -> bool {
+    profiles().iter().any(|(id, provider)| {
+        *provider == Provider::Claude
+            && Profile::open(*provider, id, PathBuf::new()).is_ok_and(|profile| {
+                profile
+                    .token()
+                    .is_some_and(|t| profile.approved(&token_account(t).identity))
+            })
+    })
 }
 
 pub fn profiles() -> Vec<(String, Provider)> {

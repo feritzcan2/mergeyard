@@ -94,6 +94,9 @@ INSERT INTO slack_links(repo,team,channel,enabled,oldest) VALUES('org/private','
 INSERT INTO responders VALUES('T1','C1',0);
 INSERT INTO slack_agents SELECT 'T1','C1',device,'{}' FROM devices LIMIT 1;
 INSERT INTO slack_code VALUES('T1','C1');
+INSERT INTO requests(id,repo,team,channel,thread,state) VALUES(1,'org/private','T1','C1','1.1','Done'),(2,'org/private','T1','C1','1.2','Done');
+INSERT INTO request_work VALUES(1,1,'Pending'),(2,1,'Started');
+INSERT INTO request_notes(request,run,kind,body,marker) VALUES(1,NULL,'problem','x','note-mark');
 INSERT INTO first_trials VALUES(1,'org/private','old-proof',1,'test',1);
 INSERT INTO reviewed_flows VALUES('org/private',1);
 COMMIT;
@@ -163,6 +166,11 @@ os._exit(0)
   );
   assert.equal(read("SELECT result FROM runs WHERE id=1"), "prior result");
   assert.equal(read("SELECT state FROM effects"), "Uncertain");
+  // The work of a Slack request waits for a person and tells no thread.
+  assert.equal(
+    read("SELECT group_concat(state) FROM request_work"),
+    "Blocked,Started",
+  );
   assert.equal(read("SELECT stage FROM proposals"), "Check");
   assert.equal(read("SELECT count(*) FROM responders"), "0");
   assert.equal(read("SELECT enabled FROM slack_links"), "0");
@@ -173,7 +181,7 @@ os._exit(0)
   );
   assert.equal(
     read(
-      "SELECT count(*) FROM sqlite_master WHERE name IN('slack_agents','slack_code')",
+      "SELECT count(*) FROM sqlite_master WHERE name IN('slack_agents','slack_code','request_notes')",
     ),
     "0",
   );
@@ -191,6 +199,7 @@ os._exit(0)
     historyStart = 0,
     closedRead = false,
     unexpected = 0;
+  const threads = [];
   const mock = createServer((req, response) => {
     calls++;
     const url = new URL(req.url, "http://127.0.0.1");
@@ -206,6 +215,10 @@ os._exit(0)
         return slack({ channel: { id: "C1", is_member: true } });
       case "/api/users.info":
         return slack({ user: { id: url.searchParams.get("user") } });
+      // Open threads are read for messages since the restart, never answered.
+      case "/api/conversations.replies":
+        threads.push(Number(url.searchParams.get("oldest")));
+        return slack({ messages: [] });
       case "/api/conversations.history": {
         historyStart = Number(url.searchParams.get("oldest"));
         const mention = {
@@ -310,7 +323,13 @@ os._exit(0)
   await restored.restart();
   for (let i = 0; i < 100 && !historyStart; i++) await delay(65);
   assert.ok(historyStart >= resumeTime);
-  assert.equal(read("SELECT count(*) FROM requests"), "0");
+  assert.ok(threads.every((oldest) => oldest >= resumeTime));
+  // No old message becomes a request, and no earlier one starts its work.
+  assert.equal(read("SELECT count(*) FROM requests"), "2");
+  assert.equal(
+    read("SELECT group_concat(state) FROM request_work"),
+    "Blocked,Started",
+  );
   assert.equal(read("SELECT count(*) FROM runs"), "4");
   assert.equal(unexpected, 0);
 });

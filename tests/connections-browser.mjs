@@ -41,7 +41,6 @@ test("Connections — one row per service, forms open in place and removals expl
         .sort(),
     );
   await region.waitFor();
-  const mac = process.platform === "darwin";
   assert.equal(await region.getByRole("listitem").count(), 3);
   assert.equal(await region.locator("input").count(), 0);
   await row("New Relic").getByText("Managed by server environment").waitFor();
@@ -49,48 +48,6 @@ test("Connections — one row per service, forms open in place and removals expl
   await button("Check · New Relic").click();
   await row("New Relic").getByText("2 accounts").waitFor();
   await page.screenshot({ path: "target/connections.png" });
-
-  if (mac) {
-    // Only the answers are simulated. The sign-in itself has its own test.
-    await button("Accounts").click();
-    const coding = page.getByRole("region", { name: "Coding access" });
-    await coding.getByText("Not connected", { exact: true }).waitFor();
-    let hold;
-    await page.route("**/api/v1/coding-token", async (route) => {
-      await new Promise((resolve) => (hold = resolve));
-      await route
-        .fulfill({ status: 502, json: { error: "Sign-in timed out." } })
-        .catch(() => {});
-    });
-    await button("Sign in · Claude Code for coding").click();
-    await coding.getByText("Waiting for you to sign in").waitFor();
-    await button("Cancel sign-in · Claude Code for coding").click();
-    await coding.getByText("Not connected", { exact: true }).waitFor();
-    hold();
-    await button("Sign in · Claude Code for coding").click();
-    await coding.getByText("Waiting for you to sign in").waitFor();
-    hold();
-    await coding.getByText("Sign-in timed out.").waitFor();
-    await page.unroute("**/api/v1/coding-token");
-    await page.evaluate(() =>
-      fetch("/api/v1/connections", {
-        method: "POST",
-        headers: { "Content-Type": "application/json" },
-        body: JSON.stringify({
-          key: "MERGEYARD_CLAUDE_TOKEN",
-          value: "test-token",
-        }),
-      }),
-    );
-    await coding.getByText("Connected", { exact: true }).waitFor();
-    await page.screenshot({ path: "target/connections-coding.png" });
-    await button("Disconnect · Claude Code for coding").click();
-    await button("Confirm disconnect · Claude Code for coding").click();
-    await coding.getByText("Not connected", { exact: true }).waitFor();
-    assert(!(await stored()).includes("MERGEYARD_CLAUDE_TOKEN"));
-    await button("Connections").click();
-    await region.waitFor();
-  }
 
   // A rejected key is explained in the form and not saved.
   const save = (name) =>

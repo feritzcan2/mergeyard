@@ -69,19 +69,16 @@ export function checked(check?: Check): Status {
   };
 }
 
-export function ServerConnections({
-  connections,
-  checks,
-  projects,
-  refresh,
-  signedOut,
-}: Props) {
-  const title = useId();
-  const [open, setOpen] = useState<string>();
+/** Every service that the server can hold credentials for. */
+export function serverServices(
+  connections: Connection[],
+  checks: ConnectionChecks,
+  projects: Props["projects"],
+): Service[] {
   const find = (key: string) => connections.find((c) => c.key === key);
   const has = (key: string) => !!find(key)?.configured;
   const model = find(MODEL)?.model;
-  const services: Service[] = [
+  return [
     {
       id: "github",
       name: "GitHub",
@@ -193,6 +190,19 @@ export function ServerConnections({
       ],
     },
   ];
+}
+
+export function ServerConnections({
+  connections,
+  checks,
+  projects,
+  refresh,
+  signedOut,
+}: Props) {
+  const title = useId();
+  const [open, setOpen] = useState<string>();
+  const find = (key: string) => connections.find((c) => c.key === key);
+  const services = serverServices(connections, checks, projects);
 
   return (
     <section className="subs conns" aria-labelledby={title}>

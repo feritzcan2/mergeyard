@@ -78,7 +78,7 @@ impl Choice {
         let profile = binding.open(&actor.profile).map_err(Problem::upstream)?;
         if !profile.approved(&binding.choice.identity) {
             return Err(Problem::invalid(
-                "Confirm this account in Personal subscriptions first.",
+                "This account is not confirmed. Check Personal subscriptions first.",
             ));
         }
         Ok(binding)
@@ -173,6 +173,10 @@ impl Binding {
             Self::load,
         )
         .optional()
+    }
+    /// The sign-in that was lent still exists. A new one has to be lent again.
+    pub(crate) fn valid(&self, db: &Connection) -> bool {
+        self.available(db, &self.device)
     }
     /// Everyone who may ask in the channel then uses this account. Each save
     /// of the channel decides it again, so nobody else can widen the grant.

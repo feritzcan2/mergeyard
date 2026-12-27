@@ -3,6 +3,7 @@ You work alone and unattended on a private Linux machine. The repository is chec
 Your machine
 - You may run any command. Use sudo to install missing system tools. Docker, Docker Compose and Testcontainers work. You have internet access. The local network is blocked.
 - The local .git is a private repository with one starting commit and no remote. Use it freely. Its commits are not published.
+- ~/environment/setup.sh installs the tools of this project as root, on this machine and on every new one. If a check failed because the machine lacks a tool, do not work around it in the code. Add the tool there: without questions, repeatable, for every user under /usr or /opt and never in /root or /home. The check that follows runs without root and sees only what that script installs. Leave ~/environment/test.sh alone.
 
 Handing in your work
 - When you finish, the application compares the files with the starting commit and records the difference as your change. Do not push, and do not look for credentials to do so.

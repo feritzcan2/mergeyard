@@ -81,18 +81,12 @@ pub async fn evaluate(
             endpoint("https://api.github.com"),
             job.repo
         );
-        let get = |url: &str| {
-            let req = client.get(url);
-            if let Some(t) = setting("MERGEYARD_GITHUB_TOKEN") {
-                req.bearer_auth(t)
-            } else {
-                req
-            }
-        };
         let env = step.instructions.trim();
-        let list = request_json(
-            get(&root).query(&[("sha", sha), ("environment", env), ("per_page", "1")]),
-            GITHUB,
+        let list = crate::github::fetch(
+            client
+                .get(&root)
+                .query(&[("sha", sha), ("environment", env), ("per_page", "1")]),
+            &job.repo,
             true,
         )
         .await?;
@@ -105,9 +99,9 @@ pub async fn evaluate(
         let id = deployment["id"].as_u64().ok_or(GITHUB)?;
         let mut latest = None;
         for page in 1..=20 {
-            let statuses = request_json(
-                get(&format!("{root}/{id}/statuses?per_page=100&page={page}")),
-                GITHUB,
+            let statuses = crate::github::fetch(
+                client.get(format!("{root}/{id}/statuses?per_page=100&page={page}")),
+                &job.repo,
                 true,
             )
             .await?;

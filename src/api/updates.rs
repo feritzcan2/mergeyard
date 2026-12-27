@@ -29,7 +29,7 @@ pub(crate) fn install(db: &Connection) -> Result<()> {
     for (topic, tables, key) in [
         (
             "projects",
-            "projects draft_policy code_policy push_policy policies local_watches workflows scopes runners limits",
+            "projects project_names draft_policy code_policy push_policy policies local_watches workflows scopes runners limits environments",
             "",
         ),
         ("agents", "agents", ""),
@@ -54,7 +54,7 @@ pub(crate) fn install(db: &Connection) -> Result<()> {
         ("server", "github_sync", ""),
         (
             "runs",
-            "step_outputs manual_chains personal_runs merged run_scope bindings first_trials automatic reservations commands effects",
+            "step_outputs manual_chains personal_runs merged run_scope bindings first_trials automatic reservations commands preparations effects",
             "run",
         ),
         ("runs", "parallel_branches", "root"),

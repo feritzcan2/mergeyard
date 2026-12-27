@@ -184,6 +184,8 @@ def prepare(job, edits):
 def own(job, user):
     for name in ("source", "home", "tmp", "logs"):
         subprocess.run(["chown", "-hR", user + ":" + user, "--", str(job / name)], check=True)
+    # The agent sees this as /tmp. apt and other services use it under their own user.
+    (job / "tmp").chmod(0o1777)
 
 
 def names(raw):

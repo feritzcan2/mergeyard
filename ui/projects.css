@@ -1,312 +1,213 @@
-/* Projects: a list to choose from, then one project as a line of stops. */
-
-/* A filled node is in effect, a ring is not. The same mark is used in both. */
-.node {
-  flex: none;
-  width: 9px;
-  height: 9px;
-  border: 1.5px solid #6c6e75;
-  border-radius: 50%;
-  background: var(--bg);
+/* Projects: a table to choose from, then the settings of one project. */
+.projectTable,
+.projectSettings {
+  container-type: inline-size;
 }
-.node.on {
-  border-color: var(--ok);
-  background: var(--ok);
-}
-.node.live {
-  border-color: var(--accent);
-  background: var(--accent);
-}
-.node.warn {
-  border-color: var(--warn);
-  background: var(--warn);
-}
-.owner {
-  font-weight: 400;
-  color: var(--muted);
-}
-.body .projectIssue {
+.projectTable .bad,
+.projectSettings .bad {
   color: var(--warn);
 }
 
-/* List */
-.projectList {
-  container-type: inline-size;
+/* Table */
+.projectTable table {
+  width: 100%;
+  table-layout: fixed;
+  border-collapse: collapse;
 }
-.projectRow {
-  position: relative;
-  display: grid;
-  grid-template-columns:
-    minmax(0, 2.2fr) minmax(0, 1.3fr) minmax(0, 1fr) minmax(0, 1.1fr)
-    minmax(0, 1.2fr) 16px;
-  align-items: center;
-  gap: 4px 16px;
-  min-height: 60px;
-  padding: 10px var(--gutter);
+.projectTable :is(th, td) {
+  height: 35px;
+  padding: 0 12px 0 0;
+  overflow: hidden;
   border-bottom: 1px solid var(--line);
+  font-weight: 400;
+  text-align: left;
+  white-space: nowrap;
+  text-overflow: ellipsis;
 }
-.readOnly .projectRow {
-  grid-template-columns: minmax(0, 2.2fr) minmax(0, 1.3fr) minmax(0, 1.2fr) 16px;
+.projectTable :is(th, td):first-child {
+  width: 46%;
+  padding-left: var(--gutter);
 }
-.projectRow:hover {
+.projectTable thead th {
+  font-size: 12px;
+  color: var(--muted);
+}
+.projectTable thead th:last-child {
+  width: 80px;
+}
+.projectTable tbody tr {
+  position: relative;
+}
+.projectTable tbody tr:hover {
   background: var(--hover);
 }
-.projectName h3 {
-  font-size: 14px;
-  font-weight: 600;
+.projectTable td {
+  color: var(--muted);
 }
-.projectName h3 button {
+.projectTable h3 button {
   display: block;
   max-width: 100%;
   min-height: 0;
   padding: 0;
+  overflow: hidden;
   border: 0;
   background: none;
-  font-weight: inherit;
-  text-align: left;
-  white-space: normal;
-  overflow-wrap: anywhere;
+  font-weight: 550;
+  text-overflow: ellipsis;
 }
 /* The name is the button, the whole row is its target. */
-.projectName h3 button::after {
+.projectTable h3 button::after {
   content: "";
   position: absolute;
   inset: 0;
 }
-.projectName h3 button:focus-visible {
+.projectTable h3 button:focus-visible {
   outline: 0;
 }
-.projectName h3 button:focus-visible::after {
+.projectTable h3 button:focus-visible::after {
   outline: 2px solid var(--accent);
   outline-offset: -2px;
 }
-.projectName p {
-  margin: 2px 0 0;
-  font-size: 12px;
-  overflow-wrap: anywhere;
-}
-.projectState {
-  display: flex;
-  align-items: center;
-  gap: 8px;
-}
-.projectLast {
-  font-size: 12px;
-  text-align: right;
-  color: var(--muted);
-}
-.projectGo,
-.projectBack svg {
-  width: 15px;
-  height: 15px;
-  fill: none;
-  stroke: currentColor;
-  stroke-width: 1.7;
-  stroke-linecap: round;
-  stroke-linejoin: round;
-}
-.projectGo {
-  color: #6c6e75;
-}
 @container (max-width: 760px) {
-  .projectList .projectRow {
+  .projectTable thead {
+    display: none;
+  }
+  .projectTable :is(table, tbody) {
+    display: block;
+  }
+  .projectTable tbody tr {
     display: flex;
     flex-wrap: wrap;
-    gap: 6px 16px;
-    padding-block: 14px;
-    padding-right: calc(var(--gutter) + 24px);
+    gap: 2px 12px;
+    padding: 10px var(--gutter);
+    border-bottom: 1px solid var(--line);
   }
-  .projectList .projectName {
-    flex: 0 0 100%;
-  }
-  .projectList .projectState {
+  .projectTable tbody tr > :is(th, td) {
+    width: auto;
+    height: auto;
+    padding: 0;
+    border: 0;
     font-size: 12px;
   }
-  .projectList .projectGo {
-    position: absolute;
-    top: 16px;
-    right: var(--gutter);
+  .projectTable tbody tr > th {
+    flex: 0 0 100%;
+    font-size: 13px;
+  }
+  .projectTable tbody tr > th:first-child {
+    padding-left: 0;
+  }
+  .projectTable tbody td[data-label]::before {
+    content: attr(data-label) ": ";
+  }
+  .projectTable tbody tr > td:empty,
+  .projectTable tbody tr > td:last-child {
+    display: none;
   }
 }
 
 /* One project */
-.projectSettings {
-  container-type: inline-size;
-  max-width: 920px;
-  padding: 20px var(--gutter) 32px;
+.projectBar {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 4px 12px;
+  padding: 10px var(--gutter);
+  border-bottom: 1px solid var(--line);
+  color: var(--muted);
 }
-.projectBack {
-  margin: -6px 0 10px -8px;
-  padding: 4px 8px 4px 4px;
-  border-color: transparent;
+.projectBar button:not(.bad) {
+  color: var(--text);
+}
+.projectBar button:first-child:not(.bad) {
+  color: var(--muted);
+  min-height: 0;
+  padding: 0;
+  border: 0;
   background: none;
-  color: var(--muted);
+  font-weight: 400;
 }
-.projectBack:hover {
+.projectBar button:first-child:hover {
   color: var(--text);
 }
-.projectHeading {
-  display: flex;
-  align-items: flex-start;
-  justify-content: space-between;
-  flex-wrap: wrap;
-  gap: 12px;
-  margin-bottom: 22px;
-}
-.projectHeading > div:first-child {
-  flex: 1 1 260px;
-  min-width: 0;
-}
-.projectHeading h3 {
-  font-size: 22px;
-  font-weight: 650;
-  line-height: 1.25;
-  letter-spacing: -0.4px;
-  overflow-wrap: anywhere;
-}
-.projectHeading p {
-  margin: 4px 0 0;
-}
-
-/* The line runs behind the nodes, from the first stop to the last. */
-.stop {
-  position: relative;
-}
-.stop::before {
-  content: "";
-  position: absolute;
-  top: 0;
-  bottom: 0;
-  left: 4px;
-  width: 1px;
-  background: #45474e;
-}
-.stop:first-child::before {
-  top: 24px;
-}
-.stop:last-child::before {
-  bottom: auto;
-  height: 24px;
-}
-.stopHead {
-  position: relative;
-  display: grid;
-  grid-template-columns: 9px minmax(0, 1fr) auto;
-  align-items: start;
-  column-gap: 18px;
-  padding: 16px 0;
-}
-.stopHead > .node {
-  margin-top: 5px;
-  box-shadow: 0 0 0 4px var(--bg);
-}
-.stop + .stop .stopHead::before {
-  content: "";
-  position: absolute;
-  top: 0;
-  right: 0;
-  left: 27px;
-  height: 1px;
-  background: var(--line);
-}
-.stopText h4,
-.stopText strong {
-  display: block;
-  margin: 0;
-  font-size: 14px;
+.projectBar h3 {
+  margin-right: auto;
+  color: var(--text);
   font-weight: 600;
-  line-height: 20px;
-  color: var(--text);
-}
-.stopText p,
-.stopText > span {
-  display: block;
-  max-width: 58ch;
-  margin: 2px 0 0;
-  font-size: 13px;
-  color: var(--muted);
   overflow-wrap: anywhere;
 }
-.stopText > span > span {
-  display: block;
-}
-.stopControls {
-  display: flex;
-  flex-wrap: wrap;
-  justify-content: flex-end;
-  gap: 8px;
-}
-.stop summary {
-  width: auto;
-  margin: 0;
-  font-size: 13px;
-  list-style: none;
-}
-.stop summary::-webkit-details-marker {
-  display: none;
-}
-.stopToggle {
-  padding: 4px 10px;
-  border: 1px solid var(--line);
-  border-radius: var(--radius);
-  background: var(--surface);
-  font-weight: 500;
-  line-height: 18px;
-  color: var(--text);
-}
-.stopToggle::before {
-  content: "Change";
-}
-.stop details[open] .stopToggle::before {
-  content: "Close";
-}
-.stop summary:hover .stopToggle {
-  background: #2b2c30;
-}
-.stopBody {
-  padding: 0 0 20px 27px;
-}
 
-/* Settings and confirmations inside a stop */
-.stopForm,
-.autoReview {
-  padding: 16px;
-  border-radius: 8px;
-  background: var(--surface);
-}
-.body .stopForm {
+/* A section names itself on the left. Its settings share one column. */
+.settings {
   display: grid;
-  grid-template-columns: repeat(auto-fit, minmax(min(100%, 240px), 1fr));
-  align-items: end;
-  gap: 14px 16px;
+  grid-template-columns: 150px minmax(0, 560px);
+  gap: 10px 24px;
+  padding: 20px var(--gutter);
+  border-bottom: 1px solid var(--line);
 }
-.stopForm label:not(.check) {
-  display: grid;
-  gap: 5px;
-  font-size: 12px;
-}
-.stopForm :is(input:not([type="checkbox"]), select) {
-  width: 100%;
-  min-width: 0;
-  font-size: 13px;
-}
-.stopForm :is(.wide, .check, p) {
-  grid-column: 1 / -1;
-}
-.stopForm p {
-  max-width: 72ch;
+.settings h4 {
   margin: 0;
+  font-size: 13px;
+  font-weight: 600;
+  line-height: 28px;
+}
+.settings > :not(h4) {
+  grid-column: 2;
+}
+.settings > h4 + * {
+  grid-row: 1;
+}
+.body .settings form {
+  display: grid;
+  gap: 10px;
+}
+.settings .field {
+  display: grid;
+  grid-template-columns: 110px minmax(0, 1fr);
+  align-items: center;
+  gap: 12px;
+  font-weight: 400;
+}
+.settings .field > span {
+  color: var(--muted);
+}
+.settings .field > :is(select, input) {
+  width: 100%;
+  max-width: 280px;
+  min-width: 0;
+}
+.settings .field > div {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 6px 12px;
+}
+.settings :is(p, .check),
+.settings > button,
+.settings form > button {
+  margin: 0 0 0 122px;
+}
+.settings > p,
+.settings form > p {
   font-size: 12px;
 }
-.stopForm > button {
+.settings .check {
+  display: flex;
+  align-items: baseline;
+  font-weight: 400;
+}
+.settings > button,
+.settings form > button {
   justify-self: start;
 }
+
+/* Confirming a change of automation */
 .autoReview {
+  padding-top: 4px;
   overflow-wrap: anywhere;
 }
-.autoReview p {
+.settings .autoReview p {
   margin: 0 0 8px;
-  max-width: 72ch;
+  font-size: 12px;
   line-height: 1.55;
 }
 .autoReview p[role="alert"] {
@@ -325,14 +226,33 @@
   gap: 8px;
   margin-top: 14px;
 }
+.settings .autoReview {
+  margin-left: 122px;
+}
 @container (max-width: 640px) {
-  .stopHead:has(.stopControls) {
-    grid-template-columns: 9px minmax(0, 1fr);
+  .settings {
+    grid-template-columns: minmax(0, 1fr);
+    padding-block: 12px 16px;
   }
-  .stopHead > .stopControls {
-    grid-column: 2;
-    justify-content: flex-start;
-    margin-top: 10px;
+  .settings > :not(h4) {
+    grid-column: 1;
+  }
+  .settings > h4 + * {
+    grid-row: auto;
+  }
+  .settings .field {
+    grid-template-columns: 90px minmax(0, 1fr);
+  }
+  .settings .field > :is(select, input) {
+    max-width: none;
+  }
+  .settings :is(p, .check),
+  .settings > button,
+  .settings form > button {
+    margin-left: 102px;
+  }
+  .settings .autoReview {
+    margin-left: 0;
   }
 }
 
@@ -354,50 +274,4 @@
   gap: 4px 12px;
   padding: 5px 0;
   overflow-wrap: anywhere;
-}
-
-/* Add project: opened from the toolbar, one field */
-.body form.projectAdd {
-  display: grid;
-  gap: 8px;
-  width: 100%;
-  max-width: none;
-  margin: 0;
-  padding: 16px var(--gutter) 18px;
-  border: 0;
-  border-bottom: 1px solid var(--line);
-  border-radius: 0;
-  background: var(--surface);
-  box-shadow: none;
-}
-.body form.projectAdd h3 {
-  margin: 0 0 2px;
-  font-size: 13px;
-  font-weight: 600;
-}
-.body form.projectAdd label {
-  display: grid;
-  gap: 4px;
-  max-width: 420px;
-  font-size: 12px;
-  color: var(--muted);
-}
-.body form.projectAdd input {
-  width: 100%;
-  min-width: 0;
-  margin: 0;
-}
-.body form.projectAdd p {
-  max-width: 420px;
-  margin: 0;
-  font-size: 12px;
-  color: var(--muted);
-}
-.body form.projectAdd p[role="alert"] {
-  color: var(--warn);
-}
-.body form.projectAdd .buttons {
-  display: flex;
-  gap: 8px;
-  margin-top: 4px;
 }

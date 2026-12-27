@@ -1,0 +1,383 @@
+/* Run page: one run on a page of its own. Status and commands lead, the
+   result reads wide on the left, and the decision, the workflow chain and the
+   facts stay in view in a rail on the right. Tokens come from app.css. */
+.runPage {
+  display: flex;
+  flex-direction: column;
+  container: run / inline-size;
+}
+
+/* The page scrolls as a column: only the content below the toolbar grows. */
+.runPage > :not(.runGrid) {
+  flex: none;
+}
+
+/* Toolbar: where you came from, which run, and the assistant */
+.runPage > header > button {
+  flex: none;
+}
+.runPage > header .runBack {
+  gap: 2px;
+  margin-left: -8px;
+  padding: 0 9px 0 4px;
+  border-color: transparent;
+  background: none;
+  font-weight: 400;
+  color: var(--muted);
+}
+.runPage > header .runBack:hover {
+  background: var(--hover);
+  color: var(--text);
+}
+.runPage > header h2 {
+  padding-left: 12px;
+  border-left: 1px solid var(--line);
+  line-height: 20px;
+}
+
+.runGrid {
+  flex: 1 0 auto;
+  display: grid;
+  grid-template-columns: minmax(0, 1fr) clamp(300px, 28cqi, 340px);
+  grid-template-rows: auto 1fr;
+}
+
+/* Status, name and the commands for the whole run */
+.runHero {
+  grid-area: 1 / 1;
+  display: flex;
+  flex-wrap: wrap;
+  align-items: flex-end;
+  justify-content: space-between;
+  gap: 14px 24px;
+  padding: 26px var(--gutter) 22px;
+}
+.runHead {
+  flex: 1 1 300px;
+  min-width: 0;
+}
+.runHero .runState {
+  display: flex;
+  align-items: center;
+  gap: 7px;
+  margin: 0;
+  font-size: 13px;
+  font-weight: 550;
+  color: var(--text);
+}
+.runHero .runState .runMark svg {
+  width: 16px;
+  height: 16px;
+}
+.runHero .runAnswer {
+  margin-left: 5px;
+  padding-left: 12px;
+  border-left: 1px solid var(--line);
+  font-weight: 400;
+  color: var(--muted);
+}
+.runHero h1 {
+  margin: 8px 0 0;
+  font-size: 22px;
+  line-height: 1.25;
+  letter-spacing: -0.35px;
+  overflow-wrap: anywhere;
+}
+.runHero .runSub {
+  margin: 5px 0 0;
+  overflow-wrap: anywhere;
+}
+.runActions {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 8px;
+}
+@media (prefers-reduced-motion: no-preference) {
+  .runHero .runMark.live .dot {
+    animation: runLive 1.8s ease-in-out infinite;
+  }
+}
+@keyframes runLive {
+  50% {
+    opacity: 0.3;
+  }
+}
+
+/* What the run produced */
+.runMain {
+  grid-area: 2 / 1;
+  min-width: 0;
+  padding-bottom: 56px;
+}
+.runMain > section,
+.runMain > .chDecide,
+.runMain > [role="alert"] {
+  margin: 0;
+  padding: 16px var(--gutter) 22px;
+  border-top: 1px solid var(--line);
+}
+.runMain > section > :is(h2, h3, h4),
+.runMain .runTop h3 {
+  margin: 0 0 10px;
+  font-size: 12px;
+  font-weight: 600;
+  letter-spacing: 0;
+  color: var(--muted);
+}
+.runMain .runTop {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 12px;
+  min-height: 22px;
+  margin: 0 0 10px;
+}
+.runMain .runTop h3 {
+  margin: 0;
+}
+.runMain .runTop button {
+  min-height: 22px;
+  padding: 0 8px;
+  border-color: transparent;
+  background: none;
+  font-size: 12px;
+  font-weight: 400;
+  color: var(--muted);
+}
+.runMain .runTop button:hover {
+  background: var(--hover);
+  color: var(--text);
+}
+.runMain .runNote {
+  margin: 0 0 10px;
+}
+.runMain .runNote:last-child {
+  margin-bottom: 0;
+}
+.runOutput pre {
+  margin: 0;
+}
+.runOutput > div > pre,
+.runOutput .markdown,
+.runQuestion p {
+  max-width: 78ch;
+  font-size: 14px;
+  line-height: 1.65;
+}
+.runQuestion p {
+  margin: 0;
+  color: var(--text);
+  white-space: pre-wrap;
+  overflow-wrap: anywhere;
+}
+/* Command output keeps its columns and uses the whole width. */
+.runOutput.log > div > pre {
+  max-width: none;
+  padding: 12px 14px;
+  border: 1px solid var(--line);
+  border-radius: var(--radius);
+  background: var(--sidebar);
+  font: 12px/1.6 var(--mono);
+  color: #c5c7cd;
+  tab-size: 4;
+}
+.runOutput .markdown {
+  display: grid;
+  gap: 12px;
+}
+.runOutput .markdown > * {
+  min-width: 0;
+  margin: 0;
+}
+.runOutput .markdown p {
+  color: var(--text);
+  white-space: pre-wrap;
+  overflow-wrap: anywhere;
+}
+.runOutput .markdown :is(ul, ol) {
+  padding-left: 22px;
+}
+.runOutput .markdown li + li {
+  margin-top: 4px;
+}
+.runOutput .markdown li,
+.runOutput .markdown code {
+  overflow-wrap: anywhere;
+}
+.runOutput .markdown pre {
+  padding: 10px 12px;
+  border: 1px solid var(--line);
+  border-radius: var(--radius);
+  background: var(--sidebar);
+  font: 12px/1.55 var(--mono);
+  white-space: pre;
+  overflow-x: auto;
+}
+.runData dl,
+.runData dd {
+  margin: 0;
+}
+.runData dl > div {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr) minmax(0, 3fr);
+  gap: 16px;
+  padding: 4px 0;
+  font: 12px/1.5 var(--mono);
+  overflow-wrap: anywhere;
+}
+.runData dt {
+  color: var(--muted);
+}
+.runData dd {
+  white-space: pre-wrap;
+}
+
+/* Rail: the decision first, then the chain and the facts */
+.runRail {
+  grid-area: 1 / 2 / 3 / 3;
+  min-width: 0;
+  border-left: 1px solid var(--line);
+}
+.runRailIn {
+  position: sticky;
+  top: var(--toolbar);
+  max-height: calc(100vh - var(--toolbar));
+  max-height: calc(100dvh - var(--toolbar));
+  overflow-y: auto;
+}
+.runRail .runRailIn > * {
+  margin: 0;
+  padding: 16px var(--gutter) 18px;
+  border-bottom: 1px solid var(--line);
+}
+.runRail .runRailIn > :last-child {
+  border-bottom: 0;
+}
+.runRail :is(h2, h3, h4) {
+  margin: 0 0 10px;
+  font-size: 12px;
+  font-weight: 600;
+  letter-spacing: 0;
+  color: var(--muted);
+}
+/* The one tinted block on the page: it waits for a person. */
+.runRail :is(.trialReview, .runDecide) {
+  background: color-mix(in srgb, var(--warn) 7%, transparent);
+}
+.runRail :is(.trialReview, .runDecide) h2 {
+  margin-bottom: 6px;
+  font-size: 14px;
+  color: var(--text);
+}
+.runRail :is(.trialReview, .runDecide) p {
+  margin: 0 0 6px;
+  line-height: 1.5;
+}
+.runRail :is(.trialReview, .runDecide) > div {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 8px;
+  margin-top: 14px;
+}
+.runRail .runDecide > div button {
+  flex: 1;
+}
+.runRail .trialReview label {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  margin-top: 12px;
+  font-weight: 400;
+}
+.runRail .trialReview label input {
+  margin-right: 0;
+}
+.runRail .trialReview ul {
+  margin: 6px 0 0;
+  padding: 0;
+  list-style: none;
+}
+.runRail .trialReview li button {
+  justify-content: flex-start;
+  max-width: 100%;
+  min-height: 0;
+  padding: 2px 0;
+  border: 0;
+  background: none;
+  font-weight: 400;
+  text-align: left;
+  white-space: normal;
+  overflow-wrap: anywhere;
+  color: var(--accent);
+}
+.runFacts dl {
+  margin: 0;
+}
+.runFacts dl > div {
+  display: grid;
+  grid-template-columns: 104px minmax(0, 1fr);
+  gap: 12px;
+  padding: 3px 0;
+}
+.runFacts dt {
+  color: var(--muted);
+}
+.runFacts dd {
+  margin: 0;
+  overflow-wrap: anywhere;
+}
+.runFacts code {
+  padding: 0;
+  border: 0;
+  background: none;
+}
+.runFacts time {
+  font-size: inherit;
+  color: inherit;
+}
+
+/* Narrow: one column. The decision and the chain come before the result,
+   the facts after it. */
+@container run (max-width: 780px) {
+  .runGrid {
+    display: flex;
+    flex-direction: column;
+  }
+  .runRail,
+  .runRailIn {
+    display: contents;
+  }
+  .runRail .runRailIn > * {
+    border-top: 1px solid var(--line);
+    border-bottom: 0;
+  }
+  .runHero {
+    padding-top: 20px;
+    padding-bottom: 18px;
+  }
+  .runRail :is(.trialReview, .runDecide) {
+    order: 1;
+  }
+  .runRail .runChain {
+    order: 2;
+  }
+  .runMain {
+    order: 3;
+    padding-bottom: 0;
+  }
+  .runRail .runParent {
+    order: 4;
+  }
+  .runRail .runFacts {
+    order: 5;
+    padding-bottom: 40px;
+  }
+}
+@container run (max-width: 520px) {
+  .runHero h1 {
+    font-size: 19px;
+  }
+  .runActions {
+    flex: 1 1 100%;
+  }
+}

@@ -51,6 +51,7 @@
 /* Groups, with a rule between them */
 .wfMap .workflow-group {
   position: relative;
+  min-width: 100cqi;
   border-bottom: 1px solid var(--edge);
 }
 .wfMap .workflow-group > summary {
@@ -97,22 +98,38 @@
   outline-offset: -2px;
 }
 
-/* One line: what starts it, then its steps. A wide line scrolls by itself:
-   drag the empty ground, swipe, or use the arrow keys. */
-.wfMap .line-scroll {
-  min-width: 0;
+/* The whole map is one board. It moves sideways as a unit: drag it from
+   anywhere, swipe, or use the arrow keys. */
+.wfMap {
+  container-type: inline-size;
+  display: grid;
+  grid-template-columns: max-content;
+  align-content: start;
   overflow-x: auto;
   overflow-y: hidden;
   overscroll-behavior-x: contain;
-  -webkit-overflow-scrolling: touch;
   scrollbar-width: none;
+  background-attachment: local;
   cursor: grab;
   user-select: none;
   -webkit-user-select: none;
 }
-.wfMap .line-scroll[data-panning],
-.wfMap .line-scroll[data-panning] * {
+.wfMap[data-panning],
+.wfMap[data-panning] * {
   cursor: grabbing;
+}
+/* Text to read stays in view while the board moves. */
+.wfMap .line-detail,
+.wfMap .wfEarlier {
+  position: sticky;
+  left: 0;
+  box-sizing: border-box;
+  width: 100cqi;
+}
+.wfMap .line-detail {
+  cursor: auto;
+  user-select: text;
+  -webkit-user-select: text;
 }
 .wfMap .line {
   display: flex;
@@ -138,9 +155,6 @@
   line-height: 20px;
   color: var(--dim);
   overflow-wrap: anywhere;
-  cursor: auto;
-  user-select: text;
-  -webkit-user-select: text;
 }
 .wfMap .line-event h3 {
   display: flex;
@@ -259,6 +273,30 @@
 }
 .wfMap .line-way[data-route="push"] > .line-word {
   text-transform: none;
+}
+.wfMap .line.returns {
+  position: relative;
+  padding-bottom: 58px;
+}
+.wfMap .line-back {
+  position: absolute;
+  inset: 0;
+  pointer-events: none;
+}
+.wfMap .line-back svg {
+  width: 100%;
+  height: 100%;
+  fill: none;
+  stroke: var(--taken);
+}
+.wfMap .line-back span {
+  position: absolute;
+  padding: 0 7px;
+  background: var(--ground);
+  font-size: 12px;
+  line-height: 20px;
+  color: var(--dim);
+  white-space: nowrap;
 }
 .wfMap .line-way + .line-way {
   --above: 20px;
@@ -382,8 +420,6 @@
   white-space: normal;
   overflow-wrap: anywhere;
   cursor: pointer;
-  user-select: text;
-  -webkit-user-select: text;
   transition: border-color 0.12s;
 }
 .wfMap .line-card:hover {
@@ -675,7 +711,7 @@
   color: var(--dim);
 }
 .wf .wfMap {
-  flex: 1;
+  flex: 1 0 auto;
 }
 .wfMap .wfDetail {
   background: var(--card-bg);

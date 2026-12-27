@@ -4,6 +4,7 @@ mod choice;
 use crate::{
     Access, App,
     changes::{Problem, Result, verify_admin},
+    connections::CLAUDE_TOKEN,
     platform::subscription::{Profile, Provider, Session},
 };
 use axum::{Extension, Json, Router, extract::State, http::StatusCode, routing::get};
@@ -25,7 +26,6 @@ pub fn routes(local: bool) -> Router<App> {
     if cfg!(target_os = "macos") && local {
         routes
             .route("/api/v1/subscriptions", get(list).post(change))
-            .route("/api/v1/coding-token", axum::routing::post(coding_token))
             .route(
                 "/api/v1/local-watch",
                 axum::routing::post(crate::workflow::local_watch::start),
@@ -161,7 +161,15 @@ async fn status(device: &str, p: Provider) -> Value {
         if profile.pending() {
             return Err("A previous sign-in did not finish. Disconnect before trying again.");
         }
-        if !profile.linked() {
+        if profile.legacy() {
+            // The maintenance below moves it to the shared token.
+            if CLEANUP_FAILED.load(Ordering::Relaxed) {
+                return Err("The previous sign-in could not end. Remove it, then sign in again.");
+            }
+            result["state"] = json!("busy");
+            return Ok(());
+        }
+        if !profile.linked() || profile.replaced() {
             result["state"] = json!("signedOut");
             return Ok(());
         }
@@ -226,6 +234,7 @@ async fn change(
     Extension(actor): Extension<Access>,
     Json(request): Json<Request>,
 ) -> Result<StatusCode> {
+    let db = app.db.clone();
     let device = actor.device;
     let (provider, attempt) = match &request {
         Request::Cancel { provider, attempt } => {
@@ -271,16 +280,22 @@ async fn change(
         }
         lease.check(&app, &device)?;
         profile.discard().map_err(Problem::upstream)?;
-        return Ok(StatusCode::NO_CONTENT);
+        remove_token(&app.db.0.lock().unwrap(), &device, provider)?;
+        return changed(&db);
     }
     let path = provider
         .program()
         .ok_or_else(|| Problem::invalid("Install the official sign-in program first."))?;
-    let profile = Profile::open(provider, &actor.profile, path).map_err(Problem::upstream)?;
+    let mut profile = Profile::open(provider, &actor.profile, path).map_err(Problem::upstream)?;
     match request {
         Request::Login { .. } => {
-            if profile.linked() {
+            if profile.linked() && !profile.replaced() {
                 return Err(Problem::conflict("Disconnect before switching accounts."));
+            }
+            if provider == Provider::Claude && std::env::var_os(CLAUDE_TOKEN).is_some() {
+                return Err(Problem::conflict(
+                    "The server environment manages the Claude sign-in.",
+                ));
             }
             // The browser may reload during sign-in. Only an explicit cancel,
             // loss of the device, a timeout or shutdown may stop the program.
@@ -293,6 +308,10 @@ async fn change(
                         .map_err(Problem::upstream)
                         .and_then(|_| lease.check(&app, &device)),
                 };
+                let result = result.and_then(|_| match provider {
+                    Provider::Claude => save_token(&app, &device, &profile),
+                    Provider::Codex => Ok(()),
+                });
                 if result.is_err() {
                     // Let the launcher watchdog terminate any remaining
                     // descendants before signing out of a partial login.
@@ -307,7 +326,7 @@ async fn change(
             .map_err(|_| Problem::upstream("Sign-in stopped."))??;
         }
         Request::Confirm { identity, .. } => {
-            if !profile.linked() {
+            if !profile.linked() || profile.legacy() || profile.replaced() {
                 return Err(Problem::conflict("Sign in first."));
             }
             let account = timeout(CHECK, profile.account())
@@ -324,45 +343,39 @@ async fn change(
         }
         Request::Disconnect { .. } => {
             disconnect(&profile).await?;
+            remove_token(&app.db.0.lock().unwrap(), &device, provider)?;
         }
         Request::Cancel { .. } | Request::Forget { .. } => unreachable!(),
     }
+    changed(&db)
+}
+/// Slack channels show whether the sign-in they were lent still exists.
+fn changed(db: &crate::store::Store) -> Result<StatusCode> {
+    db.0.lock()
+        .unwrap()
+        .execute("INSERT INTO events(topic) VALUES('links')", [])?;
     Ok(StatusCode::NO_CONTENT)
 }
 
-// Runs inside the request, so closing the page also ends the sign-in.
-async fn coding_token(
-    State(app): State<App>,
-    Extension(actor): Extension<Access>,
-) -> Result<StatusCode> {
-    let device = &actor.device;
-    let check = || verify_admin(&app.db.0.lock().unwrap(), device);
-    check()?;
-    let program = Provider::Claude
-        .program()
-        .ok_or_else(|| Problem::invalid("Install Claude Code on this Mac first."))?;
-    // Keeps cleanup away from the temporary folders of this sign-in.
-    let _lease = Lease::read(&actor.profile, Provider::Claude)
-        .ok_or_else(|| Problem::conflict("This account is already in use. Try again shortly."))?;
-    let profile =
-        Profile::open(Provider::Claude, &actor.profile, program).map_err(Problem::upstream)?;
-    let stopped = async {
-        while check().is_ok() && !crate::draining() {
-            sleep(Duration::from_millis(150)).await;
-        }
-    };
-    let token = tokio::select! {
-        result = timeout(login_timeout(), profile.coding_token()) => result
-            .unwrap_or(Err("Sign-in timed out. Try again."))
-            .map_err(Problem::upstream)?,
-        _ = stopped => return Err(Problem::conflict("Sign-in cancelled.")),
+/// The project VMs use the same token as the requests on this Mac.
+fn save_token(app: &App, device: &str, profile: &Profile) -> Result<()> {
+    let Some(token) = profile.token() else {
+        return Ok(());
     };
     let db = app.db.0.lock().unwrap();
     verify_admin(&db, device)?;
-    crate::connections::store(&db, device, crate::connections::CLAUDE_TOKEN, Some(&token))
+    crate::connections::store(&db, device, CLAUDE_TOKEN, Some(token))
         .map_err(|_| Problem::upstream("Could not save the sign-in. Try again."))?;
     db.execute("INSERT INTO events(topic) VALUES('connections')", [])?;
-    Ok(StatusCode::NO_CONTENT)
+    Ok(())
+}
+fn remove_token(db: &rusqlite::Connection, device: &str, provider: Provider) -> Result<()> {
+    if provider == Provider::Claude {
+        crate::connections::store(db, device, CLAUDE_TOKEN, None)
+            .map_err(|_| Problem::upstream("Could not remove the sign-in. Try again."))?;
+        db.execute("INSERT INTO events(topic) VALUES('connections')", [])?;
+    }
+    Ok(())
 }
 
 async fn disconnect(profile: &Profile) -> Result<()> {
@@ -409,7 +422,9 @@ pub async fn maintain(db: crate::store::Store) {
                     WHERE role='admin' AND pending=0 AND revoked IS NULL AND
                           (desktop.profile=?1 OR (desktop.profile IS NULL AND device=?1 AND expires>unixepoch())))",
               [&account], |row| row.get::<_,bool>(0)) else {continue};
-            if active && !sweep {
+            let legacy = Profile::open(provider, &account, Default::default())
+                .is_ok_and(|profile| profile.legacy());
+            if active && !sweep && !legacy {
                 continue;
             }
             let Ok(_guard) = Lease::take(&account, provider, None, false) else {
@@ -428,7 +443,7 @@ pub async fn maintain(db: crate::store::Store) {
             if active && profile.pending() && !first {
                 continue;
             }
-            if active && !profile.pending() {
+            if active && !profile.pending() && !legacy {
                 profile.clean_work();
                 for id in profile.sessions() {
                     let used = db.0.lock().unwrap().query_row(
@@ -448,6 +463,25 @@ pub async fn maintain(db: crate::store::Store) {
                 }
             } else {
                 failures.remove(&key);
+                let db = db.0.lock().unwrap();
+                let desktop = db
+                    .query_row(
+                        "SELECT EXISTS(SELECT 1 FROM desktop WHERE profile=?)",
+                        [&key.0],
+                        |row| row.get::<_, bool>(0),
+                    )
+                    .unwrap_or(false);
+                // This Mac already has a token for its VMs. Its app now uses
+                // the same one instead of the sign-in that just ended.
+                if legacy && active && desktop && profile.token().is_some() {
+                    let _ = profile.adopt();
+                } else if !legacy
+                    && provider == Provider::Claude
+                    && crate::connections::setting(CLAUDE_TOKEN).is_some()
+                    && !crate::platform::subscription::token_used()
+                {
+                    let _ = remove_token(&db, &key.0, provider);
+                }
             }
         }
         first = false;

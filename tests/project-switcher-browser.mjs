@@ -82,6 +82,6 @@ test("browser — the sidebar switches the project across pages", async (t) => {
   assert(box.x >= 0 && box.x + box.width <= 390);
   await page.screenshot({ path: "target/project-switcher-390.png" });
   await page.getByRole("menuitem", { name: "Add project…" }).click();
-  await page.getByRole("form", { name: "Add project" }).waitFor();
+  await page.getByRole("heading", { name: "Add a project" }).waitFor();
   assert.deepEqual(errors, []);
 });

@@ -70,8 +70,11 @@ async function setup(t, provider, watched) {
   await api.action(provider, "login", { attempt: crypto.randomUUID() });
   const { identity } = await api.get(provider);
   const choice = { provider, identity, model: "default" };
-  await api.call("assistant", { message, personal: choice }, 400);
-  await api.action(provider, "confirm", { identity });
+  // Claude's sign-in page names the account. Its token does not.
+  if (provider === "codex") {
+    await api.call("assistant", { message, personal: choice }, 400);
+    await api.action(provider, "confirm", { identity });
+  }
   const wait = async (id, state = "Done") => {
     const row = () =>
       api.sql(
@@ -211,6 +214,17 @@ if (mac)
         }
         const before = api.turns().length;
         api.mode("changed");
+        if (provider === "claude") {
+          // Another sign-in replaced the token. Nothing starts with it.
+          const input = { message, personal: api.choice };
+          const refused = await api.call("assistant", input, 400);
+          assert.match(refused.error, /not confirmed/);
+          await api.call("trials", trial(api.choice, 4), 400);
+          assert.equal(api.turns().length, before);
+          api.mode("normal");
+          await api.call("assistant", input, 200);
+          return api.original();
+        }
         const e = await api.call(
           "assistant",
           { message, personal: api.choice },
@@ -761,7 +775,7 @@ if (mac) {
 }
 
 if (mac) {
-  for (const provider of ["codex", "claude"])
+  for (const provider of ["codex"])
     test(
       "P23B · compare the account in the exact isolated request before and after the reply · " +
         provider,

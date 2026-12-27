@@ -1,7 +1,7 @@
 // Asks each service about a credential before it replaces the saved one.
 // Every request is read-only and carries nothing but that credential.
 use super::{environment, setting, store, valid};
-use crate::{App, changes::Problem, review::endpoint, slack::directory};
+use crate::{App, changes::Problem, github::Access, review::endpoint, slack::directory};
 use axum::{Extension, Json, extract::State};
 use futures_util::{StreamExt, stream};
 use reqwest::{Client, RequestBuilder};
@@ -13,6 +13,7 @@ use std::{
     time::{Duration, SystemTime, UNIX_EPOCH},
 };
 
+const APP: &str = crate::github::APP;
 const READ: &str = "MERGEYARD_GITHUB_TOKEN";
 const WRITE: &str = "MERGEYARD_GITHUB_WRITE_TOKEN";
 const ANTHROPIC: &str = "MERGEYARD_ANTHROPIC_KEY";
@@ -21,7 +22,8 @@ const SLACK_APP: &str = "MERGEYARD_SLACK_APP_TOKEN";
 const SLACK_BOT: &str = "MERGEYARD_SLACK_BOT_TOKEN";
 const NEW_RELIC: &str = "MERGEYARD_NEW_RELIC_KEY";
 // Each result belongs to the exact values that were tried.
-const PARTS: [(&str, &str, &[&str]); 5] = [
+const PARTS: [(&str, &str, &[&str]); 6] = [
+    ("github", "app", &[APP]),
     ("github", "read", &[READ]),
     ("github", "publish", &[WRITE]),
     ("anthropic", "anthropic", &[ANTHROPIC, MODEL]),
@@ -38,12 +40,39 @@ struct Outcome {
 // Kept in memory only: a restarted server reports "not checked" again.
 static RESULTS: LazyLock<Mutex<HashMap<&'static str, Outcome>>> = LazyLock::new(Default::default);
 
+/// The App has a page of its own, so it cannot be entered as a value.
+fn saved(key: &str) -> Option<String> {
+    if key == APP {
+        crate::platform::private_value(key)
+    } else {
+        setting(key)
+    }
+}
+/// A new App works nowhere until it is installed.
+pub(crate) fn created() {
+    RESULTS.lock().unwrap().insert(
+        "app",
+        Outcome {
+            values: vec![saved(APP)],
+            state: "warning",
+            detail: NOT_INSTALLED.into(),
+            checked: now(),
+        },
+    );
+}
+const NOT_INSTALLED: &str = "Not installed yet";
+fn now() -> u64 {
+    SystemTime::now()
+        .duration_since(UNIX_EPOCH)
+        .map_or(0, |d| d.as_secs())
+}
+
 pub fn results() -> Value {
     let known = RESULTS.lock().unwrap();
     let mut out = json!({});
     for (_, part, keys) in PARTS {
         if let Some(o) = known.get(part)
-            && keys.iter().map(|k| setting(k)).eq(o.values.iter().cloned())
+            && keys.iter().map(|k| saved(k)).eq(o.values.iter().cloned())
         {
             out[part] = json!({"state":o.state,"detail":o.detail,"checked":o.checked});
         }
@@ -91,7 +120,7 @@ pub async fn check(
         .filter(|(service, ..)| *service == input.service)
         .collect();
     for (key, value) in &input.values {
-        if !parts.iter().any(|(.., keys)| keys.contains(&key.as_str())) {
+        if key == APP || !parts.iter().any(|(.., keys)| keys.contains(&key.as_str())) {
             return Err(Problem::invalid("Choose a valid connection."));
         }
         if environment(key).is_some() {
@@ -107,8 +136,9 @@ pub async fn check(
     }
     let candidate = |key: &str| match input.values.get(key) {
         Some(value) => value.clone(),
-        None => setting(key),
+        None => saved(key),
     };
+    let trying = !input.values.is_empty();
     let client = Client::builder()
         .timeout(Duration::from_secs(10))
         .redirect(reqwest::redirect::Policy::none())
@@ -116,20 +146,21 @@ pub async fn check(
         .map_err(|_| Problem::upstream("Could not start the check."))?;
     let mut models = Value::Null;
     let mut results = Vec::new();
+    let projects = || {
+        app.db
+            .0
+            .lock()
+            .unwrap()
+            .prepare("SELECT repo FROM projects ORDER BY repo")?
+            .query_map([], |r| r.get(0))?
+            .collect::<rusqlite::Result<Vec<String>>>()
+    };
     for (_, part, keys) in parts {
         let values: Vec<_> = keys.iter().map(|k| candidate(k)).collect();
         let answer = match (*part, &values[..]) {
-            ("read", [Some(token)]) => {
-                let repos = app
-                    .db
-                    .0
-                    .lock()
-                    .unwrap()
-                    .prepare("SELECT repo FROM projects ORDER BY repo")?
-                    .query_map([], |r| r.get(0))?
-                    .collect::<rusqlite::Result<Vec<String>>>()?;
-                github_read(&client, token, repos).await
-            }
+            // An App that does not work must not keep a new token out.
+            ("app", [Some(_)]) if !trying => github_app(&client, projects()?).await,
+            ("read", [Some(token)]) => github_read(&client, token, projects()?).await,
             ("publish", [Some(token)]) => github_publish(&client, token).await,
             ("anthropic", [Some(key), model]) => {
                 anthropic(&client, key, model.as_deref(), &mut models).await
@@ -155,7 +186,6 @@ pub async fn check(
             _ => None,
         })
     });
-    let trying = !input.values.is_empty();
     if trying && let Some((state, message)) = failure {
         // The saved credentials and what is known about them stay as they were.
         return Ok(Json(
@@ -176,9 +206,7 @@ pub async fn check(
             store(&db, &actor.device, key, value.as_deref())
                 .map_err(|_| Problem::upstream("Could not save this connection. Try again."))?;
         }
-        let checked = SystemTime::now()
-            .duration_since(UNIX_EPOCH)
-            .map_or(0, |d| d.as_secs());
+        let checked = now();
         let mut known = RESULTS.lock().unwrap();
         for (part, values, answer) in results {
             let (state, detail) = match answer {
@@ -261,11 +289,61 @@ pub(crate) fn name(value: &Value) -> Option<String> {
     (!text.is_empty()).then_some(text)
 }
 
-fn github(client: &Client, token: &str, path: &str) -> RequestBuilder {
+pub(crate) fn github(client: &Client, token: &str, path: &str) -> RequestBuilder {
     client
         .get(format!("{}{path}", endpoint("https://api.github.com")))
         .header("user-agent", "MergeYard")
         .bearer_auth(token)
+}
+async fn github_app(client: &Client, repos: Vec<String>) -> Probe<Passed> {
+    crate::github::forget();
+    let accounts = crate::github::accounts().await.map_err(|issue| {
+        if issue == crate::review::GITHUB {
+            Fail::Unavailable("Could not reach GitHub. Check the network and try again.".into())
+        } else {
+            Fail::Rejected(issue.1.into())
+        }
+    })?;
+    if accounts.is_empty() {
+        return Ok(Passed {
+            state: "warning",
+            detail: NOT_INSTALLED.into(),
+        });
+    }
+    let who = format!("Installed for {}", accounts.join(", "));
+    let closed = closed(client, None, repos).await;
+    Ok(if closed.is_empty() {
+        connected(who)
+    } else {
+        Passed {
+            state: "warning",
+            detail: format!("{who} · No access to {}", closed.join(", ")),
+        }
+    })
+}
+/// The projects whose pull requests stay unreadable. Without a token, this is
+/// about the App. Each answers only for the projects that it works on.
+async fn closed(client: &Client, token: Option<&str>, repos: Vec<String>) -> Vec<String> {
+    stream::iter(repos)
+        .map(|repo| async move {
+            let app = match crate::github::credential(&repo, Access::Read).await {
+                Ok(found) => found.filter(|c| c.is_app()),
+                Err(_) => return token.is_none().then_some(repo),
+            };
+            let token = match (&app, token) {
+                (Some(app), None) => app.token(),
+                (None, Some(token)) => token,
+                (Some(_), Some(_)) => return None,
+                (None, None) => return setting(READ).is_none().then_some(repo),
+            };
+            let path = format!("/repos/{repo}/pulls?per_page=1");
+            let answer = ask("GitHub", github(client, token, &path)).await;
+            (!matches!(answer, Ok((200, _)))).then_some(repo)
+        })
+        .buffered(6)
+        .filter_map(|repo| async { repo })
+        .collect()
+        .await
 }
 async fn github_read(client: &Client, token: &str, repos: Vec<String>) -> Probe<Passed> {
     let (status, user) = ask("GitHub", github(client, token, "/user")).await?;
@@ -280,18 +358,7 @@ async fn github_read(client: &Client, token: &str, repos: Vec<String>) -> Probe<
             ));
         }
     };
-    let closed: Vec<String> = stream::iter(repos)
-        .map(|repo| async move {
-            let path = format!("/repos/{repo}/pulls?per_page=1");
-            match ask("GitHub", github(client, token, &path)).await {
-                Ok((200, _)) => None,
-                _ => Some(repo),
-            }
-        })
-        .buffered(6)
-        .filter_map(|repo| async { repo })
-        .collect()
-        .await;
+    let closed = closed(client, Some(token), repos).await;
     Ok(if closed.is_empty() {
         connected(who)
     } else {

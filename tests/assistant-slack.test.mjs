@@ -4,11 +4,11 @@ import test from "node:test";
 import assert from "node:assert/strict";
 import { execFileSync } from "node:child_process";
 import { setTimeout as delay } from "node:timers/promises";
-import { change, channel, project, repo } from "./slack-fixture.mjs";
+import { change, channel, repo, slack, workspace } from "./slack-fixture.mjs";
 import { connect, personal, turns } from "./subscription-fixture.mjs";
 
 test("Assistant links and changes a Slack channel by name, after a review", async (t) => {
-  const f = await project(t);
+  const f = await workspace(t);
   const { mock, ask, apply, propose, fields, snap, call } = f;
   // The model knows the two fixed steps and that nothing is linked yet.
   await ask("Does the define agent see the code?", []);
@@ -192,7 +192,7 @@ test("Assistant links and changes a Slack channel by name, after a review", asyn
 });
 
 test("The channel agent reads the project’s code only where that is on, and nothing beyond it", async (t) => {
-  const f = await project(t);
+  const f = await workspace(t);
   const { mock, say, until, call } = f;
   mock.files = {
     "README.md": "# Billing",
@@ -323,7 +323,7 @@ test("The channel agent reads the project’s code only where that is on, and no
 });
 
 test("Assistant fixes a stopped request and changes how tested changes are published", async (t) => {
-  const f = await project(t);
+  const f = await workspace(t);
   const { mock, say, until, call, propose, apply, fields, ask, snap } = f;
   await call("slack/links", {
     repo,

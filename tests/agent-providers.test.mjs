@@ -203,8 +203,8 @@ if (mac) {
       ],
     );
     api.mode("changed");
-    const changed = await api.call("step-trials", trial(choice), 200);
-    assert.match(await result(api, changed.id), /Blocked\|.*account changed/);
+    const changed = await api.call("step-trials", trial(choice), 400);
+    assert.match(changed.error, /not confirmed/);
     assert.deepEqual(api.other, []);
     assert.deepEqual(api.requests, []);
     for (const table of ["effects", "automatic", "first_trials", "commands"])
@@ -421,7 +421,7 @@ if (mac) {
       operation: { type: "automation", watch: true, publish: false },
     };
     assert.match(
-      (await api.call(assistant, suggest(automation, codex), 409)).error,
+      (await api.call(assistant, suggest(automation, codex), 400)).error,
       /manual request.*automation/,
     );
     assert.equal(api.sql("SELECT count(*) FROM policies WHERE enabled"), "0");

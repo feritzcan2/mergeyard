@@ -1,4 +1,5 @@
 use crate::{
+    github::{Access, credential},
     review::{GITHUB, endpoint, read, setting},
     store::Store,
 };
@@ -208,7 +209,7 @@ impl Store {
         let mut watch = local_watch::status(&tx, repo)?;
         if matches!(watch, Status::Paused) {
             // A resumed subscription must not consume a backlog of old PRs.
-            tx.execute("UPDATE policies SET seeded=0,error=? WHERE repo=? AND (seeded OR error IS NOT ?1)",params!["Local monitoring paused. Confirm this account in the Mac app. Monitoring resumes with new commits only.",repo])?;
+            tx.execute("UPDATE policies SET seeded=0,error=? WHERE repo=? AND (seeded OR error IS NOT ?1)",params!["Local monitoring paused. The Claude sign-in it was started with has ended. Switch Automation to Manual, then start it again. It continues with new commits only.",repo])?;
             return tx.commit();
         }
         let error = if !poll.complete() {
@@ -450,16 +451,17 @@ fn safe_body(text: &str) -> String {
 }
 async fn publish(client: &Client, db: &Store, e: Effect) -> Result<()> {
     let uncertain = e.state != "Pending";
-    let Some(token) = setting("MERGEYARD_GITHUB_WRITE_TOKEN") else {
+    let Ok(Some(credential)) = credential(&e.repo, Access::Publish).await else {
         return db.settle(e.run, if uncertain { "Uncertain" } else { "Failed" }, None);
     };
+    let token = credential.token();
     let url = format!("{}/repos/{}", endpoint("https://api.github.com"), e.repo);
     let comments = format!("{url}/pulls/{}/reviews", e.number);
     if uncertain {
         let history = read(
             client
                 .get(format!("{comments}?per_page=100"))
-                .bearer_auth(&token),
+                .bearer_auth(token),
             GITHUB,
         )
         .await;
@@ -485,8 +487,12 @@ async fn publish(client: &Client, db: &Store, e: Effect) -> Result<()> {
     }
     let actor = read(
         client
-            .get(format!("{}/user", endpoint("https://api.github.com")))
-            .bearer_auth(&token),
+            .get(format!(
+                "{}{}",
+                endpoint("https://api.github.com"),
+                credential.account()
+            ))
+            .bearer_auth(token),
         GITHUB,
     )
     .await;
@@ -502,7 +508,7 @@ async fn publish(client: &Client, db: &Store, e: Effect) -> Result<()> {
         latest = read(
             client
                 .get(format!("{url}/pulls/{}", e.number))
-                .bearer_auth(&token),
+                .bearer_auth(token),
             GITHUB,
         )
         .await
@@ -612,10 +618,7 @@ async fn pages(
                 ("direction", "desc"),
             ]);
         }
-        if let Some(token) = setting("MERGEYARD_GITHUB_TOKEN") {
-            req = req.bearer_auth(token)
-        }
-        let page = tokio::time::timeout_at(deadline, read(req, GITHUB))
+        let page = tokio::time::timeout_at(deadline, crate::github::read(req, repo))
             .await
             .ok()?
             .ok()?;
@@ -842,7 +845,7 @@ pub async fn work(db: Store) {
                 waiting = rest;
                 if let Some(poll) = poll {
                     next.insert(repo, poll);
-                    for (_, done) in Vec::from(answered) {
+                    for (_, done) in answered {
                         let _ = done.send(());
                     }
                 }

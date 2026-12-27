@@ -14,6 +14,7 @@ import {
 type Operation =
   | { type: "automation"; watch: boolean; publish: boolean }
   | { type: "developers" | "draftAccess" | "setupRunner" }
+  | { type: "prepareEnvironment"; note: string }
   | { type: "runnerLimit"; max: number }
   | { type: "assignment"; number: number; question: string }
   | { type: "stepTrial"; number: number; step: string }
@@ -151,6 +152,13 @@ function ProjectAction({
       return <b>{slackLabel(op)}</b>;
     case "setupRunner":
       return <b>Set up the project runner</b>;
+    case "prepareEnvironment":
+      return (
+        <>
+          <b>Prepare the environment with Claude Code</b>
+          {op.note && <p>{op.note}</p>}
+        </>
+      );
     case "runnerLimit":
       return (
         <b>

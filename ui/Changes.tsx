@@ -1,4 +1,4 @@
-import { useEffect, useRef, useState } from "react";
+import { useEffect, useRef, useState, type ReactNode } from "react";
 import "./changes.css";
 
 export type FileChange = {
@@ -123,10 +123,13 @@ export function Changes({
   id,
   push,
   approve,
+  decline,
 }: {
   id: number;
   push?: boolean;
   approve?: () => void;
+  /** Shown beside Approve, and alone when there is nothing to approve. */
+  decline?: ReactNode;
 }) {
   const [files, setFiles] = useState<FileChange[]>([]);
   const [error, setError] = useState(false);
@@ -145,11 +148,17 @@ export function Changes({
       });
     return () => controller.abort();
   }, [id]);
+  const alone = decline ? <div className="chDecide">{decline}</div> : null;
   if (error)
     return (
-      <p role="alert">Could not load the changes. Reopen this run to retry.</p>
+      <>
+        <p role="alert">
+          Could not load the changes. Reopen this run to retry.
+        </p>
+        {alone}
+      </>
     );
-  if (!files.length) return null;
+  if (!files.length) return alone;
   const tests = files.filter((f) => f.test).length;
   return (
     <section className="changes" aria-label="Changed files">
@@ -165,22 +174,27 @@ export function Changes({
       {files.map((file, n) => (
         <File key={n + file.path} file={file} open={files.length <= 3} />
       ))}
-      {approve && (
-        <button
-          className="primary"
-          onClick={() => {
-            if (
-              confirm(
-                push
-                  ? "Add this change to the pull request branch as a new commit? This may trigger repository CI with access to secrets."
-                  : "Create a branch and open a draft PR? This may trigger repository CI with access to secrets.",
-              )
-            )
-              approve();
-          }}
-        >
-          {push ? "Approve and push to PR" : "Approve and open draft PR"}
-        </button>
+      {(approve || decline) && (
+        <div className="chDecide">
+          {approve && (
+            <button
+              className="primary"
+              onClick={() => {
+                if (
+                  confirm(
+                    push
+                      ? "Add this change to the pull request branch as a new commit? This may trigger repository CI with access to secrets."
+                      : "Create a branch and open a draft PR? This may trigger repository CI with access to secrets.",
+                  )
+                )
+                  approve();
+              }}
+            >
+              {push ? "Approve and push to PR" : "Approve and open draft PR"}
+            </button>
+          )}
+          {decline}
+        </div>
       )}
     </section>
   );

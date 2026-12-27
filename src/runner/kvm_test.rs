@@ -78,6 +78,17 @@ systemd-detect-virt"#,
         }
         Lima::run(name, args, input).await
     }
+    async fn stream(
+        name: &str,
+        args: &[&str],
+        input: Vec<u8>,
+        line: &mut (dyn FnMut(&str) -> Result<(), String> + Send),
+    ) -> Result<(i32, String), String> {
+        if name != "probe" {
+            return Err("The test accepts only the pre-created probe.".into());
+        }
+        Lima::stream(name, args, input, line).await
+    }
     async fn fetch(name: &str, args: &[&str]) -> Result<(i32, String), String> {
         if name != "probe" {
             return Err("The test accepts only the pre-created probe.".into());

@@ -1,5 +1,6 @@
 // A local Slack workspace: one app, a few channels and people, Socket Mode.
 import assert from "node:assert/strict";
+import { createHash } from "node:crypto";
 import { once } from "node:events";
 import { createServer } from "node:http";
 import { setTimeout as delay } from "node:timers/promises";
@@ -61,6 +62,8 @@ export async function slack(t) {
       if (state.scopes !== null) res.setHeader("x-oauth-scopes", state.scopes);
       res.end(JSON.stringify({ ok, ...body }));
     };
+    // A test can answer a call itself.
+    if (state.other?.(req, res, raw)) return;
     if (url.pathname === "/users/octo")
       return res.end(JSON.stringify({ id: 7, login: "octo", type: "User" }));
     if (state.files && url.pathname.startsWith("/repos/org/repo"))
@@ -87,6 +90,10 @@ export async function slack(t) {
       });
       return res.end(JSON.stringify({ total_count: items.length, items }));
     }
+    if (url.pathname.startsWith("/v1/models/"))
+      return res.end(
+        JSON.stringify({ type: "model", id: url.pathname.split("/").at(-1) }),
+      );
     if (url.pathname === "/v1/messages") {
       const payload = JSON.parse(raw);
       state.turns.push(payload);
@@ -190,6 +197,7 @@ export async function slack(t) {
     if (method === "chat.update") state.updated.push(JSON.parse(raw));
     send({ messages: [] });
   });
+  const blob = (path) => createHash("sha1").update(path).digest("hex");
   // One commit of the default branch. A blob is named by its path.
   function repository(path, url, res, body) {
     if (body) state.writes.push([path, body]);
@@ -197,6 +205,8 @@ export async function slack(t) {
     const commit = state.head ?? "c".repeat(40);
     const send = (body) => res.end(JSON.stringify(body));
     if (!path) return send({ default_branch: "main" });
+    const branch = state.branches?.[path.slice("/git/ref/heads/".length)];
+    if (branch) return send({ object: { type: "commit", sha: branch } });
     if (path === "/git/ref/heads/main")
       return send({ object: { sha: commit } });
     // Every Git object that the app writes has this ID.
@@ -227,10 +237,12 @@ export async function slack(t) {
           mode: "100644",
           path,
           size: body.length,
-          sha: Buffer.from(path).toString("hex"),
+          sha: blob(path),
         })),
       });
-    const name = Buffer.from(path.split("/").at(-1), "hex").toString();
+    const name = Object.keys(state.files).find(
+      (name) => blob(name) === path.split("/").at(-1),
+    );
     const content = Buffer.from(state.files[name]).toString("base64");
     send({ content, encoding: "base64" });
   }
@@ -264,7 +276,7 @@ export const change = (type, operation) => ({
 export const channel = (operation) => change("slackChannel", operation);
 
 /** A project in a connected workspace. Channels are linked by the test. */
-export async function project(t, env = {}) {
+export async function workspace(t, env = {}) {
   const mock = await slack(t);
   const api = await server(t, {
     MERGEYARD_FIXTURE_URL: mock.url,

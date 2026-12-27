@@ -2,8 +2,8 @@
 import test from "node:test";
 import assert from "node:assert/strict";
 import { chromium } from "playwright-core";
-import { server } from "./fixture.mjs";
-import { slack } from "./slack-fixture.mjs";
+import { addAgent, server } from "./fixture.mjs";
+import { change, channel, slack, workspace } from "./slack-fixture.mjs";
 import { connect, personal, turns } from "./subscription-fixture.mjs";
 import { setTimeout as delay } from "node:timers/promises";
 
@@ -197,7 +197,7 @@ test("Slack — set up the app, choose channels and people by name, remove them 
   assert.deepEqual(issues, []);
 });
 
-test("Workflow — Slack requests are drawn above the map and follow each request", async (t) => {
+test("Workflow — Slack requests start a path of the map and are followed there", async (t) => {
   const mock = await slack(t);
   const api = await server(t, {
     MERGEYARD_FIXTURE_URL: mock.url,
@@ -227,7 +227,7 @@ test("Workflow — Slack requests are drawn above the map and follow each reques
   await post("projects", { repo: "org/other" });
   const lane = page.getByRole("region", { name: "Slack requests" });
   const step = (name) =>
-    lane.getByRole("button", { name: "Slack request step: " + name });
+    lane.getByRole("button", { name: RegExp("^Step \\d+: " + name + "$") });
 
   // Nothing is drawn for a project without a channel.
   await page.getByRole("button", { name: "Projects", exact: true }).click();
@@ -302,7 +302,7 @@ test("Workflow — Slack requests are drawn above the map and follow each reques
 
   // The details name the people and the rules, and lead to the settings.
   await step("Define").click();
-  const details = page.getByRole("group", { name: "Define details" });
+  const details = page.getByRole("group", { name: "Step 1 details" });
   await details.getByText("Ada Lovelace").waitFor();
   await details.getByText("Clarify the month").waitFor();
   await details.getByText("model-1").waitFor();
@@ -313,12 +313,12 @@ test("Workflow — Slack requests are drawn above the map and follow each reques
   assert((await canvas()) >= 600);
   await page.screenshot({ path: "target/request-lane-tall.png" });
   await page.setViewportSize({ width: 1280, height: 900 });
-  await details.getByText("Reads only the messages of its Slack").waitFor();
+  await details.getByText("Only the messages of its Slack thread").waitFor();
   await page.screenshot({ path: "target/request-lane-details.png" });
 
   // The step changes by asking for it. The map shows the result at once.
   await page.getByRole("button", { name: "Assistant", exact: true }).click();
-  await details.getByRole("button", { name: "Discuss with Assistant" }).click();
+  await details.getByRole("button", { name: "Discuss this step" }).click();
   mock.plan = () => ({
     reply: "Here is a suggestion.",
     action: {
@@ -357,6 +357,9 @@ test("Workflow — Slack requests are drawn above the map and follow each reques
   await details.getByRole("button", { name: "Open Requests" }).click();
   await page.getByText("org/repo · #billing · Ada Lovelace").waitFor();
   await page.getByText("Decision by Alan").waitFor();
+  await page
+    .getByRole("heading", { name: "Export invoices", exact: true })
+    .waitFor();
   await page.getByRole("tab", { name: "Requests", selected: true }).waitFor();
   await page.screenshot({ path: "target/slack-requests.png" });
   await page.setViewportSize({ width: 390, height: 820 });
@@ -397,9 +400,151 @@ test("Workflow — Slack requests are drawn above the map and follow each reques
   await page.reload();
   await page.getByRole("button", { name: "Slack", exact: true }).click();
   await tab("Configuration", true).waitFor();
-  await page.getByLabel("Bot token").waitFor();
+  await page
+    .getByRole("region", { name: "Connection" })
+    .getByText("Not connected")
+    .waitFor();
   await tab("Requests", false).click();
   await page.getByText("Decision by Alan").waitFor();
+  assert.deepEqual(issues, []);
+});
+
+test("Workflow — the steps behind an approved request are proposed, drawn and started", async (t) => {
+  const f = await workspace(t);
+  const { mock, api, apply, propose, until, say, press } = f;
+  mock.files = { "export.js": "old" };
+  mock.answer = { kind: "definition", text: "Export invoices as CSV." };
+  await addAgent(api, f.cookie, ["src/"]);
+  await apply(
+    await propose(
+      channel({
+        channel: "billing",
+        ask: { add: ["ada"] },
+        approve: { add: ["alan"] },
+        reply: true,
+      }),
+    ),
+  );
+  const browser = await chromium.launch({ channel: "chrome" });
+  t.after(() => browser.close());
+  const page = await browser.newPage({
+    viewport: { width: 1700, height: 900 },
+  });
+  page.setDefaultTimeout(8000);
+  const issues = [];
+  page.on("pageerror", (error) => issues.push(error.message));
+  const [name, value] = f.cookie.split("=");
+  await page
+    .context()
+    .addCookies([
+      { url: api.origin, name, value, httpOnly: true, sameSite: "Strict" },
+    ]);
+  await page.goto(api.origin + "/#/projects/org%2Frepo/workflow");
+  const button = (name) => page.getByRole("button", { name, exact: true });
+  const lane = page.getByRole("region", { name: "Slack requests" });
+  const card = (name) =>
+    lane.getByRole("button", { name: RegExp("^Step \\d+: " + name + "$") });
+  await card("Approve").waitFor();
+
+  // One sentence in the chat adds the whole path behind the approval.
+  const add = (after, step) => ({
+    kind: "addStep",
+    after,
+    branch: "yes",
+    step,
+  });
+  mock.plan = () => ({
+    reply: "The approved request is built, tested and opened as a draft PR.",
+    actions: [
+      change("draftAccess", { all: true }),
+      add("Approve", {
+        id: "code",
+        name: "Write code",
+        agent: "write",
+        actor: "@only",
+        instructions: "Build what the definition says",
+      }),
+      add("Write code", {
+        id: "test",
+        name: "Test",
+        agent: "command",
+        instructions: "npm test",
+      }),
+      add("Test", { id: "pr", name: "Open PR", agent: "proposal" }),
+    ],
+  });
+  await page
+    .locator(".paForm textarea")
+    .fill("After define an agent should write the code and open a PR");
+  await page.keyboard.press("Enter");
+  const draft = page.getByRole("region", {
+    name: "Workflow draft for org/repo",
+  });
+  await draft.getByRole("button", { name: /: Open PR$/ }).waitFor();
+  await draft.getByText("Slack request", { exact: true }).waitFor();
+  await page.screenshot({ path: "target/slack-path-draft.png" });
+  // Wider draft access is a decision of its own, before the workflow.
+  const review = page.getByRole("dialog");
+  const accept = async () => {
+    await review.getByLabel("I understand the change").check();
+    await review.getByRole("button", { name: "Apply changes" }).click();
+    await review.waitFor({ state: "detached" });
+  };
+  await button("Review change").click();
+  await review.getByText("After · All files").waitFor();
+  await accept();
+  await button("Review change").click();
+  await review.getByText("Slack request · Define").waitFor();
+  await review.getByText("Human approval · In Slack").waitFor();
+  await review.getByText(/^Starts from · The repository/).waitFor();
+  await review.getByText(/^“Write code” starts once the definition/).waitFor();
+  await page.screenshot({ path: "target/slack-path-review.png" });
+  await accept();
+  await button("Assistant").click();
+
+  // The saved path has the same cards. Nothing can start yet.
+  await card("Open PR").waitFor();
+  await lane.getByText("Automation is off").waitFor();
+  assert.equal(await page.getByText("No workflow yet").count(), 0);
+  await card("Write code").click();
+  const details = page.getByRole("group", { name: /^Step \d+ details$/ });
+  await details.getByText("The repository's default branch").waitFor();
+  await page.screenshot({ path: "target/slack-path.png" });
+  await card("Write code").click();
+
+  await say("100.001", "Export invoices");
+  await card("Approve").getByText("1 waiting for approval").waitFor();
+  for (let i = 0; !mock.posted.length && i < 60; i++) await delay(50);
+  await press(mock.posted[0], "Approve");
+  await until((s) => s.requests[0].work === "Blocked");
+  await page.goto(api.origin + "/#/requests");
+  await page.getByText("Work has not started").waitFor();
+  await page.getByText(/approved, but automation is off/).waitFor();
+  await page.screenshot({ path: "target/slack-work-blocked.png" });
+  // The reason is a problem that leads back to the request.
+  await page.getByRole("button", { name: /^Problems/ }).click();
+  await page.getByText(/approved, but automation is off/).waitFor();
+  await f.call("policy", { repo: "org/repo", watch: true, publish: true });
+  await button("Open Requests").click();
+  await button("Start work").click();
+  // This project has no runner, so the first step stops with its reason.
+  await until((s) => s.runs.some((r) => r.state === "Blocked"));
+  const run = page.getByRole("button", { name: /^Run #\d+ · Write code/ });
+  await run.waitFor();
+  await page.screenshot({ path: "target/slack-work-started.png" });
+  await run.click();
+  await page.getByText("Slack request #1").first().waitFor();
+  await page.screenshot({ path: "target/slack-run.png" });
+  await page.goto(api.origin + "/#/projects/org%2Frepo/workflow");
+  await card("Write code").getByText("1 blocked").waitFor();
+  assert.equal(await lane.getByText("Automation is off").count(), 0);
+  await page.setViewportSize({ width: 390, height: 820 });
+  assert(
+    await page.evaluate(
+      () => document.documentElement.scrollWidth <= window.innerWidth,
+    ),
+  );
+  await page.screenshot({ path: "target/slack-path-390.png" });
   assert.deepEqual(issues, []);
 });
 
@@ -576,7 +721,6 @@ if (process.platform === "darwin")
     await form.getByText("Choose your subscription").waitFor();
     await form.getByLabel("Use").selectOption("claude");
     await form.getByText("Everyone who can ask here uses this").waitFor();
-    await form.getByText("owner@example.invalid").waitFor();
     await form.getByLabel("Use").scrollIntoViewIfNeeded();
     await page.screenshot({ path: "target/slack-subscription.png" });
     await button("Save channel").click();
@@ -600,9 +744,9 @@ if (process.platform === "darwin")
 
     // The choice is still there on the next edit, and the map names it.
     await page.goto(api.origin + "/#/projects/org%2Frepo/workflow");
-    await button("Slack request step: Define").click();
+    await button("Step 1: Define").click();
     await page
-      .getByRole("group", { name: "Define details" })
+      .getByRole("group", { name: "Step 1 details" })
       .getByText("Claude subscription (Claude Code) · default")
       .waitFor();
     assert.equal(await page.getByText("No model connected").count(), 0);
@@ -610,8 +754,8 @@ if (process.platform === "darwin")
       .getByRole("navigation", { name: "Integrations" })
       .getByRole("button", { name: "Slack" })
       .click();
+    await page.getByRole("tab", { name: "Configuration" }).click();
     await button("Edit · #billing").click();
-    await form.getByText("owner@example.invalid").waitFor();
     assert.equal(await form.getByLabel("Use").inputValue(), "claude");
     await button("Save channel").click();
     await form.waitFor({ state: "detached" });
@@ -633,14 +777,60 @@ if (process.platform === "darwin")
     );
     assert.equal((await snap()).links[0].provider, null);
 
-    // A signed-out account stops the agent. The server API is no fallback.
+    // A new sign-in does not take over the channel by itself. One decision
+    // lends it, and the request that had stopped continues.
     await api.call("slack/links", { ...link, agent });
+    assert.equal((await snap()).links[0].lapsed, false);
+    const earlier = "f".repeat(64);
+    api.sql(
+      "UPDATE slack_agents SET choice=json_set(choice,'$.identity','" +
+        earlier +
+        "')",
+    );
+    assert.equal((await snap()).links[0].lapsed, true);
+    await say("150.001", "<@UBOT01> After the sign-in", {
+      type: "app_mention",
+    });
+    s = await state("Blocked");
+    assert.match(s.problems[0].detail, /sign-in.*Use current sign-in/);
+    const note = page
+      .getByRole("status")
+      .filter({ hasText: "cannot reply in" });
+    await note.getByText("Everyone who can ask there").waitFor();
+    await page.getByText("Agent cannot reply, its sign-in").waitFor();
+    await page.getByRole("tab", { name: "Requests" }).click();
+    await note.getByRole("button").waitFor();
+    await page.screenshot({ path: "target/slack-lapsed.png" });
+    const account = { team: link.team, channel: link.channel, agent };
+    await api.call("slack/links/account", account, 400, api.admin2);
+    await api.call(
+      "slack/links/account",
+      { ...account, agent: { ...agent, model: "opus" } },
+      409,
+    );
+    await api.call(
+      "slack/links/account",
+      { ...account, agent: { ...agent, identity: earlier } },
+      400,
+    );
+    reply("question", "Which quarter?");
+    await note.getByRole("button", { name: "Use current sign-in" }).click();
+    s = await state("Waiting for reply");
+    assert.equal(s.problems.length, 0);
+    assert.equal(s.links[0].lapsed, false);
+    assert.equal(s.links[0].requesters, link.requesters);
+    await note.waitFor({ state: "detached" });
+
+    // A signed-out account stops the agent. The server API is no fallback.
     await api.call("connections", {
       key: "MERGEYARD_ANTHROPIC_KEY",
       value: "key",
     });
     await api.call("connections", { key: "MERGEYARD_MODEL", value: "model-1" });
     await api.action("claude", "disconnect");
+    assert.equal((await snap()).links[0].lapsed, true);
+    await note.getByRole("button", { name: "Use current sign-in" }).click();
+    await note.getByText("Sign in under Accounts on this Mac first").waitFor();
     await say("200.001", "<@UBOT01> Another one", { type: "app_mention" });
     await state("Blocked");
     assert.equal(mock.prompts, 0);

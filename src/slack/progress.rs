@@ -205,7 +205,7 @@ async fn deliver(
 ) -> Db<()> {
     let settle = |delivery: &str, ts: Option<&str>| {
         db.0.lock().unwrap().execute(
-            "UPDATE request_notes SET delivery=?,ts=? WHERE id=?",
+            "UPDATE request_notes SET delivery=?,ts=?,due=unixepoch() WHERE id=?",
             params![delivery, ts, note.id],
         )
     };

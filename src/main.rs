@@ -11,6 +11,7 @@ mod coder;
 mod connections;
 mod edits;
 mod feed;
+mod github;
 mod maintenance;
 mod platform;
 mod projects;
@@ -107,9 +108,11 @@ async fn gate(State(app): State<App>, mut req: Request, next: Next) -> Response 
         || ["host", "origin", "x-forwarded-proto"]
             .iter()
             .any(|key| headers.get_all(*key).iter().nth(1).is_some())
-        || headers
-            .get("sec-fetch-site")
-            .is_some_and(|v| v != "same-origin" && v != "none")
+        // GitHub sends the browser back to this one page.
+        || (path != "/github-app/return"
+            && headers
+                .get("sec-fetch-site")
+                .is_some_and(|v| v != "same-origin" && v != "none"))
         || headers.get("host").is_none_or(|v| v != host)
         || headers
             .get("origin")
@@ -138,7 +141,7 @@ async fn gate(State(app): State<App>, mut req: Request, next: Next) -> Response 
     let mut res = next.run(req).await;
     let h = res.headers_mut();
     h.insert("cache-control", HeaderValue::from_static("no-store"));
-    h.insert("content-security-policy",HeaderValue::from_static("default-src 'self'; frame-ancestors 'none'; base-uri 'none'; object-src 'none'; form-action 'self'"));
+    h.entry("content-security-policy").or_insert(HeaderValue::from_static("default-src 'self'; frame-ancestors 'none'; base-uri 'none'; object-src 'none'; form-action 'self'"));
     h.insert(
         "x-content-type-options",
         HeaderValue::from_static("nosniff"),
@@ -271,9 +274,14 @@ where
         .route("/api/v1/slack/contacts", post(slack::notify::link))
         .route("/api/v1/slack/links", post(slack::link))
         .route("/api/v1/slack/links/remove", post(slack::unlink))
+        .route("/api/v1/slack/links/account", post(slack::replies::renew))
         .route("/api/v1/slack/directory", get(slack::directory::show))
         .route("/api/v1/connections", post(connections::change))
         .route("/api/v1/connections/check", post(connections::check::check))
+        .route("/api/v1/github-app", post(github::app::begin))
+        .route("/api/v1/github-app/remove", post(github::app::remove))
+        .route("/github-app/new", get(github::app::new))
+        .route("/github-app/return", get(github::app::finish))
         .route("/api/v1/snapshot", get(api::snapshot))
         .route("/api/v1/updates", get(api::updates))
         .route("/api/v1/events", get(api::events))
@@ -295,6 +303,8 @@ where
         .route("/api/v1/workflows", post(workflow::save))
         .route("/api/v1/workflows/preview", post(workflow::prompt::preview))
         .route("/api/v1/projects", post(projects::save))
+        .route("/api/v1/projects/setup", post(projects::setup))
+        .route("/api/v1/repositories", get(projects::repositories))
         .route(
             "/api/v1/assistant",
             get(assistant::pending).post(assistant::respond),
@@ -310,6 +320,10 @@ where
         )
         .route("/api/v1/projects/drafts", post(projects::drafts))
         .route("/api/v1/policy", post(api::policy))
+        .route(
+            "/api/v1/projects/environment",
+            post(runner::environment::request),
+        )
         .route("/api/v1/projects/scan", post(publication::scan))
         .route("/api/v1/limit", post(api::limit))
         .route("/api/v1/commands", post(api::command))

@@ -20,7 +20,13 @@ import {
   type PersonalAccount,
   type PersonalChoice,
 } from "./ModelChoice";
-import { replier, slackNames, type Intake, type Link } from "./Requests";
+import {
+  Lapsed,
+  replier,
+  slackNames,
+  type Intake,
+  type Link,
+} from "./Requests";
 import "./slack.css";
 
 const APP = "MERGEYARD_SLACK_APP_TOKEN";
@@ -211,6 +217,13 @@ export function SlackSettings(props: Props) {
           )}
         </div>
       )}
+      <Lapsed
+        links={links}
+        names={props.names}
+        device={props.device}
+        busy={props.busy}
+        send={props.send}
+      />
       <Channels
         {...shared}
         links={links}
@@ -449,12 +462,18 @@ function Channels(props: Shared & { reload?: () => void }) {
                 <h3>
                   {channel} <span>{link.repo}</span>
                 </h3>
-                <p className={"subsState " + (link.enabled ? "ok" : "")}>
+                <p
+                  className={
+                    "subsState " + (link.enabled && !link.lapsed ? "ok" : "")
+                  }
+                >
                   {!link.enabled
                     ? "Paused"
-                    : link.respond
-                      ? "Agent replies in Slack"
-                      : "Records requests, no replies"}
+                    : link.respond && link.lapsed
+                      ? "Agent cannot reply, its sign-in has ended"
+                      : link.respond
+                        ? "Agent replies in Slack"
+                        : "Records requests, no replies"}
                 </p>
                 {!!link.respond && (
                   <p>

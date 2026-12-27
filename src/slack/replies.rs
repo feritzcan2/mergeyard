@@ -88,6 +88,9 @@ const DEFINITION: Issue = (
 );
 pub(super) const FORMAT: &str = "The model answered in an unexpected format. Choose Retry agent in Requests, or simplify the channel’s instructions in Slack settings.";
 
+/// Written by a request that stopped here, and read when the account returns.
+const LAPSED: &str = "The subscription sign-in that this channel used has ended. Choose Use current sign-in on the Slack page.";
+
 /// Current models think before they answer, so the text need not come first.
 fn answer(res: &Value) -> Result<String, &'static str> {
     match res["stop_reason"].as_str() {
@@ -170,7 +173,13 @@ async fn compose(
             };
             // The channel names one source. A failure never switches to the other.
             match lent {
-                Some(account) => account.ask(db, &system, &input).await?,
+                Some(account) => account.ask(db, &system, &input).await.map_err(|issue| {
+                    if account.valid(&db.0.lock().unwrap()) {
+                        issue
+                    } else {
+                        LAPSED
+                    }
+                })?,
                 None => ask(client, &system, &input).await?,
             }
         };
@@ -433,6 +442,48 @@ pub(super) fn retry_in(
     )?;
     Ok(true)
 }
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct Renewal {
+    team: String,
+    channel: String,
+    agent: crate::subscriptions::Choice,
+}
+/// Lends the present sign-in to a channel that used an earlier one of this
+/// Mac. Everything else stays, and the requests it stopped continue.
+pub async fn renew(
+    State(app): State<App>,
+    axum::Extension(actor): axum::Extension<crate::Access>,
+    Json(data): Json<Renewal>,
+) -> changes::Result<StatusCode> {
+    let account = data.agent.bind(&app, &actor)?;
+    let mut conn = app.db.0.lock().unwrap();
+    let tx = conn.transaction()?;
+    changes::verify_admin(&tx, &actor.device)?;
+    let (team, channel) = (&data.team, &data.channel);
+    if !Binding::lent(&tx, team, channel)?
+        .is_some_and(|old| old.owner() == account.owner() && old.describe() == account.describe())
+    {
+        return Err(Problem::conflict(
+            "The model of this channel changed. Check it under Configuration.",
+        ));
+    }
+    Binding::lend(Some(&account), &tx, team, channel)?;
+    let stopped = tx
+        .prepare(
+            "SELECT r.id,r.revision FROM requests r
+             JOIN problems p ON p.repo=r.repo AND p.code='slack-request-'||r.id
+             WHERE r.team=? AND r.channel=? AND r.state='Blocked' AND p.detail=?",
+        )?
+        .query_map([team, channel, LAPSED], |r| Ok((r.get(0)?, r.get(1)?)))?
+        .collect::<Db<Vec<(i64, i64)>>>()?;
+    for (id, revision) in stopped {
+        retry_in(&tx, id, revision, &actor.device, false)?;
+    }
+    tx.execute("INSERT INTO events(run) VALUES(NULL)", [])?;
+    tx.commit()?;
+    Ok(StatusCode::NO_CONTENT)
+}
 pub async fn retry(
     State(app): State<App>,
     axum::extract::Path(id): axum::extract::Path<i64>,
@@ -473,7 +524,9 @@ async fn refresh(db: &Store, client: &reqwest::Client, team: &str, bot: &str) ->
             format!("{id} requested changes. Reply in this thread with the changes you need.")
         }
         (Some("Approved"), Some(id)) if work => {
-            format!("Approved by {id}. The work starts now, and its progress appears in this thread.")
+            format!(
+                "Approved by {id}. The work starts now, and its progress appears in this thread."
+            )
         }
         (Some(state), Some(id)) => format!("{state} by {id}. This decision is final."),
         _ => "Newer messages received. This version can no longer be approved.".to_owned(),

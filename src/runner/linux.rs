@@ -1,6 +1,12 @@
 use super::{Budget, Machine};
 use base64::{Engine, engine::general_purpose::STANDARD};
 use std::time::Duration;
+/// The local network and other private addresses. Names still resolve.
+const LAN: &str =
+    "IPAddressDeny=10.0.0.0/8 172.16.0.0/12 192.168.0.0/16 169.254.0.0/16 fc00::/7 fe80::/10";
+/// Root in a job installs software. It never changes the kernel or its rules.
+const ROOT: &str =
+    "CapabilityBoundingSet=~CAP_NET_ADMIN CAP_SYS_MODULE CAP_SYS_BOOT CAP_SYS_RAWIO CAP_BPF";
 async fn checked<M: Machine>(name: &str, args: &[&str], input: Vec<u8>) -> Result<String, String> {
     let (code, out) = M::run(name, args, input).await?;
     if code == 0 { Ok(out) } else { Err(out) }
@@ -64,7 +70,10 @@ pub(super) async fn disk<M: Machine>(name: &str) -> Result<(), String> {
 pub(super) struct Unit<'a> {
     pub name: &'a str,
     pub id: i64,
+    /// The Docker state before this job is recorded for its cleanup.
     pub docker: bool,
+    /// The build or script itself may use Docker.
+    pub docker_access: bool,
     pub budget: Budget,
     pub workspace: bool,
 }
@@ -89,6 +98,9 @@ impl Unit<'_> {
     // Cleanup must compare Docker state only after the baseline is complete.
     // A rejected PR or cancelled download has never received Docker access.
     pub async fn prepare_docker<M: Machine>(&mut self) -> Result<(), String> {
+        if self.docker {
+            return Ok(());
+        }
         checked::<M>(
             self.name,
             &["sudo", "/usr/local/sbin/mergeyard-network"],
@@ -109,50 +121,181 @@ impl Unit<'_> {
         let name = self.name;
         let id = self.id;
         let unit = format!("mergeyard-{id}");
-        M::run(name,
-        &[
-
+        M::run(
+            name,
+            &[
+                "sudo",
+                "python3",
+                "-I",
+                "-c",
+                include_str!("../../guest/measure.py"),
+                "--expand-environment=no",
+                "--quiet",
+                "--pipe",
+                "--wait",
+                // Keep failed units until cleanup reads the systemd result.
+                "--unit",
+                &unit,
+                "-p",
+                "DynamicUser=yes",
+                "-p",
+                "PrivateTmp=yes",
+                "-p",
+                "ProtectHome=yes",
+                "-p",
+                "ProtectProc=invisible",
+                "-p",
+                "NoNewPrivileges=yes",
+                "-p",
+                &format!(
+                    "MemoryMax={}M",
+                    if self.docker_access {
+                        self.budget.memory / 2
+                    } else {
+                        self.budget.memory
+                    }
+                ),
+                "-p",
+                LAN,
+                "-p",
+                if self.docker_access {
+                    "SupplementaryGroups=docker"
+                } else {
+                    "PrivateDevices=yes"
+                },
+                "-p",
+                "ProtectKernelTunables=yes",
+                "-p",
+                &format!(
+                    "CPUQuota={}%",
+                    M::LIMITS.cpu * if self.docker_access { 50 } else { 100 }
+                ),
+                "--slice=mergeyardjobs.slice",
+                "-p",
+                &format!("CPUWeight={}", self.budget.cpu * 100),
+                "-p",
+                "RuntimeMaxSec=1800",
+                "-p",
+                "TimeoutStopSec=5",
+                "-p",
+                "WorkingDirectory=/var/tmp",
+                "/bin/bash",
+                "-ec",
+                include_str!("../../guest/test.sh"),
+                "test",
+                target,
+            ],
+            input,
+        )
+        .await
+    }
+    /// A finished build keeps its unit until cleanup reads it. Let go of it
+    /// when the same job runs something else.
+    pub async fn forget<M: Machine>(&self) -> Result<(), String> {
+        let unit = format!("mergeyard-{}.service", self.id);
+        let script =
+            r#"systemctl stop "$1" 2>/dev/null; systemctl reset-failed "$1" 2>/dev/null; exit 0"#;
+        checked::<M>(
+            self.name,
+            &["sudo", "bash", "-c", script, "forget", &unit],
+            vec![],
+        )
+        .await?;
+        Ok(())
+    }
+    /// Whether the last build ended because its memory was used up.
+    pub async fn out_of_memory<M: Machine>(&self) -> Result<bool, String> {
+        let unit = format!("mergeyard-{}.service", self.id);
+        let args = [
+            "systemctl",
+            "show",
+            &unit,
+            "--property",
+            "Result",
+            "--value",
+        ];
+        Ok(checked::<M>(self.name, &args, vec![]).await?.trim() == "oom-kill")
+    }
+    /// Run a project's setup as root. The caller holds the machine
+    /// exclusively. An error carries the end of the output.
+    pub async fn install<M: Machine>(&self, setup: &str) -> Result<(), String> {
+        if setup.is_empty() {
+            return Ok(());
+        }
+        self.block_lan::<M>().await?;
+        let unit = format!("mergeyard-{}", self.id);
+        let script = r#"export HOME=/root DEBIAN_FRONTEND=noninteractive LANG=C.UTF-8 PATH=/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin
+dir=$(mktemp -d); trap 'rm -rf "$dir"' EXIT
+cat >"$dir/setup.sh"; cd "$dir"; status=0
+# An earlier run may have been stopped in the middle of a package.
+dpkg --configure -a >/dev/null 2>&1 || true
+timeout -k 10 1800 bash -eo pipefail setup.sh </dev/null >log 2>&1 || status=$?
+tail -c 12000 log; exit "$status""#;
+        let args = [
             "sudo",
-            "python3", "-I", "-c",include_str!("../../guest/measure.py"),
-            "--expand-environment=no",
+            "systemd-run",
             "--quiet",
+            "--collect",
             "--pipe",
             "--wait",
-            // Keep failed units until cleanup reads the systemd result.
             "--unit",
             &unit,
-            "-p",
-            "DynamicUser=yes",
-            "-p",
-            "PrivateTmp=yes",
-            "-p",
-            "ProtectHome=yes",
-            "-p","ProtectProc=invisible",
-            "-p",
-            "NoNewPrivileges=yes",
-            "-p",
-            &format!("MemoryMax={}M",if self.docker {self.budget.memory/2} else {self.budget.memory}),
-            "-p","IPAddressDeny=10.0.0.0/8 172.16.0.0/12 192.168.0.0/16 169.254.0.0/16 fc00::/7 fe80::/10",
-            "-p",if self.docker{"SupplementaryGroups=docker"}else{"PrivateDevices=yes"},
-            "-p","ProtectKernelTunables=yes",
-            "-p",
-            &format!("CPUQuota={}%",M::LIMITS.cpu * if self.docker {50} else {100}),
             "--slice=mergeyardjobs.slice",
-            "-p",&format!("CPUWeight={}",self.budget.cpu*100),
             "-p",
-            "RuntimeMaxSec=1800",
-            "-p","TimeoutStopSec=5",
+            "RuntimeMaxSec=1860",
             "-p",
-            "WorkingDirectory=/var/tmp",
+            "TimeoutStopSec=5",
+            "-p",
+            LAN,
+            "-p",
+            ROOT,
+            "--expand-environment=no",
             "/bin/bash",
-            "-ec",
-            include_str!("../../guest/test.sh"),
-            "test",
-            target,
-        ],
-        input,
-    )
-.await
+            "-c",
+            script,
+        ];
+        checked::<M>(self.name, &args, setup.into()).await?;
+        Ok(())
+    }
+    pub async fn put_environment<M: Machine>(
+        &self,
+        environment: &super::environment::Environment,
+    ) -> Result<(), String> {
+        let id = self.id.to_string();
+        let script = include_str!("../../guest/environment.py");
+        let input = serde_json::to_vec(environment).map_err(|_| "Cannot send the environment")?;
+        checked::<M>(
+            self.name,
+            &["sudo", "python3", "-I", "-c", script, "put", &id],
+            input,
+        )
+        .await?;
+        Ok(())
+    }
+    /// The inner error explains what is wrong with the agent's files.
+    pub async fn get_environment<M: Machine>(
+        &self,
+    ) -> Result<Result<super::environment::Environment, String>, String> {
+        let id = self.id.to_string();
+        let script = include_str!("../../guest/environment.py");
+        let args = ["sudo", "python3", "-I", "-c", script, "get", &id];
+        let (code, out) = M::fetch(self.name, &args).await?;
+        match code {
+            0 => serde_json::from_str(&out)
+                .map(Ok)
+                .map_err(|_| "Cannot read the environment from the runner.".into()),
+            3 => Ok(Err(out.trim().to_owned())),
+            _ => Err("Cannot read the environment from the runner.".into()),
+        }
+    }
+    async fn block_lan<M: Machine>(&self) -> Result<(), String> {
+        checked::<M>(
+            self.name,
+            &["sudo", "bash", "-s"],
+            include_bytes!("../../guest/network.sh").to_vec(),
+        )
+        .await?;
+        Ok(())
     }
     fn guest<'a>(&self, action: &'a str, id: &'a str) -> [&'a str; 7] {
         let script = include_str!("../../guest/workspace.py");
@@ -185,12 +328,7 @@ impl Unit<'_> {
             vec![],
         )
         .await?;
-        checked::<M>(
-            self.name,
-            &["sudo", "bash", "-s"],
-            include_bytes!("../../guest/network.sh").to_vec(),
-        )
-        .await?;
+        self.block_lan::<M>().await?;
         self.prepare_docker::<M>().await
     }
     /// None means the unit was stopped from outside, usually for its memory.
@@ -227,10 +365,10 @@ impl Unit<'_> {
             &runtime,
             &directory,
             "TimeoutStopSec=5",
-            "IPAddressDeny=10.0.0.0/8 172.16.0.0/12 192.168.0.0/16 169.254.0.0/16 fc00::/7 fe80::/10",
+            LAN,
         ];
         if command.root {
-            properties.push("CapabilityBoundingSet=~CAP_NET_ADMIN CAP_SYS_MODULE CAP_SYS_BOOT CAP_SYS_RAWIO CAP_BPF");
+            properties.push(ROOT);
         } else {
             properties.extend([
                 user.as_str(),
@@ -330,8 +468,8 @@ impl Unit<'_> {
             format!("RuntimeMaxSec={}", turn.seconds + 30),
             "SupplementaryGroups=docker".into(),
             "TimeoutStopSec=5".into(),
-            "IPAddressDeny=10.0.0.0/8 172.16.0.0/12 192.168.0.0/16 169.254.0.0/16 fc00::/7 fe80::/10".into(),
-            "CapabilityBoundingSet=~CAP_NET_ADMIN CAP_SYS_MODULE CAP_SYS_BOOT CAP_SYS_RAWIO CAP_BPF".into(),
+            LAN.into(),
+            ROOT.into(),
         ];
         let mut args = vec![
             "sudo",

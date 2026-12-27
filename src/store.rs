@@ -59,6 +59,7 @@ impl Store {
           CREATE TABLE IF NOT EXISTS projects(repo TEXT PRIMARY KEY, publish INTEGER NOT NULL DEFAULT 0);
           CREATE TABLE IF NOT EXISTS runs(id INTEGER PRIMARY KEY, repo TEXT NOT NULL REFERENCES projects, number INTEGER NOT NULL, request TEXT UNIQUE NOT NULL, sha TEXT, title TEXT, state TEXT NOT NULL, result TEXT, created INTEGER NOT NULL DEFAULT(unixepoch()), updated INTEGER NOT NULL DEFAULT(unixepoch()));
           CREATE INDEX IF NOT EXISTS run_state ON runs(state);
+          CREATE TABLE IF NOT EXISTS project_names(repo TEXT PRIMARY KEY REFERENCES projects,name TEXT NOT NULL);
           CREATE TABLE IF NOT EXISTS github_sync(repo TEXT PRIMARY KEY,success INTEGER);
           CREATE TABLE IF NOT EXISTS draft_policy(repo TEXT PRIMARY KEY REFERENCES projects,version INTEGER NOT NULL,paths TEXT);
           CREATE TABLE IF NOT EXISTS code_policy(repo TEXT PRIMARY KEY REFERENCES projects,auto_publish INTEGER NOT NULL DEFAULT 0,automation INTEGER NOT NULL DEFAULT 0);
@@ -215,6 +216,7 @@ impl Store {
             AND NOT EXISTS(SELECT 1 FROM runner_metrics WHERE name='online-commands');
           INSERT OR IGNORE INTO runner_metrics VALUES('online-commands');
           COMMIT;")?;
+        db.execute_batch(crate::runner::environment::TABLES)?;
         crate::api::updates::install(&db)?;
         // Older MergeYard installations tracked just one branch per repository.
         // Preserve the exact cursor, without rereading history on first startup.

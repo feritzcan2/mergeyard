@@ -4,8 +4,8 @@ import { assistantData, assistantServer } from "./assistant-fixture.mjs";
 import { addAgent } from "./fixture.mjs";
 const a = "org/a",
   b = "org/b";
-async function fixture(t) {
-  const api = await assistantServer(t);
+async function fixture(t, env) {
+  const api = await assistantServer(t, undefined, undefined, env);
   for (const repo of [a, b]) await api.call("projects", { repo });
   const propose = async (operation, expected = 200) => {
     api.suggest("change", { kind: "project", operation });
@@ -124,9 +124,10 @@ test("P22B · trials and assignments only enqueue after approval, no posting and
   assert.equal(sql("SELECT count(*) FROM effects"), "0");
   assert.ok(!other.some((r) => r.startsWith("POST ")));
   assert.doesNotMatch(sql("SELECT * FROM assistant_changes"), /performance/);
+  // The unknown step went back to the model twice.
   assert.equal(
     requests.filter((r) => r.messages[0].content === "change").length,
-    3,
+    5,
   );
   sql(
     "INSERT INTO runs(id,repo,number,request,state) VALUES (10,'org/a',91,'a-test-cancel','Waiting'),(11,'org/b',91,'b-test-cancel','Waiting'),(12,'org/b',91,'b-retry','Blocked')",
@@ -308,7 +309,8 @@ test("P24C · explicit run selection survives a sequence, cannot be retargeted a
   await apply(preview, 409);
   assert.equal(sql("SELECT state FROM runs WHERE id=10"), "Cancelled");
   assert.equal(sql("SELECT state FROM runs WHERE id=11"), "Waiting");
-  assert.equal(requests.length, 4);
+  // Both refused jobs went back to the model twice, and stayed refused.
+  assert.equal(requests.length, 8);
 });
 
 test("P24C · the selected job supplies the PR locally, and a retry names the exact workflow used", async (t) => {
@@ -429,4 +431,36 @@ test("P25 · deleting a workflow step needs its own single-use approval", async 
   await api.apply(removal, 409);
   await api.call("changes/discard", { repo: a, id: limit.id });
   assert.equal(api.sql("select count(*) from limits"), "0");
+});
+
+test("Assistant prepares a project's environment after approval, needs a runner and a sign-in", async (t) => {
+  const prepare = { type: "prepareEnvironment", note: "Use PostgreSQL 16" };
+  const signedOut = await fixture(t);
+  signedOut.sql("INSERT INTO runners VALUES('org/a','test','Failed')");
+  await signedOut.propose(prepare, 409);
+
+  const api = await fixture(t, {
+    MERGEYARD_CLAUDE_TOKEN: "sk-ant-oat01-" + "fixture_".repeat(12),
+  });
+  const { propose, apply, call, sql, requests } = api;
+  await propose(prepare, 409);
+  sql("INSERT INTO runners VALUES('org/a','test','Failed')");
+  await propose(prepare, 409);
+  let calls = 0;
+  api.responses.set("state", () =>
+    calls++ ? { reply: "Seen." } : { reads: [{ view: "overview" }] },
+  );
+  await api.ask(a, "state");
+  const context = JSON.stringify(assistantData(requests.at(-1)));
+  assert.match(context, /"environment":null/);
+  assert.match(context, /"codingSignIn":true/);
+  await propose({ ...prepare, script: "ignored" }, 400);
+  assert.equal(sql("SELECT count(*) FROM preparations"), "0");
+  await call("projects/environment", { repo: a }, 409);
+
+  sql("UPDATE runners SET state='Stopped'");
+  const plan = await propose(prepare);
+  assert.match(plan.impact.warnings.join(" "), /root access inside the VM/);
+  await apply(plan, 400, undefined, false);
+  assert.equal(sql("SELECT count(*) FROM runs"), "0");
 });
