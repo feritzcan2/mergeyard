@@ -95,7 +95,11 @@ pub(crate) fn dashboard(
             result["connections"] = crate::connections::summary();
         }
         // A manual refresh without a database change still refreshes host health.
-        if include("server") || !changes.runs.is_empty() || since == Some(cursor) {
+        if include("server")
+            || include("problems")
+            || !changes.runs.is_empty()
+            || since == Some(cursor)
+        {
             result["server"] = server(db)?;
         }
         // Expiration can remove a device without any database write.

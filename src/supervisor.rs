@@ -22,12 +22,15 @@ pub struct Health {
 }
 
 impl Health {
-    pub fn response(&self) -> (StatusCode, Json<Value>) {
-        let mut body = json!({"service":"mergeyard","version":env!("CARGO_PKG_VERSION")});
-        if self.failures.load(Ordering::Acquire) > 0
+    pub fn degraded(&self) -> bool {
+        self.failures.load(Ordering::Acquire) > 0
             || self.db.0.is_poisoned()
             || crate::runner::halted()
-        {
+    }
+
+    pub fn response(&self) -> (StatusCode, Json<Value>) {
+        let mut body = json!({"service":"mergeyard","version":env!("CARGO_PKG_VERSION")});
+        if self.degraded() {
             body["status"] = json!("degraded");
             (StatusCode::SERVICE_UNAVAILABLE, Json(body))
         } else {

@@ -48,6 +48,7 @@ async fn drain() -> StatusCode {
 type Tickets = Arc<Mutex<HashMap<String, Ticket>>>;
 #[derive(Clone)]
 struct App {
+    health: supervisor::Health,
     db: store::Store,
     origin: String,
     tickets: Tickets,
@@ -208,12 +209,15 @@ where
     {
         return Err(std::io::Error::other("Expected canonical HTTPS origin"));
     }
+    let db = store::Store::open().map_err(std::io::Error::other)?;
+    let mut workers = supervisor::Workers::new(db.clone())?;
     let app = App {
+        health: workers.health.clone(),
         origin: origin.clone(),
         tickets: Default::default(),
         previews: Default::default(),
         conversations: Default::default(),
-        db: store::Store::open().map_err(std::io::Error::other)?,
+        db,
     };
     if cfg!(target_os = "macos") && local == app.origin {
         let tickets = app.tickets.clone();
@@ -227,7 +231,6 @@ where
         issue(&tickets, false)
     }));
     platform::listen_for_drain()?;
-    let mut workers = supervisor::Workers::new(app.db.clone())?;
     workers.restartable("disk", |_| async {
         tokio::select! {
             _ = platform::disk_monitor() => (),

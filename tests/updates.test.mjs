@@ -192,7 +192,7 @@ test("Updates · sparse collections include deletion, device invitation, setting
     }
     return patch;
   }
-  await expect("server");
+  assert.equal((await expect("server")).server.degraded, false);
   await post("devices/invite", { repo: "org/a", name: "Invite" }, 200);
   assert.equal((await expect("devices")).devices.length, 2);
   await post("limit", { repo: "org/a", max: 1 });
@@ -200,7 +200,10 @@ test("Updates · sparse collections include deletion, device invitation, setting
   sql(
     "insert into problems(repo,code,detail) values('org/b','issue','offline')",
   );
-  assert.equal((await expect("problems")).problems[0].detail, "offline");
+  assert.equal(
+    (await expect("problems", "server")).problems[0].detail,
+    "offline",
+  );
   sql("delete from problems; insert into github_sync values('org/b',123);");
   assert.equal((await expect("problems", "server")).server.sync["org/b"], 123);
   sql(

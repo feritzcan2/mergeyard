@@ -160,6 +160,7 @@ export type Snapshot = Intake & {
     cores: number;
     runnerIssue: string | null;
     draining: boolean;
+    degraded: boolean;
     capacity: number;
     pending: number;
     active: number;
@@ -803,6 +804,13 @@ function Workspace({
             </button>
           )}
         </Toolbar>
+        {admin && snapshot.server?.degraded && (
+          <div className="bar" role="alert">
+            Background work is interrupted.
+            {page !== 1 && <button onClick={() => go(1)}>Open Problems</button>}
+            {page !== 8 && <button onClick={() => go(8)}>Check health</button>}
+          </div>
+        )}
         {!show && note}
         {page === 0 && (
           <>
@@ -1443,6 +1451,12 @@ function Workspace({
             </div>
             <article>
               <div>
+                {snapshot.server.degraded && (
+                  <p role="status">
+                    Some workers or the database are unavailable. Check Problems
+                    and the server logs before restarting MergeYard.
+                  </p>
+                )}
                 <h3>Host capacity</h3>
                 {snapshot.server.runnerIssue && (
                   <p role="status">{snapshot.server.runnerIssue}</p>

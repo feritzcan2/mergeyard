@@ -34,6 +34,11 @@ fn read(
                 return Ok(None);
             };
             let mut data = fetch(db, viewer)?;
+            if user.admin()
+                && let Some(server) = data.get_mut("server")
+            {
+                server["degraded"] = json!(app.health.degraded());
+            }
             crate::access::filter(db, &user, &mut data)?;
             Ok(Some(data))
         })
@@ -146,10 +151,15 @@ pub async fn events(State(app): State<App>, req: Request) -> impl IntoResponse {
         .and_then(|v| v.to_str().ok()?.parse::<i64>().ok())
         .unwrap_or(-1);
     let stream = async_stream::stream! {
+       let mut degraded = false;
        loop{
-         if crate::draining() || crate::access::current(&app,&token).is_none(){break}
+         if crate::draining(){break}
+         let Some(user) = crate::access::current(&app,&token) else{break};
          let Ok(cursor)=app.db.cursor() else{break};
-         if last!=cursor{
+         // A poisoned writer cannot record a problem or advance the cursor.
+         let status = user.admin() && app.health.degraded();
+         if last!=cursor || status!=degraded{
+             degraded=status;
              last=cursor;
              yield Ok::<_,std::convert::Infallible>(Event::default().id(cursor.to_string()).data("snapshot"));
          }

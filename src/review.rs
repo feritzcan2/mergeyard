@@ -384,6 +384,40 @@ async fn claimed<T>(db: &Store, job: &Job, task: impl Future<Output = T>) -> T {
     }
 }
 
+async fn process(client: &Client, db: &Store, job: &Job) {
+    let result = tokio::select! {
+        result=review(client,db,job)=>result,
+        stopped = db.wait_until_inactive(job.id, Duration::from_millis(100)) => match stopped {
+            Ok(()) => return,
+            Err(_) => {
+                // Dropping an in-flight notification leaves delivery unknown.
+                let _ = crate::slack::notify::uncertain(&db.0.lock().unwrap(), Some(job.id));
+                Err(("storage", Store::STATUS_ERROR))
+            }
+        },
+    };
+    let outcome = match result {
+        Ok(decision) => db.complete(job, Ok(decision)),
+        Err(("waiting", _)) => return,
+        Err(("transient", detail)) => {
+            let interval = db.step(job.id).ok().flatten().and_then(|s| match s.agent {
+                crate::workflow::StepKind::Wait => Some(5),
+                _ => s.check.map(|c| c.interval),
+            });
+            if let Some(minutes) = interval
+                && db.defer_check(job.id, minutes, detail).unwrap_or(false)
+            {
+                return;
+            }
+            db.finish(job,Err(("service","Check deadline reached during a service outage. Retry when the service recovers.")))
+        }
+        Err(issue) => db.finish(job, Err(issue)),
+    };
+    if outcome.is_err() {
+        eprintln!("Failed to persist review {}", job.id)
+    }
+}
+
 pub async fn work(db: Store, personal: bool) {
     let client = Client::builder()
         .user_agent("MergeYard")
@@ -394,37 +428,7 @@ pub async fn work(db: Store, personal: bool) {
     while !crate::draining() {
         match db.claim(personal) {
             Ok(Some(job)) => {
-                let result = tokio::select! {
-                    result=claimed(&db, &job, review(&client,&db,&job))=>result,
-                    stopped = db.wait_until_inactive(job.id, Duration::from_millis(100)) => match stopped {
-                        Ok(()) => continue,
-                        Err(_) => {
-                            // Dropping an in-flight notification leaves delivery unknown.
-                            let _ = crate::slack::notify::uncertain(&db.0.lock().unwrap(), Some(job.id));
-                            Err(("storage", Store::STATUS_ERROR))
-                        }
-                    },
-                };
-                let outcome = match result {
-                    Ok(decision) => db.complete(&job, Ok(decision)),
-                    Err(("waiting", _)) => continue,
-                    Err(("transient", detail)) => {
-                        let interval = db.step(job.id).ok().flatten().and_then(|s| match s.agent {
-                            crate::workflow::StepKind::Wait => Some(5),
-                            _ => s.check.map(|c| c.interval),
-                        });
-                        if let Some(minutes) = interval
-                            && db.defer_check(job.id, minutes, detail).unwrap_or(false)
-                        {
-                            continue;
-                        }
-                        db.finish(&job,Err(("service","Check deadline reached during a service outage. Retry when the service recovers.")))
-                    }
-                    Err(issue) => db.finish(&job, Err(issue)),
-                };
-                if outcome.is_err() {
-                    eprintln!("Failed to persist review {}", job.id)
-                }
+                claimed(&db, &job, process(&client, &db, &job)).await;
             }
             other => {
                 if other.is_err() {
