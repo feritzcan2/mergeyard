@@ -1,5 +1,10 @@
 -- Only the new, unpublished copy is opened for recovery. Keep the trail of
 -- previous results and remote identifiers. Never resume from stale evidence.
+-- Work in the old installation ended with its last recorded event. Close it
+-- first: the statements below record events and stop runs. Older backups do
+-- not have this table.
+CREATE TABLE IF NOT EXISTS run_work(run INTEGER PRIMARY KEY,worked INTEGER NOT NULL DEFAULT 0,since INTEGER);
+UPDATE run_work SET worked=worked+max(0,coalesce((SELECT created FROM events ORDER BY seq DESC LIMIT 1),since)-since),since=NULL WHERE since IS NOT NULL;
 DROP TRIGGER IF EXISTS revoke_local_watch;
 DROP TRIGGER IF EXISTS stop_local_watch;
 DROP TABLE IF EXISTS local_watches;

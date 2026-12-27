@@ -7,6 +7,7 @@ import { Branch, RunBrief, useBrief } from "./RunBrief";
 import {
   Mark,
   RunChain,
+  Worked,
   mark,
   stateText,
   subject,
@@ -203,6 +204,11 @@ export function RunPage({
   if (run.merged) facts.push(["Merged into", run.merged]);
   if (agent) facts.push(["Agent", agent]);
   facts.push(["Started", <Started created={run.created} />]);
+  if (run.worked || run.workingSince != null)
+    facts.push([
+      "Worked",
+      <Worked worked={run.worked} since={run.workingSince} />,
+    ]);
   if (run.step && run.version !== null)
     facts.push(["Workflow", "v" + run.version]);
   else if (run.helper_version)

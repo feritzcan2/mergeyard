@@ -1,3 +1,4 @@
+import { useEffect, useState } from "react";
 import { answerOf, type Labels } from "./steps";
 import "./run-chain.css";
 
@@ -48,6 +49,40 @@ export function Mark({ kind }: { kind: keyof typeof shapes }) {
         {kind === "live" && <circle className="dot" cx="8" cy="8" r="2.5" />}
         {shapes[kind] && <path d={shapes[kind]} />}
       </svg>
+    </span>
+  );
+}
+/** A length of time in the units a reader would say. */
+export function span(seconds: number) {
+  const s = Math.max(0, Math.round(seconds));
+  if (s < 60) return s + " s";
+  const min = Math.floor(s / 60);
+  return min < 60
+    ? min + " min"
+    : Math.floor(min / 60) + " h " + (min % 60) + " min";
+}
+/** How long a run or a request worked in total. Waiting is not counted.
+ *  `since` is the start of work that still goes on, and the time counts on. */
+export function Worked({
+  worked,
+  since,
+}: {
+  worked?: number | null;
+  since?: number | null;
+}) {
+  const [, tick] = useState(0);
+  useEffect(() => {
+    if (since == null) return;
+    const timer = window.setInterval(() => tick((n) => n + 1), 1000);
+    return () => clearInterval(timer);
+  }, [since]);
+  const seconds =
+    (worked ?? 0) +
+    (since == null ? 0 : Math.max(0, Date.now() / 1000 - since));
+  const text = since != null || seconds >= 1 ? span(seconds) : "";
+  return (
+    <span className="runTook" title={text ? "Worked " + text : undefined}>
+      {text}
     </span>
   );
 }

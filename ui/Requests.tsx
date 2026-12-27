@@ -36,6 +36,10 @@ export type Intake = {
     work: "Pending" | "Started" | "Blocked" | null;
     /** The draft pull request that this work opened. */
     pull: number | null;
+    /** Seconds the channel's agent worked on the answers it finished. */
+    worked?: number | null;
+    /** When the message arrived that the agent answers now. */
+    workingSince?: number | null;
   }[];
 };
 /** Names from the last check with Slack. An unknown ID stays an ID. */
@@ -192,7 +196,7 @@ export function Requests({
               </small>
               <h3>{plain(r.title, name) || "Slack request #" + r.id}</h3>
               {r.revision > 1 && <p>{plain(r.latest, name)}</p>}
-              {r.reply && <p>{r.reply}</p>}
+              {r.reply && <p className="requestReply">{r.reply}</p>}
               {r.actor && <small>Decision by {name.person(r.actor)} · </small>}
               <small>
                 {count(r.revision, "message")} ·{" "}

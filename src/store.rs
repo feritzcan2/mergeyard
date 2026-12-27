@@ -251,6 +251,21 @@ impl Store {
           CREATE TABLE IF NOT EXISTS checks(run INTEGER PRIMARY KEY,due INTEGER NOT NULL,deadline INTEGER NOT NULL,trial_base TEXT);
 
           CREATE TABLE IF NOT EXISTS decisions(id INTEGER PRIMARY KEY,run INTEGER,decision TEXT,created INTEGER DEFAULT(unixepoch()));
+          -- How long a run worked: its time in a working state, over every
+          -- attempt. Time in the queue or waiting for a person is not counted.
+          CREATE TABLE IF NOT EXISTS run_work(run INTEGER PRIMARY KEY,worked INTEGER NOT NULL DEFAULT 0,since INTEGER);
+          CREATE TRIGGER IF NOT EXISTS work_started AFTER UPDATE OF state ON runs
+          WHEN NEW.state IN ('Preparing','Reviewing','Sending') AND OLD.state NOT IN ('Preparing','Reviewing','Sending') BEGIN
+            INSERT OR IGNORE INTO run_work(run) VALUES(NEW.id);
+            UPDATE run_work SET since=unixepoch() WHERE run=NEW.id;
+          END;
+          CREATE TRIGGER IF NOT EXISTS work_stopped AFTER UPDATE OF state ON runs
+          WHEN OLD.state IN ('Preparing','Reviewing','Sending') AND NEW.state NOT IN ('Preparing','Reviewing','Sending') BEGIN
+            UPDATE run_work SET worked=worked+unixepoch()-since,since=NULL WHERE run=NEW.id AND since IS NOT NULL;
+          END;
+          -- Work that a restart interrupted ended with the last recorded event.
+          -- The time the server was down is not work.
+          UPDATE run_work SET worked=worked+max(0,coalesce((SELECT created FROM events ORDER BY seq DESC LIMIT 1),since)-since),since=NULL WHERE since IS NOT NULL;
           UPDATE runs SET state='Interrupted',result='Service restarted. Resume this workflow trial from its original device.'
            WHERE state IN ('Queued','Preparing','Reviewing') AND id IN(SELECT run FROM manual_chains);
           UPDATE runs SET state='Waiting' WHERE state IN ('Preparing','Reviewing') AND id IN(SELECT run FROM checks);
@@ -550,5 +565,117 @@ mod step_type_tests {
             );
             assert_eq!(body("library_previous"), serde_json::json!({"model":"m"}));
         }
+    }
+}
+
+#[cfg(test)]
+mod work_tests {
+    use super::*;
+
+    const RUN: &str = "INSERT INTO projects(repo) VALUES('org/a');
+         INSERT INTO runs(id,repo,number,request,state) VALUES(1,'org/a',1,'one','Queued');";
+    fn work(db: &Connection) -> (i64, Option<i64>) {
+        db.query_row("SELECT worked,since FROM run_work WHERE run=1", [], |r| {
+            Ok((r.get(0)?, r.get(1)?))
+        })
+        .unwrap()
+    }
+    fn state(db: &Connection, state: &str) {
+        db.execute("UPDATE runs SET state=? WHERE id=1", [state])
+            .unwrap();
+    }
+
+    #[test]
+    fn a_run_counts_the_time_it_worked_over_every_attempt() {
+        let store = Store::init(Connection::open_in_memory().unwrap()).unwrap();
+        {
+            let db = store.0.lock().unwrap();
+            db.execute_batch(RUN).unwrap();
+            state(&db, "Preparing");
+            db.execute("UPDATE run_work SET since=unixepoch()-90", [])
+                .unwrap();
+            let began = work(&db).1;
+            // The next working state continues the same stretch of work.
+            state(&db, "Reviewing");
+            assert_eq!(work(&db), (0, began));
+        }
+        let run = &store.snapshot(None).unwrap()["runs"][0];
+        assert_eq!(run["worked"], 0);
+        assert!(run["workingSince"].is_i64());
+
+        let db = store.0.lock().unwrap();
+        state(&db, "Awaiting approval");
+        let (first, since) = work(&db);
+        assert!((90..93).contains(&first) && since.is_none());
+        // Waiting for a person and for a free computer adds nothing.
+        state(&db, "Queued");
+        assert_eq!(work(&db), (first, None));
+        state(&db, "Preparing");
+        db.execute("UPDATE run_work SET since=unixepoch()-30", [])
+            .unwrap();
+        state(&db, "Done");
+        let (both, since) = work(&db);
+        assert!((first + 30..first + 33).contains(&both) && since.is_none());
+    }
+
+    #[test]
+    fn a_request_counts_each_answer_of_its_agent() {
+        let store = Store::init(Connection::open_in_memory().unwrap()).unwrap();
+        let db = store.0.lock().unwrap();
+        db.execute_batch(
+            "INSERT INTO projects(repo) VALUES('org/a');
+             INSERT INTO requests(id,repo,team,channel,thread,author,prompt,state,revision)
+                VALUES(1,'org/a','T','C','1.0','U','','Received',2);
+             INSERT INTO request_activity(request,touched) VALUES(1,700);
+             INSERT INTO request_steps(request,revision,kind,title,created,finished) VALUES
+                (1,1,'tool','a',100,110),(1,1,'tool','b',110,140),(1,2,'tool','c',705,NULL);",
+        )
+        .unwrap();
+        drop(db);
+        // The answer in progress counts from the arrival of its message.
+        let request = &store.snapshot(None).unwrap()["requests"][0];
+        assert_eq!(
+            (&request["worked"], &request["workingSince"]),
+            (&40.into(), &700.into())
+        );
+        store
+            .0
+            .lock()
+            .unwrap()
+            .execute_batch(
+                "UPDATE request_steps SET finished=730 WHERE revision=2;
+                 UPDATE requests SET state='Defined';",
+            )
+            .unwrap();
+        let request = &store.snapshot(None).unwrap()["requests"][0];
+        assert_eq!(
+            (&request["worked"], &request["workingSince"]),
+            (&65.into(), &Value::Null)
+        );
+    }
+
+    #[test]
+    fn a_restart_does_not_count_the_time_the_server_was_down() {
+        let folder = std::env::temp_dir().join(format!("mergeyard-{}", uuid::Uuid::new_v4()));
+        std::fs::create_dir(&folder).unwrap();
+        let open = || Store::init(Connection::open(folder.join("mergeyard.db")).unwrap()).unwrap();
+        {
+            let store = open();
+            let db = store.0.lock().unwrap();
+            db.execute_batch(RUN).unwrap();
+            state(&db, "Preparing");
+            // It worked for 100 seconds. The server stopped 500 seconds ago.
+            db.execute_batch(
+                "UPDATE run_work SET since=unixepoch()-600;
+                 UPDATE events SET created=unixepoch()-500 WHERE seq=(SELECT max(seq) FROM events);",
+            )
+            .unwrap();
+        }
+        let store = open();
+        let db = store.0.lock().unwrap();
+        assert_eq!(work(&db), (100, None));
+        drop(db);
+        drop(store);
+        std::fs::remove_dir_all(&folder).unwrap();
     }
 }

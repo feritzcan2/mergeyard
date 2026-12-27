@@ -9,7 +9,14 @@ import {
   type Intake,
 } from "./Requests";
 import { Clamp } from "./RunBrief";
-import { Mark, RunChain, subject, type ChainRun } from "./RunChain";
+import {
+  Mark,
+  RunChain,
+  Worked,
+  span,
+  subject,
+  type ChainRun,
+} from "./RunChain";
 import { Facts, RunFrame, Started } from "./RunFrame";
 import "./request-page.css";
 
@@ -60,8 +67,7 @@ function useConversation(r: Request, working: boolean) {
 }
 function took(steps: Entry[]) {
   const end = Math.max(...steps.map((s) => s.finished ?? s.created));
-  const seconds = Math.max(0, end - steps[0].created);
-  return seconds < 60 ? seconds + " s" : Math.floor(seconds / 60) + " min";
+  return span(end - steps[0].created);
 }
 
 type Props = Pick<Intake, "links" | "names"> & {
@@ -108,6 +114,11 @@ export function RequestPage({
     ["Asked by", name.person(r.author)],
     ["Started", <Started created={Number(r.thread)} />],
   ];
+  if (r.worked || (working && r.workingSince != null))
+    facts.push([
+      "Worked",
+      <Worked worked={r.worked} since={working ? r.workingSince : null} />,
+    ]);
   if (decided?.actor)
     facts.push([decided.decision ?? "Decision", name.person(decided.actor)]);
   if (r.pull) facts.push(["Draft PR", "#" + r.pull]);

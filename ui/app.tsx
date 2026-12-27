@@ -71,6 +71,10 @@ export type Run = BoundStep & {
   number: number;
   state: string;
   created: number;
+  /** Seconds in a working state, over every attempt that ended. */
+  worked?: number | null;
+  /** When the work that still goes on began. */
+  workingSince?: number | null;
   title: string | null;
   result: string | null;
   sha: string | null;

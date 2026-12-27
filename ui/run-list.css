@@ -22,7 +22,7 @@
   display: grid;
   grid-template-columns:
     16px 40px minmax(110px, 0.9fr) minmax(0, 3fr) minmax(0, 1.5fr)
-    minmax(116px, 0.6fr) 68px;
+    minmax(116px, 0.6fr) 64px 68px;
   align-items: center;
   gap: 12px;
   min-height: 35px;
@@ -50,6 +50,13 @@
   font-size: 12px;
   color: var(--muted);
 }
+/* How long it worked in total. It counts on while the work goes on. */
+.runList .runRow > .runTook {
+  text-align: right;
+  font-size: 12px;
+  font-variant-numeric: tabular-nums;
+  color: var(--muted);
+}
 .runList .runRow > .runKind {
   text-align: right;
   font-size: 12px;
@@ -68,10 +75,10 @@
 /* Narrow: two lines per run */
 @container (max-width: 760px) {
   .runList .runRow {
-    grid-template-columns: 16px 40px minmax(0, 1fr) auto;
+    grid-template-columns: 16px 40px minmax(0, 1fr) auto auto;
     grid-template-areas:
-      "mark time title result"
-      ". . where kind";
+      "mark time title title result"
+      ". . where took kind";
     gap: 0 10px;
     padding-top: 6px;
     padding-bottom: 6px;
@@ -90,6 +97,9 @@
   }
   .runList .runRow > .runWhere {
     grid-area: where;
+  }
+  .runList .runRow > .runTook {
+    grid-area: took;
   }
   .runList .runRow > .runKind {
     grid-area: kind;

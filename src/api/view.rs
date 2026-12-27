@@ -196,7 +196,10 @@ const ADMIN: &[(&str, &str)] = &[
             (SELECT body FROM request_messages WHERE request=r.id ORDER BY id LIMIT 1) AS title,
             (SELECT body FROM request_messages WHERE request=r.id ORDER BY id DESC LIMIT 1) AS latest,
             (SELECT state FROM request_work WHERE request=r.id) AS work,
-            (SELECT max(remote) FROM proposals WHERE repo=r.repo AND number=-r.id) AS pull
+            (SELECT max(remote) FROM proposals WHERE repo=r.repo AND number=-r.id) AS pull,
+            (SELECT sum(took) FROM (SELECT max(coalesce(finished,created))-min(created) AS took FROM request_steps
+                WHERE request=r.id AND NOT (r.state='Received' AND revision=r.revision) GROUP BY revision)) AS worked,
+            CASE WHEN r.state='Received' THEN (SELECT touched FROM request_activity WHERE request=r.id) END AS workingSince
          FROM requests r ORDER BY id DESC LIMIT 100",
     ),
     (
@@ -256,7 +259,9 @@ const RUNS: &str = "SELECT id,repo,number,title,sha,state,result,created,updated
     CASE WHEN EXISTS(SELECT 1 FROM asks WHERE run=runs.id)
         OR (SELECT type FROM step_info WHERE run_id=runs.id) <>'command' THEN NULL ELSE (SELECT setup FROM commands WHERE run=runs.id) END AS setup,
     (SELECT state FROM effects WHERE run=id) AS delivery,
-    EXISTS(SELECT 1 FROM automatic WHERE run=id) AS automatic
+    EXISTS(SELECT 1 FROM automatic WHERE run=id) AS automatic,
+    (SELECT worked FROM run_work WHERE run=id) AS worked,
+    (SELECT since FROM run_work WHERE run=id) AS workingSince
     FROM runs WHERE id IN (SELECT value FROM json_each(?2))
         AND (?1 IS NULL OR (repo=?1 AND NOT EXISTS(SELECT 1 FROM assignments WHERE run=id)))
         AND (?3 IS NULL OR repo=?3)

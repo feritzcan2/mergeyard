@@ -1,7 +1,7 @@
 import { useMemo } from "react";
 import { marks, requestText, stage, type Request } from "./RequestLane";
 import { plain, slackNames, type Intake } from "./Requests";
-import { Mark, mark, outcome, subject } from "./RunChain";
+import { Mark, Worked, mark, outcome, subject } from "./RunChain";
 import type { Labels } from "./steps";
 import "./run-list.css";
 
@@ -23,6 +23,8 @@ export type ListRun = {
   delivery: string | null;
   step: string | null;
   version: number | null;
+  worked?: number | null;
+  workingSince?: number | null;
 };
 type Project = { repo: string; workflow: number; graph: string | null };
 type Props = {
@@ -115,6 +117,7 @@ export function RunList({
               const link = links.find(
                 (l) => l.team === r.team && l.channel === r.channel,
               );
+              const text = requestText(r, links, problems);
               return (
                 <button
                   className="row runRow"
@@ -130,9 +133,11 @@ export function RunList({
                   <span className="runWhere">
                     {r.repo} {subject(-r.id)} · {agents.get(r.repo) ?? "Define"}
                   </span>
-                  <span className={"runResult " + r.state}>
-                    {requestText(r, links, problems)}
-                  </span>
+                  <span className={"runResult " + r.state}>{text}</span>
+                  <Worked
+                    worked={r.worked}
+                    since={text === "Working" ? r.workingSince : null}
+                  />
                   <span className="runKind">Slack</span>
                 </button>
               );
@@ -177,6 +182,7 @@ export function RunList({
                   {work}
                 </span>
                 <span className={"runResult " + r.state}>{outcome(r)}</span>
+                <Worked worked={r.worked} since={r.workingSince} />
                 <span className="runKind">{kind}</span>
               </button>
             );
