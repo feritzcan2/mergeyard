@@ -160,19 +160,42 @@ test("P24B · append and remove a single merge trigger, keep the old branch, rej
       merged: [flow.merged, merge("beta", "decide")],
       steps: [{ ...step, yes: "decide" }, outcome],
     },
-    {
-      ...flow,
-      merged: [flow.merged, merge("beta", "dm")],
-      steps: [
-        step,
-        { type: "notify", id: "dm", name: "Message", instructions: "Ready" },
-      ],
-    },
   ])
     await call("workflows", { repo, version: 3, flow: invalid }, 400);
+  const afterMerge = (last) => ({
+    ...flow,
+    merged: [flow.merged, merge("beta", last.id)],
+    steps: [step, last],
+  });
+  // The merged pull request is closed, so a fix cannot be pushed to it.
+  const refused = await call(
+    "workflows",
+    {
+      repo,
+      version: 3,
+      flow: afterMerge({
+        type: "write",
+        id: "fix",
+        name: "Fix",
+        actor: "missing",
+        instructions: "Fix it",
+        pushToBranch: true,
+      }),
+    },
+    400,
+  );
+  assert.match(refused.error, /“Fix” runs after the merge/);
   const saved = (await snapshot()).projects[0];
   assert.equal(saved.workflow, 3);
   assert.deepEqual(JSON.parse(saved.graph).merged, flow.merged);
+  // Its author can still be told what happened.
+  const message = { type: "notify", id: "dm", name: "Message" };
+  await call("workflows", {
+    repo,
+    version: 3,
+    flow: afterMerge({ ...message, instructions: "Ready" }),
+  });
+  assert.equal((await snapshot()).projects[0].workflow, 4);
 });
 
 test("P24B · adding a second trigger keeps the first cursor, removing it leaves an existing chain on its original version", async (t) => {

@@ -322,6 +322,7 @@ impl Store {
         }
         db.execute_batch(crate::published::TABLES)?;
         db.execute_batch(crate::agents::TABLES)?;
+        crate::agents::supply(&db)?;
         crate::api::updates::install(&db)?;
         // Older MergeYard installations tracked just one branch per repository.
         // Preserve the exact cursor, without rereading history on first startup.

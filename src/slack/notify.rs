@@ -236,10 +236,12 @@ pub async fn deliver(
     let now = crate::github::Pull::new(client, &job.repo, job.number)
         .read("")
         .await?;
-    if now["state"] != "open"
-        || now["draft"] != false
-        || now["head"]["sha"] != pr["head"]["sha"]
-        || now["base"]["sha"] != pr["base"]["sha"]
+    // After a merge the pull request is closed, and its merge commit counts.
+    let branch = db.merged_branch(job.id).map_err(|_| STORAGE)?;
+    let current = crate::checks::target(&now, branch.as_deref());
+    if (branch.is_none() && (now["state"] != "open" || now["draft"] != false))
+        || current.is_none()
+        || current != crate::checks::target(pr, branch.as_deref())
         || now["user"]["id"] != account
         || !field(&now["head"]["repo"], "full_name").eq_ignore_ascii_case(&job.repo)
     {

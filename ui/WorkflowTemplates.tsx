@@ -1,5 +1,5 @@
 import { useState } from "react";
-import { AgentEditor, config, type AgentProps } from "./Agents";
+import { AgentEditor, agentNamed, config, type AgentProps } from "./Agents";
 import { describeAgentModel } from "./model";
 import { settledAt } from "./RequestLane";
 import {
@@ -81,6 +81,7 @@ export function WorkflowTemplates({ project, graph, agents, library }: Props) {
         <h3>New agent</h3>
         <AgentEditor
           {...library}
+          agents={agents}
           template={creating}
           close={(name) => {
             if (name) choose({ ...chosen, [creating]: name });
@@ -96,8 +97,7 @@ export function WorkflowTemplates({ project, graph, agents, library }: Props) {
     if (!source) continue;
     roles.set(source.role, [...(roles.get(source.role) ?? []), step.name]);
   }
-  const agentFor = (role: string) =>
-    agents.find((a) => a.name === (chosen[role] ?? role));
+  const agentFor = (role: string) => agentNamed(agents, chosen[role] ?? role);
   const flow = build(
     picked,
     graph,
@@ -160,7 +160,9 @@ export function WorkflowTemplates({ project, graph, agents, library }: Props) {
                 {a.name} · {describeAgentModel(config(a))}
               </option>
             ))}
-            <option value={NEW}>New agent · {role}…</option>
+            {!agentNamed(agents, role) && (
+              <option value={NEW}>New agent · {role}…</option>
+            )}
           </select>
         </label>
       ))}

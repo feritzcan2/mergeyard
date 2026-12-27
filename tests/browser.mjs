@@ -848,13 +848,27 @@ test("Workflow map · separate triggers, live attempts and assistant-only change
   // What each agent is told about GitHub. Hovering explains it.
   const told = () => opened.locator(".line-tools .hub").allTextContents();
   assert.deepEqual(await told(), ["Posts nothing", "Opens draft PR"]);
+  const draft = opened.getByText("Opens draft PR");
   assert.match(
-    await opened.getByText("Opens draft PR").getAttribute("title"),
+    await draft.getAttribute("title"),
     /open one draft pull request to the branch that the work started from.* A trial of the step .* dry run/,
   );
   assert.match(
     await opened.getByText("Posts nothing").getAttribute("title"),
     /^The agent is told not to write to GitHub/,
+  );
+  // The explanation comes soon after the pointer rests on the chip. The
+  // browser's own slow one stays away while it shows.
+  await draft.hover();
+  const hint = page.getByRole("tooltip");
+  await hint.waitFor({ timeout: 2000 });
+  assert.match(await hint.textContent(), /open one draft pull request/);
+  assert.equal(await draft.getAttribute("title"), null);
+  await page.mouse.move(0, 0);
+  await hint.waitFor({ state: "hidden" });
+  assert.match(
+    await draft.getAttribute("title"),
+    /open one draft pull request/,
   );
   assert.equal(
     await page.getByRole("region", { name: "Assistant for " + repo }).count(),

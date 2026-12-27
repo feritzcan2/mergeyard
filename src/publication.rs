@@ -70,7 +70,7 @@ impl Store {
             return Ok(false);
         }
         crate::workflow::sync_trigger(tx, &p.repo)?;
-        // Merged jobs go on under the new version. They never post a review.
+        // Merged jobs go on under the new version.
         if p.watch {
             tx.execute("UPDATE automatic SET version=(SELECT version FROM policies WHERE repo=?1),publish=0 WHERE run IN(SELECT id FROM runs JOIN merged ON run=id WHERE repo=?1 AND state IN ('Queued','Preparing','Reviewing','Awaiting approval','Waiting','Trial ready','Blocked','Interrupted')) AND version=(SELECT version-1 FROM policies WHERE repo=?1)",[&p.repo])?;
         }

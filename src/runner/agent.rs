@@ -196,6 +196,7 @@ fn duty(
                 Some(pull) => Duty::Review {
                     pull: Some(pull),
                     commit: source.commit.clone(),
+                    merged: work.is_none() && db.merged_branch(id)?.is_some(),
                 },
                 None => Duty::Nothing,
             }

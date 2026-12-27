@@ -58,7 +58,37 @@ pub struct Runtime {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub effort: Option<Effort>,
 }
-pub(crate) const TABLES: &str = "CREATE TABLE IF NOT EXISTS default_agent(id INTEGER PRIMARY KEY CHECK(id=1),body TEXT NOT NULL);";
+pub(crate) const TABLES: &str = "CREATE TABLE IF NOT EXISTS default_agent(id INTEGER PRIMARY KEY CHECK(id=1),body TEXT NOT NULL);
+CREATE TABLE IF NOT EXISTS supplied_agents(name TEXT PRIMARY KEY);";
+
+/// Creates the built-in agents. Each one is supplied once, so an agent that
+/// the user edited, renamed or removed stays that way. They follow the default
+/// agent. An agent of the user with the same name is kept.
+pub(crate) fn supply(db: &rusqlite::Connection) -> rusqlite::Result<()> {
+    let tx = db.unchecked_transaction()?;
+    for (name, expertise) in crate::templates::agents() {
+        if tx.execute("INSERT OR IGNORE INTO supplied_agents VALUES(?)", [name])? == 0 {
+            continue;
+        }
+        let agent = Agent {
+            provider: Provider::default(),
+            model: "default".into(),
+            effort: None,
+            expertise: expertise.into(),
+            _paths: Default::default(),
+            _full: Default::default(),
+        };
+        tx.execute(
+            "INSERT INTO agents VALUES(?,?,1,?) ON CONFLICT(name) DO NOTHING",
+            params![
+                uuid::Uuid::new_v4().to_string(),
+                name,
+                serde_json::to_string(&agent).unwrap()
+            ],
+        )?;
+    }
+    tx.commit()
+}
 
 impl crate::store::Store {
     /// What an agent chose itself, and the default agent for the rest. All
@@ -275,6 +305,37 @@ impl Edit {
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn built_in_agents_are_supplied_once_and_follow_the_default_agent() {
+        let db = rusqlite::Connection::open_in_memory().unwrap();
+        db.execute_batch(TABLES).unwrap();
+        db.execute_batch(
+            r#"CREATE TABLE agents(id TEXT PRIMARY KEY,name TEXT UNIQUE COLLATE NOCASE NOT NULL,version INTEGER NOT NULL,body TEXT NOT NULL);
+            INSERT INTO agents VALUES('own','code reviewer',3,'{"model":"opus","expertise":"Mine"}');"#,
+        )
+        .unwrap();
+        let count = || {
+            db.query_row("SELECT count(*) FROM agents", [], |r| r.get::<_, usize>(0))
+                .unwrap()
+        };
+        let all = crate::templates::agents().count();
+        supply(&db).unwrap();
+        assert_eq!(count(), all);
+        let body = |name: &str| {
+            db.query_row("SELECT body FROM agents WHERE name=?", [name], |r| {
+                r.get::<_, String>(0)
+            })
+            .unwrap()
+        };
+        assert!(body("Code reviewer").contains("Mine"));
+        let qa: Agent = serde_json::from_str(&body("QA tester")).unwrap();
+        assert!(qa.valid());
+        assert_eq!((qa.model.as_str(), qa.effort), ("default", None));
+        db.execute("DELETE FROM agents WHERE name='QA tester'", [])
+            .unwrap();
+        supply(&db).unwrap();
+        assert_eq!(count(), all - 1);
+    }
     #[test]
     fn an_agent_overrides_only_what_it_chooses() {
         let db =

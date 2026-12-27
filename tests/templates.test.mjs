@@ -1,14 +1,14 @@
 import test from "node:test";
 import assert from "node:assert/strict";
 import { readFileSync } from "node:fs";
-import { addAgent } from "./fixture.mjs";
+import { addAgent, approveDefinition, server } from "./fixture.mjs";
 import { assistantData, assistantServer } from "./assistant-fixture.mjs";
 
 const catalog = JSON.parse(readFileSync("src/templates.json", "utf8"));
 const step = (name) => catalog.steps.find((s) => s.name === name);
 const repo = "team/service";
 
-test("templates — a new installation saves nothing, and the assistant copies a template by name", async (t) => {
+test("templates — nothing is saved from a template by itself, and the assistant copies a template by name", async (t) => {
   const api = await assistantServer(t);
   await api.call("projects", { repo, excluded: [], revision: 0 });
   const first = await api.snapshot();
@@ -90,6 +90,40 @@ test("templates — a new installation saves nothing, and the assistant copies a
   // The first workflow starts automation. Its scan finds no pull request.
   assert.equal(!!project.enabled, true);
   assert.deepEqual(saved.runs, []);
+});
+
+test("templates — a new installation has the built-in agents, and a removed one stays away", async (t) => {
+  let api = await server(t, {}, false, true);
+  const paired = await api.post("/api/v1/pair", { code: api.code });
+  const cookie = paired.headers.get("set-cookie").split(";")[0];
+  const agents = async () =>
+    (
+      await (
+        await fetch(api.origin + "/api/v1/snapshot", { headers: { cookie } })
+      ).json()
+    ).agents;
+  const first = await agents();
+  const names = catalog.agents.map((a) => a.name);
+  assert.deepEqual(first.map((a) => a.name).sort(), names.toSorted());
+  for (const a of first) {
+    const { model, effort, expertise } = JSON.parse(a.body);
+    assert.deepEqual([model, effort], ["default", undefined]);
+    assert.equal(
+      expertise,
+      catalog.agents.find((x) => x.name === a.name).expertise,
+    );
+  }
+  const { id, name, version } = first[0];
+  const edit = { id, name, version, remove: true };
+  assert.equal(await approveDefinition(api, cookie, "agent", edit), 204);
+  api = await api.restart();
+  assert.deepEqual(
+    (await agents()).map((a) => a.id).sort(),
+    first
+      .slice(1)
+      .map((a) => a.id)
+      .sort(),
+  );
 });
 
 test("templates — any agent can take a coding template, but not an agent's own", async (t) => {

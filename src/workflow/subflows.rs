@@ -706,7 +706,10 @@ mod tests {
                 2,
                 "UPDATE profiles SET version=version+1,body=json_set(body,'$.instructions','Edited task')",
             ),
-            (3, "UPDATE agents SET version=version+1,name='Edited agent'"),
+            (
+                3,
+                "UPDATE agents SET version=version+1,name='Edited agent' WHERE id='acct'",
+            ),
         ] {
             let tx = db.transaction().unwrap();
             tx.execute(change, []).unwrap();
@@ -794,11 +797,22 @@ mod tests {
             assert_eq!(ok(save_in(&tx, repo, 0, &mut flow)), 1);
         }
         tx.commit().unwrap();
+        // A review can still be posted on the merged pull request.
         let mut publish = read;
         publish.steps[0].publish = true;
-        fail(edit(&mut db, 1, Some(publish)), StatusCode::CONFLICT);
-        assert_eq!(ok(definition(&db, "Check")).0, 1);
-        assert_eq!(saved(&db, "org/a").0, 1);
-        assert_eq!(saved(&db, "org/b").0, 1);
+        ok(edit(&mut db, 1, Some(publish)));
+        assert_eq!(saved(&db, "org/b").0, 2);
+        // Nothing can be pushed to it, because it is closed.
+        let push: Flow = serde_json::from_value(json!({"entry":"review","steps":[
+            {"id":"review","name":"Review","type":"write","actor":"acct","instructions":"Fix it","pushToBranch":true}
+        ]}))
+        .unwrap();
+        let refused = edit(&mut db, 2, Some(push))
+            .err()
+            .expect("change should be rejected");
+        assert!(refused.to_string().contains("org/b"), "{refused}");
+        assert_eq!(ok(definition(&db, "Check")).0, 2);
+        assert_eq!(saved(&db, "org/a").0, 2);
+        assert_eq!(saved(&db, "org/b").0, 2);
     }
 }

@@ -266,21 +266,29 @@ impl Flow {
                     m.branch
                 )));
             }
-            let merged = self.reachable([m.entry.as_str()], None);
             if m.branch.is_empty()
                 || m.branch.len() > 200
                 || !m
                     .branch
                     .bytes()
                     .all(|b| b.is_ascii_alphanumeric() || b"._/-".contains(&b))
-                || self.steps.iter().any(|s| {
-                    merged.contains(s.id.as_str())
-                        && (s.kind == StepKind::Notify || s.publish || s.push)
-                })
             {
                 return Err(Problem::invalid(
-                    "Use a valid merge branch and keep reviews on GitHub, notifications and pushes to the pull request off the merge path. A coding step there opens a draft PR.",
+                    "Use a valid branch name for each merge trigger.",
                 ));
+            }
+            // The merged pull request is closed, so nobody would see a push
+            // to its branch. Reviews and notifications still reach it.
+            let merged = self.reachable([m.entry.as_str()], None);
+            if let Some(s) = self
+                .steps
+                .iter()
+                .find(|s| s.push && merged.contains(s.id.as_str()))
+            {
+                return Err(Problem::invalid(format!(
+                    "“{}” runs after the merge, when the pull request is closed, so it cannot push to it. Let it open a draft PR.",
+                    s.name
+                )));
             }
         }
         let mut ordinary = HashSet::new();
@@ -1287,6 +1295,27 @@ mod tests {
         let mut other = more;
         other["startFrom"] = json!("main");
         assert!(problem(steps(other)).contains("cannot push to the pull request"));
+    }
+
+    #[test]
+    fn a_merge_path_reviews_and_notifies_but_cannot_push_to_the_closed_pull_request() {
+        let problem = |last: Value| {
+            let flow = json!({"entry":"","merged":[{"branch":"main","entry":"review"}],"steps":[
+                {"id":"review","name":"Review","type":"read","actor":"a","publish":true,"yes":"tell","no":"fix"},
+                {"id":"tell","name":"Tell","type":"notify","instructions":"Merged and checked."},
+                last]});
+            decode(flow.to_string())
+                .unwrap()
+                .validate()
+                .err()
+                .map_or(String::new(), |p| p.to_string())
+        };
+        let fix = json!({"id":"fix","name":"Fix","type":"write","actor":"a","instructions":"Fix it","yes":null,"no":null});
+        assert_eq!(problem(fix.clone()), "");
+        let mut push = fix;
+        push["pushToBranch"] = json!(true);
+        let text = problem(push);
+        assert!(text.contains("“Fix” runs after the merge"), "{text}");
     }
 
     #[test]
