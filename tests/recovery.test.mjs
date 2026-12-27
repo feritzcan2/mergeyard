@@ -28,7 +28,7 @@ test("P19 — an update keeps the history and lets waiting work go on without a 
     INSERT INTO runs(id,repo,number,request,state,sha) VALUES(${id},'org/a',${id},'r${id}','${state}','${"a".repeat(40)}');
     INSERT INTO bindings(run,workflow,step) VALUES(${id},1,'${step}');`;
   sql(`BEGIN;
-    DROP TABLE environments; DROP TABLE computers; DROP TABLE project_computers; DROP TABLE leases;
+    DROP TABLE computers; DROP TABLE project_computers; DROP TABLE leases;
     CREATE TABLE runners(repo TEXT PRIMARY KEY,vm TEXT NOT NULL UNIQUE,state TEXT NOT NULL);
     CREATE TABLE reservations(run INTEGER PRIMARY KEY,memory INTEGER NOT NULL,cpu INTEGER NOT NULL,exclusive INTEGER NOT NULL);
     CREATE TABLE docker_jobs(run INTEGER PRIMARY KEY);
@@ -47,7 +47,7 @@ test("P19 — an update keeps the history and lets waiting work go on without a 
     INSERT INTO agents VALUES('s','Reviewer',1,'${agent("server")}'),('c','Codex',1,'${agent("codex")}');
     INSERT INTO workflows VALUES('org/a',1,'{"entry":"review","steps":[
       {"id":"review","name":"Review","agent":"read","actor":"s","identity":{"name":"Reviewer","version":1,"config":${agent("server")}},"yes":"test"},
-      {"id":"test","name":"Test","agent":"command","instructions":"npm test"}]}');
+      {"id":"test","name":"Test","agent":"command","instructions":"@check"}]}');
     ${run(1, "Done", "review")}
     ${run(2, "Queued", "review")}
     ${run(3, "Waiting", "test")}
@@ -56,12 +56,16 @@ test("P19 — an update keeps the history and lets waiting work go on without a 
     INSERT INTO reservations VALUES(3,2048,1,0);
     INSERT INTO runs(id,repo,number,request,state) VALUES(4,'org/b',0,'setup','Preparing');
     INSERT INTO commands VALUES(4,1);
+    CREATE TABLE preparations(run INTEGER PRIMARY KEY REFERENCES runs,note TEXT NOT NULL);
+    INSERT INTO runs(id,repo,number,request,state,title) VALUES(5,'org/a',0,'prep','Queued','Prepare environment');
+    INSERT INTO commands VALUES(5,0);
+    INSERT INTO preparations VALUES(5,'');
     INSERT INTO environments VALUES('org/a',3,'apt install','npm test || exit 10',1,1,5,'vm-a',3);
     INSERT INTO problems(repo,code,detail) VALUES('org/b','runner-quarantine','x'),('org/a','network','Stays');
     COMMIT;`);
   api = await api.restart();
   const state = (id) => sql("SELECT state FROM runs WHERE id=" + id);
-  assert.deepEqual([1, 4].map(state), ["Done", "Superseded"]);
+  assert.deepEqual([1, 4, 5].map(state), ["Done", "Superseded", "Superseded"]);
   // Nothing runs before a computer is connected. The jobs say so.
   for (let i = 0; i < 60 && !sql("SELECT result FROM runs WHERE id=3"); i++)
     await new Promise((r) => setTimeout(r, 50));
@@ -69,8 +73,8 @@ test("P19 — an update keeps the history and lets waiting work go on without a 
   for (const id of [2, 3])
     assert.match(sql("SELECT result FROM runs WHERE id=" + id), /computer/);
   assert.equal(
-    sql("SELECT test,version FROM environments"),
-    "npm test || exit 10|3",
+    sql("SELECT json_extract(body,'$.steps[1].instructions') FROM workflows"),
+    "npm test || exit 10",
   );
   assert.equal(
     sql(
@@ -80,7 +84,7 @@ test("P19 — an update keeps the history and lets waiting work go on without a 
   );
   assert.equal(
     sql(
-      "SELECT count(*) FROM sqlite_master WHERE name IN ('runners','reservations','docker_jobs','limits','personal_runs','local_watches','slack_agents')",
+      "SELECT count(*) FROM sqlite_master WHERE name IN ('runners','reservations','docker_jobs','limits','personal_runs','local_watches','slack_agents','environments','preparations')",
     ),
     "0",
   );

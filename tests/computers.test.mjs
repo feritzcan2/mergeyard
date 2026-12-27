@@ -208,13 +208,13 @@ async function setup(t, { plans = {}, fork = false } = {}) {
   });
   const command = (id, instructions) => ({
     id,
-    agent: "command",
+    type: "command",
     name: id,
     instructions,
   });
   const steps = [
-    { id: "fix", agent: "write", name: "Fix", actor, instructions: "Fix it" },
-    { id: "review", agent: "read", name: "Review", actor },
+    { id: "fix", type: "write", name: "Fix", actor, instructions: "Fix it" },
+    { id: "review", type: "read", name: "Review", actor },
     command(
       "test",
       'grep -q -- -1 price.txt; echo "secret=$GITHUB_TOKEN$MERGEYARD_WORK"; exit 10',

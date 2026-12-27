@@ -1,6 +1,6 @@
 //! The computers that do the work. A person connects their own computer. It
 //! opens the connection itself, so it needs no reachable address. The server
-//! keeps the queue, GitHub access and every decision.
+//! keeps the queue and every decision, and hands each job a GitHub token.
 mod client;
 pub mod folder;
 mod server;
@@ -66,7 +66,9 @@ pub enum Op {
         key: String,
         repo: String,
         commit: String,
-        test: String,
+        /// Reads the repository. Without it, Git uses the computer's own access.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        token: Option<String>,
         /// The changes will be collected later.
         collect: bool,
     },
@@ -80,10 +82,6 @@ pub enum Op {
         turn: Turn,
     },
     Collect {
-        key: String,
-    },
-    /// The project's check as the agent left it.
-    Script {
         key: String,
     },
     Close {

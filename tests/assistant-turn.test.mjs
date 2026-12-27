@@ -9,7 +9,7 @@ const path = "projects/" + repo + "/assistant";
 const hold = {
   id: "hold",
   name: "Check payment",
-  agent: "approval",
+  type: "approval",
   instructions: "Approve the invoice?",
 };
 const create = { kind: "workflow", flow: { entry: hold.id, steps: [hold] } };
@@ -17,7 +17,7 @@ const insert = {
   kind: "addStep",
   after: "@selected",
   branch: "yes",
-  step: { id: "later", agent: "wait", delayMinutes: 3, name: "Pause" },
+  step: { id: "later", type: "wait", delayMinutes: 3, name: "Pause" },
 };
 const revise = { kind: "revise", fields: { delayMinutes: 5 } };
 
@@ -153,7 +153,7 @@ test("P25 · share details of the selected linked step, keep agent internals pri
     name: "Calculations",
     version: 0,
     step: {
-      agent: "read",
+      type: "read",
       id: "answer",
       name: "Check amounts",
       actor,
@@ -227,7 +227,7 @@ test("P22C · compose before the first save, resolve implicit agent and named in
   const base = await ask(repo, "first");
   const step = {
     id: "analyze",
-    agent: "read",
+    type: "read",
     name: "Check records",
     actor: "@only",
     inputs: [hold.name],

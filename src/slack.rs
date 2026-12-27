@@ -216,6 +216,18 @@ fn configure(tx: &rusqlite::Transaction<'_>, d: &Link) -> Db<bool> {
 fn field<'a>(obj: &'a Value, key: &str) -> &'a str {
     obj[key].as_str().unwrap_or_default()
 }
+/// Words exactly as they were written, without markup or mentions. Slack shows
+/// a plain_text section without its line breaks.
+fn words(text: &str) -> Value {
+    json!({"type":"rich_text","elements":[
+        {"type":"rich_text_section","elements":[{"type":"text","text":text}]}]})
+}
+/// The first block of a message, which finds it again by its marker.
+fn marked(marker: &str, text: &str) -> Value {
+    let mut block = words(text);
+    block["block_id"] = json!(marker);
+    block
+}
 fn timestamp(ts: &str) -> bool {
     ts.len() < 32
         && ts.split_once('.').is_some_and(|(a, b)| {
@@ -272,8 +284,15 @@ fn ingest(db: &Store, team: &str, bot: &str, payload: &Value) -> Db<()> {
         .optional()?;
     let request = if let Some((request, author, state)) = existing {
         if thread == ts
-            || matches!(state.as_str(), "Approved" | "Declined" | "Defined")
             || !(author == user && allows(&requesters, user) || allows(&approvers, user))
+        {
+            return Ok(());
+        }
+        // People go on talking under a settled request. Only a mention of the
+        // agent takes it up again, and only when its work never started.
+        if matches!(state.as_str(), "Approved" | "Declined" | "Defined")
+            && !(text.contains(&format!("<@{bot}>"))
+                && crate::workflow::requests::reopen(&tx, request)?)
         {
             return Ok(());
         }

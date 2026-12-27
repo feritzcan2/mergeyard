@@ -4,11 +4,11 @@ import { execFileSync } from "node:child_process";
 import { test } from "node:test";
 import assert from "node:assert/strict";
 import { setTimeout as delay } from "node:timers/promises";
-test("P05 — merge commit, deployment, missing connection, durable wait and operator branches", async (t) => {
+test("P05 — merge commit, deployments, durable wait and operator branches", async (t) => {
   const repo = "org/metrics",
     sha = "a".repeat(40);
   let closed = [],
-    usage = 0,
+    usage = "pending",
     queries = 0,
     status = "pending",
     polls = 0;
@@ -27,27 +27,6 @@ test("P05 — merge commit, deployment, missing connection, durable wait and ope
   const mock = createServer(async (req, res) => {
     const url = new URL(req.url, "http://localhost"),
       send = (data) => res.end(JSON.stringify(data));
-    if (url.pathname === "/graphql") {
-      assert.equal(req.headers["api-key"], "fixture-key");
-      let raw = "";
-      req.setEncoding("utf8");
-      for await (const b of req) raw += b;
-      assert.ok(JSON.parse(raw).query.includes(sha));
-      queries++;
-      if (usage === "outage") {
-        res.writeHead(503);
-        return res.end();
-      }
-      if (usage === "hang") {
-        usage = null;
-        return;
-      }
-      return send({
-        data: {
-          actor: { account: { nrql: { results: [{ result: usage }] } } },
-        },
-      });
-    }
     assert.equal(req.method, "GET");
     if (url.pathname.endsWith("/pulls")) {
       if (url.searchParams.get("state") === "open")
@@ -58,8 +37,21 @@ test("P05 — merge commit, deployment, missing connection, durable wait and ope
     }
     if (url.pathname.endsWith("/deployments")) {
       assert.equal(url.searchParams.get("sha"), sha);
-      assert.equal(url.searchParams.get("environment"), "blue");
-      return send([{ id: 88, environment: "blue", sha }]);
+      const environment = url.searchParams.get("environment");
+      assert.ok(["blue", "green"].includes(environment));
+      return send([{ id: environment === "blue" ? 88 : 89, environment, sha }]);
+    }
+    if (url.pathname.endsWith("/89/statuses")) {
+      queries++;
+      if (usage === "outage") {
+        res.writeHead(503);
+        return res.end();
+      }
+      if (usage === "hang") {
+        usage = "pending";
+        return;
+      }
+      return send([{ state: usage }]);
     }
     if (url.pathname.endsWith("/88/statuses"))
       return send(
@@ -124,7 +116,7 @@ test("P05 — merge commit, deployment, missing connection, durable wait and ope
       {
         id: "deploy",
         name: "Live?",
-        agent: "deployment",
+        type: "deployment",
         instructions: "blue",
         check,
         yes: "usage",
@@ -133,23 +125,22 @@ test("P05 — merge commit, deployment, missing connection, durable wait and ope
       {
         id: "usage",
         name: "Used?",
-        agent: "newrelic",
-        instructions:
-          "SELECT count(*) AS result FROM Transaction WHERE sha='{{sha}}'",
-        check: { ...check, account: 9, region: "EU" },
+        type: "deployment",
+        instructions: "green",
+        check,
         yes: "confirm",
         no: "manual",
       },
       {
         id: "manual",
         name: "Investigate",
-        agent: "approval",
+        type: "approval",
         instructions: "Check manually",
       },
       {
         id: "confirm",
         name: "Ready",
-        agent: "approval",
+        type: "approval",
         instructions: "Proceed?",
       },
     ],
@@ -186,14 +177,9 @@ test("P05 — merge commit, deployment, missing connection, durable wait and ope
   await post("policy", { repo, watch: true, publish: false });
   status = "inactive";
   due();
-  s = await wait((s) => s.problems.some((p) => p.code === "newrelic-10"));
-  assert.equal(s.runs[0].state, "Blocked");
-  await post("connections", {
-    key: "MERGEYARD_NEW_RELIC_KEY",
-    value: "fixture-key",
-  });
-  await post("runs/" + s.runs[0].id + "/decision", { decision: "resume" });
-  await wait((s) => s.runs[0].state === "Waiting");
+  await wait(
+    (s) => s.runs[0].step === "usage" && s.runs[0].state === "Waiting",
+  );
   assert.equal(queries, 1);
   api = await api.restart();
   cookie = await pair();
@@ -224,7 +210,7 @@ test("P05 — merge commit, deployment, missing connection, durable wait and ope
   cookie = await pair();
   await wait((s) => queries === 4 && s.runs[0].state === "Waiting");
   assert.equal(deadline(), before);
-  usage = 4;
+  usage = "success";
   due();
   s = await wait((s) => s.runs[0].step === "confirm");
   assert.equal(queries, 5);

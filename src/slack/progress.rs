@@ -41,7 +41,7 @@ pub(crate) fn publish(tx: &rusqlite::Transaction<'_>, job: &Job) -> Db<()> {
     let report = tx
         .query_row(
             "SELECT i.label,r.result FROM automatic a JOIN runs r ON r.id=a.run JOIN step_info i ON i.run_id=r.id
-             WHERE a.run=? AND a.publish AND i.agent='read'",
+             WHERE a.run=? AND a.publish AND i.type='read'",
             [job.id],
             |r| Ok((r.get::<_, String>(0)?, r.get::<_, String>(1)?)),
         )
@@ -72,7 +72,7 @@ impl Event {
         let Self { label, repo, .. } = self;
         match self.kind.as_str() {
             "approval" => self.result.clone(),
-            "ready" => format!("“{label}”: The change is ready and tested. An administrator reviews it in MergeYard before the draft PR opens."),
+            "ready" => format!("“{label}”: The change is ready. An administrator reviews it in MergeYard before the draft PR opens."),
             "trial" => format!("“{label}” has its first result. An administrator reviews it in MergeYard before the work goes on."),
             "problem" => format!("“{label}” needs attention. An administrator can see the reason in MergeYard."),
             "skipped" => format!("“{label}” was skipped. {}", self.result),
@@ -90,14 +90,14 @@ impl Event {
 fn events(db: &rusqlite::Connection) -> Db<Vec<Event>> {
     db.prepare_cached(
         "SELECT * FROM (SELECT r.id,r.repo,-r.number,i.label,coalesce(r.result,''),p.remote,CASE
-           WHEN r.state='Awaiting approval' AND i.agent='approval' THEN 'approval'
-           WHEN r.state='Awaiting approval' AND i.agent='proposal' AND NOT coalesce(c.auto_publish,0) THEN 'ready'
+           WHEN r.state='Awaiting approval' AND i.type='approval' THEN 'approval'
+           WHEN r.state='Awaiting approval' AND i.type='proposal' AND NOT coalesce(c.auto_publish,0) THEN 'ready'
            WHEN r.state='Trial ready' THEN 'trial'
            WHEN r.state IN ('Blocked','Interrupted') THEN 'problem'
            WHEN r.state='Skipped' THEN 'skipped'
            WHEN r.state='Done' AND p.remote IS NOT NULL THEN 'pull'
            WHEN r.state IN ('Superseded','Cancelled') AND r.id=(SELECT max(id) FROM runs WHERE number=r.number) THEN 'stopped'
-           WHEN r.state='Done' AND i.agent NOT IN ('notify','proposal') AND b.answer IS NOT NULL
+           WHEN r.state='Done' AND i.type NOT IN ('notify','proposal') AND b.answer IS NOT NULL
              AND NOT EXISTS(SELECT 1 FROM bindings WHERE parent=r.id)
              AND NOT EXISTS(SELECT 1 FROM parallel_branches WHERE fork=r.id OR tip=r.id)
              THEN CASE WHEN b.answer THEN 'end' ELSE 'refused' END
@@ -185,9 +185,7 @@ fn next(db: &Store, team: &str) -> Db<Option<Note>> {
     .optional()
 }
 fn blocks(note: &Note) -> Vec<Value> {
-    let mut blocks = vec![
-        json!({"type":"section","block_id":note.marker,"text":{"type":"plain_text","text":note.body,"emoji":false}}),
-    ];
+    let mut blocks = vec![marked(&note.marker, &note.body)];
     if note.kind == "approval" {
         let buttons = [("Approve", "yes"), ("Decline", "no")].map(|(text, answer)| {
             json!({"type":"button","text":{"type":"plain_text","text":text},"action_id":format!("mergeyard_step_{answer}"),"value":note.marker})
@@ -295,7 +293,7 @@ async fn close(db: &Store, client: &reqwest::Client, team: &str, bot: &str) -> D
         None => "This question is closed.".into(),
     };
     let body = json!({"channel":channel,"ts":ts,"text":status,"blocks":[
-        {"type":"section","text":{"type":"plain_text","text":text}},
+        words(&text),
         {"type":"context","elements":[{"type":"plain_text","text":status}]}]});
     let ok = read(
         client

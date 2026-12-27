@@ -70,7 +70,7 @@ impl Store {
         // Only these two kinds are given a prompt.
         let Some(step) = step
             .and_then(|id| flow.find(&id))
-            .filter(|s| matches!(s.agent, StepKind::Read | StepKind::Write))
+            .filter(|s| matches!(s.kind, StepKind::Read | StepKind::Write))
         else {
             return Ok(Some((job, brief)));
         };
@@ -93,11 +93,12 @@ impl Store {
             .unwrap_or_default()
             .into_iter()
             .map(|mut input| {
-                let name = input["step"]
-                    .as_str()
-                    .and_then(|id| flow.find(id))
-                    .map(|s| s.name.as_str());
-                input["name"] = json!(name);
+                let step = input["step"].as_str().and_then(|id| flow.find(id));
+                input["name"] = json!(step.map(|s| s.name.as_str()));
+                input["stepType"] = json!(step.map(|s| &s.kind));
+                if let Some(labels) = step.and_then(|s| s.labels.as_ref()) {
+                    input["labels"] = json!(labels);
+                }
                 input
             })
             .collect();
@@ -157,9 +158,9 @@ mod tests {
         db.0.lock().unwrap().execute_batch(r#"
           INSERT INTO projects(repo) VALUES('org/a');
           INSERT INTO workflows(repo,version,body) VALUES('org/a',1,'{"entry":"review","steps":[
-            {"id":"review","name":"PR review","agent":"read","yes":null,"no":"fix"},
-            {"id":"fix","name":"Fix findings","agent":"write","instructions":"Fix every finding.","criteria":"The tests pass.","yes":null,"no":null},
-            {"id":"tests","name":"Unit tests","agent":"dotnet","yes":null,"no":null}]}');
+            {"id":"review","name":"PR review","type":"read","yes":null,"no":"fix"},
+            {"id":"fix","name":"Fix findings","type":"write","instructions":"Fix every finding.","criteria":"The tests pass.","yes":null,"no":null},
+            {"id":"tests","name":"Unit tests","type":"command","instructions":"npm test","yes":null,"no":null}]}');
           INSERT INTO runs(id,repo,number,request,state,sha,result) VALUES
             (1,'org/a',3,'first','Done','abc','The filter drops closed runs.'),
             (2,'org/a',3,'second','Preparing','abc',NULL),
@@ -200,7 +201,7 @@ mod tests {
         assert_eq!(brief["unpushed"], false);
         assert_eq!(
             brief["inputs"],
-            json!([{"step":"review","name":"PR review","answer":false,
+            json!([{"step":"review","name":"PR review","stepType":"read","answer":false,
                 "text":"The filter drops closed runs.","truncated":false}])
         );
     }

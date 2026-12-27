@@ -5,12 +5,9 @@ import { chromium } from "playwright-core";
 import { server } from "./fixture.mjs";
 import { services } from "./connections-fixture.mjs";
 
-test("Connections — one row per service, forms open in place and removals explain their effect", async (t) => {
+test("Connections — forms open in place and removals explain their effect", async (t) => {
   const mock = await services(t);
-  const api = await server(t, {
-    MERGEYARD_FIXTURE_URL: mock.url,
-    MERGEYARD_NEW_RELIC_KEY: "test",
-  });
+  const api = await server(t, { MERGEYARD_FIXTURE_URL: mock.url });
   const browser = await chromium.launch();
   t.after(() => browser.close());
   const page = await browser.newPage({
@@ -27,8 +24,6 @@ test("Connections — one row per service, forms open in place and removals expl
   await page.goto(api.origin);
   await page.getByLabel("Pairing code").fill(api.code);
   await button("Connect").click();
-  await button("Connections").click();
-  const region = page.getByRole("region", { name: "Server connections" });
   const github = page.getByRole("region", { name: "Connection", exact: true });
   const row = (name) =>
     page.getByRole("listitem").filter({
@@ -41,15 +36,6 @@ test("Connections — one row per service, forms open in place and removals expl
         .map((c) => c.key)
         .sort(),
     );
-  await region.waitFor();
-  assert.equal(await region.getByRole("listitem").count(), 1);
-  assert.equal(await region.locator("input").count(), 0);
-  await row("New Relic").getByText("Managed by server environment").waitFor();
-  assert.equal(await row("New Relic").getByRole("button").count(), 1);
-  await button("Check · New Relic").click();
-  await row("New Relic").getByText("2 accounts").waitFor();
-  await page.screenshot({ path: "target/connections.png" });
-
   // A rejected key is explained in the form and not saved.
   const save = (name) =>
     row(name).getByRole("button", { name: "Save and check" }).click();
@@ -59,7 +45,7 @@ test("Connections — one row per service, forms open in place and removals expl
   await page.getByLabel("Read-only token").fill("bad");
   await save("GitHub");
   await row("GitHub").getByRole("alert").waitFor();
-  assert.deepEqual(await stored(), ["MERGEYARD_NEW_RELIC_KEY"]);
+  assert.deepEqual(await stored(), []);
   mock.revoked = false;
   await page.screenshot({ path: "target/connections-form.png" });
   await page.getByLabel("Read-only token").fill("read");

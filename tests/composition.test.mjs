@@ -9,14 +9,14 @@ const initial = {
     {
       id: "start",
       name: "Gözden geçir",
-      agent: "approval",
+      type: "approval",
       instructions: "Devam edelim mi?",
       yes: "end",
     },
     {
       id: "end",
       name: "Karar",
-      agent: "approval",
+      type: "approval",
       instructions: "Kapatılsın mı?",
     },
   ],
@@ -40,13 +40,13 @@ test("P24A · multiple edits on one draft, branch, convergence, new entry, no pa
       kind: "addStep",
       after: "Gözden geçir",
       branch: "yes",
-      step: { id: "a", agent: "wait", name: "Kısa mola", delayMinutes: 3 },
+      step: { id: "a", type: "wait", name: "Kısa mola", delayMinutes: 3 },
     },
     {
       kind: "newStep",
       step: {
         id: "b",
-        agent: "wait",
+        type: "wait",
         name: "Uzun mola",
         delayMinutes: 8,
         yes: "end",
@@ -57,7 +57,7 @@ test("P24A · multiple edits on one draft, branch, convergence, new entry, no pa
       kind: "newStep",
       step: {
         id: "deploy",
-        agent: "approval",
+        type: "approval",
         name: "Deploy onayı",
         instructions: "Ortam hazır mı?",
       },
@@ -143,7 +143,7 @@ test("P24A · edits cannot smuggle an additional change or circumvent approval",
           step: {
             id: "start",
             name: "collision",
-            agent: "wait",
+            type: "wait",
             delayMinutes: 5,
           },
         },
@@ -164,7 +164,7 @@ test("P24A · keep declared order on both outlets and identify a failed edit", a
     kind: "addStep",
     after: "@selected",
     branch,
-    step: { id, name: id, agent: "wait", delayMinutes: 2 },
+    step: { id, name: id, type: "wait", delayMinutes: 2 },
   });
   const actions = [
     insert("A", "yes"),

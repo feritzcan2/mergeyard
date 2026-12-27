@@ -19,7 +19,7 @@ impl Flow {
     // another trigger, a sibling, or a retry outside the fork is ambiguous.
     pub(super) fn parallel_layout(&self) -> Result<Layout<'_>, Problem> {
         let mut layout = Layout::new();
-        if !self.steps.iter().any(|s| s.agent == StepKind::Parallel) {
+        if !self.steps.iter().any(|s| s.kind == StepKind::Parallel) {
             return Ok(layout);
         }
         let mut pending = self.entries().map(|id| (id, None)).collect::<Vec<_>>();
@@ -37,14 +37,14 @@ impl Flow {
                 continue;
             }
             if scope.is_some()
-                && (step.publish || matches!(step.agent, StepKind::Notify | StepKind::Proposal))
+                && (step.publish || matches!(step.kind, StepKind::Notify | StepKind::Proposal))
             {
                 return Err(Problem::invalid(format!(
                     "Move publication, notifications and draft PRs after the join of “{}”.",
                     step.name
                 )));
             }
-            if step.agent != StepKind::Parallel {
+            if step.kind != StepKind::Parallel {
                 for next in step.routes() {
                     if scope.is_none_or(|s| s.join != next) {
                         pending.push((next, scope));
@@ -61,9 +61,7 @@ impl Flow {
             if step.branches.len() < 2
                 || step.branches.iter().collect::<HashSet<_>>().len() != step.branches.len()
                 || scope.is_some_and(|s| s.join == join)
-                || self
-                    .find(join)
-                    .is_none_or(|s| s.agent == StepKind::Proposal)
+                || self.find(join).is_none_or(|s| s.kind == StepKind::Proposal)
             {
                 return Err(Problem::invalid(format!(
                     "Choose at least two distinct branches and a separate join for “{}”.",
@@ -89,7 +87,7 @@ impl Flow {
         for step in self
             .steps
             .iter()
-            .filter(|s| s.agent == StepKind::Write && !s.path.is_empty())
+            .filter(|s| s.kind == StepKind::Write && !s.path.is_empty())
         {
             let mut cursor = step.id.as_str();
             while let Some(Some(s)) = layout.get(cursor) {
@@ -117,7 +115,7 @@ impl Flow {
         };
         if self
             .find(source)
-            .is_none_or(|s| s.agent == StepKind::Parallel)
+            .is_none_or(|s| s.kind == StepKind::Parallel)
         {
             return true; // A fork has no business decision or result to select.
         }
@@ -134,14 +132,14 @@ impl Flow {
             let Some(step) = self.find(id) else {
                 return true;
             };
-            if step.agent == StepKind::Parallel {
+            if step.kind == StepKind::Parallel {
                 pending.extend(step.branches.iter().map(String::as_str));
                 continue;
             }
             let scope = layout.get(id).copied().flatten();
             if let Some(s) = scope
                 && (step.yes.is_none()
-                    || (step.agent != StepKind::Wait && step.no.is_none())
+                    || (step.kind != StepKind::Wait && step.no.is_none())
                     || step.ordinary_routes().any(|next| next == s.join))
                 && completed.insert(s.branch)
                 && self.find(s.fork).is_some_and(|fork| {
@@ -314,10 +312,10 @@ mod tests {
         serde_json::from_value(json!({
             "entry":"","merged":{"branch":"main","entry":"fork"},
             "steps":[
-                {"id":"fork","name":"Fork","agent":"parallel","branches":["left","right"],"join":"check"},
-                {"id":"left","name":"Left","agent":"write","path":"src/a.rs","instructions":"Edit left"},
-                {"id":"right","name":"Right","agent":"write","path":"src/b.rs","instructions":"Edit right"},
-                {"id":"check","name":"Check","agent":"command","instructions":"test"}
+                {"id":"fork","name":"Fork","type":"parallel","branches":["left","right"],"join":"check"},
+                {"id":"left","name":"Left","type":"write","path":"src/a.rs","instructions":"Edit left"},
+                {"id":"right","name":"Right","type":"write","path":"src/b.rs","instructions":"Edit right"},
+                {"id":"check","name":"Check","type":"command","instructions":"test"}
             ]
         })).unwrap()
     }

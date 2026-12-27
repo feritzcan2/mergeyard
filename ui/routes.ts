@@ -4,13 +4,12 @@ export const pages = [
   "Projects",
   "Members",
   "Workflow",
-  "Connections",
+  "GitHub",
   "Requests",
   "Agents",
   "Health",
   "Slack",
   "Computers",
-  "GitHub",
 ] as const;
 const aliases = new Map([
   ["work", 0],
@@ -20,8 +19,6 @@ const aliases = new Map([
   ["team", 7],
   ["integrations", 9],
   ["runtimes", 10],
-  ["tools", 5],
-  ["packages", 5],
 ]);
 export function route(hash: string) {
   const [path, query] = hash.replace(/^#/, "").split("?", 2);
@@ -37,6 +34,7 @@ export function route(hash: string) {
   let page = index >= 0 ? index : (aliases.get(root) ?? 0);
   let repo = new URLSearchParams(query).get("project") || undefined;
   let run: number | undefined;
+  let request: number | undefined;
   let unresolved = false;
   if (root === "projects" && parts[1]) {
     repo = parts[1];
@@ -55,17 +53,19 @@ export function route(hash: string) {
     // Never interpret legacy project/kind/run tuples as local numeric IDs.
     if (
       parts.length === 3 &&
-      parts[1] === "local" &&
+      ["local", "slack"].includes(parts[1]) &&
       /^[1-9][0-9]*$/.test(parts[2]) &&
       Number.isSafeInteger(+parts[2])
     )
-      run = +parts[2];
+      if (parts[1] === "slack") request = +parts[2];
+      else run = +parts[2];
     else unresolved = true;
   }
   return {
     page,
     repo,
     run,
+    request,
     unresolved,
     setup: root === "setup" || root === "add-project",
     newWork: root === "runs" && parts[1] === "new",

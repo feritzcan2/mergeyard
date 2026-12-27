@@ -1,12 +1,14 @@
 import { useState } from "react";
 import { subject } from "./RunChain";
+import { answerOf, type Labels } from "./steps";
 
 type Held = {
   id: number;
   repo: string;
   number: number;
   sha: string | null;
-  agent: string | null;
+  stepType: string | null;
+  labels?: Labels | null;
   state: string;
   trialAnswer: number | null;
   trialKey: string | null;
@@ -31,10 +33,10 @@ export function TrialReview({
   open: (id: number) => void;
 }) {
   const [include, setInclude] = useState<string>("");
-  const message = current.agent === "notify" && publishing;
+  const message = current.stepType === "notify" && publishing;
   const comment = !!current.canPublish;
   const same =
-    current.trialKey && !["notify", "write"].includes(current.agent ?? "")
+    current.trialKey && !["notify", "write"].includes(current.stepType ?? "")
       ? runs.filter(
           (r) =>
             r.id !== current.id &&
@@ -46,7 +48,7 @@ export function TrialReview({
   // A new result arriving while the checkbox is selected needs a new opt-in.
   const signature = same.map((r) => r.id).join(",");
   const grouped = !!signature && include === signature;
-  const condition = current.agent === "condition";
+  const condition = current.stepType === "condition";
   const action = condition
     ? "Approve and recheck"
     : message
@@ -57,9 +59,9 @@ export function TrialReview({
   return (
     <section className="trialReview" aria-label="Review first result">
       <h2>
-        {current.agent === "notify"
+        {current.stepType === "notify"
           ? "Review first notification"
-          : "First result · " + (current.trialAnswer ? "Yes" : "No")}
+          : "First result · " + answerOf(current, current.trialAnswer)}
       </h2>
       <p>
         {condition
@@ -90,7 +92,7 @@ export function TrialReview({
               <li key={r.id}>
                 <button onClick={() => open(r.id)}>
                   {r.repo} {r.number > 0 ? "#" + r.number : subject(r.number)} ·{" "}
-                  {r.sha?.slice(0, 8)} · {r.trialAnswer ? "Yes" : "No"}
+                  {r.sha?.slice(0, 8)} · {answerOf(r, r.trialAnswer)}
                 </button>
               </li>
             ))}

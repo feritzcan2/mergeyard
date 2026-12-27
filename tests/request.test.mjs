@@ -104,7 +104,6 @@ test(
       MERGEYARD_FIXTURE_URL: "http://127.0.0.1:" + mock.address().port,
       MERGEYARD_SLACK_BOT_TOKEN: "bot-fixture",
       MERGEYARD_SLACK_APP_TOKEN: "app-fixture",
-      MERGEYARD_NEW_RELIC_KEY: "model-fixture",
     });
     const cookie = (await api.post("/api/v1/pair", { code: api.code })).headers
       .get("set-cookie")
@@ -171,7 +170,10 @@ test(
       });
     await say("100.001", "<@UBOT> Export invoices");
     await wait(() => posted.length === 1);
-    assert.equal(posted[0].blocks[0].text.text, "Which month?");
+    assert.equal(
+      posted[0].blocks[0].elements[0].elements[0].text,
+      "Which month?",
+    );
     await api.restart();
     await wait(
       async () =>

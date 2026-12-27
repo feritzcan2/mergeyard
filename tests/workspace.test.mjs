@@ -287,7 +287,10 @@ test("workspace · says what to do without access, and for a commit that is gone
   assert.equal((await p.open()).opened.code, 0);
   const lost = await p.open([], "b".repeat(40));
   assert.equal(lost.opened.code, 3);
-  assert.match(lost.opened.out, /cannot read org\/gone\. Run “gh auth login”/);
+  assert.match(
+    lost.opened.out,
+    /cannot read org\/gone\. .* run “gh auth login”/,
+  );
   // The owner of the computer chose the projects.
   const { key } = lost;
   const open = {

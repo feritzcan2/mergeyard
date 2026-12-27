@@ -111,7 +111,7 @@ pub(super) fn check_names(
 impl Step {
     pub(super) fn valid_outputs(&self) -> bool {
         self.outputs.is_empty()
-            || self.agent == StepKind::Read
+            || self.kind == StepKind::Read
                 && self.outputs.len() <= 16
                 && self.outputs.keys().all(|key| {
                     (1..=64).contains(&key.len())
@@ -212,7 +212,7 @@ mod tests {
     use serde_json::json;
 
     fn step(outputs: Value) -> Step {
-        serde_json::from_value(json!({"agent":"read","name":"Measure","id":"a","outputs":outputs}))
+        serde_json::from_value(json!({"type":"read","name":"Measure","id":"a","outputs":outputs}))
             .unwrap()
     }
 
@@ -262,9 +262,9 @@ mod tests {
             .map(|i| (format!("field_{i}"), OutputType::Boolean))
             .collect();
         assert!(s.valid_outputs());
-        s.agent = StepKind::Write;
+        s.kind = StepKind::Write;
         assert!(!s.valid_outputs());
-        s.agent = StepKind::Read;
+        s.kind = StepKind::Read;
         s.outputs.insert("extra".into(), OutputType::Boolean);
         assert!(!s.valid_outputs());
     }

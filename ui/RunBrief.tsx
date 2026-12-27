@@ -1,10 +1,13 @@
 import { useEffect, useLayoutEffect, useRef, useState } from "react";
 import type { Run } from "./app";
 import { Mark } from "./RunChain";
+import { answerOf, type Labels } from "./steps";
 
 type Earlier = {
   step: string;
   name: string | null;
+  stepType?: string | null;
+  labels?: Labels | null;
   answer?: boolean;
   text?: string;
   truncated?: boolean;
@@ -61,7 +64,7 @@ export function Branch({ brief }: { brief: Brief }) {
 }
 
 /** Long text shows its first lines. The rest is one press away. */
-function Clamp({ text }: { text: string }) {
+export function Clamp({ text }: { text: string }) {
   const el = useRef<HTMLParagraphElement>(null);
   const [open, setOpen] = useState(false);
   const [long, setLong] = useState(false);
@@ -126,7 +129,7 @@ export function RunBrief({
   const [shown, setShown] = useState(chosen ?? working.includes(run.state));
   if (!brief.system) return null;
   const pr = run.number > 0;
-  const reads = run.agent === "read";
+  const reads = run.stepType === "read";
   const inputs = brief.inputs ?? [];
   const given = pr
     ? reads
@@ -221,7 +224,7 @@ export function RunBrief({
                             <b>{input.name || input.step}</b>
                             {!input.unavailable && (
                               <span>
-                                answered {input.answer ? "Yes" : "No"}
+                                answered {answerOf(input, input.answer)}
                               </span>
                             )}
                             {from && (

@@ -16,7 +16,6 @@ export async function services(t) {
     const secret = (
       req.headers.authorization ??
       req.headers["x-api-key"] ??
-      req.headers["api-key"] ??
       ""
     ).replace("Bearer ", "");
     const refused = state.revoked || !secret || secret.startsWith("bad");
@@ -34,10 +33,6 @@ export async function services(t) {
     }
     if (refused) return answer(401, {});
     if (pathname === "/user") return answer(200, { id: 7, login: "octo" });
-    if (pathname === "/graphql")
-      return answer(200, {
-        data: { actor: { accounts: [{ id: 1 }, { id: 2 }] } },
-      });
     answer(404, {});
   });
   await new Promise((resolve) => mock.listen(0, "127.0.0.1", resolve));

@@ -185,12 +185,10 @@ fn prepare(db: &Store, r: &Request, reply: &Reply, marker: &str, user: &str) -> 
 }
 /// The approval under a definition. Its default wording needs no text.
 fn body(place: &Place, reply: &Reply, marker: &str, question: Option<&str>) -> Value {
-    let mut blocks = vec![
-        json!({"type":"section","block_id":marker,"text":{"type":"plain_text","text":reply.text,"emoji":false}}),
-    ];
+    let mut blocks = vec![marked(marker, &reply.text)];
     if reply.kind == "definition" {
         if let Some(text) = question.filter(|text| *text != requests::QUESTION) {
-            blocks.push(json!({"type":"section","text":{"type":"plain_text","text":text.chars().take(2900).collect::<String>(),"emoji":false}}));
+            blocks.push(words(&text.chars().take(2900).collect::<String>()));
         }
         let buttons=["Approve","Change","Decline"].map(|action|json!({"type":"button","text":{"type":"plain_text","text":action},"action_id":format!("mergeyard_{action}"),"value":marker}));
         blocks.push(json!({"type":"actions","elements":buttons}));
@@ -453,7 +451,7 @@ async fn refresh(db: &Store, client: &reqwest::Client, team: &str, bot: &str) ->
         (Some(state), Some(id)) => format!("{state} by {id}. This decision is final."),
         _ => "Newer messages received. This version can no longer be approved.".to_owned(),
     };
-    let body = json!({"channel":channel,"ts":ts,"text":status,"blocks":[{"type":"section","text":{"type":"plain_text","text":text}},{"type":"context","elements":[{"type":"plain_text","text":status}]}]});
+    let body = json!({"channel":channel,"ts":ts,"text":status,"blocks":[words(&text),{"type":"context","elements":[{"type":"plain_text","text":status}]}]});
     let ok = read(
         client
             .post(format!("{}/api/chat.update", endpoint("https://slack.com")))

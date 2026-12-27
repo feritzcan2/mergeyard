@@ -182,7 +182,7 @@ impl Flow {
                     .chain(step.retry.as_ref().map(|r| r.target.as_str())),
                 Some(&step.id),
             );
-            for gate in self.steps.iter().filter(|s| s.agent == StepKind::Approval) {
+            for gate in self.steps.iter().filter(|s| s.kind == StepKind::Approval) {
                 let id = gate.id.as_str();
                 let path = match (yes.contains(id), no.contains(id)) {
                     (true, false) => "No",
@@ -363,12 +363,12 @@ mod tests {
     #[test]
     fn warn_only_about_new_model_dependent_routes_around_a_human_check() {
         let mut flow: Flow = serde_json::from_value(json!({"entry":"a","steps":[
-            {"id":"a","agent":"read","name":"A","outputs":{"score":"number"},"yes":"b"},
-            {"id":"b","agent":"condition","name":"Risk","condition":{"mode":"all","rules":[
+            {"id":"a","type":"read","name":"A","outputs":{"score":"number"},"yes":"b"},
+            {"id":"b","type":"condition","name":"Risk","condition":{"mode":"all","rules":[
                 {"field":"output","step":"a","key":"score","op":"gte","value":7}
             ]},"yes":"c","no":"d"},
-            {"id":"c","agent":"wait","name":"Wait","delayMinutes":1,"yes":"d"},
-            {"id":"d","agent":"approval","name":"Owner","instructions":"Continue?"}
+            {"id":"c","type":"wait","name":"Wait","delayMinutes":1,"yes":"d"},
+            {"id":"d","type":"approval","name":"Owner","instructions":"Continue?"}
         ]}))
         .unwrap();
         assert!(flow.valid());
@@ -389,8 +389,8 @@ mod tests {
         let valid = json!({"field":"output","step":"a","key":"score","op":"gt","value":-1.5});
         let flow = |rule: Value| {
             serde_json::from_value::<Flow>(json!({"entry":"a","steps":[
-                {"id":"a","agent":"read","name":"A","outputs":{"score":"number","ok":"boolean","label":"string"},"yes":"b"},
-                {"id":"b","agent":"condition","name":"B","condition":{"mode":"all","rules":[rule]}}
+                {"id":"a","type":"read","name":"A","outputs":{"score":"number","ok":"boolean","label":"string"},"yes":"b"},
+                {"id":"b","type":"condition","name":"B","condition":{"mode":"all","rules":[rule]}}
             ]})).unwrap()
         };
         let mut f = flow(valid.clone());

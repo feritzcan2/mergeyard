@@ -3,21 +3,18 @@
 //! means. The computer only gets a folder with the source and works in it.
 use crate::{
     computers::{self, Op, folder},
-    review::{GITHUB, endpoint, setting},
-    store::{Job, Store, Trial},
+    review::{GITHUB, endpoint},
+    store::{Job, Store},
     workflow::StepKind,
 };
 use reqwest::Client;
 use rusqlite::{OptionalExtension, params};
-use serde::Deserialize;
 use std::{collections::HashMap, time::Duration};
 
 mod agent;
 pub(crate) use agent::Record;
 pub(crate) mod desk;
-pub(crate) mod environment;
 
-const DOTNET: &str = include_str!("runner/dotnet.sh");
 /// A test script may run this long.
 const CHECK_TIME: Duration = Duration::from_secs(7200);
 
@@ -26,14 +23,6 @@ pub(crate) const TABLES: &str =
      CREATE TABLE IF NOT EXISTS asks(run INTEGER PRIMARY KEY REFERENCES runs);
      DELETE FROM leases;";
 
-/// Run the .NET tests of a pull request without a workflow.
-#[derive(Deserialize)]
-#[serde(deny_unknown_fields)]
-pub struct Request {
-    #[serde(flatten)]
-    pub trial: Trial,
-    pub approve: bool,
-}
 #[derive(Debug)]
 struct Task {
     job: Job,
@@ -43,8 +32,6 @@ struct Task {
     /// The job's folder on the computer.
     key: String,
     step: Option<crate::workflow::Step>,
-    /// Claude Code finds out how the project is checked.
-    prepare: bool,
     /// A question of the operator, without a workflow step.
     asked: bool,
 }
@@ -66,24 +53,24 @@ impl Task {
             Err(reply.out)
         }
     }
-    async fn open(&self, key: &str, source: &Source, test: &str) -> Result<(), String> {
+    async fn open(&self, source: &Source) -> Result<(), String> {
         let op = Op::Open {
-            key: key.into(),
+            key: self.key.clone(),
             repo: self.job.repo.clone(),
             commit: source.commit.clone(),
-            test: test.into(),
+            token: crate::github::reader(&self.job.repo).await?,
             collect: self
                 .step
                 .as_ref()
-                .is_some_and(|s| s.agent == StepKind::Write),
+                .is_some_and(|s| s.kind == StepKind::Write),
         };
         self.ask(op, source.changes.clone()).await.map(drop)
     }
     /// Runs a check and keeps the end of its output.
-    async fn check(&self, key: &str, script: &str) -> Result<(i32, String), String> {
+    async fn check(&self, script: &str) -> Result<(i32, String), String> {
         let mut out = String::new();
         let op = Op::Shell {
-            key: key.into(),
+            key: self.key.clone(),
             script: script.into(),
             seconds: CHECK_TIME.as_secs(),
         };
@@ -119,40 +106,6 @@ struct Source {
 }
 
 impl Store {
-    pub(crate) fn command(&self, request: Request) -> rusqlite::Result<Option<i64>> {
-        let mut db = self.0.lock().unwrap();
-        let tx = db.transaction()?;
-        let trial = request.trial;
-        if !tx.query_row(
-            "SELECT EXISTS(SELECT 1 FROM projects WHERE repo=?)",
-            [&trial.repo],
-            |r| r.get::<_, bool>(0),
-        )? {
-            return Ok(None);
-        }
-        // A repeated request after a lost answer returns the same job.
-        let known = tx
-            .query_row(
-                "SELECT id FROM runs JOIN commands ON run=id WHERE request=? AND repo=? AND number=? AND setup=0",
-                params![trial.key, trial.repo, trial.number],
-                |r| r.get(0),
-            )
-            .optional()?;
-        if known.is_some() {
-            return Ok(known);
-        }
-        if tx.execute(
-            "INSERT OR IGNORE INTO runs(repo,number,request,state,title) VALUES(?,?,?,'Queued','Run .NET tests')",
-            params![trial.repo, trial.number, trial.key],
-        )? == 0
-        {
-            return Ok(None);
-        }
-        let id = tx.last_insert_rowid();
-        tx.execute("INSERT INTO commands(run,setup) VALUES(?,0)", [id])?;
-        tx.commit()?;
-        Ok(Some(id))
-    }
     /// Let Claude Code answer a question about a pull request or a step.
     pub(crate) fn ask_in(tx: &rusqlite::Transaction<'_>, run: i64) -> rusqlite::Result<()> {
         tx.execute("INSERT INTO commands(run,setup) VALUES(?,0)", [run])?;
@@ -250,10 +203,10 @@ impl Store {
                 params![format!("Starting on {name}"), job.id],
             )?;
             let step = Self::step_in(&tx, job.id)?;
-            let (prepare, asked) = tx.query_row(
-                "SELECT EXISTS(SELECT 1 FROM preparations WHERE run=?1),EXISTS(SELECT 1 FROM asks WHERE run=?1)",
+            let asked = tx.query_row(
+                "SELECT EXISTS(SELECT 1 FROM asks WHERE run=?)",
                 [job.id],
-                |r| Ok((r.get(0)?, r.get(1)?)),
+                |r| r.get(0),
             )?;
             let suffix = &uuid::Uuid::new_v4().simple().to_string()[..8];
             Some(Task {
@@ -262,7 +215,6 @@ impl Store {
                 computer,
                 name,
                 step,
-                prepare,
                 asked,
             })
         } else {
@@ -436,7 +388,7 @@ impl Store {
 /// The revision of the job and the commit to start from.
 async fn commits(db: &Store, task: &Task) -> Result<(String, String), String> {
     let job = &task.job;
-    if task.prepare || (task.asked && task.job.number == 0) {
+    if task.asked && task.job.number == 0 {
         let (_, sha) = crate::workflow::requests::commit(&job.repo, None)
             .await
             .map_err(|_| "Cannot read the default branch. Check the GitHub connection.")?;
@@ -476,44 +428,28 @@ async fn execute(db: &Store, t: &Task) -> Outcome {
         commit,
         changes: Vec::new(),
     };
-    if t.prepare {
-        // A coding job is large. On the heap it cannot exhaust a worker's stack.
-        return Box::pin(environment::prepare(db, t, source)).await;
-    }
     if t.asked {
+        // A coding job is large. On the heap it cannot exhaust a worker's stack.
         return Box::pin(agent::ask(db, t, source)).await;
     }
     let edits = db.inherited_edits(id)?;
     db.check_draft(&t.job.repo, &edits)?;
     source.changes = crate::edits::job_changes(&edits)?;
-    let kind = t.step.as_ref().map(|s| (s, &s.agent));
+    let kind = t.step.as_ref().map(|s| (s, &s.kind));
     if let Some((step, StepKind::Write | StepKind::Read)) = kind {
         return Box::pin(agent::work(db, t, step, source, edits)).await;
     }
     let script = match kind {
-        Some((step, StepKind::Command)) if step.instructions.trim() == environment::CHECK => db
-            .environment(&t.job.repo)
-            .map_err(|_| Store::STATUS_ERROR)?
-            .ok_or(environment::MISSING)?,
-        Some((step, StepKind::Command)) => step.instructions.trim().to_owned(),
-        other => {
-            let target = match other {
-                Some((step, _)) => step.project.clone(),
-                None if setting("MERGEYARD_TEST_REPO").as_deref() == Some(&t.job.repo) => {
-                    setting("MERGEYARD_TEST_PROJECT").unwrap_or_default()
-                }
-                None => String::new(),
-            };
-            if !target.is_empty() && !crate::workflow::valid_target(&target) {
-                return Err("Expected a relative test project path".into());
-            }
-            // The target cannot contain a quote.
-            format!("target='{target}'\n{DOTNET}")
+        // Earlier versions kept one check per project under this name.
+        Some((step, StepKind::Command)) if step.instructions.trim() == "@check" => {
+            return Err(crate::workflow::NO_CHECK.into());
         }
+        Some((step, StepKind::Command)) => step.instructions.trim().to_owned(),
+        _ => return Err("This job belongs to an earlier version. Start a new run.".into()),
     };
-    t.open(&t.key, &source, "").await?;
+    t.open(&source).await?;
     db.progress(id, &format!("Running the check on {}", t.name))?;
-    let (code, out) = t.check(&t.key, &script).await?;
+    let (code, out) = t.check(&script).await?;
     // A long-running check may have raced a push. Re-read before any
     // decision or draft can enter the next step.
     if t.step.is_some() && matches!(code, 0 | 10) {
@@ -537,10 +473,9 @@ async fn run_job(db: Store, task: Task) {
     // An agent has its own limit and ends by itself. This only covers the
     // time around it.
     let limit = match &task.step {
-        Some(s) if matches!(s.agent, StepKind::Write | StepKind::Read) => {
+        Some(s) if matches!(s.kind, StepKind::Write | StepKind::Read) => {
             agent::limit(s) + Duration::from_secs(2400)
         }
-        None if task.prepare => agent::PREPARE + CHECK_TIME * 2,
         None if task.asked => agent::ASK + Duration::from_secs(2400),
         _ => CHECK_TIME + Duration::from_secs(2400),
     };

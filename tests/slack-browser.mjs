@@ -199,11 +199,6 @@ test("Slack — set up the app, choose channels and people by name, remove them 
   await app.getByText("Not connected").waitFor();
   await page.getByRole("tab").first().waitFor({ state: "detached" });
   assert.match(page.url(), /#\/slack/);
-
-  // Connections leads here instead of repeating the settings.
-  await button("Connections").click();
-  await page.getByRole("region", { name: "Server connections" }).waitFor();
-  assert.equal(await page.getByRole("heading", { name: /^Slack/ }).count(), 0);
   assert.deepEqual(issues, []);
 });
 
@@ -376,9 +371,42 @@ test("Workflow — Slack requests start a path of the map and are followed there
     .filter({ hasText: "org/repo Slack request #1 · Define" });
   await row.getByText("Approved", { exact: true }).waitFor();
   await page.screenshot({ path: "target/slack-runs.png" });
+  // It opens like a run: the thread with every answer of the agent.
   await row.click();
-  await page.getByRole("tab", { name: "Requests", selected: true }).waitFor();
-  await page.locator("#request-1:focus").waitFor();
+  const talk = page.getByRole("region", { name: "Conversation" });
+  await talk.getByText("Which month?").waitFor();
+  assert.match(page.url(), /#\/runs\/slack\/1$/);
+  assert.deepEqual(
+    (await talk.locator(".rqWho b, .rqText").allTextContents()).join("\n"),
+    [
+      "Ada Lovelace",
+      "Export invoices",
+      "Channel agent",
+      "Which month?",
+      "Ada Lovelace",
+      "Last month",
+      "Channel agent",
+      "Export last month’s invoices.",
+    ].join("\n"),
+  );
+  await talk.getByText("Approved by Alan").waitFor();
+  await page.getByRole("heading", { name: "Define", exact: true }).waitFor();
+  await page.getByText("Input", { exact: true }).click();
+  await page
+    .getByRole("region", { name: "Input" })
+    .getByText("Clarify the month", { exact: true })
+    .waitFor();
+  await page.getByRole("button", { name: "Back to Runs" }).click();
+  await row.waitFor();
+  await page.locator(".runRow:focus").waitFor();
+  await page.goBack();
+  await talk.waitFor();
+  await page.reload();
+  await talk.getByText("Which month?").waitFor();
+  await page.goto(api.origin + "/#/runs/slack/9");
+  await page.getByText("This link does not match").waitFor();
+  await page.goto(api.origin + "/#/requests");
+  await page.getByText("Decision by Alan").waitFor();
   await page.setViewportSize({ width: 390, height: 820 });
   assert(
     await page.evaluate(
@@ -477,17 +505,17 @@ test("Workflow — the steps behind an approved request are proposed, drawn and 
       add("Approve", {
         id: "code",
         name: "Write code",
-        agent: "write",
+        type: "write",
         actor: "@only",
         instructions: "Build what the definition says",
       }),
       add("Write code", {
         id: "test",
         name: "Test",
-        agent: "command",
+        type: "command",
         instructions: "npm test",
       }),
-      add("Test", { id: "pr", name: "Open PR", agent: "proposal" }),
+      add("Test", { id: "pr", name: "Open PR", type: "proposal" }),
     ],
   });
   await page
@@ -512,7 +540,7 @@ test("Workflow — the steps behind an approved request are proposed, drawn and 
   await accept();
   await button("Review change").click();
   await review.getByText("Slack request · Define").waitFor();
-  await review.getByText("Human approval · In Slack").waitFor();
+  await review.getByText("Ask for approval · In Slack").waitFor();
   await review.getByText(/^Starts from · The repository/).waitFor();
   await review.getByText(/^“Write code” starts once the definition/).waitFor();
   await page.screenshot({ path: "target/slack-path-review.png" });
@@ -554,6 +582,79 @@ test("Workflow — the steps behind an approved request are proposed, drawn and 
   await run.click();
   await page.getByText("Slack request #1").first().waitFor();
   await page.screenshot({ path: "target/slack-run.png" });
+  // The chain starts with the agent that settled the request.
+  const chain = page.getByRole("group", { name: "Workflow chain" });
+  await chain.getByRole("button", { name: /^Define/ }).click();
+  await page.getByRole("heading", { name: "Define", exact: true }).waitFor();
+  await chain.getByRole("button", { name: /^Write code/ }).click();
+  await page
+    .getByRole("heading", { name: "Write code", exact: true })
+    .waitFor();
+  await page.getByRole("button", { name: "Back to Slack" }).click();
+  await page.getByRole("tab", { name: "Requests", selected: true }).waitFor();
+
+  // While the agent works its page follows every step.
+  let release;
+  const thinking = new Promise((resolve) => (release = resolve));
+  mock.answer = () => ({ kind: "question", text: "As CSV or PDF?" });
+  mock.other = (req, res) => {
+    if (req.url !== "/v1/messages" || !release) return false;
+    void thinking.then(() =>
+      res.end(
+        JSON.stringify({
+          stop_reason: "end_turn",
+          content: [{ type: "text", text: JSON.stringify(mock.answer()) }],
+        }),
+      ),
+    );
+    return true;
+  };
+  const tool = (id, name, input) => ({
+    type: "assistant",
+    message: { content: [{ type: "tool_use", id, name, input }] },
+  });
+  api.computer.events = (turn, key) => [
+    {
+      type: "assistant",
+      message: {
+        content: [
+          { type: "text", text: "I look at the present export first." },
+        ],
+      },
+    },
+    tool("1", "Read", { file_path: `/x/${key}/source/export.js` }),
+    {
+      type: "user",
+      message: {
+        content: [{ type: "tool_result", tool_use_id: "1", content: "old" }],
+      },
+    },
+    tool("2", "Bash", { command: "npm run export -- --help" }),
+  ];
+  await say("200.001", "The export should have a second format");
+  await page.goto(api.origin + "/#/runs");
+  await page
+    .getByRole("button", { name: /Channel agent.*second format/ })
+    .click();
+  await page.getByText("The agent is working…").waitFor();
+  const talk = page.getByRole("region", { name: "Conversation" });
+  await talk.getByText("npm run export -- --help").waitFor();
+  await talk.getByText("Read export.js").click();
+  await talk.getByText("old", { exact: true }).waitFor();
+  await page.screenshot({ path: "target/slack-request-live.png" });
+  release();
+  await talk.getByText("As CSV or PDF?").waitFor();
+  await page.getByText("The agent is working…").waitFor({ state: "detached" });
+  await page.locator(".runState").getByText("Waiting for reply").waitFor();
+  await page.screenshot({ path: "target/slack-request.png" });
+  await page.setViewportSize({ width: 390, height: 820 });
+  assert(
+    await page.evaluate(
+      () => document.documentElement.scrollWidth <= window.innerWidth,
+    ),
+  );
+  await page.screenshot({ path: "target/slack-request-390.png" });
+  await page.setViewportSize({ width: 1700, height: 900 });
   await page.goto(api.origin + "/#/projects/org%2Frepo/workflow");
   await card("Write code").getByText("1 blocked").waitFor();
   assert.equal(await lane.getByText("Automation is off").count(), 0);

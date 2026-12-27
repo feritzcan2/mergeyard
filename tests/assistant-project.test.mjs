@@ -76,7 +76,7 @@ test("P22B · trials and assignments only enqueue after approval, no posting and
       steps: [
         {
           id: "first",
-          agent: "read",
+          type: "read",
           actor: id,
           name: "Review",
           instructions: "Assess",
@@ -144,7 +144,7 @@ test("P22B · automation approval pins the actual set of superseded runs", async
     flow: {
       entry: "ask",
       steps: [
-        { id: "ask", name: "Ask", agent: "approval", instructions: "Proceed?" },
+        { id: "ask", name: "Ask", type: "approval", instructions: "Proceed?" },
       ],
     },
   });
@@ -322,7 +322,7 @@ test("P24C · the selected job supplies the PR locally, and a retry names the ex
         steps: [
           {
             id: "check",
-            agent: "read",
+            type: "read",
             actor,
             name,
             instructions: "Look for bugs",
@@ -387,11 +387,11 @@ test("P25 · deleting a workflow step needs its own single-use approval", async 
   const step = {
     id: "one",
     name: "One",
-    agent: "approval",
+    type: "approval",
     instructions: "Approve?",
     yes: "two",
   };
-  const last = { id: "two", name: "Two", agent: "wait", delayMinutes: 1 };
+  const last = { id: "two", name: "Two", type: "wait", delayMinutes: 1 };
   await api.call("workflows", {
     repo: a,
     version: 0,
@@ -423,33 +423,4 @@ test("P25 · deleting a workflow step needs its own single-use approval", async 
   await api.apply(removal, 409);
   await api.call("changes/discard", { repo: a, id: limit.id });
   assert.equal(api.sql("select count(*) from scopes where revision>1"), "0");
-});
-
-test("Assistant prepares a project's check after approval", async (t) => {
-  const { propose, apply, call, sql, requests, responses, ask, computer } =
-    await fixture(t);
-  const prepare = { type: "prepareEnvironment", note: "Use PostgreSQL 16" };
-  let calls = 0;
-  responses.set("state", () =>
-    calls++ ? { reply: "Seen." } : { reads: [{ view: "overview" }] },
-  );
-  await ask(a, "state");
-  const context = JSON.stringify(assistantData(requests.at(-1)));
-  assert.match(context, /"environment":null/);
-  await propose({ ...prepare, script: "ignored" }, 400);
-  assert.equal(sql("SELECT count(*) FROM preparations"), "0");
-  const plan = await propose(prepare);
-  assert.match(plan.impact.warnings.join(" "), /that user's account/);
-  await apply(plan, 400, undefined, false);
-  assert.equal(sql("SELECT count(*) FROM runs"), "0");
-  await apply(plan);
-  await call("projects/environment", { repo: a }, 409);
-  for (let i = 0; sql("SELECT state FROM runs") !== "Done"; i++) {
-    assert(i < 100, sql("SELECT state||result FROM runs"));
-    await new Promise((r) => setTimeout(r, 50));
-  }
-  // The saved script ran once more in a folder without the agent's work.
-  const run = computer.ops.filter((o) => o.op === "shell").at(-1);
-  assert.equal(run.script, "npm test || exit 10");
-  assert.equal(sql("SELECT test FROM environments"), run.script);
 });

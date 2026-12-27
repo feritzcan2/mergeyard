@@ -6,7 +6,7 @@ import { addAgent } from "./fixture.mjs";
 
 const repo = "org/approved";
 const flow = (...steps) => ({ entry: steps[0].id, steps });
-const step = (id, agent, fields = {}) => ({ id, agent, name: id, ...fields });
+const step = (id, type, fields = {}) => ({ id, type, name: id, ...fields });
 const gate = (id, fields = {}) =>
   step(id, "approval", { instructions: "Continue?", ...fields });
 const find = (s, n, id) => s.runs.find((r) => r.number === n && r.step === id);
@@ -234,11 +234,11 @@ test("P25 · approved routing never bypasses drafts, commands, test execution or
       instructions: "Edit",
     }),
     step("script", "command", { instructions: "echo test", yes: "proposal" }),
-    step("tests", "dotnet"),
+    step("tests", "command", { instructions: "npm test" }),
     step("notify", "notify", { instructions: "Review done" }),
-    step("query", "newrelic", {
-      instructions: "SELECT count(*) AS result FROM Transaction",
-      check: { account: 1, region: "EU", interval: 1, timeout: 3 },
+    step("query", "deployment", {
+      instructions: "production",
+      check: { interval: 1, timeout: 3 },
     }),
     step("proposal", "proposal"),
   );

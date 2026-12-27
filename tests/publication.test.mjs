@@ -97,8 +97,6 @@ test("P03 P09 P14 — opt-in, restart after posting, cancellation and head race"
   let api = await server(t, {
     MERGEYARD_FIXTURE_URL: "http://127.0.0.1:" + mock.address().port,
     MERGEYARD_GITHUB_TOKEN: "test",
-
-    MERGEYARD_NEW_RELIC_KEY: "test",
   });
   const pair = async () =>
     (await api.post("/api/v1/pair", { code: api.code })).headers
@@ -145,7 +143,7 @@ test("P03 P09 P14 — opt-in, restart after posting, cancellation and head race"
     flow: {
       entry: "review",
       steps: [
-        { id: "review", name: "Reviewer", actor, agent: "read", publish: true },
+        { id: "review", name: "Reviewer", actor, type: "read", publish: true },
       ],
     },
   });

@@ -38,7 +38,7 @@ function describe({ change, impact }: ChangeDetail): string {
         (change.flow.steps.length === 1 ? " step" : " steps")
       );
     const step = change.flow.steps.find((s) => s.name === labels[0]);
-    if (labels.length === 1 && step?.agent === "wait")
+    if (labels.length === 1 && step?.type === "wait")
       return (
         step.name +
         " · Wait " +
@@ -67,8 +67,6 @@ function describe({ change, impact }: ChangeDetail): string {
           " · Publication " +
           (op.publish ? "on" : "off")
         );
-      case "prepareEnvironment":
-        return "Prepare environment";
       case "assignment":
         return "Read-only task · PR #" + op.number;
       case "stepTrial":

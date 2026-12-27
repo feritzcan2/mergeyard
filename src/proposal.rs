@@ -19,9 +19,8 @@ type Remote<T> = Result<T, &'static str>;
 
 // The project setting stands in for the approval. The publisher picks the run
 // up, reads the live PR and then follows the same path as an approved draft.
-const AUTO: &str = "Tests passed. The project setting opens this draft PR automatically.";
-const AUTO_PUSH: &str =
-    "Tests passed. The project setting pushes this change to the pull request automatically.";
+const AUTO: &str = "The project setting opens this draft PR automatically.";
+const AUTO_PUSH: &str = "The project setting pushes this change to the pull request automatically.";
 const MOVED: &str = "The original pull request changed. No further writes allowed.";
 const NO_ACCESS: &str = "Check the GitHub App or publication token under Integrations → GitHub.";
 const NEWER: &str = "A newer commit arrived on the pull request branch. Nothing was pushed.";
@@ -55,7 +54,7 @@ pub fn bind(tx: &Transaction<'_>, id: i64, push: bool) -> Db<()> {
     }
     let reason:Option<String>=tx.query_row("SELECT CASE
         WHEN p.publish=0 THEN 'Draft PR skipped. Project publication is off.'
-        WHEN d.body IS NULL OR b.answer<>1 OR i.agent NOT IN ('command','dotnet') THEN 'Draft PR skipped. A verified draft is required.'
+        WHEN d.body IS NULL OR b.answer<>1 THEN 'Draft PR skipped. No step changed code before it.'
         WHEN (SELECT count(*) FROM proposals WHERE repo=r.repo AND number=r.number)>=3 THEN 'Draft PR skipped. Three publication attempts already exist for this work.'
         END FROM runs r JOIN projects p USING(repo) JOIN bindings c ON c.run=r.id JOIN bindings b ON b.run=c.parent
         JOIN step_info i ON i.run_id=b.run LEFT JOIN drafts d ON d.run=r.id WHERE r.id=?", [id],|r|r.get(0))?;
@@ -73,15 +72,15 @@ pub fn bind(tx: &Transaction<'_>, id: i64, push: bool) -> Db<()> {
         None if auto => ("Awaiting approval", if push { AUTO_PUSH } else { AUTO }),
         None if push => (
             "Awaiting approval",
-            "Review the tested change. Approval adds it to the pull request branch as a new commit.",
+            "Review the change. Approval adds it to the pull request branch as a new commit.",
         ),
         None if request => (
             "Awaiting approval",
-            "Review the tested change. Approval opens a draft PR for the branch it started from.",
+            "Review the change. Approval opens a draft PR for the branch it started from.",
         ),
         None => (
             "Awaiting approval",
-            "Review the tested draft. Approval creates a new branch and opens a draft PR targeting the source PR branch.",
+            "Review the change. Approval creates a new branch and opens a draft PR targeting the source PR branch.",
         ),
     };
     tx.execute(
@@ -478,12 +477,8 @@ impl Proposal<'_> {
                 text.title, -self.number, self.branch
             ),
             None => format!(
-                "Apply {} draft for PR {}\n\nMergeYard {}",
-                if self.approved() {
-                    "reviewed"
-                } else {
-                    "tested"
-                },
+                "Apply {}draft for PR {}\n\nMergeYard {}",
+                if self.approved() { "reviewed " } else { "" },
                 self.number,
                 self.branch
             ),
@@ -496,7 +491,16 @@ impl Proposal<'_> {
             .await?["sha"])
     }
     fn description(&self) -> (String, String) {
-        let proof = format!("Verified against {}.\n\n<!-- {} -->", self.sha, self.branch);
+        let proof = format!(
+            "Based on {}. {}\n\n<!-- {} -->",
+            self.sha,
+            if self.tested() {
+                "A test step of the workflow passed."
+            } else {
+                "No test step of the workflow ran on this change."
+            },
+            self.branch
+        );
         match &self.request {
             Some(text) => (
                 text.title.clone(),
@@ -507,6 +511,25 @@ impl Proposal<'_> {
             ),
             None => (format!("Proposed changes for PR {}", self.number), proof),
         }
+    }
+    /// Whether a test step passed after the last step that wrote code.
+    fn tested(&self) -> bool {
+        self.db
+            .0
+            .lock()
+            .unwrap()
+            .query_row(
+                "WITH RECURSIVE earlier(run) AS (
+                    SELECT parent FROM bindings WHERE run=?
+                    UNION SELECT b.parent FROM earlier e JOIN bindings b USING(run)
+                        JOIN step_info i ON i.run_id=e.run WHERE i.type<>'write')
+                 SELECT EXISTS(SELECT 1 FROM earlier e JOIN bindings b USING(run)
+                    JOIN step_info i ON i.run_id=e.run
+                    WHERE i.type='command' AND b.answer=1)",
+                [self.id],
+                |r| r.get(0),
+            )
+            .unwrap_or(false)
     }
     fn approved(&self) -> bool {
         self.db
@@ -673,16 +696,16 @@ impl Proposal<'_> {
             .ok_or("A different PR already uses the reserved branch.")
     }
 }
-// Tested drafts that need no approval. After a failed attempt, wait a while.
+// Drafts that need no approval. After a failed attempt, wait a while.
 pub(crate) const AUTOMATIC: &str =
     "FROM runs r JOIN automatic a ON a.run=r.id JOIN step_info i ON i.run_id=r.id
      JOIN projects p USING(repo) JOIN policies w USING(repo)
-     WHERE r.state='Awaiting approval' AND i.agent='proposal' AND p.publish
+     WHERE r.state='Awaiting approval' AND i.type='proposal' AND p.publish
        AND CASE WHEN i.push THEN EXISTS(SELECT 1 FROM push_policy c WHERE c.repo=r.repo AND c.mode=2)
            ELSE EXISTS(SELECT 1 FROM code_policy c WHERE c.repo=r.repo AND c.auto_publish) END
        AND w.enabled AND w.version=a.version
-       AND (r.result LIKE 'Tests passed.%' OR r.updated<=unixepoch()-30)";
-// Queue one tested draft whose project opens draft PRs without an approval.
+       AND (r.result LIKE 'The project setting %' OR r.updated<=unixepoch()-30)";
+// Queue one draft whose project opens draft PRs without an approval.
 async fn enqueue_automatic(db: &Store, client: &Client, run: i64) -> Db<()> {
     let next =
         db.0.lock()

@@ -15,7 +15,9 @@ fn rows(db: &Connection, sql: &str, args: impl rusqlite::Params) -> Result<Value
             let mut value = json!({});
             for (n, name) in names.iter().enumerate() {
                 value[name] = match row.get_ref(n)? {
-                    rusqlite::types::ValueRef::Text(s) if name == "data" => {
+                    rusqlite::types::ValueRef::Text(s)
+                        if matches!(name.as_str(), "data" | "labels") =>
+                    {
                         serde_json::from_slice(s).unwrap_or(Value::Null)
                     }
                     rusqlite::types::ValueRef::Text(s) => json!(String::from_utf8_lossy(s)),
@@ -215,15 +217,13 @@ const PROJECTS: &str = "SELECT repo,publish,enabled,seeded,error,
     (SELECT body FROM workflows WHERE repo=projects.repo ORDER BY version DESC LIMIT 1) AS graph,
     coalesce((SELECT max(revision) FROM scopes WHERE repo=projects.repo),1) AS revision,
     coalesce((SELECT excluded FROM scopes WHERE repo=projects.repo ORDER BY revision DESC LIMIT 1),'') AS excluded,
-    (SELECT json_object('test',test,'run',run,'updated',updated)
-      FROM environments WHERE repo=projects.repo AND ?1 IS NULL) AS environment,
     (SELECT computer FROM project_computers WHERE repo=projects.repo AND ?1 IS NULL) AS computer
     FROM projects LEFT JOIN policies USING(repo)
     WHERE ?1 IS NULL OR repo=?1 ORDER BY repo";
 const PROBLEMS: &str = "SELECT p.*,(SELECT kind FROM assignments WHERE run=r.id) AS assignment,
     r.number,i.label,i.step,i.workflow AS version,
-    coalesce(i.agent,(SELECT 'prepare' FROM preparations WHERE run=r.id)) AS agent,i.push,CASE WHEN EXISTS(SELECT 1 FROM asks WHERE run=r.id) OR EXISTS(SELECT 1 FROM preparations WHERE run=r.id)
-        OR (SELECT agent FROM step_info WHERE run_id=r.id) NOT IN ('command','dotnet') THEN NULL ELSE (SELECT setup FROM commands WHERE run=r.id) END AS setup,
+    i.type AS stepType,i.push,CASE WHEN EXISTS(SELECT 1 FROM asks WHERE run=r.id)
+        OR (SELECT type FROM step_info WHERE run_id=r.id) <>'command' THEN NULL ELSE (SELECT setup FROM commands WHERE run=r.id) END AS setup,
     EXISTS(SELECT 1 FROM automatic WHERE run=r.id) AS automatic,
     (SELECT state FROM effects WHERE run=r.id) AS delivery
     FROM problems p LEFT JOIN runs r ON r.id=p.run LEFT JOIN step_info i ON i.run_id=p.run
@@ -239,8 +239,9 @@ const RUNS: &str = "SELECT id,repo,number,title,sha,state,result,created,updated
     (SELECT step FROM assignments WHERE run=id) AS helper_step,
     (SELECT branch FROM merged WHERE run=id) AS merged,
     (SELECT label FROM step_info WHERE run_id=id) AS label,
-    coalesce((SELECT agent FROM step_info WHERE run_id=id),(SELECT 'prepare' FROM preparations WHERE run=id)) AS agent,
+    (SELECT type FROM step_info WHERE run_id=id) AS stepType,
     (SELECT push FROM step_info WHERE run_id=id) AS push,
+    (SELECT labels FROM step_info WHERE run_id=id) AS labels,
     (SELECT revision FROM run_scope WHERE run=id) AS scope,
     (SELECT workflow FROM bindings WHERE run=id) AS version,
     coalesce((SELECT parent FROM bindings WHERE run=id),
@@ -252,8 +253,8 @@ const RUNS: &str = "SELECT id,repo,number,title,sha,state,result,created,updated
     (SELECT answer FROM first_trials WHERE run=id AND accepted IS NULL) AS trialAnswer,
     (SELECT digest FROM first_trials WHERE run=id AND accepted IS NULL) AS trialKey,
     (SELECT publish FROM automatic WHERE run=id) AS canPublish,
-    CASE WHEN EXISTS(SELECT 1 FROM asks WHERE run=runs.id) OR EXISTS(SELECT 1 FROM preparations WHERE run=runs.id)
-        OR (SELECT agent FROM step_info WHERE run_id=runs.id) NOT IN ('command','dotnet') THEN NULL ELSE (SELECT setup FROM commands WHERE run=runs.id) END AS setup,
+    CASE WHEN EXISTS(SELECT 1 FROM asks WHERE run=runs.id)
+        OR (SELECT type FROM step_info WHERE run_id=runs.id) <>'command' THEN NULL ELSE (SELECT setup FROM commands WHERE run=runs.id) END AS setup,
     (SELECT state FROM effects WHERE run=id) AS delivery,
     EXISTS(SELECT 1 FROM automatic WHERE run=id) AS automatic
     FROM runs WHERE id IN (SELECT value FROM json_each(?2))

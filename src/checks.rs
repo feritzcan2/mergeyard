@@ -1,44 +1,27 @@
 use crate::{
-    review::{GITHUB, Issue, STORAGE, endpoint, request_json, setting},
+    review::{GITHUB, Issue, endpoint},
     store::{Job, Store},
     workflow::{Step, StepKind},
 };
 use reqwest::Client;
 use rusqlite::{OptionalExtension, params};
 use serde::{Deserialize, Serialize};
-use serde_json::{Value, json};
+use serde_json::Value;
 
 #[derive(Debug, Serialize, Deserialize, Clone)]
 #[serde(deny_unknown_fields)]
 pub struct Config {
     pub interval: u32,
     pub timeout: u32,
-    #[serde(default)]
-    pub account: u32,
-    #[serde(default)]
-    pub region: String,
 }
 impl Config {
     pub fn valid(&self, s: &Step) -> bool {
         self.interval > 0
             && self.interval <= self.timeout
             && self.timeout <= 10080
-            && match s.agent {
-                StepKind::Deployment => {
-                    !s.instructions.trim().is_empty() && s.instructions.len() <= 255
-                }
-                StepKind::Newrelic => {
-                    self.account > 0
-                        && self.account <= i32::MAX as u32
-                        && matches!(self.region.as_str(), "US" | "EU" | "JP")
-                        && s.instructions
-                            .trim()
-                            .to_ascii_uppercase()
-                            .starts_with("SELECT ")
-                        && !s.instructions.contains(';')
-                }
-                _ => false,
-            }
+            && s.kind == StepKind::Deployment
+            && !s.instructions.trim().is_empty()
+            && s.instructions.len() <= 255
     }
 }
 impl Store {
@@ -69,107 +52,62 @@ pub async fn evaluate(
     client: &Client,
     job: &Job,
     step: &Step,
-    c: &Config,
     sha: &str,
 ) -> Result<Option<(String, bool)>, Issue> {
     if sha.len() != 40 || !sha.bytes().all(|b| b.is_ascii_hexdigit()) {
         return Err(GITHUB);
     }
-    if step.agent == StepKind::Deployment {
-        let root = format!(
-            "{}/repos/{}/deployments",
-            endpoint("https://api.github.com"),
-            job.repo
-        );
-        let env = step.instructions.trim();
-        let list = crate::github::fetch(
-            client
-                .get(&root)
-                .query(&[("sha", sha), ("environment", env), ("per_page", "1")]),
+    let root = format!(
+        "{}/repos/{}/deployments",
+        endpoint("https://api.github.com"),
+        job.repo
+    );
+    let env = step.instructions.trim();
+    let list = crate::github::fetch(
+        client
+            .get(&root)
+            .query(&[("sha", sha), ("environment", env), ("per_page", "1")]),
+        &job.repo,
+        true,
+    )
+    .await?;
+    let Some(deployment) = list.as_array().ok_or(GITHUB)?.first() else {
+        return Ok(None);
+    };
+    if deployment["sha"] != sha || deployment["environment"] != env {
+        return Err(GITHUB);
+    }
+    let id = deployment["id"].as_u64().ok_or(GITHUB)?;
+    let mut latest = None;
+    for page in 1..=20 {
+        let statuses = crate::github::fetch(
+            client.get(format!("{root}/{id}/statuses?per_page=100&page={page}")),
             &job.repo,
             true,
         )
         .await?;
-        let Some(deployment) = list.as_array().ok_or(GITHUB)?.first() else {
-            return Ok(None);
-        };
-        if deployment["sha"] != sha || deployment["environment"] != env {
-            return Err(GITHUB);
-        }
-        let id = deployment["id"].as_u64().ok_or(GITHUB)?;
-        let mut latest = None;
-        for page in 1..=20 {
-            let statuses = crate::github::fetch(
-                client.get(format!("{root}/{id}/statuses?per_page=100&page={page}")),
-                &job.repo,
-                true,
-            )
-            .await?;
-            let rows = statuses.as_array().ok_or(GITHUB)?;
-            for row in rows {
-                let state = row["state"].as_str().ok_or(GITHUB)?;
-                if state == "success" {
-                    return Ok(Some((format!("Deployment to {env} succeeded."), true)));
-                }
-                if latest.is_none() {
-                    latest = Some(state.to_owned());
-                }
+        let rows = statuses.as_array().ok_or(GITHUB)?;
+        for row in rows {
+            let state = row["state"].as_str().ok_or(GITHUB)?;
+            if state == "success" {
+                return Ok(Some((format!("Deployment to {env} succeeded."), true)));
             }
-            if rows.len() < 100 {
-                return match latest.as_deref() {
-                    Some("failure" | "error") => {
-                        Ok(Some((format!("Deployment to {env} failed."), false)))
-                    }
-                    None | Some("inactive" | "pending" | "in_progress" | "queued") => Ok(None),
-                    _ => Err(GITHUB),
-                };
+            if latest.is_none() {
+                latest = Some(state.to_owned());
             }
         }
-        return Err((
-            "deployment",
-            "Could not read the entire deployment history.",
-        ));
+        if rows.len() < 100 {
+            return match latest.as_deref() {
+                Some("failure" | "error") => {
+                    Ok(Some((format!("Deployment to {env} failed."), false)))
+                }
+                None | Some("inactive" | "pending" | "in_progress" | "queued") => Ok(None),
+                _ => Err(GITHUB),
+            };
+        }
     }
-    let err = (
-        "newrelic",
-        "New Relic query failed. Check account, region, permissions and a single numeric result named result.",
-    );
-    let key = setting("MERGEYARD_NEW_RELIC_KEY")
-        .ok_or(("newrelic", "Add a New Relic user API key in Connections."))?;
-    let root = endpoint(match c.region.as_str() {
-        "EU" => "https://api.eu.newrelic.com",
-        "JP" => "https://api.jp.newrelic.com",
-        "US" => "https://api.newrelic.com",
-        _ => return Err(STORAGE),
-    });
-    let q = json!(step.instructions.replace("{{sha}}", sha));
-    let query = format!(
-        "{{ actor {{ account(id: {}) {{ nrql(query: {q}) {{ results }} }} }} }}",
-        c.account
-    );
-    let v = request_json(
-        client
-            .post(format!("{root}/graphql"))
-            .header("API-Key", key)
-            .json(&json!({"query":query})),
-        err,
-        true,
-    )
-    .await?;
-    if !v["errors"].is_null() {
-        return Err(err);
-    }
-    let [row] = v["data"]["actor"]["account"]["nrql"]["results"]
-        .as_array()
-        .ok_or(err)?
-        .as_slice()
-    else {
-        return Err(err);
-    };
-    let value = row.get("result").ok_or(err)?;
-    if value.is_null() {
-        return Ok(None);
-    }
-    let n = value.as_f64().ok_or(err)?;
-    Ok((n > 0.).then(|| (format!("New Relic result: {n}"), true)))
+    Err((
+        "deployment",
+        "Could not read the entire deployment history.",
+    ))
 }

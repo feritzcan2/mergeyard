@@ -1,3 +1,4 @@
+import { answerOf, type Labels } from "./steps";
 import "./run-chain.css";
 
 export type RunLink = {
@@ -11,6 +12,8 @@ export type RunLink = {
   sha: string | null;
   version: number | null;
   step: string | null;
+  stepType?: string | null;
+  labels?: Labels | null;
 };
 /** What a run works on. A negative number is the ID of a Slack request. */
 export const subject = (number: number) =>
@@ -48,7 +51,7 @@ export function Mark({ kind }: { kind: keyof typeof shapes }) {
     </span>
   );
 }
-type ChainRun = RunLink & {
+export type ChainRun = RunLink & {
   label: string | null;
   state: string;
   answer: number | null;
@@ -114,23 +117,41 @@ export function stateText(state: string) {
   return state === "Trial ready" ? "Needs your review" : state;
 }
 /** What a run answered. The first result of a step counts once it is accepted. */
-export function outcome(run: { answer: number | null; state: string }) {
-  if (run.answer !== null) return run.answer ? "Yes" : "No";
+export function outcome(run: {
+  answer: number | null;
+  state: string;
+  stepType?: string | null;
+  labels?: Labels | null;
+}) {
+  if (run.answer !== null) return answerOf(run, run.answer);
   return stateText(run.state);
 }
 
+/** What the channel's agent did for a Slack request before the first run. */
+export type First = {
+  request: number;
+  label: string;
+  state: string;
+  mark: keyof typeof shapes;
+  /** Without this it is the page that shows the chain. */
+  open?: () => void;
+};
 export function RunChain({
   runs,
   current,
   select,
+  first,
 }: {
   runs: ChainRun[];
-  current: ChainRun;
+  /** On the page of a request, its newest run. */
+  current?: ChainRun;
   select: (id: number) => void;
+  first?: First;
 }) {
-  if (!current.step || current.version === null) return null;
-  const { rows, cut } = chain(runs, current);
-  if (rows.length < 2 && !cut) return null;
+  const known = current?.step && current.version !== null;
+  if (!known && !first) return null;
+  const { rows, cut } = known ? chain(runs, current) : { rows: [], cut: false };
+  if (rows.length + (first ? 1 : 0) < 2 && !cut) return null;
   const total = new Map<string, number>();
   for (const { run } of rows)
     total.set(run.step!, (total.get(run.step!) ?? 0) + 1);
@@ -140,6 +161,20 @@ export function RunChain({
       <h4>Workflow chain</h4>
       {cut && <p className="rcNote">Earlier runs are no longer listed.</p>}
       <ol>
+        {first && (
+          <li>
+            <button
+              className="rcRow"
+              aria-current={first.open ? undefined : "true"}
+              onClick={first.open}
+            >
+              <Mark kind={first.mark} />
+              <b title={first.label}>{first.label}</b>
+              <span data-result={first.state}>{first.state}</span>
+              <small className="rcMeta">{subject(-first.request)}</small>
+            </button>
+          </li>
+        )}
         {rows.map(({ run, depth }) => {
           const attempt = (count.get(run.step!) ?? 0) + 1;
           count.set(run.step!, attempt);
@@ -155,12 +190,22 @@ export function RunChain({
               )}
               <button
                 className="rcRow"
-                aria-current={run.id === current.id ? "true" : undefined}
+                aria-current={
+                  run.id === current?.id && (!first || first.open)
+                    ? "true"
+                    : undefined
+                }
                 onClick={() => select(run.id)}
               >
                 <Mark kind={mark(run)} />
                 <b title={run.label ?? undefined}>{run.label || "Step"}</b>
-                <span data-result={result}>{result}</span>
+                <span
+                  data-result={
+                    run.answer === null ? result : run.answer ? "Yes" : "No"
+                  }
+                >
+                  {result}
+                </span>
                 <small className="rcMeta">
                   {run.branchRoot && "Parallel branch · "}
                   {run.joinedFork != null && "Join · "}

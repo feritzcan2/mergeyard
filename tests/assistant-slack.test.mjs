@@ -269,7 +269,7 @@ test("The channel agent gets the project’s code only where that is on, and wai
   assert.equal(request.messages[0].from, "Ada Lovelace");
 });
 
-test("Assistant fixes a stopped request and changes how tested changes are published", async (t) => {
+test("Assistant fixes a stopped request and changes how changes are published", async (t) => {
   const f = await workspace(t);
   const { mock, say, until, call, propose, apply, fields, ask, snap } = f;
   await call("slack/links", {
@@ -316,10 +316,7 @@ test("Assistant fixes a stopped request and changes how tested changes are publi
     }),
   );
   assert.deepEqual(fields(draft), {
-    "Draft PRs": [
-      "Wait for approval",
-      "Opened automatically after the tests pass",
-    ],
+    "Draft PRs": ["Wait for approval", "Opened automatically"],
     "Pushes to pull request branches": ["Not allowed", "Wait for approval"],
     "GitHub Actions files": ["Protected", "Agents may change them"],
   });

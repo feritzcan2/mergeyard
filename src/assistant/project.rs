@@ -43,10 +43,6 @@ pub enum Operation {
         #[serde(default, rename = "actionsFiles")]
         actions_files: Option<bool>,
     },
-    PrepareEnvironment {
-        #[serde(default)]
-        note: String,
-    },
     StepTrial {
         #[serde(default)]
         number: u32,
@@ -198,7 +194,7 @@ fn switch(
     let mut reasons = Vec::new();
     let opens = |auto: bool| {
         if auto {
-            "Opened automatically after the tests pass"
+            "Opened automatically"
         } else {
             "Wait for approval"
         }
@@ -207,21 +203,21 @@ fn switch(
     if let Some(next) = auto_publish.filter(|next| *next != now) {
         change("Draft PRs", opens(now), opens(next));
         if next {
-            reasons.push("Draft PRs open without your approval. Each change must still pass the workflow’s tests. A new branch can start repository CI with access to secrets.");
+            reasons.push("Draft PRs open without your approval, also when the workflow has no test step. A new branch can start repository CI with access to secrets.");
         }
     }
     let pushes = |mode: PushMode| match mode {
         PushMode::Off => "Not allowed",
         PushMode::Ask => "Wait for approval",
-        PushMode::Auto => "Pushed automatically after the tests pass",
+        PushMode::Auto => "Pushed automatically",
     };
     let now = projects::push_mode(tx, repo)?;
     if let Some(next) = branch_push.filter(|next| *next != now) {
         change("Pushes to pull request branches", pushes(now), pushes(next));
         match next {
             PushMode::Off => (),
-            PushMode::Ask => reasons.push("Tested changes can be pushed to a pull request’s own branch after your approval. One pull request receives at most 3 fixes."),
-            PushMode::Auto => reasons.push("Tested changes are pushed to a pull request’s own branch without your approval. Each push can start repository CI with access to secrets. One pull request receives at most 3 fixes."),
+            PushMode::Ask => reasons.push("Changes can be pushed to a pull request’s own branch after your approval. One pull request receives at most 3 fixes."),
+            PushMode::Auto => reasons.push("Changes are pushed to a pull request’s own branch without your approval, also when the workflow has no test step. Each push can start repository CI with access to secrets. One pull request receives at most 3 fixes."),
         }
     }
     let files = |allowed: bool| {
@@ -242,7 +238,7 @@ fn switch(
     }
     let changed = !impact.fields.is_empty();
     if !reasons.is_empty() {
-        impact.separate("Expands what may happen to tested code changes.");
+        impact.separate("Expands what may happen to code changes.");
         impact
             .warnings
             .extend(reasons.into_iter().map(str::to_owned));
@@ -470,21 +466,6 @@ impl Operation {
                     impact.warnings.push(detail);
                 }
                 Some(version + 1)
-            }
-            Self::PrepareEnvironment { note } => {
-                impact.separate("Runs Claude Code on the project's computer.");
-                let version = tx
-                    .query_row(
-                        "SELECT version FROM environments WHERE repo=?",
-                        [repo],
-                        |r| r.get::<_, i64>(0),
-                    )
-                    .optional()?
-                    .unwrap_or(0);
-                impact.dependencies.push(format!("environment/{version}"));
-                impact.warnings.push("Claude Code builds and tests the default branch on the project's computer, with that user's account and Claude sign-in, and saves the test script that worked. Your repository stays unchanged.".into());
-                let id = Store::prepare_in(tx, repo, note)?;
-                return Ok((format!("run:{id}"), None));
             }
             Self::StepTrial { number, step } => {
                 impact.separate("Runs a workflow step on a pull request.");

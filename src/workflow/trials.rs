@@ -13,9 +13,10 @@ use serde::Deserialize;
 use serde_json::{Value, json};
 
 pub(crate) fn digest(tx: &Transaction<'_>, repo: &str, s: &Step, flow: &Flow) -> Result<String> {
-    // Names, graph placement and outgoing edges do not change the calculation.
+    // Names, answer labels, graph placement and outgoing edges do not change the calculation.
     let mut definition = s.clone();
     definition.name.clear();
+    definition.labels = None;
     definition.yes = None;
     definition.no = None;
     definition.retry = None;
@@ -25,7 +26,7 @@ pub(crate) fn digest(tx: &Transaction<'_>, repo: &str, s: &Step, flow: &Flow) ->
         identity.name.clear();
         identity.version = 0;
     }
-    let scope = if s.agent == StepKind::Write {
+    let scope = if s.kind == StepKind::Write {
         tx.query_row("SELECT paths FROM draft_policy WHERE repo=?", [repo], |r| {
             r.get::<_, Option<String>>(0)
         })
@@ -34,15 +35,21 @@ pub(crate) fn digest(tx: &Transaction<'_>, repo: &str, s: &Step, flow: &Flow) ->
     } else {
         None
     };
-    let publishing = (s.agent == StepKind::Notify || s.publish)
+    let publishing = (s.kind == StepKind::Notify || s.publish)
         && tx.query_row("SELECT publish FROM projects WHERE repo=?", [repo], |r| {
             r.get::<_, bool>(0)
         })?;
     let prompt =
-        matches!(s.agent, StepKind::Read | StepKind::Write).then(|| super::prompt::version(s));
+        matches!(s.kind, StepKind::Read | StepKind::Write).then(|| super::prompt::version(s));
     // Keep existing proofs for steps whose input contract did not change.
+    let mut definition = json!(definition);
+    // Steps had these fields when the first proofs were made.
+    let fields = definition.as_object_mut().unwrap();
+    let kind = fields.remove("type").unwrap();
+    fields.insert("agent".into(), kind);
+    fields.insert("project".into(), json!(""));
     let mut settings = json!([definition, scope, publishing, prompt]);
-    if s.agent == StepKind::Write && crate::projects::allows_automation(tx, repo)? {
+    if s.kind == StepKind::Write && crate::projects::allows_automation(tx, repo)? {
         settings.as_array_mut().unwrap().push(json!("automation"));
     }
     // A step for Slack requests reads a definition instead of a pull request.
@@ -60,10 +67,10 @@ pub(crate) fn digest(tx: &Transaction<'_>, repo: &str, s: &Step, flow: &Flow) ->
 // be enabled later without editing the graph, so check the live permission
 // again for each bound run. This grant never creates a reusable trial digest.
 pub(crate) fn requires_trial(step: &Step, reviewed: bool, publishing: bool) -> bool {
-    match step.agent {
+    match step.kind {
         StepKind::Read => !reviewed || (step.publish && publishing),
-        StepKind::Condition | StepKind::Deployment | StepKind::Newrelic => !reviewed,
-        StepKind::Write | StepKind::Dotnet | StepKind::Command | StepKind::Notify => true,
+        StepKind::Condition | StepKind::Deployment => !reviewed,
+        StepKind::Write | StepKind::Command | StepKind::Notify => true,
         // Human decisions already have a gate. Timers and forks have no decision.
         StepKind::Approval
         | StepKind::Proposal
@@ -115,7 +122,7 @@ pub(crate) fn release(tx: &Transaction<'_>, job: &Job, answer: bool) -> Result<(
 pub(crate) fn hold(tx: &Transaction<'_>, job: &Job, answer: bool) -> Result<bool> {
     tx.execute("DELETE FROM first_trials AS f WHERE run=? AND accepted IS NULL
       AND EXISTS(SELECT 1 FROM first_trials a WHERE a.repo=f.repo AND a.digest=f.digest AND a.accepted IS NOT NULL)
-      AND EXISTS(SELECT 1 FROM step_info WHERE run_id=f.run AND agent<>'notify')",
+      AND EXISTS(SELECT 1 FROM step_info WHERE run_id=f.run AND type<>'notify')",
        [job.id])?;
     Ok(tx.execute(
         "UPDATE first_trials SET answer=? WHERE run=? AND accepted IS NULL",
@@ -159,7 +166,7 @@ pub(super) fn promote(tx: &Transaction<'_>, job: &Job, device: &str, pr: &Value)
             }
         }
     }
-    let sending = step.agent == StepKind::Notify
+    let sending = step.kind == StepKind::Notify
         && tx.query_row(
             "SELECT publish FROM projects WHERE repo=?",
             [&job.repo],
@@ -189,7 +196,7 @@ pub(super) fn promote(tx: &Transaction<'_>, job: &Job, device: &str, pr: &Value)
     )?;
     // Labels and titles can change without a new head. The administrator
     // accepts the rule; the live PR selects the path once the run resumes.
-    if sending || step.agent == StepKind::Condition {
+    if sending || step.kind == StepKind::Condition {
         tx.execute(
             "UPDATE runs SET state='Queued',result=? WHERE id=?",
             params![

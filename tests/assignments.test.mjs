@@ -46,7 +46,6 @@ test("P06 — pinned helper, immediate idempotent entry, cancellation and standa
   t.after(() => mock.close());
   let api = await server(t, {
     MERGEYARD_FIXTURE_URL: "http://127.0.0.1:" + mock.address().port,
-    MERGEYARD_NEW_RELIC_KEY: "key",
   });
   let cookie = (await api.post("/api/v1/pair", { code: api.code })).headers
     .get("set-cookie")
@@ -73,7 +72,7 @@ test("P06 — pinned helper, immediate idempotent entry, cancellation and standa
       version,
       flow: {
         entry: "q",
-        steps: [{ id: "q", agent: "command", name: "QA", instructions }],
+        steps: [{ id: "q", type: "command", name: "QA", instructions }],
       },
     });
   await save(0, "test old");

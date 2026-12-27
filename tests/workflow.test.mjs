@@ -69,7 +69,7 @@ test("P01/P02 — user-defined routes, pinned run and explicit answers", async (
   });
   const api = await server(t, {
     MERGEYARD_FIXTURE_URL: "http://127.0.0.1:" + mock.address().port,
-    MERGEYARD_NEW_RELIC_KEY: "Sensitive-input-key",
+    MERGEYARD_SLACK_APP_TOKEN: "Sensitive-input-key",
   });
   const cookie = (await api.post("/api/v1/pair", { code: api.code })).headers
     .get("set-cookie")
@@ -97,21 +97,21 @@ test("P01/P02 — user-defined routes, pinned run and explicit answers", async (
     id: "a",
     name: "Safety",
     actor,
-    agent: "read",
+    type: "read",
     instructions: "first question",
     yes: "b",
     no: "c",
   };
-  const b = { id: "b", name: "Inspect docs", actor, agent: "read" };
-  const c = { id: "c", name: "Inspect logging", actor, agent: "read" };
+  const b = { id: "b", name: "Inspect docs", actor, type: "read" };
+  const c = { id: "c", name: "Inspect logging", actor, type: "read" };
   const edit = (version, steps, entry = "a", status = 204) =>
     send("workflows", { version, flow: { entry, steps } }, status);
-  const proposal = { id: "b", name: "Draft PR", agent: "proposal" };
+  const proposal = { id: "b", name: "Draft PR", type: "proposal" };
   await edit(0, [proposal], "b", 400);
-  await edit(0, [a, proposal, c], "a", 400);
+  await edit(0, [a, { ...proposal, yes: "c" }, c], "a", 400);
   await edit(
     0,
-    [{ ...a, agent: "command", no: "b", yes: "c" }, proposal, c],
+    [{ ...a, type: "command", no: "b", yes: "c" }, proposal, c],
     "a",
     400,
   );
@@ -175,10 +175,19 @@ test("P01/P02 — user-defined routes, pinned run and explicit answers", async (
   assert.equal(s.runs.length, 5);
   await edit(
     2,
-    [{ id: "start", name: "Tests first", agent: "dotnet", no: "b" }, b],
+    [
+      {
+        id: "start",
+        name: "Tests first",
+        type: "command",
+        instructions: "npm test",
+        no: "b",
+      },
+      b,
+    ],
     "start",
   );
-  api.computer.shell = () => ({ code: 1, out: "dotnet is not installed" });
+  api.computer.shell = () => ({ code: 1, out: "npm is not installed" });
   head = "three";
   s = await wait(
     (s) => s.runs[0].step === "start" && s.runs[0].state === "Blocked",
@@ -189,7 +198,7 @@ test("P01/P02 — user-defined routes, pinned run and explicit answers", async (
   const approval = {
     id: "confirm",
     name: "Ready?",
-    agent: "approval",
+    type: "approval",
     instructions: "Continue?",
     yes: "b",
   };

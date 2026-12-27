@@ -104,7 +104,7 @@ export function WorkflowTemplates({
     if (!source) continue;
     const role = roles.get(source.role) ?? { steps: [], writes: false };
     role.steps.push(step.name);
-    role.writes ||= source.agent === "write";
+    role.writes ||= source.type === "write";
     roles.set(source.role, role);
   }
   const writes = [...roles.values()].some((r) => r.writes);
@@ -191,8 +191,6 @@ export function WorkflowTemplates({
         </p>
       )}
       <small>
-        {picked.steps.some((s) => s.instructions === "@check") &&
-          "Run checks uses the project’s saved check. Prepare it under Tools and tests in Projects. "}
         Saving starts nothing. Automation stays off until you turn it on. Ask
         Assistant to change any step later.
       </small>

@@ -120,7 +120,7 @@ test("Updates · viewer cannot inspect assignments, another project, credentials
     "begin; insert into runs(id,repo,number,request,state,result) values(211,'org/b',1,'other','Done','private-other');" +
       "insert into assignments values(210,'helper','private-question',null,null,'private-context');" +
       "insert into problems(repo,code,run,detail) values('org/a','test',210,'private-assignment'),('org/a','mismatch',211,'private-project');" +
-      'insert into workflows values(\'org/a\',1,\'{"steps":[{"id":"ask","agent":"approval","name":"Gate"}]}\');' +
+      'insert into workflows values(\'org/a\',1,\'{"steps":[{"id":"ask","type":"approval","name":"Gate"}]}\');' +
       "insert into bindings values(209,1,null,'ask',null);" +
       "update runs set result='private-approval' where id=209;" +
       "insert into first_trials(run,repo,digest) values(209,'org/a','private-secret');" +
@@ -206,7 +206,10 @@ test("Updates · sparse collections include deletion, device invitation, setting
     "insert into agents values('a','Check',1,'{}'); insert into profiles values('List',1,'{}');",
   );
   await expect("agents", "profiles");
-  await post("connections", { key: "MERGEYARD_NEW_RELIC_KEY", value: "stub" });
+  await post("connections", {
+    key: "MERGEYARD_SLACK_APP_TOKEN",
+    value: "stub",
+  });
   await expect("connections", "connectionChecks", "githubApp");
   sql(
     "insert into contacts(repo,account,login,team,member) values('org/a',1,'test','t','user');" +

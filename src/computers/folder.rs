@@ -24,7 +24,6 @@ use tokio::{
 
 const MAX_BYTES: usize = 8 * 1024 * 1024;
 const MAX_LINE: usize = 8 * 1024 * 1024;
-const MAX_SCRIPT: u64 = 64 * 1024;
 const TAIL: usize = 64 * 1024;
 /// The exit status of a change or file that cannot be accepted as it is.
 pub const REFUSED: i32 = 3;
@@ -103,11 +102,11 @@ pub async fn run(op: Op, body: Vec<u8>, line: Line<'_>) -> Result<Reply, String>
             key,
             repo,
             commit,
-            test,
+            token,
             collect,
         } => {
             let job = folder(&key)?;
-            match open(&job, &repo, &commit, &body, &test, collect).await {
+            match open(&job, &repo, &commit, token.as_deref(), &body, collect).await {
                 Ok(()) => Ok(Reply::default()),
                 Err(reason) => Ok(Reply {
                     code: REFUSED,
@@ -128,7 +127,6 @@ pub async fn run(op: Op, body: Vec<u8>, line: Line<'_>) -> Result<Reply, String>
             },
             Err(out) => Reply { code: REFUSED, out },
         }),
-        Op::Script { key } => Ok(script(&folder(&key)?)),
         Op::Close { key } => {
             let job = folder(&key)?;
             forget(&job).await;
@@ -477,25 +475,6 @@ async fn claude(job: &Path, turn: super::Turn, line: Line<'_>) -> Result<Reply, 
     follow(run, turn.prompt.as_bytes(), turn.seconds, line).await
 }
 
-fn script(job: &Path) -> Reply {
-    let refused = |out: &str| Reply {
-        code: REFUSED,
-        out: out.into(),
-    };
-    let path = job.join("environment/test.sh");
-    if path.metadata().is_ok_and(|m| m.len() > MAX_SCRIPT) {
-        return refused("test.sh is larger than 64 KiB.");
-    }
-    match fs::read(&path).map(String::from_utf8) {
-        Ok(Ok(text)) => Reply {
-            code: 0,
-            out: text.trim().to_owned(),
-        },
-        Ok(Err(_)) => refused("test.sh is not UTF-8 text."),
-        Err(_) => Reply::default(),
-    }
-}
-
 async fn git(job: &Path, index: Option<&Path>, args: &[&str], input: &[u8]) -> GitResult {
     let mut child = command("git", job)
         .await
@@ -546,8 +525,21 @@ fn text(bytes: Vec<u8>) -> String {
     String::from_utf8_lossy(&bytes).trim().to_owned()
 }
 
+/// Answers Git's question for a GitHub sign-in with the token of the job. The
+/// empty value sets the sign-ins of this computer aside. Other hosts get nothing.
+const SIGN_IN: [&str; 4] = [
+    "-c",
+    "credential.https://github.com.helper=",
+    "-c",
+    r#"credential.https://github.com.helper=!f() { test "$1" = get || exit 0; echo username=x-access-token; echo "password=$MERGEYARD_JOB_TOKEN"; }; f"#,
+];
+
 /// Git with the user's own settings and GitHub access, but never a question.
 async fn user_git(job: &Path, args: &[&str]) -> Result<Reply, String> {
+    git_as(job, None, args).await
+}
+/// The same, but a token replaces the user's own access to GitHub.
+async fn git_as(job: &Path, token: Option<&str>, args: &[&str]) -> Result<Reply, String> {
     let mut run = command("git", job).await;
     run.current_dir(job)
         .args([
@@ -558,18 +550,28 @@ async fn user_git(job: &Path, args: &[&str]) -> Result<Reply, String> {
             "-c",
             "maintenance.autoDetach=false",
         ])
+        .args(token.map_or(&[][..], |_| &SIGN_IN[..]))
         .args(args)
         .env("GIT_TERMINAL_PROMPT", "0")
         .env("GIT_ASKPASS", "/usr/bin/false")
         .env("SSH_ASKPASS_REQUIRE", "never")
         .env("GIT_SSH_COMMAND", "ssh -o BatchMode=yes")
         .env("GIT_LFS_SKIP_SMUDGE", "1");
+    // Other users of this computer can read arguments, but not this.
+    if let Some(token) = token {
+        run.env("MERGEYARD_JOB_TOKEN", token);
+    }
     follow(run, b"", 1800, &mut |_| Ok(())).await
 }
 /// Gets the commit into the project's one copy on this computer, and from there
 /// into a repository of the job. Objects are linked, so this is quick and small.
 /// A worktree would share branches, stashes and settings between running jobs.
-async fn checkout(job: &Path, repo: &str, commit: &str) -> Result<(), String> {
+async fn checkout(
+    job: &Path,
+    repo: &str,
+    commit: &str,
+    mut token: Option<&str>,
+) -> Result<(), String> {
     if !crate::projects::valid_repo(repo)
         || commit.len() != 40
         || !commit.bytes().all(|b| b.is_ascii_hexdigit())
@@ -594,31 +596,32 @@ async fn checkout(job: &Path, repo: &str, commit: &str) -> Result<(), String> {
     }
     let object = format!("{commit}^{{commit}}");
     let known = ["--git-dir", cache, "cat-file", "-e", &object];
-    let fetched = user_git(
-        job,
-        &[
-            "--git-dir",
-            cache,
-            "fetch",
-            "-q",
-            "--prune",
-            "--no-tags",
-            &url,
-            "+refs/heads/*:refs/heads/*",
-        ],
-    )
-    .await?;
+    let branches = [
+        "--git-dir",
+        cache,
+        "fetch",
+        "-q",
+        "--prune",
+        "--no-tags",
+        &url,
+        "+refs/heads/*:refs/heads/*",
+    ];
+    let mut fetched = git_as(job, token, &branches).await?;
+    // The person's own access may reach what the token does not.
+    if fetched.code != 0 && token.take().is_some() {
+        fetched = user_git(job, &branches).await?;
+    }
     // A merged or replaced commit is no longer on a branch.
     if fetched.code == 0 && user_git(job, &known).await?.code != 0 {
         let args = ["--git-dir", cache, "fetch", "-q", "--no-tags", &url, commit];
-        user_git(job, &args).await?;
+        git_as(job, token, &args).await?;
     }
     if user_git(job, &known).await?.code != 0 {
         if fetched.code == 0 {
             return Err(format!("GitHub no longer has commit {commit}."));
         }
         return Err(format!(
-            "Git on this computer cannot read {repo}. Run “gh auth login” there with an account that has access, or check its network. {}",
+            "Git on this computer cannot read {repo}. Give MergeYard access under Integrations → GitHub, run “gh auth login” there with an account that has access, or check its network. {}",
             fetched.out.trim()
         ));
     }
@@ -660,24 +663,21 @@ async fn open(
     job: &Path,
     repo: &str,
     commit: &str,
+    token: Option<&str>,
     changes: &[u8],
-    test: &str,
     collect: bool,
 ) -> Result<(), String> {
     let failed = |_| "Cannot create the job folder. Check the free disk space.".to_owned();
     if job.exists() {
         return Err("The job folder already exists.".into());
     }
-    for name in ["source", "tmp", "environment"] {
+    for name in ["source", "tmp"] {
         private(&job.join(name)).map_err(failed)?;
     }
     if commit.is_empty() {
         return Ok(());
     }
-    if !test.is_empty() {
-        fs::write(job.join("environment/test.sh"), format!("{test}\n")).map_err(failed)?;
-    }
-    checkout(job, repo, commit).await?;
+    checkout(job, repo, commit, token).await?;
     let edits: Vec<Edit> = if changes.is_empty() {
         Vec::new()
     } else {
@@ -942,4 +942,35 @@ async fn collect(job: &Path) -> Result<Vec<FileEdit>, String> {
         });
     }
     Ok(files)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn the_token_of_a_job_signs_in_to_github_and_nowhere_else() {
+        let ask = |host: &str| {
+            let mut git = std::process::Command::new("git")
+                // Stands for the sign-in of the person who owns the computer.
+                .args(["-c", "credential.helper=!echo password=own; :"])
+                .args(SIGN_IN)
+                .args(["credential", "fill"])
+                .env("MERGEYARD_JOB_TOKEN", "job")
+                .env("GIT_CONFIG_NOSYSTEM", "1")
+                .env("GIT_CONFIG_GLOBAL", "/dev/null")
+                .env("GIT_TERMINAL_PROMPT", "0")
+                .env("GIT_ASKPASS", "/usr/bin/false")
+                .stdin(Stdio::piped())
+                .stdout(Stdio::piped())
+                .stderr(Stdio::null())
+                .spawn()
+                .unwrap();
+            let wanted = format!("protocol=https\nhost={host}\nusername=me\n\n");
+            std::io::Write::write_all(&mut git.stdin.take().unwrap(), wanted.as_bytes()).unwrap();
+            String::from_utf8(git.wait_with_output().unwrap().stdout).unwrap()
+        };
+        assert!(ask("github.com").contains("password=job\n"));
+        assert!(ask("example.invalid").contains("password=own\n"));
+    }
 }

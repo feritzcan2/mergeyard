@@ -211,7 +211,7 @@ pub struct DraftPolicy {
     #[serde(default)]
     pub(crate) branch_push: Option<PushMode>,
 }
-/// May tested changes go to the pull request's own branch?
+/// May changes go to the pull request's own branch?
 #[derive(Clone, Copy, Deserialize, serde::Serialize, PartialEq)]
 #[serde(rename_all = "lowercase")]
 pub enum PushMode {
@@ -242,7 +242,7 @@ fn code_setting(db: &rusqlite::Connection, repo: &str, column: &str) -> rusqlite
 pub(crate) fn allows_automation(db: &rusqlite::Connection, repo: &str) -> rusqlite::Result<bool> {
     code_setting(db, repo, "automation")
 }
-/// May a tested change open its draft PR without an administrator?
+/// May a change open its draft PR without an administrator?
 pub(crate) fn publishes_drafts(db: &rusqlite::Connection, repo: &str) -> rusqlite::Result<bool> {
     code_setting(db, repo, "auto_publish")
 }

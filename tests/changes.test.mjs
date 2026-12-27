@@ -41,7 +41,7 @@ test("P21D · effect preview, version guard, atomic update, undo and device bind
   const id = await addAgent(api, cookie, ["src/"]);
   const step = {
     id: "check",
-    agent: "read",
+    type: "read",
     actor: id,
     name: "Review",
     instructions: "First task",

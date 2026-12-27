@@ -18,7 +18,7 @@ const workflow = {
       {
         id: "check",
         name: "API changes",
-        agent: "read",
+        type: "read",
         actor: "Backend",
         instructions: "Check compatibility.",
       },
@@ -32,7 +32,7 @@ const add = {
   step: {
     id: "review",
     name: "Owner approval",
-    agent: "approval",
+    type: "approval",
     instructions: "Approved?",
   },
 };
@@ -253,7 +253,7 @@ test("P24C · preserve the selected step across a new Agent and do not replace a
       entry: "one",
       steps: [
         {
-          agent: "read",
+          type: "read",
           id: "one",
           name: "One",
           actor: old,
@@ -261,7 +261,7 @@ test("P24C · preserve the selected step across a new Agent and do not replace a
           yes: "two",
         },
         {
-          agent: "read",
+          type: "read",
           id: "two",
           name: "Two",
           actor: old,
@@ -310,7 +310,7 @@ test("P25 · a saved step and the complete workflow resolve in dependency order"
     mode: "create",
     name: "Reusable",
     fields: {
-      agent: "read",
+      type: "read",
       actor: "Backend",
       instructions: "Check API stability.",
     },
@@ -508,13 +508,16 @@ test("P25 · a shared command, linked command step, job and publication require 
     kind: "savedStep",
     mode: "create",
     name: "Build",
-    fields: { agent: "command", instructions: "true" },
+    fields: { type: "command", instructions: "true" },
   };
   const graph = {
     kind: "workflow",
     flow: { entry: "build", steps: [{ id: "build", saved: "Build" }] },
   };
-  const job = { kind: "project", operation: { type: "prepareEnvironment" } };
+  const job = {
+    kind: "project",
+    operation: { type: "assignment", number: 19, question: "Is it safe?" },
+  };
   const api = await prepare(t, [publish, graph, job, saved, agent]);
   const { preview } = await api.ask(repo, message);
   assert.equal(preview.total, 5);

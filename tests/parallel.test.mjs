@@ -7,14 +7,14 @@ import { firstTrial } from "./first-fixture.mjs";
 
 const fork = (id, branches, join) => ({
   id,
-  agent: "parallel",
+  type: "parallel",
   name: id,
   branches,
   join,
 });
 const human = (id, fields = {}) => ({
   id,
-  agent: "approval",
+  type: "approval",
   name: id,
   instructions: "Proceed?",
   ...fields,
@@ -30,7 +30,7 @@ const task = (call) => /review:(\w+)/.exec(call.system)[1];
 const read = (actor, id, fields = {}) => ({
   id,
   name: id,
-  agent: "read",
+  type: "read",
   actor,
   instructions: "review:" + id,
   ...fields,
@@ -45,7 +45,7 @@ const reviews = (actor) =>
     {
       id: "risk",
       name: "Escalate risk",
-      agent: "condition",
+      type: "condition",
       condition: {
         mode: "all",
         rules: [
@@ -221,7 +221,7 @@ test("P25 · a blocked tip can instead cancel its whole nested group", async (t)
     fork("inner", ["gate", "timer"], "inside"),
     human("gate", { yes: "broken" }),
     read(api.actor, "broken"),
-    { id: "timer", name: "Timer", agent: "wait", delayMinutes: 5 },
+    { id: "timer", name: "Timer", type: "wait", delayMinutes: 5 },
     human("inside"),
     human("sibling"),
     human("final"),
@@ -275,7 +275,7 @@ for (const action of [
         fork("outer", ["inner", "gate"], "final"),
         fork("inner", ["timer", ...reads.map((s) => s.id)], "inside"),
         ...reads,
-        { id: "timer", name: "Timer", agent: "wait", delayMinutes: 5 },
+        { id: "timer", name: "Timer", type: "wait", delayMinutes: 5 },
         human("inside"),
         human("gate"),
         human("final"),
@@ -380,7 +380,7 @@ for (const conflict of [false, true]) {
         all: false,
         paths: ["src/"],
       });
-      const write = (id, path) => read(actor, id, { agent: "write", path });
+      const write = (id, path) => read(actor, id, { type: "write", path });
       const flow = (path) =>
         graph(
           { ...write("prefix", "src/a.rs"), yes: "outer" },
@@ -647,10 +647,10 @@ test("P25 · reject ambiguous parallel graphs, unsafe effects and evidence unava
       retry: { target: "start", limit: 1 },
     }),
     graph(start, read(api.actor, "a", { publish: true }), b, join),
-    graph(start, { ...a, agent: "notify" }, b, join),
+    graph(start, { ...a, type: "notify" }, b, join),
     graph(start, a, b, {
       ...join,
-      agent: "proposal",
+      type: "proposal",
       actor: null,
       inputs: [],
       instructions: "",

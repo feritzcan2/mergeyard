@@ -45,7 +45,7 @@ function arrange(api) {
     name,
     actor,
     instructions,
-    agent: path ? "write" : "read",
+    type: path ? "write" : "read",
     path,
     yes: tasks[i + 1]?.[0],
     inputs: i ? ["security"] : [],
@@ -327,7 +327,7 @@ async function verify(t, webview) {
     tasks.map((v, i) => (i === 1 ? change : v[2])),
   );
   assert.deepEqual(
-    steps.map((s) => s.agent),
+    steps.map((s) => s.type),
     ["read", "read", "write", "write"],
   );
   assert.deepEqual(

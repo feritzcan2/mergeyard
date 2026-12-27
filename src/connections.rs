@@ -6,11 +6,7 @@ use std::env;
 
 pub mod check;
 
-const FIELDS: [(&str, &str); 5] = [
-    (
-        "MERGEYARD_NEW_RELIC_KEY",
-        "New Relic · Dedicated read-only user API key",
-    ),
+const FIELDS: [(&str, &str); 4] = [
     ("MERGEYARD_SLACK_APP_TOKEN", "Slack · Socket Mode app token"),
     ("MERGEYARD_SLACK_BOT_TOKEN", "Slack · Bot token"),
     ("MERGEYARD_GITHUB_TOKEN", "GitHub · Read-only token"),
@@ -35,7 +31,6 @@ pub fn secrets() -> Vec<String> {
     FIELDS
         .iter()
         .map(|(key, _)| *key)
-        .chain(["MERGEYARD_NUGET_TOKEN"])
         .filter_map(setting)
         .chain(crate::github::secrets())
         .filter(|v| !v.is_empty())

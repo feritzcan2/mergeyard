@@ -222,10 +222,10 @@ const hash = (s) => createHash("sha256").update(s).digest("hex");
 const flow = {
   entry: "r",
   steps: [
-    { id: "r", name: "Review", agent: "command", instructions: "x", no: "w" },
-    { id: "w", name: "Fix", agent: "write", instructions: "Fix", yes: "t" },
-    { id: "t", name: "Test", agent: "command", instructions: "t", yes: "p" },
-    { id: "p", name: "Deliver", agent: "proposal", pushToBranch: true },
+    { id: "r", name: "Review", type: "command", instructions: "x", no: "w" },
+    { id: "w", name: "Fix", type: "write", instructions: "Fix", yes: "t" },
+    { id: "t", name: "Test", type: "command", instructions: "t", yes: "p" },
+    { id: "p", name: "Deliver", type: "proposal", pushToBranch: true },
   ],
 };
 /** A tested change that waits to be pushed. */
@@ -242,7 +242,7 @@ const change = (repo, path = "Index.cs") => {
     INSERT INTO push_policy VALUES('${repo}',2);
     INSERT INTO policies(repo,enabled,seeded) VALUES('${repo}',1,1);
     INSERT INTO runs(id,repo,number,request,sha,state,result) VALUES
-      (4,'${repo}',7,'deliver','${sha}','Awaiting approval','Tests passed. Waiting');
+      (4,'${repo}',7,'deliver','${sha}','Awaiting approval','The project setting publishes it');
     INSERT INTO automatic VALUES(4,'base',1,0);
     INSERT INTO drafts VALUES(4,'${draft}');
     INSERT INTO bindings(run,workflow,parent,step) VALUES(4,1,NULL,'p');

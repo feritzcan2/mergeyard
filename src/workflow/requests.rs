@@ -12,15 +12,15 @@ use crate::{
 };
 use rusqlite::{Connection, OptionalExtension, Transaction, params};
 use serde_json::{Value, json};
-use std::time::Duration;
+use std::{collections::BTreeSet, time::Duration};
 
 /// The question of the approval that every linked channel has.
 pub(crate) const QUESTION: &str = "Approve this definition?";
 
 fn plain(id: &str, gate: &str) -> [Step; 2] {
     [
-        json!({"id":id,"name":"Define","agent":"define","yes":gate,"no":null}),
-        json!({"id":gate,"name":"Approve","agent":"approval","instructions":QUESTION,"yes":null,"no":null}),
+        json!({"id":id,"name":"Define","type":"define","yes":gate,"no":null}),
+        json!({"id":gate,"name":"Approve","type":"approval","instructions":QUESTION,"yes":null,"no":null}),
     ]
     .map(|step| serde_json::from_value(step).unwrap())
 }
@@ -96,15 +96,15 @@ impl Flow {
     pub(crate) fn request_gate(&self) -> Option<&Step> {
         let define = self.find(&self.slack)?;
         self.find(define.yes.as_deref()?)
-            .filter(|s| s.agent == StepKind::Approval)
+            .filter(|s| s.kind == StepKind::Approval)
     }
     /// Slack settles this step, so no run has a result for it.
     pub(super) fn settled_in_slack(&self, id: &str) -> bool {
-        self.find(id).is_some_and(|s| s.agent == StepKind::Define)
+        self.find(id).is_some_and(|s| s.kind == StepKind::Define)
             || self.request_gate().is_some_and(|gate| gate.id == id)
     }
     pub(super) fn validate_requests(&self) -> Result<(), Problem> {
-        let define = self.steps.iter().find(|s| s.agent == StepKind::Define);
+        let define = self.steps.iter().find(|s| s.kind == StepKind::Define);
         if self.slack.is_empty() {
             return match define {
                 None => Ok(()),
@@ -120,7 +120,7 @@ impl Flow {
         if self
             .steps
             .iter()
-            .any(|s| s.agent == StepKind::Define && s.id != define.id)
+            .any(|s| s.kind == StepKind::Define && s.id != define.id)
         {
             return Err(Problem::invalid(
                 "Use one define step. It serves all Slack channels of the project.",
@@ -162,7 +162,7 @@ impl Flow {
                     step.name
                 )));
             }
-            if step.agent != StepKind::Write {
+            if step.kind != StepKind::Write {
                 continue;
             }
             if let Some(first) = start.replace(step)
@@ -186,7 +186,7 @@ impl Flow {
         let path = self.reachable([step], None);
         self.steps
             .iter()
-            .find(|s| s.agent == StepKind::Write && path.contains(s.id.as_str()))
+            .find(|s| s.kind == StepKind::Write && path.contains(s.id.as_str()))
             .map(|s| s.start.as_str())
             .filter(|s| !s.is_empty() && *s != super::TARGET)
     }
@@ -273,12 +273,30 @@ pub(crate) fn restart(tx: &Transaction<'_>, id: i64) -> rusqlite::Result<bool> {
         [id],
     )? == 1;
     if again {
-        tx.execute(
-            "DELETE FROM problems WHERE code=?",
-            [format!("slack-request-{id}")],
-        )?;
+        solved(tx, id)?;
     }
     Ok(again)
+}
+
+/// Takes a request up again whose work could not start. The agent answers the
+/// new message, and the work follows from that answer.
+pub(crate) fn reopen(tx: &Transaction<'_>, id: i64) -> rusqlite::Result<bool> {
+    let open = tx.execute(
+        "DELETE FROM request_work WHERE request=?1 AND state='Blocked'
+         AND NOT EXISTS(SELECT 1 FROM proposals WHERE number=-?1)",
+        [id],
+    )? == 1;
+    if open {
+        solved(tx, id)?;
+    }
+    Ok(open)
+}
+fn solved(tx: &Transaction<'_>, id: i64) -> rusqlite::Result<()> {
+    tx.execute(
+        "DELETE FROM problems WHERE code=?",
+        [format!("slack-request-{id}")],
+    )?;
+    Ok(())
 }
 
 /// The words of a message without Slack's markup, on one line.
@@ -404,14 +422,58 @@ fn check(
     })))
 }
 
+/// Why work cannot start from a branch.
+enum Missing {
+    Client,
+    Repository,
+    Branch { name: String, default: String },
+}
 /// The branch to start from and its present commit.
 pub(crate) async fn commit(repo: &str, branch: Option<String>) -> Result<(String, String), String> {
+    find(repo, branch).await.map_err(|missing| match missing {
+        Missing::Client => "Cannot start a GitHub client.".into(),
+        Missing::Repository => format!("MergeYard cannot read {repo} on GitHub. Give it access to this repository under Integrations → GitHub, then choose Start work in Requests."),
+        Missing::Branch { name, default } => format!("The request was approved, but GitHub did not show the branch “{name}”. The default branch is “{default}”. Ask Assistant to change where the work starts, then choose Start work in Requests."),
+    })
+}
+/// Tells Assistant about a start that does not exist, before anyone approves
+/// it. Without an answer from GitHub nothing is known to be wrong.
+pub(crate) async fn wrong_start(repo: &str, plan: &Value) -> Option<String> {
+    fn named<'a>(value: &'a Value, found: &mut BTreeSet<&'a str>) {
+        match value {
+            Value::Object(fields) => {
+                for (key, value) in fields {
+                    match value.as_str() {
+                        Some(name) if key == "startFrom" => drop(found.insert(name)),
+                        _ => named(value, found),
+                    }
+                }
+            }
+            Value::Array(items) => items.iter().for_each(|item| named(item, found)),
+            _ => {}
+        }
+    }
+    let mut names = BTreeSet::new();
+    named(plan, &mut names);
+    for name in names {
+        if name.is_empty() || name == super::TARGET {
+            continue;
+        }
+        if let Err(Missing::Branch { name, default }) = find(repo, Some(name.to_owned())).await {
+            return Some(format!(
+                "{repo} has no branch “{name}”. Its default branch is “{default}”. Omit startFrom to start there. Ask the operator only if they clearly named a branch."
+            ));
+        }
+    }
+    None
+}
+async fn find(repo: &str, branch: Option<String>) -> Result<(String, String), Missing> {
     let client = reqwest::Client::builder()
         .user_agent("MergeYard")
         .redirect(reqwest::redirect::Policy::none())
         .timeout(Duration::from_secs(30))
         .build()
-        .map_err(|_| "Cannot start a GitHub client.")?;
+        .map_err(|_| Missing::Client)?;
     let get = async |path: String| {
         let mut wait = 400;
         loop {
@@ -428,20 +490,20 @@ pub(crate) async fn commit(repo: &str, branch: Option<String>) -> Result<(String
             }
         }
     };
-    const UNREADABLE: &str = "The request was approved, but GitHub did not show the branch to start from. Check the connection under Integrations → GitHub, then choose Start work in Requests.";
-    let branch = match branch {
-        Some(branch) => branch,
-        None => get(String::new())
-            .await
-            .and_then(|v| Some(v["default_branch"].as_str()?.to_owned()))
-            .ok_or(UNREADABLE)?,
-    };
+    // Without this, a repository that MergeYard may not read looks like a
+    // wrong branch name.
+    let default = get(String::new())
+        .await
+        .and_then(|v| Some(v["default_branch"].as_str()?.to_owned()))
+        .ok_or(Missing::Repository)?;
+    let branch = branch.unwrap_or_else(|| default.clone());
     let sha = get(format!("/git/ref/heads/{branch}"))
         .await
         .and_then(|v| Some(v["object"]["sha"].as_str()?.to_owned()))
         .filter(|s| s.len() == 40 && s.bytes().all(|b| b.is_ascii_hexdigit()))
-        .ok_or_else(|| {
-            format!("The request was approved, but GitHub did not show the branch “{branch}”. Check its name in the workflow and the GitHub connection, then choose Start work in Requests.")
+        .ok_or_else(|| Missing::Branch {
+            name: branch.clone(),
+            default,
         })?;
     Ok((branch, sha))
 }
@@ -502,7 +564,9 @@ async fn start(db: &Store, id: i64, repo: &str, yes: bool) -> rusqlite::Result<(
                 id,
                 None,
                 "blocked",
-                "Work on this request could not start. An administrator can see the reason in MergeYard.",
+                &format!(
+                    "Work on this request could not start. {detail}\nOnce it is solved, you can also mention me here to try again."
+                ),
             )?;
         }
         tx.commit()
@@ -573,7 +637,7 @@ pub(crate) fn decide(
 ) -> rusqlite::Result<bool> {
     if tx.execute(
         "UPDATE runs SET state='Done',updated=unixepoch() WHERE id=? AND number<0 AND state='Awaiting approval'
-           AND id IN (SELECT run_id FROM step_info WHERE agent='approval')
+           AND id IN (SELECT run_id FROM step_info WHERE type='approval')
            AND EXISTS(SELECT 1 FROM automatic a JOIN policies p ON p.repo=runs.repo WHERE a.run=runs.id AND p.enabled AND p.version=a.version)",
         [run],
     )? != 1
@@ -612,7 +676,7 @@ mod tests {
     #[test]
     fn the_steps_of_every_channel_are_shown_but_not_stored() {
         let saved = json!({"entry":"define","steps":[
-            {"id":"define","name":"Review","agent":"read","actor":"a","yes":null,"no":null}]});
+            {"id":"define","name":"Review","type":"read","actor":"a","yes":null,"no":null}]});
         let mut shown = flow(saved.clone()).with_requests();
         assert_eq!(shown.slack, "define-2");
         assert_eq!(shown.request_gate().unwrap().id, "approve");
@@ -632,21 +696,29 @@ mod tests {
     fn a_slack_path_takes_any_step_but_has_no_pull_request_branch() {
         let path = |last: Value, after: &str| {
             json!({"entry":"","slack":"d","steps":[
-                {"id":"d","name":"Define","agent":"define","yes":after,"no":null},
-                {"id":"ok","name":"Approve","agent":"approval","instructions":"Go?","yes":"code","no":null},
-                {"id":"code","name":"Code","agent":"write","actor":"a","instructions":"Do it","yes":"test","no":null},
-                {"id":"test","name":"Test","agent":"command","instructions":"npm test","yes":"pr","no":"tell"},
-                {"id":"tell","name":"Tell","agent":"notify","instructions":"Failed","yes":null,"no":null},
+                {"id":"d","name":"Define","type":"define","yes":after,"no":null},
+                {"id":"ok","name":"Approve","type":"approval","instructions":"Go?","yes":"code","no":null},
+                {"id":"code","name":"Code","type":"write","actor":"a","instructions":"Do it","yes":"test","no":null},
+                {"id":"test","name":"Test","type":"command","instructions":"npm test","yes":"pr","no":"tell"},
+                {"id":"tell","name":"Tell","type":"notify","instructions":"Failed","yes":null,"no":null},
                 last]})
         };
-        let draft = json!({"id":"pr","name":"PR","agent":"proposal","yes":null,"no":null});
+        let draft = json!({"id":"pr","name":"PR","type":"proposal","yes":null,"no":null});
         let good = flow(path(draft.clone(), "ok"));
         assert_eq!(reason(good.validate()), "");
         assert_eq!(first(&good, true).unwrap().id, "code");
         assert!(first(&good, false).is_none());
         assert_eq!(good.request_branch("code"), None);
-        let push = json!({"id":"pr","name":"PR","agent":"proposal","pushToBranch":true,"yes":null,"no":null});
+        let push = json!({"id":"pr","name":"PR","type":"proposal","pushToBranch":true,"yes":null,"no":null});
         assert!(error(path(push, "ok")).contains("no pull request branch"));
+        // A test step is optional, and nothing can follow the draft PR.
+        let mut untested = path(draft.clone(), "ok");
+        untested["steps"][2]["yes"] = json!("pr");
+        untested["steps"].as_array_mut().unwrap().drain(3..5);
+        assert_eq!(error(untested), "");
+        let mut undefined = path(draft.clone(), "pr");
+        undefined["steps"].as_array_mut().unwrap().drain(1..5);
+        assert!(error(undefined).contains("publishes a change"));
         // Without an approval the work starts from the definition alone.
         let mut open = path(draft, "code");
         open["steps"].as_array_mut().unwrap().remove(1);
@@ -659,18 +731,18 @@ mod tests {
     #[test]
     fn only_define_starts_a_request_and_nothing_returns_to_it() {
         assert!(
-            error(json!({"entry":"d","steps":[{"id":"d","name":"Define","agent":"define","yes":null,"no":null}]}))
+            error(json!({"entry":"d","steps":[{"id":"d","name":"Define","type":"define","yes":null,"no":null}]}))
                 .contains("Slack trigger")
         );
         assert!(
             error(json!({"entry":"","slack":"a","steps":[
-                {"id":"a","name":"Ask","agent":"approval","instructions":"Go?","yes":null,"no":null}]}))
+                {"id":"a","name":"Ask","type":"approval","instructions":"Go?","yes":null,"no":null}]}))
                 .contains("define step")
         );
         assert!(
             error(json!({"entry":"","slack":"d","steps":[
-                {"id":"d","name":"Define","agent":"define","yes":"a","no":null},
-                {"id":"a","name":"Ask","agent":"approval","instructions":"Go?","yes":null,"no":null,
+                {"id":"d","name":"Define","type":"define","yes":"a","no":null},
+                {"id":"a","name":"Ask","type":"approval","instructions":"Go?","yes":null,"no":null,
                  "retry":{"target":"a","limit":1}}]}))
             .contains("cannot repeat")
         );

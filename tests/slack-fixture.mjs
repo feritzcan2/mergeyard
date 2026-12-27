@@ -209,6 +209,7 @@ export async function slack(t) {
     if (body) return send({ sha: made });
     if (path.startsWith("/git/ref/heads/mergeyard/"))
       return send({ object: { type: "commit", sha: made } });
+    if (path.startsWith("/git/ref/heads/")) return res.writeHead(404).end("{}");
     if (path.startsWith("/git/commits/"))
       return send({ tree: { sha: path.split("/").at(-1) } });
     if (path.startsWith("/git/trees/"))
@@ -248,6 +249,10 @@ export async function slack(t) {
   state.url = "http://127.0.0.1:" + mock.address().port;
   return state;
 }
+
+/** The words of a message, or of one of its blocks. */
+export const said = (message, block = 0) =>
+  message.blocks[block].elements[0].elements[0].text;
 
 export const repo = "org/repo";
 export const change = (type, operation) => ({

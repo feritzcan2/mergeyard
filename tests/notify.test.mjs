@@ -94,7 +94,6 @@ test("P03 — mapped DM, publication opt-in, account reuse and lost acknowledgem
   let api = await server(t, {
     MERGEYARD_FIXTURE_URL: "http://127.0.0.1:" + mock.address().port,
     MERGEYARD_SLACK_BOT_TOKEN: "bot",
-    MERGEYARD_NEW_RELIC_KEY: "key",
   });
   const pair = async () =>
     (await api.post("/api/v1/pair", { code: api.code })).headers
@@ -117,7 +116,7 @@ test("P03 — mapped DM, publication opt-in, account reuse and lost acknowledgem
         await acceptHeld(
           api,
           cookie,
-          s.runs.filter((r) => !pauseAtNotice || r.agent !== "notify"),
+          s.runs.filter((r) => !pauseAtNotice || r.stepType !== "notify"),
         )
       )
         continue;
@@ -133,17 +132,17 @@ test("P03 — mapped DM, publication opt-in, account reuse and lost acknowledgem
   await post("slack/contacts", contact, 409);
   const actor = await addAgent(api, cookie);
   const steps = [
-    { id: "check", actor, agent: "read", name: "Review", yes: "gate" },
+    { id: "check", actor, type: "read", name: "Review", yes: "gate" },
     {
       id: "gate",
-      agent: "approval",
+      type: "approval",
       name: "Approve",
       instructions: "Notify?",
       yes: "dm",
     },
     {
       id: "dm",
-      agent: "notify",
+      type: "notify",
       name: "Send",
       instructions: "Review complete.",
     },
@@ -202,7 +201,7 @@ test("P03 — mapped DM, publication opt-in, account reuse and lost acknowledgem
   assert.equal(posts.length, 1);
   assert.equal(posts[0].channel, "D1");
   assert.equal(
-    posts[0].blocks[0].text.text,
+    posts[0].blocks[0].elements[0].elements[0].text,
     "org/repo · PR #1\nReview complete.",
   );
   account = 8;

@@ -58,7 +58,7 @@ export async function assistantServer(t, github, fallback, env = {}) {
   t.after(() => provider.close());
   const api = await server(t, {
     MERGEYARD_GITHUB_TOKEN: "private-github-key",
-    MERGEYARD_NEW_RELIC_KEY: "private-other-key",
+    MERGEYARD_SLACK_APP_TOKEN: "private-other-key",
     MERGEYARD_FIXTURE_URL: "http://127.0.0.1:" + provider.address().port,
     ...env,
   });

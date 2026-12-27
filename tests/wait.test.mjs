@@ -78,14 +78,14 @@ test("P21 · timer survives restart, follows its original route once and never c
   const timer = {
       id: "pause",
       name: "Pause",
-      agent: "wait",
+      type: "wait",
       delayMinutes: 1,
       yes: "gate",
     },
     gate = {
       id: "gate",
       name: "Confirm",
-      agent: "approval",
+      type: "approval",
       instructions: "Still needed?",
     };
   const flow = { entry: timer.id, steps: [timer, gate] };

@@ -6,6 +6,7 @@ import { settledAt, type Lane } from "./RequestLane";
 import "./workflow.css";
 import { outcome } from "./RunChain";
 import { WorkflowMap, mergeTriggers, type MapRun } from "./WorkflowMap";
+import { answers, kinds, type Labels } from "./steps";
 import { WorkflowTrial } from "./WorkflowTrial";
 import { WorkflowTemplates, type Library } from "./WorkflowTemplates";
 export type Profile = {
@@ -25,9 +26,8 @@ export type Step = {
   origin?: { name: string; version: number; linked?: boolean };
   id: string;
   name: string;
-  agent:
+  type:
     | "read"
-    | "dotnet"
     | "approval"
     | "condition"
     | "parallel"
@@ -37,7 +37,6 @@ export type Step = {
     | "notify"
     | "proposal"
     | "deployment"
-    | "newrelic"
     | "define";
   condition?: {
     mode: "all" | "any";
@@ -70,17 +69,16 @@ export type Step = {
   check?: {
     interval: number;
     timeout: number;
-    account: number;
-    region: string;
   };
   path?: string;
   timeLimit?: number;
   tokenLimit?: number;
   startFrom?: string;
   pushToBranch?: boolean;
+  /** Words for Yes and No, on read and command steps. */
+  labels?: Labels;
   instructions: string;
   criteria?: string;
-  project: string;
   publish: boolean;
   exclusive?: boolean;
   yes: string | null;
@@ -111,21 +109,6 @@ type Props = {
   settings: () => void;
   lane?: Lane;
   library: Library;
-};
-export const kinds: Record<Step["agent"], string> = {
-  read: "AI review · Analyze PR",
-  write: "Coding agent · Change code",
-  command: "Run command · Custom script",
-  dotnet: "Run command · .NET tests",
-  approval: "Human approval · Admin decision",
-  condition: "Condition · Branch on rules",
-  parallel: "Parallel · Run branches together",
-  wait: "Wait · Pause for a duration",
-  deployment: "Check · GitHub deployment",
-  newrelic: "Check · New Relic",
-  notify: "Notification · Slack DM to PR author",
-  proposal: "Action · Open draft PR",
-  define: "Slack request · Agent defines the work",
 };
 /** The triggers whose runs can reach a step. */
 export type Serves = { pulls: boolean; requests: boolean; gate?: boolean };
@@ -163,16 +146,17 @@ export const kindOf = (
   { pulls, requests, gate }: Serves = { pulls: true, requests: false },
 ) =>
   step.pushToBranch
-    ? "Action · Push to PR branch"
+    ? "Push to PR branch"
     : gate
-      ? "Human approval · In Slack"
-      : step.agent === "read" && !pulls
-        ? "AI review · Analyze the change"
-        : step.agent === "notify" && requests
-          ? pulls
-            ? "Notification · Slack DM or request thread"
-            : "Notification · Slack thread"
-          : kinds[step.agent];
+      ? kinds.approval + " · In Slack"
+      : step.type === "notify"
+        ? kinds.notify +
+          (!requests
+            ? " · DM to PR author"
+            : pulls
+              ? " · DM or request thread"
+              : " · Request thread")
+        : kinds[step.type];
 /** Where a coding agent's copy of the code comes from. */
 export function startOf(
   step: Step,
@@ -206,7 +190,8 @@ export function rulesText(step: Step, steps: Step[]) {
     lte: "is at most",
   };
   const rows = rules.map((r, i) => {
-    const source = steps.find((s) => s.id === r.step)?.name ?? r.step;
+    const from = steps.find((s) => s.id === r.step);
+    const source = from?.name ?? r.step;
     const subject =
       r.field === "outcome"
         ? "Result of " + source
@@ -214,7 +199,9 @@ export function rulesText(step: Step, steps: Step[]) {
           ? source + " → " + r.key
           : labels[r.field];
     const clause =
-      subject + " " + operators[r.op] + " " + JSON.stringify(r.value);
+      r.field === "outcome" && from
+        ? subject + " is “" + answers(from)[r.value ? "yes" : "no"] + "”"
+        : subject + " " + operators[r.op] + " " + JSON.stringify(r.value);
     return i + 1 + ". " + (r.negate ? "Exclude if " + clause : clause);
   });
   return [
@@ -282,9 +269,9 @@ export function Workflow({
     graph.steps.find((x) => x.id === id);
   const agentOf = (step: Step) => agents.find((a) => a.id === step.actor);
   function denied(step: Step) {
-    if ((step.agent === "read" || step.agent === "write") && !step.actor)
+    if ((step.type === "read" || step.type === "write") && !step.actor)
       return "No agent is chosen for this AI step.";
-    if (step.agent !== "write") return "";
+    if (step.type !== "write") return "";
     const path = step.path ?? "";
     if (
       allowed &&
@@ -310,7 +297,7 @@ export function Workflow({
     const { pulls, requests } = serves(graph, step.id);
     if (settledAt(graph, step.id) === "gate")
       return ["Decided in Slack, under the definition."];
-    switch (step.agent) {
+    switch (step.type) {
       case "define":
         return ["Cannot change code, run commands or edit this workflow."];
       case "read":
@@ -347,7 +334,6 @@ export function Workflow({
           "Agent: " + (actor ? describeAccess(config(actor)) : "none") + ".",
         ];
       case "command":
-      case "dotnet":
         return [
           "Runs on the project’s computer, with that user’s rights.",
           ...(step.exclusive ? ["Runs alone, for fixed ports."] : []),
@@ -380,19 +366,17 @@ export function Workflow({
             !p.branchPush
               ? "This project does not allow pushes to pull request branches yet. Change it under Draft access in Projects."
               : p.branchPush === 2
-                ? "Adds a commit to the pull request branch without approval once the tests pass. Publication must be on."
+                ? "Adds a commit to the pull request branch without approval. Publication must be on."
                 : "Adds a commit to the pull request branch after an administrator approves the change. Publication must be on.",
             "Never forces a push and never writes to forks or the default branch. The new commit starts this workflow again. One pull request receives at most 3 fixes.",
           ];
         return [
           p.autoPublish
-            ? "Opens a draft PR without approval once the tests pass. Publication must be on."
+            ? "Opens a draft PR without approval. Publication must be on."
             : "Opens a draft PR after an administrator approves the changes. Publication must be on.",
         ];
       case "deployment":
         return ["Reads deployment status from GitHub for the exact commit."];
-      case "newrelic":
-        return ["Runs a read-only New Relic query."];
       case "wait":
         return ["Uses no access and no computer while waiting."];
     }
@@ -402,12 +386,15 @@ export function Workflow({
     const actor = agentOf(step);
     const reach = serves(graph, step.id);
     const at = settledAt(graph, step.id);
-    const ai = step.agent === "read" || step.agent === "write";
+    const ai = step.type === "read" || step.type === "write";
     const rows: [string, ReactNode][] = [
       ["Step type", kindOf(step, reach)],
       ...((at && lane?.facts(at)) || []),
       ...stepFacts(step, graph.steps, join),
-      ["Yes when", step.condition && <p>{rulesText(step, graph.steps)}</p>],
+      [
+        answers(step).yes + " when",
+        step.condition && <p>{rulesText(step, graph.steps)}</p>,
+      ],
       [
         "Saved step",
         step.origin &&
@@ -429,14 +416,14 @@ export function Workflow({
               ? "Unavailable agent"
               : "Not chosen"),
       ],
-      ["Starts from", step.agent === "write" && startOf(step, reach)],
+      ["Starts from", step.type === "write" && startOf(step, reach)],
       [
         "Only file",
-        step.agent === "write" && step.path && <code>{step.path}</code>,
+        step.type === "write" && step.path && <code>{step.path}</code>,
       ],
       [
         "Limits",
-        step.agent === "write" &&
+        step.type === "write" &&
           (step.timeLimit ?? 180) +
             " minutes" +
             (step.tokenLimit
@@ -444,47 +431,33 @@ export function Workflow({
               : ""),
       ],
       [
-        step.agent === "command"
+        step.type === "command"
           ? "Command"
-          : step.agent === "newrelic"
-            ? "NRQL"
-            : step.agent === "deployment"
-              ? "Environment"
-              : step.agent === "approval"
-                ? "Question"
-                : step.agent === "notify"
-                  ? "Message"
-                  : "Task",
+          : step.type === "deployment"
+            ? "Environment"
+            : step.type === "approval"
+              ? "Question"
+              : step.type === "notify"
+                ? "Message"
+                : "Task",
         step.instructions?.trim() &&
-          (step.agent === "command" || step.agent === "newrelic" ? (
-            step.instructions.trim() === "@check" ? (
-              <p>The project’s saved check. See Tools and tests in Projects.</p>
-            ) : (
-              <pre>{step.instructions}</pre>
-            )
+          (step.type === "command" ? (
+            <pre>{step.instructions}</pre>
           ) : (
             <p>{step.instructions}</p>
           )),
       ],
-      ["Yes when", ai && step.criteria?.trim() && <p>{step.criteria}</p>],
       [
-        "Test project",
-        step.agent === "dotnet" && (step.project || "Repository default"),
+        answers(step).yes + " when",
+        ai && step.criteria?.trim() && <p>{step.criteria}</p>,
       ],
-      ["Wait", step.agent === "wait" && (step.delayMinutes ?? 0) + " minutes"],
+      ["Wait", step.type === "wait" && (step.delayMinutes ?? 0) + " minutes"],
       [
         "Check",
         step.check &&
-          (step.agent === "newrelic"
-            ? "Account " +
-              step.check.account +
-              " · " +
-              step.check.region +
-              " · "
-            : "") +
-            "every " +
+          "every " +
             step.check.interval +
-            " min, No after " +
+            " min, for up to " +
             step.check.timeout +
             " min",
       ],
@@ -532,7 +505,7 @@ export function Workflow({
             </dd>
           </div>
         </dl>
-        {(step.agent === "read" || step.agent === "write") && !problem && (
+        {(step.type === "read" || step.type === "write") && !problem && (
           <PromptPreview
             key={JSON.stringify([step, p.draftVersion, actor?.version])}
             step={step}

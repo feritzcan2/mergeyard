@@ -18,10 +18,10 @@ const draft = JSON.stringify([
   { path: "Index.cs", before: "old", after: "new", source: hash("old") },
 ]);
 const steps = (push) => [
-  { id: "r", name: "Review", agent: "command", instructions: "x", no: "w" },
-  { id: "w", name: "Fix", agent: "write", instructions: "Fix it", yes: "t" },
-  { id: "t", name: "Test", agent: "command", instructions: "test", yes: "p" },
-  { id: "p", name: "Deliver", agent: "proposal", pushToBranch: push },
+  { id: "r", name: "Review", type: "command", instructions: "x", no: "w" },
+  { id: "w", name: "Fix", type: "write", instructions: "Fix it", yes: "t" },
+  { id: "t", name: "Test", type: "command", instructions: "test", yes: "p" },
+  { id: "p", name: "Deliver", type: "proposal", pushToBranch: push },
 ];
 
 async function start(t, { mode, push = true, refuse, base = "main" } = {}) {
@@ -107,7 +107,6 @@ async function start(t, { mode, push = true, refuse, base = "main" } = {}) {
     MERGEYARD_FIXTURE_URL: "http://127.0.0.1:" + mock.address().port,
     MERGEYARD_GITHUB_WRITE_TOKEN: "fixture",
     MERGEYARD_GITHUB_TOKEN: "fixture",
-    MERGEYARD_NEW_RELIC_KEY: "fixture",
   });
   const cookie = (await api.post("/api/v1/pair", { code: api.code })).headers
     .get("set-cookie")
@@ -140,7 +139,7 @@ async function start(t, { mode, push = true, refuse, base = "main" } = {}) {
     sql(`BEGIN;
       INSERT INTO policies(repo,enabled,seeded) VALUES('${repo}',1,1);
       INSERT INTO runs(id,repo,number,request,sha,state,result) VALUES
-        (4,'${repo}',7,'deliver','${sha}','Awaiting approval','Tests passed. Waiting');
+        (4,'${repo}',7,'deliver','${sha}','Awaiting approval','The project setting publishes it');
       INSERT INTO automatic VALUES(4,'base',1,0);
       INSERT INTO drafts VALUES(4,'${draft}');
       INSERT INTO bindings(run,workflow,parent,step) VALUES(4,1,NULL,'p');
@@ -336,9 +335,9 @@ test("Push · project setting, fix limit and workflow rules", async (t) => {
 test("Push · a review before the push sees the fix that is not on GitHub yet", async (t) => {
   const { state, wait, github, sql, api } = await start(t, { mode: 1 });
   const again = [
-    { id: "r", name: "Review", agent: "read", instructions: "Look", no: "w" },
-    { id: "w", name: "Fix", agent: "write", instructions: "Fix it", yes: "c" },
-    { id: "c", name: "Check", agent: "read", instructions: "Fixed?", yes: "t" },
+    { id: "r", name: "Review", type: "read", instructions: "Look", no: "w" },
+    { id: "w", name: "Fix", type: "write", instructions: "Fix it", yes: "c" },
+    { id: "c", name: "Check", type: "read", instructions: "Fixed?", yes: "t" },
     ...steps(true).slice(2),
   ];
   sql(`BEGIN;

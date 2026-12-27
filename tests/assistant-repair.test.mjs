@@ -9,14 +9,14 @@ const flow = {
     {
       id: "review",
       name: "PR review",
-      agent: "read",
+      type: "read",
       instructions: "Review the PR",
       no: "fix",
     },
     {
       id: "fix",
       name: "Fix findings",
-      agent: "write",
+      type: "write",
       instructions: "Fix the findings",
       inputs: ["review"],
       yes: "test",
@@ -24,18 +24,18 @@ const flow = {
     {
       id: "test",
       name: "Test",
-      agent: "command",
+      type: "command",
       instructions: "npm test || exit 10",
       yes: "push",
       retry: { target: "fix", limit: 2 },
     },
-    { id: "push", name: "Push", agent: "proposal", pushToBranch: true },
+    { id: "push", name: "Push", type: "proposal", pushToBranch: true },
   ],
 };
 const check = {
   id: "check",
   name: "Review the fix",
-  agent: "read",
+  type: "read",
   actor: "@only",
   instructions: "Are all findings fixed?",
 };
@@ -63,7 +63,7 @@ async function fixture(t) {
   });
   const [{ id }] = (await api.snapshot()).agents;
   const steps = flow.steps.map((s) =>
-    ["read", "write"].includes(s.agent) ? { ...s, actor: id } : s,
+    ["read", "write"].includes(s.type) ? { ...s, actor: id } : s,
   );
   await api.call("workflows", { repo, version: 0, flow: { ...flow, steps } });
   return api;
@@ -83,8 +83,8 @@ test("Assistant · a plan that breaks a rule goes back to the model, and the nex
   answers(
     api,
     message,
-    // A review cannot stand between the test and the push.
-    [add("Test", check)],
+    // Nothing can follow the push.
+    [add("Push", check)],
     [
       add("Fix findings", {
         ...check,
@@ -96,7 +96,7 @@ test("Assistant · a plan that breaks a rule goes back to the model, and the nex
   assert.match(reply, /Review the proposed change/);
   assert.equal(api.requests.length, 2);
   const { rejected } = assistantData(api.requests[1]);
-  assert.match(rejected.reason, /“Push” publishes a tested change/);
+  assert.match(rejected.reason, /“Push” publishes a change/);
   const [{ change }] = preview.groups[0].items;
   assert.deepEqual(
     change.flow.steps.map((s) => [s.id, s.yes ?? null, s.retry?.target]),
@@ -115,9 +115,9 @@ test("Assistant · a plan that breaks a rule goes back to the model, and the nex
 
 test("Assistant · a plan that stays wrong is reported after two more chances and changes nothing", async (t) => {
   const api = await fixture(t);
-  answers(api, "Break it", [add("Test", check)]);
+  answers(api, "Break it", [add("Push", check)]);
   const { error } = await api.ask(repo, "Break it", 400);
-  assert.match(error, /“Push” publishes a tested change/);
+  assert.match(error, /“Push” publishes a change/);
   assert.equal(api.requests.length, 3);
   // A refused plan is no suggestion.
   assert.equal(api.sql("SELECT count(*) FROM assistant_changes"), "0");
@@ -127,11 +127,11 @@ test("Assistant · a plan that stays wrong is reported after two more chances an
   let turn = 0;
   api.responses.set("Explain it", () =>
     turn++
-      ? { reply: "The push needs a test directly before it." }
-      : { reply: "Plan", actions: [add("Test", check)] },
+      ? { reply: "Nothing can follow the push." }
+      : { reply: "Plan", actions: [add("Push", check)] },
   );
   const { reply, preview } = await api.ask(repo, "Explain it");
-  assert.match(reply, /needs a test directly before it/);
+  assert.match(reply, /Nothing can follow the push/);
   assert.equal(preview, undefined);
 });
 
@@ -141,7 +141,7 @@ test("Assistant · an inserted step can bring its own No route", async (t) => {
     add("Fix findings", {
       id: "ask",
       name: "Looks right?",
-      agent: "approval",
+      type: "approval",
       instructions: "Test this fix?",
       no: "Tell us",
     }),
@@ -150,7 +150,7 @@ test("Assistant · an inserted step can bring its own No route", async (t) => {
       step: {
         id: "tell",
         name: "Tell us",
-        agent: "read",
+        type: "read",
         actor: "@only",
         instructions: "Summarize why the fix was refused.",
       },

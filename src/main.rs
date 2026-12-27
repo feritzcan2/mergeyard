@@ -323,12 +323,7 @@ where
         )
         .route("/api/v1/projects/drafts", post(projects::drafts))
         .route("/api/v1/policy", post(api::policy))
-        .route(
-            "/api/v1/projects/environment",
-            post(runner::environment::request),
-        )
         .route("/api/v1/projects/scan", post(publication::scan))
-        .route("/api/v1/commands", post(api::command))
         .route("/api/v1/library/preview", post(changes::preview))
         .route("/api/v1/library/previous", post(changes::previous))
         .route("/api/v1/changes/apply", post(changes::apply))

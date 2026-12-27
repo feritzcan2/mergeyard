@@ -110,8 +110,12 @@ impl Desk {
         let op = Op::Open {
             key: folder.key.clone(),
             repo: repo.into(),
+            token: if commit.is_empty() {
+                None
+            } else {
+                crate::github::reader(repo).await?
+            },
             commit,
-            test: String::new(),
             collect: false,
         };
         let reply = computers::call(&self.computer, op, Vec::new(), &mut |_| Ok(())).await?;

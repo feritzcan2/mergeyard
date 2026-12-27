@@ -118,6 +118,9 @@
   flex-wrap: wrap;
   gap: 8px;
 }
+.runActions:empty {
+  display: none;
+}
 @media (prefers-reduced-motion: no-preference) {
   .runHero .runMark.live .dot {
     animation: runLive 1.8s ease-in-out infinite;

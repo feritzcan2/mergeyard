@@ -7,7 +7,7 @@ import { createHash } from "node:crypto";
 import { execFileSync } from "node:child_process";
 import { setTimeout as delay } from "node:timers/promises";
 import { acceptHeld, addAgent } from "./fixture.mjs";
-import { channel, repo, workspace } from "./slack-fixture.mjs";
+import { channel, repo, said, workspace } from "./slack-fixture.mjs";
 
 const commit = "c".repeat(40);
 const people = {
@@ -38,7 +38,9 @@ async function linked(t) {
       const found = mock.posted.findLast(
         (m) =>
           m.text.includes(text) ||
-          m.blocks.some((b) => b.text?.text?.includes(text)),
+          m.blocks.some(
+            (b, i) => b.type === "rich_text" && said(m, i).includes(text),
+          ),
       );
       if (found) return found;
       await delay(50);
@@ -90,7 +92,7 @@ test("The Slack path is part of the workflow, and Assistant edits it with the sa
   await ask("What happens here?", []);
   const map = JSON.stringify(f.data());
   assert.match(map, /"slack":"define"/);
-  assert.match(map, /"agent":"define"/);
+  assert.match(map, /"type":"define"/);
 
   // Without steps behind it, an approval ends the request as before.
   await approve("100.001");
@@ -102,6 +104,21 @@ test("The Slack path is part of the workflow, and Assistant edits it with the sa
   // The sentence of the operator: write the code, test it and open a PR.
   await addAgent(api, f.cookie, ["src/"]);
   await f.drafts();
+  // "Open a dev PR" names no branch. A guess goes back to the agent.
+  const guess = {
+    id: "code",
+    name: "Write code",
+    type: "write",
+    instructions: "Build what the definition says",
+    actor: "@only",
+    startFrom: "dev",
+  };
+  const { error } = await ask(
+    "After the approval an agent opens a dev PR",
+    [{ kind: "addStep", after: "Approve", branch: "yes", step: guess }],
+    400,
+  );
+  assert.match(error, /no branch “dev”\. Its default branch is “main”/);
   let plan = await propose(
     {
       kind: "addStep",
@@ -110,7 +127,7 @@ test("The Slack path is part of the workflow, and Assistant edits it with the sa
       step: {
         id: "code",
         name: "Write code",
-        agent: "write",
+        type: "write",
         instructions: "Build what the definition says",
         actor: "@only",
       },
@@ -122,7 +139,7 @@ test("The Slack path is part of the workflow, and Assistant edits it with the sa
       step: {
         id: "test",
         name: "Test",
-        agent: "command",
+        type: "command",
         instructions: "npm test",
       },
     },
@@ -130,7 +147,7 @@ test("The Slack path is part of the workflow, and Assistant edits it with the sa
       kind: "addStep",
       after: "Test",
       branch: "yes",
-      step: { id: "pr", name: "Open PR", agent: "proposal" },
+      step: { id: "pr", name: "Open PR", type: "proposal" },
     },
   );
   let warnings = plan.impact.warnings.join("\n");
@@ -160,7 +177,7 @@ test("The Slack path is part of the workflow, and Assistant edits it with the sa
     kind: "addStep",
     after: "Define",
     branch: "yes",
-    step: { id: "size", name: "Estimate", agent: "read", actor: "@only" },
+    step: { id: "size", name: "Estimate", type: "read", actor: "@only" },
   });
   warnings = plan.impact.warnings.join("\n");
   assert.match(warnings, /Everyone who can ask in the channel can start/);
@@ -207,7 +224,7 @@ test("The Slack path is part of the workflow, and Assistant edits it with the sa
     await propose(
       {
         kind: "newStep",
-        step: { id: "review", name: "Review", agent: "read", actor: "@only" },
+        step: { id: "review", name: "Review", type: "read", actor: "@only" },
       },
       { kind: "trigger", entry: "Review" },
     ),
@@ -224,12 +241,98 @@ test("The Slack path is part of the workflow, and Assistant edits it with the sa
 const review = (p) => JSON.parse(p.messages[0].content);
 const isReview = (p) => p.messages[0].content.includes('"slackRequest"');
 
+test("A request keeps what its agent did for every message", async (t) => {
+  const f = await linked(t);
+  const { mock, api, call, say, snap, until } = f;
+  const show = async (id, status = 200, cookie = f.cookie) => {
+    const res = await fetch(api.origin + "/api/v1/slack/requests/" + id, {
+      headers: { cookie },
+    });
+    assert.equal(res.status, status);
+    return status === 200 ? res.json() : undefined;
+  };
+  const use = (id, name, input) => ({
+    type: "assistant",
+    message: { content: [{ type: "tool_use", id, name, input }] },
+  });
+  const done = (id, content, is_error = false) => ({
+    type: "user",
+    message: {
+      content: [{ type: "tool_result", tool_use_id: id, content, is_error }],
+    },
+  });
+  api.computer.events = (turn, key) => [
+    {
+      type: "assistant",
+      message: { content: [{ type: "text", text: "I look at the export." }] },
+    },
+    use("1", "Read", { file_path: `/home/x/${key}/source/export.js` }),
+    done("1", [{ type: "text", text: "old" }]),
+    use("2", "Bash", { command: "false" }),
+    done("2", "Exit code 1", true),
+    use("3", "mcp__mergeyard__reply", { kind: "question" }),
+  ];
+  mock.answer = { kind: "question", text: "Which month?" };
+  await say("100.001", "Export invoices");
+  await until((s) => s.requests[0]?.state === "Waiting for reply");
+  let seen = await show(1);
+  assert.deepEqual(
+    seen.steps.map((s) => [s.revision, s.kind, s.title, s.body, s.ok]),
+    [
+      [1, "note", "I look at the export.", "", true],
+      [1, "tool", "Read export.js", "old", true],
+      [1, "command", "false", "Exit code 1", false],
+      [1, "tool", "reply", null, null],
+    ],
+  );
+  assert.match(seen.system, /as the agent of that channel/);
+  assert(seen.system.endsWith(seen.instructions));
+
+  // The next message adds a turn. The first one stays as it was.
+  api.computer.events = () => [use("4", "Grep", { pattern: "month" })];
+  mock.model = { status: 401 };
+  await say("100.002", "Last month", { thread_ts: "100.001" });
+  await until((s) => s.requests[0].state === "Blocked");
+  assert.deepEqual(
+    (await show(1)).steps.map((s) => s.revision),
+    [1, 1, 1, 1, 2],
+  );
+  // A retry replaces only the steps of its own message.
+  mock.model = undefined;
+  mock.answer = { kind: "definition", text: "Export last month." };
+  await call("slack/requests/1/retry", { revision: 2 });
+  await until((s) => s.requests[0].state === "Awaiting approval");
+  seen = await show(1);
+  assert.deepEqual(
+    seen.steps.map((s) => s.revision),
+    [1, 1, 1, 1, 2],
+  );
+  assert.deepEqual(
+    seen.messages.map((m) => [m.author, m.ts, m.body.replace(/<.*> /, "")]),
+    [
+      ["U10001", "100.001", "Export invoices"],
+      ["U10001", "100.002", "Last month"],
+    ],
+  );
+  assert.deepEqual(
+    seen.replies.map((r) => [r.revision, r.kind, r.body]),
+    [
+      [1, "question", "Which month?"],
+      [2, "definition", "Export last month."],
+    ],
+  );
+  // The steps stay out of what every page loads.
+  assert(!JSON.stringify(await snap()).includes("I look at the export."));
+  await show(99, 404);
+  await show(1, 401, "");
+});
+
 test("Steps after an approved request run for it, and its thread shows every turn", async (t) => {
   const f = await linked(t);
   const { mock, api, call, apply, propose, snap, until, approve, posted } = f;
   const { sql, automation, accept, press } = f;
   await addAgent(api, f.cookie);
-  const step = (id, name, agent, more) => ({ id, name, agent, ...more });
+  const step = (id, name, type, more) => ({ id, name, type, ...more });
   const flow = {
     entry: "",
     slack: "define",
@@ -362,6 +465,71 @@ test("Steps after an approved request run for it, and its thread shows every tur
   );
 });
 
+test("A request says which repository MergeYard cannot read, and starts once it can", async (t) => {
+  const f = await linked(t);
+  const { mock, api, call, until, approve, automation, drafts, posted } = f;
+  const actor = await addAgent(api, f.cookie, ["src/"]);
+  const flow = {
+    entry: "",
+    slack: "define",
+    steps: [
+      { id: "define", name: "Define", type: "define", yes: "ok" },
+      {
+        id: "ok",
+        name: "Approve",
+        type: "approval",
+        instructions: "Build it?\nIt takes a day.",
+        yes: "look",
+      },
+      {
+        id: "look",
+        name: "Look",
+        type: "write",
+        actor,
+        instructions: "Build it",
+        startFrom: "dev",
+      },
+    ],
+  };
+  await drafts();
+  await call("workflows", { repo, version: 0, flow });
+  await automation(true);
+  // The thread keeps the lines that the agent wrote.
+  const text = "Export\n\nDone when\n1. A file exists\n2. *It* has <rows>";
+  mock.answer = { kind: "definition", text };
+  mock.other = (req, res) => {
+    if (!req.url.startsWith("/repos/")) return false;
+    res.writeHead(404).end("{}");
+    return true;
+  };
+  const message = await approve("100.001");
+  assert.equal(said(message), text.replace("<rows>", "‹rows›"));
+  assert.equal(said(message, 1), "Build it?\nIt takes a day.");
+  const s = await until((s) => s.requests[0].work === "Blocked");
+  assert.match(s.problems[0].detail, /cannot read org\/repo on GitHub/);
+  await posted("could not start. MergeYard cannot read org/repo on GitHub.");
+  // People can talk about it. Only a mention takes the request up again.
+  const thread_ts = "100.001";
+  await f.say("100.002", "", { thread_ts, text: "Someone has to look" });
+  await f.say("100.003", "Until yesterday", { thread_ts });
+  const next = await until(
+    (s) => s.requests[0].state === "Awaiting approval" && s,
+  );
+  assert.equal(next.requests[0].revision, 2);
+  assert.equal(next.requests[0].work, null);
+  assert.deepEqual(next.problems, []);
+  await f.press(mock.posted.at(-1), "Approve");
+  await until((s) => s.requests[0].work === "Blocked");
+  mock.other = undefined;
+  mock.branches = { dev: "e".repeat(40) };
+  await call("slack/requests/1/retry", { revision: 2 });
+  await until((s) => s.runs[0]?.sha === "e".repeat(40));
+  // Work that runs stays as it was approved.
+  await f.say("100.004", "Until today", { thread_ts });
+  await delay(300);
+  assert.equal((await f.snap()).requests[0].revision, 2);
+});
+
 test("A tested change for a request becomes a draft PR on the starting branch", async (t) => {
   const f = await linked(t);
   const { mock, api, call, snap, until, approve, posted, sql } = f;
@@ -371,19 +539,19 @@ test("A tested change for a request becomes a draft PR on the starting branch", 
     entry: "",
     slack: "define",
     steps: [
-      { id: "define", name: "Define", agent: "define", yes: "ok" },
+      { id: "define", name: "Define", type: "define", yes: "ok" },
       {
         id: "ok",
         name: "Approve",
-        agent: "approval",
+        type: "approval",
         instructions: "Build it?",
         yes: "size",
       },
-      { id: "size", name: "Look", agent: "read", actor, yes: "code" },
+      { id: "size", name: "Look", type: "read", actor, yes: "code" },
       {
         id: "code",
         name: "Write",
-        agent: "write",
+        type: "write",
         actor,
         instructions: "Build it",
         startFrom: "release/2",
@@ -392,11 +560,11 @@ test("A tested change for a request becomes a draft PR on the starting branch", 
       {
         id: "test",
         name: "Test",
-        agent: "command",
+        type: "command",
         instructions: "npm test",
         yes: "pr",
       },
-      { id: "pr", name: "Open PR", agent: "proposal" },
+      { id: "pr", name: "Open PR", type: "proposal" },
     ],
   };
   await drafts();
@@ -420,14 +588,14 @@ test("A tested change for a request becomes a draft PR on the starting branch", 
   const run = sql("SELECT max(id)+1 FROM runs");
   sql(`BEGIN;
     UPDATE runs SET state='Done';
-    INSERT INTO runs(id,repo,number,request,sha,state,result) VALUES(${run},'${repo}',-1,'deliver','${"f".repeat(40)}','Awaiting approval','Tests passed. Waiting');
+    INSERT INTO runs(id,repo,number,request,sha,state,result) VALUES(${run},'${repo}',-1,'deliver','${"f".repeat(40)}','Awaiting approval','The project setting publishes it');
     INSERT INTO automatic SELECT ${run},base,version,publish FROM automatic WHERE run=${run}-1;
     INSERT INTO starts SELECT ${run},branch,sha FROM starts WHERE run=${run}-1;
     INSERT INTO run_scope SELECT ${run},revision,author FROM run_scope WHERE run=${run}-1;
     INSERT INTO drafts VALUES(${run},'${draft}');
     INSERT INTO bindings(run,workflow,parent,step) VALUES(${run},1,${run}-1,'pr');
     COMMIT;`);
-  await posted("The change is ready and tested");
+  await posted("The change is ready.");
   await call("runs/" + run + "/answer", {
     sha: "f".repeat(40),
     yes: true,
@@ -445,6 +613,7 @@ test("A tested change for a request becomes a draft PR on the starting branch", 
     pull.body,
     /^Slack request 1\n\nExport ＠team invoices as CSV\./,
   );
+  assert.match(pull.body, /No test step of the workflow ran on this change/);
   const [, commits] = mock.writes.find(([path]) => path === "/git/commits");
   assert.deepEqual(commits.parents, ["f".repeat(40)]);
   assert.match(

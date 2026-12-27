@@ -58,14 +58,14 @@ test("P24A · inspect a proposed branch, discuss it and compare without any live
           {
             id: "gate",
             name: "Ready for staging?",
-            agent: "approval",
+            type: "approval",
             instructions: "Is the new version ready?",
             retry: { target: "later", limit: 2 },
           },
           {
             id: "later",
             name: "Cool down",
-            agent: "wait",
+            type: "wait",
             delayMinutes: 15,
             yes: "gate",
           },
@@ -97,7 +97,7 @@ test("P24A · inspect a proposed branch, discuss it and compare without any live
         after: "gate",
         branch: "yes",
         step: {
-          agent: "command",
+          type: "command",
           id: "build",
           name: "Compile",
           instructions: "dotnet build",
@@ -153,7 +153,7 @@ test("P24B · the map, review and saved workflow show the exact criteria and sha
         {
           id: "check",
           name: "Backend change?",
-          agent: "condition",
+          type: "condition",
           condition: {
             mode: "any",
             rules: [
@@ -167,14 +167,14 @@ test("P24B · the map, review and saved workflow show the exact criteria and sha
         {
           id: "delay",
           name: "Wait",
-          agent: "wait",
+          type: "wait",
           delayMinutes: 5,
           yes: "review",
         },
         {
           id: "review",
           name: "Proceed?",
-          agent: "approval",
+          type: "approval",
           instructions: "Approve this change?",
         },
       ],
@@ -224,13 +224,13 @@ test("P24B · PR and two branch lanes keep selection and review destinations ind
       {
         id: "verify",
         name: "Ready for review?",
-        agent: "approval",
+        type: "approval",
         instructions: "Approve review?",
       },
       {
         id: "shared",
         name: "Release verified?",
-        agent: "approval",
+        type: "approval",
         instructions: "Was the deployment verified?",
       },
     ],
@@ -308,7 +308,7 @@ test("P25 · one approval saves the proposed agent, its workflow and monitoring"
             {
               id: "check",
               name: "Contract changes",
-              agent: "read",
+              type: "read",
               actor: "API reviewer",
               instructions: "Check public interfaces.",
             },
@@ -379,7 +379,7 @@ test("P25 · refine the map of a new project from an empty workspace before crea
         flow: {
           entry: "timer",
           steps: [
-            { id: "timer", agent: "wait", delayMinutes: 2, name: "Settle" },
+            { id: "timer", type: "wait", delayMinutes: 2, name: "Settle" },
           ],
         },
       },
@@ -455,7 +455,7 @@ test("P24C · every screen opens the same scoped assistant, changing scope resto
     kind: "workflow",
     flow: {
       entry: "timer",
-      steps: [{ id: "timer", name: "Pause", agent: "wait", delayMinutes: 3 }],
+      steps: [{ id: "timer", name: "Pause", type: "wait", delayMinutes: 3 }],
     },
   });
   await send("Start with a wait");
@@ -465,7 +465,6 @@ test("P24C · every screen opens the same scoped assistant, changing scope resto
     "Problems",
     "GitHub",
     "Slack",
-    "Connections",
     "Agents",
     "Health",
     "Projects",
@@ -506,7 +505,7 @@ test("P25 · New chat clears a pending draft, step selection and short-term hist
     kind: "workflow",
     flow: {
       entry: "settle",
-      steps: [{ id: "settle", name: "Settle", agent: "wait", delayMinutes: 2 }],
+      steps: [{ id: "settle", name: "Settle", type: "wait", delayMinutes: 2 }],
     },
   });
   const note = panel.getByText(/recent chat and relevant app data/);
@@ -573,7 +572,7 @@ test("P25 · losing the save response preserves a separate publication approval"
         flow: {
           entry: "settle",
           steps: [
-            { id: "settle", agent: "wait", delayMinutes: 2, name: "Settle" },
+            { id: "settle", type: "wait", delayMinutes: 2, name: "Settle" },
           ],
         },
       },
@@ -758,7 +757,7 @@ test("P24D · a clean workspace builds, revises and runs a conversation-defined 
   const prompt =
     "org/commerce projesini oluştur. Backend uzmanı tanımla. PR'da backend etiketi varsa güvenliği incele, olumsuzsa kanıtı açıklatıp bir kez tekrar dene. Başarılıysa performansa bak ve bana sor. Development ve main birleşmelerinde ayrı bir onay iste. Yayın yapmadan izlemeyi başlat.";
   const task = (id, name, instructions, links) => ({
-    agent: "read",
+    type: "read",
     actor: "Backend expert",
     id,
     name,
@@ -775,7 +774,7 @@ test("P24D · a clean workspace builds, revises and runs a conversation-defined 
       {
         id: "route",
         name: "Backend change?",
-        agent: "condition",
+        type: "condition",
         condition: {
           mode: "all",
           rules: [{ field: "label", op: "equals", value: "backend" }],
@@ -797,13 +796,13 @@ test("P24D · a clean workspace builds, revises and runs a conversation-defined 
       {
         id: "signoff",
         name: "Ready for review?",
-        agent: "approval",
+        type: "approval",
         instructions: "Approve this revision?",
       },
       {
         id: "release",
         name: "Release verified?",
-        agent: "approval",
+        type: "approval",
         instructions: "Is the release ready?",
       },
     ],
@@ -1018,7 +1017,7 @@ test("P24D · a clean workspace builds, revises and runs a conversation-defined 
     .first()
     .waitFor();
   await page.screenshot({ path: "target/assistant-live-chain.png" });
-  await btn("Yes").click();
+  await btn("Approve").click();
   const done = await wait((s) => chain(s, 69).every((r) => r.state === "Done"));
   const ordered = chain(done, 69);
   assert.deepEqual(
@@ -1110,8 +1109,8 @@ test("P24D · a clean workspace builds, revises and runs a conversation-defined 
       answers,
     );
   for (const [n, button] of [
-    [72, "No"],
-    [73, "Yes"],
+    [72, "Decline"],
+    [73, "Approve"],
   ]) {
     const [item] = chain(branches, n);
     assert.equal(item.merged, merged[n - 72].base.ref);

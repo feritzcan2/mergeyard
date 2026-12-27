@@ -23,7 +23,7 @@ const workflow = {
       {
         id: "check",
         name: "Order changes",
-        agent: "read",
+        type: "read",
         actor: "Auditor",
         instructions: "Check rounding.",
       },
@@ -53,7 +53,7 @@ test("P24D · reject a disconnected workflow before offering the first approval 
   broken.flow.steps.push({
     id: "extra",
     name: "Unreachable",
-    agent: "approval",
+    type: "approval",
     instructions: "OK?",
   });
   const claim =
@@ -444,10 +444,10 @@ test("P24C · only the originating administrator recovers a pending sequence and
   assert.equal(api.requests.length, 1);
 });
 
-test("P24D · rehearsed preparation and trial never reach workers or the live event stream, even after discard", async (t) => {
+test("P24D · a rehearsed task and trial never reach workers or the live event stream, even after discard", async (t) => {
   const api = await assistantServer(t, (_, res) => res.end("[]"));
   const message =
-    "Create acme/orders and Auditor, review orders, prepare its check and try Order changes on PR #19.";
+    "Create acme/orders and Auditor, review orders, ask about PR #19 and try Order changes on PR #19.";
   const before = await api.snapshot();
   const stream = await fetch(api.origin + "/api/v1/events", {
     headers: { cookie: api.cookie },
@@ -463,7 +463,10 @@ test("P24D · rehearsed preparation and trial never reach workers or the live ev
       create,
       agent,
       workflow,
-      { kind: "project", operation: { type: "prepareEnvironment" } },
+      {
+        kind: "project",
+        operation: { type: "assignment", number: 19, question: "Is it safe?" },
+      },
       {
         kind: "project",
         operation: { type: "stepTrial", step: "Order changes", number: 19 },
@@ -472,11 +475,11 @@ test("P24D · rehearsed preparation and trial never reach workers or the live ev
   });
   const { preview } = await ask(api, message);
   assert.deepEqual(preview.later, [
-    "Prepare environment",
+    "Read-only task · PR #19",
     "Step trial · PR #19",
   ]);
   assert.equal(preview.total, 3);
-  assert.match(preview.groups[1].reason, /computer/i);
+  assert.match(preview.groups[1].reason, /task/i);
   assert.match(preview.groups[2].reason, /step/i);
   await api.call("changes/discard", { repo: workspace, id: preview.id });
   assert.equal(
@@ -516,9 +519,7 @@ test("P25 · Agent draft access, project draft access and a write workflow stay 
     kind: "workflow",
     flow: {
       entry: "check",
-      steps: [
-        { ...workflow.flow.steps[0], agent: "write", path: "src/lib.rs" },
-      ],
+      steps: [{ ...workflow.flow.steps[0], type: "write", path: "src/lib.rs" }],
     },
   };
   api.responses.set(message, {

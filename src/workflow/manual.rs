@@ -22,7 +22,7 @@ pub struct Request {
 
 fn supported(step: &Step) -> bool {
     !step.publish
-        && match step.agent {
+        && match step.kind {
             StepKind::Read => step.actor.is_some() && step.identity.is_some(),
             StepKind::Approval | StepKind::Condition | StepKind::Parallel => true,
             _ => false,

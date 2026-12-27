@@ -175,20 +175,6 @@ pub async fn decision(
         _ => StatusCode::INTERNAL_SERVER_ERROR,
     }
 }
-pub async fn command(
-    State(app): State<App>,
-    Json(data): Json<crate::runner::Request>,
-) -> Result<Json<Value>, StatusCode> {
-    if !data.approve || !data.trial.valid() {
-        return Err(StatusCode::BAD_REQUEST);
-    }
-    let id = app
-        .db
-        .command(data)
-        .map_err(|_| StatusCode::INTERNAL_SERVER_ERROR)?
-        .ok_or(StatusCode::CONFLICT)?;
-    Ok(Json(json!({"id":id})))
-}
 // The route gate permits only administrators to fetch source excerpts.
 pub async fn draft(State(app): State<App>, Path(id): Path<i64>) -> Result<Json<Value>, StatusCode> {
     use rusqlite::OptionalExtension;

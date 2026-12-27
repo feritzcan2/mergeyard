@@ -11,7 +11,7 @@ const instructions = readFileSync("src/assistant/instructions.txt", "utf8");
 const step = {
   id: "gate",
   name: "Check",
-  agent: "approval",
+  type: "approval",
   instructions: "Proceed?",
 };
 const flow = { entry: step.id, steps: [step] };
@@ -47,7 +47,7 @@ test("P25 · three rounds read only requested application records, keep data unt
   const task = {
     id: "review",
     name: "Scan",
-    agent: "read",
+    type: "read",
     actor,
     instructions: untrusted,
   };

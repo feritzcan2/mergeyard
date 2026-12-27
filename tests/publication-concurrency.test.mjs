@@ -78,7 +78,7 @@ async function fixture(t, handle, timeoutMs, env) {
 const project = (repo, watch = false) => `
   INSERT INTO projects VALUES('${repo}',1);
   INSERT INTO policies(repo,enabled) VALUES('${repo}',1);
-  ${watch ? `INSERT INTO workflows VALUES('${repo}',1,'{"entry":"gate","steps":[{"id":"gate","name":"Gate","agent":"approval","instructions":"Continue?"}]}');` : ""}`;
+  ${watch ? `INSERT INTO workflows VALUES('${repo}',1,'{"entry":"gate","steps":[{"id":"gate","name":"Gate","type":"approval","instructions":"Continue?"}]}');` : ""}`;
 const pr = (repo, number) => ({
   number,
   title: "Review",

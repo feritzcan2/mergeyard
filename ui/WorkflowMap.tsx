@@ -3,12 +3,14 @@ import {
   useLayoutEffect,
   useRef,
   useState,
+  type CSSProperties,
   type PointerEvent,
   type ReactNode,
 } from "react";
 import type { Graph, Step } from "./Workflow";
 import { settledAt, type Lane } from "./RequestLane";
 import { executions, stateText, subject, type RunLink } from "./RunChain";
+import { answers, groups, kinds, type Labels } from "./steps";
 import { describeAgentModel } from "./model";
 import "./workflow-map.css";
 
@@ -41,20 +43,6 @@ type Props = {
   /** Why approved requests cannot continue to the next steps now. */
   held?: string;
 };
-const descriptions = {
-  define: "Channel agent",
-  command: "Custom script",
-  dotnet: ".NET tests",
-  approval: "Human approval",
-  condition: "Condition",
-  parallel: "Parallel",
-  wait: "Wait",
-  notify: "Slack message",
-  proposal: "Open draft PR",
-  deployment: "GitHub deployment",
-  newrelic: "New Relic",
-};
-
 const paths = {
   slack: "M10 3 8 21M16 3l-2 18M4 8.5h17M3 15.5h17",
   open: "M6 4a2 2 0 1 1-4 0 2 2 0 0 1 4 0ZM6 18a2 2 0 1 1-4 0 2 2 0 0 1 4 0Zm14 0a2 2 0 1 1-4 0 2 2 0 0 1 4 0ZM4 6v10M18 16V9a5 5 0 0 0-5-5h-2m3-3-3 3 3 3",
@@ -88,49 +76,52 @@ export function Icon({ name }: { name: keyof typeof paths }) {
   );
 }
 
-function Owner({
-  step: s,
-  color,
-  who,
-}: {
-  step: Step;
-  color: number;
-  who?: string;
-}) {
-  const kind = s.agent;
-  const command = kind === "command" || kind === "dotnet";
+/** What this step will do, in the author's own words. */
+function subjectOf(s: Step) {
+  if (s.condition) {
+    const { mode, rules } = s.condition;
+    return rules.length === 1
+      ? "1 rule"
+      : (mode === "all" ? "All of " : "Any of ") + rules.length + " rules";
+  }
+  return ["command", "approval", "deployment", "notify"].includes(s.type)
+    ? s.instructions?.trim()
+    : "";
+}
+
+function Owner({ step: s, who }: { step: Step; who?: string }) {
+  const kind = s.type;
   const ai = kind === "read" || kind === "write";
   const icon =
-    ai || kind === "define"
+    groups[kind] === "agent"
       ? "bot"
-      : command
-        ? "command"
-        : kind === "proposal"
-          ? "open"
-          : kind === "deployment" || kind === "newrelic"
-            ? "check"
-            : kind;
-  const label = who
-    ? who
-    : ai
-      ? s.identity?.name || "No agent"
-      : kind === "wait"
-        ? "Wait " + s.delayMinutes + " min"
-        : s.condition
-          ? (s.condition.mode === "all" ? "Match all" : "Match any") +
-            " · " +
-            s.condition.rules.length +
-            (s.condition.rules.length === 1 ? " rule" : " rules")
-          : s.pushToBranch
-            ? "Push to PR branch"
-            : descriptions[kind];
+      : kind === "proposal"
+        ? "open"
+        : kind === "deployment"
+          ? "check"
+          : (kind as "command");
+  const name = s.pushToBranch
+    ? "Push to PR branch"
+    : kind === "wait"
+      ? kinds.wait + " " + s.delayMinutes + " min"
+      : kinds[kind];
+  const by = who || (ai ? s.identity?.name || "No agent" : "");
+  const does = subjectOf(s);
   return (
     <>
       <span className="line-who">
-        <i className={"face face-" + color}>
+        <i className={"face face-" + groups[kind]}>
           <Icon name={icon} />
         </i>
-        <span>{label}</span>
+        <span>
+          {name}
+          {by && (
+            <>
+              {" · "}
+              <span>{by}</span>
+            </>
+          )}
+        </span>
         {ai && s.identity && (
           <i
             className="program-mark"
@@ -156,21 +147,30 @@ function Owner({
           </i>
         )}
       </span>
-      {(ai || command || icon === "check") && (
+      {does && (
+        <span
+          className={"line-does" + (kind === "command" ? " code" : "")}
+          title={does}
+        >
+          {does}
+        </span>
+      )}
+      {ai && (
         <span className="line-tools">
-          {command ? (
-            <i className="command">
-              <Icon name="box" /> Run Commands
-            </i>
-          ) : kind === "write" ? (
+          {kind === "write" ? (
             <i
               className="write"
               title="Runs on the project’s computer. Pushes nothing."
             >
-              Write
+              Can change code
             </i>
           ) : (
-            <i className="read">Read</i>
+            <i
+              className="read"
+              title="It can run and test the code. Its changes are thrown away."
+            >
+              Can’t change code
+            </i>
           )}
         </span>
       )}
@@ -202,18 +202,23 @@ function Activity({
       (running(r) || r.state === "Queued") &&
       runs.some((pr) => pr.id === r.parent && pr.answer === 0),
   );
+  const words = answers(step);
   const no = runs.filter((r) => r.answer === 0).length - retrying.length;
   const counts = [
-    [runs.filter((r) => r.answer === 1).length, "passed", "ok"],
     [
-      step.agent === "parallel"
+      runs.filter((r) => r.answer === 1).length,
+      words.yes === "Yes" ? "passed" : words.yes,
+      "ok",
+    ],
+    [
+      step.type === "parallel"
         ? runs.filter((r) => r.state === "Done").length
         : 0,
       "joined",
       "ok",
     ],
     [retrying.length, "retrying", "live"],
-    [active.length, step.agent === "read" ? "checking" : "running", "live"],
+    [active.length, step.type === "read" ? "checking" : "running", "live"],
     [runs.filter((r) => r.state === "Queued").length, "queued", ""],
     [runs.filter((r) => r.state === "Waiting").length, "waiting", ""],
     [runs.filter(asks).length, "need review", "waiting"],
@@ -238,7 +243,7 @@ function Activity({
       {no > 0 && (
         <span className="line-later">
           {step.retry && <Icon name="retry" />}
-          {no} answered No
+          {no} {words.no === "No" ? "answered No" : words.no}
         </span>
       )}
       {active.length > 0 && (
@@ -248,7 +253,7 @@ function Activity({
             .slice(0, 3)
             .map(
               (r) =>
-                (step.agent === "read" ? "Reviewing " : "") +
+                (step.type === "read" ? "Reviewing " : "") +
                 subject(r.number) +
                 (r.attempt > 1 ? " · Attempt " + r.attempt : ""),
             )
@@ -298,15 +303,17 @@ function recent(
 }
 type Trigger = { branch?: string; slack?: boolean };
 type Path = "yes" | "no" | "next" | "start" | "join" | "push";
-const words: Partial<Record<Path, string>> = {
-  yes: "Yes",
-  no: "No",
-  push: "New commit",
-};
-function way(route: Path, ...leads: ReactNode[]) {
+/** Both ways of a step leave the same room, enough for the longer word. */
+function room({ yes, no }: Labels) {
+  const letters = Math.max(yes.length, no.length);
+  return letters > 3
+    ? ({ "--word": `calc(37px + ${letters}ch)` } as CSSProperties)
+    : undefined;
+}
+function way(route: Path, word: string, ...leads: ReactNode[]) {
   return (
     <li className="line-way" data-route={route}>
-      {words[route] && <span className="line-word">{words[route]}</span>}
+      {word && <span className="line-word">{word}</span>}
       <ul className="line-leads" role="list">
         {leads}
       </ul>
@@ -446,7 +453,6 @@ export function WorkflowMap({
   );
   const [selection, select] = useState<{ entry: string; id: string }>();
   const byId = new Map(graph.steps.map((step) => [step.id, step]));
-  const actors = [...new Set(graph.steps.map((s) => s.actor).filter(Boolean))];
 
   function group(entry: string, trigger: Trigger = {}) {
     const { branch, slack } = trigger;
@@ -550,11 +556,12 @@ export function WorkflowMap({
       const selected = picked === s;
       if (selected) selectedJoin = join;
       const localEntry = subflow && s.id === entry;
-      const parallel = s.agent === "parallel";
+      const parallel = s.type === "parallel";
+      const words = answers(s);
       const outputs = Object.keys(s.outputs ?? {}).join(", ");
       // These steps have one way on and no answer.
-      const single = s.agent === "wait" || s.agent === "define";
-      const terminal = single || s.agent === "notify" || s.agent === "proposal";
+      const single = s.type === "wait" || s.type === "define";
+      const terminal = single || s.type === "notify" || s.type === "proposal";
       const loops = source && retry && s.yes === source.id && !s.no && !s.retry;
       const returns =
         join &&
@@ -565,7 +572,9 @@ export function WorkflowMap({
         !parallel &&
         !loops &&
         (s.yes || join) &&
-        way(returns || single ? "next" : "yes", lead(s.yes, { join }));
+        (returns || single
+          ? way("next", "", lead(s.yes, { join }))
+          : way("yes", words.yes, lead(s.yes, { join })));
       const no =
         !parallel &&
         !returns &&
@@ -574,14 +583,18 @@ export function WorkflowMap({
         (s.retry
           ? way(
               "no",
+              words.no,
               lead(s.retry.target, { join, source: s }),
               (s.no || join) && lead(s.no, { join, after: s.retry.limit }),
             )
-          : way("no", lead(s.no, { join })));
+          : way("no", words.no, lead(s.no, { join })));
       // The pushed commit updates the pull request, which starts this line
       // again. The entry is already drawn, so this is always a link to it.
       const again =
-        s.pushToBranch && !branch && !subflow && way("push", lead(entry));
+        s.pushToBranch &&
+        !branch &&
+        !subflow &&
+        way("push", "New commit", lead(entry));
       pushes ||= !!again;
       return (
         <li
@@ -620,19 +633,7 @@ export function WorkflowMap({
                     Join · All {fork.branches?.length} branches
                   </span>
                 )}
-                <Owner
-                  step={s}
-                  color={
-                    s.actor
-                      ? [5, 4, 0, 2, 1, 3][actors.indexOf(s.actor) % 6]
-                      : ["command", "dotnet"].includes(s.agent)
-                        ? 4
-                        : s.agent === "define"
-                          ? 5
-                          : 0
-                  }
-                  who={settled?.who}
-                />
+                <Owner step={s} who={settled?.who} />
                 {parallel && (
                   <span className="line-join">
                     {s.branches?.length} branches
@@ -645,7 +646,8 @@ export function WorkflowMap({
                 )}
                 {s.retry && (
                   <span className="line-retry">
-                    No → {byId.get(s.retry.target)?.name || s.retry.target} ×
+                    {words.no} →{" "}
+                    {byId.get(s.retry.target)?.name || s.retry.target} ×
                     {s.retry.limit}, then{" "}
                     {s.no
                       ? byId.get(s.no)?.name || s.no
@@ -656,7 +658,7 @@ export function WorkflowMap({
                 )}
                 {loops && (
                   <span className="line-retry">
-                    {s.agent === "wait" ? "Next" : "On Yes"}, return to “
+                    {s.type === "wait" ? "Next" : words.yes} → back to “
                     {source.name}”
                   </span>
                 )}
@@ -685,7 +687,9 @@ export function WorkflowMap({
               ((loops && !terminal) || (!s.yes && (!terminal || single))) && (
                 <div className="line-outcomes">
                   <span className={"line-end" + (loops ? " negative" : "")}>
-                    {loops ? "No · " + end : single ? end : "Yes · " + end}
+                    {single && !loops
+                      ? end
+                      : (loops ? words.no : words.yes) + " · " + end}
                   </span>
                 </div>
               )}
@@ -706,12 +710,16 @@ export function WorkflowMap({
                 ))}
               </ul>
               <ul className="line-ways" role="list">
-                {way("join", lead(s.join ?? null, { join, fork: s }))}
+                {way("join", "", lead(s.join ?? null, { join, fork: s }))}
               </ul>
             </>
           )}
           {(yes || no || again) && (
-            <ul className="line-ways" role="list">
+            <ul
+              className="line-ways"
+              role="list"
+              style={yes || no ? room(words) : undefined}
+            >
               {yes}
               {no}
               {again}
@@ -782,7 +790,7 @@ export function WorkflowMap({
               </div>
             )}
             <ul className="line-ways" role="list">
-              {subflow ? tree : way("start", tree)}
+              {subflow ? tree : way("start", "", tree)}
             </ul>
             {pushes && (
               <Return

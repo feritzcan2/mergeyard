@@ -12,7 +12,7 @@ test("Subflow review · inspecting the map never submits an approval", async (t)
   await addAgent(api, api.cookie);
   const decision = {
     id: "final",
-    agent: "approval",
+    type: "approval",
     name: "Decision",
     instructions: "Approve release?",
   };
@@ -42,27 +42,27 @@ test("Subflow review · inspecting the map never submits an approval", async (t)
         {
           id: "both",
           name: "Check both",
-          agent: "parallel",
+          type: "parallel",
           branches: ["security", "speed"],
           join: "join",
         },
         {
           id: "security",
           name: "Security",
-          agent: "read",
+          type: "read",
           instructions: "Check security.",
         },
         {
           id: "speed",
           name: "Performance",
-          agent: "read",
+          type: "read",
           instructions: "Check performance.",
           yes: "join",
         },
         {
           id: "join",
           name: "Compare",
-          agent: "read",
+          type: "read",
           inputs: ["security", "speed"],
           yes: "final",
           no: "final",

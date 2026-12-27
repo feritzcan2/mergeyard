@@ -45,8 +45,8 @@ export function DraftPolicy({
               ? []
               : JSON.parse(p.graph)
                   .steps.filter(
-                    (s: { agent: string; path?: string }) =>
-                      s.agent === "write" &&
+                    (s: { type: string; path?: string }) =>
+                      s.type === "write" &&
                       (s.path
                         ? !dirs.some((d) => s.path!.startsWith(d))
                         : !dirs.length),
@@ -71,7 +71,7 @@ export function DraftPolicy({
             !confirm(
               "Open draft PRs in " +
                 p.repo +
-                " without your approval? Each change must still pass the workflow's tests. A new branch can start repository CI with access to secrets.",
+                " without your approval, also when the workflow has no test step? A new branch can start repository CI with access to secrets.",
             )
           )
             return;
@@ -79,9 +79,9 @@ export function DraftPolicy({
             branchPush === "auto" &&
             p.branchPush !== 2 &&
             !confirm(
-              "Push tested changes to pull request branches in " +
+              "Push changes to pull request branches in " +
                 p.repo +
-                " without your approval? Each push can start repository CI with access to secrets. One pull request receives at most 3 fixes.",
+                " without your approval, also when the workflow has no test step? Each push can start repository CI with access to secrets. One pull request receives at most 3 fixes.",
             )
           )
             return;
@@ -129,11 +129,10 @@ export function DraftPolicy({
         <Field label="Draft PRs">
           <select
             name="publishing"
-            title="After the tests pass"
             defaultValue={p.autoPublish ? "auto" : "ask"}
           >
             <option value="ask">Ask me first</option>
-            <option value="auto">Open after tests pass</option>
+            <option value="auto">Open without asking</option>
           </select>
         </Field>
         <Field label="PR branch">
@@ -144,7 +143,7 @@ export function DraftPolicy({
           >
             <option value="off">No pushes</option>
             <option value="ask">Ask me before a push</option>
-            <option value="auto">Push after tests pass</option>
+            <option value="auto">Push without asking</option>
           </select>
         </Field>
         <label className="check">

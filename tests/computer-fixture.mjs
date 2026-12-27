@@ -28,7 +28,8 @@ export async function computer(t, api) {
     // What a script returns, and what the coding agent changed.
     shell: () => ({ code: 0, out: "ok" }),
     collect: () => [],
-    script: () => "npm test || exit 10",
+    // What Claude Code reports while it works, as lines of its output.
+    events: () => [],
     disconnect: () => socket?.terminate(),
   };
 
@@ -135,10 +136,10 @@ export async function computer(t, api) {
         return await state.shell(input.script, key, stop);
       case "collect":
         return { code: 0, out: JSON.stringify(await state.collect(key)) };
-      case "script":
-        return { code: 0, out: state.script() };
       case "claude": {
         const result = { type: "result", subtype: "success", is_error: false };
+        for (const event of state.events(input.turn, key))
+          line(JSON.stringify(event));
         try {
           result.result = await claude(input.turn, stop);
         } catch (e) {

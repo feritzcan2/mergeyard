@@ -392,6 +392,12 @@
   white-space: nowrap;
   text-transform: capitalize;
 }
+.wfMap .line-way:is([data-route="yes"], [data-route="no"]) > .line-word {
+  max-width: calc(var(--word) - 21px);
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
 .wfMap .line-way[data-route="yes"] > .line-word {
   color: var(--yes);
 }
@@ -477,23 +483,21 @@
   width: 17px;
   height: 17px;
 }
-.wfMap .face-0 {
-  background: #1c7690;
+/* Agent, command, person, flow, GitHub and Slack */
+.wfMap .face-agent {
+  background: #7a4fb5;
 }
-.wfMap .face-1 {
-  background: #a8590f;
-}
-.wfMap .face-2 {
-  background: #2a7d50;
-}
-.wfMap .face-3 {
-  background: #b03a62;
-}
-.wfMap .face-4 {
+.wfMap .face-command {
   background: #5558cf;
 }
-.wfMap .face-5 {
-  background: #7a4fb5;
+.wfMap .face-person {
+  background: #a8590f;
+}
+.wfMap .face-flow {
+  background: #1c7690;
+}
+.wfMap .face-service {
+  background: #2a7d50;
 }
 .wfMap .program-mark {
   flex: none;
@@ -506,7 +510,19 @@
   height: 16px;
 }
 
-/* What it may do: Read, Write, Run Commands. */
+.wfMap .line-does {
+  display: block;
+  margin-top: 5px;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+.wfMap .line-does.code {
+  font-family: ui-monospace, monospace;
+  font-size: 12px;
+}
+
+/* Whether the agent's changes are kept */
 .wfMap .line-tools {
   display: flex;
   flex-wrap: wrap;
@@ -524,10 +540,6 @@
   line-height: 18px;
   white-space: nowrap;
 }
-.wfMap .line-tools svg {
-  width: 12.6px;
-  height: 12.6px;
-}
 .wfMap .line-tools > .read {
   color: #89c3ff;
   background: rgba(137, 195, 255, 0.11);
@@ -535,10 +547,6 @@
 .wfMap .line-tools > .write {
   color: #ffae72;
   background: rgba(255, 174, 114, 0.11);
-}
-.wfMap .line-tools > .command {
-  color: #c8a7ff;
-  background: rgba(200, 167, 255, 0.11);
 }
 
 /* Its numbers and state */

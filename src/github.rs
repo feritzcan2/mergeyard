@@ -413,6 +413,13 @@ pub(crate) async fn credential(repo: &str, access: Access) -> Result<Option<Cred
     };
     Ok(setting(key).map(|token| Credential { token, app: None }))
 }
+/// What a job reads its repository with, wherever it runs.
+pub(crate) async fn reader(repo: &str) -> Result<Option<String>, String> {
+    match credential(repo, Access::Read).await {
+        Ok(found) => Ok(found.map(|c| c.token)),
+        Err((_, reason)) => Err(reason.into()),
+    }
+}
 /// Reading a public repository needs no identity.
 pub(crate) async fn authorize(
     request: RequestBuilder,

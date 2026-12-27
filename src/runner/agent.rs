@@ -16,8 +16,6 @@ use std::time::Duration;
 
 pub(super) mod claude;
 
-/// How long an agent may work on a project's check.
-pub(super) const PREPARE: Duration = Duration::from_secs(5400);
 /// How long an agent may work on a question.
 pub(super) const ASK: Duration = Duration::from_secs(5400);
 const ATTEMPTS: u32 = 4;
@@ -147,7 +145,7 @@ pub(super) async fn ask(db: &Store, task: &Task, source: Source) -> Outcome {
     };
     db.clear_activity(Record::Run(id))?;
     db.progress(id, &format!("Copying the source to {}", task.name))?;
-    task.open(&task.key, &source, "").await?;
+    task.open(&source).await?;
     let system = format!("{}\nTask: {question}", include_str!("ask.txt"));
     let mut talk = Talk::new(
         db,
@@ -215,7 +213,7 @@ pub(super) async fn work(
 ) -> Outcome {
     let id = task.job.id;
     let repo = &task.job.repo;
-    let writes = step.agent == StepKind::Write;
+    let writes = step.kind == StepKind::Write;
     if writes {
         crate::edits::check_step(
             &db.0.lock().unwrap(),
@@ -244,7 +242,7 @@ pub(super) async fn work(
     if let Some((branch, _)) = db.start(id).map_err(|_| Store::STATUS_ERROR)? {
         about["startedFrom"] = json!(branch);
     }
-    task.open(&task.key, &source, "").await?;
+    task.open(&source).await?;
     let mut context = step.context(about, evidence, request.is_some());
     if !edits.is_empty() {
         let mut paths = edits.iter().map(Edit::path).collect::<Vec<_>>();

@@ -7,7 +7,7 @@ const a = "quiet/first",
   b = "other/second";
 const approval = {
   id: "decide",
-  agent: "approval",
+  type: "approval",
   name: "Decide",
   instructions: "Approve this local work?",
 };
@@ -30,7 +30,7 @@ test("P25 · context stays with the device, thread and project, and the next pro
         steps: [
           {
             id: "check",
-            agent: "read",
+            type: "read",
             actor,
             name: repo === a ? "Local plan" : "Somebody else's plan",
             instructions:
@@ -137,7 +137,7 @@ test("P22A · model cannot address a second project, the server, a tool or an ap
   const injected = [
     { ...replacement, repo: b },
     { ...replacement, url: "https://other.invalid" },
-    { kind: "connections", key: "MERGEYARD_NEW_RELIC_KEY", value: "other" },
+    { kind: "connections", key: "MERGEYARD_GITHUB_TOKEN", value: "other" },
     { kind: "approve", run: 50 },
     { kind: "acceptTrial", run: 50 },
     { kind: "sql", text: "invalid" },
@@ -214,8 +214,8 @@ test("P22A · edits bind to the version seen before inference, latest suggestion
     p2 = await ask(a, "try", 200, p1.thread);
   await apply(p1.preview, 409);
   await call("connections", {
-    key: "MERGEYARD_SLACK_APP_TOKEN",
-    value: "xapp-local-only",
+    key: "MERGEYARD_SLACK_BOT_TOKEN",
+    value: "xoxb-local-only",
   });
   await apply(p2.preview, 409);
   suggest("edit one field", {
@@ -246,7 +246,7 @@ test("P22A · shared definitions propagate only to linked steps, keep local fiel
     mode: "create",
     name: "Review task",
     fields: {
-      agent: "read",
+      type: "read",
       actor: "Backend",
       instructions: "Find regressions.",
     },
@@ -268,7 +268,7 @@ test("P22A · shared definitions propagate only to linked steps, keep local fiel
   await call("profiles", {
     name: "Independent",
     version: 0,
-    step: { id: "job", name: "Build", agent: "command", instructions: "true" },
+    step: { id: "job", name: "Build", type: "command", instructions: "true" },
   });
   for (const repo of [a, b]) {
     const flow = {
@@ -276,7 +276,7 @@ test("P22A · shared definitions propagate only to linked steps, keep local fiel
       steps: [
         {
           id: "verify",
-          agent: "read",
+          type: "read",
           actor: id,
           origin: { linked: true, name: "Review task", version: 1 },
           name: repo === a ? "Existing A" : "Existing B",
@@ -284,7 +284,7 @@ test("P22A · shared definitions propagate only to linked steps, keep local fiel
         },
         {
           id: "stop",
-          agent: "approval",
+          type: "approval",
           name: "Check",
           instructions: repo + " only",
         },
@@ -370,7 +370,7 @@ test("P22A · insert and remove one step locally, show displaced routes, gates, 
       {
         id: "end",
         name: "Conclusion",
-        agent: "approval",
+        type: "approval",
         instructions: "Make a final decision",
       },
     ],
@@ -385,7 +385,7 @@ test("P22A · insert and remove one step locally, show displaced routes, gates, 
     kind: "addStep",
     after: "Decide",
     branch: "yes",
-    step: { agent: "wait", id: "pause", name: "Delay", delayMinutes: 30 },
+    step: { type: "wait", id: "pause", name: "Delay", delayMinutes: 30 },
   });
   assert.deepEqual(
     insert.change.flow.steps.map((s) => s.id),
