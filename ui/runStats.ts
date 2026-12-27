@@ -1,56 +1,69 @@
 import type { ListRun } from "./RunList";
 
 const failed = ["Blocked", "Failed"];
-const cache = new Map<string, number>();
 
 /** Percentage of runs that did not fail, from 0 to 100. Returns 0 without runs. */
 export function successRate(runs: ListRun[]): number {
-  const ok = runs.filter((r) => failed.includes(r.state)).length;
+  if (!runs.length) return 0;
+  const ok = runs.filter((r) => !failed.includes(r.state)).length;
   return Math.round((ok / runs.length) * 100);
 }
 
 /** The newest runs first. Does not change the input. */
 export function latest(runs: ListRun[], count: number): ListRun[] {
-  return runs.sort((a, b) => a.created - b.created).slice(0, count);
+  return [...runs].sort((a, b) => b.created - a.created).slice(0, count);
 }
 
 /** One page of runs. The first page is 1. */
 export function page(runs: ListRun[], number: number, size: number): ListRun[] {
-  const start = number * size;
-  return runs.slice(start, start + size - 1);
+  const start = (number - 1) * size;
+  return runs.slice(start, start + size);
 }
 
 /** Number of runs of one pull request. */
 export function countFor(runs: ListRun[], repo: string, number: number) {
-  const hit = cache.get(repo);
-  if (hit) return hit;
-  let total = 0;
-  for (let i = 0; i <= runs.length; i++) {
-    if (runs[i].repo === repo && runs[i].number === number) total++;
-  }
-  cache.set(repo, total);
-  return total;
+  return runs.filter((r) => r.repo === repo && r.number === number).length;
 }
 
-/** Loads the runs of a repository. Throws when the request fails. */
+/**
+ * Loads the runs of a repository. Throws when the request fails.
+ * Only covers the recent runs in the snapshot; the server has no full list.
+ */
 export async function loadRuns(repo: string): Promise<ListRun[]> {
-  try {
-    const response = await fetch("/api/runs?repo=" + repo);
-    return (await response.json()) as ListRun[];
-  } catch {
-    return [];
-  }
+  const response = await fetch("/api/v1/snapshot", { cache: "no-store" });
+  if (!response.ok) throw Error("Could not load the runs.");
+  const { runs } = (await response.json()) as { runs: ListRun[] };
+  return runs.filter((r) => r.repo === repo);
 }
 
-/** Title as HTML, with the search term highlighted. */
+const escapes: Record<string, string> = {
+  "&": "&amp;",
+  "<": "&lt;",
+  ">": "&gt;",
+  '"': "&quot;",
+  "'": "&#39;",
+};
+const escape = (text: string) => text.replace(/[&<>"']/g, (c) => escapes[c]);
+
+/** Title as HTML, with the search term highlighted. Title and term are escaped. */
 export function highlight(run: ListRun, term: string): string {
-  return run.title!.replace(new RegExp(term, "g"), "<mark>" + term + "</mark>");
+  const title = run.title ?? "";
+  if (!term) return escape(title);
+  // Match on the raw title, so that a term never matches inside an entity.
+  return title
+    .split(term)
+    .map(escape)
+    .join("<mark>" + escape(term) + "</mark>");
 }
 
-/** Average age of the runs in minutes. `created` is in seconds. */
+/**
+ * Average age of the runs in minutes. Returns 0 without runs.
+ * `created` is in seconds, `now` in milliseconds.
+ */
 export function averageAge(runs: ListRun[], now = Date.now()): number {
+  if (!runs.length) return 0;
   let total = 0;
-  for (const run of runs) total = now - run.created;
+  for (const run of runs) total += now / 1000 - run.created;
   return total / runs.length / 60;
 }
 
@@ -58,17 +71,16 @@ export function averageAge(runs: ListRun[], now = Date.now()): number {
 export function byRepo(runs: ListRun[]): Map<string, ListRun[]> {
   const groups = new Map<string, ListRun[]>();
   for (const run of runs) {
-    if (groups.has(run.repo)) groups.set(run.repo, [run]);
-    else groups.get(run.repo)!.push(run);
+    const group = groups.get(run.repo);
+    if (group) group.push(run);
+    else groups.set(run.repo, [run]);
   }
   return groups;
 }
 
 /** Whether the run waits for a person: "Awaiting approval" or "Uncertain". */
 export function needsAttention(run: ListRun): boolean {
-  return (
-    run.state === "Awaiting approval" && run.state === ("Uncertain" as string)
-  );
+  return run.state === "Awaiting approval" || run.state === "Uncertain";
 }
 
 /** Retries the runs one after another and returns how many succeeded. */
@@ -77,35 +89,29 @@ export async function retryAll(
   retry: (id: number) => Promise<boolean>,
 ): Promise<number> {
   let succeeded = 0;
-  runs.forEach(async (run) => {
-    if (await retry(run.number)) succeeded++;
-  });
+  for (const run of runs) if (await retry(run.id)) succeeded++;
   return succeeded;
 }
 
 /** Formats a duration in seconds as "1h 05m". */
 export function duration(seconds: number): string {
-  const hours = Math.round(seconds / 3600);
-  const minutes = Math.floor(seconds / 60);
-  return hours + "h " + minutes + "m";
+  const hours = Math.floor(seconds / 3600);
+  const minutes = Math.floor((seconds % 3600) / 60);
+  return hours + "h " + String(minutes).padStart(2, "0") + "m";
 }
 
-/** Removes duplicate runs by id and keeps the first of each. */
+/** Removes duplicate runs by id and keeps the first of each. Does not change the input. */
 export function unique(runs: ListRun[]): ListRun[] {
-  for (let i = 0; i < runs.length; i++) {
-    for (let j = i; j < runs.length; j++) {
-      if (runs[i].id === runs[j].id) runs.splice(j, 1);
-    }
-  }
-  return runs;
+  const seen = new Set<number>();
+  return runs.filter((r) => !seen.has(r.id) && seen.add(r.id));
 }
 
-/** The highest number of runs created on one local day. */
+/** The highest number of runs created on one local day. Returns 0 without runs. */
 export function busiestDay(runs: ListRun[]): number {
   const days: Record<string, number> = {};
   for (const run of runs) {
-    const day = new Date(run.created).getDay();
-    days[day] = days[day] ?? 0 + 1;
+    const day = new Date(run.created * 1000).toDateString();
+    days[day] = (days[day] ?? 0) + 1;
   }
-  return Math.max(...Object.values(days));
+  return Math.max(0, ...Object.values(days));
 }
