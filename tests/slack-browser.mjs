@@ -362,6 +362,7 @@ test("Workflow — Slack requests start a path of the map and are followed there
   await page.setViewportSize({ width: 1280, height: 900 });
   await details.getByRole("button", { name: "Open Requests" }).click();
   await page.getByText("org/repo · #billing · Ada Lovelace").waitFor();
+  await page.getByRole("button", { name: "Details", exact: true }).click();
   await page.getByText("Decision by Alan").waitFor();
   await page
     .getByRole("heading", { name: "Export invoices", exact: true })
@@ -407,9 +408,20 @@ test("Workflow — Slack requests start a path of the map and are followed there
   await talk.waitFor();
   await page.reload();
   await talk.getByText("Which month?").waitFor();
+  // From there it leads to its card, which a filter never hides.
+  await page.goto(api.origin + "/#/requests");
+  await page.getByRole("button", { name: /^In progress/ }).click();
+  await page.getByText("No requests are in progress.").waitFor();
+  await page.goto(api.origin + "/#/runs");
+  await row.click();
+  await page.getByRole("button", { name: "Show in Requests" }).click();
+  await page.locator("#request-1:focus").waitFor();
+  assert.match(page.url(), /#\/requests$/);
+  await page.getByRole("button", { name: /^All/, pressed: true }).waitFor();
   await page.goto(api.origin + "/#/runs/slack/9");
   await page.getByText("This link does not match").waitFor();
   await page.goto(api.origin + "/#/requests");
+  await page.getByRole("button", { name: "Details", exact: true }).click();
   await page.getByText("Decision by Alan").waitFor();
   await page.setViewportSize({ width: 390, height: 820 });
   assert(
@@ -454,6 +466,7 @@ test("Workflow — Slack requests start a path of the map and are followed there
     .getByText("Not connected")
     .waitFor();
   await tab("Requests", false).click();
+  await page.getByRole("button", { name: "Details", exact: true }).click();
   await page.getByText("Decision by Alan").waitFor();
   assert.deepEqual(issues, []);
 });
@@ -577,7 +590,7 @@ test("Workflow — the steps behind an approved request are proposed, drawn and 
   await press(mock.posted[0], "Approve");
   await until((s) => s.requests[0].work === "Blocked");
   await page.goto(api.origin + "/#/requests");
-  await page.getByText("Work has not started").waitFor();
+  await page.getByText("Work not started").waitFor();
   await page.getByText(/approved, but automation is off/).waitFor();
   await page.screenshot({ path: "target/slack-work-blocked.png" });
   // The same reason leads back to the request.
@@ -791,4 +804,314 @@ test("Needs attention — a Slack request without a computer waits and says what
   await page.goto(api.origin + "/#/requests");
   await page.getByText("Waiting for reply").nth(1).waitFor();
   assert.equal((await snap()).problems.length, 0);
+});
+
+test("Requests — groups, filter and details follow the state and stay through updates", async (t) => {
+  const mock = await slack(t);
+  const api = await server(t, { MERGEYARD_FIXTURE_URL: mock.url });
+  const browser = await chromium.launch();
+  t.after(() => browser.close());
+  const page = await browser.newPage({
+    viewport: { width: 1280, height: 900 },
+  });
+  page.setDefaultTimeout(6000);
+  const issues = [];
+  page.on("pageerror", (error) => issues.push(error.message));
+  await page.goto(api.origin);
+  await page.getByLabel("Pairing code").fill(api.code);
+  await page.getByRole("button", { name: "Connect", exact: true }).click();
+  await page.getByRole("navigation", { name: "Integrations" }).waitFor();
+  await page.evaluate(() =>
+    fetch("/api/v1/projects", {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({ repo: "org/repo" }),
+    }),
+  );
+
+  const link = (channel, more) => ({
+    repo: "org/repo",
+    team: "T1",
+    channel,
+    requesters: "U1",
+    approvers: "U2",
+    prompt: "",
+    enabled: 1,
+    respond: 1,
+    code: 0,
+    ...more,
+  });
+  let id = 0;
+  const ask = (title, state, more) => ({
+    id: ++id,
+    team: "T1",
+    channel: "C1",
+    repo: "org/repo",
+    thread: String(1700000000 + id * 60),
+    author: "U1",
+    state,
+    revision: 1,
+    title,
+    latest: title,
+    reply: null,
+    actor: null,
+    work: null,
+    pull: null,
+    ...more,
+  });
+  const started = { work: "Started" };
+  const requests = [
+    ask("approval", "Awaiting approval", {
+      reply: "The whole answer",
+      revision: 2,
+      latest: "Last month",
+    }),
+    ask("reply", "Waiting for reply"),
+    ask("changes", "Changes requested"),
+    ask("failed", "Blocked"),
+    ask("unsure", "Uncertain"),
+    ask("lost", "Missing"),
+    ask("work held", "Approved", { work: "Blocked" }),
+    ask("run blocked", "Approved", started),
+    ask("run approval", "Approved", started),
+    ask("stopped", "Approved", started),
+    ask("no computer", "Received"),
+    ask("answering", "Received"),
+    ask("paused", "Received", { channel: "C2" }),
+    ask("silent", "Received", { channel: "C3" }),
+    ask("starting", "Approved", { work: "Pending" }),
+    ask("running", "Defined", started),
+    ask("declined", "Declined"),
+    ask("defined", "Defined"),
+    ask("approved", "Approved"),
+    ask("ended", "Approved", { work: "Ended" }),
+    ask("pull", "Approved", { ...started, pull: 7 }),
+    ask("finished " + "with a very long title ".repeat(20), "Approved", {
+      ...started,
+      actor: "U2",
+    }),
+  ];
+  const of = (title) => requests.find((r) => r.title.startsWith(title));
+  const run = (title, state, more) => ({
+    id: 100 + of(title).id,
+    repo: "org/repo",
+    number: -of(title).id,
+    parent: null,
+    sha: null,
+    version: 1,
+    step: "code",
+    stepType: "write",
+    label: "Write code",
+    title: null,
+    state,
+    answer: null,
+    created: 1700000000,
+    assignment: null,
+    setup: null,
+    automatic: 1,
+    ...more,
+  });
+  const runs = [
+    run("run blocked", "Blocked"),
+    run("run approval", "Awaiting approval", { stepType: "approval" }),
+    run("stopped", "Cancelled"),
+    run("running", "Reviewing"),
+    run("pull", "Done", { answer: 1 }),
+    run("finished", "Done", { answer: 1 }),
+  ];
+  const problem = (title, detail) => ({
+    repo: "org/repo",
+    code: "slack-request-" + of(title).id,
+    detail,
+    hits: 1,
+  });
+  const problems = [
+    problem("no computer", "No computer is connected."),
+    problem("failed", "The agent finished without a reply."),
+  ];
+  const sent = [];
+  await page.route("**/api/v1/slack/requests/*/retry", async (route) => {
+    sent.push([route.request().url(), route.request().postDataJSON()]);
+    await route.fulfill({ status: 204 });
+  });
+  // Every update is a complete snapshot with these requests.
+  let me;
+  await page.route("**/api/v1/snapshot*", async (route) => {
+    const response = await route.fetch();
+    const json = await response.json();
+    me = json.me;
+    await route.fulfill({
+      response,
+      json: {
+        ...json,
+        requests: [...requests].reverse(),
+        runs,
+        links: [
+          link("C1"),
+          link("C2", { enabled: 0 }),
+          link("C3", { respond: 0 }),
+        ],
+        names: [
+          { id: "C1", name: "billing" },
+          { id: "U1", name: "Ada" },
+          { id: "U2", name: "Alan" },
+        ],
+        slack: [{ state: "Connected", team: "T1" }],
+        problems,
+      },
+    });
+  });
+  await page.route("**/api/v1/updates*", (route) =>
+    route.fulfill({ json: { cursor: 0, me, reset: true } }),
+  );
+  await page.reload();
+  await page.goto(api.origin + "/#/requests");
+  const section = (name) =>
+    page.getByRole("region", { name: RegExp("^" + name) });
+  const card = (title) => page.locator("#request-" + of(title).id);
+  const titles = async (group) =>
+    (await section(group).getByRole("heading", { level: 4 }).allTextContents())
+      .map((text) => (text.startsWith("finished") ? "finished" : text))
+      .reverse();
+  await card("approval").waitFor();
+  assert.deepEqual(await page.locator(".rqGroup > h3").allTextContents(), [
+    "Needs action 11",
+    "In progress 5",
+    "Finished 6",
+  ]);
+  assert.deepEqual(await titles("Needs action"), [
+    "approval",
+    "reply",
+    "changes",
+    "failed",
+    "unsure",
+    "lost",
+    "work held",
+    "run blocked",
+    "run approval",
+    "stopped",
+    "no computer",
+  ]);
+  assert.deepEqual(await titles("In progress"), [
+    "answering",
+    "paused",
+    "silent",
+    "starting",
+    "running",
+  ]);
+  assert.deepEqual(await titles("Finished"), [
+    "declined",
+    "defined",
+    "approved",
+    "ended",
+    "pull",
+    "finished",
+  ]);
+
+  // Each card says in words where it stands and what is next.
+  for (const [title, label, next] of [
+    ["approval", "Awaiting approval", "Waiting for an approver in Slack"],
+    ["no computer", "Waiting", "Continues once the problem is solved"],
+    ["run blocked", "Work blocked", "“Write code” needs attention"],
+    ["stopped", "Work stopped", "Start the work again to continue"],
+    ["answering", "Working", "The agent is preparing an answer"],
+    ["paused", "Received", "The channel is paused"],
+    ["silent", "Received", "Agent replies are turned off"],
+    ["running", "Working", "“Write code” is running"],
+    ["pull", "Draft PR opened", "Review draft PR #7"],
+  ]) {
+    await card(title).getByText(label, { exact: true }).waitFor();
+    await card(title).getByText(next, { exact: true }).waitFor();
+  }
+  await card("failed").getByText("finished without a reply").waitFor();
+  const inside = (title, name) =>
+    card(title).getByRole("button", { name, exact: true });
+  const height = await card("finished")
+    .getByRole("heading")
+    .evaluate(
+      (e) => e.clientHeight / parseFloat(getComputedStyle(e).lineHeight),
+    );
+  assert(height < 2.1, "The title takes " + height + " lines");
+
+  // The actions keep their conditions. A resend asks first.
+  await inside("failed", "Retry agent").click();
+  await inside("unsure", "Check delivery").click();
+  await inside("lost", "Check delivery").waitFor();
+  await inside("work held", "Start work").waitFor();
+  await inside("stopped", "Start work").waitFor();
+  assert.equal(
+    await page.getByRole("button", { name: "Start work" }).count(),
+    2,
+  );
+  page.once("dialog", (dialog) => dialog.dismiss());
+  await inside("lost", "Authorize resend").click();
+  page.once("dialog", (dialog) => dialog.accept());
+  await inside("lost", "Authorize resend").click();
+  for (let i = 0; sent.length < 3 && i < 60; i++) await delay(50);
+  assert.deepEqual(
+    sent.map(([url, body]) => [+url.split("/").at(-2), body.resend]),
+    [
+      [of("failed").id, false],
+      [of("unsure").id, false],
+      [of("lost").id, true],
+    ],
+  );
+
+  // Filter and details work with the keyboard and tell their state.
+  const answer = card("approval").getByText("The whole answer");
+  assert.equal(await answer.isVisible(), false);
+  const filter = (name, pressed) =>
+    page
+      .getByRole("group", { name: "Filter requests" })
+      .getByRole("button", { name: RegExp("^" + name), pressed });
+  await filter("Needs action", false).press("Enter");
+  await filter("Needs action", true).waitFor();
+  assert.equal(await page.locator(".rqGroup").count(), 1);
+  const details = card("approval").getByRole("button", { name: "Details" });
+  assert.equal(await details.getAttribute("aria-expanded"), "false");
+  await details.press("Space");
+  await answer.waitFor();
+  await card("approval").getByText("Last month").waitFor();
+  await card("approval").getByText("2 messages").waitFor();
+  assert.equal(await details.getAttribute("aria-expanded"), "true");
+
+  // New data keeps the filter and the open details.
+  const update = () =>
+    page.evaluate(() => document.dispatchEvent(new Event("visibilitychange")));
+  requests.push(ask("newest", "Waiting for reply"));
+  await update();
+  await card("newest").waitFor();
+  assert.equal((await titles("Needs action")).at(-1), "newest");
+  await filter("Needs action 12", true).waitFor();
+  assert.equal(await answer.isVisible(), true);
+
+  // A request opened from the list leads back to its card.
+  await inside("approval", "Open").click();
+  await page.getByRole("button", { name: "Back to Slack" }).click();
+  await page.locator("#request-1:focus").waitFor();
+  await filter("Needs action", true).waitFor();
+  assert.equal(await answer.isVisible(), true);
+
+  // From Runs the filter gives way when it would hide the request.
+  await page.goto(api.origin + "/#/runs");
+  await page.getByRole("button", { name: /Channel agent.*declined/ }).click();
+  await page.getByRole("button", { name: "Show in Requests" }).click();
+  await page.locator(`#request-${of("declined").id}:focus`).waitFor();
+  await filter("All", true).waitFor();
+
+  await page.screenshot({ path: "target/slack-requests-groups.png" });
+  await page.setViewportSize({ width: 390, height: 820 });
+  assert(
+    await page.evaluate(
+      () => document.documentElement.scrollWidth <= window.innerWidth,
+    ),
+  );
+  await page.evaluate(() => window.scrollTo(0, 0));
+  await page.screenshot({ path: "target/slack-requests-groups-390.png" });
+
+  requests.splice(0, requests.length, of("declined"));
+  await update();
+  await filter("In progress 0", false).click();
+  await page.getByText("No requests are in progress.").waitFor();
+  assert.deepEqual(issues, []);
 });

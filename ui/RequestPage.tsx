@@ -79,6 +79,8 @@ type Props = Pick<Intake, "links" | "names"> & {
   busy: boolean;
   from: string;
   back: () => void;
+  /** Leads to the card in the list. Missing when Back does the same. */
+  showInRequests?: () => void;
   alerts: ReactNode;
   openRun: (id: number) => void;
   retry: (id: number, revision: number, resend?: boolean) => void;
@@ -95,6 +97,7 @@ export function RequestPage({
   busy,
   from,
   back,
+  showInRequests,
   alerts,
   openRun,
   retry,
@@ -152,6 +155,9 @@ export function RequestPage({
         </div>
         <div className="runActions">
           <RequestActions request={r} held={held} busy={busy} retry={retry} />
+          {showInRequests && (
+            <button onClick={showInRequests}>Show in Requests</button>
+          )}
         </div>
       </div>
       <div className="runMain">
