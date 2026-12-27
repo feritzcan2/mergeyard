@@ -253,7 +253,7 @@ test("P25 · a mismatched numeric risk rule rejects the plan before even the Age
   assert.deepEqual(api.other, []);
 });
 
-test("P25 · manual trials use all three results and route on numeric risk independently of the summary answer", async (t) => {
+test("P25 · started workflows use all three results and route on numeric risk independently of the summary answer", async (t) => {
   let risk;
   const finding = (branch) => `${branch} findings for ${risk}`;
   const api = await assistantServer(
@@ -273,7 +273,9 @@ test("P25 · manual trials use all three results and route on numeric risk indep
         JSON.stringify(
           req.url.includes("/files?")
             ? [{ filename: "bill.cs", patch: "+change" }]
-            : pr,
+            : req.url.includes("/pulls?")
+              ? [pr]
+              : pr,
         ),
       );
     },
@@ -288,7 +290,7 @@ test("P25 · manual trials use all three results and route on numeric risk indep
   const { preview } = await propose(api);
   await api.apply(preview);
   await api.restart();
-  // Same PR and SHA, new trial each time. Only the numeric output changes the route.
+  // Same PR and SHA, new run each time. Only the numeric output changes the route.
   for (risk of [6.9, 7]) {
     const before = api.requests.length;
     const { id } = await api.call(
@@ -305,7 +307,7 @@ test("P25 · manual trials use all three results and route on numeric risk indep
     for (let n = 0; n < 150; n++) {
       const state = await api.snapshot();
       assert.deepEqual(state.problems, []);
-      runs = state.runs.filter((r) => r.manualChain === id);
+      runs = state.runs.filter((r) => r.id >= id);
       if (runs.some((r) => r.step === "check__high" && r.state === "Done"))
         break;
       assert.ok(!runs.some((r) => r.state === "Blocked"), JSON.stringify(runs));
@@ -316,7 +318,7 @@ test("P25 · manual trials use all three results and route on numeric risk indep
     assert.equal(runs.length, risk === 7 ? 7 : 6);
     assert.ok(
       runs.every(
-        (r) => r.version === 1 && r.sha === commit("abc") && !r.automatic,
+        (r) => r.version === 1 && r.sha === commit("abc") && r.automatic,
       ),
     );
     assert.equal(byStep.check__summary.joinedFork, id);

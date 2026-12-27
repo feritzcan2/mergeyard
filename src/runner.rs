@@ -460,7 +460,7 @@ async fn execute(db: &Store, t: &Task) -> Outcome {
     let pinned = db.0.lock()
         .unwrap()
         .execute(
-            "UPDATE runs SET sha=?1,result='Copying the source' WHERE id=?2 AND state='Preparing' AND (sha IS NULL OR sha=?1)",
+            "UPDATE runs SET sha=?1,result='Getting the code' WHERE id=?2 AND state='Preparing' AND (sha IS NULL OR sha=?1)",
             params![sha, id],
         )
         .map_err(|_| "Cannot save revision")?;

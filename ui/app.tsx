@@ -248,6 +248,7 @@ function Workspace({
   const [adding, setAdding] = useState(false);
   const [code, setCode] = useState("");
   const [discuss, setDiscuss] = useState(false);
+  const [keepAssistant, setKeepAssistant] = useState(false);
   const [assistantTarget, setAssistantTarget] = useState(WORKSPACE);
   const [focus, setFocus] = useState<Selection>();
   const [proposal, setProposal] = useState<AssistantPlan>();
@@ -1535,7 +1536,7 @@ function Workspace({
           </>
         )}
       </section>
-      {admin && (workflowProject || discuss || proposal) && (
+      {admin && (workflowProject || discuss || proposal || keepAssistant) && (
         <ProjectAssistant
           key={snapshot.me.device + "-" + assistantRepo}
           repo={assistantRepo}
@@ -1548,6 +1549,7 @@ function Workspace({
             setError(notice ?? "");
           }}
           changed={setProposal}
+          keep={setKeepAssistant}
           onWorkflow={page === 4 && !!draft && !compare}
           showDraft={(openMap) => {
             if (page !== 4 || route(location.hash).repo !== assistantRepo)

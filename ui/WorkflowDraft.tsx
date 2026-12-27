@@ -7,6 +7,7 @@ import {
   serves,
   startOf,
   pushesTo,
+  worksOnText,
   type Graph,
   type Step,
 } from "./Workflow";
@@ -124,6 +125,11 @@ export function WorkflowDraft({
             : "No agent chosen"),
       ],
       ["Runs on", ai && place],
+      [
+        "Works on",
+        (step.type === "read" || step.type === "define") &&
+          worksOnText(flow, step, branch),
+      ],
       ["Starts from", step.type === "write" && startOf(step, reach, branch)],
       ["Pushes to", step.type === "write" && pushesTo(step, reach, branch)],
       [
@@ -226,6 +232,7 @@ export function WorkflowDraft({
           denied={noProblem}
           detail={detail}
           selectRun={noRun}
+          branch={branch}
         />
       ) : (
         <p className="wfdEmpty">This draft has no steps yet.</p>

@@ -18,12 +18,90 @@ export const kinds: Record<Kind, string> = {
 };
 
 /**
+ * The branch that one trigger's work is on at a coding step. It has a name
+ * where the workflow or GitHub tells one. The branch of a pull request differs
+ * with each pull request.
+ */
+export function startOn(
+  step: Pick<Step, "startFrom">,
+  { branch, slack }: { branch?: string; slack?: boolean },
+  /** The repository's default branch, once GitHub named it. */
+  main?: string | null,
+) {
+  if (step.startFrom && step.startFrom !== "@target") return step.startFrom;
+  // A merge leaves the work on the branch that was merged into.
+  if (branch) return branch;
+  if (slack) return main || "the default branch";
+  return step.startFrom ? "the PR's target branch" : "the PR's own branch";
+}
+
+/** The branch an agent's copy of the code comes from. */
+export type Code = { branch: string; later: boolean };
+/**
+ * The branch that an agent works on, for the trigger that starts at `entry`.
+ * Steps after a coding step go on with the branch that it pushed. Undefined
+ * where the trigger does not reach the step.
+ */
+export function worksOn(
+  steps: Step[],
+  entry: string | undefined,
+  step: Step,
+  trigger: { branch?: string; slack?: boolean },
+  main?: string | null,
+): Code | undefined {
+  const byId = new Map(steps.map((s) => [s.id, s]));
+  const drafts = (s: Step) => s.type === "write" && !s.pushToBranch;
+  const routes = (s: Step) => [
+    s.yes,
+    s.no,
+    s.join,
+    s.retry?.target,
+    ...(s.branches ?? []),
+  ];
+  // With `first`, the walk ends at each coding step that pushes a branch.
+  function reach(from: (string | null | undefined)[], first = false) {
+    const seen = new Set<string>();
+    const next = [...from];
+    while (next.length) {
+      const s = byId.get(next.pop() ?? "");
+      if (!s || seen.has(s.id)) continue;
+      seen.add(s.id);
+      if (!(first && drafts(s))) next.push(...routes(s));
+    }
+    return seen;
+  }
+  const all = reach([entry]);
+  if (!all.has(step.id)) return;
+  const coding = steps.filter((s) => all.has(s.id) && s.type === "write");
+  if (!reach([entry], true).has(step.id))
+    return { branch: "the draft PR's branch", later: false };
+  // A Slack request starts where its coding steps start. Its definition
+  // reads the default branch.
+  const from =
+    step.type === "write"
+      ? step
+      : trigger.slack && step.type !== "define"
+        ? coding[0]
+        : undefined;
+  return {
+    branch: startOn(from ?? {}, trigger, main),
+    later: reach(coding.filter(drafts).flatMap(routes)).has(step.id),
+  };
+}
+/** The same in words. */
+export const codeText = ({ branch, later }: Code) =>
+  branch +
+  (later ? ", then the draft PR's branch once a coding step has pushed" : "");
+
+/**
  * The part about GitHub in the instructions of a step's agent, in a run that
  * automation started. The server chooses it the same way for each run.
  */
 export function github(
   step: Pick<Step, "type" | "publish" | "pushToBranch">,
-): { label: string; about: string; writes: boolean } | null {
+  /** The branch that a draft pull request goes into, where the map tells it. */
+  into?: string,
+): { label: string; into?: string; about: string; writes: boolean } | null {
   // A trial has read-only access, like a job without write access.
   const without =
     " A trial of the step and a job without write access to the repository get a dry run instead.";
@@ -37,9 +115,15 @@ export function github(
           writes: true,
         }
       : {
-          label: "Opens draft PR",
+          // With the branch, the shorter words fit the card.
+          label: into ? "Draft PR" : "Opens draft PR",
+          into: into?.replace(/^the /, ""),
           about:
-            "The agent is told to commit, push to a new branch and open one draft pull request to the branch that the work started from. If an earlier step opened the pull request, it pushes to that branch instead." +
+            "The agent is told to commit, push to a new branch and open one draft pull request to " +
+            (into
+              ? into + ", where the work started"
+              : "the branch that the work started from") +
+            ". If an earlier step opened the pull request, it pushes to that branch instead." +
             without,
           writes: true,
         };

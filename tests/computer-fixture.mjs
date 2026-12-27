@@ -10,6 +10,13 @@ import WebSocket from "ws";
 const DATA = "UNTRUSTED_DATA_JSON\n";
 const token = "f".repeat(32);
 
+/** A Slack block with these words. */
+export const paragraph = (text) => ({
+  type: "rich_text",
+  elements: [
+    { type: "rich_text_section", elements: [{ type: "text", text }] },
+  ],
+});
 export async function computer(t, api) {
   const base = api.options.env.MERGEYARD_FIXTURE_URL;
   const database = api.options.env.MERGEYARD_HOME + "/mergeyard.db";
@@ -129,7 +136,10 @@ export async function computer(t, api) {
     const content = at < 0 ? turn.prompt : turn.prompt.slice(at + 1);
     const text = await model(turn, [{ role: "user", content }], stop);
     if (turn.tools) {
-      const reply = await use(turn, "reply", JSON.parse(text));
+      const { text: words, ...answer } = JSON.parse(text);
+      // Most tests only care about the words of a reply.
+      if (words !== undefined) answer.blocks = [paragraph(words)];
+      const reply = await use(turn, "reply", answer);
       if (reply.failed) throw new Error(reply.text);
     }
     return text;

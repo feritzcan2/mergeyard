@@ -607,6 +607,57 @@ test("P25 · New chat clears a pending draft, step selection and short-term hist
   );
 });
 
+test("P24C · closing or double-clicking does not stop a request, and Stop returns the message", async (t) => {
+  const { btn, page, panel, responses } = await start(
+    t,
+    "runs",
+    async () => {},
+  );
+  const hold = (message) => {
+    let release, seen;
+    const started = new Promise((resolve) => (seen = resolve));
+    responses.set(
+      message,
+      () =>
+        new Promise((resolve) => {
+          release = () => resolve({ reply: "Answer to " + message });
+          seen();
+        }),
+    );
+    return { started, release: () => release() };
+  };
+  const stops = [];
+  page.on("request", (r) => {
+    if (r.url().endsWith("/assistant/stop")) stops.push(r.url());
+  });
+  const field = panel.getByLabel("Message", { exact: true });
+  await btn("Assistant").click();
+
+  const closed = hold("Closed early");
+  await field.fill("Closed early");
+  await btn("Send").dblclick();
+  await closed.started;
+  await btn("Stop").waitFor();
+  await btn("Close assistant").click();
+  await panel.waitFor({ state: "hidden" });
+  await delay(300);
+  assert.deepEqual(stops, []);
+  closed.release();
+  await btn("Assistant").click();
+  await panel.getByText("Answer to Closed early").waitFor();
+  assert.deepEqual(stops, []);
+
+  const stopped = hold("Stop this");
+  await field.fill("Stop this");
+  await field.press("Enter");
+  await stopped.started;
+  await btn("Stop").click();
+  await panel.getByText("Stopped.", { exact: true }).waitFor();
+  assert.equal(await field.inputValue(), "Stop this");
+  assert.equal(stops.length, 1);
+  stopped.release();
+});
+
 test("P25 · losing the save response preserves a separate approval", async (t) => {
   const { btn, panel, page, send, responses, requests, snapshot } = await start(
     t,

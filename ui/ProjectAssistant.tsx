@@ -138,6 +138,7 @@ export function ProjectAssistant({
   created,
   onWorkflow,
   showDraft,
+  keep,
 }: {
   repo: string;
   close: () => void;
@@ -157,6 +158,8 @@ export function ProjectAssistant({
   created: (name: string, notice?: string) => void;
   onWorkflow: boolean;
   showDraft: (openMap: boolean) => void;
+  /** A hidden panel must stay mounted: unmounting stops its request. */
+  keep: (needed: boolean) => void;
   applied: () => void;
 }) {
   const [lines, setLines] = useState<Line[]>([]);
@@ -169,6 +172,10 @@ export function ProjectAssistant({
   useEffect(() => {
     changed(plan);
   }, [plan, changed]);
+  const needed = pending || !!text;
+  useEffect(() => {
+    keep(needed);
+  }, [needed, keep]);
   const [thread, setThread] = useState<string>();
   const draft = workflowDraft(plan);
   const request = useRef<AbortController | undefined>(undefined);
@@ -187,6 +194,9 @@ export function ProjectAssistant({
   // Sending without the saved thread would replace that conversation.
   const [unknown, setUnknown] = useState(false);
   const turn = useRef<string | undefined>(undefined);
+  const message = useRef("");
+  const closed = useRef(hidden);
+  closed.current = hidden;
   const mounted = useRef(true);
   const log = useRef<HTMLDivElement>(null);
   const sent = useId();
@@ -254,8 +264,10 @@ export function ProjectAssistant({
             { from: "assistant", text: reply },
           ]),
         );
-      if (stopped && (!previous || previous.id === plan?.id))
+      if (stopped && (!previous || previous.id === plan?.id)) {
         setLines((all) => [...all, { from: "note", text: "Stopped." }]);
+        returnMessage();
+      }
       if (previous?.repo === repo && typeof previous.id === "string") {
         setPlan(previous);
         if (previous.id !== plan?.id)
@@ -273,6 +285,7 @@ export function ProjectAssistant({
       }
     } catch {
       if (!controller.signal.aborted && mounted.current) {
+        if (stopped) returnMessage();
         setUnknown(!thread);
         setError(
           "Could not check the pending suggestion. Reopen this project to reconnect.",
@@ -285,16 +298,21 @@ export function ProjectAssistant({
       }
     }
   }
+  // The server does not keep the message of a stopped request.
+  function returnMessage() {
+    setText((draft) => draft || message.current);
+  }
   async function send() {
-    const message = text.trim();
-    if (!message || restoring || unknown || pending || reviewing) return;
+    const sending = text.trim();
+    if (!sending || restoring || unknown || pending || reviewing) return;
     request.current?.abort();
     const controller = new AbortController();
     request.current = controller;
+    message.current = sending;
     setText("");
     setError("");
     setPending(true);
-    setLines((all) => [...all, { from: "you", text: message }]);
+    setLines((all) => [...all, { from: "you", text: sending }]);
     turn.current = crypto.randomUUID();
     let conflict = false;
     let failure = "";
@@ -305,7 +323,7 @@ export function ProjectAssistant({
         credentials: "same-origin",
         headers: { "Content-Type": "application/json" },
         body: JSON.stringify({
-          message,
+          message: sending,
           turn: turn.current,
           thread,
           prior: plan?.id,
@@ -351,7 +369,7 @@ export function ProjectAssistant({
     turn.current = undefined;
     if (!result) {
       setLines((all) => all.slice(0, -1));
-      setText((draft) => draft || message);
+      returnMessage();
       setError(failure);
       if (conflict) {
         clear();
@@ -366,7 +384,8 @@ export function ProjectAssistant({
     if (next && typeof next === "object") {
       if (next.repo === repo && typeof next.id === "string") {
         setPlan(next);
-        if (!draft && workflowDraft(next)) showDraft(false);
+        // An answer to a closed panel must not change the page.
+        if (!closed.current && !draft && workflowDraft(next)) showDraft(false);
       } else setError("A suggestion for another project was ignored.");
     }
     field.current?.focus();
@@ -513,13 +532,7 @@ export function ProjectAssistant({
         >
           New chat
         </button>
-        <button
-          aria-label="Close assistant"
-          onClick={() => {
-            if (pending) stop();
-            close();
-          }}
-        >
+        <button aria-label="Close assistant" onClick={close}>
           <svg
             aria-hidden="true"
             viewBox="0 0 24 24"
@@ -709,7 +722,14 @@ export function ProjectAssistant({
             </p>
           </details>
           {pending ? (
-            <button type="button" onClick={stop}>
+            <button
+              type="button"
+              // Stop takes the place of Send, so the second click of a double
+              // click on Send lands here.
+              onClick={(e) => {
+                if (e.detail < 2) stop();
+              }}
+            >
               Stop
             </button>
           ) : (

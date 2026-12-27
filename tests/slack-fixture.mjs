@@ -170,6 +170,8 @@ export async function slack(t, early) {
         : send({ error: "user_not_found" }, false);
     }
     if (method === "chat.postMessage") {
+      const refused = state.refuse?.(JSON.parse(raw));
+      if (refused) return send({ error: refused }, false);
       const message = {
         ...JSON.parse(raw),
         ts: "900.00" + state.posted.length,

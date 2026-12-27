@@ -187,7 +187,7 @@ impl Store {
           CREATE INDEX IF NOT EXISTS request_step_turns ON request_steps(request,revision);
           CREATE TABLE IF NOT EXISTS request_retries(request INTEGER REFERENCES requests,revision INTEGER,device TEXT,resend INTEGER,created INTEGER DEFAULT(unixepoch()));
           CREATE TABLE IF NOT EXISTS responders(team TEXT,channel TEXT,after_id INTEGER,PRIMARY KEY(team,channel));
-          CREATE TABLE IF NOT EXISTS replies(request INTEGER REFERENCES requests,revision INTEGER,kind TEXT,body TEXT,marker TEXT UNIQUE,delivery TEXT,ts TEXT,actor TEXT,decision TEXT,sender TEXT,refresh INTEGER DEFAULT 0,PRIMARY KEY(request,revision));
+          CREATE TABLE IF NOT EXISTS replies(request INTEGER REFERENCES requests,revision INTEGER,kind TEXT,body TEXT,marker TEXT UNIQUE,delivery TEXT,ts TEXT,actor TEXT,decision TEXT,sender TEXT,refresh INTEGER DEFAULT 0,blocks TEXT,PRIMARY KEY(request,revision));
           CREATE TABLE IF NOT EXISTS request_messages(id INTEGER PRIMARY KEY,request INTEGER REFERENCES requests,team TEXT,event TEXT,ts TEXT,author TEXT,body TEXT,UNIQUE(team,event),UNIQUE(request,ts));
           -- Earlier versions published from the server. `published` reads what they left.
           CREATE TABLE IF NOT EXISTS proposals(run INTEGER PRIMARY KEY REFERENCES runs,repo TEXT,number INTEGER,sha TEXT,branch TEXT UNIQUE,target TEXT,stage TEXT,tip TEXT,remote INTEGER,digest TEXT,UNIQUE(repo,number,sha));
@@ -322,6 +322,14 @@ impl Store {
                 ALTER TABLE computers ADD COLUMN folder TEXT;
                 COMMIT;",
             )?;
+        }
+        // Earlier versions sent every reply as plain words.
+        if !db.query_row(
+            "SELECT EXISTS(SELECT 1 FROM pragma_table_info('replies') WHERE name='blocks')",
+            [],
+            |r| r.get::<_, bool>(0),
+        )? {
+            db.execute_batch("ALTER TABLE replies ADD COLUMN blocks TEXT")?;
         }
         db.execute_batch(crate::published::TABLES)?;
         db.execute_batch(crate::agents::TABLES)?;

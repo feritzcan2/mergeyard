@@ -8,21 +8,10 @@ import "./workflow-trial.css";
 type Props = {
   repo: string;
   version: number;
+  /** Whether automation is on. It is the switch for writing to GitHub. */
+  enabled: boolean;
   graph: Graph;
   started: (id: number) => void;
-};
-
-const unsupported: Record<Step["type"], string> = {
-  read: "",
-  condition: "",
-  parallel: "",
-  approval: "",
-  command: "",
-  write: "",
-  notify: "",
-  wait: "uses a timer",
-  deployment: "checks an external deployment",
-  define: "starts from a Slack request",
 };
 
 /** Whether a step does something by itself that a trial can show. */
@@ -30,7 +19,7 @@ export const canTry = (type?: string | null) =>
   !["approval", "wait", "parallel", "define"].includes(type ?? "");
 
 // Include possible outcomes and retries, but never a merge-only trigger.
-export function trialPlan(graph: Graph) {
+function plan(graph: Graph) {
   const byId = new Map(graph.steps.map((s) => [s.id, s]));
   const seen = new Set<string>();
   const jobs: Step[] = [];
@@ -43,9 +32,7 @@ export function trialPlan(graph: Graph) {
       problems.push("Missing step “" + id + "”.");
       return;
     }
-    const reason = unsupported[step.type] ?? "is unavailable for trials";
-    if (reason) problems.push("“" + step.name + "” " + reason + ".");
-    else if (step.type === "command") jobs.push(step);
+    if (step.type === "command") jobs.push(step);
     else if (step.type === "read" || step.type === "write") {
       if (!step.actor || !step.identity)
         problems.push("“" + step.name + "” needs a saved agent.");
@@ -67,7 +54,7 @@ export function WorkflowTrial(props: Props) {
   return (
     <>
       <button type="button" onClick={() => setOpen(true)}>
-        Try workflow
+        Run workflow
       </button>
       {open &&
         createPortal(
@@ -154,13 +141,18 @@ export function OpenPulls({
 function TrialDialog({
   repo,
   version,
+  enabled,
   graph,
   started,
   close,
 }: Props & { close: () => void }) {
   const ref = useRef<HTMLDialogElement>(null);
   const last = useRef<{ body: string; key: string } | null>(null);
-  const { byId, problems, jobs } = trialPlan(graph);
+  const { byId, problems, jobs } = plan(graph);
+  if (!enabled)
+    problems.unshift(
+      "Automation is off. Start it in the project settings first, because this run writes to GitHub.",
+    );
   const [pr, setPr] = useState("");
   const [confirmed, confirm] = useState(false);
   const [busy, setBusy] = useState(false);
@@ -199,7 +191,7 @@ function TrialDialog({
               ? "The workflow changed. Check the saved version."
               : response.status === 403
                 ? "Administrator access is required."
-                : "Could not start this trial. Check the pull request and connections.",
+                : "Could not start this run. Check the pull request and connections.",
         );
         return;
       }
@@ -207,9 +199,7 @@ function TrialDialog({
       close();
       started(reply.id);
     } catch {
-      fail(
-        "Could not confirm the trial. Retry here to check the same request.",
-      );
+      fail("Could not confirm the run. Retry here to check the same request.");
     } finally {
       setBusy(false);
     }
@@ -218,29 +208,28 @@ function TrialDialog({
   return (
     <dialog
       className="changeDialog wfTrial"
-      aria-label="Try workflow"
+      aria-label="Run workflow"
       ref={ref}
       onCancel={(event) => {
         event.preventDefault();
         if (!busy) close();
       }}
     >
-      <h2>Try workflow</h2>
+      <h2>Run workflow</h2>
       <p>
         {repo} · Saved v{version} · Pull request trigger
       </p>
       {problems.length ? (
         <>
-          <h3>This workflow can’t run as a trial</h3>
+          <h3>This workflow can’t run now</h3>
           <ul>
             {problems.map((problem, i) => (
               <li key={i}>{problem}</li>
             ))}
           </ul>
           <p>
-            Trials support agents, commands, messages, conditions, parallel
-            branches and human decisions. You can still try a single step:
-            select it in the workflow.
+            You can still try a single step without publishing anything: select
+            it in the workflow.
           </p>
           <div className="wtActions">
             <button type="button" onClick={close}>
@@ -292,12 +281,6 @@ function TrialDialog({
                 Each one runs on the project’s computer, in its own copy of the
                 pull request’s code.
               </p>
-              {jobs.some((s) => s.type === "write") && (
-                <p>
-                  A coding step is a dry run. It pushes nothing and answers No,
-                  so the trial follows its No path.
-                </p>
-              )}
               {jobs.map((s) => (
                 <div key={s.id}>
                   <b>{s.name}</b> ·{" "}
@@ -317,9 +300,9 @@ function TrialDialog({
             </section>
           )}
           <p className="wtNote">
-            Nothing is published on GitHub, and Slack messages are only shown
-            here. This trial leaves automation and future approval requirements
-            unchanged.
+            This is a real run, the same as for a new commit. Coding agents push
+            and open draft PRs, reviews are posted on the pull request and Slack
+            messages are sent.
           </p>
           <label className="wtConsent">
             <input
@@ -336,7 +319,7 @@ function TrialDialog({
               Cancel
             </button>
             <button type="submit" className="primary" disabled={!allowed}>
-              {busy ? "Starting…" : "Start trial"}
+              {busy ? "Starting…" : "Start run"}
             </button>
           </div>
         </form>

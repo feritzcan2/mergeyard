@@ -68,7 +68,7 @@ impl Store {
         .map_err(|_| "Cannot record the agent's work")?;
         Ok(())
     }
-    fn log_start(&self, of: Record, kind: &str, title: &str) -> Result<i64, String> {
+    pub(super) fn log_start(&self, of: Record, kind: &str, title: &str) -> Result<i64, String> {
         let db = self.0.lock().unwrap();
         let title = cut(title, 4000);
         match of {
@@ -88,7 +88,7 @@ impl Store {
         .map_err(|_| "Cannot record the agent's work")?;
         Ok(db.last_insert_rowid())
     }
-    fn log_end(&self, of: Record, row: i64, body: &str, ok: bool) -> Result<(), String> {
+    pub(super) fn log_end(&self, of: Record, row: i64, body: &str, ok: bool) -> Result<(), String> {
         let table = match of {
             Record::Run(_) => "agent_activity",
             Record::Request { .. } => "request_steps",
@@ -154,7 +154,7 @@ pub(super) async fn ask(db: &Store, task: &Task, source: Source) -> Outcome {
         ),
     };
     db.clear_activity(Record::Run(id))?;
-    db.progress(id, &format!("Copying the source to {}", task.name))?;
+    db.progress(id, &format!("Getting the code on {}", task.name))?;
     task.open(&source).await?;
     let system = format!("{}\nTask: {question}", include_str!("ask.txt"));
     let mut talk = Talk::new(
@@ -264,7 +264,7 @@ pub(super) async fn work(
         .map_err(|e| crate::workflow::inputs::input_error(e).1)?;
     let record = Record::Run(id);
     db.clear_activity(record)?;
-    db.progress(id, &format!("Copying the source to {}", task.name))?;
+    db.progress(id, &format!("Getting the code on {}", task.name))?;
     let client = github_client()?;
     let request = db
         .request_subject(&task.job)

@@ -117,7 +117,22 @@ test(
             assert.match(last, /10/);
             return mine("reply", {
               kind: "question",
-              text: "The price is 10 today. What should it be?",
+              blocks: [
+                {
+                  type: "rich_text",
+                  elements: [
+                    {
+                      type: "rich_text_section",
+                      elements: [
+                        {
+                          type: "text",
+                          text: "The price is 10 today. What should it be?",
+                        },
+                      ],
+                    },
+                  ],
+                },
+              ],
             });
           },
           () => "Done",

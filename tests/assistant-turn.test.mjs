@@ -1,5 +1,6 @@
 import { test } from "node:test";
 import assert from "node:assert/strict";
+import { setTimeout as delay } from "node:timers/promises";
 import { assistantData, assistantServer } from "./assistant-fixture.mjs";
 import { addAgent } from "./fixture.mjs";
 
@@ -496,9 +497,16 @@ test("shows the steps of the turn in progress to its device only, and deletes th
     assert.deepEqual(await steps(), []);
     const answer = api.call(path, { message, turn }, stopped ? 409 : 200);
     await started;
+    // The model can be asked before the last line is recorded.
+    let seenSteps = [];
+    for (let i = 0; i < 100 && seenSteps.length < 4; i++) {
+      seenSteps = await steps();
+      await delay(20);
+    }
     assert.deepEqual(
-      (await steps()).map((s) => [s.kind, s.title, s.body, s.ok]),
+      seenSteps.map((s) => [s.kind, s.title, s.body, s.ok]),
       [
+        ["tool", "Get the latest code on Desk", "", true],
         ["note", "I look at the workflow.", "", true],
         ["command", "git log -1", "abc", true],
         ["tool", "read workflow", null, null],

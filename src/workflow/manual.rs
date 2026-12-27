@@ -1,5 +1,9 @@
-//! One operator request, one saved PR graph, no monitoring or publication.
-use super::{Flow, Step, StepKind, bind, decode};
+//! An administrator starts the saved workflow on an open pull request. The run
+//! is the same as one that automation starts for a new commit.
+//!
+//! Earlier versions started a separate kind of run here, which published
+//! nothing. The rest of this file finishes the ones that are still stored.
+use super::{Flow, decode};
 use crate::{
     Access, App,
     changes::{self, Problem, verify_admin},
@@ -20,22 +24,8 @@ pub struct Request {
     key: String,
 }
 
-/// Jobs of a trial get a credential that can only read, so a coding step or a
-/// review that would publish is a dry run. A Slack message is only a preview.
-fn supported(step: &Step) -> bool {
-    match step.kind {
-        StepKind::Read | StepKind::Write => step.actor.is_some() && step.identity.is_some(),
-        StepKind::Command
-        | StepKind::Notify
-        | StepKind::Approval
-        | StepKind::Condition
-        | StepKind::Parallel => true,
-        _ => false,
-    }
-}
-
 fn changed() -> Problem {
-    Problem::conflict("The workflow changed. Review the current version and start a new trial.")
+    Problem::conflict("The workflow changed. Review the current version and start it again.")
 }
 
 fn latest(db: &Connection, trial: &Trial, version: i64) -> changes::Result<Flow> {
@@ -53,52 +43,58 @@ fn latest(db: &Connection, trial: &Trial, version: i64) -> changes::Result<Flow>
     Ok(decode(body)?)
 }
 
-fn authorize(flow: &Flow) -> changes::Result<()> {
-    flow.validate()?;
-    if flow.entry.is_empty() {
-        return Err(Problem::invalid(
-            "Choose a pull request entry step before trying this workflow.",
-        ));
-    }
-    // Include both outcomes and bounded retries, but no merge-only path.
-    let reached = flow.reachable([flow.entry.as_str()], None);
-    for step in flow
-        .steps
-        .iter()
-        .filter(|s| reached.contains(s.id.as_str()))
-    {
-        if !supported(step) {
-            return Err(Problem::invalid(format!(
-                "“{}” cannot run in a workflow trial. Use only agents, commands, messages, parallel branches, conditions and human approvals.",
-                step.name
-            )));
-        }
-    }
-    Ok(())
+/// The version of the project's automation. It is the switch for writing to
+/// GitHub, so a run that an administrator starts needs it as well.
+fn policy(db: &Connection, repo: &str) -> changes::Result<i64> {
+    db.query_row(
+        "SELECT version FROM policies WHERE repo=? AND enabled",
+        [repo],
+        |r| r.get(0),
+    )
+    .optional()?
+    .ok_or_else(|| {
+        Problem::conflict(
+            "Automation is off for this project. Start it in the project settings, then run the workflow.",
+        )
+    })
 }
 
-fn replay(
-    db: &Connection,
-    trial: &Trial,
-    device: &str,
-    version: i64,
-) -> changes::Result<Option<i64>> {
+fn replay(db: &Connection, trial: &Trial, version: i64) -> changes::Result<Option<i64>> {
     let item = db
         .query_row(
-            "SELECT id, EXISTS(SELECT 1 FROM manual_chains m JOIN bindings b USING(run)
-           WHERE m.run=id AND m.root=id AND m.device=? AND b.workflow=?
-             AND runs.repo=? AND runs.number=?)
-         FROM runs WHERE request=?",
-            params![device, version, trial.repo, trial.number, trial.key],
+            "SELECT id, repo=? AND number=? AND EXISTS(SELECT 1 FROM automatic JOIN bindings USING(run)
+                WHERE run=id AND workflow=? AND parent IS NULL)
+             FROM runs WHERE request=?",
+            params![trial.repo, trial.number, version, trial.key],
             |r| Ok((r.get::<_, i64>(0)?, r.get::<_, bool>(1)?)),
         )
         .optional()?;
     match item {
         Some((_, false)) => Err(Problem::conflict(
-            "This request key belongs to a different trial.",
+            "This request key belongs to a different run.",
         )),
         Some((id, true)) => Ok(Some(id)),
         None => Ok(None),
+    }
+}
+
+/// Two runs of one pull request would push to the same branch.
+fn idle(db: &Connection, trial: &Trial) -> changes::Result<()> {
+    let active = db
+        .query_row(
+            "SELECT id FROM runs WHERE repo=? AND number=? AND id IN(SELECT run FROM automatic)
+               AND id NOT IN(SELECT run FROM merged)
+               AND state IN ('Queued','Preparing','Reviewing','Sending','Waiting','Awaiting approval','Trial ready')
+             ORDER BY id DESC LIMIT 1",
+            params![trial.repo, trial.number],
+            |r| r.get::<_, i64>(0),
+        )
+        .optional()?;
+    match active {
+        Some(id) => Err(Problem::conflict(format!(
+            "The workflow is already running on this pull request. Finish or cancel run #{id} first."
+        ))),
+        None => Ok(()),
     }
 }
 
@@ -130,14 +126,19 @@ pub async fn start(
     let flow = {
         let db = app.db.0.lock().unwrap();
         verify_admin(&db, &actor.device)?;
-        if let Some(id) = replay(&db, &trial, &actor.device, version)? {
+        if let Some(id) = replay(&db, &trial, version)? {
             return Ok(Json(json!({"id":id})));
         }
+        policy(&db, &trial.repo)?;
+        idle(&db, &trial)?;
         latest(&db, &trial, version)?
     };
-    authorize(&flow)?;
-    // Pin even a first-step human approval before exposing the run. Never
-    // hold the database lock during a GitHub read.
+    if flow.entry.is_empty() {
+        return Err(Problem::invalid(
+            "This workflow has no step for opened pull requests.",
+        ));
+    }
+    // Never hold the database lock during a GitHub read.
     let number = i64::from(trial.number);
     let pr = super::pull_request(&trial.repo, number)
         .await
@@ -152,41 +153,42 @@ pub async fn start(
     let mut db = app.db.0.lock().unwrap();
     let tx = db.transaction()?;
     verify_admin(&tx, &actor.device)?;
-    if let Some(id) = replay(&tx, &trial, &actor.device, version)? {
+    if let Some(id) = replay(&tx, &trial, version)? {
         return Ok(Json(json!({"id":id})));
     }
     // Workflow versions are immutable. Recheck that this is still the latest.
     latest(&tx, &trial, version)?;
-    let entry = flow.find(&flow.entry).ok_or_else(changed)?;
-    tx.execute(
-        "INSERT INTO runs(repo,number,request,sha,title,state) VALUES(?,?,?,?,?,'Queued')",
-        params![trial.repo, trial.number, trial.key, sha, entry.name],
+    let policy = policy(&tx, &trial.repo)?;
+    idle(&tx, &trial)?;
+    let scope = tx.query_row(
+        "SELECT coalesce(max(revision),1) FROM scopes WHERE repo=?",
+        [&trial.repo],
+        |r| r.get(0),
     )?;
-    let id = tx.last_insert_rowid();
+    // The next scan must not start the same commit once more.
     tx.execute(
-        "INSERT INTO manual_chains(run,root,device,base,accounts) VALUES(?1,?1,?2,?3,'{}')",
-        params![id, actor.device, base],
+        "INSERT OR IGNORE INTO seen VALUES(?,?,?)",
+        params![trial.repo, trial.number, sha],
     )?;
-    bind(&tx, id, version, None, entry, &flow)?;
+    let id = crate::publication::queue(
+        &tx,
+        &trial.repo,
+        &pr,
+        (sha, base),
+        (policy, scope),
+        None,
+        &trial.key,
+    )?;
     tx.commit()?;
     Ok(Json(json!({"id":id})))
 }
 
-pub(super) fn inherit(
-    tx: &Transaction<'_>,
-    parent: i64,
-    child: i64,
-    step: &Step,
-) -> rusqlite::Result<()> {
-    if tx.execute(
+pub(super) fn inherit(tx: &Transaction<'_>, parent: i64, child: i64) -> rusqlite::Result<()> {
+    tx.execute(
         "INSERT INTO manual_chains(run,root,device,base)
             SELECT ?,root,device,base FROM manual_chains WHERE run=?",
         params![child, parent],
-    )? == 1
-        && !supported(step)
-    {
-        return Err(rusqlite::Error::InvalidQuery);
-    }
+    )?;
     Ok(())
 }
 

@@ -263,6 +263,7 @@ test("A request keeps what its agent did for every message", async (t) => {
   assert.deepEqual(
     seen.steps.map((s) => [s.revision, s.kind, s.title, s.body, s.ok]),
     [
+      [1, "tool", "Get the latest code on Desk", "", true],
       [1, "note", "I look at the export.", "", true],
       [1, "tool", "Read export.js", "old", true],
       [1, "command", "false", "Exit code 1", false],
@@ -286,7 +287,7 @@ test("A request keeps what its agent did for every message", async (t) => {
   );
   assert.deepEqual(
     (await show(1)).steps.map((s) => s.revision),
-    [1, 1, 1, 1, 2],
+    [1, 1, 1, 1, 1, 2, 2],
   );
   // A retry replaces only the steps of its own message.
   mock.model = undefined;
@@ -296,7 +297,7 @@ test("A request keeps what its agent did for every message", async (t) => {
   seen = await show(1);
   assert.deepEqual(
     seen.steps.map((s) => s.revision),
-    [1, 1, 1, 1, 2],
+    [1, 1, 1, 1, 1, 2, 2],
   );
   assert.deepEqual(
     seen.messages.map((m) => [m.author, m.ts, m.body.replace(/<.*> /, "")]),
@@ -603,4 +604,64 @@ test("The agent opens a draft PR for a request on the starting branch, and the t
   assert.equal(s.requests[0].work, "Started");
   // It is delivered, so the request cannot build it a second time.
   await call("slack/requests/1/retry", { revision: 1 }, 409);
+});
+
+test("An agent formats its reply with blocks, and Slack's refusal costs only the format", async (t) => {
+  const f = await linked(t);
+  const { mock, until } = f;
+  const header = (text) => ({
+    type: "header",
+    text: { type: "plain_text", text },
+  });
+  const why = {
+    type: "section",
+    text: { type: "mrkdwn", text: "*Why:* accounting", verbatim: true },
+  };
+  mock.answer = { kind: "definition", blocks: [header("CSV export"), why] };
+  const message = await f.approve("100.001");
+  const { block_id, ...first } = message.blocks[0];
+  assert.match(block_id, /^mergeyard-/);
+  assert.deepEqual([first, message.blocks[1]], [header("CSV export"), why]);
+  assert.equal(message.blocks[2].type, "actions");
+  assert.equal(message.text, "CSV export");
+  const s = await until((s) => s.requests[0].state === "Approved" && s);
+  assert.equal(s.requests[0].reply, "CSV export\n\n*Why:* accounting");
+  // The decision replaces the buttons and keeps the format.
+  for (let i = 0; !mock.updated.length && i < 100; i++) await delay(50);
+  assert.deepEqual(mock.updated[0].blocks.slice(0, 2), [
+    header("CSV export"),
+    why,
+  ]);
+
+  let refused = 0;
+  mock.refuse = (body) =>
+    body.blocks[0].type === "header" && ++refused && "invalid_blocks";
+  await f.say("200.001", "Export credit notes");
+  await until((s) => s.requests[0].state === "Awaiting approval");
+  assert.equal(refused, 1);
+  assert.equal(said(mock.posted.at(-1)), "CSV export\n\n*Why:* accounting");
+  assert.equal(
+    f.sql("SELECT count(*) FROM replies WHERE blocks IS NULL"),
+    "1",
+  );
+
+  // Formatting cannot hide a credential from the check.
+  const text = (text, style) => ({ type: "text", text, style });
+  mock.answer = {
+    kind: "question",
+    blocks: [
+      {
+        type: "rich_text",
+        elements: [
+          {
+            type: "rich_text_section",
+            elements: [text("password: "), text("hunter2", { bold: true })],
+          },
+        ],
+      },
+    ],
+  };
+  await f.say("300.001", "Export it");
+  await until((s) => s.requests[0].state === "Waiting for reply");
+  assert.doesNotMatch(JSON.stringify(mock.posted.at(-1)), /hunter2/);
 });

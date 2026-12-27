@@ -1,3 +1,4 @@
+mod blocks;
 pub(crate) mod brief;
 pub(crate) mod conversation;
 pub(crate) mod directory;
