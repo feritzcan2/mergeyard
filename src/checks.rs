@@ -43,11 +43,10 @@ impl Config {
 }
 impl Store {
     pub fn merged_branch(&self, id: i64) -> rusqlite::Result<Option<String>> {
-        self.0
-            .lock()
-            .unwrap()
-            .query_row("SELECT branch FROM merged WHERE run=?", [id], |r| r.get(0))
-            .optional()
+        self.read(|db| {
+            db.query_row("SELECT branch FROM merged WHERE run=?", [id], |r| r.get(0))
+                .optional()
+        })
     }
     pub fn defer_check(&self, id: i64, interval: u32, reason: &str) -> rusqlite::Result<bool> {
         let mut db = self.0.lock().unwrap();

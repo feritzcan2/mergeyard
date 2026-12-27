@@ -122,10 +122,28 @@ pub fn exchange(
     Ok(Some((token, ttl)))
 }
 pub fn current(app: &App, token: &str) -> Option<Access> {
+    app.db.read(|db| lookup(db, token)).ok().flatten()
+}
+
+pub(crate) fn lookup(db: &rusqlite::Connection, token: &str) -> rusqlite::Result<Option<Access>> {
     if token.len() != 32 {
-        return None;
+        return Ok(None);
     }
-    app.db.0.lock().unwrap().query_row("SELECT device,name,role,repo,coalesce(desktop.profile,device) FROM devices LEFT JOIN desktop USING(device) WHERE pending=0 AND digest=? AND revoked IS NULL AND expires>unixepoch()",[digest(token)],|r|Ok(Access{device:r.get(0)?,name:r.get(1)?,role:r.get(2)?,repo:r.get(3)?,profile:r.get(4)?})).optional().ok().flatten()
+    db.prepare_cached(
+        "SELECT device,name,role,repo,coalesce(desktop.profile,device)
+         FROM devices LEFT JOIN desktop USING(device)
+         WHERE pending=0 AND digest=? AND revoked IS NULL AND expires>unixepoch()",
+    )?
+    .query_row([digest(token)], |r| {
+        Ok(Access {
+            device: r.get(0)?,
+            name: r.get(1)?,
+            role: r.get(2)?,
+            repo: r.get(3)?,
+            profile: r.get(4)?,
+        })
+    })
+    .optional()
 }
 pub async fn invite(
     State(app): State<App>,

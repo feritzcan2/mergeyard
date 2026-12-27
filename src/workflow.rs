@@ -521,7 +521,7 @@ pub(crate) fn save_in(
 }
 impl Store {
     pub fn step(&self, id: i64) -> rusqlite::Result<Option<Step>> {
-        Self::step_in(&self.0.lock().unwrap(), id)
+        self.read(|db| Self::step_in(db, id))
     }
     pub(crate) fn step_in(db: &rusqlite::Connection, id: i64) -> rusqlite::Result<Option<Step>> {
         db.query_row("SELECT body,step FROM bindings b JOIN runs r ON r.id=b.run JOIN workflows w ON w.repo=r.repo AND w.version=b.workflow WHERE run=?",[id],|r|{

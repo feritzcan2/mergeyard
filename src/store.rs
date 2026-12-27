@@ -1,3 +1,4 @@
+mod readers;
 use crate::{platform, workflow::outputs::Decision};
 use rusqlite::{Connection, OptionalExtension, params};
 use serde::Deserialize;
@@ -5,7 +6,10 @@ use serde_json::{Value, json};
 use std::sync::{Arc, Mutex};
 type Result<T> = rusqlite::Result<T>;
 #[derive(Clone)]
-pub struct Store(pub(crate) Arc<Mutex<Connection>>);
+pub struct Store(
+    pub(crate) Arc<Mutex<Connection>>,
+    Option<Arc<readers::Pool>>,
+);
 #[derive(Debug, Clone, Deserialize)]
 pub struct Trial {
     pub repo: String,
@@ -186,7 +190,7 @@ impl Store {
             )?;
         }
         crate::slack::notify::uncertain(&db, None)?;
-        Ok(Self(Arc::new(Mutex::new(db))))
+        Self::with_readers(db)
     }
     pub fn enqueue(
         &self,
@@ -263,15 +267,13 @@ impl Store {
         Ok(pinned)
     }
     pub fn active(&self, id: i64) -> bool {
-        self.0
-            .lock()
-            .unwrap()
-            .query_row(
+        self.read(|db| {
+            db.prepare_cached(
                 "SELECT state IN ('Preparing','Reviewing','Sending') FROM runs WHERE id=?",
-                [id],
-                |row| row.get(0),
-            )
-            .unwrap_or(false)
+            )?
+            .query_row([id], |row| row.get(0))
+        })
+        .unwrap_or(false)
     }
     pub fn cancel(&self, id: i64) -> Result<bool> {
         Self::cancel_in(&self.0.lock().unwrap(), id)
@@ -384,10 +386,10 @@ impl Store {
         tx.commit()
     }
     pub fn cursor(&self) -> Result<i64> {
-        self.0
-            .lock()
-            .unwrap()
-            .query_row("SELECT coalesce(max(seq),0) FROM events", [], |r| r.get(0))
+        self.read(|db| {
+            db.prepare_cached("SELECT coalesce(max(seq),0) FROM events")?
+                .query_row([], |r| r.get(0))
+        })
     }
     pub fn snapshot(&self, viewer_repo: Option<&str>) -> Result<Value> {
         let db = self.0.lock().unwrap();
