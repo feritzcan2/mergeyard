@@ -4,7 +4,9 @@
 mod claude;
 mod codex;
 
-use super::{Line, Op, Reply, TIMEOUT, Turn, local, place::Here};
+#[cfg(unix)]
+use super::Op;
+use super::{Line, Reply, TIMEOUT, Turn, local, place::Here};
 use serde::{Deserialize, Serialize};
 use std::{
     collections::HashMap,
@@ -243,6 +245,7 @@ pub(super) async fn forget(job: &Path, history: Option<PathBuf>) {
 }
 
 /// Lets an agent work on one turn. `agent` is one of the IDs above.
+#[cfg(unix)]
 pub async fn talk(
     job: &super::Job,
     agent: &str,
@@ -279,9 +282,9 @@ fn count(usage: &serde_json::Value, key: &str) -> u64 {
 fn value<'a>(values: &'a [(String, String)], name: &str) -> Option<&'a str> {
     values
         .iter()
-        .find(|(key, _)| key == name)
+        .find(|(key, _)| super::system::matches_key(key, name))
         .map(|(_, value)| value.as_str())
 }
 fn home(values: &[(String, String)]) -> PathBuf {
-    PathBuf::from(value(values, "HOME").unwrap_or_default())
+    PathBuf::from(value(values, super::system::HOME).unwrap_or_default())
 }

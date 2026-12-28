@@ -11,6 +11,27 @@ A server runs jobs itself unless it was installed with `--no-local`. More comput
 - Claude Code, signed in once with `claude`, or Codex, signed in once with `codex login`. Work waits while the program that its agent runs with is missing. Where nobody is signed in, the setup and the **Computers** page say so and offer **Sign in**. The setup also says when the chosen agent is signed in. **Sign in** opens the program's own sign-in, which you finish in any browser, so the computer needs none. For Claude Code you choose between a Claude subscription (Pro, Max, Team or Enterprise) and the Anthropic Console, where your organization pays for what it uses. Then you paste the code that the page shows, and for Codex you enter a code there. The sign-in stays on the computer, and every job there uses it. Work that starts without one fails. MergeYard uses this sign-in as it is and never reads or copies it. A personal subscription is meant for one person's own use. If the work serves a team, sign in with an account of your organization, and check the provider's current terms.
 - Whatever the projects need to build and test, for example Node, .NET or Docker. If something is missing during a job, Assistant [tries to install it](workflows.md#technical-errors).
 
+## Windows preview
+
+On x64 Windows, the **Windows computer** workflow builds a foreground connector.
+Use the artifact from the same commit as the server or build it with
+`cargo build --locked --release` using Rust for MSVC. Install Git for Windows
+with Git on PATH. The connector uses the Bash that comes with Git for command
+steps. Install and sign in to the coding agent in the same Windows account.
+
+Run the command from **Computers** in PowerShell, using the path to the executable.
+
+```powershell
+.\mergeyard.exe connect https://mergeyard.example.com CODE owner/repo
+```
+
+Leave this window open while it runs. Ctrl+C disconnects. To reconnect, run
+`.\mergeyard.exe connect`. The connection is saved under
+`%USERPROFILE%\.mergeyard`. Jobs run in local folders with your account's access.
+A project set to use a container will wait for a compatible computer.
+The preview has no server, background service or automatic updater.
+The executable is unsigned and distributed as a CI artifact only.
+
 ## Connect it
 
 While only one computer is connected, the menu does not list **Computers**. **Open Computers** in a project's **Runtime** leads there. Open **Computers → Connect computer**, choose the projects and create the command. Run it on the computer:

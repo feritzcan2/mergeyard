@@ -1,8 +1,10 @@
 //! `mergeyard connect`: runs on a person's computer and works for one server.
+use super::system;
 use super::{
     Event, Op, Order,
     place::{self, Limits},
 };
+#[cfg(unix)]
 use crate::service;
 use futures_util::{FutureExt, SinkExt, StreamExt};
 use serde::{Deserialize, Serialize};
@@ -11,7 +13,6 @@ use std::{
     collections::HashMap,
     env, fs,
     io::{self, IsTerminal, Write},
-    os::unix::fs::{DirBuilderExt, OpenOptionsExt},
     panic::AssertUnwindSafe,
     path::PathBuf,
     time::Duration,
@@ -39,7 +40,7 @@ fn file() -> PathBuf {
     env::var_os("MERGEYARD_CONNECTION")
         .map(PathBuf::from)
         .unwrap_or_else(|| {
-            PathBuf::from(env::var_os("HOME").unwrap_or_default())
+            PathBuf::from(env::var_os(system::HOME).unwrap_or_default())
                 .join(".mergeyard/connection.json")
         })
 }
@@ -48,18 +49,18 @@ fn file() -> PathBuf {
 fn lock() -> io::Result<fs::File> {
     let path = file();
     if let Some(parent) = path.parent() {
-        fs::DirBuilder::new()
-            .recursive(true)
-            .mode(0o700)
-            .create(parent)?;
+        system::private(parent)?;
     }
     let lock = fs::File::create(path.with_extension("lock"))?;
     lock.try_lock().map_err(|_| {
-        io::Error::other(if service::installed(service::COMPUTER) {
-            "This computer is already connected. To connect it to another server, first run “systemctl --user stop mergeyard-connect”."
-        } else {
-            "This computer is already connected in another window."
-        })
+        #[cfg(unix)]
+        if service::installed(service::COMPUTER) {
+            return io::Error::other(concat!(
+                "This computer is already connected. To connect it to another server, ",
+                "first run “systemctl --user stop mergeyard-connect”."
+            ));
+        }
+        io::Error::other("This computer is already connected in another window.")
     })?;
     Ok(lock)
 }
@@ -67,12 +68,9 @@ fn save(connection: &Connection) -> io::Result<()> {
     let path = file();
     let temporary = path.with_extension("tmp");
     let _ = fs::remove_file(&temporary);
-    let mut out = fs::OpenOptions::new()
-        .create_new(true)
-        .write(true)
-        .mode(0o600)
-        .open(&temporary)?;
+    let mut out = system::secret(&temporary)?;
     out.write_all(&serde_json::to_vec(connection)?)?;
+    drop(out);
     fs::rename(temporary, path)
 }
 
@@ -89,7 +87,7 @@ fn saved() -> io::Result<Connection> {
 }
 /// Lets the server run more projects here.
 pub fn allow(projects: &[String]) -> io::Result<()> {
-    if projects.is_empty() || !projects.iter().all(|p| crate::projects::valid_repo(p)) {
+    if projects.is_empty() || !projects.iter().all(|p| crate::computers::valid_repo(p)) {
         return Err(io::Error::other("Usage: mergeyard allow OWNER/REPO..."));
     }
     let mut connection = saved()?;
@@ -108,7 +106,7 @@ pub fn allow(projects: &[String]) -> io::Result<()> {
 }
 /// `connect SERVER CODE OWNER/REPO...` pairs once. `connect` alone continues.
 pub async fn connect(args: &[String]) -> io::Result<()> {
-    let lock = lock()?;
+    let _lock = lock()?;
     let options = args.iter().take_while(|arg| arg.starts_with("--")).count();
     let (options, args) = args.split_at(options);
     let has = |name: &str| options.iter().any(|option| option == name);
@@ -127,7 +125,7 @@ pub async fn connect(args: &[String]) -> io::Result<()> {
         [server, code, projects @ ..]
             if usable
                 && !projects.is_empty()
-                && projects.iter().all(|p| crate::projects::valid_repo(p)) =>
+                && projects.iter().all(|p| crate::computers::valid_repo(p)) =>
         {
             let connection = pair(server, code, projects, limits).await?;
             save(&connection)?;
@@ -149,9 +147,11 @@ pub async fn connect(args: &[String]) -> io::Result<()> {
         }
     );
     // The service knows only the usual place of the connection.
+    #[cfg(unix)]
     let usual = env::var_os("MERGEYARD_CONNECTION").is_none();
+    #[cfg(unix)]
     if !args.is_empty() && usual && service::installed(service::COMPUTER) {
-        drop(lock);
+        drop(_lock);
         if service::enable(service::COMPUTER) {
             println!(
                 "MergeYard now works in the background, also after a restart.\nStatus: systemctl --user status mergeyard-connect\nDisconnect: systemctl --user disable --now mergeyard-connect"
@@ -196,14 +196,6 @@ pub async fn connect(args: &[String]) -> io::Result<()> {
         tokio::time::sleep(Duration::from_secs(wait)).await;
     }
 }
-fn name() -> String {
-    let system = rustix::system::uname();
-    let name = system.nodename().to_string_lossy();
-    match name.trim_end_matches(".local") {
-        "" => "Computer".into(),
-        name => name.to_owned(),
-    }
-}
 /// Reaches the server also where it has a certificate of the company's own
 /// authority, which only this computer's system knows.
 pub fn http() -> reqwest::Client {
@@ -239,7 +231,7 @@ async fn pair(
         .post(format!("{server}/computers/pair"))
         .header("origin", server)
         .timeout(Duration::from_secs(20))
-        .json(&json!({"code":code,"name":name()}))
+        .json(&json!({"code":code,"name":system::name()}))
         .send()
         .await
         .map_err(|e| io::Error::other(format!("Cannot reach the server: {}", reason(&e))))?;
@@ -289,8 +281,8 @@ async fn session(connection: &Connection, jobs: &mut tokio::task::JoinSet<()>) -
         HeaderValue::from_str(&bearer).map_err(|_| Stop::Rejected)?,
     );
     let limits = WebSocketConfig::default()
-        .max_message_size(Some(super::server::MAX_MESSAGE))
-        .max_frame_size(Some(super::server::MAX_MESSAGE));
+        .max_message_size(Some(super::MAX_MESSAGE))
+        .max_frame_size(Some(super::MAX_MESSAGE));
     let silence = super::silence();
     let link = tokio_tungstenite::connect_async_with_config(request, Some(limits), true);
     let (socket, _) = match timeout(silence, link).await {

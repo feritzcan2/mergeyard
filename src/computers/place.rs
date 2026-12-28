@@ -3,15 +3,11 @@
 use super::{Line, Op, Place, Reply, container, group, local, ways::Way};
 use serde::{Deserialize, Serialize};
 use std::{
-    env, fs,
-    future::poll_fn,
-    io,
+    env, fs, io,
     path::{Path, PathBuf},
     sync::OnceLock,
-    task::Poll,
     time::Duration,
 };
-use tokio::signal::unix::{SignalKind, signal};
 
 /// What the ways to run a job share on this computer.
 pub(super) struct Here {
@@ -24,6 +20,7 @@ pub(super) struct Here {
     /// How a job reaches the server.
     pub server: String,
     /// Tells apart what belongs to this program where all share one space.
+    #[cfg(unix)]
     pub name: String,
     pub limits: Limits,
 }
@@ -52,7 +49,7 @@ fn base() -> PathBuf {
     env::var_os("MERGEYARD_WORK")
         .map(PathBuf::from)
         .unwrap_or_else(|| {
-            PathBuf::from(env::var_os("HOME").unwrap_or_default()).join(".mergeyard")
+            PathBuf::from(env::var_os(super::system::HOME).unwrap_or_default()).join(".mergeyard")
         })
 }
 
@@ -61,14 +58,19 @@ fn base() -> PathBuf {
 /// removes what a stopped program left behind.
 pub fn prepare(owner: &Path, server: &str, limits: Limits) -> io::Result<()> {
     let here = HERE.get_or_init(|| {
-        let digest = crate::access::digest(&owner.to_string_lossy());
-        let name: String = digest[..4].iter().map(|b| format!("{b:02x}")).collect();
+        let digest =
+            ring::digest::digest(&ring::digest::SHA256, owner.to_string_lossy().as_bytes());
+        let name: String = digest.as_ref()[..4]
+            .iter()
+            .map(|b| format!("{b:02x}"))
+            .collect();
         let base = base();
         Here {
             jobs: base.join("work").join(&name),
             kept: None,
             base,
             server: server.into(),
+            #[cfg(unix)]
             name,
             limits,
         }
@@ -76,23 +78,9 @@ pub fn prepare(owner: &Path, server: &str, limits: Limits) -> io::Result<()> {
     super::access::remember();
     let _ = fs::remove_dir_all(&here.jobs);
     let _ = fs::remove_dir_all(here.old());
-    let mut signals = Vec::new();
-    for kind in [
-        SignalKind::interrupt(),
-        SignalKind::terminate(),
-        SignalKind::hangup(),
-    ] {
-        signals.push(signal(kind)?);
-    }
+    let stopping = super::system::on_stop()?;
     tokio::spawn(async move {
-        poll_fn(|cx| {
-            if signals.iter_mut().any(|s| s.poll_recv(cx).is_ready()) {
-                Poll::Ready(())
-            } else {
-                Poll::Pending
-            }
-        })
-        .await;
+        stopping.await;
         std::thread::scope(|scope| {
             scope.spawn(container::stop);
             group::stop();
@@ -142,6 +130,7 @@ pub async fn clear() -> Option<tokio::task::JoinHandle<()>> {
 /// The same for the program inside a container. The containers of a project
 /// share this folder, so each one holds a lock while it works. What is left of
 /// those that have ended is removed in the background.
+#[cfg(unix)]
 pub(super) fn inside(server: &str) -> io::Result<&'static Here> {
     let base = base();
     let work = base.join("work");

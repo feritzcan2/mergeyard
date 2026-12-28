@@ -1041,7 +1041,7 @@ async fn read(
     let mut line = Vec::new();
     loop {
         line.clear();
-        let most = super::server::MAX_MESSAGE as u64;
+        let most = super::MAX_MESSAGE as u64;
         let read = (&mut out).take(most).read_until(b'\n', &mut line).await;
         if !matches!(read, Ok(1..)) || !line.ends_with(b"\n") {
             break;

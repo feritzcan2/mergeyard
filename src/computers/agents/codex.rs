@@ -319,7 +319,7 @@ pub(super) async fn run(
         .env("MERGEYARD_JOB", job);
     access::refresh_in_shells(&mut run, job);
     let source = job.join("source");
-    let source = source.canonicalize().unwrap_or(source);
+    let source = crate::computers::system::canonical(&source).unwrap_or(source);
     let mut config = json!({
         // A login shell would put the user's own programs before those of the job.
         "allow_login_shell":false,

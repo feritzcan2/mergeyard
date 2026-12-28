@@ -36,27 +36,7 @@ impl Provider {
     }
 }
 
-/// How much the model thinks. Every program takes the same names.
-#[derive(Clone, Copy, Debug, PartialEq, Eq, Deserialize, Serialize)]
-#[serde(rename_all = "lowercase")]
-pub enum Effort {
-    Low,
-    Medium,
-    High,
-    Xhigh,
-    Max,
-}
-impl Effort {
-    pub fn name(self) -> &'static str {
-        match self {
-            Self::Low => "low",
-            Self::Medium => "medium",
-            Self::High => "high",
-            Self::Xhigh => "xhigh",
-            Self::Max => "max",
-        }
-    }
-}
+pub use crate::computers::Effort;
 
 /// The program, model and effort of one conversation. The model "default" and
 /// no effort are open. `fill` replaces them as soon as the program is known.

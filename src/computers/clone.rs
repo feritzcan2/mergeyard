@@ -28,6 +28,8 @@ async fn read_as(
     } else {
         plain("git", job).await
     };
+    #[cfg(windows)]
+    run.args(["-c", "core.longpaths=true"]);
     run.current_dir(job)
         .args([
             "-c",
@@ -77,7 +79,7 @@ pub(super) async fn checkout(
     commit: &str,
     branch: Option<&str>,
 ) -> Result<(), String> {
-    if !crate::projects::valid_repo(repo)
+    if !crate::computers::valid_repo(repo)
         || commit.len() != 40
         || !commit.bytes().all(|b| b.is_ascii_hexdigit())
     {
@@ -172,7 +174,15 @@ async fn prepare(
     files(job, cache, url, commit, branch, None).await
 }
 
+#[cfg(windows)]
+async fn erase(_: &Path, path: &Path) -> Result<(), String> {
+    let path = path.to_owned();
+    tokio::task::spawn_blocking(move || super::local::remove(&path))
+        .await
+        .map_err(|_| "Cleanup stopped")?
+}
 /// A kept volume can contain files owned by the job's Docker.
+#[cfg(unix)]
 async fn erase(job: &Path, path: &Path) -> Result<(), String> {
     let kept = job.join("source").is_symlink();
     let mut run = plain(if kept { "sudo" } else { "rm" }, job).await;
@@ -304,7 +314,7 @@ pub(super) async fn keep(job: &Path, kept: &Path) -> Result<(), String> {
         .map_err(|e| e.to_string())
 }
 
-#[cfg(test)]
+#[cfg(all(test, unix))]
 mod tests {
     use super::*;
     use std::{

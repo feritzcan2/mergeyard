@@ -16,7 +16,7 @@ use std::{
 };
 
 /// Records what an agent reports while it works.
-pub(in crate::runner) struct Log<'a> {
+pub(in super::super) struct Log<'a> {
     db: &'a Store,
     of: Record<'a>,
     /// Who works, in the line that everyone can see.
@@ -136,7 +136,7 @@ fn within(used: u64, limit: Option<u64>) -> Result<(), String> {
     }
 }
 
-pub(in crate::runner) struct Talk<'a> {
+pub(in super::super) struct Talk<'a> {
     db: &'a Store,
     task: &'a Task,
     runtime: Runtime,

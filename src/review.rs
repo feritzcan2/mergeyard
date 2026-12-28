@@ -14,16 +14,8 @@ pub(crate) const STORAGE: Issue = (
     "storage",
     "Cannot persist this run. Check available disk space.",
 );
+pub(crate) use crate::computers::endpoint;
 pub(crate) use crate::connections::setting;
-pub(crate) fn endpoint(default: &str) -> String {
-    #[cfg(debug_assertions)]
-    if let Some(base) =
-        setting("MERGEYARD_FIXTURE_URL").filter(|s| s.starts_with("http://127.0.0.1:"))
-    {
-        return base;
-    }
-    default.to_owned()
-}
 pub(crate) async fn read(request: RequestBuilder, issue: Issue) -> Result<Value, Issue> {
     request_json(request, issue, false).await
 }

@@ -1,0 +1,5 @@
+# Shell scripts embedded in the Linux container image must also work
+# when the source was checked out with automatic CRLF conversion.
+*.sh text eol=lf
+src/computers/container/Dockerfile text eol=lf
+src/computers/container/start text eol=lf

@@ -5,12 +5,7 @@ use std::{
 };
 use tokio::{io::AsyncWriteExt, net::UnixListener};
 
-/// Which build this is. The Linux installer keeps each one in a folder of this
-/// name.
-pub const BUILD: &str = match option_env!("MERGEYARD_BUILD") {
-    Some(build) => build,
-    None => env!("CARGO_PKG_VERSION"),
-};
+pub use crate::BUILD;
 
 pub fn listen_for_drain() -> io::Result<()> {
     use tokio::signal::unix::{SignalKind, signal};

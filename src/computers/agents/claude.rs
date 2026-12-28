@@ -1,7 +1,7 @@
 //! Claude Code. It prints what it does as lines of JSON.
 use super::{Account, Ask, PATIENCE, Progress, Show, Watch, count, home, value};
-use crate::computers::{Line, Reply, Turn, local, place::Here, tools};
-use serde_json::Value;
+use crate::computers::{Line, Reply, Turn, local, place::Here};
+use serde_json::{Value, json};
 use std::{
     fs,
     path::{Path, PathBuf},
@@ -9,6 +9,15 @@ use std::{
     time::Duration,
 };
 use tokio::{process::Command, sync::mpsc};
+
+/// The configuration file of Claude Code for these tools.
+fn config(server: &str, token: &str) -> Value {
+    json!({"mcpServers":{"mergeyard":{
+        "type":"http",
+        "url":format!("{server}/computers/tools"),
+        "headers":{"Authorization":format!("Bearer {token}"),"Origin":server},
+    }}})
+}
 
 pub(super) const ID: &str = "claude";
 pub(super) const PROGRAM: &str = "claude";
@@ -264,12 +273,12 @@ async fn start(here: &Here, job: &Path, turn: Turn, line: Line<'_>) -> Result<Re
     .env("MERGEYARD_JOB", job);
     if !turn.tools.is_empty() {
         let file = job.join("tools.json");
-        fs::write(&file, tools::config(&here.server, &turn.tools).to_string())
+        fs::write(&file, config(&here.server, &turn.tools).to_string())
             .map_err(|_| "Cannot write the settings")?;
         run.arg("--mcp-config").arg(file);
     }
     // Tests replace the model with a server on this computer.
-    let url = crate::review::endpoint("");
+    let url = crate::computers::endpoint("");
     if !url.is_empty() {
         run.env("ANTHROPIC_BASE_URL", url)
             .env("ANTHROPIC_AUTH_TOKEN", "fixture");
@@ -288,7 +297,7 @@ async fn start(here: &Here, job: &Path, turn: Turn, line: Line<'_>) -> Result<Re
 
 /// Where Claude Code keeps the conversations of this job.
 pub(super) async fn history(job: &Path) -> Option<PathBuf> {
-    let source = job.join("source").canonicalize().ok()?;
+    let source = crate::computers::system::canonical(&job.join("source")).ok()?;
     let values = local::environment().await;
     let home = match value(&values, "CLAUDE_CONFIG_DIR") {
         Some(dir) => PathBuf::from(dir),

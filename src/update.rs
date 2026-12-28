@@ -14,7 +14,7 @@ use crate::{maintenance, platform, platform::BUILD, service, store::Store};
 use axum::{extract::State, http::StatusCode};
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
-#[cfg(not(target_os = "macos"))]
+#[cfg(target_os = "linux")]
 use std::os::unix::fs::PermissionsExt;
 use std::{
     env,
@@ -39,7 +39,7 @@ const QUIET: Duration = Duration::from_secs(5 * 60);
 /// Long enough to convert a large database. Then it counts as failed.
 const START: Duration = Duration::from_secs(15 * 60);
 /// Tells systemd to start the service again. The unit names it as well.
-#[cfg(not(target_os = "macos"))]
+#[cfg(target_os = "linux")]
 pub const RESTART: u8 = 75;
 
 /// The switch is prepared.
@@ -286,9 +286,9 @@ impl Paths {
         let Some(running) = mac::running() else {
             return;
         };
-        #[cfg(not(target_os = "macos"))]
+        #[cfg(target_os = "linux")]
         let running = fs::read_dir("/proc").into_iter().flatten().flatten();
-        #[cfg(not(target_os = "macos"))]
+        #[cfg(target_os = "linux")]
         let running: Vec<_> = running
             .filter_map(|p| fs::read_link(p.path().join("exe")).ok())
             .collect();
@@ -310,7 +310,7 @@ impl Paths {
                 {
                     let _ = fs::remove_dir_all(folder.path());
                 }
-                #[cfg(not(target_os = "macos"))]
+                #[cfg(target_os = "linux")]
                 {
                     let _ = fs::remove_file(program);
                     let _ = fs::remove_dir(folder.path());
@@ -460,7 +460,7 @@ pub fn check_start() -> io::Result<()> {
     if state != STARTED || switch.to != BUILD || !ready {
         #[cfg(target_os = "macos")]
         let message = "An update has not ended. Reopen the MergeYard app to recover.";
-        #[cfg(not(target_os = "macos"))]
+        #[cfg(target_os = "linux")]
         let message = "An update has not ended. Start MergeYard with its service: systemctl --user start mergeyard";
         return Err(io::Error::other(message));
     }
@@ -511,7 +511,7 @@ fn wanted() -> bool {
     {
         mac::wanted()
     }
-    #[cfg(not(target_os = "macos"))]
+    #[cfg(target_os = "linux")]
     {
         let Some(home) = env::var_os("HOME") else {
             return false;
@@ -538,7 +538,7 @@ fn ours(paths: &Paths) -> bool {
             service::main_process(service::SERVER) == Some(std::process::id())
         }
 }
-#[cfg(not(target_os = "macos"))]
+#[cfg(target_os = "linux")]
 async fn get(client: &reqwest::Client, name: &str) -> Result<Vec<u8>, String> {
     let from = env::var("MERGEYARD_RELEASES").unwrap_or_else(|_| RELEASES.into());
     let url = format!("{}/{name}", from.trim_end_matches('/'));
@@ -551,7 +551,7 @@ async fn get(client: &reqwest::Client, name: &str) -> Result<Vec<u8>, String> {
         .map_err(|e| e.to_string())?;
     Ok(reply.bytes().await.map_err(|e| e.to_string())?.to_vec())
 }
-#[cfg(any(test, not(target_os = "macos")))]
+#[cfg(any(test, target_os = "linux"))]
 fn listed(sums: &str, name: &str) -> Option<String> {
     sums.lines().find_map(|line| {
         let (digest, file) = line.split_once(char::is_whitespace)?;
@@ -564,7 +564,7 @@ async fn look(paths: &Paths, client: &reqwest::Client) -> Result<Option<Release>
     {
         mac::look(paths, client).await
     }
-    #[cfg(not(target_os = "macos"))]
+    #[cfg(target_os = "linux")]
     {
         let name = format!("mergeyard-linux-{}", env::consts::ARCH);
         let archive = format!("{name}.tar.gz");
@@ -600,7 +600,7 @@ async fn look(paths: &Paths, client: &reqwest::Client) -> Result<Option<Release>
         Ok(Some(release))
     }
 }
-#[cfg(not(target_os = "macos"))]
+#[cfg(target_os = "linux")]
 async fn unpack(
     paths: &Paths,
     package: &Path,
@@ -711,7 +711,7 @@ async fn watch(db: &Store, paths: &Paths) {
     let client = crate::computers::http();
     #[cfg(target_os = "macos")]
     let interval = mac::poll_interval();
-    #[cfg(not(target_os = "macos"))]
+    #[cfg(target_os = "linux")]
     let interval = EVERY;
     let mut every = tokio::time::interval(interval);
     every.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Delay);
