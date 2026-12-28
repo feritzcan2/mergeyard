@@ -8,7 +8,7 @@ const ways = [
   {
     id: "folder",
     name: "Local folder",
-    title: "This computer",
+    title: "Directly on the computer",
     about: "Jobs run with the account of this computer's user.",
     agents: false,
     fields: [],
@@ -35,6 +35,22 @@ const ways = [
         about: "For each job.",
         kind: "text",
         example: "No limit",
+      },
+      {
+        id: "keep",
+        name: "Keep build output",
+        about: "The next job goes on with it.",
+        kind: "switch",
+        example: "",
+        clear: "Delete kept files",
+      },
+      {
+        id: "branches",
+        name: "Base branches",
+        about: "Empty means every branch.",
+        kind: "text",
+        example: "All branches",
+        when: "keep",
       },
       {
         id: "docker",
@@ -76,17 +92,33 @@ test("browser — a project's jobs move into containers on the page alone", asyn
   ]);
   const page = await context.newPage();
   page.setDefaultTimeout(8000);
+  const main = page.locator(".projectSettings");
   const errors = [];
   page.on("pageerror", (e) => errors.push(e.message));
   const shot = (name) =>
     process.env.SHOTS &&
     page.screenshot({ path: `${process.env.SHOTS}/${name}.png` });
+  // Until the computer has said what it can do, its cards are there and load.
+  await page.route("**/api/v1/snapshot", async (route) => {
+    const response = await route.fetch();
+    const json = await response.json();
+    for (const c of json.computers) c.way = c.ways = null;
+    await route.fulfill({ response, json });
+  });
   await page.goto(api.origin + "/#/runtime?project=org%2Fledger");
+  await page.getByLabel("Loading how Desk can run jobs").waitFor();
+  await shot("waiting");
+  await page.unroute("**/api/v1/snapshot");
+  await page.reload();
   const way = page.getByRole("radiogroup", {
     name: "Way to run jobs of org/ledger",
   });
   await way.waitFor();
-  assert(await way.getByRole("radio", { name: /^This computer/ }).isChecked());
+  assert(
+    await way
+      .getByRole("radio", { name: /^Directly on the computer/ })
+      .isChecked(),
+  );
   assert.equal(await way.getByText("Recommended").count(), 1);
   await shot("ways");
   const save = page.getByRole("button", { name: "Save and test" });
@@ -130,6 +162,19 @@ test("browser — a project's jobs move into containers on the page alone", asyn
   await setup.getByText("Set up yourself").click();
   await page.getByLabel("Image").fill("example.com/sdk:10");
   await page.getByLabel("Jobs can use Docker").check();
+  // What belongs to a switch shows with it and keeps its text.
+  const kept = page.getByLabel("Keep build output");
+  const branches = page.getByLabel("Base branches");
+  const clear = page.getByRole("button", { name: "Delete kept files" });
+  assert.equal(await branches.count(), 0);
+  await kept.check();
+  await branches.fill("main, release/*");
+  await kept.uncheck();
+  await branches.waitFor({ state: "detached" });
+  await kept.check();
+  assert.equal(await branches.inputValue(), "main, release/*");
+  // Nothing was kept before the switch is saved.
+  assert.equal(await clear.count(), 0);
   await shot("draft");
   let finish;
   computer.try = async (input, line) => {
@@ -156,6 +201,19 @@ test("browser — a project's jobs move into containers on the page alone", asyn
   await shot("testing");
   finish();
   await page.getByText("The test passed. git version 2.43.0").waitFor();
+  // It asks before it deletes, and says what the computer did.
+  let agree = false;
+  page.on("dialog", (d) => (agree ? d.accept() : d.dismiss()));
+  const cleared = () => computer.ops.filter((o) => o.op === "clear");
+  await clear.click();
+  assert.equal(cleared().length, 0);
+  agree = true;
+  await clear.click();
+  await main.getByText("Deleted the kept files of 2 base branches.").waitFor();
+  assert.partialDeepStrictEqual(cleared(), [
+    { repo: "org/ledger", way: "container", field: "keep" },
+  ]);
+  await shot("cleared");
   // It is set up now, and Assistant stays within reach.
   assert(await setup.getByLabel("Set up yourself").isChecked());
   await setup.getByText("Set up with Assistant").click();
@@ -167,7 +225,12 @@ test("browser — a project's jobs move into containers on the page alone", asyn
   const tried = computer.ops.findLast((o) => o.op === "try");
   assert.deepEqual(tried.choice, {
     way: "container",
-    settings: { image: "example.com/sdk:10", docker: "on" },
+    settings: {
+      image: "example.com/sdk:10",
+      docker: "on",
+      keep: "on",
+      branches: "main, release/*",
+    },
   });
   // The sign-in goes to where the jobs run.
   await page.getByText("Claude Code is not signed in there.").waitFor();
@@ -189,6 +252,9 @@ test("browser — a project's jobs move into containers on the page alone", asyn
   await page.getByText("The test passed. Signed in now").waitFor();
   await steps.getByText("An agent was signed in.").waitFor();
   assert.equal(await page.getByText("is not signed in").count(), 0);
+  await kept.uncheck();
+  assert.equal(await clear.count(), 0);
+  await kept.check();
 
   await page.getByLabel("Name of the variable").fill("FEED_TOKEN");
   await page.getByLabel("Value of the variable").fill("very-secret");
@@ -268,10 +334,11 @@ test("browser — a project's jobs move into containers on the page alone", asyn
   );
   await page.reload();
   const allow = page.getByLabel("Assistant may ask to work outside");
-  await allow.waitFor();
-  assert.equal(await page.getByText(remedy).count(), 0);
+  await page.getByText(remedy).first().waitFor();
+  assert(await allow.isChecked());
   await allow.click();
-  const main = page.locator(".projectSettings");
+  await page.getByText(remedy).first().waitFor({ state: "detached" });
+  await allow.click();
   await main.getByText(remedy).waitFor();
   await main.getByRole("button", { name: "Allow once" }).waitFor();
   await shot("remedy");
@@ -289,6 +356,62 @@ test("browser — a project's jobs move into containers on the page alone", asyn
   await page.getByRole("button", { name: "Conversation" }).click();
   await talk.getByRole("button", { name: "Allow once" }).waitFor();
   await shot("remedy-talk");
+  // The same for settings that failed their test because of the computer.
+  const fix = "Assistant installs Buildx and changes nothing else.";
+  const failed = {
+    state: "failed",
+    detail: "Docker there has no Buildx.",
+    id: "test-buildx",
+    suggested: { way: "container", settings: { image: "debian:13" } },
+    remedy: fix,
+  };
+  const fit = [{ ...ways[0], outside: true }, ways[1]];
+  computer.check = () => ({ ...usual(), ways: fit });
+  const before = sql("SELECT quote(choice) FROM project_ways").toString();
+  sql(
+    `DELETE FROM outside_work;
+     UPDATE computers SET ways='${JSON.stringify(fit).replaceAll("'", "''")}';
+     UPDATE project_ways SET choice=NULL,tried='${JSON.stringify(failed)}'`,
+  );
+  await page.reload();
+  await main.getByText(fix).waitFor();
+  await main.getByRole("button", { name: "Allow once" }).waitFor();
+  assert.equal(
+    await main.getByRole("button", { name: "Let Assistant solve it" }).count(),
+    0,
+  );
+  await shot("test-remedy");
+  const permit = (allow) =>
+    api.post("/api/v1/projects/outside", { repo: "org/ledger", allow }, cookie);
+  await permit(false);
+  await main.getByRole("button", { name: "Let Assistant solve it" }).waitFor();
+  assert.equal(await page.getByText(fix).count(), 0);
+  await permit(true);
+  await main.getByText(fix).waitFor();
+  sql(`UPDATE project_ways SET choice=${before},tried=NULL`);
+  // It saves by itself, so it stays next to settings that are not saved yet.
+  await page.reload();
+  const yourself = main.getByLabel("Set up yourself");
+  if (!(await yourself.isChecked())) await yourself.click();
+  const memory = main.getByLabel("Memory in GB");
+  await memory.fill("7");
+  await main.getByRole("button", { name: "Save and test" }).waitFor();
+  assert(await allow.isChecked());
+  for (const checked of [false, true]) {
+    await allow.click();
+    // The page shows what the server has saved.
+    await main
+      .getByRole("checkbox", {
+        name: "Assistant may ask to work outside",
+        checked,
+      })
+      .waitFor();
+    assert.equal(await memory.inputValue(), "7");
+  }
+  await main.getByRole("radio", { name: /^Directly on the/ }).check();
+  await allow.waitFor({ state: "detached" });
+  await page.reload();
+  await page.getByRole("button", { name: "Conversation" }).click();
   computer.check = usual;
   await page.getByRole("button", { name: "Close assistant" }).click();
   sql(

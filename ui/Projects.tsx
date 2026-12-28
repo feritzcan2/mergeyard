@@ -291,6 +291,7 @@ export function ProjectRuntime({
   showComputers,
   assist,
   assistant,
+  suggestion,
 }: {
   project: Project;
   snapshot: Snapshot;
@@ -299,6 +300,7 @@ export function ProjectRuntime({
   showComputers: () => void;
   assist: Assist;
   assistant?: AssistantState;
+  suggestion?: (place: HTMLElement | null) => void;
 }) {
   const computers = snapshot.computers ?? [];
   const at = place(snapshot, p);
@@ -306,7 +308,8 @@ export function ProjectRuntime({
     <div className="projectSettings">
       {feedsNeeding(p) > 0 && <Feeds project={p} busy={busy} send={send} />}
       <Settings title="Computer">
-        {computers.length > 0 && (
+        {/* With a single computer there is nothing to choose. */}
+        {computers.length > (at.computer ? 1 : 0) && (
           <Choice
             label="Runs on"
             name={"Computer for " + p.repo}
@@ -345,6 +348,7 @@ export function ProjectRuntime({
             send={send}
             assist={assist}
             assistant={assistant}
+            suggestion={suggestion}
           />
         )}
         <button onClick={showComputers}>

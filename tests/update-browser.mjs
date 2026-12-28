@@ -44,6 +44,21 @@ test("The sidebar shows an update, and the page renews itself unless someone wri
   await page.getByText("Update available").waitFor();
   if (process.env.SHOT) await page.screenshot({ path: process.env.SHOT });
 
+  // The server of the test knows no update, so this one answers for it.
+  const asks = [];
+  await page.route("**/api/v1/update", (route) => {
+    asks.push(route.request().postDataJSON());
+    return route.fulfill({ status: 204 });
+  });
+  const install = page.getByRole("button", { name: "Install now" });
+  await install.click();
+  await change({ build: "one", update: { build: "two", state: "asked" } });
+  await page.getByText("Update starts soon").waitFor();
+  assert.equal(await install.count(), 0);
+  assert.deepEqual(asks, [{ build: "two" }]);
+  const unknown = await api.post("/api/v1/update", { build: "two" }, cookie);
+  assert.equal(unknown.status, 409);
+
   await page.evaluate(() => {
     const field = document.body.appendChild(document.createElement("input"));
     field.focus();

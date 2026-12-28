@@ -76,6 +76,17 @@ test("browser — pair, trial, access problem and successful retry", async (t) =
   await page.screenshot({ path: "target/review.png" });
   await page.getByRole("button", { name: "Runtime", exact: true }).click();
   const place = page.getByLabel("Computer for org/repo");
+  // There is something to choose once a second computer is connected.
+  await page.getByRole("button", { name: "Open Computers" }).waitFor();
+  assert.equal(await place.count(), 0);
+  await page.route("**/api/v1/snapshot", async (route) => {
+    const response = await route.fetch();
+    const json = await response.json();
+    json.projects[0].computer = "desk";
+    json.computers.push({ ...json.computers[0], id: "second", name: "Second" });
+    await route.fulfill({ response, json });
+  });
+  await page.reload();
   assert.equal(await place.inputValue(), "desk");
   await page.screenshot({ path: "target/projects.png" });
   const desktop = page.viewportSize();
@@ -89,6 +100,8 @@ test("browser — pair, trial, access problem and successful retry", async (t) =
     );
     await page.screenshot({ path: "target/projects-" + width + ".png" });
   }
+  await page.unroute("**/api/v1/snapshot");
+  await page.reload();
   await page.setViewportSize(desktop);
   await page.getByRole("button", { name: "Agents", exact: true }).click();
   await page.getByRole("button", { name: "New agent" }).click();
@@ -110,18 +123,8 @@ test("browser — pair, trial, access problem and successful retry", async (t) =
   // Needs attention is listed only while something waits there.
   for (const [group, pages] of [
     ["Project", ["Workflow", "Runs", "Runtime", "Settings"]],
-    [
-      "Server",
-      [
-        "Agents",
-        "Developers",
-        "GitHub",
-        "Slack",
-        "Computers",
-        "Members",
-        "Health",
-      ],
-    ],
+    ["Server", ["Agents", "Developers", "Members", "Health"]],
+    ["Integrations", ["GitHub", "Slack"]],
   ]) {
     const actual = await page
       .getByRole("navigation", { name: group })
@@ -667,7 +670,7 @@ test("P22D · design, refine, approve and inspect a workflow through the scoped 
   const menu = page.locator("aside").getByRole("button", { name: /^Menu/ });
   assert.equal(await page.locator("aside nav button:visible").count(), 0);
   await menu.click();
-  assert.equal(await page.locator("aside nav button:visible").count(), 11);
+  assert.equal(await page.locator("aside nav button:visible").count(), 10);
   assert(
     await page
       .locator("aside")

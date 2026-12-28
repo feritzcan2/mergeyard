@@ -15,7 +15,10 @@ export function Brand() {
 /** What the chosen project narrows down, and what the whole server shares.
  *  They list page indexes, so their order is independent of the router. */
 const ofProject = [4, 0, 1, 12, 6];
-const ofServer = [7, 11, 5, 9, 10, 3, 8];
+const shared = [
+  ["Server", [7, 11, 10, 3, 8]],
+  ["Integrations", [5, 9]],
+] as const;
 /** Needs attention is listed only while something waits there, and stands out. */
 const urgent = 1;
 
@@ -38,6 +41,7 @@ export function Sidebar({
   connected,
   build,
   update,
+  install,
   signOut,
 }: {
   pages: readonly string[];
@@ -57,6 +61,8 @@ export function Sidebar({
   /** The server's version, and the one that it installs next. */
   build?: string;
   update?: Update | null;
+  /** Installs the update without the wait. Missing if this person may not. */
+  install?: (build: string) => void;
   signOut: () => void;
 }) {
   // On a narrow screen the pages are behind a button.
@@ -139,15 +145,23 @@ export function Sidebar({
             .map(item)}
         </nav>
       </div>
-      {ofServer.some(shows) && (
-        <nav aria-label="Server">
-          <span className="caption" aria-hidden="true">
-            Server
-          </span>
-          {ofServer.filter(shows).map(item)}
-        </nav>
+      {shared.map(
+        ([name, all]) =>
+          all.some(shows) && (
+            <nav aria-label={name} key={name}>
+              <span className="caption" aria-hidden="true">
+                {name}
+              </span>
+              {all.filter(shows).map(item)}
+            </nav>
+          ),
       )}
-      <UpdateNote build={build} update={update} draft={draft} />
+      <UpdateNote
+        build={build}
+        update={update}
+        install={install}
+        draft={draft}
+      />
       <footer>
         <span>
           <i className={connected ? "Done" : ""} />
@@ -159,9 +173,16 @@ export function Sidebar({
   );
 }
 
-export type Update = { build: string; state: "waiting" | "manual" | "failed" };
+export type Update = {
+  build: string;
+  state: "waiting" | "asked" | "manual" | "failed";
+};
 const news = {
-  waiting: ["Update available", "Installs as soon as nothing is running."],
+  waiting: [
+    "Update available",
+    "Installs when nothing is running and nobody has changed anything for 5 minutes.",
+  ],
+  asked: ["Update starts soon", "Installs as soon as nothing is running."],
   manual: ["Update available", "Run its ./install.sh on the server."],
   failed: ["Update failed", "The server stays on its earlier version."],
 };
@@ -171,10 +192,12 @@ const news = {
 function UpdateNote({
   build,
   update,
+  install,
   draft,
 }: {
   build?: string;
   update?: Update | null;
+  install?: (build: string) => void;
   draft: boolean;
 }) {
   const loaded = useRef(build);
@@ -200,6 +223,9 @@ function UpdateNote({
     <div className="updateNote" role="status" title={update.build}>
       <b>{title}</b>
       <span>{text}</span>
+      {update.state === "waiting" && install && (
+        <button onClick={() => install(update.build)}>Install now</button>
+      )}
     </div>
   );
 }

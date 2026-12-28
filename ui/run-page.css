@@ -221,7 +221,10 @@
   max-width: 78ch;
   margin-top: 8px;
 }
-.runAdvice > button {
+.runAdvice > div:last-child {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 8px;
   margin-top: 12px;
 }
 /* Command output keeps its columns and uses the whole width. */

@@ -57,6 +57,8 @@ pub struct Step {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub condition: Option<condition::Condition>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub recipient: Option<crate::slack::notify::Recipient>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
     pub(crate) subflow: Option<subflows::Link>,
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub inputs: Vec<String>,
@@ -219,7 +221,7 @@ impl Flow {
     }
     // Ordinary edges form a DAG. Include every bounded return when checking
     // reachability, including returns nested in another retry path.
-    fn reachable<'a>(
+    pub(crate) fn reachable<'a>(
         &'a self,
         starts: impl IntoIterator<Item = &'a str>,
         skip: Option<&str>,
@@ -392,7 +394,8 @@ impl Flow {
                     }
                     // The workflow goes on behind a message, sent or not.
                     StepKind::Notify => {
-                        !s.publish
+                        s.recipient.as_ref().is_none_or(|r| r.valid())
+                            && !s.publish
                             && !s.instructions.trim().is_empty()
                             && s.no.is_none()
                             && s.retry.is_none()
@@ -455,6 +458,15 @@ impl Flow {
         }
         self.validate_starts()?;
         self.validate_requests()?;
+        if self
+            .steps
+            .iter()
+            .any(|s| s.recipient.is_some() && s.kind != StepKind::Notify)
+        {
+            return Err(Problem::invalid(
+                "Only a Slack message step can have a recipient.",
+            ));
+        }
         self.validate_triggers()?;
         self.validate_retries()
     }

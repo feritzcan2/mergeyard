@@ -3,6 +3,7 @@ import { answerOf } from "./steps";
 import { useMemo, useRef, useState, type ReactNode } from "react";
 import type { Run, Snapshot } from "./app";
 import { Activity, Repair, splitRepair, useEntries } from "./Activity";
+import { Dots } from "./Dots";
 import { Look } from "./Look";
 import { EarlierResults, prints } from "./EarlierResults";
 import { Markdown } from "./Markdown";
@@ -365,23 +366,62 @@ export function RunPage({
   );
   // The first line says what to change.
   const [change, ...reasons] = run.advice?.split("\n") ?? [];
-  const advice = change && (
+  const looking = run.looked === "Asked" || run.looked === "Looking";
+  // Each step gets one look by itself. After that a person decides.
+  const lookable =
+    admin &&
+    ["Done", "Trial ready", "Blocked"].includes(run.state) &&
+    !!run.worked &&
+    (run.worked >= 600 || !!run.looked);
+  const advice = (change || looking || lookable) && (
     <section key="advice" className="runAdvice" aria-label="Suggestion">
-      <h3>Suggestion from Assistant</h3>
-      <p>{change}</p>
-      <details>
-        <summary>Details</summary>
-        <Markdown text={reasons.join("\n")} />
-      </details>
-      {prepare && (
-        <button
-          disabled={busy}
-          title="Assistant prepares it for you to check. Nothing changes before you save it."
-          onClick={prepare}
-        >
-          Prepare this change
-        </button>
+      <h3>{change ? "Suggestion from Assistant" : "Assistant"}</h3>
+      {change && (
+        <>
+          <p>{change}</p>
+          <details>
+            <summary>Details</summary>
+            <Markdown text={reasons.join("\n")} />
+          </details>
+        </>
       )}
+      {looking ? (
+        <p role="status">
+          {run.looked === "Asked"
+            ? "Assistant looks at this run soon."
+            : "Assistant is looking at this run"}
+          {run.looked === "Looking" && <Dots />}
+        </p>
+      ) : run.looked === "Failed" ? (
+        <p>Assistant could not look at this run.</p>
+      ) : (
+        run.looked === "Looked" &&
+        !change && (
+          <p>Assistant looked at this run and has nothing to suggest.</p>
+        )
+      )}
+      <div>
+        {change && prepare && (
+          <button
+            disabled={busy}
+            title="Assistant prepares it for you to check. Nothing changes before you save it."
+            onClick={prepare}
+          >
+            Prepare this change
+          </button>
+        )}
+        {lookable && !looking && (
+          <button
+            disabled={busy}
+            title="Assistant finds out where the time went and what was missing. It changes nothing."
+            onClick={() => send("runs/" + run.id + "/advice", {}, () => {})}
+          >
+            {change || run.looked === "Looked"
+              ? "Look again"
+              : "Look at this run"}
+          </button>
+        )}
+      </div>
     </section>
   );
   const input = brief && (

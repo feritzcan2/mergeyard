@@ -75,16 +75,18 @@ impl Store {
             .collect()
         })
     }
-    /// The last message to Assistant, which shows the operator's language.
-    fn last_message(&self, repo: &str) -> rusqlite::Result<Option<String>> {
-        self.read(|db| {
+    /// The start of the last message to Assistant, which shows the operator's
+    /// language.
+    pub(crate) fn operator_wrote(&self, repo: &str) -> rusqlite::Result<Option<String>> {
+        let text = self.read(|db| {
             db.query_row(
                 "SELECT m.message FROM assistant_messages m JOIN assistant_chats c USING(thread) WHERE c.repo=? AND m.message<>'' ORDER BY m.id DESC LIMIT 1",
                 [repo],
                 |r| r.get(0),
             )
             .optional()
-        })
+        })?;
+        Ok(text.map(|text| cut(&redact(text, &crate::connections::secrets()), 500)))
     }
     fn save_repair(&self, task: &Task, problem: &str, repair: &Repair) -> rusqlite::Result<()> {
         let mut db = self.0.lock().unwrap();
@@ -112,7 +114,7 @@ impl Store {
                 )?;
             }
             if ask["outside"].is_string()
-                && let Some(way) = outside::way(&tx, &task.job.repo)?
+                && let Some(way) = outside::way(&tx, &task.job.repo, None)?
             {
                 ask["place"] = json!({"computer":task.name,"about":way.about});
             }
@@ -460,11 +462,7 @@ async fn attempt(db: &Store, task: &Task, problem: &str) -> Result<Repair, Strin
     let earlier = db.earlier_repairs(task).map_err(|_| Store::STATUS_ERROR)?;
     let repo = &task.job.repo;
     let answers = db.answers(repo).map_err(|_| Store::STATUS_ERROR)?;
-    let secrets = crate::connections::secrets();
-    let wrote = db
-        .last_message(repo)
-        .map_err(|_| Store::STATUS_ERROR)?
-        .map(|text| cut(&redact(text, &secrets), 500));
+    let wrote = db.operator_wrote(repo).map_err(|_| Store::STATUS_ERROR)?;
     let mut about = json!({"problem":cut(problem, SHOWN),"earlierRepairs":earlier,"answers":answers,"operatorWrote":wrote,
         "step":task.step.as_ref().map(|s| json!({"name":s.name,"type":s.kind,"instructions":s.instructions}))});
     about["runsIn"] = ways::describe(&db.0.lock().unwrap(), &task.job.repo, true)

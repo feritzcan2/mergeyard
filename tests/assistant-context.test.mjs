@@ -635,7 +635,7 @@ test("P25 · bounded UTF-8 results redact registered secrets before clipping, in
   assert.equal(api.requests.length, 4);
 });
 
-for (const mode of ["stop", "revoke", "settings", "discard"]) {
+for (const mode of ["stop", "revoke", "discard"]) {
   test(
     "P25 · " +
       mode +
@@ -679,9 +679,7 @@ for (const mode of ["stop", "revoke", "settings", "discard"]) {
       } else if (mode === "revoke") {
         await api.call("logout", {});
       } else {
-        if (mode === "settings")
-          await api.call("workflows", { repo, version: 0, flow });
-        else await api.call("changes/discard", { repo, id: preview.id });
+        await api.call("changes/discard", { repo, id: preview.id });
         release();
       }
       let timer;
@@ -718,6 +716,108 @@ for (const mode of ["stop", "revoke", "settings", "discard"]) {
 }
 
 const replacement = { kind: "workflow", flow };
+
+// Holds the answer until the settings changed in the meantime.
+async function meanwhile(api, input, answer, change) {
+  let seen;
+  const started = new Promise((resolve) => (seen = resolve));
+  let release;
+  const released = new Promise((resolve) => (release = resolve));
+  let calls = 0;
+  api.responses.set(input.message, async () => {
+    if (calls++ === 0) {
+      seen();
+      await released;
+    }
+    return typeof answer === "function" ? answer(calls) : answer;
+  });
+  const waiting = api.post("/api/v1/" + path, input, api.cookie);
+  await started;
+  await change();
+  release();
+  const response = await waiting;
+  const text = await response.text();
+  assert.equal(response.status, 200, text);
+  return JSON.parse(text);
+}
+const saveStep = (instructions, version) => ({
+  repo,
+  version,
+  flow: { ...flow, steps: [{ ...step, instructions }] },
+});
+const edit = {
+  reply: "Renamed.",
+  action: { kind: "step", name: "gate", fields: { name: "Renamed" } },
+};
+
+test("a connection that is saved during an answer or before the approval stops neither", async (t) => {
+  const api = await fixture(t);
+  const save = (value) =>
+    api.call("connections", { key: "MERGEYARD_SLACK_BOT_TOKEN", value });
+  const { preview, reply } = await meanwhile(
+    api,
+    { message: "prepare" },
+    { reply: "Look at xyz-entered-meanwhile.", action: replacement },
+    () => save("xyz-entered-meanwhile"),
+  );
+  assert.ok(preview);
+  assert.doesNotMatch(reply, /xyz-entered/);
+  await save("xyz-another-one");
+  await api.apply(preview);
+  assert.equal(api.sql("SELECT count(*) FROM workflows"), "1");
+});
+
+test("an answer goes on after somebody saved the workflow, and keeps what they saved", async (t) => {
+  const api = await fixture(t);
+  await api.call("workflows", saveStep("Proceed?", 0));
+  const { preview } = await meanwhile(api, { message: "rename" }, edit, () =>
+    api.call("workflows", saveStep("Saved meanwhile", 1)),
+  );
+  await api.apply(preview);
+  const [saved] = JSON.parse(
+    api.sql("SELECT body FROM workflows ORDER BY version DESC LIMIT 1"),
+  ).steps;
+  assert.equal(saved.name, "Renamed");
+  assert.equal(saved.instructions, "Saved meanwhile");
+});
+
+test("a whole workflow never replaces one that the agent has not read", async (t) => {
+  const api = await fixture(t);
+  await api.call("workflows", saveStep("Proceed?", 0));
+  const whole = {
+    reply: "Replaced.",
+    action: { kind: "workflow", flow: saveStep("From the agent", 0).flow },
+  };
+  const blind = await meanwhile(api, { message: "replace" }, whole, () =>
+    api.call("workflows", saveStep("Saved meanwhile", 1)),
+  );
+  assert.ok(!blind.preview);
+  assert.match(blind.reply, /Read the workflow again/);
+  // Once it has read the new one, it may.
+  const { preview } = await meanwhile(
+    api,
+    { message: "replace again" },
+    (call) => (call === 1 ? read("workflow") : whole),
+    () => api.call("workflows", saveStep("Saved again", 2)),
+  );
+  assert.ok(preview);
+});
+
+test("a pending suggestion is not revised over a workflow that somebody saved, and the answer stays", async (t) => {
+  const api = await fixture(t);
+  api.suggest("prepare", replacement);
+  const { thread, preview } = await api.ask(repo, "prepare");
+  const answer = await meanwhile(
+    api,
+    { message: "revise", thread, prior: preview.id },
+    edit,
+    () => api.call("workflows", saveStep("Saved meanwhile", 0)),
+  );
+  assert.ok(!answer.preview);
+  assert.match(answer.reply, /no longer fits/);
+  await api.apply(preview, 409);
+  assert.equal(api.sql("SELECT count(*) FROM workflows"), "1");
+});
 const lowerLimit = {
   kind: "project",
   operation: { type: "developers", add: ["dev2"] },

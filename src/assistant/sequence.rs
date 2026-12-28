@@ -157,6 +157,10 @@ pub(super) async fn first(
     });
     let repo = created.unwrap_or_else(|| scope.repo.clone());
     for action in &mut actions {
+        if let Err(question) = action.recipients().await? {
+            *reply = format!("{question}\n\nNo changes were made.");
+            return Ok(None);
+        }
         if let Intent::Project {
             operation: Operation::Slack(edit),
         } = action
@@ -219,6 +223,13 @@ pub(super) async fn first(
     } else {
         format!("{count} changes are ready. Nothing is saved yet.")
     };
+    if let Some(warning) = plan
+        .items()
+        .flat_map(|item| &item.impact.warnings)
+        .find(|warning| warning.starts_with("Each start on this frequent schedule"))
+    {
+        *reply = format!("{warning}\n\n{reply}");
+    }
     Ok(Some(plan))
 }
 

@@ -182,20 +182,18 @@ test("P22A · model cannot address a second project, the server, a tool or an ap
   assert.equal((await snapshot()).projects[0].workflow, 0);
 });
 
-test("P22A · edits bind to the version seen before inference, latest suggestion and current connections", async (t) => {
+test("P22A · edits bind to the version seen before inference and the latest suggestion, whatever happens to a connection", async (t) => {
   const { ask, suggest, call, apply, responses, snapshot } =
     await assistantServer(t);
   await call("projects", { repo: a });
   let release, seen;
   const started = new Promise((resolve) => (seen = resolve));
-  responses.set(
-    "in flight",
-    () =>
-      new Promise((resolve) => {
-        seen();
-        release = () => resolve({ reply: "Ready", action: replacement });
-      }),
-  );
+  const released = new Promise((resolve) => (release = resolve));
+  responses.set("in flight", async () => {
+    seen();
+    await released;
+    return { reply: "Ready", action: replacement };
+  });
   const pending = ask(a, "in flight", 409);
   await started;
   await call("workflows", {
@@ -207,7 +205,7 @@ test("P22A · edits bind to the version seen before inference, latest suggestion
     },
   });
   release();
-  await pending;
+  assert.match((await pending).error, /Read the workflow again/);
   suggest("try", replacement);
   const p1 = await ask(a, "try"),
     p2 = await ask(a, "try", 200, p1.thread);
@@ -216,7 +214,9 @@ test("P22A · edits bind to the version seen before inference, latest suggestion
     key: "MERGEYARD_SLACK_BOT_TOKEN",
     value: "xoxb-local-only",
   });
-  await apply(p2.preview, 409);
+  const { projects } = await snapshot();
+  assert.equal(projects[0].workflow, 1);
+  await apply(p2.preview);
   suggest("edit one field", {
     kind: "step",
     name: "Decide",
@@ -227,7 +227,7 @@ test("P22A · edits bind to the version seen before inference, latest suggestion
   await apply(preview, 204, undefined, false);
   const saved = JSON.parse((await snapshot()).projects[0].graph);
   assert.equal(saved.steps[0].name, "Revised");
-  assert.equal(saved.steps[0].instructions, "New version?");
+  assert.equal(saved.steps[0].instructions, "Approve this local work?");
 });
 
 test("P22A · shared definitions propagate only to linked steps, keep local fields and require acknowledgement", async (t) => {

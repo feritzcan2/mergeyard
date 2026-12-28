@@ -88,9 +88,9 @@ test("Assistant hears nothing of Slack until both of its tokens are saved", asyn
     for (const answer of await read(...slack))
       assert.match(answer, /There is no view/);
     assert.deepEqual(await read(template), [null]);
-    assert.match(await refuse(both), /“Define” needs Slack, .* Server → Slack/);
+    assert.match(await refuse(both), /“Define” needs Slack, .* Integrations → Slack/);
     const pull = { kind: "workflow", flow: { entry: "tell", steps: [tell] } };
-    assert.match(await refuse(pull), /“Tell” needs Slack, .* Server → Slack/);
+    assert.match(await refuse(pull), /“Tell” needs Slack, .* Integrations → Slack/);
     const shared = { mode: "create", name: "Tell", flow: pull.flow };
     assert.match(
       await refuse({ kind: "subflow", ...shared }),
@@ -128,14 +128,19 @@ test("Steps of a disconnected Slack stay, and Assistant can work around them", a
   await save(BOT, "xoxb-good");
   await apply((await propose(both)).preview);
 
-  // A plan from before the change is no longer valid.
+  // A plan from before the change cannot add what needs Slack now.
+  const more = { ...tell, id: "tell-late", name: "Tell late" };
   const late = await propose({
-    kind: "step",
-    name: "Tell",
-    fields: { instructions: "Later" },
+    kind: "addStep",
+    after: "ok",
+    branch: "yes",
+    step: more,
   });
   await save(BOT, null);
-  await apply(late.preview, 409);
+  assert.match(
+    (await apply(late.preview, 400)).error,
+    /“Tell late” needs Slack/,
+  );
 
   const { system, data } = await say({ reply: "Hello." });
   assert.match(system, LEFT);

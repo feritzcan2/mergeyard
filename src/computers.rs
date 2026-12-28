@@ -61,6 +61,10 @@ pub struct Reply {
     /// What a person can do there about a failure of the agent.
     #[serde(default, skip_serializing_if = "String::is_empty")]
     pub advice: String,
+    /// What Assistant could do on the computer about a failed `Try`, as the plan
+    /// that a person approves.
+    #[serde(default, skip_serializing_if = "String::is_empty")]
+    pub remedy: String,
     /// The answer to `Check`. Earlier programs leave it out.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub place: Option<Place>,
@@ -109,6 +113,9 @@ pub enum Op {
         /// server, the commit is on none.
         #[serde(default, skip_serializing_if = "Option::is_none")]
         branch: Option<String>,
+        /// The target branch, for computers that keep build output.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        base_branch: Option<String>,
         /// Without it Git uses the sign-in of the computer's user.
         #[serde(default, skip_serializing_if = "Option::is_none")]
         pass: Option<Box<Pass>>,
@@ -149,21 +156,24 @@ pub enum Op {
     },
     /// The same for Claude Code with its own output. Only earlier programs and
     /// earlier servers use it.
-    Claude {
-        key: String,
-        turn: Turn,
-    },
+    Claude { key: String, turn: Turn },
     /// What goes on around the job now, as one `look::Look`. Only for a way
     /// that says it can tell.
-    Look {
-        key: String,
-    },
+    Look { key: String },
     /// Something was installed for the job. What it runs from now on finds it.
-    Refresh {
+    Refresh { key: String },
+    /// Deletes what a switch of this way keeps for a project between its jobs.
+    /// Only for a switch that says it can. The output says what it did.
+    Clear {
         key: String,
+        repo: String,
+        way: String,
+        field: String,
     },
     Close {
         key: String,
+        #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+        completed: bool,
     },
     /// The sign-in of an agent's program for this computer's user. The output
     /// is what the person has to do, as one `agents::Ask`. The exit status says
@@ -179,10 +189,7 @@ pub enum Op {
         choice: Option<ways::Choice>,
     },
     /// The code that the person got, for the open sign-in with this key.
-    Answer {
-        key: String,
-        text: String,
-    },
+    Answer { key: String, text: String },
 }
 impl Op {
     /// The job or the sign-in that it belongs to.
@@ -197,7 +204,8 @@ impl Op {
             | Self::Claude { key, .. }
             | Self::Look { key }
             | Self::Refresh { key }
-            | Self::Close { key }
+            | Self::Clear { key, .. }
+            | Self::Close { key, .. }
             | Self::SignIn { key, .. }
             | Self::Answer { key, .. } => key,
         }
@@ -465,6 +473,7 @@ impl Job {
         repo: String,
         commit: String,
         branch: Option<String>,
+        base_branch: Option<String>,
         pass: Option<Pass>,
         line: Line<'_>,
     ) -> Result<Reply, String> {
@@ -473,6 +482,7 @@ impl Job {
             repo,
             commit,
             branch,
+            base_branch,
             pass: pass.map(Box::new),
             choice: self.setup.choice.clone(),
             values: self.setup.values.clone(),
@@ -535,6 +545,7 @@ async fn call_with(
             code: reply.code,
             out: clean(&reply.out),
             advice: clean(&reply.advice),
+            remedy: clean(&reply.remedy),
             place: reply.place.map(|p| Place {
                 way: clean(&p.way),
                 folder: clean(&p.folder),
@@ -590,4 +601,31 @@ async fn send(computer: &str, wanted: u64, op: Op, line: Line<'_>) -> Result<Rep
     }
     drop(call);
     result
+}
+
+#[cfg(test)]
+mod protocol_tests {
+    use super::Op;
+
+    #[test]
+    fn older_messages_do_not_request_retention() {
+        let open: Op =
+            serde_json::from_str(r#"{"op":"open","key":"one","repo":"org/repo","commit":"abc"}"#)
+                .unwrap();
+        assert!(matches!(
+            open,
+            Op::Open {
+                base_branch: None,
+                ..
+            }
+        ));
+        let close: Op = serde_json::from_str(r#"{"op":"close","key":"one"}"#).unwrap();
+        assert!(matches!(
+            close,
+            Op::Close {
+                completed: false,
+                ..
+            }
+        ));
+    }
 }

@@ -68,6 +68,7 @@ export function StepDetails({
 
   const main: Fact[] = [
     ...extra,
+    ["Recipient", step.recipient && <p>{step.recipient.name}</p>],
     [passes, step.condition && <p>{rulesText(step, graph.steps)}</p>],
     [passes, ai && step.criteria?.trim() && <p>{step.criteria}</p>],
     [

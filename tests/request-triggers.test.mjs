@@ -80,7 +80,11 @@ async function setup(t) {
   return { ...f, state, save, seeded, sql: api.sql };
 }
 
-for (const trigger of [schedule, issue])
+for (const trigger of [
+  schedule,
+  { ...schedule, time: undefined, every: 10 },
+  issue,
+])
   test(
     trigger.on +
       " work keeps local reports, opens a draft and reviews that draft without Slack",
@@ -133,7 +137,7 @@ for (const trigger of [schedule, issue])
       };
       await save([trigger], steps);
       await seeded();
-      if (trigger === schedule) sql("UPDATE trigger_watch SET due=1");
+      if (trigger.on === "schedule") sql("UPDATE trigger_watch SET due=1");
       else {
         state.get = (n) => ({
           ...item(n),

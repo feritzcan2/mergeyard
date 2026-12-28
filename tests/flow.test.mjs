@@ -383,7 +383,7 @@ test(
     assert.equal((await snapshot()).runs.length, done.length);
 
     // Assistant reads and proposes with MergeYard's tools. A person applies.
-    const { reply, preview } = await post(
+    const { reply, preview, thread } = await post(
       "projects/org/repo/assistant",
       { message: "Let the fixer explain its change" },
       200,
@@ -427,6 +427,8 @@ test(
       mock.posted[0].blocks[0].elements[0].elements[0].text,
       "The price is 10 today. What should it be?",
     );
+    // A conversation keeps its folder for a while, or until somebody ends it.
+    await post("projects/org/repo/assistant/stop", { thread }, 200);
     // Nothing is left on the computer but the shared copy of the repository.
     const work = join(dir, "work/work");
     await wait("cleanup", () =>

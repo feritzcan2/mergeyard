@@ -329,6 +329,7 @@ where
     let health = workers.health.clone();
     let router = Router::new()
         .route("/api/v1/drain", post(drain))
+        .route("/api/v1/update", post(update::ask))
         .route("/api/v1/starts/{id}/retry", post(workflow::triggers::retry))
         .route(
             "/api/v1/schedules/{id}/run",
@@ -495,10 +496,15 @@ where
             post(runner::outside::stop_remedy),
         )
         .route(
+            "/api/v1/runs/{id}/advice",
+            get(assistant::advice::activity).post(assistant::advice::ask),
+        )
+        .route(
             "/api/v1/runs/{id}/outside/stop",
             post(runner::outside::stop),
         )
         .route("/api/v1/projects/way/test", post(computers::ways::test))
+        .route("/api/v1/projects/way/clear", post(computers::ways::clear))
         .route("/api/v1/projects/way/steps", get(computers::ways::steps))
         .route("/api/v1/projects/value", post(computers::ways::value))
         .route("/api/v1/projects/feed", post(feeds::change))

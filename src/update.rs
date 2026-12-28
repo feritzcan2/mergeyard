@@ -11,6 +11,7 @@
 //! `update/` in the data folder keeps where this stands. The name of the record
 //! is the state, so a step is one rename and needs no free space.
 use crate::{maintenance, platform, platform::BUILD, service, store::Store};
+use axum::{extract::State, http::StatusCode};
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
 use std::{
@@ -73,6 +74,8 @@ struct Switch {
 
 static FOUND: Mutex<Option<Release>> = Mutex::new(None);
 static BROKEN: Mutex<Option<String>> = Mutex::new(None);
+/// The build that someone wants without the wait after an action.
+static ASKED: Mutex<Option<String>> = Mutex::new(None);
 /// Whether work may start. One lock decides it, so that nothing slips in
 /// between the last look and the end of the server.
 struct Gate {
@@ -146,10 +149,34 @@ pub fn status() -> Option<Value> {
         "failed"
     } else if found.manual() {
         "manual"
+    } else if asked(&found.build) {
+        "asked"
     } else {
         "waiting"
     };
     Some(json!({"build": found.build, "state": state}))
+}
+fn asked(build: &str) -> bool {
+    ASKED.lock().unwrap().as_deref() == Some(build)
+}
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct Ask {
+    build: String,
+}
+/// Installs the update that the page shows without the wait after an action.
+/// It still waits for work that runs.
+pub async fn ask(State(app): State<crate::App>, axum::Json(ask): axum::Json<Ask>) -> StatusCode {
+    let shown = status().is_some_and(|s| s["build"] == ask.build && s["state"] == "waiting");
+    if !shown {
+        return StatusCode::CONFLICT;
+    }
+    if let Ok(paths) = Paths::new() {
+        let _ = fs::remove_file(paths.state.join(PUT_OFF));
+    }
+    *ASKED.lock().unwrap() = Some(ask.build);
+    changed(&app.db);
+    StatusCode::NO_CONTENT
 }
 fn changed(db: &Store) {
     let _ =
@@ -570,9 +597,12 @@ async fn answer(command: &mut Command, seconds: u64) -> io::Result<String> {
 
 // Installing it.
 
-/// Nothing runs, nothing is being answered and nobody has just changed anything.
-fn idle(db: &Store, gate: &Gate) -> bool {
-    gate.action.is_none_or(|at| at.elapsed() >= QUIET) && gate.busy == 0 && still(db)
+/// Nothing runs, nothing is being answered and nobody has just changed
+/// anything, unless someone asked not to wait for that.
+fn idle(db: &Store, gate: &Gate, build: &str) -> bool {
+    (asked(build) || gate.action.is_none_or(|at| at.elapsed() >= QUIET))
+        && gate.busy == 0
+        && still(db)
 }
 fn still(db: &Store) -> bool {
     db.0.lock()
@@ -640,7 +670,7 @@ async fn install(db: &Store, paths: &Paths) {
             || release.manual()
             || BROKEN.lock().unwrap().as_ref() == Some(&release.build)
             || !wanted()
-            || !idle(db, &gate())
+            || !idle(db, &gate(), &release.build)
             || !ours(paths)
         {
             continue;
@@ -671,7 +701,7 @@ async fn install(db: &Store, paths: &Paths) {
         // that was just about to begin shows up. Then one look decides.
         {
             let mut gate = gate();
-            if !idle(db, &gate) {
+            if !idle(db, &gate, &release.build) {
                 continue;
             }
             gate.held = true;
@@ -679,7 +709,11 @@ async fn install(db: &Store, paths: &Paths) {
         sleep(Duration::from_secs(3)).await;
         let same = FOUND.lock().unwrap().as_ref() == Some(&release) && wanted();
         let mut gate = gate();
-        if same && gate.held && matches!(gate.next, Next::Nothing) && idle(db, &gate) {
+        if same
+            && gate.held
+            && matches!(gate.next, Next::Nothing)
+            && idle(db, &gate, &release.build)
+        {
             gate.next = Next::Update(release);
             crate::drain_now();
             return;
@@ -820,6 +854,15 @@ mod tests {
         drop(act().expect("The update waits again."));
         assert!(!gate().held);
         assert!(gate().action.is_some());
+        // Only the update that someone asked for skips the wait.
+        let db = Store::init(rusqlite::Connection::open_in_memory().unwrap()).unwrap();
+        assert!(!idle(&db, &gate(), "next"));
+        *ASKED.lock().unwrap() = Some("next".into());
+        assert!(idle(&db, &gate(), "next"));
+        assert!(!idle(&db, &gate(), "later"));
+        let work = busy();
+        assert!(!idle(&db, &gate(), "next"));
+        drop(work);
         assert!(enter().is_some());
     }
     #[test]

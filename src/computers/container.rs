@@ -42,6 +42,8 @@ const START: &str = include_str!("container/start");
 const HOME: &str = "/home/mergeyard";
 const STOPPED: &str = "Docker is not running. Start it there.";
 const START_IT: &str = "Docker does not run on this computer. Assistant finds out why, starts it in the way it is usually started here, and waits until it answers. It changes no settings of Docker, and it removes no containers, images or volumes. To undo it, stop Docker again.";
+const NO_BUILDX: &str = "Docker there has no Buildx. Install it, for example with the package docker-buildx or docker-buildx-plugin.";
+const INSTALL_BUILDX: &str = "Docker has no Buildx on this computer, and no image can be built without it. Assistant installs it for the user that runs MergeYard: from where Docker itself was installed, or from the official releases of Docker after it has compared the checksum. Then it checks that Buildx answers. It changes nothing else and restarts nothing. To undo it, remove Buildx again.";
 const NOT_FOUND: &str =
     "Docker is not installed. Install it there, on Linux with ./install.sh --docker.";
 
@@ -167,6 +169,8 @@ pub(super) async fn offer(here: &Here) -> Way {
         about: about.into(),
         kind,
         example: example.into(),
+        when: String::new(),
+        clear: String::new(),
     };
     let mut way = way();
     way.fields = vec![
@@ -178,6 +182,13 @@ pub(super) async fn offer(here: &Here) -> Way {
             IMAGE,
         ),
         field(
+            "packages",
+            "Extra packages",
+            "Programs that the image lacks, as names of Debian or Ubuntu packages. They are installed once, and then every job has them.",
+            Kind::Text,
+            "python3 jq",
+        ),
+        field(
             "memory",
             "Memory in GB",
             "For each job.",
@@ -185,6 +196,26 @@ pub(super) async fn offer(here: &Here) -> Way {
             "No limit",
         ),
         field("cpus", "CPUs", "For each job.", Kind::Text, "No limit"),
+        Field {
+            clear: "Delete kept files".into(),
+            ..field(
+                KEEP,
+                "Keep build output between jobs",
+                "The next job for the same base branch keeps the build output. Output of one pull request reaches the next. Do not use this for repositories where strangers can open pull requests.",
+                Kind::Switch,
+                "",
+            )
+        },
+        Field {
+            when: KEEP.into(),
+            ..field(
+                "keep-branches",
+                "Base branches",
+                "Keep it only for pull requests into these branches, such as main, release/*. A star stands for any text. Empty means every branch.",
+                Kind::Text,
+                "All branches",
+            )
+        },
     ];
     match system {
         Err(reason) => {
@@ -217,9 +248,14 @@ pub(super) async fn offer(here: &Here) -> Way {
 #[derive(Debug, Default, PartialEq)]
 struct Settings {
     image: String,
+    /// In a fixed order, with one space between them.
+    packages: String,
     memory: Option<f64>,
     cpus: Option<f64>,
     docker: bool,
+    keep: bool,
+    /// Patterns of base branches. None means all of them.
+    branches: Vec<String>,
 }
 impl Settings {
     fn read(choice: Option<&Choice>) -> Result<Self, String> {
@@ -246,9 +282,12 @@ impl Settings {
                     }
                     found.image = image.into();
                 }
+                "packages" => found.packages = packages(value)?,
                 "memory" => found.memory = number(value, "the memory in GB")?,
                 "cpus" => found.cpus = number(value, "the CPUs")?,
                 "docker" => found.docker = value == "on",
+                KEEP => found.keep = value == "on",
+                "keep-branches" => found.branches = branches(value)?,
                 _ => {
                     return Err(
                         "MergeYard on this computer does not know all of these settings. Update it there."
@@ -259,6 +298,49 @@ impl Settings {
         }
         Ok(found)
     }
+}
+
+/// The switch for build output that stays.
+const KEEP: &str = "keep";
+fn branches(value: &str) -> Result<Vec<String>, String> {
+    let names = value.split([' ', ',']).filter(|name| !name.is_empty());
+    let never = |c: char| c.is_control() || "~^:?[\\".contains(c);
+    names
+        .map(|name| match name.contains(never) {
+            true => Err("Enter base branches, such as main, release/*.".into()),
+            false => Ok(name.to_owned()),
+        })
+        .collect()
+}
+/// A star in the pattern stands for any text, also for none.
+fn matches(pattern: &str, name: &str) -> bool {
+    let Some((start, rest)) = pattern.split_once('*') else {
+        return pattern == name;
+    };
+    let Some(name) = name.strip_prefix(start) else {
+        return false;
+    };
+    let mut ends = name.char_indices().map(|(at, _)| at).chain([name.len()]);
+    ends.any(|at| matches(rest, &name[at..]))
+}
+
+/// They reach a shell, so nothing but names passes, each with its version if
+/// it needs one. To apt, a minus at the end means to remove the package.
+fn packages(value: &str) -> Result<String, String> {
+    let names = value.split([' ', ',']).filter(|name| !name.is_empty());
+    let names: BTreeSet<&str> = names.collect();
+    for name in &names {
+        let plain = |b: u8| b.is_ascii_alphanumeric() || b".+-:=~".contains(&b);
+        if !name.starts_with(|c: char| c.is_ascii_alphanumeric())
+            || name.ends_with('-')
+            || !name.bytes().all(plain)
+        {
+            return Err(
+                "Enter names of packages with spaces between them, such as python3 jq.".into(),
+            );
+        }
+    }
+    Ok(names.into_iter().collect::<Vec<_>>().join(" "))
 }
 
 fn hex(bytes: &[u8]) -> String {
@@ -279,9 +361,14 @@ async fn image(
     here: &Here,
     docker: &Docker,
     system: &System,
-    base: &str,
+    settings: &Settings,
     line: Line<'_>,
 ) -> Result<String, String> {
+    let Settings {
+        image: base,
+        packages,
+        ..
+    } = settings;
     let mut failed = BUILDS.lock().await;
     let program = program(&system.arch)?;
     let program = tokio::task::spawn_blocking(move || fs::read(program))
@@ -292,6 +379,7 @@ async fn image(
     let mut hash = Context::new(&SHA256);
     for part in [
         base.as_bytes(),
+        packages.as_bytes(),
         RECIPE.as_bytes(),
         START.as_bytes(),
         &program,
@@ -325,6 +413,7 @@ async fn image(
             let build = Build {
                 docker,
                 base,
+                packages,
                 week: &week,
                 owner: &here.name,
                 tag: &tag,
@@ -343,7 +432,7 @@ async fn image(
     match done {
         Ok(()) => {
             *failed = None;
-            forget_images(here, docker, base, &tag).await;
+            forget_images(here, docker, &chosen(base, packages), &tag).await;
             Ok(tag)
         }
         // Last week's image still works.
@@ -367,6 +456,7 @@ impl Drop for Folder {
 struct Build<'a> {
     docker: &'a Docker,
     base: &'a str,
+    packages: &'a str,
     week: &'a str,
     owner: &'a str,
     tag: &'a str,
@@ -387,13 +477,14 @@ impl Build<'_> {
         }
         for value in [
             format!("IMAGE={}", self.base),
+            format!("PACKAGES={}", self.packages),
             format!("WEEK={}", self.week),
         ] {
             command.args(["--build-arg", &value]);
         }
         for label in [
             format!("mergeyard.owner={}", self.owner),
-            format!("mergeyard.base={}", self.base),
+            format!("mergeyard.base={}", chosen(self.base, self.packages)),
             format!("mergeyard.week={}", self.week),
         ] {
             command.args(["--label", &label]);
@@ -449,13 +540,18 @@ fn cause(last: &[String]) -> String {
         .iter()
         .any(|line| line.contains("buildx component is missing"))
     {
-        return "Docker there has no Buildx. Install it, for example with the package docker-buildx or docker-buildx-plugin.".into();
+        return NO_BUILDX.into();
     }
     let error = last.iter().rev().find(|line| line.starts_with("ERROR: "));
     match error {
         Some(line) => line.trim_start_matches("ERROR: ").into(),
         None => last[last.len().saturating_sub(5)..].join("\n"),
     }
+}
+/// What a project chose for its image. Another project can add other packages
+/// to the same one, and both images stay.
+fn chosen(base: &str, packages: &str) -> String {
+    format!("{base} {packages}").trim_end().into()
 }
 /// Images of earlier versions of this program or of the recipe.
 async fn forget_images(here: &Here, docker: &Docker, base: &str, tag: &str) {
@@ -481,11 +577,81 @@ async fn forget_images(here: &Here, docker: &Docker, base: &str, tag: &str) {
         .await;
 }
 
-/// The volumes for Docker's own files that a container uses now. Two of them
-/// cannot share one.
+/// What the names of a project's volumes start with.
+fn project(here: &Here, repo: &str) -> String {
+    let repo = digest(&repo.to_lowercase());
+    format!("mergeyard-{}-{}", here.name, hex(&repo[..6]))
+}
+/// The same for those that keep a source, one for each base branch.
+fn sources(here: &Here, repo: &str) -> String {
+    format!("{}-source-", project(here, repo))
+}
+/// Deletes the kept sources of a project. The second number is of those that a
+/// job uses now, which stay.
+async fn clear_kept(here: &Here, docker: &Docker, repo: &str) -> Result<(usize, usize), String> {
+    let owner = format!("label=mergeyard.owner={}", here.name);
+    let list = ["volume", "ls", "-q", "--filter", &owner];
+    let volumes = docker.read(&list).await?;
+    let prefix = sources(here, repo);
+    let (mut gone, mut used) = (0, 0);
+    for name in volumes.lines().filter(|name| name.starts_with(&prefix)) {
+        let Some(_held) = Slot::reserve(name.into()) else {
+            used += 1;
+            continue;
+        };
+        docker.read(&["volume", "rm", name]).await?;
+        gone += 1;
+    }
+    Ok((gone, used))
+}
+fn cleared((gone, used): (usize, usize)) -> String {
+    let of = |n: usize| match n {
+        1 => "1 base branch".to_owned(),
+        n => format!("{n} base branches"),
+    };
+    let done = match gone {
+        0 if used == 0 => return "There are no kept files.".into(),
+        0 => "Nothing was deleted.".into(),
+        n => format!("Deleted the kept files of {}.", of(n)),
+    };
+    match used {
+        0 => done,
+        n => format!(
+            "{done} A job uses those of {} now. Try again when it has ended.",
+            of(n)
+        ),
+    }
+}
+
+/// The volumes in use now. Two jobs cannot share one.
 static SLOTS: Mutex<BTreeSet<String>> = Mutex::new(BTreeSet::new());
+const CLOSE_TIME: Duration = Duration::from_secs(90);
 struct Slot(String);
 impl Slot {
+    fn reserve(name: String) -> Option<Self> {
+        let free = SLOTS.lock().unwrap().insert(name.clone());
+        free.then(|| Self(name))
+    }
+    async fn source(name: String) -> Option<Self> {
+        let until = Instant::now() + CLOSE_TIME;
+        loop {
+            if let Some(slot) = Self::reserve(name.clone()) {
+                return Some(slot);
+            }
+            let working = LINKS.lock().unwrap().values().any(|link| {
+                link.container
+                    .source
+                    .as_ref()
+                    .is_some_and(|slot| slot.0 == name)
+            });
+            if working || Instant::now() >= until {
+                return None;
+            }
+            // Close removes the link before cleanup. Give that folder time to
+            // return, but never wait for a job that is still at work.
+            tokio::time::sleep(Duration::from_millis(100)).await;
+        }
+    }
     fn take(name: &str) -> Self {
         let mut used = SLOTS.lock().unwrap();
         let free = (1..)
@@ -509,12 +675,14 @@ struct Container {
     name: String,
     docker: Docker,
     slot: Option<Slot>,
+    source: Option<Slot>,
     ended: Arc<AtomicBool>,
 }
 impl Drop for Container {
     fn drop(&mut self) {
         let (name, docker) = (self.name.clone(), self.docker.clone());
         let (slot, ended) = (self.slot.take(), self.ended.clone());
+        let source = self.source.take();
         let remove = move || {
             // One that is just being created cannot be removed yet.
             for _ in 0..60 {
@@ -536,6 +704,7 @@ impl Drop for Container {
             }
             RUNNING.lock().unwrap().remove(&name);
             drop(slot);
+            drop(source);
         };
         let _ = std::thread::Builder::new().spawn(remove);
     }
@@ -685,6 +854,8 @@ async fn start(
     key: &str,
     repo: &str,
     choice: Option<&Choice>,
+    base_branch: Option<&str>,
+    opening: bool,
     line: Line<'_>,
 ) -> Result<Arc<Link>, String> {
     if key.is_empty() || !key.bytes().all(|b| b.is_ascii_alphanumeric() || b == b'-') {
@@ -698,11 +869,27 @@ async fn start(
     }
     sweep(here, &docker).await;
     line("Looking for the image")?;
-    let image = image(here, &docker, &system, &settings.image, line).await?;
+    let image = image(here, &docker, &system, &settings, line).await?;
     line("Starting the container")?;
 
     let ours = format!("mergeyard-{}", here.name);
-    let project = format!("{ours}-{}", hex(&digest(&repo.to_lowercase())[..6]));
+    let project = project(here, repo);
+    if opening && !settings.keep && !repo.is_empty() {
+        let _ = clear_kept(here, &docker, repo).await;
+    }
+    let kept = |base: &&str| {
+        let all = settings.branches.is_empty();
+        settings.keep
+            && !base.is_empty()
+            && (all || settings.branches.iter().any(|p| matches(p, base)))
+    };
+    let source = match base_branch.filter(kept) {
+        Some(base) => {
+            let name = format!("{}{}", sources(here, repo), hex(&digest(base)[..6]));
+            Slot::source(name).await
+        }
+        None => None,
+    };
     let container = Container {
         name: format!("{ours}-{key}"),
         docker: docker.clone(),
@@ -710,6 +897,7 @@ async fn start(
             .docker
             .then(|| Slot::take(&format!("{project}-docker"))),
         ended: Default::default(),
+        source,
     };
     let mut run = Command::from(docker.command());
     let volume = |name: &str, path: &str| {
@@ -724,6 +912,13 @@ async fn start(
         .args(["--label", &format!("mergeyard.owner={}", here.name)])
         .args(["--mount", &volume(&format!("{project}-home"), HOME)])
         .args(["--mount", &volume(&format!("{ours}-sign-in"), "/sign-in")]);
+    if let Some(source) = &container.source {
+        let path = format!("/kept/{}", source.0);
+        run.args(["--mount", &volume(&source.0, &path)])
+            .args(["--env", &format!("MERGEYARD_KEEP={path}")]);
+    } else {
+        run.args(["--env", "MERGEYARD_KEEP="]);
+    }
     if let Some(memory) = settings.memory {
         run.args(["--memory", &format!("{}m", (memory * 1024.0).round())]);
     }
@@ -913,9 +1108,20 @@ pub(super) async fn run(here: &Here, op: Op, line: Line<'_>) -> Result<Reply, St
             repo,
             choice,
             commit,
+            base_branch,
             ..
         } => {
-            let link = match start(here, &key, repo, choice.as_ref(), line).await {
+            let link = match start(
+                here,
+                &key,
+                repo,
+                choice.as_ref(),
+                base_branch.as_deref().filter(|_| !commit.is_empty()),
+                true,
+                line,
+            )
+            .await
+            {
                 Ok(link) => link,
                 Err(reason) => return Ok(refused(reason)),
             };
@@ -926,9 +1132,19 @@ pub(super) async fn run(here: &Here, op: Op, line: Line<'_>) -> Result<Reply, St
             link.call(op, line).await
         }
         Op::Try { repo, choice, .. } => {
-            let link = match start(here, &key, repo, choice.as_ref(), line).await {
+            let link = match start(here, &key, repo, choice.as_ref(), None, false, line).await {
                 Ok(link) => link,
-                Err(reason) => return Ok(refused(reason)),
+                Err(reason) => {
+                    let remedy = if reason.ends_with(NO_BUILDX) {
+                        INSTALL_BUILDX.into()
+                    } else {
+                        String::new()
+                    };
+                    return Ok(Reply {
+                        remedy,
+                        ..refused(reason)
+                    });
+                }
             };
             line("Looking at the tools")?;
             link.call(op, line).await
@@ -939,7 +1155,7 @@ pub(super) async fn run(here: &Here, op: Op, line: Line<'_>) -> Result<Reply, St
             if let Some(choice) = &mut choice {
                 choice.settings.remove("docker");
             }
-            let link = match start(here, &key, "", choice.as_ref(), line).await {
+            let link = match start(here, &key, "", choice.as_ref(), None, false, line).await {
                 Ok(link) => link,
                 Err(reason) => return Ok(refused(reason)),
             };
@@ -947,15 +1163,24 @@ pub(super) async fn run(here: &Here, op: Op, line: Line<'_>) -> Result<Reply, St
             let _only = Only(key);
             link.call(op, line).await
         }
+        Op::Clear { repo, field, .. } => {
+            if field != KEEP {
+                return Err("MergeYard on this computer does not know this setting.".into());
+            }
+            let docker = Docker::find().await.ok_or(NOT_FOUND)?;
+            Ok(Reply {
+                out: cleared(clear_kept(here, &docker, repo).await?),
+                ..Reply::default()
+            })
+        }
         Op::Close { .. } => {
             let link = LINKS.lock().unwrap().remove(&key);
             let Some(link) = link else {
                 return Ok(Reply::default());
             };
-            // The container goes away in any case. This also removes what the
-            // job left in the volumes.
-            let time = Duration::from_secs(90);
-            let _ = tokio::time::timeout(time, link.call(op, line)).await;
+            // The container goes away in any case. The program inside decides
+            // whether its source can stay.
+            let _ = tokio::time::timeout(CLOSE_TIME, link.call(op, line)).await;
             Ok(Reply::default())
         }
         _ => {
@@ -992,23 +1217,34 @@ mod tests {
         assert_eq!(read(&[]).unwrap(), Settings::read(None).unwrap());
         let all = [
             ("image", " mcr.example.com/dotnet/sdk:10.0-noble "),
+            ("packages", " python3, jq  g++ python3 "),
             ("memory", "8"),
             ("cpus", "1.5"),
             ("docker", "on"),
+            ("keep", "on"),
+            ("keep-branches", " main, release/*  "),
         ];
         let expected = Settings {
             image: "mcr.example.com/dotnet/sdk:10.0-noble".into(),
+            packages: "g++ jq python3".into(),
             memory: Some(8.0),
             cpus: Some(1.5),
             docker: true,
+            keep: true,
+            branches: vec!["main".into(), "release/*".into()],
         };
         assert_eq!(read(&all).unwrap(), expected);
         for wrong in [
             ("image", "--privileged"),
             ("image", "a b"),
+            ("packages", "jq; id"),
+            ("packages", "--reinstall"),
+            ("packages", "$(id)"),
+            ("packages", "git-"),
             ("memory", "much"),
             ("memory", "0"),
             ("cpus", "NaN"),
+            ("keep-branches", "main [x]"),
             ("network", "host"),
         ] {
             assert!(read(&[wrong]).is_err(), "{wrong:?}");
@@ -1026,7 +1262,7 @@ mod tests {
             "failed to solve: nothing/here: not found"
         );
         let buildx = "ERROR: BuildKit is enabled but the buildx component is missing or broken.\n  Install it";
-        assert!(cause(&lines(buildx)).starts_with("Docker there has no Buildx."));
+        assert_eq!(cause(&lines(buildx)), NO_BUILDX);
         assert_eq!(cause(&lines("a\nb")), "a\nb");
         assert_eq!(step("#9 [ 3/10] RUN set -eu;"), Some((3, 10)));
         for other in ["#9 0.4 Get:1 [3 kB]", "#1 [internal] load", "#9 DONE 0.1s"] {
@@ -1042,5 +1278,46 @@ mod tests {
         drop(one);
         assert_eq!(Slot::take("test").0, first);
         drop(two);
+    }
+
+    #[test]
+    fn a_star_stands_for_any_text_of_a_base_branch() {
+        for (pattern, name) in [
+            ("main", "main"),
+            ("*", "main"),
+            ("release/*", "release/1/hot"),
+            ("*-lts", "v2-lts"),
+            ("r*/*x", "release/ä1x"),
+        ] {
+            assert!(matches(pattern, name), "{pattern} {name}");
+        }
+        for (pattern, name) in [
+            ("main", "main2"),
+            ("release/*", "release"),
+            ("*-lts", "v2-lts-1"),
+        ] {
+            assert!(!matches(pattern, name), "{pattern} {name}");
+        }
+    }
+
+    #[test]
+    fn deleting_kept_files_says_what_became_of_them() {
+        assert_eq!(cleared((0, 0)), "There are no kept files.");
+        assert_eq!(
+            cleared((2, 0)),
+            "Deleted the kept files of 2 base branches."
+        );
+        assert_eq!(
+            cleared((0, 1)),
+            "Nothing was deleted. A job uses those of 1 base branch now. Try again when it has ended."
+        );
+    }
+
+    #[test]
+    fn a_kept_source_is_used_by_only_one_container() {
+        let first = Slot::reserve("test-source".into()).unwrap();
+        assert!(Slot::reserve("test-source".into()).is_none());
+        drop(first);
+        assert!(Slot::reserve("test-source".into()).is_some());
     }
 }

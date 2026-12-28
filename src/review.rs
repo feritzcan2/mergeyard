@@ -150,9 +150,16 @@ async fn review(client: &Client, db: &Store, job: &Job) -> Result<Decision, Issu
     if let Some(s) = &step
         && s.kind == crate::workflow::StepKind::Notify
     {
-        return crate::slack::notify::deliver(client, db, job, &pr, &s.instructions)
-            .await
-            .map(Into::into);
+        return crate::slack::notify::deliver(
+            client,
+            db,
+            job,
+            &pr,
+            &s.instructions,
+            s.recipient.as_ref(),
+        )
+        .await
+        .map(Into::into);
     }
     if let Some(s) = check_step {
         let config = s.check.as_ref().ok_or(STORAGE)?;

@@ -130,7 +130,7 @@ pub(super) async fn checkout(
             return Err(format!("GitHub no longer has commit {commit}."));
         }
         return Err(format!(
-            "Git on this computer cannot read {repo}. Give MergeYard access under Server → GitHub, run “gh auth login” there with an account that has access, or check its network. {}",
+            "Git on this computer cannot read {repo}. Give MergeYard access under Integrations → GitHub, run “gh auth login” there with an account that has access, or check its network. {}",
             fetched.out.trim()
         ));
     }
@@ -145,38 +145,353 @@ pub(super) async fn checkout(
             user_git(job, &args).await?;
         }
     }
+    prepare(job, cache, &url, commit, branch).await
+}
+
+/// The old index tells Git which paths to remove, even if they are now ignored.
+async fn prepare(
+    job: &Path,
+    cache: &str,
+    url: &str,
+    commit: &str,
+    branch: Option<&str>,
+) -> Result<(), String> {
     let source = job.join("source");
-    let source = source.to_str().ok_or("Invalid work folder")?;
+    let target = fs::read_link(&source).unwrap_or(source);
+    let index = target.with_file_name("index.used");
+    if index.is_file()
+        && target.symlink_metadata().is_ok_and(|m| m.is_dir())
+        && files(job, cache, url, commit, branch, Some(&index))
+            .await
+            .is_ok()
+    {
+        return Ok(());
+    }
+    erase(job, &target).await?;
+    private(&target).map_err(|e| e.to_string())?;
+    files(job, cache, url, commit, branch, None).await
+}
+
+/// A kept volume can contain files owned by the job's Docker.
+async fn erase(job: &Path, path: &Path) -> Result<(), String> {
+    let kept = job.join("source").is_symlink();
+    let mut run = plain(if kept { "sudo" } else { "rm" }, job).await;
+    run.current_dir(job);
+    if kept {
+        run.args(["-n", "rm"]);
+    }
+    run.args(["-rf", "--"]).arg(path);
+    let done = follow(run, b"", 120, &mut |_| Ok(())).await?;
+    if done.code == 0 {
+        Ok(())
+    } else {
+        Err("Cannot empty the source folder.".into())
+    }
+}
+
+async fn files(
+    job: &Path,
+    cache: &str,
+    url: &str,
+    commit: &str,
+    branch: Option<&str>,
+    index: Option<&Path>,
+) -> Result<(), String> {
+    let source = job.join("source");
+    // Both directories must be on the source volume for the rename below.
+    let fresh = fs::read_link(&source)
+        .unwrap_or(source.clone())
+        .with_file_name("checkout");
+    erase(job, &fresh).await?;
+    let fresh_text = fresh.to_str().ok_or("Invalid work folder")?;
     for args in [
         &[
             "clone",
             "-q",
-            "--local",
+            // Kept sources and the shared repository are different volumes.
+            if source.is_symlink() {
+                "--no-hardlinks"
+            } else {
+                "--local"
+            },
             "--no-checkout",
             "--template=",
             cache,
-            source,
+            fresh_text,
         ][..],
-        &["-C", source, "remote", "set-url", "origin", &url],
+        &["-C", fresh_text, "remote", "set-url", "origin", url],
     ] {
         let done = user_git(job, args).await?;
         if done.code != 0 {
             return Err(format!("Cannot prepare the source. {}", done.out.trim()));
         }
     }
+    erase(job, &source.join(".git")).await?;
+    fs::rename(fresh.join(".git"), source.join(".git")).map_err(|e| e.to_string())?;
+    if let Some(index) = index {
+        fs::copy(index, source.join(".git/index")).map_err(|e| e.to_string())?;
+    }
+    let source = source.to_str().ok_or("Invalid work folder")?;
+    if index.is_some() {
+        let _ = user_git(
+            job,
+            &["-C", source, "update-index", "-q", "--really-refresh"],
+        )
+        .await?;
+        // A job may also have set skip-worktree. Those paths must be checked out.
+        let mut run = plain("bash", job).await;
+        run.current_dir(source).args([
+            "-o",
+            "pipefail",
+            "-c",
+            "git ls-files -z | git update-index --no-skip-worktree -z --stdin",
+        ]);
+        if follow(run, b"", 120, &mut |_| Ok(())).await?.code != 0 {
+            return Err("Cannot read the kept index.".into());
+        }
+    }
+    checkout_commit(job, source, commit, branch).await?;
+    if index.is_some() && user_git(job, &["-C", source, "clean", "-qffd"]).await?.code != 0 {
+        return Err("Cannot clean the kept source.".into());
+    }
+    Ok(())
+}
+
+async fn checkout_commit(
+    job: &Path,
+    source: &str,
+    commit: &str,
+    branch: Option<&str>,
+) -> Result<(), String> {
     // At the commit of the job, also if the branch has moved on since.
     if let Some(branch) = branch {
-        let args = ["-C", source, "checkout", "-q", "-B", branch, commit];
+        let args = ["-C", source, "checkout", "-qf", "-B", branch, commit];
         if user_git(job, &args).await?.code == 0 {
             return Ok(());
         }
         // Its name can be in the way of another branch once it is deleted on
         // GitHub. The work does not depend on it.
     }
-    let args = ["-C", source, "checkout", "-q", "--detach", commit];
+    let args = ["-C", source, "checkout", "-qf", "--detach", commit];
     let done = user_git(job, &args).await?;
     if done.code != 0 {
         return Err(format!("Cannot prepare the source. {}", done.out.trim()));
     }
     Ok(())
+}
+
+/// Only a completed job may publish an index for the next job to use.
+pub(super) async fn keep(job: &Path, kept: &Path) -> Result<(), String> {
+    let source = job.join("source");
+    let source = source.to_str().ok_or("Invalid work folder")?;
+    let mut submodule = false;
+    let tracked = read_as(
+        job,
+        true,
+        &["-C", source, "ls-files", "-s"],
+        120,
+        &mut |line| {
+            submodule |= line.starts_with("160000 ");
+            Ok(())
+        },
+    )
+    .await?;
+    if tracked.code != 0 || submodule {
+        return Ok(());
+    }
+    fs::copy(job.join("source/.git/index"), kept.join("index.new"))
+        .and_then(|_| fs::rename(kept.join("index.new"), kept.join("index")))
+        .map_err(|e| e.to_string())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use std::{
+        os::unix::fs::symlink,
+        path::PathBuf,
+        process::Command,
+        time::{Duration, SystemTime},
+    };
+
+    struct Folder(PathBuf);
+    impl Drop for Folder {
+        fn drop(&mut self) {
+            let _ = fs::remove_dir_all(&self.0);
+        }
+    }
+    fn git(folder: &Path, args: &[&str]) -> String {
+        let done = Command::new("git")
+            .args([
+                "-c",
+                "user.name=Test",
+                "-c",
+                "user.email=test@example.invalid",
+                "-c",
+                "core.hooksPath=/dev/null",
+                "-C",
+            ])
+            .arg(folder)
+            .args(args)
+            .output()
+            .unwrap();
+        assert!(
+            done.status.success(),
+            "{args:?}: {}",
+            String::from_utf8_lossy(&done.stderr)
+        );
+        String::from_utf8(done.stdout).unwrap().trim().into()
+    }
+
+    #[tokio::test]
+    async fn a_kept_source_moves_to_the_commit_without_touching_unchanged_files() {
+        let root =
+            Folder(std::env::temp_dir().join(format!("mergeyard-kept-{}", uuid::Uuid::new_v4())));
+        let repo = root.0.join("repo");
+        let job = root.0.join("job");
+        let source = job.join("source");
+        let outside = root.0.join("outside");
+        for path in [&repo, &source, &outside] {
+            private(path).unwrap();
+        }
+        git(&repo, &["init", "-q", "-b", "main"]);
+        for (name, body) in [
+            ("same", "same"),
+            ("changed", "before"),
+            ("dirty", "original"),
+            ("skip", "original"),
+            ("obsolete", "old"),
+            (".gitignore", "output\n"),
+        ] {
+            fs::write(repo.join(name), body).unwrap();
+        }
+        private(&repo.join("linked")).unwrap();
+        fs::write(repo.join("linked/file"), "before").unwrap();
+        git(&repo, &["add", "."]);
+        git(&repo, &["commit", "-qm", "First"]);
+        git(&repo, &["tag", "v1"]);
+        let first = git(&repo, &["rev-parse", "HEAD"]);
+        let cache = repo.to_str().unwrap();
+        let url = "https://github.com/org/repo.git";
+        prepare(&job, cache, url, &first, Some("feature"))
+            .await
+            .unwrap();
+
+        fs::write(source.join("committed"), "agent commit").unwrap();
+        git(&source, &["add", "committed"]);
+        git(&source, &["commit", "-qm", "Agent"]);
+        fs::write(source.join("staged"), "agent staged").unwrap();
+        git(&source, &["add", "staged"]);
+        fs::write(source.join("agent-file"), "untracked").unwrap();
+        fs::write(source.join("output"), "build output").unwrap();
+        fs::write(source.join("dirty"), "dirty").unwrap();
+        git(
+            &source,
+            &["update-index", "--assume-unchanged", "same", "dirty"],
+        );
+        git(&source, &["update-index", "--skip-worktree", "skip"]);
+        fs::write(source.join("skip"), "dirty").unwrap();
+        private(&source.join("nested")).unwrap();
+        git(&source.join("nested"), &["init", "-q"]);
+        fs::remove_dir_all(source.join("linked")).unwrap();
+        fs::write(outside.join("file"), "leave alone").unwrap();
+        symlink(&outside, source.join("linked")).unwrap();
+        private(&source.join(".git/hooks")).unwrap();
+        fs::write(
+            source.join(".git/hooks/post-checkout"),
+            "#!/bin/sh\nexit 99\n",
+        )
+        .unwrap();
+        use std::os::unix::fs::PermissionsExt;
+        fs::set_permissions(
+            source.join(".git/hooks/post-checkout"),
+            fs::Permissions::from_mode(0o755),
+        )
+        .unwrap();
+        let old = SystemTime::UNIX_EPOCH + Duration::from_secs(1_000_000_000);
+        for name in ["same", "changed"] {
+            fs::File::open(source.join(name))
+                .unwrap()
+                .set_modified(old)
+                .unwrap();
+        }
+        keep(&job, &job).await.unwrap();
+        fs::rename(job.join("index"), job.join("index.used")).unwrap();
+
+        fs::write(repo.join("changed"), "after").unwrap();
+        fs::write(repo.join("linked/file"), "after").unwrap();
+        fs::remove_file(repo.join("obsolete")).unwrap();
+        fs::write(repo.join(".gitignore"), "output\nobsolete\n").unwrap();
+        git(&repo, &["add", "-A"]);
+        git(&repo, &["commit", "-qm", "Second"]);
+        let second = git(&repo, &["rev-parse", "HEAD"]);
+        prepare(&job, cache, url, &second, Some("feature"))
+            .await
+            .unwrap();
+        assert_eq!(
+            fs::metadata(source.join("same"))
+                .unwrap()
+                .modified()
+                .unwrap(),
+            old
+        );
+        assert!(
+            fs::metadata(source.join("changed"))
+                .unwrap()
+                .modified()
+                .unwrap()
+                > old
+        );
+        assert_eq!(fs::read_to_string(source.join("changed")).unwrap(), "after");
+        assert_eq!(
+            fs::read_to_string(source.join("output")).unwrap(),
+            "build output"
+        );
+        assert_eq!(
+            fs::read_to_string(source.join("dirty")).unwrap(),
+            "original"
+        );
+        assert_eq!(fs::read_to_string(source.join("skip")).unwrap(), "original");
+        assert_eq!(
+            fs::read_to_string(outside.join("file")).unwrap(),
+            "leave alone"
+        );
+        for name in [
+            "obsolete",
+            "committed",
+            "staged",
+            "agent-file",
+            "nested",
+            ".git/hooks/post-checkout",
+        ] {
+            assert!(!source.join(name).exists(), "{name} survived");
+        }
+        assert_eq!(git(&source, &["rev-parse", "HEAD"]), second);
+        assert_eq!(git(&source, &["branch", "--show-current"]), "feature");
+        assert_eq!(git(&source, &["remote", "get-url", "origin"]), url);
+        assert_eq!(git(&source, &["tag"]), "v1");
+        assert_eq!(git(&source, &["status", "--porcelain"]), "");
+
+        // A broken index discards the output and falls back to a fresh checkout.
+        fs::write(job.join("index.used"), "broken index").unwrap();
+        prepare(&job, cache, url, &second, Some("feature"))
+            .await
+            .unwrap();
+        assert!(!source.join("output").exists());
+        assert_eq!(git(&source, &["rev-parse", "HEAD"]), second);
+        git(
+            &source,
+            &[
+                "update-index",
+                "--add",
+                "--cacheinfo",
+                &format!("160000,{second},module"),
+            ],
+        );
+        keep(&job, &job).await.unwrap();
+        assert!(
+            !job.join("index").exists(),
+            "Submodules must not leave a mark"
+        );
+    }
 }

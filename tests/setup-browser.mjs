@@ -329,7 +329,8 @@ test("Setup — the first visit starts in the wizard and ends with a connected c
   }
 
   // Its page says what is missing there and when it is gone.
-  await button("Computers").click();
+  await button("Runtime").click();
+  await button("Open Computers").click();
   const list = page.getByRole("region", { name: "Computers" });
   await list.getByText(/^Claude Code not installed · Codex /).waitFor();
   // A login shell can find a Codex of this computer.
@@ -353,7 +354,8 @@ test("Setup — the first visit starts in the wizard and ends with a connected c
   program = start("connect");
   await page.getByText(/^Work waits until/).waitFor({ state: "detached" });
   assert.equal(api.sql("SELECT slots FROM computers"), "5");
-  await button("Computers").click();
+  await button("Runtime").click();
+  await button("Open Computers").click();
   await page.setViewportSize({ width: 390, height: 820 });
   assert(await list.evaluate((e) => e.scrollWidth <= e.clientWidth));
   await page.screenshot({ path: "target/computers-390.png" });

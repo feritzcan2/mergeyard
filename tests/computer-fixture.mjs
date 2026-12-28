@@ -167,6 +167,8 @@ export async function computer(t, api) {
         line(JSON.stringify({ event: "finished", ok: true, text }));
         return { code: 0, out: "" };
       }
+      case "clear":
+        return { code: 0, out: "Deleted the kept files of 2 base branches." };
       case "look":
         return { code: 0, out: JSON.stringify(state.look()) };
       case "give":

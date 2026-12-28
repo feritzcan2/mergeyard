@@ -78,6 +78,7 @@ export type Step = {
       step?: string;
     }[];
   };
+  recipient?: { team: string; id: string; name: string };
   delayMinutes?: number;
   check?: {
     interval: number;
@@ -106,7 +107,13 @@ export type TriggerInfo = {
   problem?: string | null;
 };
 export type Trigger = { id: string; entry: string } & (
-  | { on: "schedule"; time: string; zone: string; days?: string[] }
+  | {
+      on: "schedule";
+      time?: string;
+      every?: number;
+      zone: string;
+      days?: string[];
+    }
   | { on: "issue"; label: string }
 );
 export type Graph = {
@@ -209,11 +216,13 @@ export const kindOf = (
       ? kinds.approval + " · In Slack"
       : step.type === "notify"
         ? kinds.notify +
-          (!requests
-            ? " · DM to PR author"
-            : pulls
-              ? " · DM or request thread"
-              : " · Request thread")
+          (step.recipient
+            ? " · " + step.recipient.name
+            : !requests
+              ? " · DM to PR author"
+              : pulls
+                ? " · DM or request thread"
+                : " · Request thread")
         : kinds[step.type];
 /** The branch a coding step works on, for each kind of work that reaches it. */
 function branches(
@@ -442,6 +451,13 @@ export function Workflow({
             : "Decided by an administrator.",
         ];
       case "notify":
+        if (step.recipient)
+          return [
+            "Sends the administrator’s message to " +
+              step.recipient.name +
+              " in Slack.",
+            "A trial names the recipient and sends nothing. One PR or started piece of work receives at most three messages.",
+          ];
         return [
           (pulls ? "Sends a Slack DM to the PR author" : "Writes") +
             (requests

@@ -14,6 +14,12 @@ use crate::{
     store::Store,
 };
 use rusqlite::{OptionalExtension, params};
+use serde_json::json;
+use std::{
+    collections::HashMap,
+    sync::{LazyLock, Mutex},
+    time::Duration,
+};
 
 /// The computer that answers for a project.
 pub(crate) struct Desk {
@@ -25,6 +31,10 @@ pub(crate) struct Desk {
     /// What the conversation runs with if that does not work, and why that is
     /// known already.
     spare: Option<(Setup, Option<String>)>,
+    /// The conversation that finds its folder again with the next message.
+    thread: Option<String>,
+    /// It may restart what others on this computer need.
+    alone: bool,
 }
 pub(crate) struct Question<'a> {
     pub repo: &'a str,
@@ -51,11 +61,12 @@ impl Store {
     /// The conversation with Assistant also opens if the project's settings do
     /// not work, so that it can help with them. It stays in the same way and
     /// only goes without the settings. No job does that.
-    pub(crate) fn conversation_desk(&self, repo: &str) -> Result<Desk, String> {
+    pub(crate) fn conversation_desk(&self, repo: &str, thread: &str) -> Result<Desk, String> {
         let mut desk = self.assistant_desk(repo)?;
         let broken =
             ways::broken(&self.0.lock().unwrap(), repo).map_err(|_| Store::STATUS_ERROR)?;
         desk.spare = desk.setup.plain().map(|setup| (setup, broken));
+        desk.thread = Some(thread.into());
         Ok(desk)
     }
     /// The same computer, in another way than its jobs run. It gets none of the
@@ -70,7 +81,9 @@ impl Store {
             choice: Some(choice),
             ..Setup::default()
         };
-        self.desk_in(repo, runtime, setup)
+        let mut desk = self.desk_in(repo, runtime, setup)?;
+        desk.alone = true;
+        Ok(desk)
     }
     /// Without a project any connected computer will do.
     fn desk_with(&self, repo: &str, runtime: Runtime) -> Result<Desk, String> {
@@ -94,6 +107,8 @@ impl Store {
                         runtime: runtime.clone(),
                         setup: setup.clone(),
                         spare: None,
+                        thread: None,
+                        alone: false,
                     })
                 })?
                 .collect::<rusqlite::Result<Vec<_>>>()
@@ -151,20 +166,75 @@ impl Store {
     }
 }
 
+/// How long a folder waits for the next message of its conversation.
+const WAIT: Duration = Duration::from_secs(180);
+/// A folder between two messages. Each computer keeps only the last one, because
+/// its container needs memory.
+struct Kept {
+    thread: String,
+    /// What it was opened for. Anything else needs a new one.
+    of: String,
+    folder: Folder,
+}
+static KEPT: LazyLock<Mutex<HashMap<String, Kept>>> = LazyLock::new(Default::default);
+/// The conversation goes on without what it had so far.
+pub(crate) fn leave(thread: &str) {
+    KEPT.lock().unwrap().retain(|_, kept| kept.thread != thread);
+}
+
 /// Removes the folder, also when the conversation is stopped.
 struct Folder {
     job: computers::Job,
+    closed: bool,
     /// The conversation can read the project on GitHub while it is open.
     _grant: Option<computers::access::Grant>,
 }
+impl Folder {
+    async fn close(mut self) {
+        self.closed = true;
+        let key = self.job.key.clone();
+        let _ = self
+            .job
+            .call(
+                Op::Close {
+                    key,
+                    completed: false,
+                },
+                &mut |_| Ok(()),
+            )
+            .await;
+    }
+    /// A computer that has connected again, or a container that has ended, does
+    /// not have it any more.
+    async fn there(&self) -> bool {
+        let op = Op::Shell {
+            key: self.job.key.clone(),
+            script: "true".into(),
+            seconds: 20,
+        };
+        let reply = self.job.call(op, &mut |_| Ok(())).await;
+        reply.is_ok_and(|reply| reply.code == 0)
+    }
+}
 impl Drop for Folder {
     fn drop(&mut self) {
+        if self.closed {
+            return;
+        }
         let job = self.job.clone();
         let key = job.key.clone();
         let busy = crate::update::busy();
         tokio::spawn(async move {
             let _busy = busy;
-            let _ = job.call(Op::Close { key }, &mut |_| Ok(())).await;
+            let _ = job
+                .call(
+                    Op::Close {
+                        key,
+                        completed: false,
+                    },
+                    &mut |_| Ok(()),
+                )
+                .await;
         });
     }
 }
@@ -188,6 +258,7 @@ impl Desk {
                 .unzip()
         };
         let folder = Folder {
+            closed: false,
             _grant: grant,
             job: computers::Job::new(
                 &self.computer,
@@ -199,7 +270,7 @@ impl Desk {
         let mut opening = Opening::new(db, of);
         let reply = folder
             .job
-            .open(repo.into(), commit, branch, pass, &mut |text| {
+            .open(repo.into(), commit, branch, None, pass, &mut |text| {
                 opening.line(text).map(|_| ())
             })
             .await;
@@ -211,12 +282,47 @@ impl Desk {
             Err(reply.out)
         }
     }
-    /// The folder to work in, and what the agent has to know about it.
+    /// The folder of the previous message, if nothing has changed since then.
+    async fn again(&self, of: &str) -> Option<Folder> {
+        let thread = self.thread.as_ref()?;
+        let kept = {
+            let mut all = KEPT.lock().unwrap();
+            let own = all.get(&self.computer).is_some_and(|k| k.thread == *thread);
+            if own {
+                all.remove(&self.computer)
+            } else {
+                None
+            }
+        }?;
+        (kept.of == of && kept.folder.there().await).then_some(kept.folder)
+    }
+    fn keep(&self, folder: Folder, of: String) {
+        let Some(thread) = self.thread.clone() else {
+            return;
+        };
+        let (computer, key) = (self.computer.clone(), folder.job.key.clone());
+        let kept = Kept { thread, of, folder };
+        let earlier = KEPT.lock().unwrap().insert(computer.clone(), kept);
+        drop(earlier);
+        tokio::spawn(async move {
+            tokio::time::sleep(WAIT).await;
+            let mut all = KEPT.lock().unwrap();
+            if all
+                .get(&computer)
+                .is_some_and(|kept| kept.folder.job.key == key)
+            {
+                all.remove(&computer);
+            }
+        });
+    }
+    /// The folder to work in, what the agent has to know about it, and what it
+    /// was opened for.
     async fn prepare(
         &self,
         question: &Question<'_>,
         setup: &Setup,
-    ) -> Result<(Folder, String), String> {
+    ) -> Result<(Folder, String, String), String> {
+        let stands = |at: &str| json!([question.repo, at, setup.choice, setup.values]).to_string();
         let mut about = String::new();
         let (db, of) = question.record;
         if question.code {
@@ -224,26 +330,32 @@ impl Desk {
             let title = format!("Get the latest code on {}", self.name);
             let row = db.log_start(of, "tool", &title)?;
             let opened = match crate::workflow::requests::commit(question.repo, None).await {
-                Ok((branch, commit)) => self
-                    .open(
-                        setup,
-                        question.repo,
-                        commit.clone(),
-                        Some(branch.clone()),
-                        question.record,
-                    )
-                    .await
-                    .map(|f| (f, format!("{branch} at {commit}"))),
+                Ok((branch, commit)) => {
+                    let at = format!("{branch} at {commit}");
+                    match self.again(&stands(&at)).await {
+                        Some(folder) => Ok((folder, at)),
+                        None => self
+                            .open(setup, question.repo, commit, Some(branch), question.record)
+                            .await
+                            .map(|folder| (folder, at)),
+                    }
+                }
                 Err(reason) => Err(reason),
             };
             let problem = opened.as_ref().err().map_or("", |reason| reason);
             db.log_end(of, row, problem, opened.is_ok())?;
             match opened {
                 Ok((opened, at)) => {
+                    let until = if self.thread.is_some() {
+                        // The same words each time, so that the model's cache holds.
+                        "It stays for a few minutes after your answer. If the next message comes until then, you find here what you changed or built. Later it is deleted."
+                    } else {
+                        "It is deleted when you finish."
+                    };
                     about.push_str(&format!(
-                        "\n\nYour working directory is a private copy of the repository, branch {at}. It is deleted when you finish."
+                        "\n\nYour working directory is a private copy of the repository, branch {at}. {until}"
                     ));
-                    return Ok((opened, about));
+                    return Ok((opened, about, stands(&at)));
                 }
                 Err(reason) if reason == computers::LOST => return Err(reason),
                 Err(reason) => about.push_str(&format!(
@@ -254,18 +366,25 @@ impl Desk {
         let folder = self
             .open(setup, "", String::new(), None, question.record)
             .await?;
-        Ok((folder, about))
+        // Without the code it is not worth keeping.
+        Ok((folder, about, String::new()))
     }
     /// Returns the closing message.
     pub(crate) async fn ask(&self, question: Question<'_>) -> Result<String, String> {
         let _busy = crate::update::busy();
         let (db, of) = question.record;
+        if self.alone {
+            let kept = KEPT.lock().unwrap().remove(&self.computer);
+            if let Some(kept) = kept {
+                kept.folder.close().await;
+            }
+        }
         let mut system = question.system.to_owned();
         let first = match &self.spare {
             Some((_, Some(reason))) => Err(reason.clone()),
             _ => self.prepare(&question, &self.setup).await,
         };
-        let (folder, about) = match (first, &self.spare) {
+        let (folder, about, stands) = match (first, &self.spare) {
             (Err(reason), Some((spare, _))) if reason != computers::LOST => {
                 let row = db.log_start(
                     of,
@@ -303,6 +422,10 @@ impl Desk {
                 agent.title()
             ));
         }
-        log.closing(&reply, agent.title(), &self.name)
+        let said = log.closing(&reply, agent.title(), &self.name)?;
+        if !stands.is_empty() {
+            self.keep(folder, stands);
+        }
+        Ok(said)
     }
 }

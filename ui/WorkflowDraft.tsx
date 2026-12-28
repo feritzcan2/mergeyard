@@ -1,3 +1,4 @@
+import { scheduleText } from "./schedules";
 import { useMemo } from "react";
 import { Facts, StepDetails } from "./StepDetails";
 import type { Graph, Step } from "./Workflow";
@@ -74,9 +75,7 @@ export function WorkflowDraft({
       ...(flow.triggers ?? [])
         .filter((t) => t.entry === step.id)
         .map((t) =>
-          t.on === "issue"
-            ? "issue labeled " + t.label
-            : "schedule at " + t.time + " (" + t.zone + ")",
+          t.on === "issue" ? "issue labeled " + t.label : scheduleText(t),
         ),
       ...mergeTriggers(flow)
         .filter((m) => m.entry === step.id)

@@ -36,5 +36,9 @@ if [ -n "${MERGEYARD_DOCKER:-}" ]; then
   fi
 fi
 unset MERGEYARD_DOCKER
+if [ -n "${MERGEYARD_KEEP:-}" ]; then
+  install -d -o mergeyard -g mergeyard -m 700 "$MERGEYARD_KEEP"
+  find "$MERGEYARD_KEEP" ! -user mergeyard -exec chown -h mergeyard:mergeyard {} +
+fi
 install -d -o mergeyard -g mergeyard -m 700 /sign-in/claude /sign-in/codex
 exec setpriv --reuid mergeyard --regid mergeyard --init-groups "$@"

@@ -7,9 +7,7 @@ import { chromium } from "playwright-core";
 import { assistantServer } from "./assistant-fixture.mjs";
 
 const repo = "org/payments";
-const opening = readFileSync("src/assistant/opening.txt", "utf8")
-  .trimEnd()
-  .replace("{language}", "en-US");
+const opening = readFileSync("src/assistant/opening.txt", "utf8").trimEnd();
 const pull = (number, title) => ({
   number,
   title,

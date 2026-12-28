@@ -166,17 +166,19 @@ async function workflow(api, steps) {
     agent: { model: "default", expertise: "Engineer" },
   });
   const actor = (await api.get("snapshot")).agents[0].id;
-  // Only single steps are started, so the order has no meaning.
+  // Steps can be tried alone or run in this order as a workflow.
   steps = steps.map((step, i) => ({
     ...step,
     ...(step.type === "write" && { actor }),
     yes: steps[i + 1]?.id,
   }));
+  const flow = { entry: steps[0].id, steps };
   await api.json("workflows", {
     repo: "org/repo",
     version: 0,
-    flow: { entry: steps[0].id, steps },
+    flow,
   });
+  return flow;
 }
 const trial = (api, step, number = 7) =>
   api.json(
@@ -243,14 +245,14 @@ git push -q ${REMOTE} HEAD:refs/heads/fixed 2>&1`,
   const names = titles(steps);
   for (const title of [
     "Looking for the image",
-    "Building the image, step 9 of 9",
+    "Building the image, step 10 of 10",
     "Starting the container",
     "Looking at the tools",
   ])
     assert(names.includes(title), title + " is not in " + names);
   assert.equal(new Set(names).size, names.length);
   assert(steps.every((s) => s.ok));
-  assert.match(steps.find((s) => /step 9 of 9/.test(s.title)).body, /RUN/);
+  assert.match(steps.find((s) => /step 10 of 10/.test(s.title)).body, /RUN/);
   assert.deepEqual(tried.agents, [{ id: "claude", signedOut: false }]);
   assert.deepEqual((await api.project()).vars, '["FEED"]');
   await workflow(api, [
@@ -272,6 +274,49 @@ git push -q ${REMOTE} HEAD:refs/heads/fixed 2>&1`,
   assert.match(kept, /^Starting the container\|\nGetting the code\|$/m);
   assert.doesNotMatch(kept + JSON.stringify(fixed), /feed-password|ghs_/);
 });
+
+test(
+  "a conversation keeps its container for the next message",
+  options,
+  async (t) => {
+    const api = await containers(t, {
+      agent: (turn) =>
+        turn.out === undefined
+          ? { run: "cat ../left 2>/dev/null; hostname | tee -a ../left" }
+          : { say: turn.out.trim() },
+    });
+    const tried = await api.choose({ image: api.image });
+    assert.equal(tried.state, "passed", tried.detail);
+    const say = (message, thread) =>
+      api.json("projects/org/repo/assistant", { message, thread }, 200);
+    const first = await say("First");
+    assert.match(first.reply, /^\w+$/);
+    assert.equal(api.mine.containers().length, 1);
+    const began = Date.now();
+    const second = await say("Second", first.thread);
+    t.diagnostic("The second answer took " + (Date.now() - began) + " ms");
+    assert.equal(second.reply, first.reply + "\n" + first.reply);
+
+    // The next message does without it where somebody removed it.
+    run("rm", "-f", "-v", ...api.mine.containers());
+    const third = await say("Third", first.thread);
+    assert.match(third.reply, /^\w+$/);
+    // Other settings of the project need another container.
+    const secret = { repo: "org/repo", name: "FEED", value: "feed-password" };
+    await api.json("projects/value", secret);
+    const fourth = await say("Fourth", first.thread);
+    assert.match(fourth.reply, /^\w+$/);
+    await api.json(
+      "projects/org/repo/assistant/stop",
+      { thread: first.thread },
+      200,
+    );
+    await api.wait(
+      "the end of the container",
+      () => !api.mine.containers().length,
+    );
+  },
+);
 
 test("a job has a Docker of its own", options, async (t) => {
   const api = await containers(t, { limits: ["--allow-docker"] });
@@ -373,6 +418,14 @@ test(
       none.detail,
       /Cannot build the image from mergeyard-test:nowhere\./,
     );
+    const packages = await api.choose({
+      image: api.image,
+      packages: "no-such-package tree",
+    });
+    assert.match(
+      packages.detail,
+      /The extra packages cannot be installed\. Unable to locate package no-such-package/,
+    );
     const wrong = await api.choose({ memory: "a lot" });
     assert.match(wrong.detail, /Enter the memory in GB as a number/);
 
@@ -381,7 +434,7 @@ test(
     await workflow(api, [
       command(
         "check",
-        "pwd; docker ps 2>&1 && exit 1; test -w /var/run/docker.sock || exit 10",
+        "pwd; tree --version; docker ps 2>&1 && exit 1; test -w /var/run/docker.sock || exit 10",
       ),
     ]);
     api.github.open("feature");
@@ -389,8 +442,9 @@ test(
     await api.wait("a reason", (runs) =>
       /cannot run jobs in the way/.test(runs[0]?.result),
     );
-    await api.choose({ image: api.image });
+    await api.choose({ image: api.image, packages: "tree" });
     const run1 = await api.ended(1);
+    assert.match(run1.result, /tree v\d/);
     assert.match(run1.result, /Command decision: no$/);
     assert.match(run1.result, /\/home\/mergeyard\//);
     await api.wait("no container", () => !api.mine.containers().length);
@@ -559,7 +613,8 @@ test(
     const provide = (id, body, status = 200) =>
       api.json("runs/" + id + "/provide", body, status);
 
-    // It is off until somebody turns it on.
+    // Assistant does not ask where somebody turned it off.
+    await api.json("projects/outside", { repo: "org/repo", allow: false });
     await trial(api, "look");
     const refused = await api.ended(1);
     assert.equal(refused.state, "Blocked", refused.result);
@@ -646,7 +701,6 @@ test("Assistant starts Docker once somebody allows it", options, async (t) => {
   chmodSync(join(bin, "docker"), 0o755);
   const tried = await api.choose({ image: api.image });
   assert.equal(tried.state, "passed", tried.detail);
-  await api.json("projects/outside", { repo: "org/repo", allow: true });
   writeFileSync(join(bin, "down"), "");
   const container = async () => {
     const { ways } = (await api.get("snapshot")).computers[0];
@@ -669,4 +723,171 @@ test("Assistant starts Docker once somebody allows it", options, async (t) => {
   assert.equal((await container()).problem, undefined);
   await api.json("projects/way/test", { repo: "org/repo" });
   assert.equal((await api.tested()).state, "passed");
+
+  // Without Buildx the test names what Assistant could do about it.
+  writeFileSync(
+    join(bin, "docker"),
+    `#!/bin/sh\nif test "$1" = build; then echo 'ERROR: BuildKit is enabled but the buildx component is missing or broken.' >&2; exit 1; fi\nexec '${docker.trim()}' "$@"\n`,
+  );
+  const lacks = await api.choose({ image: "example.invalid/none:1" });
+  assert.equal(lacks.state, "failed");
+  assert.match(lacks.detail, /Docker there has no Buildx/);
+  assert.match(lacks.remedy, /Assistant installs it/);
 });
+
+test(
+  "build output stays only after completed jobs and is never shared concurrently",
+  options,
+  async (t) => {
+    const api = await containers(t, {
+      agent: () => ({
+        say: JSON.stringify({
+          solved: false,
+          report: "Expected technical error.",
+        }),
+      }),
+    });
+    const tried = await api.choose({ image: api.image, keep: "on" });
+    assert.equal(tried.state, "passed", tried.detail);
+    api.commit("feature", { ".gitignore": "output\n" });
+    api.github.open("feature");
+    const flow = await workflow(api, [
+      command("seed", "echo retained > output; pwd; exit 10"),
+      command("read", "cat output || exit 1; pwd"),
+      command("bad", "echo broken > output; exit 1"),
+      command("fresh", "test ! -e output || exit 1; echo clean; pwd"),
+      command(
+        "hold",
+        `echo retained > output
+echo ready > ~/keep-started
+while ! test -e ~/keep-release; do sleep 0.1; done
+pwd`,
+      ),
+      command(
+        "chain-seed",
+        `set -eu
+sudo mkdir root-output
+sudo sh -c 'printf retained > root-output/result; printf outside > /home/mergeyard/outside-owner'
+sudo chmod 700 root-output
+sudo chmod 600 root-output/result /home/mergeyard/outside-owner
+sudo ln -s /home/mergeyard/outside-owner root-output/link
+test "$(stat -c %u root-output)" = 0
+pwd`,
+      ),
+      command(
+        "chain-read",
+        `set -eu
+test "$(cat root-output/result)" = retained
+printf updated > root-output/result
+printf new > root-output/new
+test "$(stat -c %u /home/mergeyard/outside-owner)" = 0
+pwd
+echo reused`,
+      ),
+    ]);
+    const idle = () =>
+      api.wait("no container", () => !api.mine.containers().length);
+    await idle();
+    await trial(api, "seed");
+    const first = await api.ended(1);
+    passed(first);
+    assert.match(first.result, /Command decision: no/);
+    const path = first.result.match(/^\/kept\/[^\n]+\/source$/m)?.[0];
+    assert(path, first.result);
+    await idle();
+
+    await trial(api, "read");
+    const second = await api.ended(2);
+    passed(second);
+    assert(second.result.startsWith(`retained\n${path}\n`), second.result);
+    await idle();
+    assert.equal(
+      api.mine.volumes().filter((v) => v.includes("-source-")).length,
+      1,
+    );
+
+    await trial(api, "bad");
+    assert.equal((await api.ended(3)).state, "Blocked");
+    await idle();
+    await trial(api, "fresh");
+    const fresh = await api.ended(4);
+    passed(fresh);
+    assert(fresh.result.startsWith(`clean\n${path}\n`), fresh.result);
+    await idle();
+
+    await trial(api, "hold");
+    const holding = await api.wait("holding the kept source", () => {
+      for (const id of api.mine.containers()) {
+        try {
+          if (
+            run("exec", id, "cat", "/home/mergeyard/keep-started") === "ready"
+          )
+            return id;
+        } catch {}
+      }
+    });
+    await trial(api, "fresh");
+    const concurrent = await api.ended(6);
+    passed(concurrent);
+    assert.match(concurrent.result, /^clean\n\/home\/mergeyard\//);
+    run("exec", holding, "touch", "/home/mergeyard/keep-release");
+    passed(await api.ended(5));
+    await idle();
+    await trial(api, "read");
+    passed(await api.ended(7));
+    await idle();
+    assert.equal(
+      api.mine.volumes().filter((v) => v.includes("-source-")).length,
+      1,
+    );
+
+    assert.equal((await api.choose({ image: api.image })).state, "passed");
+    await idle();
+    await trial(api, "fresh");
+    passed(await api.ended(8));
+    await idle();
+    assert.equal(
+      api.mine.volumes().filter((v) => v.includes("-source-")).length,
+      0,
+    );
+
+    // Let the workflow queue its own second step, without waiting for cleanup.
+    assert.equal(
+      (await api.choose({ image: api.image, keep: "on" })).state,
+      "passed",
+    );
+    await idle();
+    await api.json("workflows", {
+      repo: "org/repo",
+      version: 1,
+      flow: { entry: "chain-seed", steps: flow.steps.slice(-2) },
+    });
+    await watch(api);
+    api.commit("next-feature", { ".gitignore": "root-output/\n" }, "main");
+    api.github.open("next-feature");
+    const seed = await api.ended(9);
+    const read = await api.ended(10);
+    passed(seed);
+    passed(read);
+    assert(seed.result.startsWith(`${path}\n`), seed.result);
+    assert(read.result.startsWith(`${path}\nreused\n`), read.result);
+    await idle();
+
+    // A person deletes it. Another branch than the chosen ones keeps nothing.
+    const clear = async () => {
+      const body = { repo: "org/repo", field: "keep" };
+      return (await (await api.json("projects/way/clear", body)).json()).text;
+    };
+    assert.equal(await clear(), "Deleted the kept files of 1 base branch.");
+    assert.equal(await clear(), "There are no kept files.");
+    const other = { image: api.image, keep: "on", "keep-branches": "other/*" };
+    assert.equal((await api.choose(other)).state, "passed");
+    await idle();
+    api.commit("last-feature", { ".gitignore": "root-output/\n" }, "main");
+    api.github.open("last-feature");
+    passed(await api.ended(11));
+    await api.ended(12);
+    await idle();
+    assert.equal(await clear(), "There are no kept files.");
+  },
+);

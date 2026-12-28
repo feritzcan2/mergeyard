@@ -256,7 +256,10 @@ test("Assistant repairs the computer while no job can start, once somebody allow
     api.call("projects/outside/start", { repo, plan: given }, status);
   const helped = async () => JSON.parse((await project()).helped ?? "null");
 
-  // It stays off until somebody turns it on, and only this plan is approved.
+  // Nobody can start it once it is turned off, and only this plan is approved.
+  assert.equal((await project()).outside, 1);
+  await api.call("projects/outside", { repo, allow: false });
+  assert.equal((await project()).outside, 0);
   await start(409);
   await api.call("projects/outside", { repo, allow: true });
   await start(409, "Do something else.");
@@ -301,4 +304,62 @@ test("Assistant repairs the computer while no job can start, once somebody allow
     await api.call("projects/delete", { repo }).then(() => "deleted"),
     "deleted",
   );
+});
+
+test("Assistant repairs what failed the test of a suggestion, and the test runs again", async (t) => {
+  const plan = "Install the lid.";
+  const turns = [];
+  const { api, computer, choice, propose, project, tried, until } = await setup(
+    t,
+    (payload) => {
+      turns.push(payload);
+      return JSON.stringify({ solved: turns.length > 1, report: "The lid." });
+    },
+  );
+  computer.check = () => ({
+    code: 0,
+    out: "{}",
+    agents: [{ id: "claude", version: "1" }],
+    ways: [{ ...ways[0], outside: true }, ways[1]],
+  });
+  computer.disconnect();
+  await until("the way outside", async () =>
+    (await api.snapshot()).computers[0].ways?.includes('"outside":true'),
+  );
+  let lid = false;
+  const tests = [];
+  computer.try = (input) => {
+    tests.push(input.choice);
+    return lid
+      ? { code: 0, out: "Fine" }
+      : { code: 3, out: "The box has no lid.", remedy: plan };
+  };
+  // The jobs still run in the folder, which is also where Assistant repairs.
+  const suggested = { way: "box", settings: { tools: "good" } };
+  const { preview } = await propose(suggested);
+  await api.apply(preview);
+  assert.equal((await tried("failed")).remedy, plan);
+
+  const start = (status, given = plan) =>
+    api.call("projects/outside/start", { repo, plan: given }, status);
+  const helped = (state) =>
+    until("work that " + state, async () => {
+      const { helped } = await project();
+      return helped && JSON.parse(helped).state === state;
+    });
+  await start(409, "Do something else.");
+  await start(204);
+  await helped("failed");
+  // The plan stays, and nothing was tried again.
+  assert.equal((await tried("failed")).remedy, plan);
+  assert.equal(tests.length, 1);
+  assert.match(JSON.stringify(turns[0].messages), /The box has no lid/);
+
+  lid = true;
+  await start(204);
+  await helped("solved");
+  await tried("passed");
+  assert.deepEqual(tests, [suggested, suggested]);
+  assert.deepEqual(await choice(), suggested);
+  await start(409);
 });

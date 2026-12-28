@@ -295,12 +295,75 @@
 .settings .wayHelp p.bad {
   color: var(--warn);
 }
+.settings .waySuggestion {
+  display: grid;
+  gap: 8px;
+  max-width: 560px;
+  padding: 12px;
+  border: 1px solid var(--accent);
+  border-radius: 8px;
+}
+.settings .waySuggestion h4 {
+  margin: 0;
+}
+.settings .waySuggestion .paPlan {
+  max-height: none;
+  margin: 0;
+  padding: 0;
+  border: 0;
+}
+.settings .waySuggestion :is(.paWhat, .paDecide) {
+  flex: 1 1 100%;
+}
+.settings .waySuggestion .paDecide {
+  background: none;
+}
 .settings .wayField {
   display: grid;
   gap: 4px;
 }
 .settings .wayField .check {
   gap: 8px;
+}
+.settings .wayClear {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 8px;
+  margin: 4px 0 4px 122px;
+}
+/* The same cards while the computer has not said yet what stands in them. */
+.settings .waysLoading .wayCard {
+  min-height: 116px;
+  cursor: default;
+}
+.settings .waysLoading .wayCard:hover {
+  border-color: var(--line);
+}
+.settings .waysLoading .wayCard > * {
+  height: 16px;
+  border-radius: 8px;
+  background: var(--line);
+  animation: wayLoads 1.2s ease-in-out infinite alternate;
+}
+.settings .waysLoading i {
+  width: 16px;
+}
+.settings .waysLoading b {
+  width: 120px;
+}
+.settings .waysLoading .wayCard > span {
+  height: 32px;
+}
+@keyframes wayLoads {
+  to {
+    opacity: 0.35;
+  }
+}
+@media (prefers-reduced-motion: reduce) {
+  .settings .waysLoading .wayCard > * {
+    animation: none;
+  }
 }
 .settings .wayTest {
   display: grid;
@@ -314,6 +377,16 @@
   margin: 0;
   font-size: 12px;
   overflow-wrap: anywhere;
+}
+.settings .wayTest .passed {
+  display: block;
+  margin-bottom: 4px;
+  color: var(--ok);
+  font-size: 14px;
+  font-weight: 600;
+}
+.settings .wayTest .passed::before {
+  content: "✓ " / "";
 }
 .settings .wayTest > button {
   justify-self: start;
@@ -413,7 +486,7 @@
   .settings form > button {
     margin-left: 102px;
   }
-  .settings .wayTest {
+  .settings :is(.wayTest, .wayClear) {
     margin-left: 102px;
   }
   .settings .autoReview {

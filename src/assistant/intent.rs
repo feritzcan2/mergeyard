@@ -461,6 +461,39 @@ fn resolve_actor(tx: &Transaction<'_>, step: &mut Step) -> Result<()> {
 }
 
 impl Intent {
+    pub(super) async fn recipients(&mut self) -> Result<std::result::Result<(), String>> {
+        let fields: Vec<&mut Map<String, Value>> = match self {
+            Self::Workflow { flow }
+            | Self::Subflow {
+                flow: Some(flow), ..
+            } => flow.steps.iter_mut().collect(),
+            Self::NewStep { step } | Self::AddStep { step, .. } => vec![step],
+            Self::Step { fields, .. }
+            | Self::Revise { fields }
+            | Self::SavedStep {
+                fields: Some(fields),
+                ..
+            } => vec![fields],
+            _ => vec![],
+        };
+        for fields in fields {
+            if let Some(value) = fields.get_mut("recipient") {
+                if value.is_null() {
+                    continue;
+                }
+                let Some(name) = value.as_str() else {
+                    return Err(Problem::invalid(
+                        "Name one Slack person or #channel in recipient. The server resolves IDs.",
+                    ));
+                };
+                match crate::slack::edit::message_recipient(name).await? {
+                    Ok(recipient) => *value = json!(recipient),
+                    Err(question) => return Ok(Err(question)),
+                }
+            }
+        }
+        Ok(Ok(()))
+    }
     pub(super) fn workflow_edit(&self) -> bool {
         matches!(
             self,

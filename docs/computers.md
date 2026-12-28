@@ -13,7 +13,7 @@ A server runs jobs itself unless it was installed with `--no-local`. More comput
 
 ## Connect it
 
-Open **Computers → Connect computer**, choose the projects and create the command. Run it on the computer:
+While only one computer is connected, the menu does not list **Computers**. **Open Computers** in a project's **Runtime** leads there. Open **Computers → Connect computer**, choose the projects and create the command. Run it on the computer:
 
 ```sh
 mergeyard connect https://mergeyard.example.com CODE owner/repo
@@ -31,11 +31,14 @@ MergeYard keeps one shared copy of each repository and gives every job its own f
 
 ## Run jobs in containers
 
-By default a job runs in a folder, with the account of the computer's user. A project can run each of its jobs in a container of its own instead. Everything is set on the page. In the project's **Runtime → Computer** choose **Containers**, which MergeYard recommends, instead of **This computer**:
+By default a job runs in a folder, with the account of the computer's user. A project can run each of its jobs in a container of its own instead. Everything is set on the page. In the project's **Runtime → Computer** choose **Containers**, which MergeYard recommends, instead of **Directly on the computer**:
 
 - **Image**: based on Debian 12, Ubuntu 22.04 or a later version, with the tools of the project, for example the SDK of its language. Without one it is a plain Ubuntu. MergeYard adds Git, `gh`, Claude Code, Codex and Docker to it, and renews them once a week. An image from a private registry needs a `docker login` on the computer.
+- **Extra packages**: programs that the image lacks, as names of Debian or Ubuntu packages with spaces between them, for example `python3 jq`. `name=version` asks for one version. MergeYard installs them into the project's image once, so every job has them right away. A program that no package brings needs an image of its own.
 - **Memory** and **CPUs**: the most that one job can use.
 - **Jobs can use Docker**: for projects whose jobs start containers themselves, for example databases for their tests. Each job then has a Docker of its own inside its container. Two jobs can use the same port at the same time, and what one of them leaves behind goes away with its container. No job gets the Docker of the computer.
+
+**Keep build output between jobs** is off by default. When turned on, a job that ends properly with Yes or No keeps its source folder and ignored build output for the next job of the same base branch. Each job still gets a new container and its own Git repository. If the folder is in use, another job starts fresh. A technical error or cancellation discards the output, and repositories with submodules start fresh. Output of one pull request reaches the next, so do not use this for repositories where strangers can open pull requests. **Base branches** limits it to pull requests into certain branches, such as `main, release/*`. Jobs of other branches then always start fresh. **Delete kept files** removes what the project keeps on this computer. Files that a job uses at that moment stay. After you turn the setting off, the next job removes them as well.
 
 **Save and test** builds the image, starts a container and says what is missing. The first time takes a few minutes. Later jobs start in seconds. The page shows each step with its time and its output while it runs. The same test runs again by itself after a sign-in, and its first line says why it started. A run shows what its container needed under **Activity**, and **Runs on** in its details names the computer and the way. Under **Container** it shows the CPU and memory that the job uses, and the containers that the job started in its own Docker, each with the end of its log. It looks every few seconds, so a container that lives shorter can be missing. The last look stays after the job. Only administrators see it. Containers work on Linux, and on a Mac with the MergeYard app. If Docker is missing, does not run or may not be used, the page says so under **Containers** and the work waits. A job never falls back to a folder.
 

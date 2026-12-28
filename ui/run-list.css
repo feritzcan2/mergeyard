@@ -132,7 +132,12 @@
   min-height: 30px;
   border-bottom: 0;
 }
+/* The step already has a column of its own. */
+.runList .runWhereStep {
+  display: none;
+}
 .runList .runStep > .runTitle {
+  grid-column: 3 / 5;
   padding-left: 14px;
 }
 /* A newer commit starts the workflow again. */
@@ -206,6 +211,9 @@
   }
   .runList :is(.runRow, .runStep) > .runWho {
     display: none;
+  }
+  .runList .runWhereStep {
+    display: inline;
   }
 }
 
@@ -300,4 +308,12 @@
   .runList .runSkip > .runWho {
     display: none;
   }
+}
+
+/* Keep the latest schedule state visible when an older start needs a person. */
+.runList .runLatest {
+  display: block;
+  color: var(--muted);
+  font-size: 12px;
+  line-height: 18px;
 }

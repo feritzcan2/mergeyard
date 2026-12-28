@@ -88,7 +88,7 @@ impl Integration {
             return Ok(());
         }
         Err(Problem::invalid(format!(
-            "{} is not connected. Connect it under Server first.",
+            "{} is not connected. Connect it under Integrations first.",
             self.name()
         )))
     }
@@ -104,7 +104,7 @@ pub(crate) fn instructions(on: &[Integration], flow: Option<&Flow>) -> String {
             text.push_str(&format!("\n\n{}", i.guide().trim_end()));
         } else if flow.is_some_and(|f| f.steps.iter().any(|s| Integration::of(s) == Some(i))) {
             text.push_str(&format!(
-                "\n\n{name}\n{name} is not connected, but this workflow still has steps that need it. They cannot work until someone connects it under Server. Add no such steps. {}",
+                "\n\n{name}\n{name} is not connected, but this workflow still has steps that need it. They cannot work until someone connects it under Integrations. Add no such steps. {}",
                 i.removal(),
                 name = i.name(),
             ));
@@ -127,7 +127,7 @@ pub(crate) fn check(flow: &Flow, before: Option<&Flow>) -> Result<()> {
             && !kept()
         {
             return Err(Problem::invalid(format!(
-                "“{}” needs {name}, which is not connected. Connect {name} under Server → {name} first.",
+                "“{}” needs {name}, which is not connected. Connect {name} under Integrations → {name} first.",
                 step.name,
                 name = i.name(),
             )));

@@ -52,6 +52,20 @@ RUN set -eu; \
       install -m 755 "/tmp/$name" /usr/local/bin/codex; \
       rm "/tmp/$name" /tmp/codex.tar.gz; \
     fi
+# What the project needs beside its image. A trial run names what does not exist.
+ARG PACKAGES
+RUN set -eu; \
+    [ -n "$PACKAGES" ] || exit 0; \
+    export DEBIAN_FRONTEND=noninteractive; \
+    apt-get update -q; \
+    if ! out=$(apt-get install -s --no-install-recommends $PACKAGES 2>&1); then \
+      printf '%s\n' "$out"; \
+      why=$(printf '%s\n' "$out" | sed -n 's/^E: //p' | tr '\n' ' '); \
+      echo "MERGEYARD: The extra packages cannot be installed. $why" >&2; \
+      exit 1; \
+    fi; \
+    apt-get install -yq --no-install-recommends $PACKAGES; \
+    rm -rf /var/lib/apt/lists/*
 ENV HOME=/home/mergeyard USER=mergeyard SHELL=/bin/bash CLAUDE_CONFIG_DIR=/sign-in/claude CODEX_HOME=/sign-in/codex
 WORKDIR /home/mergeyard
 COPY --chmod=755 start /usr/local/lib/mergeyard/start

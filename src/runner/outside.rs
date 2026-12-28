@@ -25,7 +25,7 @@ use std::{
 use tokio::task::AbortHandle;
 
 /// A row stays as the record of who approved what, and what came of it.
-pub(super) const TABLES: &str = "CREATE TABLE IF NOT EXISTS outside_projects(repo TEXT PRIMARY KEY REFERENCES projects);
+pub(super) const TABLES: &str = "CREATE TABLE IF NOT EXISTS outside_refused(repo TEXT PRIMARY KEY REFERENCES projects);
     CREATE TABLE IF NOT EXISTS outside_work(id INTEGER PRIMARY KEY,repo TEXT NOT NULL REFERENCES projects,run INTEGER REFERENCES runs,ask INTEGER,computer TEXT NOT NULL,approved TEXT NOT NULL,plan TEXT NOT NULL,state TEXT NOT NULL DEFAULT 'running',report TEXT,at INTEGER NOT NULL DEFAULT(unixepoch()));
     CREATE INDEX IF NOT EXISTS outside_work_run ON outside_work(run);
     UPDATE outside_work SET state='stopped',report='MergeYard was restarted.' WHERE state='running';";
@@ -43,22 +43,27 @@ pub(crate) fn busy(db: &Connection, computer: &str) -> rusqlite::Result<bool> {
     .query_row([computer], |r| r.get(0))
 }
 /// The way for it, if this project allows it and its jobs run in another one.
-pub(super) fn way(db: &Connection, repo: &str) -> rusqlite::Result<Option<ways::Way>> {
-    let allowed = db.query_row(
-        "SELECT EXISTS(SELECT 1 FROM outside_projects WHERE repo=?)",
+/// With `of` it is about that way instead.
+pub(super) fn way(
+    db: &Connection,
+    repo: &str,
+    of: Option<&str>,
+) -> rusqlite::Result<Option<ways::Way>> {
+    let refused = db.query_row(
+        "SELECT EXISTS(SELECT 1 FROM outside_refused WHERE repo=?)",
         [repo],
         |r| r.get::<_, bool>(0),
     )?;
-    if allowed {
-        ways::outside(db, repo)
-    } else {
+    if refused {
         Ok(None)
+    } else {
+        ways::outside(db, repo, of)
     }
 }
 
 /// Whether it could start now. Without an agent there, nobody is asked.
 pub(super) fn possible(store: &Store, repo: &str) -> rusqlite::Result<bool> {
-    let way = way(&store.0.lock().unwrap(), repo)?;
+    let way = way(&store.0.lock().unwrap(), repo, None)?;
     Ok(way.is_some_and(|way| store.outside_desk(repo, way.id).is_ok()))
 }
 
@@ -74,9 +79,9 @@ pub async fn allow(
 ) -> changes::Result<StatusCode> {
     let db = app.db.0.lock().unwrap();
     let sql = if input.allow {
-        "INSERT OR IGNORE INTO outside_projects SELECT repo FROM projects WHERE repo=?"
+        "DELETE FROM outside_refused WHERE repo=?"
     } else {
-        "DELETE FROM outside_projects WHERE repo=?"
+        "INSERT OR IGNORE INTO outside_refused SELECT repo FROM projects WHERE repo=?"
     };
     db.execute(sql, [&input.repo])?;
     Ok(StatusCode::NO_CONTENT)
@@ -99,7 +104,17 @@ pub(super) fn start(store: &Store, approved: Approved<'_>) -> changes::Result<()
         device,
     } = approved;
     let (run, ask) = job.unzip();
-    let way = way(&store.0.lock().unwrap(), repo)?.ok_or_else(|| {
+    let (cure, way) = {
+        let db = store.0.lock().unwrap();
+        let cure = match job {
+            Some(_) => None,
+            None => ways::remedy(&db, repo)?,
+        };
+        let of = cure.as_ref().and_then(|cure| cure.tested.as_deref());
+        let way = way(&db, repo, of)?;
+        (cure, way)
+    };
+    let way = way.ok_or_else(|| {
         Problem::conflict(
             "This project does not allow work outside any more, or its computer cannot do it now.",
         )
@@ -126,12 +141,17 @@ pub(super) fn start(store: &Store, approved: Approved<'_>) -> changes::Result<()
             )?
         } else {
             // The person approved what the page showed. It can be old by now.
-            let (problem, _) = ways::remedy(&tx, repo)?
-                .filter(|(_, remedy)| remedy == plan)
+            let cure = cure
+                .as_ref()
+                .filter(|cure| cure.plan == plan)
                 .ok_or_else(|| {
                     Problem::conflict("This is not needed any more. Look at the project's Runtime.")
                 })?;
-            (desk.computer().to_owned(), problem, String::new())
+            (
+                desk.computer().to_owned(),
+                cure.problem.clone(),
+                String::new(),
+            )
         };
         if computer != desk.computer() {
             return Err(Problem::conflict(
@@ -166,9 +186,13 @@ pub(super) fn start(store: &Store, approved: Approved<'_>) -> changes::Result<()
             row,
         )
     };
+    let tested = cure.is_some_and(|cure| cure.tested.is_some());
     if run.is_none() {
-        // The last test says nothing about what comes now.
-        ways::moved(store, repo)?;
+        // The last test says nothing about what comes now, unless this is about
+        // that test.
+        if !tested {
+            ways::moved(store, repo)?;
+        }
         let _ = store.clear_activity(Record::Way(repo));
     }
     let end = End {
@@ -220,6 +244,8 @@ pub(super) fn start(store: &Store, approved: Approved<'_>) -> changes::Result<()
             });
         if ended.is_err() {
             eprintln!("Cannot record how the work outside for {} ended.", end.repo);
+        } else if tested && state == "solved" {
+            ways::again(&store, &end.repo);
         }
     });
     work.insert(row, task.abort_handle());

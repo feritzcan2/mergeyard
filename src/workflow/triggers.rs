@@ -29,7 +29,10 @@ pub(crate) enum Trigger {
     Schedule {
         id: String,
         entry: String,
-        time: String,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        time: Option<String>,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        every: Option<u16>,
         #[serde(default, skip_serializing_if = "Vec::is_empty")]
         days: Vec<String>,
         zone: String,
@@ -39,6 +42,18 @@ pub(crate) enum Trigger {
         entry: String,
         label: String,
     },
+}
+
+pub(crate) fn interval_words(minutes: u16) -> String {
+    if minutes.is_multiple_of(60) {
+        let hours = minutes / 60;
+        format!(
+            "Every {hours} {}",
+            if hours == 1 { "hour" } else { "hours" }
+        )
+    } else {
+        format!("Every {minutes} minutes")
+    }
 }
 
 impl Trigger {
@@ -100,7 +115,11 @@ pub(crate) fn info(db: &Connection, repo: &str, triggers: &[Trigger]) -> Result<
                 }));
             }
             Trigger::Schedule {
-                time, days, zone, ..
+                time,
+                every,
+                days,
+                zone,
+                ..
             } => {
                 let watch = db.query_row(
                     "SELECT due,config FROM trigger_watch WHERE repo=? AND id=? AND due IS NOT NULL",
@@ -140,7 +159,18 @@ pub(crate) fn info(db: &Connection, repo: &str, triggers: &[Trigger]) -> Result<
                         .collect::<Vec<_>>();
                     format!("Every {}", names.join(", "))
                 };
-                let mut description = format!("{when} at {time} ({zone})");
+                let mut description = match every {
+                    Some(n) => format!(
+                        "{}{} ({zone})",
+                        interval_words(*n),
+                        if days.is_empty() || days.len() == 7 {
+                            String::new()
+                        } else {
+                            format!(" on {}", when.trim_start_matches("Every "))
+                        }
+                    ),
+                    None => format!("{when} at {} ({zone})", time.as_deref().unwrap_or_default()),
+                };
                 if let Some(date) = next
                     .and_then(|n| jiff::Timestamp::from_second(n).ok())
                     .and_then(|at| at.in_tz(zone).ok())
@@ -191,7 +221,7 @@ impl Flow {
                 Trigger::Schedule { .. } => {
                     let Some(timing) = schedule::timing(t) else {
                         return Err(Problem::invalid(
-                            "Choose a time in HH:MM, weekdays from mon to sun and an IANA time zone.",
+                            "Choose exactly one of time (HH:MM) or every (5–1440 whole minutes), weekdays from mon to sun and an IANA time zone.",
                         ));
                     };
                     if !times.insert(timing) {
@@ -499,6 +529,17 @@ mod tests {
             )
             .unwrap();
             assert!(!f.valid());
+            f.steps[1].recipient = Some(crate::slack::notify::Recipient {
+                team: "T1".into(),
+                id: "U1".into(),
+                name: "Ada".into(),
+            });
+            assert!(f.valid());
+            f.entry = "a".into();
+            assert!(
+                f.valid(),
+                "A PR and a schedule or issue can share this message step"
+            );
             let mut unknown = t.clone();
             unknown["extra"] = json!(true);
             assert!(serde_json::from_value::<Trigger>(unknown).is_err());

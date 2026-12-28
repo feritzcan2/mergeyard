@@ -239,7 +239,7 @@
 }
 
 /* A plan that waits for a decision, open or not */
-.assistant .paPlan {
+:is(.assistant, .waySuggestion) .paPlan {
   display: flex;
   flex-wrap: wrap;
   align-items: center;
@@ -251,62 +251,62 @@
   overflow-wrap: anywhere;
   border-bottom: 1px solid var(--line);
 }
-.assistant .paWhat {
+:is(.assistant, .waySuggestion) .paWhat {
   flex: 1 1 260px;
   min-width: 0;
 }
-.assistant .paWhat h3 {
+:is(.assistant, .waySuggestion) .paWhat h3 {
   margin: 0 0 2px;
 }
-.assistant .paPlan .paReady {
+:is(.assistant, .waySuggestion) .paPlan .paReady {
   margin: 0 0 4px;
 }
-.assistant .paPlan .paReady b {
+:is(.assistant, .waySuggestion) .paPlan .paReady b {
   color: var(--text);
 }
-.assistant .paPlan small {
+:is(.assistant, .waySuggestion) .paPlan small {
   display: block;
   overflow-wrap: anywhere;
 }
-.assistant .paWhat > :is(p, .paWarn, .paDetails) {
+:is(.assistant, .waySuggestion) .paWhat > :is(p, .paWarn, .paDetails) {
   margin: 4px 0 0;
 }
-.assistant .paWarn {
+:is(.assistant, .waySuggestion) .paWarn {
   display: grid;
   gap: 4px;
   padding: 0;
   font-size: 12px;
   list-style: none;
 }
-.assistant .paWarn li {
+:is(.assistant, .waySuggestion) .paWarn li {
   padding-left: 10px;
   border-left: 2px solid var(--warn);
 }
 /* What someone opens to read gets the room for it. */
-.assistant .paPlan:has(.paDetails[open]) {
+:is(.assistant, .waySuggestion) .paPlan:has(.paDetails[open]) {
   max-height: 60dvh;
 }
-.assistant .paDetails section {
+:is(.assistant, .waySuggestion) .paDetails section {
   font-size: 13px;
 }
-.assistant .paDetails section + section {
+:is(.assistant, .waySuggestion) .paDetails section + section {
   padding-top: 10px;
   border-top: 1px solid var(--line);
 }
-.assistant .paDetails h4 {
+:is(.assistant, .waySuggestion) .paDetails h4 {
   margin: 0 0 4px;
 }
-.assistant .paDetails :is(p, pre) {
+:is(.assistant, .waySuggestion) .paDetails :is(p, pre) {
   margin: 4px 0 0;
 }
-.assistant .paDetails .proposalStep {
+:is(.assistant, .waySuggestion) .paDetails .proposalStep {
   margin-top: 10px;
 }
-.assistant .paDetails .wfDetail {
+:is(.assistant, .waySuggestion) .paDetails .wfDetail {
   scroll-margin-bottom: 48px;
 }
 /* What saving a workflow does, as far as its map cannot show it */
-.assistant .paNotes {
+:is(.assistant, .waySuggestion) .paNotes {
   display: grid;
   gap: 4px;
   max-width: 860px;
@@ -314,33 +314,33 @@
   font-size: 12px;
   line-height: 1.5;
 }
-.assistant .paNotes p {
+:is(.assistant, .waySuggestion) .paNotes p {
   margin: 0;
   color: var(--muted);
 }
-.assistant .paNotes ul {
+:is(.assistant, .waySuggestion) .paNotes ul {
   margin: 0;
   padding: 0;
   list-style: none;
 }
-.assistant .paNotes li {
+:is(.assistant, .waySuggestion) .paNotes li {
   padding-left: 10px;
   border-left: 2px solid var(--warn);
 }
-.assistant .paNotes li + li {
+:is(.assistant, .waySuggestion) .paNotes li + li {
   margin-top: 4px;
 }
-.assistant .paWhat summary {
+:is(.assistant, .waySuggestion) .paWhat summary {
   width: fit-content;
   color: var(--muted);
 }
-.assistant .paWhat details > :not(summary) {
+:is(.assistant, .waySuggestion) .paWhat details > :not(summary) {
   margin: 4px 0 0;
 }
-.assistant .paWhat pre {
+:is(.assistant, .waySuggestion) .paWhat pre {
   white-space: pre-wrap;
 }
-.assistant .paDecide {
+:is(.assistant, .waySuggestion) .paDecide {
   /* They stay in view while a long plan scrolls. */
   position: sticky;
   bottom: 0;
@@ -349,7 +349,7 @@
   gap: 8px;
   background: var(--sidebar);
 }
-.assistant .paDecide button {
+:is(.assistant, .waySuggestion) .paDecide button {
   margin: 0;
 }
 
@@ -574,6 +574,9 @@ aside nav .draftDot {
 }
 
 /* A stopped job that Assistant works on, or asks about */
+.assistant .paLook > * + * {
+  margin-top: 10px;
+}
 .assistant .paRepair .acRepair {
   padding: 10px 12px;
 }

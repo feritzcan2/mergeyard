@@ -73,6 +73,10 @@ export type Way = {
     kind: "text" | "switch";
     /** What stands in an empty field. */
     example: string;
+    /** The switch that has to be on for it. */
+    when?: string;
+    /** The label of a button that deletes what this switch keeps. */
+    clear?: string;
   }[];
 };
 /** The first one is the usual one. */

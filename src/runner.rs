@@ -108,12 +108,19 @@ impl Task {
         let mut opening = Opening::new(db, Record::Run(self.job.id));
         let reply = self
             .place()?
-            .open(repo, commit, source.branch.clone(), pass, &mut |text| {
-                if opening.line(text)? {
-                    db.progress(self.job.id, &format!("{text} on {}", self.name))?;
-                }
-                Ok(())
-            })
+            .open(
+                repo,
+                commit,
+                source.branch.clone(),
+                source.base_branch.clone(),
+                pass,
+                &mut |text| {
+                    if opening.line(text)? {
+                        db.progress(self.job.id, &format!("{text} on {}", self.name))?;
+                    }
+                    Ok(())
+                },
+            )
             .await;
         opening.close(&reply)?;
         let reply = reply?;
@@ -217,9 +224,9 @@ impl Task {
         ))
     }
     /// Best effort. An unreachable computer removes what is left when it starts.
-    async fn close(&self) {
+    async fn close(&self, completed: bool) {
         let key = self.key.clone();
-        let done = self.ask(Op::Close { key });
+        let done = self.ask(Op::Close { key, completed });
         let _ = tokio::time::timeout(Duration::from_secs(120), done).await;
     }
 }
@@ -231,6 +238,7 @@ struct Work {
 }
 /// The code a job works on.
 struct Source {
+    base_branch: Option<String>,
     /// The revision that the job belongs to.
     sha: String,
     /// The commit that the work starts from.
@@ -637,6 +645,7 @@ async fn source(db: &Store, task: &Task) -> Result<(Source, Value), String> {
             .await
             .map_err(|_| "Cannot read the default branch. Check the GitHub connection.")?;
         let source = Source {
+            base_branch: None,
             commit: sha.clone(),
             sha,
             branch: Some(branch),
@@ -651,6 +660,10 @@ async fn source(db: &Store, task: &Task) -> Result<(Source, Value), String> {
             .map_err(|e| e.1)?;
     }
     let (sha, client, pr) = revision(db, job).await?;
+    let base_branch = pr["base"]["ref"]
+        .as_str()
+        .filter(|s| !s.is_empty())
+        .map(str::to_owned);
     let head = match db.merged_branch(job.id).map_err(|_| Store::STATUS_ERROR)? {
         // The merge commit is on the branch that it went to.
         Some(branch) => Some(branch),
@@ -658,6 +671,7 @@ async fn source(db: &Store, task: &Task) -> Result<(Source, Value), String> {
     };
     if push {
         let source = Source {
+            base_branch,
             commit: sha.clone(),
             sha,
             branch: head,
@@ -679,6 +693,7 @@ async fn source(db: &Store, task: &Task) -> Result<(Source, Value), String> {
         branch = Some(db.new_branch(job).map_err(|_| Store::STATUS_ERROR)?);
     }
     let source = Source {
+        base_branch,
         sha,
         commit,
         branch,
@@ -799,6 +814,7 @@ async fn run_job(db: Store, task: Task) {
     };
     // Its surroundings go away with the job.
     task.look(&db).await;
+    let completed = result.is_ok();
     let saved = match result {
         Err(reason) if reason == computers::LOST => db.interrupt(id, &reason),
         Ok(decision) => db.complete(&task.job, Ok(decision)),
@@ -807,7 +823,19 @@ async fn run_job(db: Store, task: Task) {
     if saved.is_err() {
         eprintln!("Failed to persist run {id}");
     }
-    task.close().await;
+    let completed = completed
+        && saved.is_ok()
+        && db
+            .0
+            .lock()
+            .unwrap()
+            .query_row(
+                "SELECT state IN ('Done','Trial ready') FROM runs WHERE id=?",
+                [id],
+                |r| r.get::<_, bool>(0),
+            )
+            .unwrap_or(false);
+    task.close(completed).await;
     let _ = db.release(id);
 }
 pub async fn work(db: Store) {

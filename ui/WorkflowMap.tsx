@@ -1,3 +1,4 @@
+import { scheduleText } from "./schedules";
 import {
   Fragment,
   useEffect,
@@ -208,7 +209,10 @@ function Owner({
           {does}
         </span>
       )}
-      {finder && kind === "notify" && (
+      {kind === "notify" && s.recipient && (
+        <span className="line-tools">To {s.recipient.name}</span>
+      )}
+      {finder && kind === "notify" && !s.recipient && (
         <span className="line-tools">
           <i
             className="finds"
@@ -613,8 +617,7 @@ export function WorkflowMap({
     const label = source
       ? source.on === "issue"
         ? "When an issue gets the label " + source.label
-        : (info?.description ??
-          "Schedule at " + source.time + " (" + source.zone + ")")
+        : (info?.description ?? scheduleText(source))
       : subflow
         ? "Subflow map · " + subflow
         : slack
@@ -970,7 +973,7 @@ export function WorkflowMap({
                   <p>
                     {source.on === "issue"
                       ? source.label
-                      : source.time + " · " + source.zone}
+                      : scheduleText(source)}
                   </p>
                 ) : slack ? (
                   (channels?.notes ?? <p>App mentioned in a channel</p>)

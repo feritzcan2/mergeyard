@@ -82,6 +82,14 @@ pub struct Field {
     /// What stands in an empty field.
     #[serde(default)]
     pub example: String,
+    /// The switch of this way that has to be on for it. Without one it always
+    /// counts.
+    #[serde(default, skip_serializing_if = "String::is_empty")]
+    pub when: String,
+    /// The label of a button that deletes what this switch keeps, with
+    /// `Op::Clear`. Without one there is no button.
+    #[serde(default, skip_serializing_if = "String::is_empty")]
+    pub clear: String,
 }
 #[derive(Clone, Copy, Debug, Deserialize, PartialEq, Serialize)]
 #[serde(rename_all = "camelCase")]
@@ -397,15 +405,24 @@ impl Suggestion {
     }
 }
 
-/// The way for work outside of where this project's jobs run now.
-pub(crate) fn outside(db: &Connection, repo: &str) -> rusqlite::Result<Option<Way>> {
+/// The way for work outside of where this project's jobs run now, or outside of
+/// the given way.
+pub(crate) fn outside(
+    db: &Connection,
+    repo: &str,
+    of: Option<&str>,
+) -> rusqlite::Result<Option<Way>> {
     let Some(computer) = computer(db, repo)? else {
         return Ok(None);
     };
     let ways = super::report(&computer, |report| Ok(report.ways.clone()));
     let ways = ways.ok().flatten().unwrap_or_default();
-    let now = match chosen(db, repo)? {
-        Some(choice) => Some(choice.way),
+    let now = match of.map(str::to_owned) {
+        None => chosen(db, repo)?.map(|choice| choice.way),
+        given => given,
+    };
+    let now = match now {
+        Some(way) => Some(way),
         None => ways.first().map(|way| way.id.clone()),
     };
     Ok(ways
@@ -413,8 +430,51 @@ pub(crate) fn outside(db: &Connection, repo: &str) -> rusqlite::Result<Option<Wa
         .find(|way| way.outside && way.problem.is_empty())
         .filter(|way| now.is_some_and(|now| now != way.id)))
 }
-/// Why no job of this project can start now, and what would solve it.
-pub(crate) fn remedy(db: &Connection, repo: &str) -> rusqlite::Result<Option<(String, String)>> {
+/// What Assistant could do on the computer, as the page shows it.
+pub(crate) struct Cure {
+    pub problem: String,
+    pub plan: String,
+    /// The way that does not work, if a test found that and not the computer.
+    pub tested: Option<String>,
+}
+/// The failed test of a project, if the computer said what would solve it, and
+/// the settings that were only suggested.
+fn curable(db: &Connection, repo: &str) -> rusqlite::Result<Option<(Cure, Option<Choice>)>> {
+    let tried: Option<String> = db
+        .query_row("SELECT tried FROM project_ways WHERE repo=?", [repo], |r| {
+            r.get(0)
+        })
+        .optional()?
+        .flatten();
+    let tried: Value = tried
+        .and_then(|text| serde_json::from_str(&text).ok())
+        .unwrap_or_default();
+    let (Some("failed"), Some(plan)) = (tried["state"].as_str(), tried["remedy"].as_str()) else {
+        return Ok(None);
+    };
+    let suggested: Option<Choice> = serde_json::from_value(tried["suggested"].clone()).ok();
+    let way = match &suggested {
+        Some(choice) => Some(choice.way.clone()),
+        None => chosen(db, repo)?.map(|choice| choice.way),
+    };
+    let cure = way.map(|way| Cure {
+        problem: tried["detail"].as_str().unwrap_or_default().into(),
+        plan: plan.into(),
+        tested: Some(way),
+    });
+    Ok(cure.map(|cure| (cure, suggested)))
+}
+/// Tries the settings again whose test failed, after their problem was solved.
+/// Not if somebody chose something else in the meantime.
+pub(crate) fn again(store: &Store, repo: &str) {
+    let failed = curable(&store.0.lock().unwrap(), repo);
+    if let Ok(Some((_, suggested))) = failed {
+        let _ = begin(store, repo, "Assistant repaired the computer.", suggested);
+    }
+}
+/// Why no job of this project can start now, or why the test of its settings
+/// failed, and what would solve it.
+pub(crate) fn remedy(db: &Connection, repo: &str) -> rusqlite::Result<Option<Cure>> {
     let Some(computer) = computer(db, repo)? else {
         return Ok(None);
     };
@@ -424,9 +484,16 @@ pub(crate) fn remedy(db: &Connection, repo: &str) -> rusqlite::Result<Option<(St
         Ok(report
             .way(id)
             .filter(|way| !way.problem.is_empty() && !way.remedy.is_empty())
-            .map(|way| (way.problem.clone(), way.remedy.clone())))
+            .map(|way| Cure {
+                problem: way.problem.clone(),
+                plan: way.remedy.clone(),
+                tested: None,
+            }))
     });
-    Ok(found.ok().flatten())
+    match found.ok().flatten() {
+        None => Ok(curable(db, repo)?.map(|(cure, _)| cure)),
+        found => Ok(found),
+    }
 }
 /// Why the test of the saved settings failed, if it did.
 pub(crate) fn broken(db: &Connection, repo: &str) -> rusqlite::Result<Option<String>> {
@@ -597,6 +664,48 @@ pub async fn test(State(app): State<App>, Json(input): Json<Test>) -> Result<Sta
     Ok(StatusCode::NO_CONTENT)
 }
 #[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct Clear {
+    repo: String,
+    field: String,
+}
+/// Deletes what a switch of the chosen way keeps, and says what became of it.
+pub async fn clear(State(app): State<App>, Json(input): Json<Clear>) -> Result<Json<Value>> {
+    let (computer, choice) = {
+        let db = app.db.0.lock().unwrap();
+        (computer(&db, &input.repo)?, chosen(&db, &input.repo)?)
+    };
+    let gone = || Problem::conflict("The project's computer is offline or does not offer this.");
+    let (computer, way) = computer.zip(choice).ok_or_else(gone)?;
+    let way = way.way;
+    let connection = super::report(&computer, |report| {
+        let offered = report.way(Some(&way)).is_some_and(|way| {
+            way.fields
+                .iter()
+                .any(|field| field.id == input.field && !field.clear.is_empty())
+        });
+        Ok(offered.then_some(report.connection))
+    })
+    .ok()
+    .flatten()
+    .ok_or_else(gone)?;
+    let op = Op::Clear {
+        key: uuid::Uuid::new_v4().simple().to_string(),
+        repo: input.repo,
+        way,
+        field: input.field,
+    };
+    let time = std::time::Duration::from_secs(120);
+    let mut quiet = |_: &str| Ok(());
+    let own = Values::default();
+    let work = call_with(&computer, connection, &own, op, &mut quiet);
+    let reply = tokio::time::timeout(time, work)
+        .await
+        .map_err(|_| Problem::conflict("The computer did not answer in time."))?
+        .map_err(Problem::conflict)?;
+    Ok(Json(json!({ "text": reply.out })))
+}
+#[derive(Deserialize)]
 pub struct Tested {
     repo: String,
 }
@@ -716,7 +825,11 @@ fn begin_then(
             Ok(reply) => {
                 let agents = reply.agents.unwrap_or_default();
                 let state = if reply.code == 0 { "passed" } else { "failed" };
-                json!({"state":state,"detail":reply.out,"agents":agents.iter().map(shorter).collect::<Vec<_>>()})
+                let mut tried = json!({"state":state,"detail":reply.out,"agents":agents.iter().map(shorter).collect::<Vec<_>>()});
+                if reply.code != 0 && !reply.remedy.is_empty() {
+                    tried["remedy"] = json!(reply.remedy);
+                }
+                tried
             }
             Err(reason) => json!({"state":"failed","detail":reason}),
         };

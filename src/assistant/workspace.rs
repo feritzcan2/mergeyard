@@ -39,8 +39,7 @@ pub(super) fn versions(db: &Connection) -> Result<String> {
             (SELECT json_group_array(repo) FROM (SELECT repo FROM projects ORDER BY repo)),
             (SELECT json_group_array(json_array(id,version)) FROM (SELECT id,version FROM agents ORDER BY id)),
             (SELECT json_group_array(json_array(name,version)) FROM (SELECT name,version FROM profiles ORDER BY name)),
-            (SELECT json_group_array(json_array(name,version)) FROM (SELECT name,version FROM subflows ORDER BY name)),
-            (SELECT coalesce(max(rowid),0) FROM connection_log))",
+            (SELECT json_group_array(json_array(name,version)) FROM (SELECT name,version FROM subflows ORDER BY name)))",
         [],
         |row| row.get(0),
     )?)

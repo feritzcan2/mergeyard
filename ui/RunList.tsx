@@ -1,3 +1,4 @@
+import { scheduleText } from "./schedules";
 import { useMemo, useState, type ReactNode } from "react";
 import { needsAnswer } from "./attention";
 import { marks, requestText, stage, type Request } from "./RequestLane";
@@ -98,11 +99,13 @@ function gather(runs: ListRun[], requests: Request[]) {
   const found = new Map<string, Work>();
   for (const run of runs) {
     const key =
-      run.number < 0
-        ? "request " + -run.number
-        : run.number && run.step && (run.automatic || run.manualChain)
-          ? [run.repo, run.number, run.merged].join(" ")
-          : "run " + run.id;
+      run.source?.kind === "schedule"
+        ? ["schedule", run.repo, run.source.triggerId].join(" ")
+        : run.number < 0
+          ? "request " + -run.number
+          : run.number && run.step && (run.automatic || run.manualChain)
+            ? [run.repo, run.number, run.merged].join(" ")
+            : "run " + run.id;
     const work = found.get(key);
     if (work) work.runs.push(run);
     else found.set(key, { key, runs: [run], created: run.created });
@@ -254,15 +257,10 @@ export function RunList({
     new Date(now.getFullYear(), now.getMonth(), now.getDate() - 1),
   );
   const known = slackNames(names);
-  const who = (r: ListRun) =>
-    (r.step && agents.get(r.repo + "\n" + r.version + "\n" + r.step)) ||
-    (r.assignment
-      ? "Agent"
-      : r.setup !== null
-        ? "Command"
-        : r.stepType === "approval"
-          ? "Approval"
-          : stepName(r));
+  // Only the search uses it. A line that showed it would change its text when
+  // the workflow is saved again.
+  const agentOf = (r: ListRun) =>
+    r.step && agents.get(r.repo + "\n" + r.version + "\n" + r.step);
 
   const rows = gather(runs, requests).map((work) => {
     const run = lead(work);
@@ -277,8 +275,14 @@ export function RunList({
       );
     const repo = (run ?? request)!.repo;
     const number = run ? run.number : -request!.id;
+    const latestSource = work.runs[0]?.source;
+    // Schedules keep the newest date and cadence even when an older start waits.
     // Earlier versions gave a later step its own name as the title.
     const title =
+      (latestSource?.kind === "schedule" &&
+        (latestSource.every
+          ? scheduleText(latestSource)
+          : work.runs[0].title)) ||
       (run?.source?.kind === "issue" && run.title) ||
       (request && plain(request.title, known)) ||
       [...work.runs].reverse().find((r) => r.title && r.title !== r.label)
@@ -294,7 +298,6 @@ export function RunList({
     const steps = work.runs.length + (request ? 1 : 0);
     const text = request ? requestText(request, links, problems) : "";
     const step = run ? stepName(run) : (agents.get(repo) ?? "Define");
-    const agent = run ? who(run) : "Channel agent";
     return {
       ...work,
       run,
@@ -303,13 +306,25 @@ export function RunList({
       waits: admin && !!run && needsAnswer(run),
       request: request && { ...request, text, mark: marks[at![2]] },
       line: {
-        agent,
+        who: run ? step : "Channel agent",
         title: title || place,
-        where: place + " · " + step,
+        place,
+        step,
         mark: run ? mark(run) : marks[at![2]],
         state: run ? run.state : request!.state,
         result: run ? outcome(run) : text,
-        kind: steps > 1 ? steps + " steps" : run ? kindOf(run) : "Slack",
+        latest:
+          run?.source?.kind === "schedule" && run.number !== work.runs[0].number
+            ? work.runs[0].state
+            : null,
+        kind:
+          run?.source?.kind === "schedule"
+            ? new Set(work.runs.map((r) => r.number)).size + " starts"
+            : steps > 1
+              ? steps + " steps"
+              : run
+                ? kindOf(run)
+                : "Slack",
         worked:
           work.runs.reduce((sum, r) => sum + (r.worked ?? 0), 0) +
           (request?.worked ?? 0),
@@ -321,10 +336,11 @@ export function RunList({
       find: [
         place,
         title,
-        agent,
+        run ? "" : "Channel agent " + step,
         ...work.runs.flatMap((r) => [
           "run #" + r.id,
           stepName(r),
+          agentOf(r),
           outcome(r),
           r.sha,
         ]),
@@ -393,7 +409,6 @@ export function RunList({
             >
               <Mark kind={row.request.mark} />
               <Time seconds={Number(row.request.thread)} />
-              <span className="runWho">Channel agent</span>
               <span className="runTitle">
                 {agents.get(row.request.repo) ?? "Define"}
               </span>
@@ -423,9 +438,11 @@ export function RunList({
               >
                 <Mark kind={mark(r)} />
                 <Time seconds={r.created} />
-                <span className="runWho">{who(r)}</span>
                 <span className="runTitle">{stepName(r)}</span>
                 <span className="runWhere">
+                  {r.source?.kind === "schedule" && (
+                    <>{new Date(r.created * 1000).toLocaleDateString()} · </>
+                  )}
                   Run #{r.id}
                   {r.sha && " · " + r.sha.slice(0, 8)}
                 </span>
@@ -459,9 +476,12 @@ export function RunList({
         ) : (
           <Time seconds={row.created} />
         )}
-        <span className="runWho">{line.agent}</span>
+        <span className="runWho">{line.who}</span>
         <span className="runTitle">
           {issue ? <PageLink {...link}>{line.title}</PageLink> : line.title}
+          {line.latest && (
+            <small className="runLatest">Latest start: {line.latest}</small>
+          )}
         </span>
         <span className="runWhere">
           {issue ? (
@@ -472,7 +492,12 @@ export function RunList({
               · {run?.repo}
             </>
           ) : (
-            line.where
+            line.place
+          )}
+          {!issue && (
+            <span className={run ? "runWhereStep" : undefined}>
+              {" · " + line.step}
+            </span>
           )}
         </span>
         <span className={"runResult " + line.state}>{line.result}</span>
@@ -639,11 +664,15 @@ export function RunList({
       {full && (
         <div className="bar runOlder">
           <small>
-            {older
-              ? "The newest " + listed + " runs are listed."
-              : "The newest " +
-                listed +
-                " runs are listed. Older ones are not."}
+            {runs.some((r) => r.source?.kind === "schedule")
+              ? "Recent work and up to " +
+                listed / 40 +
+                " starts per schedule are listed. Active work and work needing attention stay visible."
+              : older
+                ? "The newest " + listed + " runs are listed."
+                : "The newest " +
+                  listed +
+                  " runs are listed. Older ones are not."}
           </small>
           {older && <button onClick={older}>Show older runs</button>}
         </div>

@@ -393,7 +393,6 @@ impl Turn<'_> {
         let mut db = self.app.db.0.lock().unwrap();
         let tx = db.transaction()?;
         changes::verify_admin(&tx, &self.key.0)?;
-        scope.check(&tx)?;
         self.check_prior(scope, input.prior.as_deref())?;
         read(&tx, &thread.history)
     }
@@ -406,7 +405,7 @@ impl Turn<'_> {
                 .lock()
                 .unwrap()
                 .get(&(self.key.0.clone(), Some(scope.repo.clone())))
-                .is_none_or(|p| !p.belongs(id, scope, Instant::now()))
+                .is_none_or(|p| !p.pending(id, scope, Instant::now()))
         {
             return Err(Problem::conflict(
                 "The pending suggestion was replaced or discarded.",
@@ -424,9 +423,8 @@ impl Turn<'_> {
         secrets: &[String],
     ) -> Result<super::Outcome> {
         let super::Rehearsal { scope, input, .. } = *rehearsal;
-        // Whoever changes a connection during the turn ends it.
         let on = Integration::connected();
-        let (version, saved, mut data) = self.checked(scope, input, |tx, history| {
+        let (mut version, saved, mut data) = self.checked(scope, input, |tx, history| {
             let (version, saved) = intent::saved_workflow(tx, &scope.repo)?;
             let mut data = json!({
                 "scope": scope.repo,
@@ -528,11 +526,14 @@ impl Turn<'_> {
         let desk = self
             .app
             .db
-            .conversation_desk(if scope.repo == WORKSPACE {
-                ""
-            } else {
-                &scope.repo
-            })
+            .conversation_desk(
+                if scope.repo == WORKSPACE {
+                    ""
+                } else {
+                    &scope.repo
+                },
+                &scope.thread,
+            )
             .map_err(Problem::conflict)?;
         let (schema, views) = tools(&on, scope.repo != WORKSPACE);
         let mut tools = Tools::open(schema);
@@ -571,13 +572,19 @@ impl Turn<'_> {
             }
             Ok(Answer { reply, actions })
         };
+        let mut known = secrets.to_vec();
         let text = loop {
             let call = tokio::select! {
                 text = &mut work => break text.map_err(Problem::upstream)?,
                 call = tools.next() => call,
             };
-            // Nothing can come of this turn once its settings changed.
+            // Nothing can come of a turn that was stopped. Changed settings do
+            // not end it: it reads and proposes on the current ones.
             self.checked(scope, input, |_, _| Ok(()))?;
+            // A connection may have been saved since the last call.
+            known.extend(crate::connections::secrets());
+            super::sort(&mut known);
+            let secrets = &known[..];
             let result = match call.name.as_str() {
                 "read" if !views.contains(&call.input["view"]) => {
                     Ok(Err(format!("There is no view {}.", call.input["view"])))
@@ -596,10 +603,15 @@ impl Turn<'_> {
                         if super::protected(&call.input, secrets) {
                             return Err(invalid());
                         }
+                        let (latest, saved) = intent::saved_workflow(tx, &scope.repo)?;
+                        // A draft keeps the version that it was made from.
+                        if draft.is_none() && matches!(request, Read::Workflow {}) {
+                            version = latest;
+                        }
                         let source = Source {
                             tx,
                             repo: &scope.repo,
-                            version,
+                            version: latest,
                             saved: saved.as_ref(),
                             draft,
                             input,
@@ -633,7 +645,7 @@ impl Turn<'_> {
                             Ok(Err(PARTIAL.into()))
                         }
                         // The rehearsal leaves nothing behind.
-                        (Ok(plan), _) => rehearsal.run(plan, read_diagnostics).await.map(|outcome| {
+                        (Ok(plan), _) => rehearsal.run(plan, read_diagnostics, version).await.map(|outcome| {
                             proposed = actions;
                             Ok(if outcome.plan.is_some() || outcome.local_display {
                                 "Accepted. The operator sees this plan next to your last message and decides. Nothing is changed yet.".to_owned()
@@ -658,12 +670,19 @@ impl Turn<'_> {
         if reply.is_empty() {
             reply = super::UNSAID.into();
         }
-        let mut outcome = rehearsal
-            .run(
-                answer(reply, &proposed).map_err(Problem::invalid)?,
+        let plan = answer(reply.clone(), &proposed).map_err(Problem::invalid)?;
+        let mut outcome = match rehearsal.run(plan, read_diagnostics, version).await {
+            Ok(outcome) => outcome,
+            // The plan passed before. The answer stays, also when it no longer does.
+            Err(problem) => super::Outcome {
+                scope: scope.clone(),
+                reply: format!("{reply}\n\n{problem}\n\nNo changes were made."),
+                plan: None,
+                local_display: false,
                 read_diagnostics,
-            )
-            .await?;
+                offers: vec![],
+            },
+        };
         outcome.offers = offered;
         Ok(outcome)
     }
@@ -715,13 +734,14 @@ fn tools(on: &[Integration], project: bool) -> (Value, Vec<Value>) {
 }
 /// The tool to read what belongs to a run of a project, and its views.
 pub(super) fn reader() -> (Value, Vec<Value>) {
-    const VIEWS: [&str; 6] = [
+    const VIEWS: [&str; 7] = [
         "workflow",
         "step",
         "runs",
         "run",
         "activity",
         "activityEntry",
+        "runsIn",
     ];
     let (mut tools, mut views) = tools(&[], true);
     views.retain(|v| VIEWS.iter().any(|view| v == view));
@@ -771,6 +791,9 @@ fn step_data(tx: &Transaction<'_>, step: &workflow::Step, detailed: bool) -> Res
     let mut value = json!(step);
     let fields = value.as_object_mut().unwrap();
     fields.remove("identity");
+    if let Some(recipient) = &step.recipient {
+        fields.insert("recipient".into(), json!(recipient.name));
+    }
     if let Some(origin) = fields.remove("origin").filter(|o| o["linked"] == true) {
         fields.insert("saved".into(), origin["name"].clone());
     }
@@ -800,6 +823,7 @@ fn step_data(tx: &Transaction<'_>, step: &workflow::Step, detailed: bool) -> Res
                     | "branches"
                     | "join"
                     | "actor"
+                    | "recipient"
                     | "saved"
                     | "subflow"
                     | "outputs"

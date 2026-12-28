@@ -206,7 +206,7 @@ pub async fn repositories() -> crate::changes::Result<Json<Value>> {
     let mut sources = Vec::new();
     for token in crate::github::listing().await.map_err(|_| {
         Problem::upstream(
-            "GitHub did not list the repositories of the GitHub App. Check it under Server → GitHub.",
+            "GitHub did not list the repositories of the GitHub App. Check it under Integrations → GitHub.",
         )
     })? {
         sources.push((token, "/installation/repositories?", None));

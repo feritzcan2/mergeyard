@@ -15,6 +15,12 @@
   color: var(--text);
   font-weight: 500;
 }
+.updateNote button {
+  justify-content: center;
+  margin-top: 6px;
+  border: 1px solid var(--line);
+  color: var(--text);
+}
 @media (max-width: 620px) {
   aside:not(.open) .updateNote {
     display: none;

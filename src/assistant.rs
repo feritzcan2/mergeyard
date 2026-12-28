@@ -42,8 +42,8 @@ pub struct Message {
     #[serde(default)]
     message: String,
     /// The agent begins the first conversation of a project, without a message.
-    /// This is the language of the person's browser, such as en-US.
-    start: Option<String>,
+    #[serde(default)]
+    start: bool,
     zone: Option<String>,
     thread: Option<String>,
     focus: Option<Focus>,
@@ -176,6 +176,7 @@ pub(crate) struct Scope {
 impl Scope {
     fn capture(db: &Connection, repo: &str) -> Result<Self> {
         // Pin settings, never activity or queue length. This data stays here.
+        // Connections are checked with their service when a change is approved.
         let versions = if repo == WORKSPACE {
             workspace::versions(db)?
         } else {
@@ -187,8 +188,7 @@ impl Scope {
             coalesce((SELECT computer FROM project_computers WHERE repo=p.repo),''),
             (SELECT json_group_array(json_array(id,version)) FROM (SELECT id,version FROM agents ORDER BY id)),
             (SELECT json_group_array(json_array(name,version)) FROM (SELECT name,version FROM profiles ORDER BY name)),
-            (SELECT json_group_array(json_array(name,version)) FROM (SELECT name,version FROM subflows ORDER BY name)),
-            (SELECT coalesce(max(rowid),0) FROM connection_log))
+            (SELECT json_group_array(json_array(name,version)) FROM (SELECT name,version FROM subflows ORDER BY name)))
             FROM projects p WHERE p.repo=?",[repo],|r|r.get::<_,String>(0)).optional()?
             .ok_or_else(||Problem::invalid("Select an existing project."))?
         };
@@ -203,9 +203,10 @@ impl Scope {
         })
     }
     pub fn same_settings(&self, previous: &Scope) -> bool {
-        self.repo == previous.repo
-            && self.guard == previous.guard
-            && (self.thread.is_empty() || self.thread == previous.thread)
+        self.guard == previous.guard && self.same_conversation(previous)
+    }
+    pub fn same_conversation(&self, previous: &Scope) -> bool {
+        self.repo == previous.repo && (self.thread.is_empty() || self.thread == previous.thread)
     }
     pub(crate) fn refresh(&mut self, db: &Connection) -> Result<()> {
         self.guard = Self::capture(db, &self.repo)?.guard;
@@ -221,6 +222,11 @@ impl Scope {
     }
 }
 
+/// Replace a longer registered value before a credential that prefixes it.
+fn sort(secrets: &mut Vec<String>) {
+    secrets.sort_by(|a, b| b.len().cmp(&a.len()).then_with(|| a.cmp(b)));
+    secrets.dedup();
+}
 fn protected(value: &Value, secrets: &[String]) -> bool {
     match value {
         Value::String(s) => {
@@ -264,11 +270,14 @@ pub async fn activity(
         .unwrap_or_default();
     let db = app.db.0.lock().unwrap();
     changes::verify_admin(&db, &key.0)?;
-    Ok(Json(json!(crate::api::entries(
-        &db,
+    Ok(Json(json!(steps(&db, turn)?)))
+}
+fn steps(db: &Connection, turn: String) -> rusqlite::Result<Vec<Value>> {
+    crate::api::entries(
+        db,
         "SELECT id,kind,title,body,ok,created,finished FROM assistant_steps WHERE turn=? ORDER BY id DESC LIMIT 200",
         turn,
-    )?)))
+    )
 }
 #[derive(Deserialize)]
 #[serde(untagged, deny_unknown_fields)]
@@ -310,6 +319,7 @@ fn current(app: &App, device: String, repo: String, stop: Option<Stop>) -> Resul
         }
         threads.remove(&key);
         chat::remove(&tx, &key.0, thread)?;
+        crate::runner::desk::leave(thread);
         tx.commit()?;
         return Ok(Json(json!({})));
     }
@@ -384,7 +394,8 @@ struct Outcome {
     offers: Vec<String>,
 }
 impl Rehearsal<'_> {
-    async fn run(&self, answer: Answer, read_diagnostics: bool) -> Result<Outcome> {
+    /// `version` is the workflow that the agent knows.
+    async fn run(&self, answer: Answer, read_diagnostics: bool, version: i64) -> Result<Outcome> {
         let Answer { mut reply, actions } = answer;
         let local_display = matches!(actions.as_slice(), [intent::Intent::Inspect { .. }]);
         // The agent explains its plan in its own words. What became of the plan
@@ -393,6 +404,22 @@ impl Rehearsal<'_> {
         let quiet = actions.is_empty();
         let mut scope = self.scope.clone();
         scope.read_diagnostics |= read_diagnostics;
+        {
+            // The settings may have changed since the message. The plan applies
+            // to the current ones, but never undoes what somebody else saved.
+            let mut db = self.app.db.0.lock().unwrap();
+            let tx = db.transaction()?;
+            scope.refresh(&tx)?;
+            let whole = self.prior.is_some() && !quiet
+                || (actions.iter()).any(|a| matches!(a, intent::Intent::Workflow { .. }));
+            if whole && intent::saved_workflow(&tx, &scope.repo)?.0 != version {
+                return Err(Problem::conflict(if self.prior.is_some() {
+                    "Somebody saved this workflow in the meantime, so the pending suggestion no longer fits. Ask for it again."
+                } else {
+                    "Somebody saved this workflow in the meantime. Read the workflow again before you replace it, or edit single steps."
+                }));
+            }
+        }
         let draft = sequence::Draft {
             focus: self.input.focus.as_ref().map(|f| f.step.clone()),
             prior: self.prior.cloned(),
@@ -433,18 +460,13 @@ pub async fn respond(
     Json(mut input): Json<Message>,
 ) -> Result<Json<Value>> {
     let repo = route.scope()?;
-    if let Some(language) = &input.start
+    if input.start
         && (!input.message.is_empty()
             || input.focus.is_some()
             || input.run.is_some()
             || input.problem.is_some()
             || input.agent.is_some()
-            || input.prior.is_some()
-            || language.is_empty()
-            || language.len() > 35
-            || !language
-                .bytes()
-                .all(|c| c.is_ascii_alphanumeric() || c == b'-'))
+            || input.prior.is_some())
     {
         return Err(Problem::invalid("The agent cannot begin like this."));
     }
@@ -466,7 +488,7 @@ pub async fn respond(
         .turn
         .as_ref()
         .is_some_and(|id| uuid::Uuid::parse_str(id).is_err())
-        || (input.start.is_none() && input.message.trim().is_empty())
+        || (!input.start && input.message.trim().is_empty())
         || input.message.chars().count() > 4000
     {
         return Err(Problem::invalid(
@@ -474,8 +496,7 @@ pub async fn respond(
         ));
     }
     let mut secrets = connections::secrets();
-    // Replace a longer registered value before a credential that prefixes it.
-    secrets.sort_by_key(|s| std::cmp::Reverse(s.len()));
+    sort(&mut secrets);
     if protected(&json!(input.message), &secrets) {
         return Err(Problem::invalid(
             "Remove credentials and hidden control characters from the message.",
@@ -487,7 +508,7 @@ pub async fn respond(
         changes::verify_admin(&tx, &actor.device)?;
         let mut scope = Scope::capture(&tx, &repo)?;
         let introducing = projects::introducing(&tx, &repo)?;
-        if input.start.is_some() && (!introducing || chat::begun(&tx, &actor.device, &repo)?) {
+        if input.start && (!introducing || chat::begun(&tx, &actor.device, &repo)?) {
             return Err(Problem::conflict(
                 "The first conversation of this project has already begun.",
             ));
@@ -511,8 +532,8 @@ pub async fn respond(
     };
     // The conversation keeps what the person wrote, which is nothing here.
     let said = input.message.clone();
-    if let Some(language) = &input.start {
-        input.message = OPENING.trim_end().replace("{language}", language);
+    if input.start {
+        input.message = OPENING.trim_end().to_owned();
     }
     let key = (actor.device.clone(), repo.clone());
     let ticket = uuid::Uuid::new_v4().to_string();
@@ -640,19 +661,25 @@ pub async fn respond(
         .filter(|t| t.latest == ticket && t.expires > Instant::now())
         .ok_or_else(|| Problem::conflict("Another conversation replaced this request."))?;
     changes::verify_admin(&app.db.0.lock().unwrap(), &actor.device)?;
-    let reply = context::mask(&reply, &secrets);
+    // A connection may have been saved during the turn.
+    secrets.extend(connections::secrets());
+    sort(&mut secrets);
+    let mut reply = context::mask(&reply, &secrets);
     thread.offers = offers
         .iter()
         .map(|text| context::mask(text, &secrets))
         .collect();
-    let mut response = json!({"thread":thread.thread,"reply":reply});
+    let mut response = json!({"thread":thread.thread});
     if !thread.offers.is_empty() {
         response["offers"] = json!(thread.offers);
     }
     if let Some(change) = suggestion {
         turn.check_prior(&scope, input.prior.as_deref())?;
-        response["preview"] =
-            changes::prepare(&app, &actor, Some(scope), change, input.prior.as_deref())?.0;
+        // The answer stays, also when its suggestion was overtaken just now.
+        match changes::prepare(&app, &actor, Some(scope), change, input.prior.as_deref()) {
+            Ok(preview) => response["preview"] = preview.0,
+            Err(problem) => reply = format!("{reply}\n\n{problem}"),
+        }
     } else if let Some(id) = input.prior
         && let Some(p) = app
             .previews
@@ -663,6 +690,7 @@ pub async fn respond(
     {
         response["preview"] = p.response();
     }
+    response["reply"] = json!(reply);
     // Local displays can include member names, connection status or records
     // outside the provider's read vocabulary. Keep their contents local.
     let shared = local_display.then_some("Summary displayed locally.");
@@ -732,6 +760,29 @@ pub fn workflow_change(
     }
     integrations::check(flow, known.as_ref())?;
     impact.trigger_info = workflow::triggers::info(tx, repo, &flow.triggers)?;
+    for trigger in &flow.triggers {
+        if let workflow::triggers::Trigger::Schedule {
+            every: Some(minutes),
+            ..
+        } = trigger
+        {
+            impact.warnings.push(format!(
+                "{} · Starts up to {} times a day.",
+                workflow::triggers::interval_words(*minutes),
+                1440_u16.div_ceil(*minutes)
+            ));
+            let path = flow.reachable([trigger.entry()], None);
+            if *minutes < 60
+                && flow.steps.iter().any(|s| {
+                    path.contains(s.id.as_str())
+                        && matches!(s.kind, StepKind::Read | StepKind::Write)
+                })
+            {
+                impact.warnings.push("Each start on this frequent schedule uses the model when it reaches an agent step.".into());
+            }
+        }
+    }
+
     if old.as_ref().is_some_and(|old| json!(old) == json!(flow)) {
         return Err(Problem::invalid(
             "This workflow already has those settings.",
@@ -829,12 +880,21 @@ pub fn workflow_change(
             StepKind::Command if changed_content => warn(
                 "Runs repository code with network and package access after first result approval.",
             ),
-            StepKind::Notify if changed_content => {
-                if reviews {
-                    warn("Can send a Slack direct message to the mapped PR author.")
-                }
-                if asked {
-                    warn("Can write in the Slack thread of the request.")
+            StepKind::Notify
+                if changed_content || before.is_some_and(|p| p.recipient != s.recipient) =>
+            {
+                if let Some(recipient) = &s.recipient {
+                    warn(&format!(
+                        "Sends the administrator’s message to {} in Slack.",
+                        recipient.name
+                    ));
+                } else {
+                    if reviews {
+                        warn("Can send a Slack direct message to the mapped PR author.")
+                    }
+                    if asked {
+                        warn("Can write in the Slack thread of the request.")
+                    }
                 }
             }
             StepKind::Write

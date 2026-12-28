@@ -19,6 +19,8 @@ pub(super) struct Here {
     pub base: PathBuf,
     /// The jobs of this connection.
     pub jobs: PathBuf,
+    /// The source volume, only inside a container whose job holds it.
+    pub kept: Option<PathBuf>,
     /// How a job reaches the server.
     pub server: String,
     /// Tells apart what belongs to this program where all share one space.
@@ -64,6 +66,7 @@ pub fn prepare(owner: &Path, server: &str, limits: Limits) -> io::Result<()> {
         let base = base();
         Here {
             jobs: base.join("work").join(&name),
+            kept: None,
             base,
             server: server.into(),
             name,
@@ -112,7 +115,11 @@ pub async fn clear() -> Option<tokio::task::JoinHandle<()>> {
     }
     let mut jobs = Vec::new();
     for job in fs::read_dir(&here.jobs).into_iter().flatten().flatten() {
-        let history = super::agents::history(&job.path()).await;
+        let history = if job.path().join("source").is_symlink() {
+            None
+        } else {
+            super::agents::history(&job.path()).await
+        };
         jobs.push((old.join(job.file_name()), history));
     }
     // From here on nothing of these jobs is in the way of new ones.
@@ -162,7 +169,11 @@ pub(super) fn inside(server: &str) -> io::Result<&'static Here> {
         for (path, lock) in old {
             let jobs = path.with_extension("");
             for job in fs::read_dir(&jobs).into_iter().flatten().flatten() {
-                let history = super::agents::history(&job.path()).await;
+                let history = if job.path().join("source").is_symlink() {
+                    None
+                } else {
+                    super::agents::history(&job.path()).await
+                };
                 super::agents::forget(&job.path(), history).await;
             }
             let removed = tokio::task::spawn_blocking(move || local::remove(&jobs)).await;
@@ -176,6 +187,9 @@ pub(super) fn inside(server: &str) -> io::Result<&'static Here> {
     Ok(HERE.get_or_init(|| Here {
         base,
         jobs,
+        kept: env::var_os("MERGEYARD_KEEP")
+            .filter(|path| !path.is_empty())
+            .map(PathBuf::from),
         server: server.into(),
         name,
         limits: Limits::default(),
@@ -195,6 +209,7 @@ pub async fn run(op: Op, line: Line<'_>) -> Result<Reply, String> {
                 None => local::ID,
             }
         }
+        Op::Clear { way, .. } => way.as_str(),
         _ if only || container::has(op.key()) => container::ID,
         _ => local::ID,
     };

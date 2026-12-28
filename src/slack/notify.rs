@@ -6,6 +6,82 @@ use crate::{
 };
 use reqwest::Client;
 
+/// A single destination resolved from the administrator's name by the server.
+#[derive(Clone, Debug, Deserialize, serde::Serialize, PartialEq)]
+#[serde(deny_unknown_fields)]
+pub struct Recipient {
+    pub team: String,
+    pub id: String,
+    pub name: String,
+}
+impl Recipient {
+    pub(crate) fn valid(&self) -> bool {
+        valid_id(&self.team, "T")
+            && valid_id(&self.id, "UWCG")
+            && !self.name.trim().is_empty()
+            && self.name.chars().count() <= 100
+            && !self.name.chars().any(char::is_control)
+    }
+}
+
+/// Check a destination in this workspace. Joining is allowed only for a public
+/// channel at delivery, never during a trial or a history lookup.
+async fn destination(
+    client: &Client,
+    token: &str,
+    team: &str,
+    id: &str,
+    join: bool,
+) -> Result<(String, Option<String>), Issue> {
+    if valid_id(id, "UW") {
+        return member(client, token, team, id).await;
+    }
+    let auth = read(
+        client
+            .post(format!("{}/api/auth.test", endpoint("https://slack.com")))
+            .bearer_auth(token),
+        ACCOUNT,
+    )
+    .await?;
+    if auth["ok"] != true || auth["team_id"] != team || !valid_id(field(&auth, "user_id"), "UW") {
+        return Err(ACCOUNT);
+    }
+    let data = history::get(client, token, "conversations.info", &[("channel", id)])
+        .await
+        .map_err(|_| CHANNEL)?;
+    let channel = &data["channel"];
+    if channel["id"] != id || channel["is_archived"] == true {
+        return Err(CHANNEL);
+    }
+    if channel["is_member"] != true {
+        if channel["is_private"] == true || !join {
+            return Err(CHANNEL);
+        }
+        let joined = read(
+            client
+                .post(format!(
+                    "{}/api/conversations.join",
+                    endpoint("https://slack.com")
+                ))
+                .bearer_auth(token)
+                .json(&json!({"channel":id})),
+            CHANNEL,
+        )
+        .await?;
+        if joined["ok"] != true || joined["channel"]["id"] != id {
+            return Err(CHANNEL);
+        }
+    }
+    Ok((
+        field(&auth, "user_id").to_owned(),
+        channel["name"].as_str().map(|name| format!("#{name}")),
+    ))
+}
+const CHANNEL: Issue = (
+    "recipient",
+    "Slack could not access this channel. Check the workspace and channel; for a private channel, invite the bot first.",
+);
+
 #[derive(Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct Contact {
@@ -155,52 +231,103 @@ pub async fn deliver(
     job: &Job,
     pr: &Value,
     text: &str,
+    recipient: Option<&Recipient>,
 ) -> Result<(String, bool), Issue> {
     let message = match job.request() {
+        Some(_) if pr["request"]["kind"] == "schedule" => format!(
+            "{} · Schedule {}\n{}",
+            job.repo,
+            field(&pr["request"], "time"),
+            text.trim()
+        ),
+        Some(_) if pr["request"]["kind"] == "issue" => format!(
+            "{} · Issue #{}\n{}",
+            job.repo,
+            pr["request"]["number"],
+            text.trim()
+        ),
+        Some(_) if recipient.is_some() => format!(
+            "{} · Slack request #{}\n{}",
+            job.repo,
+            -job.number,
+            text.trim()
+        ),
         Some(_) => text.trim().to_owned(),
         None => format!("{} · PR #{}\n{}", job.repo, job.number, text.trim()),
     };
     let allowed=db.0.lock().unwrap().query_row("SELECT EXISTS(SELECT 1 FROM automatic JOIN runs ON run=id JOIN policies USING(repo) WHERE run=? AND enabled AND automatic.version=policies.version)",[job.id],|r|r.get::<_,bool>(0)).map_err(|_|STORAGE)?;
     if !allowed {
         return Ok((
-            format!("Preview only. No Slack message sent.\n{message}"),
+            format!(
+                "Preview only. No Slack message sent{}.\n{message}",
+                recipient.map_or(String::new(), |r| format!(" to {}", r.name))
+            ),
             true,
         ));
     }
-    if let Some(request) = job.request() {
+    if let Some(request) = job.request()
+        && recipient.is_none()
+    {
         return in_thread(db, job, request, message).map_err(|_| STORAGE);
     }
-    let account = pr["user"]["id"].as_i64().ok_or(LINK)?;
-    let contact = people::linked(&db.0.lock().unwrap(), account, job.id).map_err(|_| STORAGE)?;
-    let Some(people::Linked {
-        id: contact,
-        team,
-        member,
-        proof,
-    }) = contact
-    else {
-        return people::missing(db, job, &pr["user"], account);
-    };
-    // Keep approval bound to the exact mapping the operator saw. Contact ids
-    // are never reused, including when a GitHub login is linked again.
-    {
-        let conn = db.0.lock().unwrap();
-        let held = conn
-            .execute(
-                "INSERT OR REPLACE INTO trial_recipients(run,contact)
-             SELECT run,?2 FROM first_trials WHERE run=?1 AND accepted IS NULL
-               AND EXISTS(SELECT 1 FROM contacts WHERE id=?2)",
-                params![job.id, contact],
-            )
+    let (contact, team, member, proof) = if let Some(recipient) = recipient {
+        if !recipient.valid() {
+            return Err(ACCOUNT);
+        }
+        let trial = db
+            .read(|conn| {
+                conn.query_row(
+                    "SELECT EXISTS(SELECT 1 FROM first_trials WHERE run=? AND accepted IS NULL)",
+                    [job.id],
+                    |r| r.get::<_, bool>(0),
+                )
+            })
             .map_err(|_| STORAGE)?;
-        if held == 1 {
-            let author = pr["user"]["login"].as_str().ok_or(LINK)?;
+        if trial {
             return Ok((
-                format!("Slack DM to {author} ({team} / {member}). No message sent.\n{message}"),
+                format!(
+                    "Slack message to {}. No message sent.\n{message}",
+                    recipient.name
+                ),
                 true,
             ));
         }
-        if conn
+        (None, recipient.team.clone(), recipient.id.clone(), None)
+    } else {
+        let account = pr["user"]["id"].as_i64().ok_or(LINK)?;
+        let contact =
+            people::linked(&db.0.lock().unwrap(), account, job.id).map_err(|_| STORAGE)?;
+        let Some(people::Linked {
+            id: contact,
+            team,
+            member,
+            proof,
+        }) = contact
+        else {
+            return people::missing(db, job, &pr["user"], account);
+        };
+        // Keep approval bound to the exact mapping the operator saw. Contact ids
+        // are never reused, including when a GitHub login is linked again.
+        {
+            let conn = db.0.lock().unwrap();
+            let held = conn
+                .execute(
+                    "INSERT OR REPLACE INTO trial_recipients(run,contact)
+             SELECT run,?2 FROM first_trials WHERE run=?1 AND accepted IS NULL
+               AND EXISTS(SELECT 1 FROM contacts WHERE id=?2)",
+                    params![job.id, contact],
+                )
+                .map_err(|_| STORAGE)?;
+            if held == 1 {
+                let author = pr["user"]["login"].as_str().ok_or(LINK)?;
+                return Ok((
+                    format!(
+                        "Slack DM to {author} ({team} / {member}). No message sent.\n{message}"
+                    ),
+                    true,
+                ));
+            }
+            if conn
             .query_row(
                 "SELECT EXISTS(SELECT 1 FROM first_trials f LEFT JOIN trial_recipients t USING(run)
              WHERE f.run=?1 AND (f.accepted IS NULL OR t.contact IS NOT ?2))",
@@ -211,37 +338,46 @@ pub async fn deliver(
         {
             return Err(LINK);
         }
-    }
+        }
+        (Some(contact), team, member, proof)
+    };
     let token = setting("MERGEYARD_SLACK_BOT_TOKEN").ok_or(ACCOUNT)?;
-    let (bot, name) = self::member(client, &token, &team, &member).await?;
-    let opened = read(
-        client
-            .post(format!(
-                "{}/api/conversations.open",
-                endpoint("https://slack.com")
-            ))
-            .bearer_auth(&token)
-            .json(&json!({"users":member})),
-        ACCOUNT,
-    )
-    .await?;
-    let channel = field(&opened["channel"], "id");
-    if opened["ok"] != true || !valid_id(channel, "D") {
-        return Err(ACCOUNT);
-    }
-    let now = crate::github::Pull::new(client, &job.repo, job.number)
-        .read("")
+    let (bot, name) = destination(client, &token, &team, &member, true).await?;
+    let channel = if valid_id(&member, "CG") {
+        member.clone()
+    } else {
+        let opened = read(
+            client
+                .post(format!(
+                    "{}/api/conversations.open",
+                    endpoint("https://slack.com")
+                ))
+                .bearer_auth(&token)
+                .json(&json!({"users":member})),
+            ACCOUNT,
+        )
         .await?;
-    // After a merge the pull request is closed, and its merge commit counts.
-    let branch = db.merged_branch(job.id).map_err(|_| STORAGE)?;
-    let current = crate::checks::target(&now, branch.as_deref());
-    if (branch.is_none() && (now["state"] != "open" || now["draft"] != false))
-        || current.is_none()
-        || current != crate::checks::target(pr, branch.as_deref())
-        || now["user"]["id"] != account
-        || !field(&now["head"]["repo"], "full_name").eq_ignore_ascii_case(&job.repo)
-    {
-        return Err(("stale", "The PR changed before Slack delivery."));
+        let channel = field(&opened["channel"], "id");
+        if opened["ok"] != true || !valid_id(channel, "D") {
+            return Err(ACCOUNT);
+        }
+        channel.to_owned()
+    };
+    if job.request().is_none() {
+        let now = crate::github::Pull::new(client, &job.repo, job.number)
+            .read("")
+            .await?;
+        // After a merge the pull request is closed, and its merge commit counts.
+        let branch = db.merged_branch(job.id).map_err(|_| STORAGE)?;
+        let current = crate::checks::target(&now, branch.as_deref());
+        if (branch.is_none() && (now["state"] != "open" || now["draft"] != false))
+            || current.is_none()
+            || current != crate::checks::target(pr, branch.as_deref())
+            || now["user"]["id"] != pr["user"]["id"]
+            || !field(&now["head"]["repo"], "full_name").eq_ignore_ascii_case(&job.repo)
+        {
+            return Err(("stale", "The PR changed before Slack delivery."));
+        }
     }
     let prior =
         db.0.lock()
@@ -266,7 +402,7 @@ pub async fn deliver(
         Some(_) => return Err(ACCOUNT),
         None => uuid::Uuid::new_v4().to_string(),
     };
-    let payload = json!({"channel":channel,"text":format!("MergeYard · PR #{}",job.number),"unfurl_links":false,"unfurl_media":false,"blocks":[marked(&marker, &message)]});
+    let payload = json!({"channel":channel,"text":message.lines().next().unwrap_or("MergeYard"),"unfurl_links":false,"unfurl_media":false,"blocks":[marked(&marker, &message)]});
     if setting("MERGEYARD_SLACK_BOT_TOKEN").as_ref() != Some(&token) {
         return Err(ACCOUNT);
     }
@@ -274,13 +410,13 @@ pub async fn deliver(
         let mut conn = db.0.lock().unwrap();
         let tx = conn.transaction().map_err(|_| STORAGE)?;
         if tx.query_row("SELECT count(*) FROM notices n JOIN runs r ON r.id=n.run WHERE r.repo=? AND r.number=? AND r.id<>?",params![job.repo,job.number,job.id],|r|r.get::<_,u32>(0)).map_err(|_|STORAGE)?>=3{
-            if tx.execute("UPDATE runs SET state='Skipped',result='PR notification limit reached.' WHERE id=? AND state='Reviewing'",[job.id]).map_err(|_|STORAGE)?==1 {
+            if tx.execute("UPDATE runs SET state='Skipped',result='Slack notification limit reached.' WHERE id=? AND state='Reviewing'",[job.id]).map_err(|_|STORAGE)?==1 {
                 crate::workflow::skip(&tx, job).map_err(|_| STORAGE)?;
             }
             tx.commit().map_err(|_|STORAGE)?;
             return Ok(("Skipped".into(),false))
         }
-        if tx.execute("UPDATE runs SET state='Sending',result='Sending Slack notification' WHERE id=?1 AND state='Reviewing' AND EXISTS(SELECT 1 FROM automatic a JOIN policies p ON p.repo=runs.repo WHERE a.run=?1 AND p.enabled AND p.version=a.version) AND EXISTS(SELECT 1 FROM contacts WHERE id=?2)",params![job.id,contact]).map_err(|_|STORAGE)?!=1{return Err(LINK)}
+        if tx.execute("UPDATE runs SET state='Sending',result='Sending Slack notification' WHERE id=?1 AND state='Reviewing' AND EXISTS(SELECT 1 FROM automatic a JOIN policies p ON p.repo=runs.repo WHERE a.run=?1 AND p.enabled AND p.version=a.version) AND (?2 IS NULL OR EXISTS(SELECT 1 FROM contacts WHERE id=?2))",params![job.id,contact]).map_err(|_|STORAGE)?!=1{return Err(LINK)}
         tx.execute(
             "INSERT INTO notices(run,team,member,marker,channel,bot) VALUES(?,?,?,?,?,?) ON CONFLICT(run) DO UPDATE SET missing=0",
             params![job.id, team, member, marker,channel,bot],
@@ -445,7 +581,7 @@ pub async fn lookup(db: &Store, id: i64, resend: bool) -> StatusCode {
     else {
         return StatusCode::BAD_GATEWAY;
     };
-    if !self::member(&client, &token, &team, &member)
+    if !destination(&client, &token, &team, &member, false)
         .await
         .is_ok_and(|(now, _)| now == bot)
     {

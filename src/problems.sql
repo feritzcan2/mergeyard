@@ -67,6 +67,9 @@ FROM (
     =(SELECT j.value FROM bindings b JOIN workflows w ON w.repo=r.repo
         AND w.version=(SELECT max(version) FROM workflows WHERE repo=r.repo),json_each(w.body,'$.steps') j
       WHERE b.run=r.id AND json_extract(j.value,'$.id')=b.step)
+    -- One about how the jobs run is settled once that changed.
+    AND NOT EXISTS(SELECT 1 FROM advice_ways a WHERE a.run=r.id
+      AND a.choice<>coalesce((SELECT choice FROM project_ways WHERE repo=r.repo),''))
   ELSE s.code='computer' OR s.code GLOB 'unlinked-*' OR (r.state NOT IN ('Done','Superseded','Cancelled') AND NOT (
     -- A message that may not have arrived and a task of its own stay open.
     -- Other work is settled once the same subject was started anew.
@@ -132,6 +135,10 @@ CREATE TRIGGER IF NOT EXISTS problem_work_moved AFTER UPDATE OF state ON request
 END;
 CREATE TRIGGER IF NOT EXISTS problem_step_changed AFTER INSERT ON workflows
 WHEN EXISTS(SELECT 1 FROM problems WHERE repo=NEW.repo AND code GLOB 'advice-*') BEGIN
+  INSERT INTO events(run,topic) VALUES(NULL,'problems');
+END;
+CREATE TRIGGER IF NOT EXISTS problem_way_changed AFTER UPDATE OF choice ON project_ways
+WHEN NEW.choice IS NOT OLD.choice AND EXISTS(SELECT 1 FROM problems WHERE repo=NEW.repo AND code GLOB 'advice-*') BEGIN
   INSERT INTO events(run,topic) VALUES(NULL,'problems');
 END;
 CREATE TRIGGER IF NOT EXISTS problem_automation AFTER UPDATE OF enabled ON policies WHEN NEW.enabled<>OLD.enabled BEGIN

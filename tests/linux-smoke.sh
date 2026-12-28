@@ -157,6 +157,19 @@ echo MERGEYARD_RELEASES=http://127.0.0.1:8999/releases >>~/.config/mergeyard/ser
 systemctl --user restart mergeyard
 runs "$now"
 mark a/first
+# Every request is an action, after which it would wait for five minutes.
+page=http://127.0.0.1:8480
+send() {
+  curl -s -o /dev/null -w '%{http_code}' -b ~/admin -c ~/admin -H "origin: $page" \
+    -H 'content-type: application/json' -d "$2" "$page/api/v1/$1"
+}
+[[ $(send pair "{\"code\":\"$($my pair | grep -oE '^[0-9a-f]{32}$')\"}") == 200 ]]
+for _ in {1..30}; do
+  sent=$(send update "{\"build\":\"$later\"}")
+  if [[ $sent == 204 ]]; then break; fi
+  sleep 1
+done
+[[ $sent == 204 ]]
 runs "$later"
 [[ $(marks) == a/first ]]
 

@@ -1,3 +1,4 @@
+import { scheduleText } from "./schedules";
 import { useEffect, useState } from "react";
 import { answerOf, type Labels } from "./steps";
 import "./run-chain.css";
@@ -10,7 +11,15 @@ export type RunSource =
       number: number;
       url: string;
     }
-  | { kind: "schedule"; triggerId: string; due: number; time?: string };
+  | {
+      kind: "schedule";
+      triggerId: string;
+      due: number;
+      time?: string;
+      every?: number;
+      days?: string[];
+      zone?: string;
+    };
 export type RunLink = {
   source?: RunSource | null;
   id: number;
@@ -31,7 +40,7 @@ export const subject = (number: number, source?: RunSource | null) =>
   source?.kind === "issue"
     ? "Issue #" + source.number
     : source
-      ? "Schedule · " +
+      ? (source.every ? scheduleText(source) + " · " : "Schedule · ") +
         (source.time ??
           new Date(source.due * 1000).toISOString().slice(11, 16) + " UTC")
       : number < 0

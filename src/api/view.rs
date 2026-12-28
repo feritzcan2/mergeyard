@@ -31,36 +31,32 @@ fn rows(db: &Connection, sql: &str, args: impl rusqlite::Params) -> Result<Value
     Ok(Value::Array(values))
 }
 
-// List membership needs only indexed IDs, never the large row projections.
-// Pending administrative reviews, and what is queued or goes on, stay pinned
-// even outside the newest 200.
+// Ordinary work has its own window. Each schedule has a separate allowance of
+// recent starts, so a busy schedule cannot evict a PR, issue or Slack request.
 pub(crate) const WINDOW: usize = 200;
-/// A page can ask for older runs, up to this many in total.
 const WIDEST: usize = 1000;
 fn window(db: &Connection, viewer: Option<&str>, size: usize) -> Result<Vec<i64>> {
-    if let Some(repo) = viewer {
-        return db
-            .prepare(
-                "SELECT id FROM runs WHERE repo=?1
-                AND NOT EXISTS(SELECT 1 FROM assignments WHERE run=id)
-             ORDER BY id DESC LIMIT ?2",
-            )?
-            .query_map(params![repo, size], |r| r.get(0))?
-            .collect();
-    }
-    let mut ids = db
-        .prepare("SELECT id FROM runs ORDER BY id DESC LIMIT ?")?
-        .query_map([size], |r| r.get(0))?
-        .collect::<Result<Vec<i64>>>()?;
-    if ids.len() == size {
-        let mut pinned = db.prepare(
-            "SELECT id FROM runs WHERE id<? AND state IN ('Trial ready','Awaiting approval',
-                'Queued','Preparing','Reviewing','Sending') ORDER BY id DESC",
-        )?;
-        for id in pinned.query_map([ids[size - 1]], |r| r.get::<_, i64>(0))? {
-            ids.push(id?);
-        }
-    }
+    let mut ids = db.prepare(
+        "SELECT r.id FROM runs r WHERE (?1 IS NULL OR (r.repo=?1 AND NOT EXISTS(SELECT 1 FROM assignments WHERE run=r.id)))
+         AND NOT EXISTS(SELECT 1 FROM request_sources s WHERE s.request=-r.number AND s.kind='schedule')
+         ORDER BY r.id DESC LIMIT ?2"
+    )?.query_map(params![viewer, size], |r| r.get(0))?.collect::<Result<Vec<i64>>>()?;
+    let mut extra = db.prepare(
+        "SELECT r.id FROM runs r LEFT JOIN request_sources s ON s.request=-r.number
+         WHERE (?1 IS NULL OR (r.repo=?1 AND NOT EXISTS(SELECT 1 FROM assignments WHERE run=r.id)))
+         AND ((?1 IS NULL AND r.state IN ('Trial ready','Awaiting approval','Queued','Preparing','Reviewing','Sending'))
+         OR (s.kind='schedule' AND s.repo=r.repo
+            AND (r.state IN ('Trial ready','Awaiting approval','Queued','Preparing','Reviewing','Sending','Waiting','Uncertain','Blocked','Interrupted','Failed') OR s.request IN (SELECT recent.request FROM request_sources recent
+                WHERE recent.repo=s.repo AND recent.trigger_id=s.trigger_id AND recent.kind='schedule'
+                ORDER BY recent.request DESC LIMIT ?2)))) ORDER BY r.id DESC"
+    )?;
+    ids.extend(
+        extra
+            .query_map(params![viewer, size / 40], |r| r.get::<_, i64>(0))?
+            .collect::<Result<Vec<_>>>()?,
+    );
+    ids.sort_unstable_by(|a, b| b.cmp(a));
+    ids.dedup();
     Ok(ids)
 }
 
@@ -181,10 +177,12 @@ pub(crate) fn dashboard(
     }
     if since.is_none() || !changed.is_empty() {
         let ids = window(db, viewer, size)?;
-        let selected = if since.is_some() {
+        if since.is_some() {
             result["runIds"] = json!(ids);
-            // Removing a row (or turning it into an assignment) may bring an
-            // unchanged older row into the window. Include that boundary too.
+        }
+        // A schedule's new start can expose a complete older execution.
+        let schedules: bool = db.query_row("SELECT EXISTS(SELECT 1 FROM request_sources WHERE kind='schedule' AND (? IS NULL OR repo=?))", params![viewer, viewer], |r| r.get(0))?;
+        let selected = if since.is_some() && !schedules {
             let end = size.min(ids.len());
             let start = size.saturating_sub(changes.removed).min(end);
             ids.into_iter()
@@ -289,7 +287,7 @@ const PROJECTS: &str = "SELECT repo,enabled,seeded,error,
     (SELECT choice FROM project_ways WHERE repo=projects.repo AND ?1 IS NULL) AS choice,
     (SELECT tried FROM project_ways WHERE repo=projects.repo AND ?1 IS NULL) AS tried,
     (SELECT json_group_array(name) FROM (SELECT name FROM project_values WHERE repo=projects.repo AND ?1 IS NULL ORDER BY name)) AS vars,
-    EXISTS(SELECT 1 FROM outside_projects WHERE repo=projects.repo AND ?1 IS NULL) AS outside,
+    ?1 IS NULL AND NOT EXISTS(SELECT 1 FROM outside_refused WHERE repo=projects.repo) AS outside,
     (SELECT json_object('state',state,'report',report) FROM outside_work WHERE repo=projects.repo AND run IS NULL AND ?1 IS NULL ORDER BY id DESC LIMIT 1) AS helped,
     (SELECT json_group_array(json_object('name',name,'url',url,'state',state)) FROM (SELECT * FROM project_feeds WHERE repo=projects.repo AND ?1 IS NULL ORDER BY name)) AS feeds
     FROM projects LEFT JOIN policies USING(repo)
@@ -316,6 +314,7 @@ const RUNS: &str = "SELECT id,repo,number,title,sha,state,result,created,updated
         'tried',(SELECT report FROM outside_work WHERE ask=a.id ORDER BY id DESC LIMIT 1),'solved',p.solved,'question',a.body->>'question','values',a.body->'values','report',p.report)
         FROM repair_asks a JOIN repairs p ON p.run=a.run WHERE a.run=runs.id AND a.answer IS NULL AND (runs.state='Blocked' OR p.solved) AND NOT EXISTS(SELECT 1 FROM outside_work WHERE run=runs.id AND state='running')) END AS ask,
     (SELECT text FROM advice WHERE run=id AND ?1 IS NULL) AS advice,
+    (SELECT state FROM advice WHERE run=id AND ?1 IS NULL) AS looked,
     (SELECT root FROM manual_chains WHERE run=id AND ?1 IS NULL) AS manualChain,
     (SELECT kind FROM assignments WHERE run=id) AS assignment,
     (SELECT question FROM assignments WHERE run=id) AS question,

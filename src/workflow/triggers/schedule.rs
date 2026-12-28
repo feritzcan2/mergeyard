@@ -16,6 +16,7 @@ use std::time::Duration;
 
 #[derive(Eq, PartialEq, Hash)]
 pub(super) struct Timing {
+    every: Option<u16>,
     hour: i8,
     minute: i8,
     days: [bool; 7],
@@ -24,22 +25,33 @@ pub(super) struct Timing {
 
 pub(super) fn timing(t: &Trigger) -> Option<Timing> {
     let Trigger::Schedule {
-        time, days, zone, ..
+        time,
+        every,
+        days,
+        zone,
+        ..
     } = t
     else {
         return None;
     };
-    let [a, b, b':', c, d] = *time.as_bytes() else {
-        return None;
+    let (hour, minute) = match (time.as_deref(), every) {
+        (None, Some(5..=1440)) => (0, 0),
+        (Some(time), None) => {
+            let [a, b, b':', c, d] = *time.as_bytes() else {
+                return None;
+            };
+            if ![a, b, c, d].iter().all(u8::is_ascii_digit) {
+                return None;
+            }
+            let hour = time[..2].parse::<i8>().ok()?;
+            let minute = time[3..].parse::<i8>().ok()?;
+            if hour >= 24 || minute >= 60 {
+                return None;
+            }
+            (hour, minute)
+        }
+        _ => return None,
     };
-    if ![a, b, c, d].iter().all(u8::is_ascii_digit) {
-        return None;
-    }
-    let hour = time[..2].parse::<i8>().ok()?;
-    let minute = time[3..].parse::<i8>().ok()?;
-    if hour >= 24 || minute >= 60 {
-        return None;
-    }
     let mut selected = [days.is_empty(); 7];
     for day in days {
         let i = ["mon", "tue", "wed", "thu", "fri", "sat", "sun"]
@@ -52,6 +64,7 @@ pub(super) fn timing(t: &Trigger) -> Option<Timing> {
     }
     let zone = TimeZone::get(zone).ok()?.iana_name()?.to_owned();
     Some(Timing {
+        every: *every,
         hour,
         minute,
         days: selected,
@@ -63,6 +76,7 @@ pub(super) fn timing(t: &Trigger) -> Option<Timing> {
 /// compatible resolution moves gaps forward and takes the first folded hour.
 pub(super) fn slots(t: &Trigger, now: i64) -> Result<(i64, i64)> {
     let Timing {
+        every,
         hour,
         minute,
         days,
@@ -76,12 +90,18 @@ pub(super) fn slots(t: &Trigger, now: i64) -> Result<(i64, i64)> {
         let mut date = today;
         loop {
             if days[(date.weekday().to_monday_one_offset() - 1) as usize] {
-                let utc = tz
-                    .to_timestamp(date.at(hour, minute, 0, 0))
-                    .map_err(|_| Error::InvalidQuery)?
-                    .as_second();
-                if (utc > now) == forward {
-                    return Ok(utc);
+                if let Some(minutes) = every {
+                    if let Some(slot) = interval_slot(&tz, date, minutes, now, forward)? {
+                        return Ok(slot);
+                    }
+                } else {
+                    let utc = tz
+                        .to_timestamp(date.at(hour, minute, 0, 0))
+                        .map_err(|_| Error::InvalidQuery)?
+                        .as_second();
+                    if (utc > now) == forward {
+                        return Ok(utc);
+                    }
                 }
             }
             date = if forward {
@@ -93,6 +113,70 @@ pub(super) fn slots(t: &Trigger, now: i64) -> Result<(i64, i64)> {
         }
     };
     Ok((find(false)?, find(true)?))
+}
+
+/// Arithmetic in local wall time, split only at offset changes, never by slot.
+/// Missing local times are skipped; a folded local time runs only on its first
+/// occurrence, as daily schedules do. The grid restarts at each local midnight.
+fn interval_slot(
+    tz: &TimeZone,
+    date: jiff::civil::Date,
+    minutes: u16,
+    now: i64,
+    forward: bool,
+) -> Result<Option<i64>> {
+    let bad = |_| Error::InvalidQuery;
+    let midnight = date.at(0, 0, 0, 0);
+    let origin = TimeZone::UTC
+        .to_timestamp(midnight)
+        .map_err(bad)?
+        .as_second();
+    let start = tz.to_timestamp(midnight).map_err(bad)?;
+    let end = tz
+        .to_timestamp(date.tomorrow().map_err(bad)?.at(0, 0, 0, 0))
+        .map_err(bad)?
+        .as_second();
+    let mut bounds = vec![start.as_second()];
+    bounds.extend(
+        tz.following(start)
+            .map(|t| t.timestamp().as_second())
+            .take_while(|t| *t < end),
+    );
+    bounds.push(end);
+    let step = i64::from(minutes) * 60;
+    let mut seen = origin;
+    let mut best: Option<i64> = None;
+    for segment in bounds.windows(2) {
+        let offset = i64::from(
+            tz.to_offset(Timestamp::from_second(segment[0]).map_err(bad)?)
+                .seconds(),
+        );
+        let low = (segment[0] + offset).max(seen).max(origin);
+        let high = (segment[1] + offset).min(origin + 86400);
+        seen = seen.max(high);
+        let target = if forward {
+            low.max(now + 1 + offset)
+        } else {
+            (high - 1).min(now + offset)
+        };
+        let n = if forward {
+            (target - origin + step - 1).div_euclid(step)
+        } else {
+            (target - origin).div_euclid(step)
+        };
+        let wall = origin + n * step;
+        if wall >= low && wall < high {
+            let slot = wall - offset;
+            best = Some(best.map_or(slot, |old| {
+                if forward {
+                    old.min(slot)
+                } else {
+                    old.max(slot)
+                }
+            }));
+        }
+    }
+    Ok(best)
 }
 
 fn tick(tx: &mut Transaction<'_>, now: i64) -> Result<()> {
@@ -148,14 +232,26 @@ fn busy(db: &Connection, repo: &str, id: &str) -> Result<bool> {
 }
 
 fn queue(tx: &Connection, repo: &str, t: &Trigger, at: i64, occurrence: &str) -> Result<bool> {
-    let Trigger::Schedule { zone, id, .. } = t else {
+    let Trigger::Schedule {
+        zone,
+        id,
+        every,
+        days,
+        ..
+    } = t
+    else {
         return Err(Error::InvalidQuery);
     };
     let local = Timestamp::from_second(at)
         .and_then(|at| at.in_tz(zone))
         .map_err(|_| Error::InvalidQuery)?;
-    let snapshot = json!({"kind":"schedule","triggerId":id,"due":at,
+    let mut snapshot = json!({"kind":"schedule","triggerId":id,"due":at,
         "time":local.strftime("%H:%M %Z").to_string(),"title":local.strftime("%a %-d %b %Y").to_string()});
+    if let Some(minutes) = every {
+        snapshot["every"] = json!(minutes);
+        snapshot["days"] = json!(days);
+        snapshot["zone"] = json!(zone);
+    }
     // A duplicate must leave even a failed start available for retry.
     if enqueue(tx, repo, t, occurrence, &snapshot)?.is_none() {
         return Ok(false);
@@ -279,6 +375,145 @@ mod tests {
     }
     fn nightly() -> Trigger {
         serde_json::from_value(json!({"on":"schedule","id":"night","entry":"work","time":"02:30","zone":"Europe/Berlin"})).unwrap()
+    }
+
+    fn interval(every: u16) -> Trigger {
+        serde_json::from_value(json!({"on":"schedule","id":"often","entry":"work","every":every,"zone":"Europe/Berlin"})).unwrap()
+    }
+
+    #[test]
+    fn intervals_use_the_local_grid_and_reset_at_midnight() {
+        for (minutes, now, last, next) in [
+            (
+                10,
+                "2026-04-06T10:17Z",
+                "2026-04-06T10:10Z",
+                "2026-04-06T10:20Z",
+            ),
+            (
+                120,
+                "2026-04-06T11:17Z",
+                "2026-04-06T10:00Z",
+                "2026-04-06T12:00Z",
+            ),
+            (
+                7,
+                "2026-04-06T21:59Z",
+                "2026-04-06T21:55Z",
+                "2026-04-06T22:00Z",
+            ),
+            (
+                10,
+                "2026-03-29T00:59Z",
+                "2026-03-29T00:50Z",
+                "2026-03-29T01:00Z",
+            ),
+            (
+                120,
+                "2026-03-29T01:01Z",
+                "2026-03-28T23:00Z",
+                "2026-03-29T02:00Z",
+            ),
+            (
+                10,
+                "2026-10-25T01:15Z",
+                "2026-10-25T00:50Z",
+                "2026-10-25T02:00Z",
+            ),
+            (
+                120,
+                "2026-10-25T01:15Z",
+                "2026-10-25T00:00Z",
+                "2026-10-25T03:00Z",
+            ),
+        ] {
+            assert_eq!(
+                slots(&interval(minutes), at(now)).unwrap(),
+                (at(last), at(next)),
+                "{minutes}: {now}"
+            );
+        }
+        let mut t = interval(7);
+        if let Trigger::Schedule { days, .. } = &mut t {
+            *days = vec!["mon".into()];
+        }
+        assert_eq!(
+            slots(&t, at("2026-04-07T10:00Z")).unwrap(),
+            (at("2026-04-06T21:55Z"), at("2026-04-12T22:00Z"))
+        );
+    }
+
+    #[test]
+    fn old_schedule_bytes_and_watch_survive_and_interval_edits_restart_now() {
+        let saved = r#"{"on":"schedule","id":"night","entry":"work","time":"02:30","zone":"Europe/Berlin"}"#;
+        let t: Trigger = serde_json::from_str(saved).unwrap();
+        assert_eq!(serde_json::to_string(&t).unwrap(), saved);
+        let store = Store::init(Connection::open_in_memory().unwrap()).unwrap();
+        let mut db = store.0.lock().unwrap();
+        let mut tx = db.transaction().unwrap();
+        tx.execute_batch("INSERT INTO projects VALUES('org/a'); INSERT INTO policies(repo,enabled) VALUES('org/a',1);").unwrap();
+        sync(&tx, "org/a", std::slice::from_ref(&t)).unwrap();
+        tx.execute("UPDATE trigger_watch SET due=1", []).unwrap();
+        sync(&tx, "org/a", &[t]).unwrap();
+        assert_eq!(
+            tx.query_row("SELECT due FROM trigger_watch", [], |r| r.get::<_, i64>(0))
+                .unwrap(),
+            1
+        );
+        sync(&tx, "org/a", &[interval(10)]).unwrap();
+        tx.execute("UPDATE trigger_watch SET due=1", []).unwrap();
+        tick(&mut tx, at("2026-04-06T10:37Z")).unwrap();
+        let source = super::super::source(&tx, 1).unwrap().unwrap();
+        assert_eq!(source["due"], at("2026-04-06T10:30Z"));
+        assert_eq!(source["every"], 10);
+        tick(&mut tx, at("2026-04-06T10:47Z")).unwrap();
+        assert_eq!(
+            tx.query_row("SELECT count(*) FROM requests", [], |r| r.get::<_, i64>(0))
+                .unwrap(),
+            1
+        );
+        sync(&tx, "org/a", &[interval(7)]).unwrap();
+        assert!(
+            tx.query_row("SELECT due FROM trigger_watch", [], |r| r.get::<_, i64>(0))
+                .unwrap()
+                > Timestamp::now().as_second()
+        );
+    }
+
+    #[test]
+    fn exactly_one_time_or_whole_interval_and_no_duplicate_timing() {
+        for value in [
+            json!({}),
+            json!({"time":"12:00","every":10}),
+            json!({"time":"","every":10}),
+            json!({"every":4}),
+            json!({"every":1441}),
+            json!({"every":7.5}),
+        ] {
+            let mut t = json!({"on":"schedule","id":"t","entry":"a","zone":"UTC"});
+            t.as_object_mut()
+                .unwrap()
+                .extend(value.as_object().unwrap().clone());
+            assert!(
+                serde_json::from_value::<Trigger>(t)
+                    .ok()
+                    .and_then(|t| timing(&t))
+                    .is_none()
+            );
+        }
+        for every in [5, 7, 10, 120, 1440] {
+            assert!(timing(&interval(every)).is_some());
+        }
+        let f: crate::workflow::Flow = serde_json::from_value(json!({"entry":"","triggers":[
+            {"on":"schedule","id":"a","entry":"gate","every":10,"zone":"UTC"},
+            {"on":"schedule","id":"b","entry":"gate","every":10,"zone":"UTC","days":["sun","mon","tue","wed","thu","fri","sat"]}
+        ],"steps":[{"id":"gate","name":"Gate","type":"approval","instructions":"Go?"}]})).unwrap();
+        assert!(
+            f.validate()
+                .unwrap_err()
+                .to_string()
+                .contains("already starts")
+        );
     }
 
     #[test]
@@ -429,7 +664,7 @@ mod tests {
         // Replacing a schedule retires pending work and starts forward.
         let mut replacement = t.clone();
         if let Trigger::Schedule { time, .. } = &mut replacement {
-            *time = "08:30".into()
+            *time = Some("08:30".into())
         }
         sync(&tx, "org/a", &[replacement]).unwrap();
         assert_eq!(

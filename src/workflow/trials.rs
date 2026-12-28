@@ -209,6 +209,7 @@ pub(super) fn promote(
     let sending = step.kind == StepKind::Notify;
     // A request's message goes to the thread that asked. It has no recipient.
     if sending
+        && step.recipient.is_none()
         && job.request().is_none()
         && !tx.query_row(
             "SELECT EXISTS(SELECT 1 FROM trial_recipients t JOIN contacts c ON c.id=t.contact

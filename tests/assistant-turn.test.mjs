@@ -527,3 +527,39 @@ test("shows the steps of the turn in progress to its device only, and deletes th
   );
   await steps(await api.login(code), 403);
 });
+
+test("the next message finds the folder of the conversation again", async (t) => {
+  const api = await assistantServer(t);
+  await api.call("projects", { repo });
+  const ops = (name) => api.computer.ops.filter((o) => o.op === name);
+  const until = async (what, ready) => {
+    for (let i = 0; !ready(); i++) {
+      assert(i < 150, what);
+      await delay(20);
+    }
+  };
+  let gone = false;
+  api.computer.shell = () => ({ code: gone ? 1 : 0, out: "" });
+  const say = async (message, thread) => {
+    api.responses.set(message, () => ({ reply: "Fine." }));
+    return (await api.call(path, { message, thread }, 200)).thread;
+  };
+  const thread = await say("First");
+  await say("Second", thread);
+  assert.equal(ops("open").length, 1);
+  assert.equal(ops("close").length, 0);
+  assert.equal(new Set(ops("claude").map((o) => o.key)).size, 1);
+
+  // Without its container it opens a new one.
+  gone = true;
+  await say("Third", thread);
+  await until("The old folder stays", () => ops("close").length === 1);
+  assert.equal(ops("open").length, 2);
+  gone = false;
+
+  // A new chat has nothing of the old one.
+  await api.call(path + "/stop", { thread }, 200);
+  await until("The old folder stays", () => ops("close").length === 2);
+  await say("Fourth");
+  assert.equal(ops("open").length, 3);
+});

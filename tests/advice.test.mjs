@@ -58,6 +58,8 @@ test("a long run brings a suggestion that a person can ask for", async (t) => {
   api.run(2, 1500);
   assert.equal(await api.ended(2), "Looked");
   assert.equal(api.sql("SELECT group_concat(run) FROM advice"), "2");
+  const { looked } = (await api.snapshot()).runs.find((r) => r.id === 2);
+  assert.equal(looked, "Looked");
 
   const [asked] = api.asked();
   assert.deepEqual(JSON.parse(asked.messages[0].content), {
@@ -113,7 +115,7 @@ test("a long run brings a suggestion that a person can ask for", async (t) => {
   assert.deepEqual(await api.open(), []);
 });
 
-test("a step that did not change gets one look, also without a finding", async (t) => {
+test("a step gets one look by itself, and another one when a person asks", async (t) => {
   const api = await project(t, () => ({ use: [["read", { view: "runs" }]] }));
   api.run(1, 700);
   assert.equal(await api.ended(1), "Looked");
@@ -122,12 +124,73 @@ test("a step that did not change gets one look, also without a finding", async (
   assert.equal(api.asked().length, 1);
   assert.deepEqual(await api.open(), []);
   assert.equal((await api.snapshot()).runs[0].advice, null);
+  const flow = { entry: step.id, steps: [{ ...step, name: "Tests" }] };
+  await api.call("workflows", { repo, version: 1, flow });
+  api.run(3, 700, 2);
+  assert.equal(await api.ended(3), "Skipped");
+  assert.equal(api.asked().length, 1);
+
+  await api.call("runs/3/advice", {});
+  for (let i = 0; api.asked().length < 2 && i < 400; i++) await delay(25);
+  assert.equal(JSON.parse(api.asked()[1].messages[0].content).run, 3);
+  await api.ended(3);
+  await api.call("runs/99/advice", {}, 409);
+  const { code } = await api.call("devices/invite", { name: "V", repo }, 200);
+  await api.call("runs/3/advice", {}, 403, await api.login(code));
+});
+
+test("a suggestion about where the jobs run is done once that changes", async (t) => {
+  const api = await project(t, () => ({
+    use: [
+      ["read", { view: "runsIn" }],
+      ["suggest", { title: "Add python3", text, runsIn: true }],
+    ],
+  }));
+  api.run(1, 700);
+  assert.equal(await api.ended(1), "Looked");
+  assert.ok(!api.computer.used[0].failed);
+  assert.equal((await api.open()).length, 1);
+  const choice = { way: "container", settings: { packages: "python3" } };
+  await api.call("projects/way", { repo, choice });
+  assert.deepEqual(await api.open(), []);
+});
+
+test("a look shows its work and writes in the operator's language", async (t) => {
+  let release;
+  const released = new Promise((resolve) => (release = resolve));
+  const api = await project(t, async () => {
+    await released;
+    return { use: [["suggest", { title, text }]] };
+  });
+  t.after(() => release());
+  const said = "Testler neden yavaş?";
+  await api.call(`projects/${repo}/assistant`, { message: said }, 200);
+  api.run(1, 700);
+  for (let i = 0; !api.asked().length && i < 400; i++) await delay(25);
+  const data = JSON.parse(api.asked()[0].messages[0].content);
+  assert.equal(data.operatorWrote, said);
+
+  api.sql(
+    "INSERT INTO assistant_steps(turn,kind,title) VALUES('look-1','note','Reading the run'),('look-2','note','Another')",
+  );
+  const steps = async (cookie = api.cookie) => {
+    const url = api.origin + "/api/v1/runs/1/advice";
+    const res = await fetch(url, { headers: { cookie } });
+    return res.ok ? (await res.json()).map((s) => s.title) : res.status;
+  };
+  assert.ok((await steps()).includes("Reading the run"));
+  assert.ok(!(await steps()).includes("Another"));
+  const { code } = await api.call("devices/invite", { name: "V", repo }, 200);
+  assert.equal(await steps(await api.login(code)), 403);
+  release();
+  assert.equal(await api.ended(1), "Looked");
+  assert.deepEqual(await steps(), []);
 });
 
 test("a look that fails leaves no trace, and the next long run gets one", async (t) => {
   const api = await project(t, () => 503);
   api.run(1, 700);
-  assert.equal(await api.ended(1), "Skipped");
+  assert.equal(await api.ended(1), "Failed");
   assert.deepEqual(await api.open(), []);
   api.run(2, 700);
   await api.ended(2);

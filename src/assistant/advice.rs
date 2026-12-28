@@ -3,13 +3,19 @@
 //! for the change and approves it like any other one.
 use super::{Message, context};
 use crate::{
-    changes::fingerprint,
+    Access, App,
+    changes::{self, Problem, verify_admin},
     computers::Tools,
     connections,
     runner::{Record, desk::Question},
     store::Store,
 };
-use rusqlite::params;
+use axum::{
+    Extension, Json,
+    extract::{Path, State},
+    http::StatusCode,
+};
+use rusqlite::{OptionalExtension, params};
 use serde_json::{Value, json};
 use std::time::Duration;
 
@@ -21,11 +27,14 @@ const TITLE: usize = 160;
 /// The run's record shows a text of this length whole.
 const TEXT: usize = 4000;
 
-/// A step is looked at again when its settings changed, or after a week. A look
+/// A step gets one look by itself, and another one when a person asks. A look
 /// that a restart ended is made again. The text is NULL without a suggestion.
+/// `digest` is of earlier versions. `advice_ways` has how the jobs of the
+/// project ran, for a suggestion that is about that.
 pub(crate) const TABLES: &str = "CREATE TABLE IF NOT EXISTS advice(run INTEGER PRIMARY KEY REFERENCES runs,step TEXT NOT NULL,digest TEXT NOT NULL,state TEXT NOT NULL,text TEXT,at INTEGER NOT NULL DEFAULT(unixepoch()));
      CREATE INDEX IF NOT EXISTS advice_step ON advice(step,digest);
-     DELETE FROM advice WHERE state='Looking';";
+     CREATE TABLE IF NOT EXISTS advice_ways(run INTEGER PRIMARY KEY REFERENCES runs,choice TEXT NOT NULL);
+     UPDATE advice SET state='Asked' WHERE state='Looking';";
 
 struct Look {
     run: i64,
@@ -34,74 +43,152 @@ struct Look {
     minutes: i64,
 }
 impl Store {
-    /// The next long run that ended and is worth a look. `ready` tells whether
-    /// its project has a computer to look on.
+    /// The next run that somebody asked about, or a long one that ended and
+    /// whose step had no look yet. `ready` tells whether its project has a
+    /// computer to look on.
     fn next_look(&self, ready: impl Fn(&str) -> bool) -> rusqlite::Result<Option<Look>> {
         let found = self.read(|db| {
             db.prepare_cached(
-                "SELECT r.id,r.repo,b.step,w.worked/60 FROM runs r JOIN run_work w ON w.run=r.id JOIN bindings b ON b.run=r.id
-                 WHERE w.worked>=? AND w.since IS NULL AND r.state IN ('Done','Trial ready','Blocked')
-                   AND r.updated>unixepoch()-86400 AND NOT EXISTS(SELECT 1 FROM advice WHERE run=r.id) ORDER BY r.id",
+                "SELECT r.id,r.repo,b.step,coalesce(w.worked,0)/60,a.run IS NOT NULL FROM runs r
+                   JOIN bindings b ON b.run=r.id LEFT JOIN run_work w ON w.run=r.id LEFT JOIN advice a ON a.run=r.id
+                 WHERE a.state='Asked' OR (a.run IS NULL AND w.worked>=? AND w.since IS NULL
+                   AND r.state IN ('Done','Trial ready','Blocked') AND r.updated>unixepoch()-86400)
+                 ORDER BY a.run IS NULL,r.id",
             )?
             .query_map([LONG], |r| {
-                Ok(Look {
+                let look = Look {
                     run: r.get(0)?,
                     repo: r.get(1)?,
                     step: r.get(2)?,
                     minutes: r.get(3)?,
-                })
+                };
+                Ok((look, r.get::<_, bool>(4)?))
             })?
             .collect::<rusqlite::Result<Vec<_>>>()
         })?;
-        for look in found {
+        for (look, asked) in found {
             if !ready(&look.repo) {
                 continue;
             }
             let db = self.0.lock().unwrap();
-            let digest = Self::step_in(&db, look.run)?
-                .map(|step| fingerprint(&json!(step).to_string()))
-                .unwrap_or_default();
-            let known = db.query_row(
-                "SELECT EXISTS(SELECT 1 FROM advice a JOIN runs r ON r.id=a.run
-                 WHERE a.step=? AND a.digest=? AND a.state='Looked' AND r.repo=? AND a.at>unixepoch()-604800)",
-                params![look.step, digest, look.repo],
-                |r| r.get::<_, bool>(0),
-            )?;
+            let known = !asked
+                && db.query_row(
+                    "SELECT EXISTS(SELECT 1 FROM advice a JOIN runs r ON r.id=a.run
+                     WHERE a.step=? AND a.state IN ('Looked','Asked') AND r.repo=?)",
+                    params![look.step, look.repo],
+                    |r| r.get::<_, bool>(0),
+                )?;
             let state = if known { "Skipped" } else { "Looking" };
             db.execute(
-                "INSERT INTO advice(run,step,digest,state) VALUES(?,?,?,?)",
-                params![look.run, look.step, digest, state],
+                "INSERT INTO advice(run,step,digest,state) VALUES(?,?,'',?)
+                 ON CONFLICT(run) DO UPDATE SET state=excluded.state",
+                params![look.run, look.step, state],
             )?;
             if !known {
+                db.execute("INSERT INTO events(run) VALUES(?)", [look.run])?;
                 return Ok(Some(look));
             }
         }
         Ok(None)
     }
-    /// Keeps what came of a look. A look that failed says nothing about the
-    /// step, so the next long run gets one.
-    fn end_look(&self, look: &Look, found: Result<Option<String>, ()>) -> rusqlite::Result<()> {
+    /// Keeps what came of a look. One that failed says nothing about the step,
+    /// so an earlier suggestion stays and the next long run gets a look.
+    fn end_look(&self, look: &Look, found: Result<Option<Found>, ()>) -> rusqlite::Result<()> {
         let mut db = self.0.lock().unwrap();
         let tx = db.transaction()?;
-        let state = if found.is_ok() { "Looked" } else { "Skipped" };
-        let text = found.ok().flatten();
-        // The project may be deleted by now.
-        let kept = tx.execute(
-            "UPDATE advice SET state=?,text=?,at=unixepoch() WHERE run=?",
-            params![state, text, look.run],
-        )?;
-        if let Some(text) = text.filter(|_| kept == 1) {
-            tx.execute(
-                "INSERT INTO problems(repo,code,detail,run) VALUES(?,?,?,?)
-                 ON CONFLICT(repo,code) DO UPDATE SET hits=1,run=excluded.run,detail=excluded.detail",
-                params![look.repo, format!("advice-{}", look.step), text, look.run],
-            )?;
-            tx.execute("INSERT INTO events(run) VALUES(?)", [look.run])?;
+        let code = format!("advice-{}", look.step);
+        match found {
+            Err(()) => {
+                tx.execute("UPDATE advice SET state='Failed' WHERE run=?", [look.run])?;
+            }
+            Ok(found) => {
+                let text = found.as_ref().map(|found| &found.text);
+                // The project may be deleted by now.
+                let kept = tx.execute(
+                    "UPDATE advice SET state='Looked',text=?,at=unixepoch() WHERE run=?",
+                    params![text, look.run],
+                )?;
+                tx.execute("DELETE FROM advice_ways WHERE run=?", [look.run])?;
+                match found.filter(|_| kept == 1) {
+                    Some(found) => {
+                        if found.ways {
+                            tx.execute(
+                                "INSERT INTO advice_ways VALUES(?1,coalesce((SELECT choice FROM project_ways WHERE repo=?2),''))",
+                                params![look.run, look.repo],
+                            )?;
+                        }
+                        tx.execute(
+                            "INSERT INTO problems(repo,code,detail,run) VALUES(?,?,?,?)
+                             ON CONFLICT(repo,code) DO UPDATE SET hits=1,run=excluded.run,detail=excluded.detail",
+                            params![look.repo, code, found.text, look.run],
+                        )?;
+                    }
+                    // This look replaces what the earlier one of the run said.
+                    None => {
+                        tx.execute(
+                            "DELETE FROM problems WHERE repo=? AND code=? AND run=?",
+                            params![look.repo, code, look.run],
+                        )?;
+                    }
+                }
+            }
         }
+        tx.execute("INSERT INTO events(run) VALUES(?)", [look.run])?;
         tx.commit()
     }
 }
 
+/// Somebody wants a look at this run, whatever was looked at before.
+pub async fn ask(
+    State(app): State<App>,
+    Extension(actor): Extension<Access>,
+    Path(run): Path<i64>,
+) -> changes::Result<StatusCode> {
+    let repo = {
+        let db = app.db.0.lock().unwrap();
+        verify_admin(&db, &actor.device)?;
+        db.query_row(
+            "SELECT r.repo FROM runs r JOIN bindings b ON b.run=r.id JOIN run_work w ON w.run=r.id
+             WHERE r.id=? AND w.since IS NULL AND r.state IN ('Done','Trial ready','Blocked')",
+            [run],
+            |r| r.get::<_, String>(0),
+        )
+        .optional()?
+        .ok_or_else(|| {
+            Problem::conflict("There is no finished work of an agent or a script to look at.")
+        })?
+    };
+    app.db.assistant_desk(&repo).map_err(Problem::conflict)?;
+    let db = app.db.0.lock().unwrap();
+    db.execute(
+        "INSERT INTO advice(run,step,digest,state) SELECT run,step,'','Asked' FROM bindings WHERE run=?
+         ON CONFLICT(run) DO UPDATE SET state='Asked' WHERE state<>'Looking'",
+        [run],
+    )?;
+    db.execute("INSERT INTO events(run) VALUES(?)", [run])?;
+    Ok(StatusCode::NO_CONTENT)
+}
+
+/// What Assistant does for the look at this run, while it lasts.
+pub async fn activity(
+    State(app): State<App>,
+    Extension(actor): Extension<Access>,
+    Path(run): Path<i64>,
+) -> changes::Result<Json<Value>> {
+    let db = app.db.0.lock().unwrap();
+    verify_admin(&db, &actor.device)?;
+    Ok(Json(json!(super::steps(&db, turn(run))?)))
+}
+/// The name of its steps among those of the conversations.
+fn turn(run: i64) -> String {
+    format!("look-{run}")
+}
+
+struct Found {
+    text: String,
+    /// Settings of how the jobs run solve it, so it is done once they change.
+    ways: bool,
+}
 /// The title as the first line, and the text below it.
 fn suggestion(input: &Value, secrets: &[String]) -> Result<String, String> {
     let part = |name: &str, most: usize| {
@@ -118,7 +205,7 @@ fn suggestion(input: &Value, secrets: &[String]) -> Result<String, String> {
     Ok(format!("{title}\n\n{}", part("text", TEXT)?))
 }
 
-async fn look(db: &Store, look: &Look) -> Result<Option<String>, String> {
+async fn look(db: &Store, look: &Look) -> Result<Option<Found>, String> {
     let mut secrets = connections::secrets();
     // Replace a longer registered value before a credential that prefixes it.
     secrets.sort_by_key(|s| std::cmp::Reverse(s.len()));
@@ -130,11 +217,18 @@ async fn look(db: &Store, look: &Look) -> Result<Option<String>, String> {
         "inputSchema":{"type":"object","additionalProperties":false,"required":["title","text"],"properties":{
             "title":{"type":"string","description":format!("One line of up to {TITLE} bytes that says what to change.")},
             "text":{"type":"string","description":format!("Markdown of up to {TEXT} bytes: where the time went, the exact change and what it saves.")},
+            "runsIn":{"type":"boolean","description":"True if settings of the view runsIn are all that has to change. The suggestion is then done once somebody changes them."},
         }},
     }]));
-    let about =
+    let mut about =
         json!({"project":look.repo,"run":look.run,"step":look.step,"workedMinutes":look.minutes});
-    let turn = uuid::Uuid::new_v4().to_string();
+    let wrote = db
+        .operator_wrote(&look.repo)
+        .map_err(|_| Store::STATUS_ERROR)?;
+    if let Some(wrote) = wrote {
+        about["operatorWrote"] = json!(wrote);
+    }
+    let turn = turn(look.run);
     let steps = context::Steps(db, &turn);
     let work = desk.ask(Question {
         repo: &look.repo,
@@ -164,7 +258,8 @@ async fn look(db: &Store, look: &Look) -> Result<Option<String>, String> {
             }
             "read" => context::look(db, &look.repo, &input, &call.input, &secrets),
             "suggest" => suggestion(&call.input, &secrets).map(|text| {
-                found = Some(text);
+                let ways = call.input["runsIn"] == true;
+                found = Some(Found { text, ways });
                 "The operator sees this suggestion with the run.".into()
             }),
             other => Err(format!("There is no tool {other}.")),
@@ -234,7 +329,7 @@ mod tests {
     }
 
     #[test]
-    fn a_long_run_gets_one_look_until_its_step_changes() {
+    fn a_step_gets_one_look_by_itself() {
         let db = project();
         run(&db, 1, 1, LONG - 1);
         assert!(next(&db).is_none());
@@ -248,6 +343,7 @@ mod tests {
         // Nothing was found for this step, and it is the same.
         run(&db, 3, 1, 5000);
         assert!(next(&db).is_none());
+        // Also after it changed.
         let changed = FLOW.replace("Run them", "Run them in UTC");
         db.0.lock()
             .unwrap()
@@ -257,12 +353,59 @@ mod tests {
             )
             .unwrap();
         run(&db, 4, 2, 5000);
+        assert!(next(&db).is_none());
+        // A person can have any run looked at.
+        let ask = |run: i64| {
+            let sql = "INSERT INTO advice(run,step,digest,state) VALUES(?,'a','','Asked') ON CONFLICT(run) DO UPDATE SET state='Asked'";
+            db.0.lock().unwrap().execute(sql, [run]).unwrap();
+        };
+        for id in [1, 2, 4] {
+            ask(id);
+            let look = next(&db).unwrap();
+            assert_eq!(look.run, id);
+            db.end_look(&look, Ok(None)).unwrap();
+        }
+        assert!(next(&db).is_none());
+    }
+
+    #[test]
+    fn a_look_that_failed_or_was_cut_off_does_not_count() {
+        let db = project();
+        run(&db, 1, 1, LONG);
         let look = next(&db).unwrap();
-        assert_eq!(look.run, 4);
-        // A failure says nothing about the step.
         db.end_look(&look, Err(())).unwrap();
-        run(&db, 5, 2, 5000);
-        assert_eq!(next(&db).unwrap().run, 5);
+        run(&db, 2, 1, LONG);
+        assert_eq!(next(&db).unwrap().run, 2);
+        // MergeYard starts again.
+        db.0.lock().unwrap().execute_batch(TABLES).unwrap();
+        assert_eq!(next(&db).unwrap().run, 2);
+    }
+
+    #[test]
+    fn a_suggestion_about_where_jobs_run_is_done_once_that_changes() {
+        let db = project();
+        let choose = |choice: &str| {
+            let sql = "INSERT INTO project_ways(repo,choice) VALUES('a/b',?) ON CONFLICT(repo) DO UPDATE SET choice=excluded.choice";
+            db.0.lock().unwrap().execute(sql, [choice]).unwrap();
+        };
+        run(&db, 1, 1, LONG);
+        let look = next(&db).unwrap();
+        let found = |ways| {
+            let text = "Add python3\n\nWhy".into();
+            Ok(Some(Found { text, ways }))
+        };
+        db.end_look(&look, found(true)).unwrap();
+        assert_eq!(open(&db), ["advice-a 1"]);
+        choose("one");
+        assert!(open(&db).is_empty());
+        db.end_look(&look, found(true)).unwrap();
+        assert_eq!(open(&db), ["advice-a 1"]);
+        db.end_look(&look, found(false)).unwrap();
+        choose("two");
+        assert_eq!(open(&db), ["advice-a 1"]);
+        // Another look at this run that finds nothing settles it as well.
+        db.end_look(&look, Ok(None)).unwrap();
+        assert!(open(&db).is_empty());
     }
 
     #[test]
@@ -270,7 +413,8 @@ mod tests {
         let db = project();
         run(&db, 1, 1, LONG);
         let look = next(&db).unwrap();
-        db.end_look(&look, Ok(Some("Use UTC\n\nWhy".into())))
+        let text = "Use UTC\n\nWhy".into();
+        db.end_look(&look, Ok(Some(Found { text, ways: false })))
             .unwrap();
         assert_eq!(open(&db), ["advice-a 1"]);
         let save = |version: i64, flow: String| {

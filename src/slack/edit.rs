@@ -18,7 +18,7 @@ type Asked<T> = std::result::Result<T, String>;
 
 const ACTIVE: &str = "These settings are already in effect.";
 const OFFLINE: &str =
-    "Slack is not connected yet. Open Slack under Server and connect the app first.";
+    "Slack is not connected yet. Open Slack under Integrations and connect the app first.";
 const DEFAULT_TASK: &str = "Clarify the scope and acceptance criteria before defining the request.";
 
 #[derive(Clone, Default, Deserialize, Serialize)]
@@ -703,6 +703,27 @@ impl Removal {
         ));
         Ok(format!("slack:{}", self.channel))
     }
+}
+
+/// A workflow message names exactly one person or #channel. IDs never come
+/// from the model. An ambiguous directory match becomes an operator question.
+pub(crate) async fn message_recipient(wanted: &str) -> Result<Asked<notify::Recipient>> {
+    let channel = wanted.trim().starts_with('#');
+    if valid_id(wanted.trim().trim_start_matches(['#', '@']), "TUWCG")
+        || wanted.contains("<@")
+        || wanted.contains("<#")
+    {
+        return Ok(Err(
+            "Name the Slack person or #channel instead of supplying an ID.".into(),
+        ));
+    }
+    locate(|lists| Ok(lists.map(|lists| {
+        let items = if channel { &lists.channels } else { &lists.people };
+        one(items, wanted, || if channel {
+            format!("Slack lists no channel named {wanted}. Check the name; for a private channel, invite the bot first.")
+        } else { format!("Slack lists no person named “{wanted}”. Check the name.") })
+        .map(|item| notify::Recipient { team: lists.team.clone(), id: item.id.clone(), name: if channel { format!("#{}", item.name) } else { item.name.clone() } })
+    }))).await
 }
 
 /// Who gets the direct message of a Slack step for one GitHub author.

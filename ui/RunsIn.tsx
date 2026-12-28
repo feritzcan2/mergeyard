@@ -6,9 +6,9 @@ import { Dots } from "./Dots";
 import { AgentSignIn } from "./AgentSignIn";
 import { isOnline, waysOf, type Computer } from "./Computers";
 import { Field } from "./Field";
-import { OutsideHelp } from "./OutsideHelp";
+import { OutsideHelp, testPlan } from "./OutsideHelp";
 import { agentProviders, type AgentProvider } from "./model";
-import { SaveState, useSaving, type Send } from "./saving";
+import { SaveState, useSaving, type Saved, type Send } from "./saving";
 import { hasSign, WaySign } from "./WaySign";
 
 type Project = Snapshot["projects"][number];
@@ -24,6 +24,8 @@ export type Tried = {
   id?: string;
   /** Assistant suggested these settings. They count once they pass. */
   suggested?: object;
+  /** What Assistant could do on the computer about a failed test. */
+  remedy?: string;
   agents?: { id: AgentProvider; signedOut: boolean }[];
 };
 
@@ -51,6 +53,7 @@ export function RunsIn({
   send,
   assist,
   assistant,
+  suggestion,
 }: {
   project: Project;
   snapshot: Snapshot;
@@ -59,6 +62,8 @@ export function RunsIn({
   send: Send;
   assist: Assist;
   assistant?: AssistantState;
+  /** Takes the place where a suggestion for this page shows. */
+  suggestion?: (place: HTMLElement | null) => void;
 }) {
   const [saved, save] = useSaving(send);
   const [draft, setDraft] = useState<Choice>();
@@ -70,6 +75,23 @@ export function RunsIn({
   }, [p.choice]);
   const ways = waysOf(computer);
   const chosen = choiceOf(p);
+  // It takes a moment after the computer has connected.
+  if (!ways && !computer.way && isOnline(snapshot, computer.id))
+    return (
+      <div
+        className="ways waysLoading"
+        role="status"
+        aria-label={"Loading how " + computer.name + " can run jobs"}
+      >
+        {[0, 1].map((n) => (
+          <div className="wayCard" key={n}>
+            <i />
+            <b />
+            <span />
+          </div>
+        ))}
+      </div>
+    );
   // An earlier program has no choice, and it says nothing about it.
   if (!ways?.length || (ways.length === 1 && !ways[0].fields.length && !chosen))
     return null;
@@ -90,7 +112,14 @@ export function RunsIn({
   const ready = chosen?.way === shown.way;
   const offers = !!way?.fields.length;
   const helped = offers && (helper ?? !ready);
+  const fields = (helped ? [] : (way?.fields ?? [])).filter(
+    (f) => !f.when || shown.settings[f.when] === "on",
+  );
   const suggested = !!tried?.suggested;
+  const curable = !!testPlan(p, computer);
+  const outside = (
+    <OutsideHelp project={p} computer={computer} busy={busy} send={send} />
+  );
   const closed = tried?.agents?.filter((a) => a.signedOut) ?? [];
   return (
     <>
@@ -138,6 +167,12 @@ export function RunsIn({
           })}
         </div>
         <SaveState saved={saved} />
+        {suggestion && (
+          <section className="waySuggestion" aria-label="Suggestion">
+            <h4>Assistant suggests new settings</h4>
+            <div ref={suggestion} />
+          </section>
+        )}
         {!way && (
           <p className="bad">
             {computer.name} cannot run jobs in the way that this project chose.
@@ -149,14 +184,7 @@ export function RunsIn({
             {way.problem} Work waits until then.
           </p>
         )}
-        {!changed && (
-          <OutsideHelp
-            project={p}
-            computer={computer}
-            busy={busy}
-            send={send}
-          />
-        )}
+        {!changed && !curable && outside}
         {way && offers && (
           <div
             className="waySetup"
@@ -186,10 +214,14 @@ export function RunsIn({
             <p>
               Assistant looks at the project and finds out what its build and
               tests need. Then it suggests{" "}
-              {way.fields.map((f) => f.name).join(", ")}. You approve the
-              suggestion, and MergeYard tests it before any job uses it.
+              {way.fields
+                .filter((f) => !f.when)
+                .map((f) => f.name)
+                .join(", ")}
+              . You approve the suggestion, and MergeYard tests it before any
+              job uses it.
             </p>
-            {assistant ? (
+            {suggestion ? null : assistant ? (
               <div className="wayState">
                 <p role="status">
                   {assistant === "working" ? (
@@ -228,7 +260,7 @@ export function RunsIn({
             )}
           </div>
         )}
-        {(helped ? [] : (way?.fields ?? [])).map((f) =>
+        {fields.map((f) =>
           f.kind === "switch" ? (
             <div className="wayField" key={f.id}>
               <label className="check">
@@ -241,6 +273,18 @@ export function RunsIn({
                 {f.name}
               </label>
               {f.about && <p>{f.about}</p>}
+              {f.clear &&
+                ready &&
+                chosen.settings[f.id] === "on" &&
+                shown.settings[f.id] === "on" && (
+                  <Clear
+                    label={f.clear}
+                    question={`${f.clear}? This is for ${p.repo} on ${computer.name}.`}
+                    body={{ repo: p.repo, field: f.id }}
+                    disabled={busy || !online}
+                    send={send}
+                  />
+                )}
             </div>
           ) : (
             <div className="wayField" key={f.id}>
@@ -266,7 +310,8 @@ export function RunsIn({
           </button>
         )}
       </form>
-      {!changed && ways.some((w) => w.outside && w.id !== now.way) && (
+      {/* It saves by itself, so other unsaved settings do not concern it. */}
+      {ways.some((w) => w.outside && w.id !== shown.way) && (
         <div className="wayField">
           <label className="check">
             <input
@@ -298,14 +343,20 @@ export function RunsIn({
               className={tried.state === "failed" ? "bad" : undefined}
               role="status"
             >
-              {running
-                ? `Testing: ${tried.detail}…`
-                : tried.state === "failed"
-                  ? failedTest(tried)
-                  : `The test passed. ${tried.detail}`}
+              {running ? (
+                `Testing: ${tried.detail}…`
+              ) : tried.state === "failed" ? (
+                failedTest(tried)
+              ) : (
+                <>
+                  <strong className="passed">The test passed.</strong>{" "}
+                  {tried.detail}
+                </>
+              )}
             </p>
           )}
-          {tried?.state === "failed" && (
+          {curable && outside}
+          {tried?.state === "failed" && !curable && (
             <button
               type="button"
               className="primary"
@@ -353,6 +404,46 @@ export function RunsIn({
         </div>
       )}
     </>
+  );
+}
+
+/** Deletes what a switch keeps between jobs, and says what became of it. */
+function Clear({
+  label,
+  question,
+  body,
+  disabled,
+  send,
+}: {
+  label: string;
+  question: string;
+  body: object;
+  disabled: boolean;
+  send: Send;
+}) {
+  const [said, setSaid] = useState<Saved>();
+  const fail = (text: string) => setSaid({ ok: false, text });
+  return (
+    <div className="wayClear">
+      <button
+        type="button"
+        disabled={disabled}
+        onClick={() => {
+          if (!confirm(question)) return;
+          setSaid(undefined);
+          void send(
+            "projects/way/clear",
+            body,
+            ({ text }) => setSaid({ ok: true, text }),
+            fail,
+            fail,
+          );
+        }}
+      >
+        {label}
+      </button>
+      <SaveState saved={said} />
+    </div>
   );
 }
 

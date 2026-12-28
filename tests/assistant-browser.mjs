@@ -1861,3 +1861,75 @@ test("Assistant uses the browser zone and shared steps belong to their own sched
   await btn("Start again").click();
   await btn("Start again").waitFor({ state: "hidden" });
 });
+
+test("a suggestion for how jobs run shows on Runtime and in the sidebar, and works there", async (t) => {
+  const repo = "org/ledger";
+  const ask = "Set up containers";
+  const image = {
+    id: "image",
+    name: "Image",
+    about: "",
+    kind: "text",
+    example: "",
+  };
+  const ways = [
+    {
+      id: "folder",
+      name: "Folder",
+      title: "Directly on the computer",
+      fields: [],
+    },
+    { id: "box", name: "Container", title: "Containers", fields: [image] },
+  ];
+  const tries = [];
+  const api = await start(t, "runtime?project=org%2Fledger", async (a) => {
+    await a.call("projects", { repo });
+    a.computer.check = () => ({
+      code: 0,
+      out: "{}",
+      agents: [{ id: "claude", version: "1" }],
+      ways,
+    });
+    a.computer.try = ({ choice }) => {
+      tries.push(choice);
+      return { code: 0, out: "Fine", agents: [] };
+    };
+    a.computer.disconnect();
+  });
+  const { page, panel, suggest, send, btn } = api;
+  await page.getByText("Containers", { exact: true }).waitFor();
+  const choice = { way: "box", settings: { image: "debian:13" } };
+  suggest(ask, {
+    kind: "project",
+    operation: { type: "runsIn", ...choice },
+  });
+  await send(ask);
+  const nav = page.getByRole("navigation", { name: "Project" });
+  const entry = nav.getByRole("button", { name: /^Runtime/ });
+  const badge = entry.getByText("Suggestion");
+  const card = page.getByRole("region", { name: "Suggestion" });
+  await badge.waitFor();
+  await card.getByText("debian:13").waitFor();
+  if (process.env.SHOTS)
+    await page.screenshot({ path: process.env.SHOTS + "/suggestion.png" });
+
+  // The mark leads there from another page, also after the page has reloaded.
+  await nav.getByRole("button", { name: /^Runs/ }).click();
+  await page.reload();
+  await badge.waitFor();
+  assert.equal(await card.count(), 0);
+  await entry.click();
+  await card.getByRole("button", { name: "Discard" }).click();
+  await card.waitFor({ state: "detached" });
+  await badge.waitFor({ state: "detached" });
+  assert.equal(await panel.locator(".paPlan").count(), 0);
+  assert.deepEqual(tries, []);
+
+  await send(ask);
+  await card.getByRole("button", { name: "Test and use" }).click();
+  await page.getByText("The test passed. Fine").waitFor();
+  assert.deepEqual(tries, [choice]);
+  assert.equal(await card.count(), 0);
+  assert.equal(await badge.count(), 0);
+  assert.equal(await btn("Test and use").count(), 0);
+});

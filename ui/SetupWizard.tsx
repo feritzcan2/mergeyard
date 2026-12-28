@@ -432,7 +432,7 @@ function Repositories({
       {connected && state === "ready" && failed.length > 0 && (
         <p>
           GitHub did not list the repositories of {failed.join(", ")}. Check it
-          under Server → GitHub.
+          under Integrations → GitHub.
         </p>
       )}
       {connected && state === "failed" && (

@@ -1,4 +1,5 @@
 import { repairsOf } from "./RepairTalk";
+import { looksOf } from "./LookTalk";
 import type { Labels } from "./steps";
 import {
   glance,
@@ -33,6 +34,7 @@ import { WorkflowDraft } from "./WorkflowDraft";
 import {
   ProjectAssistant,
   WORKSPACE,
+  setsRuntime,
   type AssistantPlan,
   type Selection,
 } from "./ProjectAssistant";
@@ -49,7 +51,7 @@ import {
   rememberProject,
 } from "./ProjectSwitcher";
 import { Brand, Sidebar, Toolbar, Empty, type Update } from "./Shell";
-import { OutsideHelp } from "./OutsideHelp";
+import { OutsideHelp, testPlan } from "./OutsideHelp";
 import { feedsNeeding } from "./Feeds";
 import { followDefault, providerOf, type AgentProvider } from "./model";
 import { AgentSignIn } from "./AgentSignIn";
@@ -162,6 +164,8 @@ export type Run = BoundStep & {
   } | null;
   /** What Assistant suggests after a long run. Only for administrators. */
   advice?: string | null;
+  /** How far that look is. Without one nobody looked. */
+  looked?: "Asked" | "Looking" | "Looked" | "Failed" | "Skipped" | null;
   sha: string | null;
 };
 type Device = {
@@ -392,6 +396,7 @@ function Workspace({
   const followed = useRef(WORKSPACE);
   const [proposal, setProposal] = useState<AssistantPlan>();
   const [assistantWorks, setAssistantWorks] = useState(false);
+  const [runtimePlace, setRuntimePlace] = useState<HTMLElement | null>(null);
   const [compare, setCompare] = useState(false);
   const [origin, setOrigin] = useState<Origin>();
   // The place on that page, to continue there afterwards.
@@ -856,6 +861,16 @@ function Workspace({
   const talking = alone && !!workflowProject && !draft;
   // The line to write in is on every page, once there is more than the setup.
   const docked = page === 4 || !alone;
+  // Assistant suggests how the jobs of the open project run, or asks to repair
+  // the computer for that.
+  const runtimePlan =
+    !!openProject &&
+    assistantRepo === openProject.repo &&
+    !assistantWorks &&
+    setsRuntime(proposal);
+  const runtimeWaits =
+    runtimePlan ||
+    !!testPlan(openProject, computerOf(snapshot, openProject?.computer));
   function leaveSetup() {
     enter(true);
     setDiscuss(false);
@@ -1088,7 +1103,27 @@ function Workspace({
     openRequest,
     admin,
     listed,
-    full: runs.length >= listed,
+    full:
+      runs.filter((r) => r.source?.kind !== "schedule").length >= listed ||
+      [
+        ...new Set(
+          runs
+            .filter((r) => r.source?.kind === "schedule")
+            .map((r) => r.repo + ":" + r.source!.triggerId),
+        ),
+      ].some(
+        (key) =>
+          new Set(
+            runs
+              .filter(
+                (r) =>
+                  r.source?.kind === "schedule" &&
+                  r.repo + ":" + r.source.triggerId === key,
+              )
+              .map((r) => r.number),
+          ).size >=
+          listed / 40,
+      ),
   };
   function chooseProject(repo: string) {
     if (page === 4 && repo) return showFlow(repo);
@@ -1156,13 +1191,23 @@ function Workspace({
         <Sidebar
           pages={titles}
           shows={(n) =>
-            admin ? ![6, 12].includes(n) || !!projects.length : n < 2
+            !admin
+              ? n < 2
+              : n === 10
+                ? // Runtime leads to a single one.
+                  snapshot.computers?.length !== 1 || !projects.length
+                : ![6, 12].includes(n) || !!projects.length
           }
           page={page}
           go={go}
           icon={(i) => <Icon n={i >= 3 ? i + 3 : i} />}
-          counts={{ 1: needed, 12: admin ? feedsNeeding(openProject) : 0 }}
-          needs={{ 12: "Needs token" }}
+          counts={{
+            1: needed,
+            12: admin ? feedsNeeding(openProject) || (runtimeWaits ? 1 : 0) : 0,
+          }}
+          needs={{
+            12: feedsNeeding(openProject) ? "Needs token" : "Suggestion",
+          }}
           work={[
             [
               list.filter((r) => live.includes(r.state)).length +
@@ -1189,6 +1234,9 @@ function Workspace({
           connected={connected}
           build={snapshot.server?.build}
           update={snapshot.server?.update}
+          install={
+            admin ? (build) => send("update", { build }, () => {}) : undefined
+          }
           signOut={() => send("logout", {}, signOut)}
         />
       )}
@@ -1443,6 +1491,7 @@ function Workspace({
                     ? "suggests"
                     : undefined
             }
+            suggestion={runtimePlan ? setRuntimePlace : undefined}
             assist={(message) => {
               setAssistantTarget(openProject.repo);
               setDiscuss(true);
@@ -1935,6 +1984,15 @@ function Workspace({
             runs,
             assistantRepo === WORKSPACE ? undefined : assistantRepo,
           )}
+          looks={looksOf(
+            runs,
+            waiting.problems,
+            assistantRepo === WORKSPACE ? undefined : assistantRepo,
+          )}
+          runs={runs}
+          dismiss={({ repo, code, since }) =>
+            void send("problems/dismiss", { repo, code, since }, () => {})
+          }
           busy={busy}
           stopOutside={(run) =>
             void send("runs/" + run.id + "/outside/stop", {}, () => {})
@@ -1948,6 +2006,11 @@ function Workspace({
               failed,
             )
           }
+          runtime={runtimePlan ? runtimePlace : undefined}
+          curable={(() => {
+            const p = projects.find((p) => p.repo === assistantRepo);
+            return !!testPlan(p, computerOf(snapshot, p?.computer));
+          })()}
           outside={(() => {
             const p = projects.find((p) => p.repo === assistantRepo);
             return (

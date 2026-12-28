@@ -53,6 +53,8 @@ The download is for x86_64 processors. For ARM, [build the package](docs/develop
 
 MergeYard is then in the applications menu. It opens in your browser and signs you in, and so does `mergeyard open`. Jobs run on this computer, and the service starts when you sign in to it. A machine without a desktop needs `--server` or `--computer`. Each [release](https://github.com/feritzcan2/mergeyard/releases) lists the SHA-256 digest of its archive in `SHA256SUMS`.
 
+To run jobs in containers, the computer that runs them needs Docker. `./install.sh` offers to set it up on a new installation, and `./install.sh --docker` does it later. Only this part uses `sudo`. [More about Docker on Linux](docs/computers.md#docker-on-linux)
+
 To update, run `./install.sh` from the new archive. It keeps your data, never interrupts work, and says what to do if MergeYard is still running. [More about updates](docs/server.md#update)
 
 ## Your first project
@@ -61,7 +63,7 @@ To update, run `./install.sh` from the new archive. It keeps your data, never in
 2. The agent looks at the code and the open pull requests. Then it asks a question or two and draws a workflow with you.
 3. Choose **Save workflow** when the map fits. The rest of the app opens, and automation starts with this first workflow. In the project's **Settings → Automation**, turn **Workflow** off if you want to try the workflow before it reacts to every commit.
 4. Test the review on an open pull request, which MergeYard then offers. A test publishes nothing.
-5. Under **Server → GitHub**, connect a [GitHub App or a token](docs/github.md) that may write, so that agents can push and post reviews.
+5. Under **Integrations → GitHub**, connect a [GitHub App or a token](docs/github.md) that may write, so that agents can push and post reviews.
 6. The first result of each step waits for you under **Needs attention**.
 
 ## Documentation

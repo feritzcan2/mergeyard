@@ -537,7 +537,7 @@ test("Workflow — the steps behind an approved request are proposed, drawn and 
   await button("Start work").click();
   await until((s) => s.runs.some((r) => r.state === "Blocked"));
   await page.goto(api.origin + "/#/requests");
-  const run = page.getByRole("link", { name: /Export invoices.*Write code/ });
+  const run = page.getByRole("link", { name: /Write code.*Export invoices/ });
   await run.waitFor();
   await page.screenshot({ path: "target/slack-work-started.png" });
   await run.click();

@@ -57,6 +57,23 @@ pub(super) async fn run(here: &Here, op: Op, line: Line<'_>) -> Result<Reply, St
             let job = folder(here, &key)?;
             let opened = async {
                 create(&job, &values)?;
+                if let Some(kept) = &here.kept {
+                    // Taking the index invalidates this folder until a completed Close.
+                    match fs::remove_file(kept.join("index.used")) {
+                        Ok(()) => {}
+                        Err(e) if e.kind() == io::ErrorKind::NotFound => {}
+                        Err(e) => return Err(e.to_string()),
+                    }
+                    match fs::rename(kept.join("index"), kept.join("index.used")) {
+                        Ok(()) => {}
+                        Err(e) if e.kind() == io::ErrorKind::NotFound => {}
+                        Err(e) => return Err(e.to_string()),
+                    }
+                    fs::remove_dir(job.join("source")).map_err(|e| e.to_string())?;
+                    std::os::unix::fs::symlink(kept.join("source"), job.join("source"))
+                        .map_err(|e| e.to_string())?;
+                    agents::forget(&job, agents::history(&job).await).await;
+                }
                 open(here, &job, &repo, &commit, branch.as_deref(), pass).await
             };
             match opened.await {
@@ -78,16 +95,19 @@ pub(super) async fn run(here: &Here, op: Op, line: Line<'_>) -> Result<Reply, St
             agents::run(here, &folder(here, &key)?, &agent, turn, line).await
         }
         Op::Claude { key, turn } => agents::raw(here, &folder(here, &key)?, turn, line).await,
-        Op::Look { .. } => Ok(Reply::default()),
+        Op::Look { .. } | Op::Clear { .. } => Ok(Reply::default()),
         // All jobs here share the environment of the user.
         Op::Refresh { .. } => {
             refresh().await;
             Ok(Reply::default())
         }
-        Op::Close { key } => {
+        Op::Close { key, completed } => {
             let job = folder(here, &key)?;
             group::settled().await;
             agents::forget(&job, agents::history(&job).await).await;
+            if completed && let Some(kept) = &here.kept {
+                let _ = clone::keep(&job, kept).await;
+            }
             tokio::task::spawn_blocking(move || remove(&job))
                 .await
                 .map_err(|_| "Cleanup stopped")??;
@@ -241,6 +261,15 @@ async fn terminal() -> Vec<(String, String)> {
     keep_out(&mut values);
     values
 }
+/// Runs it without the terminal that MergeYard may have been started from. An
+/// interactive shell takes hold of its terminal, and the system stops it there
+/// for good if it is in the background.
+fn without_terminal(command: &mut Command) {
+    // SAFETY: setsid is a plain system call, which is allowed after a fork.
+    unsafe {
+        command.pre_exec(|| Ok(rustix::process::setsid().map(drop)?));
+    }
+}
 async fn shell_values() -> Option<Vec<(String, String)>> {
     const MARK: &str = "__mergeyard_environment__";
     let shell = env::var("SHELL").unwrap_or_else(|_| "/bin/sh".into());
@@ -249,8 +278,8 @@ async fn shell_values() -> Option<Vec<(String, String)>> {
         .args(["-lic", &format!("printf %s {MARK}; /usr/bin/env -0")])
         .stdin(Stdio::null())
         .stderr(Stdio::null())
-        .process_group(0)
         .kill_on_drop(true);
+    without_terminal(&mut command);
     let found = tokio::time::timeout(Duration::from_secs(15), command.output()).await;
     let text = match found {
         Ok(Ok(out)) => String::from_utf8_lossy(&out.stdout).into_owned(),
@@ -370,7 +399,7 @@ pub(super) fn way() -> Way {
     Way {
         id: ID.into(),
         name: "Local folder".into(),
-        title: "This computer".into(),
+        title: "Directly on the computer".into(),
         about: "Jobs run with the account of this computer's user. They have its tools, files and network.".into(),
         outside: true,
         ..Way::default()
@@ -638,7 +667,7 @@ async fn shell(job: &Path, script: &str, seconds: u64, line: Line<'_>) -> Result
 
 #[cfg(test)]
 mod tests {
-    use super::{feed, give};
+    use super::{feed, give, without_terminal};
     use std::time::Duration;
     use tokio::{process::Command, sync::mpsc};
 
@@ -646,6 +675,15 @@ mod tests {
         let mut command = Command::new("/bin/bash");
         command.args(["-c", script]);
         command
+    }
+
+    #[tokio::test]
+    async fn the_login_shell_has_a_session_of_its_own() {
+        let mut run = shell("sleep 20");
+        without_terminal(run.kill_on_drop(true));
+        let child = run.spawn().unwrap();
+        let id = rustix::process::Pid::from_raw(child.id().unwrap() as i32);
+        assert_eq!(rustix::process::getsid(id).ok(), id);
     }
 
     #[tokio::test]
@@ -724,5 +762,55 @@ mod tests {
             assert!(give(&job, name, "").is_err(), "{name}");
         }
         std::fs::remove_dir_all(job).unwrap();
+    }
+
+    #[tokio::test]
+    async fn a_failed_keep_still_removes_the_job_folder() {
+        use super::{Here, Op, clone, folder, fs, private, run};
+        let root = std::env::temp_dir().join(format!("mergeyard-close-{}", uuid::Uuid::new_v4()));
+        let kept = root.join("kept");
+        let source = kept.join("source");
+        let here = Here {
+            base: root.clone(),
+            jobs: root.join("jobs"),
+            kept: Some(kept.clone()),
+            server: String::new(),
+            name: "test".into(),
+            limits: Default::default(),
+        };
+        let job = folder(&here, "one").unwrap();
+        private(&job).unwrap();
+        private(&source).unwrap();
+        std::os::unix::fs::symlink(&source, job.join("source")).unwrap();
+        fs::write(source.join("file"), "source").unwrap();
+        for args in [&["init", "-q", "--template="][..], &["add", "file"][..]] {
+            assert!(
+                std::process::Command::new("git")
+                    .args(["-c", "core.hooksPath=/dev/null"])
+                    .arg("-C")
+                    .arg(&source)
+                    .args(args)
+                    .status()
+                    .unwrap()
+                    .success()
+            );
+        }
+        // Make writing the index fail without filling the disk.
+        private(&kept.join("index.new")).unwrap();
+        assert!(clone::keep(&job, &kept).await.is_err());
+        let closed = run(
+            &here,
+            Op::Close {
+                key: "one".into(),
+                completed: true,
+            },
+            &mut |_| Ok(()),
+        )
+        .await;
+        assert_eq!(closed.unwrap().code, 0);
+        assert!(!job.exists());
+        assert!(!kept.join("index").exists());
+        assert_eq!(fs::read_to_string(source.join("file")).unwrap(), "source");
+        fs::remove_dir_all(root).unwrap();
     }
 }

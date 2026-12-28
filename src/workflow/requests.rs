@@ -169,9 +169,9 @@ impl Flow {
         let mut start: Option<&Step> = None;
         let path = self.reachable([entry], None);
         for step in self.steps.iter().filter(|s| path.contains(s.id.as_str())) {
-            if !slack && step.kind == StepKind::Notify {
+            if !slack && step.kind == StepKind::Notify && step.recipient.is_none() {
                 return Err(Problem::invalid(format!(
-                    "“{}” needs a Slack thread or a pull request author. Remove it from the issue or schedule path.",
+                    "“{}” needs a recipient on an issue or schedule path. Choose one Slack person or #channel.",
                     step.name
                 )));
             }
@@ -500,7 +500,7 @@ pub(crate) async fn commit(repo: &str, branch: Option<String>) -> Result<(String
 async fn pin(repo: &str, branch: Option<String>) -> Result<(String, String, bool), String> {
     find(repo, branch).await.map_err(|missing| match missing {
         Missing::Client => "MergeYard cannot start a GitHub client. Restart it.".into(),
-        Missing::Repository => format!("MergeYard cannot read {repo} on GitHub. Give it access to this repository under Server → GitHub."),
+        Missing::Repository => format!("MergeYard cannot read {repo} on GitHub. Give it access to this repository under Integrations → GitHub."),
         Missing::Branch { name, default } => format!("GitHub did not show the branch “{name}”. The default branch is “{default}”. Ask Assistant to change where the work starts."),
     })
 }

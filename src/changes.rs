@@ -326,6 +326,13 @@ impl Pending {
     pub(crate) fn belongs(&self, id: &str, scope: &Scope, now: Instant) -> bool {
         self.id == id && self.current(scope, now)
     }
+    /// Whether this is still the suggestion that a conversation talks about,
+    /// whatever became of the settings.
+    pub(crate) fn pending(&self, id: &str, scope: &Scope, now: Instant) -> bool {
+        self.id == id
+            && self.expires > now
+            && (self.scope.as_ref()).is_some_and(|old| scope.same_conversation(old))
+    }
     /// Whether the next approval saves a workflow.
     pub(crate) fn saves_workflow(&self) -> bool {
         (self.plan.groups.front()).is_some_and(|group| {

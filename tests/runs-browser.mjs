@@ -12,6 +12,7 @@ const graph = {
       id: "review",
       type: "read",
       name: "Review",
+      identity: { name: "Software engineer" },
       instructions: "Look",
       yes: "ask",
       no: "ask",
@@ -60,7 +61,7 @@ async function setup(t, github) {
 }
 
 test("Runs — one row for each pull request, with what waits for an answer above", async (t) => {
-  const { origin, page } = await setup(t);
+  const { origin, page, sql } = await setup(t);
   await page.goto(origin + "/#/runs");
   const waiting = page.getByRole("region", { name: "Waiting for your answer" });
   const row = waiting.locator(".runRow");
@@ -84,7 +85,23 @@ test("Runs — one row for each pull request, with what waits for an answer abov
     ),
     ["311", "312", "301", "302"],
   );
+  assert.deepEqual(await steps.locator(".runTitle").allInnerTexts(), [
+    "Review",
+    "Merge it?",
+    "Review",
+    "Merge it?",
+  ]);
   await page.screenshot({ path: "target/runs.png" });
+
+  // A line names its step, also after the workflow was saved again.
+  const retry = page.locator(".runRow", { hasText: "Retry uploads" });
+  assert.equal(await retry.locator(".runWho").innerText(), "Review");
+  sql(
+    `INSERT INTO workflows SELECT repo,2,body FROM workflows WHERE repo='org/one'`,
+  );
+  await page.reload();
+  await retry.waitFor();
+  assert.equal(await retry.locator(".runWho").innerText(), "Review");
 
   // The search finds a step, a run and a title; the status narrows it.
   const search = page.getByLabel("Search runs");

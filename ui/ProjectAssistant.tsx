@@ -1,5 +1,7 @@
 import type { Run } from "./app";
 import { RepairState, RepairTalk, type Provide } from "./RepairTalk";
+import { LookState, LookTalk, type Look } from "./LookTalk";
+import type { Problem } from "./Problems";
 import { Steps, useEntries } from "./Activity";
 import { Dots } from "./Dots";
 import { failedTest, type Tried } from "./RunsIn";
@@ -12,6 +14,7 @@ import {
   useState,
   type ReactNode,
 } from "react";
+import { createPortal } from "react-dom";
 import "./project-assistant.css";
 import { slackLabel } from "./AssistantSummary";
 import { WorkflowNotes } from "./WorkflowNotes";
@@ -110,6 +113,14 @@ function summary(plan: AssistantPlan) {
   return count > 1 ? count + " changes" : describe(plan);
 }
 
+/** Whether it changes how the jobs of the project run. */
+export const setsRuntime = (plan?: AssistantPlan) =>
+  !!plan &&
+  approvalOf(plan).some(
+    ({ change }) =>
+      change.kind === "project" && change.operation.type === "runsIn",
+  );
+
 type Content = (item: ChangeDetail, together: ChangeDetail[]) => ReactNode;
 
 /** The button says what it does when it starts, stops or removes something. */
@@ -165,11 +176,14 @@ function PlanSummary({
   plan,
   content,
   onMap,
+  whole,
 }: {
   plan: AssistantPlan;
   content: Content;
   /** The map of its workflow is beside it. */
   onMap: boolean;
+  /** Shows the details at once. */
+  whole?: boolean;
 }) {
   const [group, ...later] = plan.groups ?? [];
   const alone = !!group?.reason;
@@ -236,7 +250,7 @@ function PlanSummary({
         </ul>
       )}
       {others.length > 0 && (
-        <details className="paDetails">
+        <details className="paDetails" open={whole}>
           <summary>Details</summary>
           {others.map((item, index) => (
             <section key={index}>
@@ -331,10 +345,15 @@ export function ProjectAssistant({
   leave,
   help,
   outside,
+  curable,
+  runtime,
   name,
   model,
   tried,
   repairs,
+  looks,
+  runs,
+  dismiss,
   busy,
   provide,
   stopOutside,
@@ -342,6 +361,11 @@ export function ProjectAssistant({
   repo: string;
   /** The runs that Assistant repairs or has a question about. */
   repairs: Run[];
+  /** The long runs that Assistant looks at or has a suggestion about. */
+  looks: Look[];
+  runs: Run[];
+  /** Takes a suggestion off the list. */
+  dismiss: (problem: Problem) => void;
   busy: boolean;
   /** Ends the work of Assistant outside of where a job runs. */
   stopOutside: (run: Run) => void;
@@ -359,6 +383,10 @@ export function ProjectAssistant({
   help?: ReactNode;
   /** What Assistant asks to do on the computer while no job can start. */
   outside?: ReactNode;
+  /** That is about the failed test of suggested settings. */
+  curable?: boolean;
+  /** The place on the project's Runtime for a plan that is about it. */
+  runtime?: Element | null;
   /** What people call the project. */
   name: string;
   /** Shows and changes what the messages run with. */
@@ -466,9 +494,15 @@ export function ProjectAssistant({
     return () => works(false);
   }, [atWork, works]);
   const asks = repairs.filter((r) => r.ask);
-  // A question that arrives now opens the conversation, once. Whoever writes
+  const looking = looks.some((l) => !l.suggestion);
+  const moves = atWork || looking;
+  const suggested = looks.filter((l) => l.suggestion);
+  // A question or a suggestion that arrives now opens the conversation, once. Whoever writes
   // something elsewhere is not interrupted.
-  const asksNow = asks.map((r) => r.id).join(" ");
+  const asksNow = [
+    ...asks.map((r) => r.id),
+    ...suggested.map((l) => "look-" + l.run),
+  ].join(" ");
   const known = useRef(asksNow);
   useEffect(() => {
     const before = known.current.split(" ");
@@ -643,7 +677,7 @@ export function ProjectAssistant({
     setText((draft) => draft || message.current);
   }
   /** Sends a message, or lets the agent begin without one. */
-  async function send(sending = text.trim(), begin = false) {
+  async function send(sending = text.trim(), begin = false, about?: number) {
     if (!sending !== begin || restoring || unknown || pending || reviewing)
       return;
     request.current?.abort();
@@ -671,22 +705,24 @@ export function ProjectAssistant({
         body: JSON.stringify({
           message: sending,
           zone: Intl.DateTimeFormat().resolvedOptions().timeZone,
-          start: begin ? navigator.language || "en" : undefined,
+          start: begin || undefined,
           turn: turn.current,
           thread,
           prior: plan?.id,
           focus:
-            focus && "step" in focus
+            !about && focus && "step" in focus
               ? { step: focus.step, version: focus.version }
               : undefined,
           run:
-            focus && "run" in focus
+            about ??
+            (focus && "run" in focus
               ? focus.run
               : focus && "problem" in focus
                 ? (focus.of ?? undefined)
-                : undefined,
-          problem: focus && "problem" in focus ? focus.problem : undefined,
-          agent: focus && "agent" in focus ? focus.agent : undefined,
+                : undefined),
+          problem:
+            !about && focus && "problem" in focus ? focus.problem : undefined,
+          agent: !about && focus && "agent" in focus ? focus.agent : undefined,
         }),
         signal: controller.signal,
       });
@@ -913,18 +949,74 @@ export function ProjectAssistant({
     !restoring && (
       <div className="paOffers" role="group" aria-label="Failed test">
         <p role="alert">{failedTest(tried)}</p>
-        <button
-          disabled={reviewing || unknown}
-          onClick={() =>
-            void send(
-              "The suggested settings for how jobs run failed their test. Find the cause and solve it.",
-            )
-          }
-        >
-          Let Assistant solve it
-        </button>
+        {curable ? (
+          outside
+        ) : (
+          <button
+            disabled={reviewing || unknown}
+            onClick={() =>
+              void send(
+                "The suggested settings for how jobs run failed their test. Find the cause and solve it.",
+              )
+            }
+          >
+            Let Assistant solve it
+          </button>
+        )}
       </div>
     )
+  );
+  const decide = (plan: AssistantPlan, whole = false) => (
+    <div
+      className="paPlan"
+      role="group"
+      aria-label={whole ? "Suggested settings" : "Proposed plan"}
+    >
+      <div className="paWhat">
+        {begins && (
+          <p className="paReady">
+            <b>Your workflow is ready.</b> Look through it on the map and save
+            it to start.
+          </p>
+        )}
+        <PlanSummary
+          key={plan.id}
+          plan={plan}
+          content={content}
+          onMap={onWorkflow}
+          whole={whole}
+        />
+      </div>
+      <div className="paDecide">
+        {(!onMap || onWorkflow) && (
+          <button
+            className="primary"
+            disabled={reviewing}
+            // What follows takes the place of this button, so the second
+            // click of a double click lands on it.
+            onClick={(e) => {
+              if (e.detail < 2) save(plan);
+            }}
+          >
+            {action(plan)}
+          </button>
+        )}
+        {draft && (open || !onWorkflow) && (
+          <button
+            className={onMap && !onWorkflow ? "primary" : undefined}
+            disabled={reviewing}
+            onClick={() => showDraft(true)}
+          >
+            {onWorkflow ? "View draft" : "Show on Workflow"}
+          </button>
+        )}
+        <button disabled={reviewing} onClick={() => reset(false)}>
+          {approvalOf(plan).length > 1 || (plan.groups?.length ?? 0) > 1
+            ? "Discard plan"
+            : "Discard"}
+        </button>
+      </div>
+    </div>
   );
   return (
     <section
@@ -1073,6 +1165,7 @@ export function ProjectAssistant({
           )}
           {!lines.length &&
             !repairs.length &&
+            !looks.length &&
             !opening &&
             (!begins || (began && !error)) && (
               <p className="paHint">
@@ -1106,7 +1199,24 @@ export function ProjectAssistant({
             stop={stopOutside}
             done={(text) => setLines((all) => [...all, { from: "note", text }])}
           />
-          {outside}
+          <LookTalk
+            looks={looks}
+            runs={runs}
+            busy={busy || pending || reviewing || restoring || unknown}
+            prepare={(look) =>
+              void send(
+                "Prepare the change that you suggested for run #" +
+                  look.run +
+                  ".",
+                false,
+                look.run,
+              )
+            }
+            dismiss={dismiss}
+            proceed={space ? choose : undefined}
+            done={(text) => setLines((all) => [...all, { from: "note", text }])}
+          />
+          {!(curable && test) && outside}
           {pending && steps.length > 0 && (
             <div
               className="paSteps"
@@ -1167,60 +1277,27 @@ export function ProjectAssistant({
           )}
         </div>
       </div>
-      {!open && (working || trouble || test || repairs.length > 0) && (
-        <div className="paState">
-          <RepairState runs={repairs} show={show} />
-          {working}
-          {test}
-          {trouble}
-        </div>
-      )}
+      {!open &&
+        (working ||
+          trouble ||
+          test ||
+          repairs.length > 0 ||
+          looks.length > 0) && (
+          <div className="paState">
+            <RepairState runs={repairs} show={show} />
+            <LookState looks={looks} show={show} />
+            {working}
+            {test}
+            {trouble}
+          </div>
+        )}
       {plan && !pending && !restoring && (
-        <div className="paPlan" role="group" aria-label="Proposed plan">
-          <div className="paWhat">
-            {begins && (
-              <p className="paReady">
-                <b>Your workflow is ready.</b> Look through it on the map and
-                save it to start.
-              </p>
-            )}
-            <PlanSummary
-              key={plan.id}
-              plan={plan}
-              content={content}
-              onMap={onWorkflow}
-            />
-          </div>
-          <div className="paDecide">
-            {(!onMap || onWorkflow) && (
-              <button
-                className="primary"
-                disabled={reviewing}
-                // What follows takes the place of this button, so the second
-                // click of a double click lands on it.
-                onClick={(e) => {
-                  if (e.detail < 2) save(plan);
-                }}
-              >
-                {action(plan)}
-              </button>
-            )}
-            {draft && (open || !onWorkflow) && (
-              <button
-                className={onMap && !onWorkflow ? "primary" : undefined}
-                disabled={reviewing}
-                onClick={() => showDraft(true)}
-              >
-                {onWorkflow ? "View draft" : "Show on Workflow"}
-              </button>
-            )}
-            <button disabled={reviewing} onClick={() => reset(false)}>
-              {approvalOf(plan).length > 1 || (plan.groups?.length ?? 0) > 1
-                ? "Discard plan"
-                : "Discard"}
-            </button>
-          </div>
-        </div>
+        <>
+          {decide(plan)}
+          {runtime &&
+            setsRuntime(plan) &&
+            createPortal(decide(plan, true), runtime)}
+        </>
       )}
       {!(alone && opening) && (
         <>
@@ -1285,14 +1362,16 @@ export function ProjectAssistant({
                   type="button"
                   className={
                     "paToggle" +
-                    (atWork ? " paAtWork" : asks.length ? " paAsks" : "")
+                    (moves ? " paAtWork" : asksNow ? " paAsks" : "")
                   }
                   title={
-                    atWork
+                    moves
                       ? "Assistant is working"
                       : asks.length
                         ? "Assistant needs you"
-                        : undefined
+                        : suggested.length
+                          ? "Assistant has a suggestion"
+                          : undefined
                   }
                   aria-label="Conversation"
                   aria-expanded={open}
@@ -1301,7 +1380,7 @@ export function ProjectAssistant({
                 >
                   <AssistantIcon />
                   <span>Conversation</span>
-                  {atWork ? <Dots /> : said > 0 && <small>{said}</small>}
+                  {moves ? <Dots /> : said > 0 && <small>{said}</small>}
                 </button>
               )}
               <div className="paBox">
