@@ -50,7 +50,7 @@ The debug-only `MERGEYARD_TEST_UPDATE=1` enables updates for these fixtures, sho
 
 Packages are written to `target/release`, or to `release` in `CARGO_TARGET_DIR`.
 
-`bash packaging/dmg.sh` builds the Mac app on an Apple Silicon Mac with the Xcode tools. Without a certificate it uses an ad hoc signature, which does not establish a publisher identity. Set `MERGEYARD_SIGN_IDENTITY="Apple Development"` to use yours. For an app that opens on every Mac, set it to `"Developer ID Application"` and set `MERGEYARD_NOTARY_PROFILE` to the name under which `xcrun notarytool store-credentials` has saved your Apple sign-in. Apple then checks the app and the image, which takes some minutes.
+`bash packaging/dmg.sh` builds the Mac app as `MergeYard.dmg` on an Apple Silicon Mac, after `pnpm install --frozen-lockfile`. It needs the Xcode tools, Rust stable with the target `aarch64-unknown-linux-gnu`, Zig and `cargo-zigbuild`. Without a certificate it uses an ad hoc signature, which does not establish a publisher identity. Set `MERGEYARD_SIGN_IDENTITY="Apple Development"` to use yours. For an app that opens on every Mac, set it to `"Developer ID Application"` and set `MERGEYARD_NOTARY_PROFILE` to the name under which `xcrun notarytool store-credentials` has saved your Apple sign-in. Apple then checks the app and the image, which takes some minutes.
 
 `bash packaging/linux.sh x86_64` and `bash packaging/linux.sh aarch64` build the Linux archives from the current checkout. On a Mac this needs Zig and `cargo install --locked cargo-zigbuild --root target/linux-tools`. On Linux it needs a C compiler and works for the machine's own processor. Where the program would need a newer glibc than 2.35, as on Debian 13, it also needs Zig and `cargo-zigbuild`.
 
