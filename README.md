@@ -13,6 +13,11 @@
 </p>
 
 <p align="center">
+  <a href="https://github.com/feritzcan2/mergeyard/releases/latest"><img src="https://img.shields.io/github/v/release/feritzcan2/mergeyard?label=release" alt="Latest release"></a>
+  <a href="https://github.com/feritzcan2/mergeyard/actions/workflows/linux.yml"><img src="https://github.com/feritzcan2/mergeyard/actions/workflows/linux.yml/badge.svg?branch=master" alt="State of the Linux build"></a>
+</p>
+
+<p align="center">
   <a href="#install">Install</a> ·
   <a href="#your-first-project">First project</a> ·
   <a href="#documentation">Documentation</a> ·
@@ -20,6 +25,18 @@
 </p>
 
 ![The workflow map in MergeYard while dozens of pull requests move through it: requests from Slack, reviews, fixes, tests and approvals, then the deployments of development and master](docs/images/demo.webp)
+
+| | |
+| --- | --- |
+| [**Workflows from a conversation**](docs/workflows.md#design-a-workflow-with-assistant) | Say what should happen. Assistant reads your code and draws the map. |
+| [**Reviews that end in a fix**](docs/workflows.md#steps-that-write-code) | One agent finds the problem, another fixes it, and the first one checks again. |
+| [**People decide**](docs/workflows.md#approvals) | Put an approval anywhere in the workflow. It waits until a person answers. |
+| [**Follows the change to production**](#what-it-does) | It waits for the deployment. If that fails, an agent opens a pull request with the fix. |
+| [**Repairs its own environment**](docs/workflows.md#technical-errors) | A tool or a service is missing? Assistant installs or starts it, and the job goes on. |
+| [**Learns from slow runs**](docs/workflows.md#long-runs) | Assistant looks at long runs and suggests how the next ones get faster. |
+| [**From Slack to a pull request**](docs/workflows.md#requests-in-a-channel) | Describe a task in a channel and approve it there. An agent builds it. |
+| [**A container for every job**](docs/computers.md#run-jobs-in-containers) | Each job can run in a container of its own, even with its own Docker inside. |
+| [**Claude Code and Codex together**](docs/workflows.md#agents) | Let one write the code and the other test it. |
 
 ## What it does
 
@@ -30,8 +47,6 @@ Every pull request takes its own way through the workflow, and many of them do s
 3. **Test.** Codex builds and tests what Claude Code wrote.
 4. **Decide.** You read the results and approve or decline. The author hears about it on Slack.
 5. **Watch the deployment.** After a merge, the workflow waits until the change is live. If the deployment fails, an agent finds the cause and opens a draft pull request with the fix.
-
-Work can also start in Slack: an agent settles the request with the team, and after an approval another one builds it and opens a draft pull request.
 
 The recording shows the real app with simulated pull requests, and the waiting time is cut. The steps, their order and who decides are yours to choose.
 
@@ -117,6 +132,14 @@ MergeYard is then in the applications menu and opens in your browser. So does `m
 4. Test the review on an open pull request, which MergeYard then offers. A test publishes nothing.
 5. Under **Integrations → GitHub**, connect a [GitHub App or a token](docs/github.md) that may write, so that agents can push and post reviews.
 6. The first result of each step waits for you under **Needs attention**.
+
+## Good to know
+
+- **Pull requests from forks do not run.** MergeYard refuses them.
+- **Testing a step publishes nothing.** A test on an open pull request leaves GitHub alone and sends no Slack message. It still runs the code on your computer.
+- **First results wait for you.** The first result of every new step needs your answer before the workflow goes on. You can turn that off for each project. What an agent already posted or pushed is not held back.
+
+[More about tests](docs/workflows.md#try-a-step-or-run-the-whole-workflow) and [first results](docs/workflows.md#first-results)
 
 ## Documentation
 
