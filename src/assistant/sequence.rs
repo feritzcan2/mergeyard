@@ -105,10 +105,14 @@ pub(super) async fn first(
         let tx = db.transaction()?;
         changes::verify_admin(&tx, &actor.device)?;
         scope.check(&tx)?;
-        actions
-            .pop()
-            .unwrap()
-            .resolve(&tx, scope, draft.focus, draft.prior, reply)?;
+        actions.pop().unwrap().resolve(
+            &tx,
+            scope,
+            draft.focus,
+            draft.prior,
+            reply,
+            &mut Vec::new(),
+        )?;
         return Ok(None);
     }
     if draft.has_prior {
@@ -317,6 +321,7 @@ fn resolve(
     let mut next = None;
     let count = actions.len();
     let mut tails = HashMap::new();
+    let mut detached = Vec::new();
     for (index, mut action) in actions.into_iter().enumerate() {
         // Repeated insertions on the same outlet keep their spoken order.
         // A second branch still starts at the selected step, not at the tail.
@@ -342,6 +347,7 @@ fn resolve(
                 draft.focus.clone(),
                 prior.take(),
                 &mut String::new(),
+                &mut detached,
             )
             .map_err(|problem| problem.edit(index + 1, count))?;
         // Compose on the detached draft. Intermediate edges can point to
@@ -356,6 +362,12 @@ fn resolve(
         } else {
             return Err(Problem::invalid("Expected a workflow edit."));
         }
+    }
+    // A later edit can reconnect a path that just lost its trigger.
+    if !detached.is_empty()
+        && let Some(Change::Workflow { flow, .. }) = &mut next
+    {
+        flow.drop_detached(&detached);
     }
     if let Some(edit) = &next
         && protected(&json!(edit), &connections::secrets())

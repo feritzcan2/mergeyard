@@ -37,7 +37,7 @@ SELECT s.request,s.repo,w.config,r.id AS run,r.state,r.updated FROM request_sour
 JOIN request_work q USING(request) JOIN policies p USING(repo)
 JOIN trigger_watch w ON w.repo=s.repo AND w.id=s.trigger_id
 JOIN runs r ON r.id=(SELECT max(id) FROM runs WHERE repo=s.repo AND number=-s.request)
-WHERE s.kind='issue' AND w.due IS NULL AND p.enabled AND q.state IN ('Started','Ended','Blocked')
+WHERE s.kind='issue' AND w.due IS NULL AND p.enabled AND q.state IN ('Started','Ended','Blocked','Skipped')
   AND NOT EXISTS(SELECT 1 FROM runs WHERE repo=s.repo AND number=-s.request AND state NOT IN ('Superseded','Cancelled','Done','Skipped'))
   AND NOT EXISTS(SELECT 1 FROM published WHERE repo=s.repo AND number=-s.request AND (tip IS NOT NULL OR remote IS NOT NULL OR open));
 
@@ -94,7 +94,7 @@ FROM (
     AND NOT EXISTS(SELECT 1 FROM published WHERE number=-q.id AND tip IS NOT NULL)
   UNION ALL
   SELECT repo,'trigger-start-'||request,'Work on this issue stopped. Start again with the current issue text.',run,NULL,1,updated,0
-  FROM restartable_issues WHERE state IN ('Superseded','Cancelled')
+  FROM restartable_issues WHERE state='Superseded'
     AND NOT EXISTS(SELECT 1 FROM problems WHERE code='trigger-start-'||request)
   UNION ALL
   SELECT repo,code,detail,NULL,NULL,hits,NULL,1 FROM problems WHERE run IS NULL AND code NOT GLOB 'slack-request-*'
@@ -119,7 +119,7 @@ CREATE TRIGGER IF NOT EXISTS problem_unmuted AFTER DELETE ON muted_steps BEGIN
   INSERT INTO events(run,topic) VALUES(NULL,'problems');
 END;
 CREATE TRIGGER IF NOT EXISTS problem_run_moved AFTER UPDATE OF state ON runs
-WHEN NEW.state<>OLD.state AND ('Interrupted' IN (NEW.state,OLD.state) OR (NEW.number<0 AND NEW.state IN ('Superseded','Cancelled'))) BEGIN
+WHEN NEW.state<>OLD.state AND ('Interrupted' IN (NEW.state,OLD.state) OR (NEW.number<0 AND NEW.state='Superseded')) BEGIN
   INSERT INTO events(run,topic) VALUES(NULL,'problems');
 END;
 CREATE TRIGGER IF NOT EXISTS problem_run_added AFTER INSERT ON runs

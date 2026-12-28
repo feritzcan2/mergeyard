@@ -56,15 +56,17 @@ The conversation itself is saved for each device and scope, up to the last 100 e
 
 ## Schedules and GitHub issues
 
-Ask Assistant to “Check the documentation every Monday at 02:00” or “Implement issues labeled ready-for-dev”. Check the start and the steps on the map before saving.
+Ask Assistant to “Check the documentation every Monday at 02:00” or “Implement issues labeled ready-for-dev”. A workflow can have up to eight schedules and issue triggers in total. Check the start and the steps on the map before saving.
 
-**Schedules** use a local time every day or on selected weekdays. Assistant uses your browser’s time zone unless you name another. When the clock jumps forward, a missing time moves forward by the gap. A repeated time runs once, at its first occurrence. Turning automation on or changing the time starts from then. After downtime only the latest missed start runs. A schedule skips a start while earlier work is waiting or running, or its draft PR is still open. **Runs** shows which PR is open.
+**Schedules** use a local time every day or on selected weekdays. Assistant uses your browser’s time zone unless you name another. When the clock jumps forward, a missing time moves forward by the gap. A repeated time runs once, at its first occurrence. Turning automation on or changing the time starts from then. After downtime only the latest missed start runs. A schedule skips a start if earlier work is queued, running or waiting for a decision or timer. It also skips when the outcome is uncertain or the PR is still open. **Runs** shows which PR is open. If only blocked or interrupted work remains, the next start replaces it.
+
+With automation on, an administrator can choose **Run now** on a saved schedule to start real work under the same rules without moving the next planned start.
 
 **Issues** need [Issues read access](github.md) and one existing GitHub label without commas. The first complete scan skips issues that already match. Later scans start each issue once, even if the label returns. The first matching trigger on the map wins. If someone closes the issue or removes the label before work starts, it can qualify again. After work starts only a person can stop it. Add an approval before the first agent if outsiders can open issues or a form adds the label.
 
 Both paths start from one branch. A coding step opens a draft PR back to that branch. Reviews can post on that PR. Without a PR, read the results in **Runs**. These paths cannot notify or push to an existing PR branch.
 
-Retry a blocked start in **Needs attention**. An administrator can also choose **Start again** on an issue run once all its work has ended and no draft carries it. It uses the current workflow and issue text. The issue must still be open and have the label. A schedule waits for its next time.
+Retry a blocked start in **Needs attention**. An administrator can also choose **Start again** on an issue run once all its work has ended and no draft carries it. It uses the current workflow and issue text. The issue must still be open and have the label. If the issue closes or loses its label after the restart is accepted, **Runs** shows why it was skipped.
 
 ## Steps that write code
 

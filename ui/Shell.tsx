@@ -16,6 +16,8 @@ export function Brand() {
  *  They list page indexes, so their order is independent of the router. */
 const ofProject = [4, 0, 1, 6];
 const ofServer = [7, 11, 5, 9, 10, 3, 8];
+/** Needs attention is listed only while something waits there, and stands out. */
+const urgent = 1;
 
 /**
  * Mac source-list sidebar. The pages of the chosen project stand in one frame
@@ -64,7 +66,9 @@ export function Sidebar({
     return (
       <button
         key={index}
-        className={page === index ? "active" : ""}
+        className={
+          (page === index ? "active" : "") + (index === urgent ? " urgent" : "")
+        }
         aria-current={page === index ? "page" : undefined}
         onClick={() => {
           show(false);
@@ -126,7 +130,11 @@ export function Sidebar({
       </button>
       <div className="projectScope">
         {switcher}
-        <nav aria-label="Project">{ofProject.filter(shows).map(item)}</nav>
+        <nav aria-label="Project">
+          {ofProject
+            .filter((n) => shows(n) && (n !== urgent || counts[n]))
+            .map(item)}
+        </nav>
       </div>
       {ofServer.some(shows) && (
         <nav aria-label="Server">

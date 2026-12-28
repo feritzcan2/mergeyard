@@ -45,7 +45,7 @@ fn latest(db: &Connection, trial: &Trial, version: i64) -> changes::Result<Flow>
 
 /// The version of the project's automation. It is the switch for writing to
 /// GitHub, so a run that an administrator starts needs it as well.
-fn policy(db: &Connection, repo: &str) -> changes::Result<i64> {
+pub(super) fn policy(db: &Connection, repo: &str) -> changes::Result<i64> {
     db.query_row(
         "SELECT version FROM policies WHERE repo=? AND enabled",
         [repo],

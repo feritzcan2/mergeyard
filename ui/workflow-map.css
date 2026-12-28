@@ -60,8 +60,6 @@
   gap: 10px;
   width: fit-content;
   max-width: 100cqi;
-  position: sticky;
-  left: 0;
   margin: 0;
   padding: 14px var(--gutter) 12px;
   border-radius: 0;
@@ -158,6 +156,12 @@
   line-height: 20px;
   color: var(--dim);
   overflow-wrap: anywhere;
+}
+.wfMap .line-event button {
+  color: var(--fg);
+  margin-top: 5px;
+  padding: 3px 8px;
+  font-size: 12px;
 }
 .wfMap .line-event h3 {
   display: flex;
@@ -918,7 +922,10 @@
     column-gap: 6px;
     align-items: center;
   }
-  .wfMap .line-event p:last-child {
+  .wfMap .line-event button {
+    margin-top: 0;
+  }
+  .wfMap .line-event p:not(.line-issue) + p:not(.line-issue) {
     padding-left: 6px;
     border-left: 1px solid var(--edge-strong);
   }

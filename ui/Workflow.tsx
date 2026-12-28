@@ -134,6 +134,8 @@ type Props = {
   };
   runs: MapRun[];
   select: (id: number) => void;
+  busy: boolean;
+  runNow: (id: string) => void;
   trialStarted?: (id: number) => void;
   /** Asks for a pull request and tests one saved step on it. The person can
    *  stay here to follow it on the map. */
@@ -346,6 +348,8 @@ export function Workflow({
   runs,
   select,
   trialStarted,
+  busy,
+  runNow,
   tryStep,
   settings,
   onDiscuss,
@@ -616,6 +620,25 @@ export function Workflow({
         <WorkflowMap
           graph={graph}
           triggerInfo={p.triggerInfo}
+          scheduleAction={(id) => (
+            <>
+              <button
+                disabled={busy || !p.enabled}
+                onClick={(event) => {
+                  if (event.detail > 1) return;
+                  if (
+                    confirm(
+                      "Start a real run now? Agents can push a branch and open a draft PR. The next planned start is skipped if this work is still going or its PR is open.",
+                    )
+                  )
+                    runNow(id);
+                }}
+              >
+                Run now
+              </button>
+              {!p.enabled && <p>Start automation first.</p>}
+            </>
+          )}
           version={p.workflow}
           runs={runs}
           denied={denied}

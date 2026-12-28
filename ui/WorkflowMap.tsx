@@ -49,6 +49,7 @@ export type MapRun = RunLink & {
 type Props = {
   graph: Graph;
   triggerInfo?: import("./Workflow").TriggerInfo[];
+  scheduleAction?: (id: string) => ReactNode;
   subflow?: string;
   version: number;
   runs: MapRun[];
@@ -517,6 +518,7 @@ function pan(e: PointerEvent<HTMLElement>) {
 export function WorkflowMap({
   graph,
   triggerInfo,
+  scheduleAction,
   subflow,
   version,
   runs,
@@ -589,10 +591,10 @@ export function WorkflowMap({
       });
     }
     const label = source
-      ? (info?.description ??
-        (source.on === "issue"
-          ? "Issue labeled " + source.label
-          : "Schedule at " + source.time + " (" + source.zone + ")"))
+      ? source.on === "issue"
+        ? "When an issue gets the label " + source.label
+        : (info?.description ??
+          "Schedule at " + source.time + " (" + source.zone + ")")
       : subflow
         ? "Subflow map · " + subflow
         : slack
@@ -954,6 +956,9 @@ export function WorkflowMap({
                   !branch && <p>or updated</p>
                 )}
                 {slack && held && <p className="line-issue">{held}</p>}
+                {source?.on === "issue" && info?.problem && (
+                  <p className="line-issue">{info.problem}</p>
+                )}
                 <p
                   title={
                     source
@@ -965,6 +970,7 @@ export function WorkflowMap({
                 >
                   {changes} {changes === 1 ? unit : unit + "s"}
                 </p>
+                {source?.on === "schedule" && scheduleAction?.(source.id)}
               </div>
             )}
             <ul className="line-ways" role="list">

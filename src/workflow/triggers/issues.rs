@@ -145,10 +145,6 @@ fn observe(tx: &Transaction<'_>, repo: &str, triggers: &[Trigger], issues: &[Iss
             )?;
         }
     }
-    tx.execute(
-        "DELETE FROM problems WHERE repo=? AND code='issues'",
-        [repo],
-    )?;
     Ok(())
 }
 
@@ -181,15 +177,20 @@ pub(crate) async fn poll(db: &Store, client: &Client, repo: &str, policy: i64) -
     if version(&tx)? != Some(start) {
         return Ok(());
     }
-    match read {
-        Ok(issues) => observe(&tx, repo, &flow.triggers, &issues)?,
-        Err(reason) => {
-            tx.execute(
+    let changed = match read {
+        Ok(issues) => {
+            observe(&tx, repo, &flow.triggers, &issues)?;
+            tx.execute("DELETE FROM problems WHERE repo=? AND code='issues'", [repo])?
+        }
+        Err(reason) => tx.execute(
                 "INSERT INTO problems(repo,code,detail) VALUES(?,'issues',?)
                 ON CONFLICT(repo,code) DO UPDATE SET detail=excluded.detail WHERE detail<>excluded.detail",
                 params![repo, reason],
-            )?;
-        }
+            )?,
+    };
+    // The issue lane shows access alongside the saved workflow.
+    if changed != 0 {
+        tx.execute("INSERT INTO events(topic) VALUES('projects')", [])?;
     }
     tx.commit()
 }

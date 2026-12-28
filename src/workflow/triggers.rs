@@ -11,7 +11,7 @@ use serde_json::{Value, json};
 use std::collections::HashSet;
 
 pub(crate) use issues::poll;
-pub(crate) use schedule::clock;
+pub(crate) use schedule::{clock, run_now};
 
 pub(crate) const TABLES: &str = "
     CREATE TABLE IF NOT EXISTS trigger_watch(
@@ -157,6 +157,11 @@ pub(crate) fn info(db: &Connection, repo: &str, triggers: &[Trigger]) -> Result<
 
 impl Flow {
     pub(super) fn validate_triggers(&self) -> std::result::Result<(), Problem> {
+        if self.triggers.len() > 8 {
+            return Err(Problem::invalid(
+                "Use at most eight schedules and issue triggers in total.",
+            ));
+        }
         let mut ids = HashSet::new();
         let mut labels = HashSet::new();
         let mut times = HashSet::new();
@@ -501,6 +506,15 @@ mod tests {
         let mut both = workflow(&issue);
         both.triggers.push(workflow(&schedule).triggers.remove(0));
         assert!(both.valid());
+        let mut many = both.clone();
+        for n in 3..=9 {
+            many.triggers.push(Trigger::Issue {
+                id: format!("ready{n}"),
+                label: format!("label{n}"),
+                entry: "a".into(),
+            });
+            assert_eq!(many.valid(), n <= 8);
+        }
         both.triggers[1] = serde_json::from_value(
             json!({"id":"ready","on":"schedule","entry":"a","time":"02:00","zone":"UTC"}),
         )

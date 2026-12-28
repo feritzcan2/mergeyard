@@ -491,7 +491,6 @@ test("P24C · every screen opens the same scoped assistant, changing scope resto
   for (const name of [
     "Members",
     "Runs",
-    "Needs attention",
     "GitHub",
     "Slack",
     "Agents",
@@ -1767,6 +1766,7 @@ test("Assistant uses the browser zone and shared steps belong to their own sched
     "When an issue gets the label ready-for-dev. Issues that already have it do not start.";
   await page.locator(".assistant").getByText(daily).first().waitFor();
   await page.locator(".assistant").getByText(labeled).first().waitFor();
+  assert.equal(await btn("Run now").count(), 0);
   await btn("Save workflow").click();
   await btn("Save workflow").waitFor({ state: "hidden" });
   for (
@@ -1785,7 +1785,10 @@ test("Assistant uses the browser zone and shared steps belong to their own sched
   await page.goto("about:blank");
   await page.goto(api.origin + "/#/projects/org%2Fpayments/workflow");
   const night = page.getByRole("region", { name: /^Every day at 02:00/ });
-  const ready = page.getByRole("region", { name: labeled });
+  const ready = page.getByRole("region", {
+    name: "When an issue gets the label ready-for-dev",
+    exact: true,
+  });
   const link = (where) =>
     where.getByRole("link", { name: "Issue #42", exact: true });
   await link(ready).waitFor();
@@ -1816,13 +1819,7 @@ test("Assistant uses the browser zone and shared steps belong to their own sched
             ),
         );
       await page.screenshot({
-        path:
-          (process.env.TRIGGER_SCREENS || "target") +
-          "/" +
-          name +
-          "-" +
-          size +
-          ".png",
+        path: "target/" + name + "-" + size + ".png",
       });
     }
     await page.setViewportSize({ width: 1380, height: 870 });
@@ -1834,10 +1831,19 @@ test("Assistant uses the browser zone and shared steps belong to their own sched
   await page.getByText(issue.title, { exact: true }).first().click();
   await btn("Approve").waitFor();
   await link(page).first().waitFor();
-  await page.locator(".runNext").getByText(/Update the exporter/).waitFor();
+  await page
+    .locator(".runNext")
+    .getByText(/Update the exporter/)
+    .waitFor();
   await shots("issue");
   await btn("Stop this run").click();
   await btn("Start again").waitFor();
+  await btn("Start again").click();
+  await btn("Start again").waitFor({ state: "hidden" });
+  await page.goto(api.origin + "/#/projects/org%2Fpayments/workflow");
+  await link(ready).waitFor();
+  await api.call("policy", { repo, watch: false });
+  await api.call("policy", { repo, watch: true });
   await page.goto(api.origin + "/#/problems");
   await link(page).first().waitFor();
   assert.equal(await link(page).first().getAttribute("href"), issue.html_url);

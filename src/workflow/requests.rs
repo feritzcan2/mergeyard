@@ -84,13 +84,14 @@ impl Flow {
         )
         .contains(id)
     }
-    /// Without a Slack trigger, the steps that only it reached go as well.
-    pub(crate) fn drop_unreachable(&mut self) {
+    /// Remove only steps that depended on a trigger we disconnected.
+    pub(crate) fn drop_detached(&mut self, entries: &[String]) {
         let kept: Vec<_> = {
+            let detached = self.reachable(entries.iter().map(String::as_str), None);
             let reached = self.reachable(self.entries(), None);
             self.steps
                 .iter()
-                .map(|s| reached.contains(s.id.as_str()))
+                .map(|s| !detached.contains(s.id.as_str()) || reached.contains(s.id.as_str()))
                 .collect()
         };
         let mut kept = kept.into_iter();
@@ -707,8 +708,10 @@ async fn start(db: &Store, id: i64, repo: &str, yes: bool) -> rusqlite::Result<(
                 })?;
                 if restarted {
                     return settle(
-                        "Blocked",
-                        Some("The issue is closed or no longer has the trigger label."),
+                        "Skipped",
+                        Some(
+                            "Skipped because the issue closed or lost the trigger label before work started.",
+                        ),
                     );
                 }
                 return settle("Ended", None);

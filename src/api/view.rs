@@ -156,7 +156,30 @@ pub(crate) fn dashboard(
     )?) {
         result["problems"] = rows(db, PROBLEMS, [viewer])?;
     }
-    if since.is_none() || !changes.runs.is_empty() {
+    let mut changed = changes.runs;
+    // Start again belongs to the whole issue. An older run can gain or
+    // lose that button when a sibling finishes or its watch changes.
+    if viewer.is_none()
+        && since.is_some()
+        && (!changed.is_empty() || changes.fields.contains("projects"))
+    {
+        let mut related = db.prepare(
+            "SELECT r.id FROM runs r JOIN request_sources s ON s.request=-r.number
+             WHERE r.id IN (SELECT id FROM runs ORDER BY id DESC LIMIT ?3) AND s.kind='issue'
+               AND (?1 OR r.number IN (SELECT number FROM runs WHERE id IN (SELECT value FROM json_each(?2))))")?;
+        let ids = related.query_map(
+            params![
+                changes.fields.contains("projects"),
+                json!(changed).to_string(),
+                size
+            ],
+            |r| r.get::<_, i64>(0),
+        )?;
+        for id in ids {
+            changed.insert(id?);
+        }
+    }
+    if since.is_none() || !changed.is_empty() {
         let ids = window(db, viewer, size)?;
         let selected = if since.is_some() {
             result["runIds"] = json!(ids);
@@ -167,7 +190,7 @@ pub(crate) fn dashboard(
             ids.into_iter()
                 .enumerate()
                 .filter_map(|(i, id)| {
-                    (changes.runs.contains(&id) || (start..end).contains(&i)).then_some(id)
+                    (changed.contains(&id) || (start..end).contains(&i)).then_some(id)
                 })
                 .collect()
         } else {
@@ -266,7 +289,8 @@ const PROJECTS: &str = "SELECT repo,enabled,seeded,error,
     FROM projects LEFT JOIN policies USING(repo)
     WHERE ?1 IS NULL OR repo=?1 ORDER BY repo";
 const PROBLEMS: &str = "SELECT p.*,(SELECT kind FROM assignments WHERE run=r.id) AS assignment,
-    (SELECT json_remove(snapshot,'$.title','$.body','$.author','$.labels','$.defaultTarget') FROM request_sources WHERE request=-r.number) AS source,
+    (SELECT json_remove(snapshot,'$.title','$.body','$.author','$.labels','$.defaultTarget') FROM request_sources WHERE repo=p.repo AND request=coalesce(-r.number,
+        CASE WHEN p.code GLOB 'trigger-start-*' THEN CAST(substr(p.code,15) AS INTEGER) END)) AS source,
     r.number,r.title,EXISTS(SELECT 1 FROM resumable_runs WHERE run=r.id) AS resumable,i.label,i.step,i.workflow AS version,
     i.type AS stepType,i.push,CASE WHEN EXISTS(SELECT 1 FROM asks WHERE run=r.id)
         OR (SELECT type FROM step_info WHERE run_id=r.id) <>'command' THEN NULL ELSE (SELECT setup FROM commands WHERE run=r.id) END AS setup,

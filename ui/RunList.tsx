@@ -279,15 +279,16 @@ export function RunList({
     const number = run ? run.number : -request!.id;
     // Earlier versions gave a later step its own name as the title.
     const title =
+      (run?.source?.kind === "issue" && run.title) ||
       (request && plain(request.title, known)) ||
       [...work.runs].reverse().find((r) => r.title && r.title !== r.label)
         ?.title ||
       run?.title;
-    const place = [
-      ...(run?.source
+    const place = (
+      run?.source
         ? [subject(number, run.source), repo]
-        : [repo, number > 0 ? "#" + number : subject(number)]),
-    ]
+        : [repo, number > 0 ? "#" + number : subject(number)]
+    )
       .join(" ")
       .trim();
     const steps = work.runs.length + (request ? 1 : 0);
@@ -452,7 +453,6 @@ export function RunList({
     };
     const content = (
       <>
-        {" "}
         <Mark kind={line.mark} />
         {row.waits ? (
           <Age seconds={run!.updated ?? run!.created} />

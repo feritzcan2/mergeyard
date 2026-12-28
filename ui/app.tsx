@@ -1623,6 +1623,20 @@ function Workspace({
                 <Workflow
                   key={workflowProject.repo}
                   project={workflowProject}
+                  busy={busy}
+                  runNow={(id) => {
+                    const { repo, workflow: version } = workflowProject;
+                    const name = [repo, "schedule", id, version].join(" ");
+                    const key = (startKeys.current[name] ??=
+                      crypto.randomUUID());
+                    void send(
+                      "schedules/" + id + "/run",
+                      { repo, version, key },
+                      () => {
+                        delete startKeys.current[name];
+                      },
+                    );
+                  }}
                   agents={snapshot.agents ?? []}
                   finder={finderOf(snapshot.helpers, snapshot.agents)?.name}
                   place={runsOn(snapshot, workflowProject.repo)}

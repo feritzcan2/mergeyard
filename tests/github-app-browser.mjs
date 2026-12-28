@@ -2,8 +2,8 @@
 import test from "node:test";
 import assert from "node:assert/strict";
 import { chromium } from "playwright-core";
-import { server } from "./fixture.mjs";
-import { appGithub } from "./github-app-fixture.mjs";
+import { addAgent, commit, server } from "./fixture.mjs";
+import { appGithub, saveApp } from "./github-app-fixture.mjs";
 
 test("GitHub App — created in another tab, noticed on return, usable in the project wizard", async (t) => {
   const github = await appGithub(t, ({ path, limits, token }) =>
@@ -136,4 +136,126 @@ test("GitHub App — created in another tab, noticed on return, usable in the pr
   await way.waitFor();
   await page.getByText("Not connected · Public repositories only").waitFor();
   assert.deepEqual(issues, []);
+});
+
+test("The saved schedule runs on confirmation and the issue lane follows App access live", async (t) => {
+  const repo = "org/payments";
+  const github = await appGithub(t, ({ path }) => {
+    if (path.endsWith("/pulls") || path.endsWith("/issues"))
+      return { data: [] };
+    if (path.endsWith("/git/ref/heads/main"))
+      return { data: { object: { sha: commit("main") } } };
+    if (path.endsWith(repo)) return { data: { default_branch: "main" } };
+  });
+  github.installed = [repo];
+  const api = await server(t, { MERGEYARD_FIXTURE_URL: github.url });
+  saveApp(api);
+  const cookie = (await api.post("/api/v1/pair", { code: api.code })).headers
+    .get("set-cookie")
+    .split(";")[0];
+  const post = async (path, body) => {
+    const res = await api.post("/api/v1/" + path, body, cookie);
+    assert(res.ok, path + " " + (await res.text()));
+  };
+  await post("projects", { repo });
+  const actor = await addAgent(api, cookie);
+  const flow = {
+    entry: "",
+    triggers: [
+      {
+        on: "schedule",
+        id: "night",
+        time: "02:00",
+        zone: "Europe/Berlin",
+        entry: "approve",
+      },
+      { on: "issue", id: "ready", label: "ready-for-dev", entry: "approve" },
+    ],
+    steps: [
+      {
+        id: "approve",
+        name: "Approve the change",
+        type: "approval",
+        instructions: "Update the exporter?",
+        yes: "build",
+      },
+      {
+        id: "build",
+        name: "Update the exporter",
+        type: "write",
+        actor,
+        instructions: "Update invoice exports.",
+        yes: "review",
+      },
+      {
+        id: "review",
+        name: "Review the change",
+        type: "read",
+        actor,
+        inputs: ["build"],
+      },
+    ],
+  };
+  await post("workflows", { repo, version: 0, flow });
+  const browser = await chromium.launch();
+  t.after(() => browser.close());
+  const page = await browser.newPage();
+  page.setDefaultTimeout(10000);
+  const [name, value] = cookie.split("=");
+  await page.context().addCookies([{ url: api.origin, name, value }]);
+  await page.goto(api.origin + "/#/projects/org%2Fpayments/workflow");
+  const night = page.getByRole("region", { name: /^Every day at 02:00/ });
+  const ready = page.getByRole("region", {
+    name: "When an issue gets the label ready-for-dev",
+    exact: true,
+  });
+  const run = page.getByRole("button", { name: "Run now", exact: true });
+  await night.getByRole("button", { name: "Run now" }).waitFor();
+  assert.equal(await run.count(), 1);
+  const warning = ready.getByText(/Give the GitHub App Issues read access/);
+  await warning.waitFor();
+  const confirm = async (accept) => {
+    const dialog = page.waitForEvent("dialog");
+    const click = run.click();
+    const question = await dialog;
+    assert.match(
+      question.message(),
+      /real run.*push a branch.*draft PR.*next planned start is skipped/,
+    );
+    await (accept ? question.accept() : question.dismiss());
+    await click;
+  };
+  await confirm(false);
+  assert.equal(await night.getByText("0 runs").count(), 1);
+  const started = page.waitForResponse("**/api/v1/schedules/night/run");
+  await confirm(true);
+  assert.equal((await started).status(), 204);
+  await night.getByText(/^Schedule · /).waitFor();
+  for (const [size, width, height] of [
+    ["wide", 1536, 990],
+    ["narrow", 390, 1000],
+  ]) {
+    await page.setViewportSize({ width, height });
+    await page.evaluate(() => document.fonts.ready);
+    for (const element of [run, warning]) {
+      const box = await element.boundingBox();
+      assert(box && box.x >= 0 && box.x + box.width <= width);
+    }
+    await page.screenshot({
+      path: (process.env.TRIGGER_SCREENS || "target") + "/map-" + size + ".png",
+    });
+  }
+  // With the initial scan complete, losing and regaining access changes no watch.
+  const access = async (granted) => {
+    if (granted) github.permissions.issues = "read";
+    else delete github.permissions.issues;
+    await post("connections/check", { service: "github", values: {} });
+    await warning.waitFor({ state: granted ? "hidden" : "visible" });
+  };
+  await access(true);
+  await access(false);
+  await access(true);
+  await post("policy", { repo, watch: false });
+  await night.getByText("Start automation first.").waitFor();
+  assert(await run.isDisabled());
 });

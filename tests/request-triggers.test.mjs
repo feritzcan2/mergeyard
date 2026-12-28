@@ -194,8 +194,13 @@ for (const trigger of [schedule, issue])
         await save([{ ...schedule, time: "10:17" }], steps, 1);
         state.failed = true;
         sql("UPDATE trigger_watch SET due=1");
-        await until((s) =>
+        const blocked = await until((s) =>
           s.problems.some((p) => p.code === "trigger-start-2"),
+        );
+        assert.match(
+          blocked.problems.find((p) => p.code === "trigger-start-2").source
+            .time,
+          /^10:17 CE(S)?T/,
         );
         await call("slack/requests/2/retry", { revision: 0 }, 409);
         state.failed = false;
@@ -206,6 +211,14 @@ for (const trigger of [schedule, issue])
         assert.match(skipped.runs[0].result, /#77.*still open/);
         assert.deepEqual(skipped.problems, []);
         assert.equal(mock.turns.length, 3);
+        const path = "schedules/night/run";
+        const now = () => ({ repo, version: 2, key: crypto.randomUUID() });
+        assert.match((await call(path, now(), 409)).error, /#77.*still open/);
+        assert.equal(sql("SELECT count(*) FROM requests"), "2");
+        state.open = [];
+        state.failed = true;
+        await call(path, now(), 502);
+        assert.equal(sql("SELECT count(*) FROM requests"), "2");
       }
       await call("projects/delete", { repo });
       for (const table of [
@@ -332,7 +345,10 @@ test("Only a stopped or finished issue without a draft can start again, using th
     await until((s) =>
       s.problems.some((p) => p.code === "trigger-start-1" && p.run),
     );
-  await stopped();
+  const cancelled = await until(
+    (s) => s.runs[0].state === "Cancelled" && s.runs[0].canRestart,
+  );
+  assert.deepEqual(cancelled.problems, []);
   state.get = (n) => ({ ...item(n), state: "closed" });
   assert.match((await call(retry, {}, 409)).error, /closed/);
   state.get = (n) => ({ ...item(n), labels: [] });
@@ -355,8 +371,22 @@ test("Only a stopped or finished issue without a draft can start again, using th
     always: false,
   });
   await until((s) => s.runs[0].state === "Done" && s.runs[0].canRestart);
+  // The click succeeds, then the issue closes before the worker dispatches.
+  let checked = false;
+  state.get = (n) => {
+    const current = checked ? { ...item(n), state: "closed" } : item(n);
+    checked = true;
+    return current;
+  };
   await call(retry, {});
-  const last = await ready(4);
+  const skipped = await until(
+    (s) => s.runs[0].state === "Skipped" && s.runs[0].canRestart,
+  );
+  assert.match(skipped.runs[0].result, /closed.*label/);
+  assert.deepEqual(skipped.problems, []);
+  state.get = item;
+  await call(retry, {});
+  const last = await ready(5);
   await call("runs/" + last.id + "/cancel", {});
   sql(
     "INSERT INTO published(run,repo,number,branch,target,start,email,tip,remote,open) SELECT id,repo,number,'implementation','main',sha,'',sha,98,0 FROM runs WHERE id=" +
@@ -429,14 +459,84 @@ test("Assistant keeps trigger order, rewires both entries, prunes private steps 
     await propose(
       { kind: "newStep", step: gate("check", "shared") },
       set(issue),
-      set(schedule),
+      set({ ...schedule, entry: "shared" }),
     ),
   );
-  await apply(await propose(remove("night")));
-  assert.equal((await graph()).steps.length, 2);
+  // Swap the paths in one plan. The second edit still needs the old entry.
+  await apply(await propose(set({ ...issue, entry: "shared" }), set(schedule)));
   await apply(await propose(remove("ready")));
+  assert.equal((await graph()).steps.length, 2);
+  await apply(await propose(remove("night")));
   assert.deepEqual(
     (await graph()).steps.map((s) => s.id),
     ["shared"],
   );
+});
+
+test("Run now starts once on the saved schedule without moving its next start", async (t) => {
+  const { api, cookie, save, until, sql, call } = await setup(t);
+  await save(
+    [schedule, issue],
+    [{ id: "check", type: "approval", name: "Check", instructions: "Go?" }],
+  );
+  const path = "schedules/night/run";
+  const request = () => ({ repo, version: 1, key: crypto.randomUUID() });
+  const due = () => sql("SELECT due FROM trigger_watch WHERE id='night'");
+  const planned = due();
+  assert(planned);
+  const { code } = await call("devices/invite", { name: "Viewer", repo }, 200);
+  const viewer = (await api.post("/api/v1/pair", { code })).headers
+    .get("set-cookie")
+    .split(";")[0];
+  const post = (body, token = cookie) =>
+    api.post("/api/v1/" + path, body, token);
+  assert.equal((await post(request(), viewer)).status, 403);
+  await call("schedules/ready/run", request(), 409);
+  await call(path, { ...request(), version: 2 }, 409);
+  const before = Math.floor(Date.now() / 1000);
+  const body = request();
+  const clicks = await Promise.all([post(body), post(body)]);
+  assert.deepEqual(clicks.map((r) => r.status).sort(), [204, 409]);
+  const ready = async (count) =>
+    (
+      await until(
+        (s) =>
+          s.runs.length === count && s.runs[0].state === "Awaiting approval",
+      )
+    ).runs[0];
+  const run = await ready(1);
+  assert.equal(run.source.kind, "schedule");
+  assert.equal(run.source.triggerId, "night");
+  assert(
+    run.source.due >= before && run.source.due <= Math.floor(Date.now() / 1000),
+  );
+  assert.equal(due(), planned);
+  assert.match((await call(path, request(), 409)).error, /unfinished work/);
+  assert.equal(sql("SELECT count(*) FROM requests"), "1");
+  sql("UPDATE runs SET state='Interrupted'");
+  await call(path, body, 409);
+  assert.equal(sql("SELECT state FROM runs"), "Interrupted");
+  await call(path, request());
+  await ready(2);
+  assert.equal(sql("SELECT state FROM runs WHERE number=-1"), "Superseded");
+  assert.equal(due(), planned);
+  // A previous start failed before it could create a run.
+  await call("runs/" + sql("SELECT max(id) FROM runs") + "/cancel", {});
+  sql(`BEGIN;
+    INSERT INTO requests(repo) VALUES('${repo}');
+    INSERT INTO request_sources SELECT last_insert_rowid(),repo,trigger_id,kind,'night:1',snapshot FROM request_sources WHERE request=1;
+    INSERT INTO request_work VALUES(3,1,'Blocked');
+    INSERT INTO problems(repo,code,detail) VALUES('${repo}','trigger-start-3','GitHub unavailable');
+    COMMIT;`);
+  await call(path, request());
+  await ready(3);
+  assert.equal(sql("SELECT state FROM request_work WHERE request=3"), "Ended");
+  assert.equal(
+    sql("SELECT count(*) FROM problems WHERE code='trigger-start-3'"),
+    "0",
+  );
+  assert.equal(due(), planned);
+  await call("policy", { repo, watch: false });
+  assert.match((await call(path, request(), 409)).error, /Automation is off/);
+  assert.equal(sql("SELECT count(*) FROM requests"), "4");
 });

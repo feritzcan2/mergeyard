@@ -1,6 +1,16 @@
 use super::{Store, Trigger, decode, enqueue};
+use crate::{
+    Access, App,
+    changes::{self, Problem},
+    workflow::{manual, requests},
+};
+use axum::{
+    Extension, Json,
+    extract::{Path, State},
+    http::StatusCode,
+};
 use jiff::{Timestamp, tz::TimeZone};
-use rusqlite::{Error, Result, Transaction, params};
+use rusqlite::{Connection, Error, Result, Transaction, params};
 use serde_json::json;
 use std::time::Duration;
 
@@ -119,27 +129,128 @@ fn start(tx: &rusqlite::Connection, now: i64, repo: &str, id: &str, config: &str
         "UPDATE trigger_watch SET due=? WHERE repo=? AND id=?",
         params![next, repo, t.id()],
     )?;
-    // Started outlives the work. Look at all its branches, including a
-    // human decision that a later step in another branch has passed.
-    let busy: bool = tx.query_row(
-            "SELECT EXISTS(SELECT 1 FROM request_sources s JOIN request_work w USING(request)
-             WHERE s.repo=? AND trigger_id=? AND kind='schedule' AND (w.state IN ('Pending','Blocked') OR
-             EXISTS(SELECT 1 FROM runs WHERE repo=s.repo AND number=-s.request
-                 AND state NOT IN ('Done','Cancelled','Skipped','Superseded'))))",
-            params![repo, t.id()], |r| r.get(0),
-        )?;
-    if busy {
-        return Ok(());
+    if !busy(tx, repo, id)? {
+        queue(tx, repo, &t, last, &format!("{id}:{last}"))?;
     }
-    let at = Timestamp::from_second(last).map_err(|_| Error::InvalidQuery)?;
-    let Trigger::Schedule { zone, .. } = &t else {
+    Ok(())
+}
+
+// Started outlives the work. Look at every branch, including a decision
+// still waiting for a person and any publication with an uncertain outcome.
+fn busy(db: &Connection, repo: &str, id: &str) -> Result<bool> {
+    db.query_row(
+        "SELECT EXISTS(SELECT 1 FROM request_sources s JOIN request_work w USING(request)
+         WHERE s.repo=? AND trigger_id=? AND kind='schedule' AND (w.state='Pending' OR
+         EXISTS(SELECT 1 FROM runs WHERE repo=s.repo AND number=-s.request
+            AND state NOT IN ('Done','Cancelled','Skipped','Superseded','Blocked','Interrupted'))))",
+        params![repo,id], |r| r.get(0),
+    )
+}
+
+fn queue(tx: &Connection, repo: &str, t: &Trigger, at: i64, occurrence: &str) -> Result<bool> {
+    let Trigger::Schedule { zone, id, .. } = t else {
         return Err(Error::InvalidQuery);
     };
-    let local = at.in_tz(zone).map_err(|_| Error::InvalidQuery)?;
-    let snapshot = json!({"kind":"schedule","triggerId":t.id(),"due":last,
-        "time":local.strftime("%H:%M %Z").to_string(),"title":format!("{} · {}",t.id(),local.strftime("%a %-d %b"))});
-    enqueue(tx, repo, &t, &format!("{}:{last}", t.id()), &snapshot)?;
-    Ok(())
+    let local = Timestamp::from_second(at)
+        .and_then(|at| at.in_tz(zone))
+        .map_err(|_| Error::InvalidQuery)?;
+    let snapshot = json!({"kind":"schedule","triggerId":id,"due":at,
+        "time":local.strftime("%H:%M %Z").to_string(),"title":local.strftime("%a %-d %b %Y").to_string()});
+    // A duplicate must leave even a failed start available for retry.
+    if enqueue(tx, repo, t, occurrence, &snapshot)?.is_none() {
+        return Ok(false);
+    }
+    let key = params![repo, id];
+    tx.execute(
+        "DELETE FROM problems WHERE repo=?1 AND code IN (
+        SELECT 'trigger-start-'||request FROM request_sources JOIN request_work USING(request)
+        WHERE repo=?1 AND trigger_id=?2 AND kind='schedule' AND state='Blocked')",
+        key,
+    )?;
+    tx.execute(
+        "UPDATE request_work SET state='Ended' WHERE state='Blocked' AND request IN (
+        SELECT request FROM request_sources WHERE repo=? AND trigger_id=? AND kind='schedule')",
+        key,
+    )?;
+    tx.execute(
+        "UPDATE runs SET state='Superseded',updated=unixepoch() WHERE repo=?1
+        AND state IN ('Blocked','Interrupted') AND number IN (
+        SELECT -request FROM request_sources WHERE repo=?1 AND trigger_id=?2 AND kind='schedule')",
+        key,
+    )?;
+    Ok(true)
+}
+
+#[derive(serde::Deserialize)]
+#[serde(deny_unknown_fields)]
+pub(crate) struct RunNow {
+    repo: String,
+    version: i64,
+    key: String,
+}
+
+pub(crate) async fn run_now(
+    State(app): State<App>,
+    Extension(actor): Extension<Access>,
+    Path(id): Path<String>,
+    Json(input): Json<RunNow>,
+) -> changes::Result<StatusCode> {
+    let repo = &input.repo;
+    let key =
+        uuid::Uuid::parse_str(&input.key).map_err(|_| Problem::invalid("Invalid start key."))?;
+    let changed =
+        || Problem::conflict("The workflow changed. Check the saved schedule and try again.");
+    let ready = |db: &Connection| -> changes::Result<_> {
+        changes::verify_admin(db, &actor.device)?;
+        let policy = manual::policy(db, repo)?;
+        let (_, flow) = requests::latest(db, repo)?
+            .filter(|(v, _)| *v == input.version)
+            .ok_or_else(changed)?;
+        let schedule = flow
+            .triggers
+            .into_iter()
+            .find(|t| matches!(t, Trigger::Schedule { .. }) && t.id() == id)
+            .ok_or_else(changed)?;
+        if busy(db, repo, &id)? {
+            return Err(Problem::conflict(
+                "This schedule already has unfinished work. Check Runs before starting it again.",
+            ));
+        }
+        let last = db.query_row("SELECT max(request) FROM request_sources WHERE repo=? AND trigger_id=? AND kind='schedule'",
+            params![repo,id],|r|r.get::<_,Option<i64>>(0))?;
+        Ok((schedule, policy, last))
+    };
+    // A scheduled start could get in while we ask GitHub. Never hold the
+    // writer across that read. The worker checks for an open PR once more.
+    let before = ready(&app.db.0.lock().unwrap())?;
+    if let Some(number) = super::open_pull(&app.db, repo, &id)
+        .await
+        .map_err(Problem::upstream)?
+    {
+        return Err(Problem::conflict(format!(
+            "Pull request #{number} from this schedule is still open."
+        )));
+    }
+    let mut db = app.db.0.lock().unwrap();
+    let tx = db.transaction()?;
+    if ready(&tx)? != before {
+        return Err(Problem::conflict(
+            "The automation or the last start changed. Check Runs and try again.",
+        ));
+    }
+    if !queue(
+        &tx,
+        repo,
+        &before.0,
+        Timestamp::now().as_second(),
+        &format!("{id}:now:{key}"),
+    )? {
+        return Err(Problem::conflict(
+            "This start was already accepted. Check Runs.",
+        ));
+    }
+    tx.commit()?;
+    Ok(StatusCode::NO_CONTENT)
 }
 
 pub(crate) async fn clock(db: Store) {
@@ -186,6 +297,64 @@ mod tests {
             slots(&monday, at("2026-04-06T02:00Z")).unwrap().1,
             at("2026-04-13T02:00Z")
         );
+    }
+
+    #[test]
+    fn next_slot_replaces_failed_starts_and_runs_but_never_live_work() {
+        for state in [
+            "No run",
+            "Blocked",
+            "Interrupted",
+            "Queued",
+            "Preparing",
+            "Reviewing",
+            "Sending",
+            "Waiting",
+            "Awaiting approval",
+            "Trial ready",
+            "Uncertain",
+        ] {
+            let db = Store::init(Connection::open_in_memory().unwrap()).unwrap();
+            let mut conn = db.0.lock().unwrap();
+            let mut tx = conn.transaction().unwrap();
+            tx.execute_batch("INSERT INTO projects VALUES('org/a'); INSERT INTO policies(repo,enabled) VALUES('org/a',1);").unwrap();
+            sync(&tx, "org/a", &[nightly()]).unwrap();
+            tx.execute("UPDATE trigger_watch SET due=1", []).unwrap();
+            tick(&mut tx, at("2026-04-12T00:30Z")).unwrap();
+            if state == "No run" {
+                tx.execute_batch("UPDATE request_work SET state='Blocked';
+                    INSERT INTO problems(repo,code,detail) VALUES('org/a','trigger-start-1','GitHub unavailable');").unwrap();
+            } else {
+                tx.execute("UPDATE request_work SET state='Started'", [])
+                    .unwrap();
+                tx.execute("INSERT INTO runs(repo,number,request,state) VALUES('org/a',-1,'left',?),('org/a',-1,'right','Blocked')", [state]).unwrap();
+            }
+            tick(&mut tx, at("2026-04-13T00:30Z")).unwrap();
+            let replaced = matches!(state, "No run" | "Blocked" | "Interrupted");
+            let count = |sql| tx.query_row(sql, [], |r| r.get::<_, i64>(0)).unwrap();
+            assert_eq!(
+                count("SELECT count(*) FROM request_work WHERE state='Pending'"),
+                i64::from(replaced),
+                "{state}"
+            );
+            assert_eq!(count("SELECT count(*) FROM problems"), 0);
+            if state == "No run" {
+                assert_eq!(
+                    count("SELECT count(*) FROM request_work WHERE state='Ended'"),
+                    1
+                );
+            } else {
+                assert_eq!(
+                    count("SELECT count(*) FROM runs WHERE state='Superseded'"),
+                    if replaced { 2 } else { 0 },
+                    "{state}"
+                );
+            }
+            assert_eq!(
+                count("SELECT due FROM trigger_watch"),
+                at("2026-04-14T00:30Z")
+            );
+        }
     }
 
     #[test]

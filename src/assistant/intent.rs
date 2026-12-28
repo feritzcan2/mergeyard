@@ -483,6 +483,7 @@ impl Intent {
         focus: Option<String>,
         prior: Option<(Flow, bool)>,
         reply: &mut String,
+        detached: &mut Vec<String>,
     ) -> Result<Option<Change>> {
         let repo = &scope.repo;
         let last = scope.edited.take();
@@ -751,8 +752,8 @@ impl Intent {
                 trigger.set_entry(entry.clone());
                 scope.edited = Some(entry);
                 if let Some(old) = flow.triggers.iter_mut().find(|t| t.id() == trigger.id()) {
+                    detached.push(old.entry().to_owned());
                     *old = trigger;
-                    flow.drop_unreachable();
                 } else {
                     flow.triggers.push(trigger);
                 }
@@ -773,8 +774,7 @@ impl Intent {
                             "There is no schedule or issue trigger named “{id}”."
                         ))
                     })?;
-                flow.triggers.remove(i);
-                flow.drop_unreachable();
+                detached.push(flow.triggers.remove(i).entry().to_owned());
                 Change::Workflow {
                     version,
                     flow,
@@ -797,10 +797,10 @@ impl Intent {
                     if branch.is_some() {
                         return Err(invalid());
                     }
-                    flow.slack = id;
-                    if flow.slack.is_empty() {
-                        flow.drop_unreachable();
+                    if id.is_empty() {
+                        detached.push(flow.slack.clone());
                     }
+                    flow.slack = id;
                 } else if let Some(branch) = branch {
                     if id.is_empty() {
                         let index=flow.merged.iter().position(|m|m.branch==branch)

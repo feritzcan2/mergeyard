@@ -326,6 +326,10 @@ where
         .route("/api/v1/drain", post(drain))
         .route("/api/v1/starts/{id}/retry", post(workflow::triggers::retry))
         .route(
+            "/api/v1/schedules/{id}/run",
+            post(workflow::triggers::run_now),
+        )
+        .route(
             "/api/v1/slack/requests/{id}/retry",
             post(slack::replies::retry),
         )

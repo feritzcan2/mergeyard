@@ -155,6 +155,7 @@ test("browser — Needs attention says what stopped, why and what to do", async 
   const start = row("Could not start night");
   await start.waitFor();
   assert.doesNotMatch(await start.innerText(), /Slack request/);
+  assert.match(await start.innerText(), /Schedule · 00:00 UTC/);
   const retry = page.waitForResponse("**/api/v1/starts/6/retry");
   await start.getByRole("button", { name: "Retry" }).click();
   assert.equal((await retry).status(), 204);
