@@ -26,17 +26,59 @@
 
 ![The workflow map in MergeYard while dozens of pull requests move through it: requests from Slack, reviews, fixes, tests and approvals, then the deployments of development and master](docs/images/demo.webp)
 
-| | |
-| --- | --- |
-| [**Workflows from a conversation**](docs/workflows.md#design-a-workflow-with-assistant) | Say what should happen. Assistant reads your code and draws the map. |
-| [**Reviews that end in a fix**](docs/workflows.md#steps-that-write-code) | One agent finds the problem, another fixes it, and the first one checks again. |
-| [**People decide**](docs/workflows.md#approvals) | Put an approval anywhere in the workflow. It waits until a person answers. |
-| [**Follows the change to production**](#what-it-does) | It waits for the deployment. If that fails, an agent opens a pull request with the fix. |
-| [**Repairs its own environment**](docs/workflows.md#technical-errors) | A tool or a service is missing? Assistant installs or starts it, and the job goes on. |
-| [**Learns from slow runs**](docs/workflows.md#long-runs) | Assistant looks at long runs and suggests how the next ones get faster. |
-| [**From Slack to a pull request**](docs/workflows.md#requests-in-a-channel) | Describe a task in a channel and approve it there. An agent builds it. |
-| [**A container for every job**](docs/computers.md#run-jobs-in-containers) | Each job can run in a container of its own, even with its own Docker inside. |
-| [**Claude Code and Codex together**](docs/workflows.md#agents) | Let one write the code and the other test it. |
+<table>
+  <tr>
+    <td width="33%" valign="top">
+      <p><a href="docs/workflows.md#design-a-workflow-with-assistant"><img src="docs/images/features/conversation.svg" width="36" alt="More about: Workflows from a conversation"></a></p>
+      <p><b>Workflows from a conversation</b><br>
+      Say what should happen. Assistant reads your code and draws the map.</p>
+    </td>
+    <td width="33%" valign="top">
+      <p><a href="docs/workflows.md#steps-that-write-code"><img src="docs/images/features/fix.svg" width="36" alt="More about: Reviews that end in a fix"></a></p>
+      <p><b>Reviews that end in a fix</b><br>
+      One agent finds the problem, another fixes it, and the first one checks again.</p>
+    </td>
+    <td width="33%" valign="top">
+      <p><a href="docs/workflows.md#approvals"><img src="docs/images/features/approval.svg" width="36" alt="More about: People decide"></a></p>
+      <p><b>People decide</b><br>
+      Put an approval anywhere in the workflow. It waits until a person answers.</p>
+    </td>
+  </tr>
+  <tr>
+    <td width="33%" valign="top">
+      <p><a href="#what-it-does"><img src="docs/images/features/production.svg" width="36" alt="More about: Follows the change to production"></a></p>
+      <p><b>Follows the change to production</b><br>
+      It waits for the deployment. If that fails, an agent opens a pull request with the fix.</p>
+    </td>
+    <td width="33%" valign="top">
+      <p><a href="docs/workflows.md#technical-errors"><img src="docs/images/features/repair.svg" width="36" alt="More about: Repairs its own environment"></a></p>
+      <p><b>Repairs its own environment</b><br>
+      A tool or a service is missing? Assistant installs or starts it, and the job goes on.</p>
+    </td>
+    <td width="33%" valign="top">
+      <p><a href="docs/workflows.md#long-runs"><img src="docs/images/features/faster.svg" width="36" alt="More about: Learns from slow runs"></a></p>
+      <p><b>Learns from slow runs</b><br>
+      Assistant looks at long runs and suggests how the next ones get faster.</p>
+    </td>
+  </tr>
+  <tr>
+    <td width="33%" valign="top">
+      <p><a href="docs/workflows.md#requests-in-a-channel"><img src="docs/images/features/slack.svg" width="36" alt="More about: From Slack to a pull request"></a></p>
+      <p><b>From Slack to a pull request</b><br>
+      Describe a task in a channel and approve it there. An agent builds it.</p>
+    </td>
+    <td width="33%" valign="top">
+      <p><a href="docs/computers.md#run-jobs-in-containers"><img src="docs/images/features/container.svg" width="36" alt="More about: A container for every job"></a></p>
+      <p><b>A container for every job</b><br>
+      Each job can run in a container of its own, even with its own Docker inside.</p>
+    </td>
+    <td width="33%" valign="top">
+      <p><a href="docs/workflows.md#agents"><img src="docs/images/features/agents.svg" width="36" alt="More about: Claude Code and Codex together"></a></p>
+      <p><b>Claude Code and Codex together</b><br>
+      Let one write the code and the other test it.</p>
+    </td>
+  </tr>
+</table>
 
 ## What it does
 
