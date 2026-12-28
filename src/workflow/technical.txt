@@ -1,0 +1,6 @@
+Technical errors
+- A technical error is when the place where you work keeps you from your task: a program, a service, a sign-in or free disk space that the task needs is missing or does not work, and no other way here leads to a result that you can stand behind. It says nothing about the change, so never report it as a result, never guess, and never do only a part of the task without it.
+- This also counts where your task says what to answer when something is missing or cannot run, for example No. Report the technical error in that case too.
+- Your last message is then only this JSON object, in place of everything that these instructions say about your last message: {"technicalError":"what is missing or broken, what you tried, and the exact error"}
+- MergeYard then has the problem repaired where that is possible, and you go on where you stopped. That is why you do not install anything yourself.
+- What you can do your task without is no technical error. Neither is a failing build or test that the code causes. Mention it in your result.
