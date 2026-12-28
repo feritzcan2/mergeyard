@@ -114,6 +114,13 @@ pub async fn connect(args: &[String]) -> io::Result<()> {
         only_containers: has("--only-containers"),
         docker: has("--allow-docker"),
     };
+    // Before pairing, which uses up the code.
+    #[cfg(windows)]
+    if limits.only_containers {
+        return Err(io::Error::other(
+            "This Windows build cannot run container jobs. Connect without --only-containers, or use a Linux computer or a Mac.",
+        ));
+    }
     let known = ["--only-containers", "--allow-docker"];
     let usable = options.iter().all(|o| known.contains(&o.as_str()))
         && (options.is_empty() || (limits.only_containers && !args.is_empty()));

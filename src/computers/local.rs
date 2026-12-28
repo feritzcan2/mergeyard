@@ -123,6 +123,8 @@ fn create(job: &Path, values: &Values) -> Result<(), String> {
     if job.exists() {
         return Err("The job folder already exists.".into());
     }
+    // Every program of the job starts there.
+    system::working_folder(&job.join("source"))?;
     let made = ["source", "tmp"]
         .iter()
         .try_for_each(|name| private(&job.join(name)));

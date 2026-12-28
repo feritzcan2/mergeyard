@@ -23,6 +23,9 @@ pub(super) fn shell_path(path: &Path) -> String {
 pub(super) fn canonical(path: &Path) -> io::Result<PathBuf> {
     path.canonicalize()
 }
+pub(super) fn working_folder(_: &Path) -> Result<(), String> {
+    Ok(())
+}
 pub(super) fn writable(job: &Path) {
     let _ = std::process::Command::new("chmod")
         .args(["-R", "u+rwX"])

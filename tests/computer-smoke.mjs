@@ -1,6 +1,6 @@
 // Run the real connector against a local peer, without a GitHub account or model.
 import assert from "node:assert/strict";
-import { execFileSync, spawn } from "node:child_process";
+import { execFileSync, spawn, spawnSync } from "node:child_process";
 import { once } from "node:events";
 import {
   existsSync,
@@ -19,6 +19,35 @@ import { WebSocketServer } from "ws";
 
 const program = resolve(process.argv[2]);
 const windows = process.platform === "win32";
+/// Who may open the file, as security identifiers, and whether it inherits.
+function access(path) {
+  const script = `$acl = Get-Acl -LiteralPath $env:TARGET
+ConvertTo-Json -Compress @{
+  me = [Security.Principal.WindowsIdentity]::GetCurrent().User.Value
+  protected = $acl.AreAccessRulesProtected
+  users = @($acl.Access | ForEach-Object { $_.IdentityReference.Translate([Security.Principal.SecurityIdentifier]).Value })
+}`;
+  const env = { ...process.env, TARGET: path };
+  const out = execFileSync(
+    "powershell.exe",
+    ["-NoProfile", "-Command", script],
+    { env, encoding: "utf8" },
+  );
+  return JSON.parse(out);
+}
+function onlyMine(path) {
+  const { me, protected: kept, users } = access(path);
+  assert.equal(kept, true, path);
+  assert.deepEqual(users, [me], path);
+}
+function alive(pid) {
+  try {
+    process.kill(pid, 0);
+    return true;
+  } catch {
+    return false;
+  }
+}
 test(
   "a computer pairs, checks out a commit, runs Bash and cleans up",
   { timeout: 90000 },
@@ -58,10 +87,16 @@ test(
       `url.${pathToFileURL(remote).href}.insteadOf`,
       `https://github.com/${repo}.git`,
     );
+    const renewals = [];
     const server = createServer((req, res) => {
-      if (req.url !== "/computers/pair") return res.writeHead(404).end();
       res.setHeader("Content-Type", "application/json");
-      res.end(JSON.stringify({ token: "test-token" }));
+      if (req.url === "/computers/pair")
+        return res.end(JSON.stringify({ token: "test-token" }));
+      if (req.url === "/computers/credential") {
+        renewals.push(req.headers.authorization);
+        return res.end(JSON.stringify({ token: `new-${renewals.length}` }));
+      }
+      res.writeHead(404).end();
     });
     const peers = new WebSocketServer({ server, path: "/computers/link" });
     server.listen(0, "127.0.0.1");
@@ -93,6 +128,11 @@ test(
     const [link, request] = await connected;
     assert.equal(request.headers.authorization, "Bearer test-token");
     assert.deepEqual(JSON.parse(readFileSync(connection)).projects, [repo]);
+    if (windows) {
+      onlyMine(connection);
+      const second = spawnSync(program, ["connect"], { env, encoding: "utf8" });
+      assert.match(second.stderr, /already connected/);
+    }
     execFileSync(program, ["allow", "org/another"], { env });
     assert.deepEqual(JSON.parse(readFileSync(connection)).projects, [
       repo,
@@ -135,7 +175,8 @@ test(
         /cannot run container/,
       );
     }
-    const opened = await run(open);
+    const pass = { token: "first", key: "renew-key", name: "", email: "" };
+    const opened = await run({ ...open, pass });
     assert.equal(opened.reply?.code, 0, JSON.stringify(opened));
     const given = await run({ op: "give", name: "file.txt", text: "outside" });
     const folder = given.reply.out;
@@ -145,6 +186,34 @@ test(
     const read = await shell("cat example.txt; git rev-parse HEAD; exit 10");
     assert.equal(read.reply?.code, 10, JSON.stringify(read));
     assert.deepEqual(read.lines, ["expected", commit]);
+
+    // Every program of the job gets a current token.
+    const kept = join(folder, "..", "github.json");
+    if (windows) onlyMine(kept);
+    const age = () => {
+      const saved = JSON.parse(readFileSync(kept, "utf8"));
+      writeFileSync(kept, JSON.stringify({ ...saved, fetched: 0 }));
+    };
+    const fill =
+      "printf 'protocol=https\\nhost=github.com\\npath=org/test.git\\n\\n' | git credential fill | grep password";
+    const tokens = async (script) => {
+      age();
+      return (await shell(script)).lines;
+    };
+    assert.deepEqual((await shell(`echo $GH_TOKEN; ${fill}`)).lines, [
+      "first",
+      "password=first",
+    ]);
+    assert.deepEqual(await tokens(fill), ["password=new-1"]);
+    const claude = '. "$CLAUDE_ENV_FILE"; echo "$GH_TOKEN"';
+    assert.deepEqual(await tokens(claude), ["new-2"]);
+    const gh = spawnSync("gh", ["--version"]).status === 0;
+    if (gh) assert.deepEqual(await tokens("gh auth token"), ["new-3"]);
+    if (gh && windows) {
+      const powershell = "powershell.exe -NoProfile -Command 'gh auth token'";
+      assert.deepEqual(await tokens(powershell), ["new-4"]);
+    }
+    assert.ok(renewals.every((key) => key === "Bearer renew-key"));
     const timed = await shell(
       "(sleep 3; echo abandoned > ../given/leak) & wait",
       1,
@@ -154,5 +223,67 @@ test(
     assert.equal(existsSync(join(folder, "leak")), false);
     assert.equal((await run({ op: "close" })).reply?.code, 0);
     assert.equal(existsSync(folder), false);
+    if (!windows) return;
+
+    // When the connector ends abruptly, so does each detached program of its
+    // jobs, and nothing else.
+    const other = spawn("powershell.exe", [
+      "-NoProfile",
+      "-Command",
+      "Start-Sleep 60",
+    ]);
+    t.after(() => other.kill());
+    const later = await run({ ...open, key: "job-2" });
+    assert.equal(later.reply?.code, 0, JSON.stringify(later));
+    const where = (await run({ op: "give", key: "job-2", name: "a", text: "" }))
+      .reply.out;
+    const pid = join(where, "pid").replaceAll("\\", "/");
+    const detached = `powershell.exe -NoProfile -Command '$PID | Set-Content -LiteralPath "${pid}"; Start-Sleep 60' </dev/null >/dev/null 2>&1 & disown; sleep 60`;
+    run({ op: "shell", key: "job-2", script: detached, seconds: 60 }).catch(
+      () => {},
+    );
+    while (!existsSync(pid) || !readFileSync(pid, "utf8").trim())
+      await delay(100);
+    const grandchild = Number(readFileSync(pid, "utf8"));
+    assert.ok(alive(grandchild));
+    execFileSync("taskkill", ["/F", "/PID", String(child.pid)]);
+    await once(child, "exit");
+    for (let i = 0; i < 50 && alive(grandchild); i++) await delay(100);
+    assert.equal(alive(grandchild), false);
+    assert.ok(alive(other.pid));
+  },
+);
+
+test(
+  "a Windows computer refuses to run only containers before it pairs",
+  { skip: !windows, timeout: 30000 },
+  async () => {
+    const dir = mkdtempSync(join(tmpdir(), "MergeYard "));
+    let paired = false;
+    const server = createServer((req, res) => {
+      paired = true;
+      res.writeHead(404).end();
+    });
+    server.listen(0, "127.0.0.1");
+    await once(server, "listening");
+    const address = `http://127.0.0.1:${server.address().port}`;
+    const env = {
+      ...process.env,
+      MERGEYARD_CONNECTION: join(dir, "connection.json"),
+    };
+    const args = ["connect", "--only-containers", address, "code", "org/test"];
+    // The server must stay able to answer while the connector runs.
+    const connector = spawn(program, args, {
+      env,
+      stdio: ["ignore", "ignore", "pipe"],
+    });
+    let stderr = "";
+    connector.stderr.on("data", (data) => (stderr += data));
+    const [status] = await once(connector, "exit");
+    server.close();
+    rmSync(dir, { recursive: true, force: true });
+    assert.equal(status, 1);
+    assert.match(stderr, /cannot run container jobs/);
+    assert.equal(paired, false);
   },
 );

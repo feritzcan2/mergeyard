@@ -28,7 +28,10 @@ Run the command from **Computers** in PowerShell, using the path to the executab
 Leave this window open while it runs. Ctrl+C disconnects. To reconnect, run
 `.\mergeyard.exe connect`. The connection is saved under
 `%USERPROFILE%\.mergeyard`. Jobs run in local folders with your account's access.
-A project set to use a container will wait for a compatible computer.
+Windows starts no program in a folder whose path is longer than 258 characters,
+so a `MERGEYARD_WORK` of more than about 200 characters refuses every job.
+A project set to use a container will wait for a compatible computer, and
+`--only-containers` is refused.
 The preview has no server, background service or automatic updater.
 The executable is unsigned and distributed as a CI artifact only.
 

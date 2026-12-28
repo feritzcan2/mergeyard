@@ -97,6 +97,18 @@ pub(super) fn canonical(path: &Path) -> io::Result<PathBuf> {
     }
     Ok(path)
 }
+/// Windows starts no program in a folder whose name is longer than this, even
+/// where long paths are enabled.
+const MAX_WORKING_FOLDER: usize = 258;
+pub(super) fn working_folder(path: &Path) -> Result<(), String> {
+    if path.as_os_str().encode_wide().count() <= MAX_WORKING_FOLDER {
+        return Ok(());
+    }
+    Err(format!(
+        "The job folder {} is too long for Windows. Set MERGEYARD_WORK to a shorter folder.",
+        path.display()
+    ))
+}
 pub(super) fn shell_path(path: &Path) -> String {
     let text = path.to_string_lossy().replace('\\', "/");
     let text = text.strip_prefix("//?/").unwrap_or(&text);
@@ -159,11 +171,30 @@ fn with_user_access<T>(
         })
     }
 }
-fn wide(path: &Path) -> Vec<u16> {
-    path.as_os_str().encode_wide().chain([0]).collect()
+/// Without the verbatim prefix, which the standard library adds by itself,
+/// these calls stop at MAX_PATH even where long paths are enabled.
+fn wide(path: &Path) -> io::Result<Vec<u16>> {
+    let full: Vec<u16> = std::path::absolute(path)?
+        .as_os_str()
+        .encode_wide()
+        .collect();
+    let starts = |text: &str| full.starts_with(&text.encode_utf16().collect::<Vec<_>>());
+    // \\server\share becomes \\?\UNC\server\share.
+    let (prefix, skip) = if starts(r"\\?\") || starts(r"\\.\") {
+        ("", 0)
+    } else if starts(r"\\") {
+        (r"\\?\UNC", 1)
+    } else {
+        (r"\\?\", 0)
+    };
+    Ok(prefix
+        .encode_utf16()
+        .chain(full.into_iter().skip(skip))
+        .chain([0])
+        .collect())
 }
 pub(super) fn secret(path: &Path) -> io::Result<fs::File> {
-    let path = wide(path);
+    let path = wide(path)?;
     with_user_access(|access| {
         // SAFETY: the terminated name and descriptor stay live for the call.
         unsafe {
@@ -191,7 +222,7 @@ pub(super) fn private(path: &Path) -> io::Result<()> {
     if let Some(parent) = path.parent() {
         private(parent)?;
     }
-    let name = wide(path);
+    let name = wide(path)?;
     with_user_access(|access| {
         // SAFETY: both inputs are live for the duration of CreateDirectoryW.
         if unsafe { CreateDirectoryW(name.as_ptr(), access) } != 0 {
@@ -251,6 +282,24 @@ mod tests {
         fs::write(&bash, []).unwrap();
         assert_eq!(find(&values, "bash"), Some(bash));
         assert_eq!(shell_path(Path::new(r"C:\My Work\ü")), "/c/My Work/ü");
+        fs::remove_dir_all(root).unwrap();
+    }
+
+    #[test]
+    fn private_files_can_be_deeper_than_programs_can_start() {
+        let root = env::temp_dir().join(format!("MergeYard ü {}", uuid::Uuid::new_v4()));
+        let deep = (0..12).fold(root.clone(), |dir, _| dir.join("folder ü 0123456789"));
+        private(&deep).unwrap();
+        secret(&deep.join("secret.json")).unwrap();
+        assert!(deep.join("secret.json").is_file());
+        assert!(
+            working_folder(&deep)
+                .unwrap_err()
+                .contains("MERGEYARD_WORK")
+        );
+        let fits = format!(r"C:\{}", "ü".repeat(MAX_WORKING_FOLDER - 3));
+        assert_eq!(working_folder(Path::new(&fits)), Ok(()));
+        assert!(working_folder(Path::new(&format!("{fits}a"))).is_err());
         fs::remove_dir_all(root).unwrap();
     }
 }
