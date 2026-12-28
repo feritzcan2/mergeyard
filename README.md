@@ -24,7 +24,7 @@
   <a href="https://github.com/feritzcan2/mergeyard/releases/latest">Latest release</a>
 </p>
 
-![The workflow map in MergeYard while dozens of pull requests move through it: requests from Slack, reviews, fixes, tests and approvals, then the deployments of development and master](docs/images/demo.webp)
+[![The workflow map in MergeYard while dozens of pull requests move through it: requests from Slack, reviews, fixes, tests and approvals, then the deployments of development and master](docs/images/demo.webp)](https://raw.githubusercontent.com/feritzcan2/mergeyard/development/docs/images/demo.webp)
 
 <p align="center"><sub>The real app with simulated pull requests. The waiting time is cut.</sub></p>
 
@@ -87,7 +87,7 @@ Nobody has to ask what happened to a pull request. You choose when it writes and
 
 Assistant looks at your code and draws that sentence as a map. Keep talking and the map grows. Five messages make the workflow from the top of this page. The steps, their order and who decides are yours to choose. Nothing runs until you save it.
 
-![A conversation with Assistant in MergeYard: with each of five messages the workflow map grows, from the review of a pull request to the deployment of master and requests from Slack](docs/images/describe.webp)
+[![A conversation with Assistant in MergeYard: with each of five messages the workflow map grows, from the review of a pull request to the deployment of master and requests from Slack](docs/images/describe.webp)](https://raw.githubusercontent.com/feritzcan2/mergeyard/development/docs/images/describe.webp)
 
 This recording is staged too: the answers are prepared and the waiting time is cut.
 
