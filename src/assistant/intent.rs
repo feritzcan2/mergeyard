@@ -461,7 +461,17 @@ fn resolve_actor(tx: &Transaction<'_>, step: &mut Step) -> Result<()> {
 }
 
 impl Intent {
-    pub(super) async fn recipients(&mut self) -> Result<std::result::Result<(), String>> {
+    pub(super) async fn recipients(
+        &mut self,
+        previous: &[Flow],
+    ) -> Result<std::result::Result<(), String>> {
+        // Step IDs are local to a workflow, not shared with subflow definitions
+        // or newly added steps that happen to use the same name.
+        let previous = if matches!(self, Self::Workflow { .. }) {
+            previous
+        } else {
+            &[]
+        };
         let fields: Vec<&mut Map<String, Value>> = match self {
             Self::Workflow { flow }
             | Self::Subflow {
@@ -477,6 +487,7 @@ impl Intent {
             _ => vec![],
         };
         for fields in fields {
+            let id = fields.get("id").and_then(Value::as_str).map(str::to_owned);
             if let Some(value) = fields.get_mut("recipient") {
                 if value.is_null() {
                     continue;
@@ -486,6 +497,16 @@ impl Intent {
                         "Name one Slack person or #channel in recipient. The server resolves IDs.",
                     ));
                 };
+                if let Some(recipient) = previous
+                    .iter()
+                    .flat_map(|flow| &flow.steps)
+                    .filter(|step| Some(step.id.as_str()) == id.as_deref())
+                    .filter_map(|step| step.recipient.as_ref())
+                    .find(|recipient| recipient.name == name)
+                {
+                    *value = json!(recipient);
+                    continue;
+                }
                 match crate::slack::edit::message_recipient(name).await? {
                     Ok(recipient) => *value = json!(recipient),
                     Err(question) => return Ok(Err(question)),

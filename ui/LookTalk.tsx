@@ -17,6 +17,15 @@ export type Look = {
   suggestion?: Problem;
 };
 
+/** What the operator's press asks Assistant for. */
+export const preparing = (run: number) =>
+  "Prepare the change that you suggested for run #" + run + ".";
+/** The run that such a message is about. */
+export function preparedRun(message: string) {
+  const run = Number(/ for run #(\d+)\.$/.exec(message)?.[1]);
+  return run && message === preparing(run) ? run : undefined;
+}
+
 /** Oldest first. A new look at a run stands for its earlier suggestion. */
 export function looksOf(runs: Run[], open: Problem[], repo?: string): Look[] {
   const looking = runs.filter(
@@ -66,6 +75,7 @@ export function LookTalk({
   runs,
   busy,
   prepare,
+  prepared,
   dismiss,
   proceed,
   done,
@@ -75,6 +85,8 @@ export function LookTalk({
   busy: boolean;
   /** Asks for the suggested change in this conversation. */
   prepare: (look: Look) => void;
+  /** The plan that waits for a decision, and what accepting it is called. */
+  prepared?: { runs: number[]; label: string; accept: () => void };
   dismiss: (problem: Problem) => void;
   /** Opens the conversation about the project, if this is not the one. */
   proceed?: (repo: string) => void;
@@ -126,6 +138,18 @@ export function LookTalk({
                   onClick={() => proceed(look.repo)}
                 >
                   Continue in {look.repo}
+                </button>
+              ) : prepared?.runs.includes(look.run) ? (
+                <button
+                  type="button"
+                  className="primary"
+                  disabled={busy}
+                  // It takes the place of the button that asked for the change.
+                  onClick={(e) => {
+                    if (e.detail < 2) prepared.accept();
+                  }}
+                >
+                  {prepared.label}
                 </button>
               ) : (
                 <button

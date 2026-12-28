@@ -209,7 +209,7 @@ test("browser — a project's jobs move into containers on the page alone", asyn
   assert.equal(cleared().length, 0);
   agree = true;
   await clear.click();
-  await main.getByText("Deleted the kept files of 2 base branches.").waitFor();
+  await main.getByText("Deleted 2 folders.").waitFor();
   assert.partialDeepStrictEqual(cleared(), [
     { repo: "org/ledger", way: "container", field: "keep" },
   ]);

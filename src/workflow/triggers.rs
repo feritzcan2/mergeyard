@@ -73,7 +73,7 @@ impl Trigger {
         }
     }
 
-    fn same_watch(&self, other: &Self) -> bool {
+    pub(crate) fn same_watch(&self, other: &Self) -> bool {
         match (self, other) {
             (Self::Issue { label: a, .. }, Self::Issue { label: b, .. }) => {
                 a.to_lowercase() == b.to_lowercase()

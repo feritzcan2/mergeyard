@@ -55,9 +55,112 @@ function assertWindow(previous, delta, next) {
   assert.deepEqual(delta.me, next.me);
 }
 
+function scheduleHistory(id, version = 1) {
+  const flow = {
+    entry: "",
+    triggers: id
+      ? [{ on: "schedule", id, entry: "gate", every: 10, zone: "UTC" }]
+      : [],
+    steps: [{ id: "gate", name: "Gate", type: "approval" }],
+  };
+  return `INSERT INTO workflows(repo,version,body) VALUES('org/a',${version},'${JSON.stringify(flow)}');`;
+}
+
 const history =
   "with recursive ids(i) as (values(1) union all select i+1 from ids where i<210) " +
   "insert into runs(id,repo,number,request,state,result) select i,'org/a',i,'request-'||i,'Done','result-'||i from ids;";
+
+function scheduleRuns(count) {
+  return `WITH RECURSIVE n(i) AS (VALUES(1) UNION ALL SELECT i+1 FROM n WHERE i<${count})
+    INSERT INTO requests(id,repo) SELECT i,'org/a' FROM n;
+    INSERT INTO request_sources SELECT id,repo,'often','schedule',id,json_object('kind','schedule','triggerId','often','every',10) FROM requests;
+    INSERT INTO runs(repo,number,request,state) SELECT repo,-id,'start-'||id,'Done' FROM requests;
+    INSERT INTO runs(repo,number,request,state) SELECT repo,-id,'step-'||id,'Done' FROM requests;`;
+}
+
+test("Updates · removing, aging and restoring schedules never displaces ordinary work", async (t) => {
+  const { get, updates, sql } = await dashboard(t);
+  sql(history + scheduleHistory("often") + scheduleRuns(1200));
+  let state = await get("snapshot");
+  const scheduled = (s) => s.runs.filter((r) => r.source?.kind === "schedule");
+  assert.equal(state.runs.filter((r) => r.number > 0).length, 200);
+  assert.equal(scheduled(state).length, 40);
+  assert.equal(
+    sql("SELECT count(*) FROM trigger_watch"),
+    "0",
+    "paused schedules reserve history",
+  );
+  async function change(statement, expected) {
+    sql(statement);
+    const delta = await updates(state.cursor);
+    const next = await get("snapshot");
+    assert.deepEqual(
+      delta.runs.map((r) => r.id),
+      expected ??
+        next.runs
+          .filter((r) => !state.runs.some((old) => old.id === r.id))
+          .map((r) => r.id),
+    );
+    assertWindow(state, delta, next);
+    state = next;
+    return delta;
+  }
+  await change("UPDATE runs SET result='changed' WHERE id=210", [210]);
+  const cursor = state.cursor;
+  await change(scheduleHistory(null, 2), []);
+  assert.equal(
+    sql("SELECT count(*) FROM events WHERE run IS NOT NULL AND seq>" + cursor),
+    "0",
+  );
+  assert.equal(sql("SELECT count(*) FROM runs WHERE schedule='often'"), "2400");
+  assert.equal(state.runs.filter((r) => r.number > 0).length, 200);
+  assert.equal(scheduled(state).length, 40);
+  await change(`WITH RECURSIVE n(i) AS (VALUES(2000) UNION ALL SELECT i+1 FROM n WHERE i<2199)
+    INSERT INTO runs(repo,number,request,state) SELECT 'org/a',i,'later-'||i,'Done' FROM n;`);
+  assert.equal(scheduled(state).length, 0);
+  // The wider ordinary window is not full, so it still includes this schedule.
+  const wide = await get("snapshot?runs=1000");
+  assert.equal(scheduled(wide).length, 200);
+  await change("UPDATE runs SET state='Uncertain' WHERE id=211", [211]);
+  assert.equal(scheduled(state).length, 1);
+  await change(scheduleHistory("often", 3));
+  assert.equal(scheduled(state).length, 41);
+  // An unrelated workflow edit cannot resend the newly restored history.
+  await change(scheduleHistory("often", 4), []);
+  await change(scheduleHistory(null, 5), []);
+  assert.equal(scheduled(state).length, 1);
+  await change("UPDATE runs SET state='Done' WHERE id=211", []);
+  assert.equal(scheduled(state).length, 0);
+  // Ordinary deletions expose both older PRs and a retired schedule's results.
+  await change("DELETE FROM runs WHERE number>=2100");
+  assert.equal(scheduled(state).length, 40);
+  assert.equal(state.runs.filter((r) => r.number > 0).length, 200);
+});
+
+test("Updates · a later step can expose retired schedule history without resending other rows", async (t) => {
+  const { get, updates, sql } = await dashboard(t);
+  sql(
+    scheduleRuns(30) +
+      history
+        .replaceAll(
+          "runs(id,repo,number,request,state,result)",
+          "runs(repo,number,request,state,result)",
+        )
+        .replace("select i,'org/a',i", "select 'org/a',i"),
+  );
+  const before = await get("snapshot");
+  assert(before.runs.every((r) => r.number > 0));
+  sql(
+    "INSERT INTO runs(repo,number,request,state) VALUES('org/a',-30,'late-step','Done');",
+  );
+  const delta = await updates(before.cursor);
+  assert.equal(delta.runs.length, 41);
+  assert(delta.runs.every((r) => r.number < 0));
+  assertWindow(before, delta, await get("snapshot"));
+  const cursor = delta.cursor;
+  sql("UPDATE runs SET result='finished' WHERE request='late-step';");
+  assert.equal((await updates(cursor)).runs.length, 1);
+});
 
 test("Updates · narrow run reads, bounded list, pinned reviews, old links and deletion backfill", async (t) => {
   const { get, updates, sql } = await dashboard(t);

@@ -878,7 +878,7 @@ echo reused`,
       const body = { repo: "org/repo", field: "keep" };
       return (await (await api.json("projects/way/clear", body)).json()).text;
     };
-    assert.equal(await clear(), "Deleted the kept files of 1 base branch.");
+    assert.equal(await clear(), "Deleted 1 folder.");
     assert.equal(await clear(), "There are no kept files.");
     const other = { image: api.image, keep: "on", "keep-branches": "other/*" };
     assert.equal((await api.choose(other)).state, "passed");

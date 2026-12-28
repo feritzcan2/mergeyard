@@ -709,7 +709,8 @@ impl Removal {
 /// from the model. An ambiguous directory match becomes an operator question.
 pub(crate) async fn message_recipient(wanted: &str) -> Result<Asked<notify::Recipient>> {
     let channel = wanted.trim().starts_with('#');
-    if valid_id(wanted.trim().trim_start_matches(['#', '@']), "TUWCG")
+    let candidate = wanted.trim().trim_start_matches(['#', '@']);
+    if (candidate.len() >= 9 && valid_id(candidate, "TUWCG"))
         || wanted.contains("<@")
         || wanted.contains("<#")
     {

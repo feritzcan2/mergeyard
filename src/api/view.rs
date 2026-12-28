@@ -1,6 +1,6 @@
 //! Snapshot and delta share their projections, including direct links to older runs.
 use super::updates;
-use rusqlite::{Connection, Result, params};
+use rusqlite::{Connection, OptionalExtension, Result, params};
 use serde_json::{Value, json};
 
 fn rows(db: &Connection, sql: &str, args: impl rusqlite::Params) -> Result<Value> {
@@ -35,26 +35,117 @@ fn rows(db: &Connection, sql: &str, args: impl rusqlite::Params) -> Result<Value
 // recent starts, so a busy schedule cannot evict a PR, issue or Slack request.
 pub(crate) const WINDOW: usize = 200;
 const WIDEST: usize = 1000;
-fn window(db: &Connection, viewer: Option<&str>, size: usize) -> Result<Vec<i64>> {
-    let mut ids = db.prepare(
-        "SELECT r.id FROM runs r WHERE (?1 IS NULL OR (r.repo=?1 AND NOT EXISTS(SELECT 1 FROM assignments WHERE run=r.id)))
-         AND NOT EXISTS(SELECT 1 FROM request_sources s WHERE s.request=-r.number AND s.kind='schedule')
-         ORDER BY r.id DESC LIMIT ?2"
-    )?.query_map(params![viewer, size], |r| r.get(0))?.collect::<Result<Vec<i64>>>()?;
-    let mut extra = db.prepare(
-        "SELECT r.id FROM runs r LEFT JOIN request_sources s ON s.request=-r.number
-         WHERE (?1 IS NULL OR (r.repo=?1 AND NOT EXISTS(SELECT 1 FROM assignments WHERE run=r.id)))
-         AND ((?1 IS NULL AND r.state IN ('Trial ready','Awaiting approval','Queued','Preparing','Reviewing','Sending'))
-         OR (s.kind='schedule' AND s.repo=r.repo
-            AND (r.state IN ('Trial ready','Awaiting approval','Queued','Preparing','Reviewing','Sending','Waiting','Uncertain','Blocked','Interrupted','Failed') OR s.request IN (SELECT recent.request FROM request_sources recent
-                WHERE recent.repo=s.repo AND recent.trigger_id=s.trigger_id AND recent.kind='schedule'
-                ORDER BY recent.request DESC LIMIT ?2)))) ORDER BY r.id DESC"
-    )?;
-    ids.extend(
-        extra
-            .query_map(params![viewer, size / 40], |r| r.get::<_, i64>(0))?
-            .collect::<Result<Vec<_>>>()?,
-    );
+fn window(
+    db: &Connection,
+    viewer: Option<&str>,
+    size: usize,
+    before: Option<&updates::Changes>,
+) -> Result<Vec<i64>> {
+    let excluded = before.map_or_else(|| "[]".to_owned(), |c| json!(c.inserted).to_string());
+    let filter = if viewer.is_some() {
+        "r.repo=?1 AND NOT EXISTS(SELECT 1 FROM assignments WHERE run=r.id)"
+    } else {
+        "?1 IS NULL"
+    };
+    let index = if viewer.is_some() {
+        "ordinary_repo_runs"
+    } else {
+        "ordinary_runs"
+    };
+    let mut ordinary = db
+        .prepare(&format!(
+            "SELECT r.id FROM runs r INDEXED BY {index} WHERE r.schedule IS NULL AND {filter}
+            AND r.id NOT IN (SELECT value FROM json_each(?3)) ORDER BY r.id DESC LIMIT ?2"
+        ))?
+        .query_map(params![viewer, size, excluded], |r| r.get(0))?
+        .collect::<Result<Vec<i64>>>()?;
+    if let Some(before) = before {
+        ordinary.extend(
+            before
+                .removed
+                .iter()
+                .filter(|id| !before.inserted.contains(id)),
+        );
+        ordinary.sort_unstable_by(|a, b| b.cmp(a));
+        ordinary.dedup();
+        ordinary.truncate(size);
+    }
+    let oldest = if ordinary.len() < size {
+        0
+    } else {
+        *ordinary.last().unwrap()
+    };
+    let mut ids = ordinary;
+    // Attention is independent of the age of a schedule or its presence in a workflow.
+    ids.extend(db.prepare(&format!(
+        "SELECT r.id FROM runs r INDEXED BY run_state WHERE {filter}
+         AND r.id NOT IN (SELECT value FROM json_each(?2))
+         AND r.state IN ('Trial ready','Awaiting approval','Queued','Preparing','Reviewing','Sending','Waiting','Uncertain','Blocked','Interrupted','Failed')
+         AND ((?1 IS NULL AND r.state IN ('Trial ready','Awaiting approval','Queued','Preparing','Reviewing','Sending')) OR r.schedule IS NOT NULL)"
+    ))?.query_map(params![viewer, excluded], |r| r.get::<_, i64>(0))?.collect::<Result<Vec<_>>>()?);
+    let projects = db
+        .prepare("SELECT repo FROM projects WHERE (? IS NULL OR repo=?)")?
+        .query_map(params![viewer, viewer], |r| r.get::<_, String>(0))?
+        .collect::<Result<Vec<_>>>()?;
+    for repo in projects {
+        // One current workflow per project, or its version at the event cursor.
+        let body: Option<String> =
+            if let Some(version) = before.and_then(|c| c.workflows.get(&repo)) {
+                db.query_row(
+                    "SELECT body FROM workflows WHERE repo=? AND version=?",
+                    params![repo, version],
+                    |r| r.get(0),
+                )
+                .optional()?
+            } else {
+                db.query_row(
+                    "SELECT body FROM workflows WHERE repo=? ORDER BY version DESC LIMIT 1",
+                    [&repo],
+                    |r| r.get(0),
+                )
+                .optional()?
+            };
+        let flow: Value = body
+            .and_then(|s| serde_json::from_str(&s).ok())
+            .unwrap_or_default();
+        let current = flow["triggers"]
+            .as_array()
+            .into_iter()
+            .flatten()
+            .filter(|t| t["on"] == "schedule")
+            .filter_map(|t| t["id"].as_str())
+            .collect::<std::collections::HashSet<_>>();
+        // Jump to the next name through (repo,schedule), never DISTINCT over runs.
+        let mut last = String::new();
+        while let Some(id) = db
+            .query_row(
+                "SELECT schedule FROM runs INDEXED BY scheduled_runs
+             WHERE repo=?1 AND schedule IS NOT NULL AND schedule>?2 ORDER BY schedule LIMIT 1",
+                params![repo, last],
+                |r| r.get::<_, String>(0),
+            )
+            .optional()?
+        {
+            last.clone_from(&id);
+            let newest = db.query_row(
+                "SELECT r.id FROM runs r INDEXED BY scheduled_runs WHERE repo=?1 AND schedule=?2
+                 AND r.id NOT IN (SELECT value FROM json_each(?3))
+                 AND (?4 IS NULL OR NOT EXISTS(SELECT 1 FROM assignments WHERE run=r.id)) ORDER BY r.id DESC LIMIT 1",
+                params![repo,id,excluded,viewer], |r| r.get::<_, i64>(0),
+            ).optional()?;
+            if !newest.is_some_and(|newest| current.contains(id.as_str()) || newest >= oldest) {
+                continue;
+            }
+            // Limit starts before joining their steps through run_subject.
+            ids.extend(db.prepare(
+                "SELECT r.id FROM (SELECT request FROM request_sources INDEXED BY trigger_requests
+                    WHERE repo=?1 AND trigger_id=?2 AND kind='schedule' ORDER BY request DESC LIMIT ?3) s
+                 CROSS JOIN runs r INDEXED BY run_subject ON r.repo=?1 AND r.number=-s.request
+                 WHERE r.id NOT IN (SELECT value FROM json_each(?5))
+                   AND (?4 IS NULL OR NOT EXISTS(SELECT 1 FROM assignments WHERE run=r.id))"
+            )?.query_map(params![repo,id,size/10,viewer,excluded], |r| r.get::<_, i64>(0))?.collect::<Result<Vec<_>>>()?);
+        }
+    }
     ids.sort_unstable_by(|a, b| b.cmp(a));
     ids.dedup();
     Ok(ids)
@@ -152,45 +243,48 @@ pub(crate) fn dashboard(
     )?) {
         result["problems"] = rows(db, PROBLEMS, [viewer])?;
     }
-    let mut changed = changes.runs;
-    // Start again belongs to the whole issue. An older run can gain or
-    // lose that button when a sibling finishes or its watch changes.
-    if viewer.is_none()
-        && since.is_some()
-        && (!changed.is_empty() || changes.fields.contains("projects"))
-    {
-        let mut related = db.prepare(
-            "SELECT r.id FROM runs r JOIN request_sources s ON s.request=-r.number
-             WHERE r.id IN (SELECT id FROM runs ORDER BY id DESC LIMIT ?3) AND s.kind='issue'
-               AND (?1 OR r.number IN (SELECT number FROM runs WHERE id IN (SELECT value FROM json_each(?2))))")?;
-        let ids = related.query_map(
-            params![
-                changes.fields.contains("projects"),
-                json!(changed).to_string(),
-                size
-            ],
-            |r| r.get::<_, i64>(0),
-        )?;
-        for id in ids {
-            changed.insert(id?);
+    let mut changed = changes.runs.clone();
+    if since.is_none() || !changed.is_empty() || changes.fields.contains("projects") {
+        let ids = window(db, viewer, size, None)?;
+        // Start again belongs to the whole issue, including older siblings
+        // retained in the ordinary window alongside frequent schedules.
+        if viewer.is_none() && since.is_some() {
+            let mut related = db.prepare(
+                "SELECT r.id FROM runs r JOIN request_sources s ON s.request=-r.number
+                 WHERE r.id IN (SELECT value FROM json_each(?3)) AND s.kind='issue'
+                 AND (?1 OR r.number IN (SELECT number FROM runs WHERE id IN (SELECT value FROM json_each(?2))))")?;
+            for id in related.query_map(
+                params![
+                    changes.fields.contains("projects"),
+                    json!(changed).to_string(),
+                    json!(ids).to_string()
+                ],
+                |r| r.get::<_, i64>(0),
+            )? {
+                changed.insert(id?);
+            }
         }
-    }
-    if since.is_none() || !changed.is_empty() {
-        let ids = window(db, viewer, size)?;
-        if since.is_some() {
+        if since.is_some() && changed.is_empty() && changes.workflows.is_empty() {
+            return Ok(result);
+        }
+        let selected = if since.is_some() {
             result["runIds"] = json!(ids);
-        }
-        // A schedule's new start can expose a complete older execution.
-        let schedules: bool = db.query_row("SELECT EXISTS(SELECT 1 FROM request_sources WHERE kind='schedule' AND (? IS NULL OR repo=?))", params![viewer, viewer], |r| r.get(0))?;
-        let selected = if since.is_some() && !schedules {
-            let end = size.min(ids.len());
-            let start = size.saturating_sub(changes.removed).min(end);
+            // Only membership changes can expose unchanged older results:
+            // ordinary backfill, a retired schedule's new run, or restoration.
+            if !changes.inserted.is_empty()
+                || !changes.removed.is_empty()
+                || !changes.workflows.is_empty()
+            {
+                let before = window(db, viewer, size, Some(&changes))?;
+                changed.extend(ids.iter().filter(|id| {
+                    before
+                        .binary_search_by(|old| old.cmp(id).reverse())
+                        .is_err()
+                }));
+            }
             ids.into_iter()
-                .enumerate()
-                .filter_map(|(i, id)| {
-                    (changed.contains(&id) || (start..end).contains(&i)).then_some(id)
-                })
-                .collect()
+                .filter(|id| changed.contains(id))
+                .collect::<Vec<_>>()
         } else {
             ids
         };
@@ -259,7 +353,7 @@ const ADMIN: &[(&str, &str)] = &[
             (SELECT sum(took) FROM (SELECT max(coalesce(finished,created))-min(created) AS took FROM request_steps
                 WHERE request=r.id AND NOT (r.state='Received' AND revision=r.revision) GROUP BY revision)) AS worked,
             CASE WHEN r.state='Received' THEN (SELECT touched FROM request_activity WHERE request=r.id) END AS workingSince
-         FROM requests r WHERE r.id NOT IN (SELECT request FROM request_sources) ORDER BY id DESC LIMIT 100",
+         FROM requests r WHERE r.team IS NOT NULL AND r.id NOT IN (SELECT request FROM request_sources) ORDER BY id DESC LIMIT 100",
     ),
     (
         "computers",
@@ -315,6 +409,8 @@ const RUNS: &str = "SELECT id,repo,number,title,sha,state,result,created,updated
         FROM repair_asks a JOIN repairs p ON p.run=a.run WHERE a.run=runs.id AND a.answer IS NULL AND (runs.state='Blocked' OR p.solved) AND NOT EXISTS(SELECT 1 FROM outside_work WHERE run=runs.id AND state='running')) END AS ask,
     (SELECT text FROM advice WHERE run=id AND ?1 IS NULL) AS advice,
     (SELECT state FROM advice WHERE run=id AND ?1 IS NULL) AS looked,
+    (SELECT a.run FROM advice s JOIN advice a ON a.step=s.step AND a.state='Looked' JOIN runs o ON o.id=a.run
+        WHERE s.run=runs.id AND s.state='Skipped' AND o.repo=runs.repo AND ?1 IS NULL ORDER BY a.at DESC,a.run DESC LIMIT 1) AS lookedAt,
     (SELECT root FROM manual_chains WHERE run=id AND ?1 IS NULL) AS manualChain,
     (SELECT kind FROM assignments WHERE run=id) AS assignment,
     (SELECT question FROM assignments WHERE run=id) AS question,

@@ -11,7 +11,7 @@ const interval = {
   zone: "Europe/Berlin",
   entry: "tell",
 };
-const person = { team: "T10001", id: "U10001", name: "Ferit Özcan" };
+const person = { team: "T10001", id: "U10001", name: "Ada Lovelace" };
 const channel = { team: "T10001", id: "C10001", name: "#billing" };
 const message = (recipient = person, extra = {}) => ({
   id: "tell",
@@ -25,6 +25,8 @@ async function setup(t) {
   const f = await workspace(t);
   f.mock.files = { "export.js": "old" };
   const state = {
+    directory: "normal",
+    lookups: 0,
     joined: false,
     joins: 0,
     items: [],
@@ -39,18 +41,42 @@ async function setup(t) {
       res.end(JSON.stringify(body));
       return true;
     };
-    if (url.pathname === "/api/users.list")
+    if (url.pathname === "/api/users.list") {
+      state.lookups++;
+      if (state.directory === "offline")
+        return send({ ok: false, error: "service_unavailable" });
+      if (state.directory === "ambiguous")
+        return send({
+          ok: true,
+          members: [
+            {
+              id: person.id,
+              team_id: person.team,
+              name: "ada",
+              profile: { real_name: person.name },
+            },
+            {
+              id: "U20002",
+              team_id: person.team,
+              name: "ada2",
+              profile: { real_name: person.name },
+            },
+          ],
+        });
       return send({
         ok: true,
         members: [
           {
             id: person.id,
             team_id: person.team,
-            name: "ferit",
-            profile: { real_name: person.name },
+            name: "ada",
+            profile: {
+              real_name: state.directory === "short" ? "UWE" : person.name,
+            },
           },
         ],
       });
+    }
     if (url.pathname === "/api/conversations.open")
       return send({ ok: true, channel: { id: "D10001" } });
     if (
@@ -230,24 +256,24 @@ test("chosen recipient preserves refusal and uncertain lookup/resend", async (t)
   assert.equal(f.mock.posted.length, 1);
 });
 
-test("Assistant: every 10 minutes send Ferit Özcan a hello, from proposal to delivery", async (t) => {
+test("Assistant: every 10 minutes send Ada Lovelace a hello, from proposal to delivery", async (t) => {
   const f = await setup(t);
   const { preview, reply } = await f.ask(
-    "every 10 minutes send Ferit Özcan a hello",
+    "every 10 minutes send Ada Lovelace a hello",
     [
       {
         kind: "workflow",
         flow: {
           entry: "",
           triggers: [interval],
-          steps: [message("Ferit Özcan")],
+          steps: [message("Ada Lovelace")],
         },
       },
     ],
   );
   assert(preview, reply);
   assert.match(JSON.stringify(preview), /Starts up to 144 times a day/);
-  assert.match(JSON.stringify(preview), /Ferit Özcan/);
+  assert.match(JSON.stringify(preview), /Ada Lovelace/);
   assert.equal(f.mock.posted.length, 0);
   await f.apply(preview);
   const saved = JSON.parse(
@@ -269,7 +295,7 @@ test("Assistant: every 10 minutes send Ferit Özcan a hello, from proposal to de
   );
   assert.equal(
     f.data().workflow.steps.find((s) => s.id === "tell").recipient,
-    "Ferit Özcan",
+    "Ada Lovelace",
   );
 });
 
@@ -377,10 +403,10 @@ for (const trigger of [
         check: { interval: 1, timeout: 2 },
         yes: "tell",
       },
-      message("Ferit Özcan", { yes: "two" }),
+      message("Ada Lovelace", { yes: "two" }),
       message("#billing", { id: "two", name: "Second", yes: "three" }),
-      message("Ferit Özcan", { id: "three", name: "Third", yes: "four" }),
-      message("Ferit Özcan", { id: "four", name: "Fourth" }),
+      message("Ada Lovelace", { id: "three", name: "Third", yes: "four" }),
+      message("Ada Lovelace", { id: "four", name: "Fourth" }),
     ];
     const proposal = await f.propose(
       {
@@ -479,6 +505,7 @@ for (const trigger of [
 
 test("frequent schedule history cannot evict other work and retains attention", async (t) => {
   const f = await setup(t);
+  await f.save([{ ...interval, id: "often", every: 5 }], [message()]);
   const sql = f.api.sql;
   sql(`BEGIN;
     INSERT INTO runs(repo,number,request,state,title) VALUES('${repo}',42,'pull','Done','Pull request');
@@ -493,7 +520,7 @@ test("frequent schedule history cannot evict other work and retains attention", 
   assert(snap.runs.some((r) => r.number === -1));
   assert.equal(
     snap.runs.filter((r) => r.source?.kind === "schedule").length,
-    6,
+    21,
   );
   const wide = await (
     await fetch(f.api.origin + "/api/v1/snapshot?runs=1000", {
@@ -503,11 +530,11 @@ test("frequent schedule history cannot evict other work and retains attention", 
   assert(wide.runs.some((r) => r.number === 42));
   assert.equal(
     wide.runs.filter((r) => r.source?.kind === "schedule").length,
-    26,
+    101,
   );
 });
 
-test("a frequent agent path explains model use before the plan", async (t) => {
+test("a frequent agent path explains model use in the review", async (t) => {
   const f = await setup(t);
   const actor = await addAgent(f.api, f.cookie);
   const response = await f.ask("Review every 10 minutes", [
@@ -521,8 +548,122 @@ test("a frequent agent path explains model use before the plan", async (t) => {
     },
   ]);
   assert(response.preview, response.reply);
+  assert.doesNotMatch(response.reply, /Each start on this frequent schedule/);
   assert.match(
-    response.reply,
+    JSON.stringify(response.preview),
     /Each start on this frequent schedule uses the model/,
   );
+});
+
+for (const saved of [true, false])
+  for (const directory of ["ambiguous", "offline"])
+    test(`unchanged ${saved ? "saved" : "drafted"} recipient survives ${directory} Slack directory`, async (t) => {
+      const f = await setup(t);
+      let first;
+      if (saved) await f.save([interval], [message()]);
+      else
+        first = await f.ask("Draft a greeting", [
+          {
+            kind: "workflow",
+            flow: {
+              entry: "",
+              triggers: [interval],
+              steps: [message(person.name)],
+            },
+          },
+        ]);
+      f.state.directory = directory;
+      // Refresh the directory without discarding the pending suggestion.
+      await fetch(f.api.origin + "/api/v1/slack/directory?refresh=true", {
+        headers: { cookie: f.cookie },
+      });
+      const lookups = f.state.lookups;
+      f.mock.plan = () => ({
+        reply: "Rename the greeting",
+        actions: [
+          {
+            kind: "workflow",
+            flow: {
+              entry: "",
+              triggers: [interval],
+              steps: [message(person.name, { name: "Greeting" })],
+            },
+          },
+        ],
+      });
+      const result = await f.call(
+        "projects/" + repo + "/assistant",
+        {
+          message: "Rename the greeting",
+          thread: first?.thread,
+          prior: first?.preview.id,
+        },
+        200,
+      );
+      assert(result.preview, result.reply);
+      assert.equal(f.state.lookups, lookups);
+      await f.apply(result.preview);
+      const graph = JSON.parse(
+        (await f.snap()).projects.find((p) => p.repo === repo).graph,
+      );
+      assert.deepEqual(graph.steps[0].recipient, person);
+    });
+
+test("short uppercase recipient names are names, Slack IDs are refused", async (t) => {
+  const f = await setup(t);
+  f.state.directory = "short";
+  const response = await f.ask("Send UWE a greeting", [
+    {
+      kind: "workflow",
+      flow: {
+        entry: "",
+        triggers: [interval],
+        steps: [message("UWE")],
+      },
+    },
+  ]);
+  assert(response.preview, response.reply);
+  await f.apply(response.preview);
+  const refused = await f.ask("Use this ID", [
+    { kind: "step", name: "tell", fields: { recipient: "U12345678" } },
+  ]);
+  assert(!refused.preview);
+  assert.match(refused.reply, /instead of supplying an ID/);
+});
+
+test("interval warnings describe only new timing or the first agent on the path", async (t) => {
+  const f = await setup(t);
+  const actor = await addAgent(f.api, f.cookie);
+  await f.save([interval], [message()]);
+  const proposal = async (trigger, steps) => {
+    const r = await f.ask("Change the workflow", [
+      { kind: "workflow", flow: { entry: "", triggers: [trigger], steps } },
+    ]);
+    assert(r.preview, r.reply);
+    const text = JSON.stringify(r.preview);
+    await f.apply(r.preview);
+    return text;
+  };
+  assert.doesNotMatch(
+    await proposal(interval, [message(person.name, { name: "Greeting" })]),
+    /Starts up to|Each start on this frequent/,
+  );
+  const read = { id: "read", name: "Read", type: "read", actor, yes: "tell" };
+  const first = await proposal({ ...interval, entry: "read" }, [
+    read,
+    message(person.name),
+  ]);
+  assert.doesNotMatch(first, /Starts up to/);
+  assert.match(first, /Each start on this frequent/);
+  const renamed = await proposal({ ...interval, entry: "read" }, [
+    { ...read, name: "Review" },
+    message(person.name),
+  ]);
+  assert.doesNotMatch(renamed, /Starts up to|Each start on this frequent/);
+  const timing = await proposal({ ...interval, entry: "read", every: 5 }, [
+    read,
+    message(person.name),
+  ]);
+  assert.match(timing, /Starts up to 288/);
+  assert.match(timing, /Each start on this frequent/);
 });

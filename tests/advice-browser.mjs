@@ -36,7 +36,7 @@ test("browser — a suggestion after a long run becomes a change to check", asyn
     INSERT OR REPLACE INTO advice(run,step,digest,state,text) VALUES(2,'unit','','Looked','${detail}');
     INSERT OR REPLACE INTO problems(repo,code,detail,run) VALUES('${repo}','advice-unit','${detail}',2);
     COMMIT;`);
-  api.suggest("Prepare the change that you suggested for this run.", {
+  api.suggest("Prepare the change that you suggested for run #2.", {
     kind: "step",
     name: "unit",
     fields: { instructions: "TZ=UTC npm test || exit 10" },
@@ -85,6 +85,10 @@ test("browser — a suggestion after a long run becomes a change to check", asyn
   await part.getByRole("button", { name: "Prepare this change" }).click();
   const save = page.getByRole("button", { name: "Save workflow" });
   await save.waitFor();
+  // The plan asks for the decision now, so the page no longer offers to prepare it.
+  await part
+    .getByRole("button", { name: "Prepare this change" })
+    .waitFor({ state: "detached" });
   await page.screenshot({ path: "target/advice-change.png" });
   const asked = api.requests.filter((r) =>
     r.messages[0].content.startsWith("Prepare the change"),
@@ -168,9 +172,25 @@ test("browser — the conversation shows a look at a long run and brings what it
   await part.getByRole("button", { name: "Prepare this change" }).click();
   const save = page.getByRole("button", { name: "Save workflow" });
   await save.waitFor();
-  await save.click();
+  const prepare = part.getByRole("button", { name: "Prepare this change" });
+  assert.equal(await prepare.count(), 0);
+  // Its place takes the decision, also after a reload.
+  const onMap = part.getByRole("button", { name: "Show on Workflow" });
+  const accept = part.getByRole("button", { name: "Save change" });
+  await onMap.or(accept).waitFor();
+  if (await onMap.count()) await onMap.click();
+  await accept.waitFor();
+  await page.reload();
+  await save.waitFor();
+  if ((await toggle.getAttribute("aria-expanded")) === "false")
+    await toggle.click();
+  await accept.waitFor();
+  assert.equal(await prepare.count(), 0);
+  await page.screenshot({ path: "target/advice-talk-ready.png" });
+  await accept.click();
   await save.waitFor({ state: "hidden" });
   await part.waitFor({ state: "detached" });
+  assert.equal((await api.snapshot()).projects[0].workflow, 2);
 
   // Another look finds nothing and says so.
   await api.call("runs/2/advice", {});
@@ -181,5 +201,66 @@ test("browser — the conversation shows a look at a long run and brings what it
     .getByText("Assistant looked at run #2 and has nothing to suggest.")
     .waitFor();
   await part.waitFor({ state: "detached" });
+  assert.deepEqual(errors, []);
+});
+
+test("browser — a run without a look shows the open suggestion of the earlier one", async (t) => {
+  const api = await assistantServer(t);
+  await api.call("projects", { repo });
+  const flow = { entry: step.id, steps: [step] };
+  await api.call("workflows", { repo, version: 0, flow });
+  const run = (id, worked) => `
+    INSERT INTO runs(id,repo,number,request,sha,title,state,result,updated)
+      VALUES(${id},'${repo}',7,'r${id}','${"a".repeat(40)}','Round prices','Done','Passed',unixepoch());
+    INSERT INTO bindings(run,workflow,step,answer) VALUES(${id},1,'unit',1);
+    INSERT INTO run_work(run,worked) VALUES(${id},${worked});`;
+  api.sql(`BEGIN;${run(2, 1500)}
+    INSERT OR REPLACE INTO advice(run,step,digest,state,text) VALUES(2,'unit','','Looked','${detail}');
+    INSERT OR REPLACE INTO problems(repo,code,detail,run) VALUES('${repo}','advice-unit','${detail}',2);
+    INSERT INTO dismissed_problems SELECT repo,code,since FROM open_problems WHERE code='advice-unit';
+    ${run(3, 1600)}
+    COMMIT;`);
+  api.suggest("Prepare the change that you suggested for run #2.", {
+    kind: "step",
+    name: "unit",
+    fields: { instructions: "TZ=UTC npm test || exit 10" },
+  });
+  const browser = await chromium.launch();
+  t.after(() => browser.close());
+  const context = await browser.newContext({
+    viewport: { width: 1280, height: 800 },
+  });
+  const [name, value] = api.cookie.split("=");
+  await context.addCookies([{ url: api.origin, name, value }]);
+  const page = await context.newPage();
+  page.setDefaultTimeout(7500);
+  const errors = [];
+  page.on("pageerror", (error) => errors.push(error.message));
+  await page.goto(api.origin + "/#/runs/local/3?project=org%2Fshop");
+  const part = page.getByRole("region", { name: "Suggestion" });
+  await part.getByText("Assistant already looked at this step").waitFor();
+  await part.getByText("Run the tests in UTC").waitFor();
+  await part.getByRole("button", { name: "Look at this run" }).waitFor();
+  await page.screenshot({ path: "target/advice-earlier.png" });
+
+  const prepare = part.getByRole("button", { name: "Prepare this change" });
+  await prepare.click();
+  const save = page.getByRole("button", { name: "Save workflow" });
+  await save.waitFor();
+  // The page of the run does not offer to prepare it once more.
+  await page.goBack();
+  await part.getByText("Run the tests in UTC").waitFor();
+  assert.equal(await prepare.count(), 0);
+  await page.getByRole("button", { name: "Show on Workflow" }).click();
+  await save.click();
+  await save.waitFor({ state: "hidden" });
+
+  // The step changed, so nothing of it is left to do.
+  await page.goto(api.origin + "/#/runs/local/3?project=org%2Fshop");
+  await part.getByRole("button", { name: "Run #2" }).waitFor();
+  assert.equal(await part.getByText("Run the tests in UTC").count(), 0);
+  await part.getByRole("button", { name: "Run #2" }).click();
+  await page.getByText("Run #2", { exact: true }).first().waitFor();
+  await part.getByText("Run the tests in UTC").waitFor();
   assert.deepEqual(errors, []);
 });

@@ -1,5 +1,5 @@
 import { repairsOf } from "./RepairTalk";
-import { looksOf } from "./LookTalk";
+import { looksOf, preparing } from "./LookTalk";
 import type { Labels } from "./steps";
 import {
   glance,
@@ -166,6 +166,8 @@ export type Run = BoundStep & {
   advice?: string | null;
   /** How far that look is. Without one nobody looked. */
   looked?: "Asked" | "Looking" | "Looked" | "Failed" | "Skipped" | null;
+  /** The run of the same step that was looked at instead of a skipped one. */
+  lookedAt?: number | null;
   sha: string | null;
 };
 type Device = {
@@ -1092,6 +1094,7 @@ function Workspace({
       delete startKeys.current[id];
     });
   }
+  const scheduled = (r: Run) => r.source?.kind === "schedule";
   const runTable = {
     projects,
     current: current?.id,
@@ -1104,12 +1107,10 @@ function Workspace({
     admin,
     listed,
     full:
-      runs.filter((r) => r.source?.kind !== "schedule").length >= listed ||
+      runs.filter((r) => !scheduled(r)).length >= listed ||
       [
         ...new Set(
-          runs
-            .filter((r) => r.source?.kind === "schedule")
-            .map((r) => r.repo + ":" + r.source!.triggerId),
+          runs.filter(scheduled).map((r) => r.repo + ":" + r.source!.triggerId),
         ),
       ].some(
         (key) =>
@@ -1122,7 +1123,7 @@ function Workspace({
               )
               .map((r) => r.number),
           ).size >=
-          listed / 40,
+          listed / 10,
       ),
   };
   function chooseProject(repo: string) {
@@ -1270,14 +1271,17 @@ function Workspace({
           discuss={admin ? () => discussRun(current) : undefined}
           prepare={
             admin
-              ? () => {
+              ? (id) => {
                   discussRun(current);
-                  setAsking(
-                    "Prepare the change that you suggested for this run.",
-                  );
+                  setAsking(preparing(id));
                 }
               : undefined
           }
+          prepared={proposal?.runs}
+          openAdvice={problems.find(
+            (p) =>
+              p.repo === current.repo && p.code === "advice-" + current.step,
+          )}
           send={send}
           start={start}
           retryStep={retryStep}

@@ -1,6 +1,12 @@
 import type { Run } from "./app";
 import { RepairState, RepairTalk, type Provide } from "./RepairTalk";
-import { LookState, LookTalk, type Look } from "./LookTalk";
+import {
+  LookState,
+  LookTalk,
+  preparedRun,
+  preparing,
+  type Look,
+} from "./LookTalk";
 import type { Problem } from "./Problems";
 import { Steps, useEntries } from "./Activity";
 import { Dots } from "./Dots";
@@ -30,7 +36,21 @@ import {
   type Preview,
 } from "./Shared";
 export const WORKSPACE = "@workspace";
-export type AssistantPlan = Preview & { repo: string };
+export type AssistantPlan = Preview & {
+  repo: string;
+  /** The runs whose suggestion this plan carries out. */
+  runs?: number[];
+};
+// The server does not know it, so this tab remembers it for its next visit.
+const PREPARED = "mergeyard-prepared";
+function preparedRuns(id: string): number[] {
+  try {
+    const kept = JSON.parse(sessionStorage.getItem(PREPARED) ?? "null");
+    return kept?.plan === id && Array.isArray(kept.runs) ? kept.runs : [];
+  } catch {
+    return [];
+  }
+}
 export type Selection = {
   repo: string;
   name: string;
@@ -440,6 +460,17 @@ export function ProjectAssistant({
   useEffect(() => {
     changed(plan);
   }, [plan, changed]);
+  useEffect(() => {
+    if (!plan?.runs?.length) return;
+    try {
+      sessionStorage.setItem(
+        PREPARED,
+        JSON.stringify({ plan: plan.id, runs: plan.runs }),
+      );
+    } catch {
+      // Only a reload forgets it then.
+    }
+  }, [plan]);
   const needed = pending || !!text;
   useEffect(() => {
     keep(needed);
@@ -643,7 +674,7 @@ export function ProjectAssistant({
         returnMessage();
       }
       if (previous?.repo === repo && typeof previous.id === "string") {
-        setPlan(previous);
+        setPlan({ ...previous, runs: preparedRuns(previous.id) });
         if (previous.id !== plan?.id)
           setLines((old) => [
             ...old,
@@ -677,13 +708,14 @@ export function ProjectAssistant({
     setText((draft) => draft || message.current);
   }
   /** Sends a message, or lets the agent begin without one. */
-  async function send(sending = text.trim(), begin = false, about?: number) {
+  async function send(sending = text.trim(), begin = false) {
     if (!sending !== begin || restoring || unknown || pending || reviewing)
       return;
     request.current?.abort();
     const controller = new AbortController();
     request.current = controller;
     message.current = sending;
+    const about = preparedRun(sending);
     if (sending === text.trim()) setText("");
     setError("");
     setPending(true);
@@ -776,7 +808,11 @@ export function ProjectAssistant({
     const next = result.preview;
     if (next && typeof next === "object") {
       if (next.repo === repo && typeof next.id === "string") {
-        setPlan(next);
+        setPlan({
+          ...next,
+          // A later message refines the same plan.
+          runs: [...(plan?.runs ?? []), ...(about ? [about] : [])],
+        });
         // An answer to a closed panel must not change the page.
         if (!closed.current && !draft && workflowDraft(next)) showDraft(false);
       } else setError("A suggestion for another project was ignored.");
@@ -892,7 +928,11 @@ export function ProjectAssistant({
         const next = status?.next;
         const valid = next?.repo === repo && typeof next.id === "string";
         setPlan((now) =>
-          now === current ? (valid ? { ...next, repo } : undefined) : now,
+          now === current
+            ? valid
+              ? { ...next, repo, runs: current.runs }
+              : undefined
+            : now,
         );
         setError(
           next && !valid
@@ -1203,14 +1243,20 @@ export function ProjectAssistant({
             looks={looks}
             runs={runs}
             busy={busy || pending || reviewing || restoring || unknown}
-            prepare={(look) =>
-              void send(
-                "Prepare the change that you suggested for run #" +
-                  look.run +
-                  ".",
-                false,
-                look.run,
-              )
+            prepare={(look) => void send(preparing(look.run))}
+            prepared={
+              plan && {
+                runs: plan.runs ?? [],
+                // A draft is looked at on the map before it is saved.
+                label:
+                  onMap && !onWorkflow
+                    ? "Show on Workflow"
+                    : draft
+                      ? "Save change"
+                      : action(plan),
+                accept: () =>
+                  onMap && !onWorkflow ? showDraft(true) : save(plan),
+              }
             }
             dismiss={dismiss}
             proceed={space ? choose : undefined}

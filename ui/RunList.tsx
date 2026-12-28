@@ -289,9 +289,11 @@ export function RunList({
         ?.title ||
       run?.title;
     const place = (
-      run?.source
-        ? [subject(number, run.source), repo]
-        : [repo, number > 0 ? "#" + number : subject(number)]
+      run?.source?.kind === "schedule"
+        ? [repo]
+        : run?.source
+          ? [subject(number, run.source), repo]
+          : [repo, number > 0 ? "#" + number : subject(number)]
     )
       .join(" ")
       .trim();
@@ -666,7 +668,7 @@ export function RunList({
           <small>
             {runs.some((r) => r.source?.kind === "schedule")
               ? "Recent work and up to " +
-                listed / 40 +
+                listed / 10 +
                 " starts per schedule are listed. Active work and work needing attention stay visible."
               : older
                 ? "The newest " + listed + " runs are listed."

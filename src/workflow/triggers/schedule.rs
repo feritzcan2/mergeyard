@@ -115,9 +115,8 @@ pub(super) fn slots(t: &Trigger, now: i64) -> Result<(i64, i64)> {
     Ok((find(false)?, find(true)?))
 }
 
-/// Arithmetic in local wall time, split only at offset changes, never by slot.
-/// Missing local times are skipped; a folded local time runs only on its first
-/// occurrence, as daily schedules do. The grid restarts at each local midnight.
+/// A day's slots are elapsed intervals from its local midnight. This keeps
+/// the interval continuous across both clock changes, then resets tomorrow.
 fn interval_slot(
     tz: &TimeZone,
     date: jiff::civil::Date,
@@ -126,57 +125,27 @@ fn interval_slot(
     forward: bool,
 ) -> Result<Option<i64>> {
     let bad = |_| Error::InvalidQuery;
-    let midnight = date.at(0, 0, 0, 0);
-    let origin = TimeZone::UTC
-        .to_timestamp(midnight)
+    let start = tz
+        .to_timestamp(date.at(0, 0, 0, 0))
         .map_err(bad)?
         .as_second();
-    let start = tz.to_timestamp(midnight).map_err(bad)?;
     let end = tz
         .to_timestamp(date.tomorrow().map_err(bad)?.at(0, 0, 0, 0))
         .map_err(bad)?
         .as_second();
-    let mut bounds = vec![start.as_second()];
-    bounds.extend(
-        tz.following(start)
-            .map(|t| t.timestamp().as_second())
-            .take_while(|t| *t < end),
-    );
-    bounds.push(end);
     let step = i64::from(minutes) * 60;
-    let mut seen = origin;
-    let mut best: Option<i64> = None;
-    for segment in bounds.windows(2) {
-        let offset = i64::from(
-            tz.to_offset(Timestamp::from_second(segment[0]).map_err(bad)?)
-                .seconds(),
-        );
-        let low = (segment[0] + offset).max(seen).max(origin);
-        let high = (segment[1] + offset).min(origin + 86400);
-        seen = seen.max(high);
-        let target = if forward {
-            low.max(now + 1 + offset)
-        } else {
-            (high - 1).min(now + offset)
-        };
-        let n = if forward {
-            (target - origin + step - 1).div_euclid(step)
-        } else {
-            (target - origin).div_euclid(step)
-        };
-        let wall = origin + n * step;
-        if wall >= low && wall < high {
-            let slot = wall - offset;
-            best = Some(best.map_or(slot, |old| {
-                if forward {
-                    old.min(slot)
-                } else {
-                    old.max(slot)
-                }
-            }));
-        }
-    }
-    Ok(best)
+    let target = if forward {
+        (now + 1).max(start)
+    } else {
+        now.min(end - 1)
+    };
+    let n = if forward {
+        (target - start + step - 1).div_euclid(step)
+    } else {
+        (target - start).div_euclid(step)
+    };
+    let slot = start + n * step;
+    Ok((slot >= start && slot < end).then_some(slot))
 }
 
 fn tick(tx: &mut Transaction<'_>, now: i64) -> Result<()> {
@@ -382,7 +351,7 @@ mod tests {
     }
 
     #[test]
-    fn intervals_use_the_local_grid_and_reset_at_midnight() {
+    fn intervals_use_elapsed_time_and_reset_at_local_midnight() {
         for (minutes, now, last, next) in [
             (
                 10,
@@ -411,20 +380,32 @@ mod tests {
             (
                 120,
                 "2026-03-29T01:01Z",
-                "2026-03-28T23:00Z",
-                "2026-03-29T02:00Z",
+                "2026-03-29T01:00Z",
+                "2026-03-29T03:00Z",
             ),
             (
                 10,
                 "2026-10-25T01:15Z",
-                "2026-10-25T00:50Z",
-                "2026-10-25T02:00Z",
+                "2026-10-25T01:10Z",
+                "2026-10-25T01:20Z",
             ),
             (
                 120,
                 "2026-10-25T01:15Z",
                 "2026-10-25T00:00Z",
-                "2026-10-25T03:00Z",
+                "2026-10-25T02:00Z",
+            ),
+            (
+                7,
+                "2026-03-29T01:01Z",
+                "2026-03-29T00:59Z",
+                "2026-03-29T01:06Z",
+            ),
+            (
+                7,
+                "2026-10-25T01:15Z",
+                "2026-10-25T01:09Z",
+                "2026-10-25T01:16Z",
             ),
         ] {
             assert_eq!(
@@ -441,6 +422,23 @@ mod tests {
             slots(&t, at("2026-04-07T10:00Z")).unwrap(),
             (at("2026-04-06T21:55Z"), at("2026-04-12T22:00Z"))
         );
+    }
+
+    #[test]
+    fn ten_minutes_never_pauses_at_either_clock_change() {
+        for (start, end, count) in [
+            ("2026-03-28T23:00Z", "2026-03-29T22:00Z", 138),
+            ("2026-10-24T22:00Z", "2026-10-25T23:00Z", 150),
+        ] {
+            let mut now = at(start);
+            for _ in 0..count {
+                let (last, next) = slots(&interval(10), now).unwrap();
+                assert_eq!(last, now);
+                assert_eq!(next - now, 600);
+                now = next;
+            }
+            assert_eq!(now, at(end));
+        }
     }
 
     #[test]

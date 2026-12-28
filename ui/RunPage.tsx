@@ -2,6 +2,7 @@ import { canTry } from "./WorkflowTrial";
 import { answerOf } from "./steps";
 import { useMemo, useRef, useState, type ReactNode } from "react";
 import type { Run, Snapshot } from "./app";
+import type { Problem } from "./Problems";
 import { Activity, Repair, splitRepair, useEntries } from "./Activity";
 import { Dots } from "./Dots";
 import { Look } from "./Look";
@@ -35,7 +36,11 @@ type Props = {
   first?: First;
   discuss?: () => void;
   /** Lets Assistant prepare what it suggested for this run. */
-  prepare?: () => void;
+  prepare?: (run: number) => void;
+  /** The runs whose suggestion is prepared. The plan below asks to decide. */
+  prepared?: number[];
+  /** What an earlier look at this step suggested, if nobody did it yet. */
+  openAdvice?: Problem;
   send: (
     path: string,
     body: unknown,
@@ -137,6 +142,8 @@ export function RunPage({
   first,
   discuss,
   prepare,
+  prepared,
+  openAdvice,
   send,
   start,
   retryStep,
@@ -365,9 +372,13 @@ export function RunPage({
     )
   );
   // The first line says what to change.
-  const [change, ...reasons] = run.advice?.split("\n") ?? [];
+  const skipped = run.looked === "Skipped";
+  const suggestion = skipped ? openAdvice?.detail : run.advice;
+  const [change, ...reasons] = suggestion?.split("\n") ?? [];
+  const about = skipped ? (openAdvice?.run ?? run.lookedAt) : run.id;
   const looking = run.looked === "Asked" || run.looked === "Looking";
-  // Each step gets one look by itself. After that a person decides.
+  // Each step gets one look by itself, and another one if a run takes much
+  // longer. Otherwise a person decides.
   const lookable =
     admin &&
     ["Done", "Trial ready", "Blocked"].includes(run.state) &&
@@ -376,6 +387,20 @@ export function RunPage({
   const advice = (change || looking || lookable) && (
     <section key="advice" className="runAdvice" aria-label="Suggestion">
       <h3>{change ? "Suggestion from Assistant" : "Assistant"}</h3>
+      {skipped && about && (
+        <p>
+          Assistant already looked at this step in{" "}
+          <button
+            type="button"
+            className="runLink"
+            onClick={() => open(about, run.repo)}
+          >
+            Run #{about}
+          </button>
+          . It looks again by itself if a run takes at least twice as long.
+          {change && " This suggestion from then is not done yet:"}
+        </p>
+      )}
       {change && (
         <>
           <p>{change}</p>
@@ -401,11 +426,11 @@ export function RunPage({
         )
       )}
       <div>
-        {change && prepare && (
+        {change && about && prepare && !prepared?.includes(about) && (
           <button
             disabled={busy}
             title="Assistant prepares it for you to check. Nothing changes before you save it."
-            onClick={prepare}
+            onClick={() => prepare(about)}
           >
             Prepare this change
           </button>
@@ -416,7 +441,7 @@ export function RunPage({
             title="Assistant finds out where the time went and what was missing. It changes nothing."
             onClick={() => send("runs/" + run.id + "/advice", {}, () => {})}
           >
-            {change || run.looked === "Looked"
+            {(change && !skipped) || run.looked === "Looked"
               ? "Look again"
               : "Look at this run"}
           </button>

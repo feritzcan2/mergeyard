@@ -216,6 +216,16 @@ pub(super) async fn offer(here: &Here) -> Way {
                 "All branches",
             )
         },
+        Field {
+            when: KEEP.into(),
+            ..field(
+                "keep-folders",
+                "Folders for each base branch",
+                "So many jobs at the same time can go on with build output. Further ones start fresh. Each folder needs its own disk space.",
+                Kind::Text,
+                "1",
+            )
+        },
     ];
     match system {
         Err(reason) => {
@@ -256,11 +266,14 @@ struct Settings {
     keep: bool,
     /// Patterns of base branches. None means all of them.
     branches: Vec<String>,
+    /// How many sources stay for each base branch.
+    folders: usize,
 }
 impl Settings {
     fn read(choice: Option<&Choice>) -> Result<Self, String> {
         let mut found = Self {
             image: IMAGE.into(),
+            folders: 1,
             ..Self::default()
         };
         let number = |value: &str, what: &str| {
@@ -288,6 +301,11 @@ impl Settings {
                 "docker" => found.docker = value == "on",
                 KEEP => found.keep = value == "on",
                 "keep-branches" => found.branches = branches(value)?,
+                "keep-folders" => {
+                    let most = value.trim().parse().ok();
+                    let most = most.filter(|n| (1..=100).contains(n));
+                    found.folders = most.ok_or("Enter how many folders stay, from 1 to 100.")?;
+                }
                 _ => {
                     return Err(
                         "MergeYard on this computer does not know all of these settings. Update it there."
@@ -586,40 +604,39 @@ fn project(here: &Here, repo: &str) -> String {
 fn sources(here: &Here, repo: &str) -> String {
     format!("{}-source-", project(here, repo))
 }
-/// Deletes the kept sources of a project. The second number is of those that a
-/// job uses now, which stay.
-async fn clear_kept(here: &Here, docker: &Docker, repo: &str) -> Result<(usize, usize), String> {
+async fn kept_sources(here: &Here, docker: &Docker, repo: &str) -> Result<Vec<String>, String> {
     let owner = format!("label=mergeyard.owner={}", here.name);
     let list = ["volume", "ls", "-q", "--filter", &owner];
     let volumes = docker.read(&list).await?;
     let prefix = sources(here, repo);
+    let names = volumes.lines().filter(|name| name.starts_with(&prefix));
+    Ok(names.map(str::to_owned).collect())
+}
+/// Deletes the kept sources of a project. The second number is of those that a
+/// job uses now, which stay.
+async fn clear_kept(here: &Here, docker: &Docker, repo: &str) -> Result<(usize, usize), String> {
     let (mut gone, mut used) = (0, 0);
-    for name in volumes.lines().filter(|name| name.starts_with(&prefix)) {
-        let Some(_held) = Slot::reserve(name.into()) else {
+    for name in kept_sources(here, docker, repo).await? {
+        let Some(_held) = Slot::reserve(name.clone()) else {
             used += 1;
             continue;
         };
-        docker.read(&["volume", "rm", name]).await?;
+        docker.read(&["volume", "rm", &name]).await?;
         gone += 1;
     }
     Ok((gone, used))
 }
 fn cleared((gone, used): (usize, usize)) -> String {
-    let of = |n: usize| match n {
-        1 => "1 base branch".to_owned(),
-        n => format!("{n} base branches"),
-    };
     let done = match gone {
         0 if used == 0 => return "There are no kept files.".into(),
         0 => "Nothing was deleted.".into(),
-        n => format!("Deleted the kept files of {}.", of(n)),
+        1 => "Deleted 1 folder.".into(),
+        n => format!("Deleted {n} folders."),
     };
     match used {
         0 => done,
-        n => format!(
-            "{done} A job uses those of {} now. Try again when it has ended.",
-            of(n)
-        ),
+        1 => format!("{done} A job uses 1 more now. Try again when it has ended."),
+        n => format!("{done} Jobs use {n} more now. Try again when they have ended."),
     }
 }
 
@@ -632,23 +649,30 @@ impl Slot {
         let free = SLOTS.lock().unwrap().insert(name.clone());
         free.then(|| Self(name))
     }
-    async fn source(name: String) -> Option<Self> {
+    /// One of these volumes, or none if jobs are at work in all of them. One
+    /// that `exists` comes first, because it holds build output.
+    async fn source(names: &[String], exists: impl Fn(&str) -> bool) -> Option<Self> {
         let until = Instant::now() + CLOSE_TIME;
         loop {
-            if let Some(slot) = Self::reserve(name.clone()) {
+            let free = |old: bool| {
+                let mut names = names.iter().filter(|name| exists(name) == old);
+                names.find_map(|name| Self::reserve(name.clone()))
+            };
+            if let Some(slot) = free(true) {
                 return Some(slot);
             }
-            let working = LINKS.lock().unwrap().values().any(|link| {
-                link.container
-                    .source
-                    .as_ref()
-                    .is_some_and(|slot| slot.0 == name)
-            });
-            if working || Instant::now() >= until {
-                return None;
-            }
-            // Close removes the link before cleanup. Give that folder time to
+            // Close removes the link before cleanup. Give such a folder time to
             // return, but never wait for a job that is still at work.
+            let returns = names.iter().any(|name| {
+                let used = SLOTS.lock().unwrap().contains(name);
+                used && !LINKS.lock().unwrap().values().any(|link| {
+                    let source = link.container.source.as_ref();
+                    source.is_some_and(|slot| slot.0 == *name)
+                })
+            });
+            if !returns || Instant::now() >= until {
+                return free(false);
+            }
             tokio::time::sleep(Duration::from_millis(100)).await;
         }
     }
@@ -886,7 +910,11 @@ async fn start(
     let source = match base_branch.filter(kept) {
         Some(base) => {
             let name = format!("{}{}", sources(here, repo), hex(&digest(base)[..6]));
-            Slot::source(name).await
+            let names: Vec<_> = (1..=settings.folders)
+                .map(|n| format!("{name}-{n}"))
+                .collect();
+            let old = kept_sources(here, &docker, repo).await.unwrap_or_default();
+            Slot::source(&names, |name| old.iter().any(|old| old == name)).await
         }
         None => None,
     };
@@ -1223,6 +1251,7 @@ mod tests {
             ("docker", "on"),
             ("keep", "on"),
             ("keep-branches", " main, release/*  "),
+            ("keep-folders", " 3 "),
         ];
         let expected = Settings {
             image: "mcr.example.com/dotnet/sdk:10.0-noble".into(),
@@ -1232,6 +1261,7 @@ mod tests {
             docker: true,
             keep: true,
             branches: vec!["main".into(), "release/*".into()],
+            folders: 3,
         };
         assert_eq!(read(&all).unwrap(), expected);
         for wrong in [
@@ -1245,6 +1275,8 @@ mod tests {
             ("memory", "0"),
             ("cpus", "NaN"),
             ("keep-branches", "main [x]"),
+            ("keep-folders", "0"),
+            ("keep-folders", "many"),
             ("network", "host"),
         ] {
             assert!(read(&[wrong]).is_err(), "{wrong:?}");
@@ -1280,6 +1312,22 @@ mod tests {
         drop(two);
     }
 
+    #[tokio::test]
+    async fn a_job_takes_a_kept_folder_before_it_makes_another() {
+        let names = ["pool-1", "pool-2", "pool-3"].map(str::to_owned);
+        let old = |name: &str| name == "pool-2";
+        let first = Slot::source(&names, old).await.unwrap();
+        assert_eq!(first.0, "pool-2");
+        // Its container ends, so the next step waits for it.
+        let later = async {
+            tokio::time::sleep(Duration::from_millis(150)).await;
+            drop(first);
+        };
+        let (next, ()) = tokio::join!(Slot::source(&names, old), later);
+        assert_eq!(next.unwrap().0, "pool-2");
+        assert_eq!(Slot::source(&names, |_| false).await.unwrap().0, "pool-1");
+    }
+
     #[test]
     fn a_star_stands_for_any_text_of_a_base_branch() {
         for (pattern, name) in [
@@ -1303,13 +1351,10 @@ mod tests {
     #[test]
     fn deleting_kept_files_says_what_became_of_them() {
         assert_eq!(cleared((0, 0)), "There are no kept files.");
-        assert_eq!(
-            cleared((2, 0)),
-            "Deleted the kept files of 2 base branches."
-        );
+        assert_eq!(cleared((2, 0)), "Deleted 2 folders.");
         assert_eq!(
             cleared((0, 1)),
-            "Nothing was deleted. A job uses those of 1 base branch now. Try again when it has ended."
+            "Nothing was deleted. A job uses 1 more now. Try again when it has ended."
         );
     }
 

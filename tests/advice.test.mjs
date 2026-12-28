@@ -123,7 +123,8 @@ test("a step gets one look by itself, and another one when a person asks", async
   assert.equal(await api.ended(2), "Skipped");
   assert.equal(api.asked().length, 1);
   assert.deepEqual(await api.open(), []);
-  assert.equal((await api.snapshot()).runs[0].advice, null);
+  const [skipped] = (await api.snapshot()).runs;
+  assert.deepEqual([skipped.advice, skipped.lookedAt], [null, 1]);
   const flow = { entry: step.id, steps: [{ ...step, name: "Tests" }] };
   await api.call("workflows", { repo, version: 1, flow });
   api.run(3, 700, 2);
@@ -135,6 +136,12 @@ test("a step gets one look by itself, and another one when a person asks", async
   assert.equal(JSON.parse(api.asked()[1].messages[0].content).run, 3);
   await api.ended(3);
   await api.call("runs/99/advice", {}, 409);
+
+  // A run that takes twice as long is worth another look by itself.
+  api.run(4, 1400, 2);
+  assert.equal(await api.ended(4), "Looked");
+  const again = JSON.parse(api.asked()[2].messages[0].content);
+  assert.deepEqual(again.lookedAtBefore, { run: 3, workedMinutes: 11 });
   const { code } = await api.call("devices/invite", { name: "V", repo }, 200);
   await api.call("runs/3/advice", {}, 403, await api.login(code));
 });

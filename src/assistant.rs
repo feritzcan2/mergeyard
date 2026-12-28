@@ -760,23 +760,32 @@ pub fn workflow_change(
     }
     integrations::check(flow, known.as_ref())?;
     impact.trigger_info = workflow::triggers::info(tx, repo, &flow.triggers)?;
+    let uses_model = |flow: &Flow, trigger: &workflow::triggers::Trigger| {
+        let path = flow.reachable([trigger.entry()], None);
+        flow.steps.iter().any(|s| {
+            path.contains(s.id.as_str()) && matches!(s.kind, StepKind::Read | StepKind::Write)
+        })
+    };
     for trigger in &flow.triggers {
         if let workflow::triggers::Trigger::Schedule {
             every: Some(minutes),
             ..
         } = trigger
         {
-            impact.warnings.push(format!(
-                "{} · Starts up to {} times a day.",
-                workflow::triggers::interval_words(*minutes),
-                1440_u16.div_ceil(*minutes)
-            ));
-            let path = flow.reachable([trigger.entry()], None);
+            let previous = old
+                .as_ref()
+                .and_then(|old| old.triggers.iter().find(|t| t.id() == trigger.id()));
+            let changed = !previous.is_some_and(|t| trigger.same_watch(t));
+            if changed {
+                impact.warnings.push(format!(
+                    "{} · Starts up to {} times a day.",
+                    workflow::triggers::interval_words(*minutes),
+                    1440_u16.div_ceil(*minutes)
+                ));
+            }
             if *minutes < 60
-                && flow.steps.iter().any(|s| {
-                    path.contains(s.id.as_str())
-                        && matches!(s.kind, StepKind::Read | StepKind::Write)
-                })
+                && uses_model(flow, trigger)
+                && (changed || !previous.is_some_and(|t| uses_model(old.as_ref().unwrap(), t)))
             {
                 impact.warnings.push("Each start on this frequent schedule uses the model when it reaches an agent step.".into());
             }

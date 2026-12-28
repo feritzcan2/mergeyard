@@ -156,8 +156,19 @@ pub(super) async fn first(
         _ => None,
     });
     let repo = created.unwrap_or_else(|| scope.repo.clone());
+    let mut recipients = {
+        let mut db = app.db.0.lock().unwrap();
+        let tx = db.transaction()?;
+        intent::saved_workflow(&tx, &repo)?
+            .1
+            .into_iter()
+            .collect::<Vec<_>>()
+    };
+    if let Some((flow, _)) = &draft.prior {
+        recipients.insert(0, flow.clone());
+    }
     for action in &mut actions {
-        if let Err(question) = action.recipients().await? {
+        if let Err(question) = action.recipients(&recipients).await? {
             *reply = format!("{question}\n\nNo changes were made.");
             return Ok(None);
         }
@@ -223,13 +234,6 @@ pub(super) async fn first(
     } else {
         format!("{count} changes are ready. Nothing is saved yet.")
     };
-    if let Some(warning) = plan
-        .items()
-        .flat_map(|item| &item.impact.warnings)
-        .find(|warning| warning.starts_with("Each start on this frequent schedule"))
-    {
-        *reply = format!("{warning}\n\n{reply}");
-    }
     Ok(Some(plan))
 }
 

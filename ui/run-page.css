@@ -211,6 +211,15 @@
   max-width: 78ch;
   margin: 0 0 8px;
 }
+.runAdvice .runLink {
+  padding: 0;
+  border: 0;
+  background: none;
+  color: inherit;
+  font: inherit;
+  text-decoration: underline;
+  text-underline-offset: 2px;
+}
 .runAdvice summary {
   width: fit-content;
   font-size: 12px;

@@ -1,10 +1,14 @@
 import test from "node:test";
+import { join } from "node:path";
+import { mkdir } from "node:fs/promises";
 import assert from "node:assert/strict";
 import { chromium } from "playwright-core";
 import { assistantServer } from "./assistant-fixture.mjs";
 
 // Only this fixture's fresh database and local server are used.
 test("interval lane, recipient and grouped schedule history on wide and narrow screens", async (t) => {
+  const screenshots = process.env.MERGEYARD_SCREENSHOTS;
+  if (screenshots) await mkdir(screenshots, { recursive: true });
   const api = await assistantServer(t);
   const repo = "org/intervals";
   await api.call("projects", { repo });
@@ -25,7 +29,7 @@ test("interval lane, recipient and grouped schedule history on wide and narrow s
         name: "Say hello",
         type: "notify",
         instructions: "Hello!",
-        recipient: { team: "T1", id: "U1", name: "Ferit Özcan" },
+        recipient: { team: "T1", id: "U1", name: "Ada Lovelace" },
       },
     ],
   };
@@ -55,33 +59,37 @@ test("interval lane, recipient and grouped schedule history on wide and narrow s
   ]) {
     await page.setViewportSize({ width, height: 900 });
     await page.goto(api.origin + "/#/projects/org%2Fintervals/workflow");
-    await page.getByText("To Ferit Özcan", { exact: true }).waitFor();
+    await page.getByText("To Ada Lovelace", { exact: true }).waitFor();
     const lane = page
       .locator(".line-event")
       .filter({ hasText: "Every 10 minutes" });
     assert.equal(await lane.count(), 1);
     assert.match(await lane.innerText(), /Mon.*Fri/);
     assert.match(await page.locator("body").innerText(), /next on/i);
-    await page.screenshot({
-      path: `/Volumes/DevSSD/tmp/mergeyard-triggers/screens/part4-map-${size}.png`,
-      fullPage: true,
-    });
+    if (screenshots)
+      await page.screenshot({
+        path: join(screenshots, `part5-map-${size}.png`),
+        fullPage: true,
+      });
     await page.goto(api.origin + "/#/runs");
     const row = page.locator(".runRow").filter({ hasText: "Every 10 minutes" });
     await row.waitFor();
     assert.equal(await row.count(), 1);
     assert.match(await row.innerText(), /Latest start: Done/);
+    assert.match(await row.innerText(), /org\/intervals/);
+    assert.equal((await row.innerText()).match(/Every 10 minutes/g)?.length, 1);
     await page
       .getByText("A pull request still visible", { exact: true })
       .waitFor();
     await page
       .getByRole("button", { name: /Show steps: Every 10 minutes/ })
       .click();
-    assert.equal(await page.locator(".runStep").count(), 6);
-    await page.screenshot({
-      path: `/Volumes/DevSSD/tmp/mergeyard-triggers/screens/part4-runs-${size}.png`,
-      fullPage: true,
-    });
+    assert.equal(await page.locator(".runStep").count(), 21);
+    if (screenshots)
+      await page.screenshot({
+        path: join(screenshots, `part5-runs-${size}.png`),
+        fullPage: true,
+      });
     assert(
       await page.evaluate(
         () => document.documentElement.scrollWidth <= innerWidth,

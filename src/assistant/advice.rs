@@ -21,14 +21,18 @@ use std::time::Duration;
 
 /// Seconds of work after which a run counts as long.
 const LONG: i64 = 600;
+/// How many times as long as the last run that was looked at a run has to take
+/// for another look by itself.
+const LONGER: i64 = 2;
 /// How long the agent may look at one run.
 const TIME: u64 = 900;
 const TITLE: usize = 160;
 /// The run's record shows a text of this length whole.
 const TEXT: usize = 4000;
 
-/// A step gets one look by itself, and another one when a person asks. A look
-/// that a restart ended is made again. The text is NULL without a suggestion.
+/// A step gets one look by itself, another one if a run takes much longer than
+/// the one that was looked at, and one whenever a person asks. A look that a
+/// restart ended is made again. The text is NULL without a suggestion.
 /// `digest` is of earlier versions. `advice_ways` has how the jobs of the
 /// project ran, for a suggestion that is about that.
 pub(crate) const TABLES: &str = "CREATE TABLE IF NOT EXISTS advice(run INTEGER PRIMARY KEY REFERENCES runs,step TEXT NOT NULL,digest TEXT NOT NULL,state TEXT NOT NULL,text TEXT,at INTEGER NOT NULL DEFAULT(unixepoch()));
@@ -41,6 +45,8 @@ struct Look {
     repo: String,
     step: String,
     minutes: i64,
+    /// The last run of the step that was looked at, and its minutes.
+    earlier: Option<(i64, i64)>,
 }
 impl Store {
     /// The next run that somebody asked about, or a long one that ended and
@@ -49,43 +55,53 @@ impl Store {
     fn next_look(&self, ready: impl Fn(&str) -> bool) -> rusqlite::Result<Option<Look>> {
         let found = self.read(|db| {
             db.prepare_cached(
-                "SELECT r.id,r.repo,b.step,coalesce(w.worked,0)/60,a.run IS NOT NULL FROM runs r
+                "SELECT r.id,r.repo,b.step,coalesce(w.worked,0),a.run IS NOT NULL FROM runs r
                    JOIN bindings b ON b.run=r.id LEFT JOIN run_work w ON w.run=r.id LEFT JOIN advice a ON a.run=r.id
                  WHERE a.state='Asked' OR (a.run IS NULL AND w.worked>=? AND w.since IS NULL
                    AND r.state IN ('Done','Trial ready','Blocked') AND r.updated>unixepoch()-86400)
                  ORDER BY a.run IS NULL,r.id",
             )?
             .query_map([LONG], |r| {
+                let worked = r.get::<_, i64>(3)?;
                 let look = Look {
                     run: r.get(0)?,
                     repo: r.get(1)?,
                     step: r.get(2)?,
-                    minutes: r.get(3)?,
+                    minutes: worked / 60,
+                    earlier: None,
                 };
-                Ok((look, r.get::<_, bool>(4)?))
+                Ok((look, worked, r.get::<_, bool>(4)?))
             })?
             .collect::<rusqlite::Result<Vec<_>>>()
         })?;
-        for (look, asked) in found {
+        for (mut look, worked, asked) in found {
             if !ready(&look.repo) {
                 continue;
             }
             let db = self.0.lock().unwrap();
-            let known = !asked
-                && db.query_row(
-                    "SELECT EXISTS(SELECT 1 FROM advice a JOIN runs r ON r.id=a.run
-                     WHERE a.step=? AND a.state IN ('Looked','Asked') AND r.repo=?)",
-                    params![look.step, look.repo],
-                    |r| r.get::<_, bool>(0),
-                )?;
+            let last = db
+                .query_row(
+                    "SELECT a.run,coalesce(w.worked,0),a.state='Asked' FROM advice a JOIN runs r ON r.id=a.run LEFT JOIN run_work w ON w.run=a.run
+                     WHERE a.step=? AND a.state IN ('Looked','Asked') AND r.repo=? AND a.run<>?
+                     ORDER BY a.state='Asked' DESC,a.at DESC,a.run DESC LIMIT 1",
+                    params![look.step, look.repo, look.run],
+                    |r| Ok((r.get::<_, i64>(0)?, r.get::<_, i64>(1)?, r.get::<_, bool>(2)?)),
+                )
+                .optional()?;
+            // Something new may slow a run that takes at least twice as long.
+            let known =
+                !asked && last.is_some_and(|(_, before, waits)| waits || worked < LONGER * before);
+            look.earlier = last
+                .filter(|(.., waits)| !waits)
+                .map(|(run, before, _)| (run, before / 60));
             let state = if known { "Skipped" } else { "Looking" };
             db.execute(
                 "INSERT INTO advice(run,step,digest,state) VALUES(?,?,'',?)
                  ON CONFLICT(run) DO UPDATE SET state=excluded.state",
                 params![look.run, look.step, state],
             )?;
+            db.execute("INSERT INTO events(run) VALUES(?)", [look.run])?;
             if !known {
-                db.execute("INSERT INTO events(run) VALUES(?)", [look.run])?;
                 return Ok(Some(look));
             }
         }
@@ -222,6 +238,9 @@ async fn look(db: &Store, look: &Look) -> Result<Option<Found>, String> {
     }]));
     let mut about =
         json!({"project":look.repo,"run":look.run,"step":look.step,"workedMinutes":look.minutes});
+    if let Some((run, minutes)) = look.earlier {
+        about["lookedAtBefore"] = json!({"run":run,"workedMinutes":minutes});
+    }
     let wrote = db
         .operator_wrote(&look.repo)
         .map_err(|_| Store::STATUS_ERROR)?;
@@ -341,7 +360,7 @@ mod tests {
         db.end_look(&look, Ok(None)).unwrap();
         assert!(open(&db).is_empty());
         // Nothing was found for this step, and it is the same.
-        run(&db, 3, 1, 5000);
+        run(&db, 3, 1, 2 * LONG - 1);
         assert!(next(&db).is_none());
         // Also after it changed.
         let changed = FLOW.replace("Run them", "Run them in UTC");
@@ -352,7 +371,7 @@ mod tests {
                 [changed],
             )
             .unwrap();
-        run(&db, 4, 2, 5000);
+        run(&db, 4, 2, 2 * LONG - 1);
         assert!(next(&db).is_none());
         // A person can have any run looked at.
         let ask = |run: i64| {
@@ -366,6 +385,24 @@ mod tests {
             db.end_look(&look, Ok(None)).unwrap();
         }
         assert!(next(&db).is_none());
+    }
+
+    #[test]
+    fn a_run_that_takes_twice_as_long_gets_another_look() {
+        let db = project();
+        run(&db, 1, 1, LONG);
+        let look = next(&db).unwrap();
+        assert!(look.earlier.is_none());
+        db.end_look(&look, Ok(None)).unwrap();
+        run(&db, 2, 1, 2 * LONG);
+        let look = next(&db).unwrap();
+        assert_eq!((look.run, look.earlier), (2, Some((1, 10))));
+        db.end_look(&look, Ok(None)).unwrap();
+        // The next one is measured by this run.
+        run(&db, 3, 1, 4 * LONG - 1);
+        assert!(next(&db).is_none());
+        run(&db, 4, 1, 4 * LONG);
+        assert_eq!(next(&db).unwrap().run, 4);
     }
 
     #[test]
