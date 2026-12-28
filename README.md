@@ -26,10 +26,12 @@
 
 ![The workflow map in MergeYard while dozens of pull requests move through it: requests from Slack, reviews, fixes, tests and approvals, then the deployments of development and master](docs/images/demo.webp)
 
+<p align="center"><sub>The real app with simulated pull requests. The waiting time is cut.</sub></p>
+
 <table>
   <tr>
     <td width="33%" valign="top">
-      <p><a href="#what-it-does"><img src="docs/images/features/production.svg" width="36" alt="More about: Watches production"></a></p>
+      <p><a href="#what-you-can-build-with"><img src="docs/images/features/production.svg" width="36" alt="More about: Watches production"></a></p>
       <p><b>Watches production</b><br>
       After the merge, an agent checks that the change works live. If it does not, it opens a pull request with the fix and tells the developer.</p>
     </td>
@@ -80,23 +82,11 @@
   </tr>
 </table>
 
-## What it does
-
-Every pull request takes its own way through the workflow, and many of them do so at the same time. Take one that adds a $5 discount code to a coffee shop:
-
-1. **Review.** An agent reads the change, starts the shop and orders a $4.60 latte. The total is −$0.44: the shop would pay the customer.
-2. **Fix.** Another agent writes a failing test, corrects the cause and pushes to the pull request. The reviewer checks the fix.
-3. **Test.** Codex builds and tests what Claude Code wrote.
-4. **Decide.** You read the results and approve or decline. The author hears about it on Slack.
-5. **Watch the deployment.** After a merge, the workflow waits until the change is live. If the deployment fails, an agent finds the cause and opens a draft pull request with the fix.
-
-The recording shows the real app with simulated pull requests, and the waiting time is cut. The steps, their order and who decides are yours to choose.
-
 ## Describe it, don't configure it
 
 > Review every pull request. Fix what you find and check the fix.
 
-Assistant looks at your code and draws that sentence as a map. Keep talking and the map grows. Five messages make the workflow from the top of this page. Nothing runs until you save it.
+Assistant looks at your code and draws that sentence as a map. Keep talking and the map grows. Five messages make the workflow from the top of this page. The steps, their order and who decides are yours to choose. Nothing runs until you save it.
 
 ![A conversation with Assistant in MergeYard: with each of five messages the workflow map grows, from the review of a pull request to the deployment of master and requests from Slack](docs/images/describe.webp)
 
