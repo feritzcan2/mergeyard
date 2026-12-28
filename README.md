@@ -29,53 +29,53 @@
 <table>
   <tr>
     <td width="33%" valign="top">
-      <p><a href="docs/workflows.md#design-a-workflow-with-assistant"><img src="docs/images/features/conversation.svg" width="36" alt="More about: Workflows from a conversation"></a></p>
-      <p><b>Workflows from a conversation</b><br>
-      Say what should happen. Assistant reads your code and draws the map.</p>
+      <p><a href="#what-it-does"><img src="docs/images/features/production.svg" width="36" alt="More about: Watches production"></a></p>
+      <p><b>Watches production</b><br>
+      After the merge, an agent checks that the change works live. If it does not, it opens a pull request with the fix and tells the developer.</p>
     </td>
     <td width="33%" valign="top">
-      <p><a href="docs/workflows.md#steps-that-write-code"><img src="docs/images/features/fix.svg" width="36" alt="More about: Reviews that end in a fix"></a></p>
-      <p><b>Reviews that end in a fix</b><br>
-      One agent finds the problem, another fixes it, and the first one checks again.</p>
+      <p><a href="docs/workflows.md#steps-that-write-code"><img src="docs/images/features/fix.svg" width="36" alt="More about: Fixes what the review finds"></a></p>
+      <p><b>Fixes what the review finds</b><br>
+      More than a list of comments: an agent pushes the fix to the pull request, and the reviewer checks it again.</p>
     </td>
     <td width="33%" valign="top">
-      <p><a href="docs/workflows.md#approvals"><img src="docs/images/features/approval.svg" width="36" alt="More about: People decide"></a></p>
-      <p><b>People decide</b><br>
-      Put an approval anywhere in the workflow. It waits until a person answers.</p>
-    </td>
-  </tr>
-  <tr>
-    <td width="33%" valign="top">
-      <p><a href="#what-it-does"><img src="docs/images/features/production.svg" width="36" alt="More about: Follows the change to production"></a></p>
-      <p><b>Follows the change to production</b><br>
-      It waits for the deployment. If that fails, an agent opens a pull request with the fix.</p>
-    </td>
-    <td width="33%" valign="top">
-      <p><a href="docs/workflows.md#technical-errors"><img src="docs/images/features/repair.svg" width="36" alt="More about: Repairs its own environment"></a></p>
-      <p><b>Repairs its own environment</b><br>
-      A tool or a service is missing? Assistant installs or starts it, and the job goes on.</p>
-    </td>
-    <td width="33%" valign="top">
-      <p><a href="docs/workflows.md#long-runs"><img src="docs/images/features/faster.svg" width="36" alt="More about: Learns from slow runs"></a></p>
-      <p><b>Learns from slow runs</b><br>
-      Assistant looks at long runs and suggests how the next ones get faster.</p>
+      <p><a href="docs/workflows.md#review-steps"><img src="docs/images/features/try.svg" width="36" alt="More about: Uses your app, not only the diff"></a></p>
+      <p><b>Uses your app, not only the diff</b><br>
+      An agent can start the app and try the change like a user. That shows problems that a diff hides.</p>
     </td>
   </tr>
   <tr>
     <td width="33%" valign="top">
-      <p><a href="docs/workflows.md#requests-in-a-channel"><img src="docs/images/features/slack.svg" width="36" alt="More about: From Slack to a pull request"></a></p>
-      <p><b>From Slack to a pull request</b><br>
-      Describe a task in a channel and approve it there. An agent builds it.</p>
+      <p><a href="docs/workflows.md#approvals"><img src="docs/images/features/approval.svg" width="36" alt="More about: Leaves the decision to you"></a></p>
+      <p><b>Leaves the decision to you</b><br>
+      The pull request is reviewed, fixed and tested when you are asked. You only say yes or no.</p>
     </td>
     <td width="33%" valign="top">
-      <p><a href="docs/computers.md#run-jobs-in-containers"><img src="docs/images/features/container.svg" width="36" alt="More about: A container for every job"></a></p>
-      <p><b>A container for every job</b><br>
-      Each job can run in a container of its own, even with its own Docker inside.</p>
+      <p><a href="docs/workflows.md#messages-to-the-author-of-a-pull-request"><img src="docs/images/features/notify.svg" width="36" alt="More about: Tells the right person"></a></p>
+      <p><b>Tells the right person</b><br>
+      The author of the pull request gets a direct message when the change is ready or needs work.</p>
     </td>
     <td width="33%" valign="top">
-      <p><a href="docs/workflows.md#agents"><img src="docs/images/features/agents.svg" width="36" alt="More about: Claude Code and Codex together"></a></p>
-      <p><b>Claude Code and Codex together</b><br>
-      Let one write the code and the other test it.</p>
+      <p><a href="docs/workflows.md#requests-in-a-channel"><img src="docs/images/features/message.svg" width="36" alt="More about: Turns a message into code"></a></p>
+      <p><b>Turns a message into code</b><br>
+      Describe a bug or an idea in your team chat. An agent asks what is unclear. You approve, and it becomes a draft pull request.</p>
+    </td>
+  </tr>
+  <tr>
+    <td width="33%" valign="top">
+      <p><a href="docs/workflows.md#schedules-and-github-issues"><img src="docs/images/features/schedule.svg" width="36" alt="More about: Works through the night"></a></p>
+      <p><b>Works through the night</b><br>
+      Label an issue or set a time. You can find a draft pull request in the morning.</p>
+    </td>
+    <td width="33%" valign="top">
+      <p><a href="docs/workflows.md#technical-errors"><img src="docs/images/features/repair.svg" width="36" alt="More about: Gets itself unstuck"></a></p>
+      <p><b>Gets itself unstuck</b><br>
+      A tool is missing or a service is down? Assistant installs or starts it, and the job goes on.</p>
+    </td>
+    <td width="33%" valign="top">
+      <p><a href="docs/computers.md#run-jobs-in-containers"><img src="docs/images/features/container.svg" width="36" alt="More about: Runs on your computers"></a></p>
+      <p><b>Runs on your computers</b><br>
+      It uses your own Claude Code and Codex. Give each job a container of its own if you like.</p>
     </td>
   </tr>
 </table>
