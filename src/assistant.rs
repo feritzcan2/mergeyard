@@ -1,5 +1,6 @@
 //! A model may request scoped reads or propose edits. Only the server selects
 //! application data and only a separate human approval may commit a proposal.
+pub(crate) mod advice;
 mod chat;
 mod context;
 mod intent;
@@ -35,7 +36,7 @@ const INTRODUCTION: &str = include_str!("assistant/introduction.txt");
 /// Stands in for the message of a person when the agent begins.
 const OPENING: &str = include_str!("assistant/opening.txt");
 
-#[derive(Deserialize)]
+#[derive(Default, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct Message {
     #[serde(default)]

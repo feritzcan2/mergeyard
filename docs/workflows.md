@@ -71,7 +71,25 @@ Agents write their results and what they publish on GitHub in English, whatever 
 
 ## Test steps
 
-An agent finds out by itself how a project is built and tested, from the project's own documentation and build files. A test step is optional. Add one after the coding step if an exact command should decide how the workflow goes on, for example `npm ci && { npm test || exit 10; }`. Without one, MergeYard runs the complete test suite only if the instructions of an agent step ask for it. A test step runs on the commit that the agent pushed. Exit status 0 answers Yes and 10 answers No.
+An agent finds out by itself how a project is built and tested, from the project's own documentation and build files. A test step is optional. Add one after the coding step if an exact command should decide how the workflow goes on, for example `npm ci && { npm test || exit 10; }`. Without one, MergeYard runs the complete test suite only if the instructions of an agent step ask for it. A test step runs on the commit that the agent pushed. Exit status 0 answers Yes and 10 answers No. Any other status is a [technical error](#technical-errors).
+
+## Technical errors
+
+A step that cannot do its work does not answer No. If a program, a service or a sign-in that it needs is missing on the computer, an agent reports a technical error. That also counts where the instructions of the step ask for a No in this case. A script does the same with every exit status other than 0 and 10. No tells you something about the change, and a technical error only about the computer.
+
+Assistant then repairs it by itself. It works in the folder of the job, on the computer that runs it, looks for the cause and installs or starts what is missing, for example a program, a service or the version of a tool that the project asks for. It has the rights of the job and installs with the account that the computer was [connected with](computers.md#agents-have-full-access). Then the step goes on: an agent continues where it stopped, and a script runs again in a clean checkout. The run page shows what was done under **Repaired by Assistant**, and the commands under the activity of the run.
+
+There is one repair for each run of a step, for at most an hour, and one at a time on a computer. It does not change the code or the workflow, and it does not enter passwords, accept licences or restart the computer. If the cause is there, or the repair does not work, the step stops with **Technical error**. It appears under **Needs attention** with what Assistant found and what a person has to do. **Retry** on the run page then starts the step again.
+
+Assistant uses the model that you chose for it, or the default agent. The time and the tokens of a repair do not count for the limits of the step. A test command that ends with another status when a test fails starts a repair as well, so end it with `|| exit 10`.
+
+## Long runs
+
+When a step with an agent or a script has worked for ten minutes or longer, Assistant looks at the run once it has ended. It reads what the agent did, compares it with earlier runs and looks for time that the next runs would lose again, for example something that the agent has to find out every time. It also reports what was broken and had to be worked around. If a change helps, the run page shows it under **Suggestion from Assistant**, and it appears under **Needs attention**. If the time was needed, nothing appears.
+
+Assistant changes nothing by itself. **Prepare this change** asks it for the change, which you check and save like any other one. A suggestion for the project's code or for the computer says what to change there. **Dismiss** removes it from the list, and so does a change of the step.
+
+A step gets a new look when its settings changed, or after a week. Assistant uses the model that you chose for it, or the default agent, and the tokens count there. It only reads, on the project's computer and at most one run at a time. You can also ask at any time why a run took long.
 
 ## Try a step or run the whole workflow
 

@@ -313,6 +313,24 @@ enum Read {
     },
 }
 
+impl Read {
+    /// How long an answer and each text in it may be.
+    fn room(&self) -> (usize, usize) {
+        match self {
+            // A step's texts arrive whole or not at all.
+            Read::Step { .. } | Read::SavedStep { .. } => (STEP, STEP),
+            Read::Workflow {} | Read::Draft {} | Read::Subflow { .. } => (MAX_RESULT, MAX_RESULT),
+            Read::Run {
+                offset: Some(_), ..
+            } => (3 * PART, PART),
+            // The list cuts each entry itself. One entry is whole, as far as it
+            // was kept.
+            Read::Activity { .. } | Read::ActivityEntry { .. } => (5 * PART, PART),
+            _ => (MAX_RESULT, TEXT),
+        }
+    }
+}
+
 fn invalid() -> Problem {
     Problem::invalid(
         "Assistant returned an unsupported request or suggestion. Nothing was changed.",
@@ -324,7 +342,7 @@ pub(super) struct Turn<'a> {
     pub ticket: &'a str,
 }
 /// Removes the steps of a turn, also when it is stopped.
-struct Steps<'a>(&'a Store, &'a str);
+pub(super) struct Steps<'a>(pub(super) &'a Store, pub(super) &'a str);
 impl Drop for Steps<'_> {
     fn drop(&mut self) {
         let _ = self.0.clear_activity(Record::Chat(self.1));
@@ -566,20 +584,7 @@ impl Turn<'_> {
                             draft,
                             input,
                         };
-                        // A step's texts arrive whole or not at all.
-                        let (room, text) = match &request {
-                            Read::Step { .. } | Read::SavedStep { .. } => (STEP, STEP),
-                            Read::Workflow {} | Read::Draft {} | Read::Subflow { .. } => {
-                                (MAX_RESULT, MAX_RESULT)
-                            }
-                            Read::Run {
-                                offset: Some(_), ..
-                            } => (3 * PART, PART),
-                            // The list cuts each entry itself. One entry is
-                            // whole, as far as it was kept.
-                            Read::Activity { .. } | Read::ActivityEntry { .. } => (5 * PART, PART),
-                            _ => (MAX_RESULT, TEXT),
-                        };
+                        let (room, text) = request.room();
                         let (result, cut) = bounded(source.read(&request)?, room, text, secrets);
                         partial_workflow |= cut
                             && matches!(
@@ -685,6 +690,49 @@ fn tools(on: &[Integration], project: bool) -> (Value, Vec<Value>) {
     let views = views.clone();
     (tools, views)
 }
+/// The tool to read what belongs to a run of a project, and its views.
+pub(super) fn reader() -> (Value, Vec<Value>) {
+    const VIEWS: [&str; 6] = [
+        "workflow",
+        "step",
+        "runs",
+        "run",
+        "activity",
+        "activityEntry",
+    ];
+    let (mut tools, mut views) = tools(&[], true);
+    views.retain(|v| VIEWS.iter().any(|view| v == view));
+    tools[0]["inputSchema"]["properties"]["view"]["enum"] = json!(views);
+    (tools[0].take(), views)
+}
+/// One read without a conversation. `input` says which run it is about.
+pub(super) fn look(
+    db: &Store,
+    repo: &str,
+    input: &Message,
+    call: &Value,
+    secrets: &[String],
+) -> std::result::Result<String, String> {
+    let request: Read =
+        serde_json::from_value(call.clone()).map_err(|e| format!("Invalid read. {e}"))?;
+    let read = || -> Result<Value> {
+        let mut db = db.0.lock().unwrap();
+        let tx = db.transaction()?;
+        let (version, saved) = intent::saved_workflow(&tx, repo)?;
+        let source = Source {
+            tx: &tx,
+            repo,
+            version,
+            saved: saved.as_ref(),
+            draft: None,
+            input,
+        };
+        source.read(&request)
+    };
+    let (room, text) = request.room();
+    let value = read().map_err(|problem| clip(&mask(&problem.to_string(), secrets), 2000))?;
+    Ok(bounded(value, room, text, secrets).0.to_string())
+}
 fn replaces(actions: &Value) -> bool {
     actions
         .as_array()
@@ -753,7 +801,8 @@ fn flow_data(tx: &Transaction<'_>, flow: &Flow, detailed: bool) -> Result<Value>
 /// The state in the words of the app. The stored name of a run that an agent
 /// works on reads as if nothing had begun.
 const STATE: &str = "CASE WHEN r.state IN ('Preparing','Reviewing','Sending') THEN 'Working'
-    WHEN r.state='Trial ready' THEN 'Needs your review' ELSE r.state END";
+    WHEN r.state='Trial ready' THEN 'Needs your review'
+    WHEN r.state='Blocked' THEN 'Technical error' ELSE r.state END";
 
 /// What the agent of a run did last, oldest first, and what it does now.
 fn activity(tx: &Transaction<'_>, id: i64) -> Result<Value> {
@@ -861,7 +910,8 @@ fn run(tx: &Transaction<'_>, repo: &str, id: i64, detailed: bool) -> Result<Valu
                 CASE WHEN ?3 THEN coalesce(l.text,r.result) END, CASE WHEN ?3 THEN o.data END,
                 datetime(r.created,'unixepoch'),w.worked+coalesce(unixepoch()-w.since,0),
                 coalesce(p.sha,r.sha),p.branch,p.computer,
-                (SELECT count(*) FROM agent_activity WHERE run=r.id)
+                (SELECT count(*) FROM agent_activity WHERE run=r.id),
+                CASE WHEN ?3 THEN (SELECT report FROM repairs WHERE run=r.id AND solved) END
            FROM runs r LEFT JOIN run_places p ON p.run=r.id LEFT JOIN run_work w ON w.run=r.id LEFT JOIN bindings b ON b.run=r.id LEFT JOIN step_outputs o ON o.run=r.id
            LEFT JOIN long_outputs l ON l.run=r.id
           WHERE r.repo=?1 AND r.id=?2"),
@@ -881,6 +931,9 @@ fn run(tx: &Transaction<'_>, repo: &str, id: i64, detailed: bool) -> Result<Valu
                     value["computer"] = json!(r.get::<_, Option<String>>(11)?);
                     value["activityEntries"] = json!(r.get::<_, i64>(12)?);
                     value["result"] = json!(r.get::<_, Option<String>>(5)?);
+                    if let Some(report) = r.get::<_, Option<String>>(13)? {
+                        value["repair"] = json!(report);
+                    }
                     if let Some(data) = r.get::<_, Option<String>>(6)? {
                         value["data"] = serde_json::from_str(&data)
                             .map_err(|_| rusqlite::Error::InvalidQuery)?;
@@ -895,6 +948,14 @@ fn run(tx: &Transaction<'_>, repo: &str, id: i64, detailed: bool) -> Result<Valu
         // It has no result yet, only a line about its progress.
         record["progress"] = record["result"].take();
         record["activity"] = activity(tx, id)?;
+    }
+    // What a look at this run suggested after it ended.
+    let suggestion = "SELECT text FROM advice WHERE run=? AND text IS NOT NULL";
+    if let Some(text) = tx
+        .query_row(suggestion, [id], |r| r.get::<_, String>(0))
+        .optional()?
+    {
+        record["suggestion"] = json!(text);
     }
     // The bound step may have been renamed or removed from the current graph.
     if detailed && let Some(step) = crate::store::Store::step_in(tx, id)? {

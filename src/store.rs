@@ -337,6 +337,8 @@ impl Store {
             db.execute_batch(include_str!("publication.sql"))?;
         }
         db.execute_batch(crate::runner::TABLES)?;
+        db.execute_batch(crate::runner::REPAIRS)?;
+        db.execute_batch(crate::assistant::advice::TABLES)?;
         if db.query_row(
             "SELECT EXISTS(SELECT 1 FROM sqlite_master WHERE name='environments')",
             [],
@@ -589,7 +591,7 @@ impl Store {
             };
             tx.execute("INSERT INTO problems(repo,code,detail,run) VALUES(?,?,?,?) ON CONFLICT(repo,code) DO UPDATE SET hits=hits+1,run=excluded.run,detail=excluded.detail",params![job.repo,key,detail,job.id])?;
         } else if !standalone {
-            tx.execute("DELETE FROM problems WHERE repo=? AND code NOT LIKE 'subscription-%' AND code NOT LIKE 'assignment-%' AND code NOT LIKE 'fix-limit-%' AND code NOT LIKE 'notice-%' AND code NOT LIKE 'unlinked-%' AND run IN (SELECT id FROM runs WHERE number=? AND id<=?
+            tx.execute("DELETE FROM problems WHERE repo=? AND code NOT LIKE 'subscription-%' AND code NOT LIKE 'assignment-%' AND code NOT LIKE 'fix-limit-%' AND code NOT LIKE 'notice-%' AND code NOT LIKE 'unlinked-%' AND code NOT LIKE 'advice-%' AND run IN (SELECT id FROM runs WHERE number=? AND id<=?
               AND NOT (state='Blocked' AND EXISTS(SELECT 1 FROM parallel_branches WHERE tip=id OR fork=id))
               AND (id IN (SELECT run FROM commands))=(? IN (SELECT run FROM commands)))",params![job.repo,job.number,job.id,job.id])?;
         }

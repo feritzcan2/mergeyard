@@ -260,11 +260,13 @@ const PROBLEMS: &str = "SELECT p.*,(SELECT kind FROM assignments WHERE run=r.id)
         OR (SELECT type FROM step_info WHERE run_id=r.id) <>'command' THEN NULL ELSE (SELECT setup FROM commands WHERE run=r.id) END AS setup,
     EXISTS(SELECT 1 FROM automatic WHERE run=r.id) AS automatic
     FROM open_problems p LEFT JOIN runs r ON r.id=p.run LEFT JOIN step_info i ON i.run_id=p.run
-    WHERE ?1 IS NULL OR (p.repo=?1 AND (p.run IS NULL OR r.repo=?1)
+    WHERE ?1 IS NULL OR (p.repo=?1 AND (p.run IS NULL OR r.repo=?1) AND p.code NOT GLOB 'advice-*'
         AND NOT EXISTS(SELECT 1 FROM assignments WHERE run=p.run))
     ORDER BY p.standing DESC,p.since DESC,p.code";
 const RUNS: &str = "SELECT id,repo,number,title,sha,state,result,created,updated,
     (SELECT data FROM step_outputs WHERE run=id AND ?1 IS NULL) AS data,
+    (SELECT report FROM repairs WHERE run=id AND solved) AS repair,
+    (SELECT text FROM advice WHERE run=id AND ?1 IS NULL) AS advice,
     (SELECT root FROM manual_chains WHERE run=id AND ?1 IS NULL) AS manualChain,
     (SELECT kind FROM assignments WHERE run=id) AS assignment,
     (SELECT question FROM assignments WHERE run=id) AS question,

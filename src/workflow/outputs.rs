@@ -177,6 +177,43 @@ impl Decision {
     }
 }
 
+/// What an agent sends in place of its result when the computer, and not the
+/// change, keeps it from its task.
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields, rename_all = "camelCase")]
+struct Technical {
+    technical_error: String,
+}
+/// Why the agent could not do its task, if it says so. Agents like to explain
+/// themselves first, so only the end of the message has to be the object.
+pub(crate) fn technical(text: &str, secrets: &[String]) -> Option<String> {
+    if !text.contains("\"technicalError\"") {
+        return None;
+    }
+    let text = text.trim().trim_end_matches("```").trim_end();
+    let found = text
+        .match_indices('{')
+        .rev()
+        .find_map(|(at, _)| serde_json::from_str::<Technical>(&text[at..]).ok())?;
+    let reason = found.technical_error.trim();
+    (!reason.is_empty()).then(|| redact(reason.into(), secrets))
+}
+
+/// How the repair of a technical error ended.
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+pub(crate) struct Repair {
+    pub solved: bool,
+    pub report: String,
+}
+impl Repair {
+    pub(crate) fn parse(text: &str, secrets: &[String]) -> Option<Self> {
+        let mut repair: Self = serde_json::from_str(crate::review::json_body(text)).ok()?;
+        repair.report = redact(repair.report.trim().into(), secrets);
+        (!repair.report.is_empty()).then_some(repair)
+    }
+}
+
 // Recheck on read as well, including credentials configured since the original run.
 pub(super) fn validate(schema: &Schema, data: &mut Data, secrets: &[String]) -> bool {
     if data.is_empty() {
@@ -248,6 +285,26 @@ mod tests {
             .map(|k| (k.clone(), json!("x".repeat(1024))))
             .collect();
         assert!(!validate(&schema, &mut data, &[]));
+    }
+
+    #[test]
+    fn a_technical_error_is_neither_a_decision_nor_a_part_of_a_report() {
+        let said = |text: &str| technical(text, &["hunter2".into()]);
+        let error = r#"{"technicalError":"No {docker} here"}"#;
+        assert_eq!(said(error).unwrap(), "No {docker} here");
+        let told = format!("I tried it.\n```json\n{error}\n```\n");
+        assert_eq!(said(&told).unwrap(), "No {docker} here");
+        let secret = r#"{"technicalError":"The key hunter2 is refused"}"#;
+        assert_eq!(said(secret).unwrap(), "The key [redacted] is refused");
+        for text in [
+            r#"{"answer":false,"report":"It handles \"technicalError\" wrongly"}"#,
+            r#"{"answer":false,"report":"No","technicalError":"No docker"}"#,
+            r#"{"technicalError":" "}"#,
+            r#"The API now returns {"technicalError":"x"} and I tested it."#,
+        ] {
+            assert_eq!(said(text), None, "{text}");
+        }
+        assert!(Decision::parse(error, &step(json!({})), &[]).is_err());
     }
 
     #[test]

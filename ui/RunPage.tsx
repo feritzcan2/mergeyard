@@ -32,6 +32,8 @@ type Props = {
   /** The step of the Slack request that this run follows. */
   first?: First;
   discuss?: () => void;
+  /** Lets Assistant prepare what it suggested for this run. */
+  prepare?: () => void;
   send: (
     path: string,
     body: unknown,
@@ -132,6 +134,7 @@ export function RunPage({
   open,
   first,
   discuss,
+  prepare,
   send,
   start,
   retryStep,
@@ -324,6 +327,33 @@ export function RunPage({
       <p>{run.question}</p>
     </section>
   );
+  const repair = run.repair && (
+    <section key="repair" className="runQuestion" aria-label="Repair">
+      <h3>Repaired by Assistant</h3>
+      <p>{run.repair}</p>
+    </section>
+  );
+  // The first line says what to change.
+  const [change, ...reasons] = run.advice?.split("\n") ?? [];
+  const advice = change && (
+    <section key="advice" className="runAdvice" aria-label="Suggestion">
+      <h3>Suggestion from Assistant</h3>
+      <p>{change}</p>
+      <details>
+        <summary>Details</summary>
+        <Markdown text={reasons.join("\n")} />
+      </details>
+      {prepare && (
+        <button
+          disabled={busy}
+          title="Assistant prepares it for you to check. Nothing changes before you save it."
+          onClick={prepare}
+        >
+          Prepare this change
+        </button>
+      )}
+    </section>
+  );
   const input = brief && (
     <RunBrief
       key={"brief" + run.id}
@@ -464,8 +494,26 @@ export function RunPage({
       <div className="runMain">
         {/* Live work is what people come for. Later the result leads. */}
         {active
-          ? [question, activity, input, result, earlier, outputs]
-          : [question, input, result, earlier, outputs, activity]}
+          ? [
+              question,
+              repair,
+              advice,
+              activity,
+              input,
+              result,
+              earlier,
+              outputs,
+            ]
+          : [
+              question,
+              repair,
+              advice,
+              input,
+              result,
+              earlier,
+              outputs,
+              activity,
+            ]}
       </div>
 
       <div className="runRail">

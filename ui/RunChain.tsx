@@ -161,6 +161,8 @@ export function stateText(state: string, stepType?: string | null) {
   // A message waits only while the agent looks for the person.
   if (state === "Waiting" && stepType === "notify") return "Finding person";
   if (["Preparing", "Reviewing"].includes(state)) return "Working";
+  // The step gave no answer, because something kept it from its work.
+  if (state === "Blocked") return "Technical error";
   return state === "Trial ready" ? "Needs your review" : state;
 }
 /** What a run answered. The first result of a step counts once it is accepted. */

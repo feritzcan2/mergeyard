@@ -1,6 +1,7 @@
 import type { ReactNode } from "react";
 import type { BoundStep } from "./app";
 import { ago } from "./Agents";
+import { suggests } from "./attention";
 import { PageLink } from "./PageLink";
 import { requestHash, runHash } from "./routes";
 import { subject } from "./RunChain";
@@ -145,6 +146,7 @@ function Row({
   const project = projects.find((x) => x.repo === p.repo);
   const is = (code: string) => p.code.startsWith(code);
   const notice = is("notice-");
+  const advice = suggests(p);
   const { what, why } = reason(p.detail);
 
   function heading() {
@@ -177,6 +179,8 @@ function Row({
 
   // The next step, and only one that can work now.
   function action(): ReactNode {
+    if (advice)
+      return button("Read the suggestion", () => openRun(p.run!, p.repo));
     if (is("worker-")) return button("Check health", health);
     // A request can wait for a computer as well, before its first run.
     if (p.code === "computer" || (p.request && p.standing))
@@ -299,7 +303,7 @@ function Row({
           {p.label && what && " · "}
           {what}
         </p>
-        {why.length > 0 && <pre>{why.join("\n")}</pre>}
+        {!advice && why.length > 0 && <pre>{why.join("\n")}</pre>}
         <small>
           {facts.join(" · ")}
           {p.since !== null && (
@@ -329,7 +333,11 @@ function Row({
             <button
               className="quiet"
               disabled={busy}
-              title="Remove this from the list until it happens again"
+              title={
+                advice
+                  ? "Remove this from the list. It stays on the page of the run."
+                  : "Remove this from the list until it happens again"
+              }
               onClick={dismiss}
             >
               Dismiss

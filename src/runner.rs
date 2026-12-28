@@ -18,6 +18,7 @@ use std::{collections::HashMap, time::Duration};
 mod agent;
 pub(crate) use agent::Record;
 pub(crate) mod desk;
+mod repair;
 
 /// A test script may run this long.
 const CHECK_TIME: Duration = Duration::from_secs(7200);
@@ -27,6 +28,7 @@ const OUTPUT: usize = 4 * 1024 * 1024;
 /// output. The agents of later steps get all that is kept.
 const RESULT: usize = 128 * 1024;
 
+pub(crate) const REPAIRS: &str = repair::TABLES;
 pub(crate) const TABLES: &str =
     "CREATE TABLE IF NOT EXISTS leases(run INTEGER PRIMARY KEY,computer TEXT NOT NULL);
      CREATE TABLE IF NOT EXISTS asks(run INTEGER PRIMARY KEY REFERENCES runs);
@@ -53,6 +55,8 @@ struct Task {
     runtime: Option<Runtime>,
     /// It can ask for new GitHub tokens until the job ends.
     grants: std::sync::Mutex<Vec<computers::access::Grant>>,
+    /// What Assistant repaired for it. It does that once.
+    repaired: std::sync::OnceLock<String>,
 }
 impl Task {
     fn runtime(&self) -> Result<&Runtime, String> {
@@ -133,6 +137,22 @@ impl Task {
             })
             .await?;
         Ok((reply.code, agent::cut(&out, OUTPUT)))
+    }
+    /// Takes back everything that a script left in the source.
+    async fn clean(&self, commit: &str) -> Result<(), String> {
+        let op = Op::Shell {
+            key: self.key.clone(),
+            script: format!("git reset -q --hard '{commit}' && git clean -qffdx"),
+            seconds: 600,
+        };
+        let reply = self.call(op, &mut |_| Ok(())).await?;
+        if reply.code == 0 {
+            return Ok(());
+        }
+        Err(format!(
+            "Cannot clean the job folder for another try. {}",
+            agent::cut(reply.out.trim(), 600)
+        ))
     }
     /// Best effort. An unreachable computer removes what is left when it starts.
     async fn close(&self) {
@@ -314,6 +334,7 @@ impl Store {
                 name,
                 access: Self::access_in(&tx, job_id, step.as_ref())?,
                 grants: Default::default(),
+                repaired: Default::default(),
                 step,
                 asked,
                 runtime,
@@ -630,10 +651,25 @@ async fn execute(db: &Store, t: &Task) -> Outcome {
         Some((step, StepKind::Command)) => step.instructions.trim().to_owned(),
         _ => return Err("This job belongs to an earlier version. Start a new run.".into()),
     };
+    // Only a repair writes something here. An earlier try can have had one.
+    db.clear_activity(Record::Run(id))?;
     t.open(&source).await?;
-    db.progress(id, &format!("Running the check on {}", t.name))?;
-    let (code, out) = t.check(&script).await?;
-    let out = db.keep_output(id, out).map_err(|_| Store::STATUS_ERROR)?;
+    let running = format!("Running the check on {}", t.name);
+    db.progress(id, &running)?;
+    let (mut code, full) = t.check(&script).await?;
+    let mut problem = String::new();
+    if !matches!(code, 0 | 10 | computers::TIMEOUT) {
+        problem = stopped(code, "", &full);
+    }
+    let mut out = db.keep_output(id, full).map_err(|_| Store::STATUS_ERROR)?;
+    if !problem.is_empty() {
+        repair::solve(db, t, &problem, |why| stopped(code, why, &out)).await?;
+        t.clean(&source.commit).await?;
+        db.progress(id, &running)?;
+        let (again, full) = t.check(&script).await?;
+        code = again;
+        out = db.keep_output(id, full).map_err(|_| Store::STATUS_ERROR)?;
+    }
     // A long-running check may have raced a push. Re-read before its result
     // decides the next step.
     if t.step.is_some() && matches!(code, 0 | 10) {
@@ -646,11 +682,17 @@ async fn execute(db: &Store, t: &Task) -> Outcome {
         0 => Ok((format!("{out}\nCommand decision: yes"), true).into()),
         10 => Ok((format!("{out}\nCommand decision: no"), false).into()),
         computers::TIMEOUT => Err(format!("The check did not finish in two hours.\n{out}")),
-        other => Err(format!(
-            "Execution stopped with status {other}. If a tool is missing, install it on {}.\n{out}",
-            t.name
-        )),
+        other => {
+            let report = t.repaired.get().map_or("", String::as_str);
+            let why = format!("Assistant repaired something, and it still fails: {report}");
+            Err(stopped(other, &why, &out))
+        }
     }
+}
+/// A script that ended with neither of its two answers.
+fn stopped(code: i32, why: &str, out: &str) -> String {
+    let first = format!("Execution stopped with status {code}. {why}");
+    format!("{}\n{out}", first.trim_end())
 }
 async fn run_job(db: Store, task: Task) {
     let id = task.job.id;
@@ -661,8 +703,9 @@ async fn run_job(db: Store, task: Task) {
             agent::limit(s) + Duration::from_secs(2400)
         }
         None if task.asked => agent::ASK + Duration::from_secs(2400),
-        _ => CHECK_TIME + Duration::from_secs(2400),
-    };
+        // A script can run a second time after a repair.
+        _ => 2 * CHECK_TIME + Duration::from_secs(2400),
+    } + repair::MOST;
     let result = tokio::select! {
         value = tokio::time::timeout(limit, Box::pin(execute(&db, &task))) => {
             value.unwrap_or_else(|_| Err("The job timed out".into()))

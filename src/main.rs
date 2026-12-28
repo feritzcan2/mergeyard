@@ -318,6 +318,7 @@ where
     for slot in 1..=3 {
         workers.restartable(format!("review-{slot}"), review::work);
     }
+    workers.restartable("advice", assistant::advice::work);
     workers.restartable("update", update::work);
     let health = workers.health.clone();
     let router = Router::new()

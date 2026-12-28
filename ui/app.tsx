@@ -1,7 +1,7 @@
 import type { Labels } from "./steps";
 import { glance, ProjectDetail, runsOn } from "./Projects";
 import { MutedSteps, Problems, type Problem } from "./Problems";
-import { NotifyButton, useAttention, waitsFor } from "./attention";
+import { NotifyButton, suggests, useAttention, waitsFor } from "./attention";
 import { RunList, type Skipped } from "./RunList";
 import { live, subject } from "./RunChain";
 import "./alone.css";
@@ -65,7 +65,7 @@ import { OpenPulls } from "./WorkflowTrial";
 import { ownLinux, signIn } from "./signIn";
 import { useWorkspace } from "./workspace";
 import { missingLink, useSelectedRun } from "./selectedRun";
-import { useEffect, useState, useMemo, useRef } from "react";
+import { Fragment, useEffect, useState, useMemo, useRef } from "react";
 import { createRoot } from "react-dom/client";
 import { hints } from "./hints";
 import "./app.css";
@@ -118,6 +118,10 @@ export type Run = BoundStep & {
   workingSince?: number | null;
   title: string | null;
   result: string | null;
+  /** What Assistant repaired on the computer before the step went on. */
+  repair?: string | null;
+  /** What Assistant suggests after a long run. Only for administrators. */
+  advice?: string | null;
   sha: string | null;
 };
 type Device = {
@@ -318,6 +322,8 @@ function Workspace({
   const startKeys = useRef<Record<string, string>>({});
   const [code, setCode] = useState("");
   const [discuss, setDiscuss] = useState(false);
+  // What a button of the page says to Assistant for the person.
+  const [asking, setAsking] = useState<string>();
   // Whoever starts a test from here follows it on the workflow map.
   const [stay, setStay] = useState(false);
   // Someone went on into the whole app. Its menu does not go away again.
@@ -955,6 +961,15 @@ function Workspace({
     current && current.number < 0
       ? snapshot.requests?.find((r) => r.id === -current.number)
       : undefined;
+  function discussRun(run: Run) {
+    setAssistantTarget(run.repo);
+    setFocus({
+      repo: run.repo,
+      run: run.id,
+      name: run.label || subject(run.number) || run.state,
+    });
+    setDiscuss(true);
+  }
   const retryRequest = (id: number, revision: number, resend = false) =>
     send("slack/requests/" + id + "/retry", { revision, resend }, () => {});
   const opened = titles[origin?.page ?? 0];
@@ -982,6 +997,15 @@ function Workspace({
   const shownProblems = waiting.problems.filter(inScope);
   const attention = waiting.answers.filter(inScope).length;
   const needed = attention + shownProblems.length;
+  const stopped = shownProblems.filter((p) => !suggests(p));
+  const suggested = shownProblems.filter(suggests);
+  // The first group needs no title while nothing else is listed above it.
+  const problemGroups = (
+    [
+      ["Stopped or needs a setting", stopped, attention > 0],
+      ["Suggestions from Assistant", suggested, true],
+    ] as const
+  ).filter(([, problems]) => problems.length > 0);
   const skipped = (snapshot.skipped ?? []).filter(
     (p) => !filter || p.repo === filter,
   );
@@ -1132,17 +1156,14 @@ function Workspace({
               open: () => openRequest(asks.id),
             }
           }
-          discuss={
+          discuss={admin ? () => discussRun(current) : undefined}
+          prepare={
             admin
               ? () => {
-                  setAssistantTarget(current.repo);
-                  setFocus({
-                    repo: current.repo,
-                    run: current.id,
-                    name:
-                      current.label || subject(current.number) || current.state,
-                  });
-                  setDiscuss(true);
+                  discussRun(current);
+                  setAsking(
+                    "Prepare the change that you suggested for this run.",
+                  );
                 }
               : undefined
           }
@@ -1278,39 +1299,40 @@ function Workspace({
         {page === 1 && attention > 0 && (
           <RunList {...runTable} runs={runs.filter(inScope)} answersOnly />
         )}
-        {page === 1 && shownProblems.length > 0 && (
-          <>
-            {attention > 0 && (
-              <h4 className="problemsHead">
-                Stopped or needs a setting <b>{shownProblems.length}</b>
-              </h4>
-            )}
-            <Problems
-              problems={shownProblems}
-              projects={projects}
-              requests={snapshot.requests}
-              names={snapshot.names}
-              searches={snapshot.searches}
-              team={snapshot.slack?.[0]?.team}
-              several={(snapshot.computers?.length ?? 0) > 1}
-              admin={admin}
-              busy={busy}
-              send={send}
-              openRun={openRun}
-              openRequest={openRequest}
-              retryRequest={retryRequest}
-              retryStep={retryStep}
-              start={start}
-              settings={(repo) => go(6, repo)}
-              computers={() => go(10)}
-              slack={() => go(9)}
-              developers={() => go(11)}
-              health={() => go(8)}
-              chosen={focus?.repo === assistantRepo ? picked : undefined}
-              choose={admin ? pickProblem : undefined}
-            />
-          </>
-        )}
+        {page === 1 &&
+          problemGroups.map(([title, problems, named]) => (
+            <Fragment key={title}>
+              {named && (
+                <h4 className="problemsHead">
+                  {title} <b>{problems.length}</b>
+                </h4>
+              )}
+              <Problems
+                problems={problems}
+                projects={projects}
+                requests={snapshot.requests}
+                names={snapshot.names}
+                searches={snapshot.searches}
+                team={snapshot.slack?.[0]?.team}
+                several={(snapshot.computers?.length ?? 0) > 1}
+                admin={admin}
+                busy={busy}
+                send={send}
+                openRun={openRun}
+                openRequest={openRequest}
+                retryRequest={retryRequest}
+                retryStep={retryStep}
+                start={start}
+                settings={(repo) => go(6, repo)}
+                computers={() => go(10)}
+                slack={() => go(9)}
+                developers={() => go(11)}
+                health={() => go(8)}
+                chosen={focus?.repo === assistantRepo ? picked : undefined}
+                choose={admin ? pickProblem : undefined}
+              />
+            </Fragment>
+          ))}
         {page === 1 && admin && (
           <MutedSteps
             problems={problems.filter(inScope)}
@@ -1797,6 +1819,8 @@ function Workspace({
           onMapPage={page === 4 && !current && !request}
           talking={talking}
           show={() => setDiscuss(true)}
+          asking={asking}
+          asked={() => setAsking(undefined)}
           begins={projects.some(
             (p) => p.repo === assistantRepo && p.introducing,
           )}

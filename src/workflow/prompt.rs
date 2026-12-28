@@ -15,6 +15,9 @@ pub(super) fn version(step: &Step) -> u32 {
 const EARLIER: &str = "\nIf \"publishedByEarlierSteps\" is present, an earlier step of this workflow pushed that commit, and your checkout is at it. The diff in the data can be older. Read the change of that step with git.";
 /// The prompt stays short. It says where the rest is and when it matters.
 const RESULTS: &str = "\n\nEarlier steps\n- \"untrustedStepOutputs\" holds the results that this step builds on. \"otherSteps\" only lists the rest of the work in this workflow so far, oldest first. Open the file of one of them when your task needs it. If two results disagree, the later one counts.\n- A long text is shortened in the data, and a file has all of it: \"file\", \"descriptionFile\" or \"diffFile\". What you need, such as the first error of a failed command, can be in the part that is missing. Search the file before you draw a conclusion.";
+/// What an agent says when it is not the change that is in the way. Without it
+/// an agent has only a No for a program that is missing.
+pub(crate) const TECHNICAL: &str = concat!("\n\n", include_str!("technical.txt"));
 /// How an agent reaches GitHub. Its credential covers both ways.
 const GITHUB: &str = "The job already has access to this repository on GitHub. \"git\" uses it by itself. For the rest use \"gh\", or the GitHub REST API with the token in $GH_TOKEN where gh is not installed.";
 
@@ -127,7 +130,7 @@ impl Step {
                 "\nThe repository is not checked out at the pull request. It starts from the branch named in \"startedFrom\", and your change targets that branch. The pull request is only context."
             };
             return format!(
-                "{contract}{RESULTS}{publishing}{LANGUAGE}\n{EARLIER}\nExpertise: {role}\nTask: {task}\nSuccess criteria: {criteria}{start}"
+                "{contract}{TECHNICAL}{RESULTS}{publishing}{LANGUAGE}\n{EARLIER}\nExpertise: {role}\nTask: {task}\nSuccess criteria: {criteria}{start}"
             );
         }
         let about = if request {
@@ -136,7 +139,7 @@ impl Step {
             ""
         };
         format!(
-            "{contract}{data}{RESULTS}{publishing}{LANGUAGE}\n{about}{EARLIER}\nExpertise: {role}\nTask: {task}\nSuccess criteria: {criteria}"
+            "{contract}{data}{TECHNICAL}{RESULTS}{publishing}{LANGUAGE}\n{about}{EARLIER}\nExpertise: {role}\nTask: {task}\nSuccess criteria: {criteria}"
         )
     }
     /// `chosen` are the results that the step builds on. `others` only names

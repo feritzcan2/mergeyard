@@ -198,6 +198,32 @@
   white-space: pre-wrap;
   overflow-wrap: anywhere;
 }
+/* The change is in view, and the reasons for it open below. */
+.runAdvice {
+  font-size: 14px;
+  line-height: 1.65;
+}
+.runAdvice p {
+  color: var(--text);
+  overflow-wrap: anywhere;
+}
+.runAdvice > p {
+  max-width: 78ch;
+  margin: 0 0 8px;
+}
+.runAdvice summary {
+  width: fit-content;
+  font-size: 12px;
+  color: var(--muted);
+  cursor: pointer;
+}
+.runAdvice .markdown {
+  max-width: 78ch;
+  margin-top: 8px;
+}
+.runAdvice > button {
+  margin-top: 12px;
+}
 /* Command output keeps its columns and uses the whole width. */
 .runOutput.log > div > pre {
   max-width: none;

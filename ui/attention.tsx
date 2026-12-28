@@ -20,6 +20,9 @@ export const waitsFor = ({ me, runs, problems }: Snapshot) => ({
   problems: problems.filter((p) => !p.dismissed),
 });
 
+/** A suggestion of Assistant for a step that took long. Nothing waits for it. */
+export const suggests = (p: { code: string }) => p.code.startsWith("advice-");
+
 type News = { key: string; title: string; body: string; hash: string };
 /** All that waits for an administrator now. */
 function news(snapshot: Snapshot): News[] {
@@ -38,7 +41,9 @@ function news(snapshot: Snapshot): News[] {
     })),
     ...problems.map((p) => ({
       key: ["problem", p.repo, p.code, p.since].join(" "),
-      title: "Work needs attention" + (p.label ? ": " + p.label : ""),
+      title:
+        (suggests(p) ? "Assistant has a suggestion" : "Work needs attention") +
+        (p.label ? ": " + p.label : ""),
       body: work(p),
       hash: p.run ? runHash(p.run) : "#/problems",
     })),

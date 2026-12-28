@@ -33,10 +33,17 @@ FROM (
     -- Lost work leaves no reason in `problems`, because nothing is wrong with it.
     -- A trial of a whole workflow is watched by the person who started it.
     SELECT repo,'interrupted-'||id,coalesce(result,'The work stopped before it was complete.'),id,1 FROM runs i
-    WHERE state='Interrupted' AND NOT EXISTS(SELECT 1 FROM problems WHERE run=i.id)
+    WHERE state='Interrupted' AND NOT EXISTS(SELECT 1 FROM problems WHERE run=i.id AND code NOT GLOB 'advice-*')
       AND NOT EXISTS(SELECT 1 FROM manual_chains WHERE run=i.id)
   ) s JOIN runs r ON r.id=s.run
-  WHERE s.code='computer' OR s.code GLOB 'unlinked-*' OR (r.state NOT IN ('Done','Superseded','Cancelled') AND NOT (
+  WHERE CASE WHEN s.code GLOB 'advice-*' THEN
+    -- A suggestion for a step is settled once the step changed.
+    (SELECT j.value FROM bindings b JOIN workflows w ON w.repo=r.repo AND w.version=b.workflow,json_each(w.body,'$.steps') j
+      WHERE b.run=r.id AND json_extract(j.value,'$.id')=b.step)
+    =(SELECT j.value FROM bindings b JOIN workflows w ON w.repo=r.repo
+        AND w.version=(SELECT max(version) FROM workflows WHERE repo=r.repo),json_each(w.body,'$.steps') j
+      WHERE b.run=r.id AND json_extract(j.value,'$.id')=b.step)
+  ELSE s.code='computer' OR s.code GLOB 'unlinked-*' OR (r.state NOT IN ('Done','Superseded','Cancelled') AND NOT (
     -- A message that may not have arrived and a task of its own stay open.
     -- Other work is settled once the same subject was started anew.
     r.state<>'Uncertain' AND r.number<>0 AND NOT EXISTS(SELECT 1 FROM assignments WHERE run=r.id)
@@ -45,7 +52,7 @@ FROM (
       AND NOT EXISTS(SELECT 1 FROM parallel_branches WHERE root=n.id)
       AND NOT EXISTS(SELECT 1 FROM manual_chains WHERE run=n.id)
       AND NOT EXISTS(SELECT 1 FROM assignments WHERE run=n.id)
-      AND (EXISTS(SELECT 1 FROM automatic WHERE run=n.id) OR NOT EXISTS(SELECT 1 FROM automatic WHERE run=r.id)))))
+      AND (EXISTS(SELECT 1 FROM automatic WHERE run=n.id) OR NOT EXISTS(SELECT 1 FROM automatic WHERE run=r.id))))) END
   UNION ALL
   SELECT q.repo,p.code,p.detail,NULL,q.id,p.hits,coalesce(a.touched,CAST(q.thread AS INTEGER)),q.state='Received'
   FROM problems p JOIN requests q ON q.id=CAST(substr(p.code,15) AS INTEGER) AND q.repo=p.repo
@@ -93,6 +100,10 @@ WHEN NEW.number<0 OR EXISTS(SELECT 1 FROM runs r WHERE r.repo=NEW.repo AND r.num
   INSERT INTO events(run,topic) VALUES(NULL,'problems');
 END;
 CREATE TRIGGER IF NOT EXISTS problem_work_moved AFTER UPDATE OF state ON request_work WHEN NEW.state<>OLD.state BEGIN
+  INSERT INTO events(run,topic) VALUES(NULL,'problems');
+END;
+CREATE TRIGGER IF NOT EXISTS problem_step_changed AFTER INSERT ON workflows
+WHEN EXISTS(SELECT 1 FROM problems WHERE repo=NEW.repo AND code GLOB 'advice-*') BEGIN
   INSERT INTO events(run,topic) VALUES(NULL,'problems');
 END;
 CREATE TRIGGER IF NOT EXISTS problem_automation AFTER UPDATE OF enabled ON policies WHEN NEW.enabled<>OLD.enabled BEGIN

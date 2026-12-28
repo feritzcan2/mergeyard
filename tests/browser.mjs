@@ -66,7 +66,7 @@ test("browser — pair, trial, access problem and successful retry", async (t) =
   await page.getByLabel("GitHub repository").selectOption("org/repo");
   await page.getByLabel("Pull request number").fill("808");
   await page.getByRole("button", { name: "Start test" }).click();
-  await page.getByText("Blocked").first().waitFor();
+  await page.getByText("Technical error").first().waitFor();
   await page.getByRole("button", { name: /Needs attention/ }).click();
   await page.getByText(/API Error: 401/).waitFor();
   fail = false;

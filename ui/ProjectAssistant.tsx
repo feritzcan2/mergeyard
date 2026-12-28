@@ -294,6 +294,8 @@ export function ProjectAssistant({
   onMapPage,
   talking,
   show,
+  asking,
+  asked,
   close,
   apply,
   content,
@@ -338,6 +340,10 @@ export function ProjectAssistant({
   /** The conversation has the whole window, because there is no page yet. */
   talking: boolean;
   show: () => void;
+  /** A message that someone sends with a button of the page. */
+  asking?: string;
+  /** It was sent, or it is in the field. */
+  asked: () => void;
   close: () => void;
   apply: (
     plan: Preview,
@@ -448,6 +454,13 @@ export function ProjectAssistant({
       if (!plan) void send("", true);
     }
   }, [begins, open, restoring, unknown]);
+  useEffect(() => {
+    if (!asking || restoring) return;
+    asked();
+    // It waits in the field while something else is not finished.
+    if (pending || reviewing || unknown) setText((draft) => draft || asking);
+    else void send(asking);
+  }, [asking, restoring]);
   useEffect(() => {
     mounted.current = true;
     void recover();

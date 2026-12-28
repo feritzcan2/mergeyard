@@ -19,6 +19,8 @@ use std::{
 pub(in crate::runner) struct Log<'a> {
     db: &'a Store,
     of: Record<'a>,
+    /// Who works, in the line that everyone can see.
+    who: &'static str,
     commands: u32,
     calls: HashMap<String, i64>,
     limit: Option<u64>,
@@ -38,6 +40,7 @@ impl<'a> Log<'a> {
         Self {
             db,
             of,
+            who: "Agent",
             commands: 0,
             calls: HashMap::new(),
             limit: None,
@@ -58,7 +61,7 @@ impl<'a> Log<'a> {
                     if let Record::Run(run) = self.of {
                         // Everyone can see this line. The command itself is for administrators.
                         self.db
-                            .progress(run, &format!("Agent · command {}", self.commands))?;
+                            .progress(run, &format!("{} · command {}", self.who, self.commands))?;
                     }
                 }
                 let kind = if command { "command" } else { "tool" };
@@ -141,6 +144,8 @@ pub(in crate::runner) struct Talk<'a> {
     /// The most model tokens this conversation may use.
     limit: Option<u64>,
     end: Instant,
+    /// Assistant works here for the job, not the job's agent.
+    repairs: bool,
     session: String,
     started: bool,
     pub commands: u32,
@@ -162,31 +167,62 @@ impl<'a> Talk<'a> {
             system,
             limit,
             end: Instant::now() + time,
+            repairs: false,
             session: uuid::Uuid::new_v4().to_string(),
             started: false,
             commands: 0,
             used: 0,
         }
     }
+    /// The conversation of Assistant about what is in the way of the job.
+    pub fn repair(
+        db: &'a Store,
+        task: &'a Task,
+        runtime: Runtime,
+        system: String,
+        time: Duration,
+    ) -> Self {
+        Self {
+            repairs: true,
+            ..Self::new(db, task, runtime, system, None, time)
+        }
+    }
+    /// Time in which the agent could not work does not count.
+    pub fn extend(&mut self, by: Duration) {
+        self.end += by;
+    }
     /// Let the agent work until it finishes. Returns its closing message.
     pub async fn say(&mut self, prompt: &str) -> Result<String, String> {
         const OUT_OF_TIME: &str = "The agent reached its time limit without finishing. Raise the limit on this step or make the task smaller.";
+        let late = if self.repairs {
+            "It took too long."
+        } else {
+            OUT_OF_TIME
+        };
         within(self.used, self.limit)?;
         let id = self.task.job.id;
         let seconds = self.end.saturating_duration_since(Instant::now()).as_secs();
         if seconds == 0 {
-            return Err(OUT_OF_TIME.into());
+            return Err(late.into());
         }
         let agent = self.runtime.provider;
-        self.db.progress(
-            id,
-            &format!("{} is working on {}", agent.title(), self.task.name),
-        )?;
+        let place = &self.task.name;
+        let doing = if self.repairs {
+            format!("Assistant is repairing a technical problem on {place}")
+        } else {
+            format!("{} is working on {place}", agent.title())
+        };
+        self.db.progress(id, &doing)?;
         let mut log = Log {
             commands: self.commands,
             limit: self.limit,
             before: self.used,
             used: self.used,
+            who: if self.repairs {
+                "Assistant repairs"
+            } else {
+                "Agent"
+            },
             ..Log::new(self.db, Record::Run(id))
         };
         let turn = Turn {
@@ -206,7 +242,7 @@ impl<'a> Talk<'a> {
         self.commands = log.commands;
         self.used = log.used;
         if log.late(&reply) {
-            return Err(OUT_OF_TIME.into());
+            return Err(late.into());
         }
         log.closing(&reply, agent.title(), &self.task.name)
     }

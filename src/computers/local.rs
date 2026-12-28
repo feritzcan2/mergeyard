@@ -61,6 +61,11 @@ pub(super) async fn run(here: &Here, op: Op, line: Line<'_>) -> Result<Reply, St
             agents::run(here, &folder(here, &key)?, &agent, turn, line).await
         }
         Op::Claude { key, turn } => agents::raw(here, &folder(here, &key)?, turn, line).await,
+        // The jobs of this computer share the environment of its user.
+        Op::Refresh { .. } => {
+            refresh().await;
+            Ok(Reply::default())
+        }
         Op::Close { key } => {
             let job = folder(here, &key)?;
             group::settled().await;
@@ -169,9 +174,24 @@ async fn environment_with(program: &str) -> (Values, Option<PathBuf>) {
     *VALUES.lock().await = Some(fresh.clone());
     (fresh, Some(file))
 }
+/// A shell that does not answer must not replace what works.
+async fn refresh() {
+    if let Some(fresh) = shell_values().await {
+        *VALUES.lock().await = Some(Arc::new(fresh));
+    }
+}
 /// The user's own environment, as a new terminal has it. A desktop app starts
 /// without it and would not find installed tools.
 async fn terminal() -> Vec<(String, String)> {
+    if let Some(values) = shell_values().await {
+        return values;
+    }
+    eprintln!("The login shell did not report its environment. Jobs use the one of this program.");
+    let mut values = env::vars().collect();
+    keep_out(&mut values);
+    values
+}
+async fn shell_values() -> Option<Vec<(String, String)>> {
     const MARK: &str = "__mergeyard_environment__";
     let shell = env::var("SHELL").unwrap_or_else(|_| "/bin/sh".into());
     let mut command = Command::new(shell);
@@ -195,17 +215,17 @@ async fn terminal() -> Vec<(String, String)> {
         .map(|(k, v)| (k.to_owned(), v.to_owned()))
         .collect();
     if values.is_empty() {
-        eprintln!(
-            "The login shell did not report its environment. Jobs use the one of this program."
-        );
-        values = env::vars().collect();
+        return None;
     }
-    // The server's own settings stay out of a job.
+    keep_out(&mut values);
+    Some(values)
+}
+/// The server's own settings stay out of a job.
+fn keep_out(values: &mut Vec<(String, String)>) {
     values.retain(|(key, _)| {
         !key.starts_with("MERGEYARD_")
             && !matches!(key.as_str(), "CLAUDECODE" | "PWD" | "OLDPWD" | "SHLVL")
     });
-    values
 }
 /// The search uses the user's PATH, not the one of this process.
 pub(super) async fn installed(program: &str) -> Option<PathBuf> {

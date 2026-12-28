@@ -125,6 +125,10 @@ pub enum Op {
         key: String,
         turn: Turn,
     },
+    /// Something was installed for the job. What it runs from now on finds it.
+    Refresh {
+        key: String,
+    },
     Close {
         key: String,
     },
