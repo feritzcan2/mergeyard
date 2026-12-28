@@ -1,4 +1,5 @@
-//! Work of Assistant for a stopped job outside of where the job runs. A person
+//! Work of Assistant outside of where a project's jobs run, for a job that
+//! stopped or because none can start. A person
 //! approves each time, for one plan. The project has to allow it before, and
 //! the computer says in which of its ways that is possible.
 use super::{Record, agent::cut, desk::Question};
@@ -25,19 +26,19 @@ use tokio::task::AbortHandle;
 
 /// A row stays as the record of who approved what, and what came of it.
 pub(super) const TABLES: &str = "CREATE TABLE IF NOT EXISTS outside_projects(repo TEXT PRIMARY KEY REFERENCES projects);
-    CREATE TABLE IF NOT EXISTS outside_repairs(id INTEGER PRIMARY KEY,run INTEGER NOT NULL REFERENCES runs,ask INTEGER NOT NULL,computer TEXT NOT NULL,approved TEXT NOT NULL,plan TEXT NOT NULL,state TEXT NOT NULL DEFAULT 'running',report TEXT,at INTEGER NOT NULL DEFAULT(unixepoch()));
-    CREATE INDEX IF NOT EXISTS outside_repairs_run ON outside_repairs(run);
-    UPDATE outside_repairs SET state='stopped',report='MergeYard was restarted.' WHERE state='running';";
+    CREATE TABLE IF NOT EXISTS outside_work(id INTEGER PRIMARY KEY,repo TEXT NOT NULL REFERENCES projects,run INTEGER REFERENCES runs,ask INTEGER,computer TEXT NOT NULL,approved TEXT NOT NULL,plan TEXT NOT NULL,state TEXT NOT NULL DEFAULT 'running',report TEXT,at INTEGER NOT NULL DEFAULT(unixepoch()));
+    CREATE INDEX IF NOT EXISTS outside_work_run ON outside_work(run);
+    UPDATE outside_work SET state='stopped',report='MergeYard was restarted.' WHERE state='running';";
 const SECONDS: u64 = 3600;
 
-/// What works now, by its run.
+/// What works now, by its row.
 static WORK: LazyLock<Mutex<HashMap<i64, AbortHandle>>> = LazyLock::new(Default::default);
 
 /// Whether Assistant works on this computer now. Jobs wait until it is done,
 /// because it may restart what they need.
-pub(super) fn busy(db: &Connection, computer: &str) -> rusqlite::Result<bool> {
+pub(crate) fn busy(db: &Connection, computer: &str) -> rusqlite::Result<bool> {
     db.prepare_cached(
-        "SELECT EXISTS(SELECT 1 FROM outside_repairs WHERE computer=? AND state='running')",
+        "SELECT EXISTS(SELECT 1 FROM outside_work WHERE computer=? AND state='running')",
     )?
     .query_row([computer], |r| r.get(0))
 }
@@ -83,8 +84,8 @@ pub async fn allow(
 
 /// What a person approved.
 pub(super) struct Approved<'a> {
-    pub run: i64,
-    pub ask: i64,
+    /// The stopped job and its question. Without one no job can start.
+    pub job: Option<(i64, i64)>,
     pub repo: &'a str,
     pub plan: &'a str,
     pub device: &'a str,
@@ -92,12 +93,12 @@ pub(super) struct Approved<'a> {
 /// Starts the work. It holds the only place on this computer until it ends.
 pub(super) fn start(store: &Store, approved: Approved<'_>) -> changes::Result<()> {
     let Approved {
-        run,
-        ask,
+        job,
         repo,
         plan,
         device,
     } = approved;
+    let (run, ask) = job.unzip();
     let way = way(&store.0.lock().unwrap(), repo)?.ok_or_else(|| {
         Problem::conflict(
             "This project does not allow work outside any more, or its computer cannot do it now.",
@@ -111,17 +112,27 @@ pub(super) fn start(store: &Store, approved: Approved<'_>) -> changes::Result<()
         let mut db = store.0.lock().unwrap();
         let tx = db.transaction()?;
         verify_admin(&tx, device)?;
-        let (computer, problem, report) = tx.query_row(
-            "SELECT computer,problem,report FROM repairs WHERE run=?",
-            [run],
-            |r| {
-                Ok((
-                    r.get::<_, String>(0)?,
-                    r.get::<_, String>(1)?,
-                    r.get::<_, String>(2)?,
-                ))
-            },
-        )?;
+        let (computer, problem, report) = if let Some(run) = run {
+            tx.query_row(
+                "SELECT computer,problem,report FROM repairs WHERE run=?",
+                [run],
+                |r| {
+                    Ok((
+                        r.get::<_, String>(0)?,
+                        r.get::<_, String>(1)?,
+                        r.get::<_, String>(2)?,
+                    ))
+                },
+            )?
+        } else {
+            // The person approved what the page showed. It can be old by now.
+            let (problem, _) = ways::remedy(&tx, repo)?
+                .filter(|(_, remedy)| remedy == plan)
+                .ok_or_else(|| {
+                    Problem::conflict("This is not needed any more. Look at the project's Runtime.")
+                })?;
+            (desk.computer().to_owned(), problem, String::new())
+        };
         if computer != desk.computer() {
             return Err(Problem::conflict(
                 "The project moved to another computer. Start the step again.",
@@ -144,8 +155,8 @@ pub(super) fn start(store: &Store, approved: Approved<'_>) -> changes::Result<()
             .optional()?
             .unwrap_or_default();
         tx.execute(
-            "INSERT INTO outside_repairs(run,ask,computer,approved,plan) VALUES(?,?,?,?,?)",
-            params![run, ask, computer, who, plan],
+            "INSERT INTO outside_work(repo,run,ask,computer,approved,plan) VALUES(?,?,?,?,?,?)",
+            params![repo, run, ask, computer, who, plan],
         )?;
         let row = tx.last_insert_rowid();
         tx.execute("INSERT INTO events(run) VALUES(?)", [run])?;
@@ -155,7 +166,17 @@ pub(super) fn start(store: &Store, approved: Approved<'_>) -> changes::Result<()
             row,
         )
     };
-    let entry = store.log_start(Record::Run(run), "repair", plan).ok();
+    if run.is_none() {
+        // The last test says nothing about what comes now.
+        ways::moved(store, repo)?;
+        let _ = store.clear_activity(Record::Way(repo));
+    }
+    let end = End {
+        job,
+        repo: repo.to_owned(),
+        row,
+    };
+    let _ = store.log_start(end.of(), "repair", plan);
     let (store, device) = (store.clone(), device.to_owned());
     let task = tokio::spawn(async move {
         let said = desk
@@ -166,7 +187,7 @@ pub(super) fn start(store: &Store, approved: Approved<'_>) -> changes::Result<()
                 prompt: format!("Do the approved work as your instructions say.\n{about}"),
                 seconds: SECONDS,
                 tools: String::new(),
-                record: (&store, Record::Run(run)),
+                record: (&store, end.of()),
             })
             .await;
         let outcome = said.and_then(|text| {
@@ -177,39 +198,90 @@ pub(super) fn start(store: &Store, approved: Approved<'_>) -> changes::Result<()
                 })
                 .ok_or_else(|| "It gave no result that the application can read.".into())
         });
+        // The computer knows best what works now.
+        crate::computers::look(&store, desk.computer()).await;
         // Somebody who stopped it has recorded that already.
-        if WORK.lock().unwrap().remove(&run).is_none() {
+        if WORK.lock().unwrap().remove(&row).is_none() {
             return;
         }
-        let end = End { run, row, entry };
-        let ended = match outcome {
-            Ok(repair) if repair.solved => end
-                .record(&store, "solved", &repair.report)
-                .and_then(|()| store.solved_outside(run, ask, &repair.report, &device)),
-            Ok(repair) => end
-                .record(&store, "failed", &repair.report)
-                .and_then(|()| store.unsolved_outside(run, ask, repair)),
-            Err(reason) => end.record(&store, "failed", &reason),
+        let (state, report) = match &outcome {
+            Ok(repair) if repair.solved => ("solved", &repair.report),
+            Ok(repair) => ("failed", &repair.report),
+            Err(reason) => ("failed", reason),
         };
+        let ended = end
+            .record(&store, state, report)
+            .and_then(|()| match (job, outcome) {
+                (Some((run, ask)), Ok(repair)) if repair.solved => {
+                    store.solved_outside(run, ask, &repair.report, &device)
+                }
+                (Some((run, ask)), Ok(repair)) => store.unsolved_outside(run, ask, repair),
+                _ => Ok(()),
+            });
         if ended.is_err() {
-            eprintln!("Cannot record how the work for run {run} ended.");
+            eprintln!("Cannot record how the work outside for {} ended.", end.repo);
         }
     });
-    work.insert(run, task.abort_handle());
+    work.insert(row, task.abort_handle());
     Ok(())
 }
 
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct Remedy {
+    repo: String,
+    /// What the person saw and approved.
+    plan: String,
+}
+/// Somebody approves what the computer says would solve its problem.
+pub async fn remedy(
+    State(app): State<App>,
+    Extension(actor): Extension<Access>,
+    Json(input): Json<Remedy>,
+) -> changes::Result<StatusCode> {
+    let approved = Approved {
+        job: None,
+        repo: &input.repo,
+        plan: &input.plan,
+        device: &actor.device,
+    };
+    start(&app.db, approved)?;
+    Ok(StatusCode::NO_CONTENT)
+}
+
 struct End {
-    run: i64,
+    job: Option<(i64, i64)>,
+    repo: String,
     row: i64,
-    /// Where the activity of the run begins to show it.
-    entry: Option<i64>,
 }
 impl End {
+    /// Where its steps show.
+    fn of(&self) -> Record<'_> {
+        match self.job {
+            Some((run, _)) => Record::Run(run),
+            None => Record::Way(&self.repo),
+        }
+    }
     fn record(&self, store: &Store, state: &str, report: &str) -> changes::Result<()> {
-        let of = Record::Run(self.run);
+        let of = self.of();
         let solved = state == "solved";
-        if let Some(entry) = self.entry {
+        let entry = {
+            let db = store.0.lock().unwrap();
+            let last = "SELECT max(id) FROM";
+            match self.job {
+                Some((run, _)) => db.query_row(
+                    &format!("{last} agent_activity WHERE run=? AND kind='repair'"),
+                    [run],
+                    |r| r.get(0),
+                ),
+                None => db.query_row(
+                    &format!("{last} project_way_steps WHERE repo=? AND kind='repair'"),
+                    [&self.repo],
+                    |r| r.get(0),
+                ),
+            }?
+        };
+        if let Some(entry) = entry {
             let _ = store.log_end(of, entry, "", solved);
         }
         if let Ok(last) = store.log_start(of, "repaired", report) {
@@ -217,10 +289,13 @@ impl End {
         }
         let db = store.0.lock().unwrap();
         db.execute(
-            "UPDATE outside_repairs SET state=?,report=? WHERE id=?",
+            "UPDATE outside_work SET state=?,report=? WHERE id=?",
             params![state, report, self.row],
         )?;
-        db.execute("INSERT INTO events(run) VALUES(?)", [self.run])?;
+        db.execute(
+            "INSERT INTO events(run) VALUES(?)",
+            [self.job.map(|(run, _)| run)],
+        )?;
         Ok(())
     }
 }
@@ -265,33 +340,51 @@ impl Store {
 }
 
 /// Somebody ends the work. What it did so far stays.
+fn end(store: &Store, device: &str, run: Option<i64>, repo: Option<&str>) -> changes::Result<()> {
+    let found = {
+        let db = store.0.lock().unwrap();
+        verify_admin(&db, device)?;
+        db.query_row(
+            "SELECT id,repo,run,ask FROM outside_work
+             WHERE state='running' AND run IS ?1 AND (?2 IS NULL OR repo=?2)",
+            params![run, repo],
+            |r| {
+                Ok(End {
+                    row: r.get(0)?,
+                    repo: r.get(1)?,
+                    job: r.get::<_, Option<i64>>(2)?.zip(r.get(3)?),
+                })
+            },
+        )
+        .optional()?
+    };
+    let work = found.and_then(|end| Some((WORK.lock().unwrap().remove(&end.row)?, end)));
+    let Some((work, end)) = work else {
+        return Err(Problem::conflict("This work has ended."));
+    };
+    // The computer ends the programs of the conversation with it.
+    work.abort();
+    let report = "Somebody stopped it. What it did until then was not undone.";
+    end.record(store, "stopped", report)
+}
 pub async fn stop(
     State(app): State<App>,
     Extension(actor): Extension<Access>,
     Path(run): Path<i64>,
 ) -> changes::Result<StatusCode> {
-    verify_admin(&app.db.0.lock().unwrap(), &actor.device)?;
-    let Some(work) = WORK.lock().unwrap().remove(&run) else {
-        return Err(Problem::conflict("This work has ended."));
-    };
-    // The computer ends the programs of the conversation with it.
-    work.abort();
-    let (row, entry) = {
-        let db = app.db.0.lock().unwrap();
-        (
-            db.query_row(
-                "SELECT id FROM outside_repairs WHERE run=? AND state='running'",
-                [run],
-                |r| r.get(0),
-            )?,
-            db.query_row(
-                "SELECT max(id) FROM agent_activity WHERE run=? AND kind='repair'",
-                [run],
-                |r| r.get(0),
-            )?,
-        )
-    };
-    let report = "Somebody stopped it. What it did until then was not undone.";
-    End { run, row, entry }.record(&app.db, "stopped", report)?;
+    end(&app.db, &actor.device, Some(run), None)?;
+    Ok(StatusCode::NO_CONTENT)
+}
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct Stop {
+    repo: String,
+}
+pub async fn stop_remedy(
+    State(app): State<App>,
+    Extension(actor): Extension<Access>,
+    Json(input): Json<Stop>,
+) -> changes::Result<StatusCode> {
+    end(&app.db, &actor.device, None, Some(&input.repo))?;
     Ok(StatusCode::NO_CONTENT)
 }

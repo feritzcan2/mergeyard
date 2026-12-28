@@ -50,6 +50,10 @@ pub struct Way {
     /// Why it cannot be used now. Empty when it can.
     #[serde(default, skip_serializing_if = "String::is_empty")]
     pub problem: String,
+    /// What Assistant could do on the computer about that problem, as the plan
+    /// that a person approves.
+    #[serde(default, skip_serializing_if = "String::is_empty")]
+    pub remedy: String,
     /// It has the agents itself, whatever is installed on the computer.
     #[serde(default)]
     pub agents: bool,
@@ -146,6 +150,17 @@ pub struct Setup {
     pub values: Values,
 }
 impl Setup {
+    /// The same way without what this project set. None if it set nothing.
+    pub fn plain(&self) -> Option<Self> {
+        let set = self.choice.as_ref().is_some_and(|c| !c.settings.is_empty());
+        (set || !self.values.is_empty()).then(|| Self {
+            choice: self.choice.as_ref().map(|choice| Choice {
+                way: choice.way.clone(),
+                ..Choice::default()
+            }),
+            ..Self::default()
+        })
+    }
     /// Nothing that only a current program understands.
     pub fn usual(&self) -> bool {
         self.choice.is_none() && self.values.is_empty()
@@ -398,6 +413,31 @@ pub(crate) fn outside(db: &Connection, repo: &str) -> rusqlite::Result<Option<Wa
         .find(|way| way.outside && way.problem.is_empty())
         .filter(|way| now.is_some_and(|now| now != way.id)))
 }
+/// Why no job of this project can start now, and what would solve it.
+pub(crate) fn remedy(db: &Connection, repo: &str) -> rusqlite::Result<Option<(String, String)>> {
+    let Some(computer) = computer(db, repo)? else {
+        return Ok(None);
+    };
+    let chosen = chosen(db, repo)?;
+    let id = chosen.as_ref().map(|choice| choice.way.as_str());
+    let found = super::report(&computer, |report| {
+        Ok(report
+            .way(id)
+            .filter(|way| !way.problem.is_empty() && !way.remedy.is_empty())
+            .map(|way| (way.problem.clone(), way.remedy.clone())))
+    });
+    Ok(found.ok().flatten())
+}
+/// Why the test of the saved settings failed, if it did.
+pub(crate) fn broken(db: &Connection, repo: &str) -> rusqlite::Result<Option<String>> {
+    db.query_row(
+        "SELECT tried->>'detail' FROM project_ways WHERE repo=?
+         AND tried->>'state'='failed' AND tried->>'suggested' IS NULL",
+        [repo],
+        |r| r.get(0),
+    )
+    .optional()
+}
 /// How the jobs of a project run, for Assistant. It has the names of the
 /// variables and never their values.
 pub fn describe(db: &Connection, repo: &str, detailed: bool) -> rusqlite::Result<Value> {
@@ -619,6 +659,11 @@ fn begin_then(
     if suggested.is_some() {
         setup.choice.clone_from(&suggested);
     }
+    if crate::runner::outside::busy(&store.0.lock().unwrap(), &computer)
+        .map_err(|_| Store::STATUS_ERROR)?
+    {
+        return Err("Assistant works on this computer now. Try again once it has finished.".into());
+    }
     // What the page shows while and after it tries a suggestion.
     let note = move |mut tried: Value| {
         if let Some(choice) = &suggested {
@@ -732,7 +777,7 @@ pub fn place(db: &Connection, computer: &str, name: &str, setup: &Setup) -> Stri
     way.map_or_else(|| name.into(), |way| format!("{name} · {}", way.name))
 }
 /// What was tried on another computer says nothing about this one.
-pub(super) fn moved(store: &Store, repo: &str) -> rusqlite::Result<usize> {
+pub(crate) fn moved(store: &Store, repo: &str) -> rusqlite::Result<usize> {
     let mut tests = TESTS.lock().unwrap();
     if let Some((_, old)) = tests.remove(repo) {
         old.abort();
@@ -762,8 +807,10 @@ mod tests {
     fn a_lost_value_stops_the_work_and_a_secret_is_never_printed() {
         let mut setup = Setup::default();
         assert!(setup.usual() && setup.check().is_ok());
+        assert!(setup.plain().is_none());
         setup.values.0.insert("FEED".into(), "secret-1".into());
         assert!(!setup.usual() && setup.check().is_ok());
+        assert!(setup.plain().unwrap().usual());
         assert!(!format!("{setup:?}").contains("secret-1"));
         setup.values.0.insert("KEY".into(), "one\"1\ntwo".into());
         let shown = setup.values.shown();

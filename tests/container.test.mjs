@@ -66,7 +66,7 @@ const docker = skip
 const options = { skip, timeout: 280000 };
 
 /** A computer that runs jobs in containers, and without `only` also in folders. */
-async function containers(t, { only = true, limits = [], ...more } = {}) {
+async function containers(t, { only = true, limits = [], wrap, ...more } = {}) {
   const dir = mkdtempSync(join(tmpdir(), "mergeyard-image-"));
   t.after(() => rmSync(dir, { recursive: true }));
   const host = run(
@@ -80,6 +80,7 @@ async function containers(t, { only = true, limits = [], ...more } = {}) {
     computer: {
       options: [...(only ? ["--only-containers"] : []), ...limits],
       env: (bin) => ({
+        ...(wrap?.(bin) && {}),
         PATH:
           (only ? "" : bin + ":") +
           docker.trim().replace(/\/docker$/, "") +
@@ -606,7 +607,7 @@ test(
     );
     assert.match(outside.at(-1), /Create the file proof/);
     assert.deepEqual(
-      api.db("select state from outside_repairs order by id").split("\n"),
+      api.db("select state from outside_work order by id").split("\n"),
       ["stopped", "solved"],
     );
     assert.match(
@@ -618,3 +619,54 @@ test(
     assert.equal(JSON.parse(choice).way, "container");
   },
 );
+
+test("Assistant starts Docker once somebody allows it", options, async (t) => {
+  let bin;
+  const api = await containers(t, {
+    only: false,
+    wrap: (dir) => (bin = dir),
+    agent: (turn) => {
+      if (!turn.system.includes("approved that you work on it once"))
+        return { say: "?" };
+      return turn.out === undefined
+        ? { run: `rm '${bin}/down' && docker info 2>&1 >/dev/null && echo up` }
+        : {
+            say: JSON.stringify({
+              solved: /^up$/m.test(turn.out),
+              report: "It runs." + (/^up$/m.test(turn.out) ? "" : turn.out),
+            }),
+          };
+    },
+  });
+  // This stands in for the real one. Nobody's Docker is stopped here.
+  writeFileSync(
+    join(bin, "docker"),
+    `#!/bin/sh\ntest -e '${bin}/down' && { echo 'Cannot connect to the Docker daemon' >&2; exit 1; }\nexec '${docker.trim()}' "$@"\n`,
+  );
+  chmodSync(join(bin, "docker"), 0o755);
+  const tried = await api.choose({ image: api.image });
+  assert.equal(tried.state, "passed", tried.detail);
+  await api.json("projects/outside", { repo: "org/repo", allow: true });
+  writeFileSync(join(bin, "down"), "");
+  const container = async () => {
+    const { ways } = (await api.get("snapshot")).computers[0];
+    return ways && JSON.parse(ways).find((w) => w.id === "container");
+  };
+  const down = await api.wait("the problem", async () => {
+    const way = await container();
+    return way?.problem && way;
+  });
+  assert.match(down.problem, /Docker is not running/);
+  await api.json("projects/outside/start", {
+    repo: "org/repo",
+    plan: down.remedy,
+  });
+  const helped = await api.wait("the repair", async () => {
+    const helped = JSON.parse((await api.project()).helped);
+    return helped.state !== "running" && helped;
+  });
+  assert.deepEqual(helped, { state: "solved", report: "It runs." });
+  assert.equal((await container()).problem, undefined);
+  await api.json("projects/way/test", { repo: "org/repo" });
+  assert.equal((await api.tested()).state, "passed");
+});

@@ -206,7 +206,7 @@ test("browser — follow a coding agent and open what it published", async (t) =
     .scrollIntoViewIfNeeded();
   await page.screenshot({ path: "target/repair-outside.png" });
   sql(`BEGIN;
-    INSERT INTO outside_repairs(run,ask,computer,approved,plan) SELECT 2,max(id),'desk','Me','Plan' FROM repair_asks;
+    INSERT INTO outside_work(repo,run,ask,computer,approved,plan) SELECT (SELECT repo FROM runs WHERE id=2),2,max(id),'desk','Me','Plan' FROM repair_asks;
     INSERT INTO agent_activity(run,kind,title) VALUES(2,'repair','Set the memory'),(2,'command','docker info');
     INSERT INTO events(run) VALUES(2);
     COMMIT;`);
@@ -214,7 +214,7 @@ test("browser — follow a coding agent and open what it published", async (t) =
   await talk.getByRole("button", { name: "Stop Assistant" }).waitFor();
   await page.screenshot({ path: "target/repair-outside-live.png" });
   sql(`BEGIN;
-    UPDATE outside_repairs SET state='failed',report='It is in use.';
+    UPDATE outside_work SET state='failed',report='It is in use.';
     INSERT INTO events(run) VALUES(2);
     COMMIT;`);
   await talk.getByText("Last time: It is in use.").waitFor();

@@ -81,3 +81,29 @@
   white-space: pre-wrap;
   overflow-wrap: anywhere;
 }
+
+/* What Assistant asks to do on the computer itself has to stand out. */
+.outsideHelp {
+  display: grid;
+  gap: 10px;
+  justify-items: start;
+  max-width: 78ch;
+}
+.outsideHelp > .acRepair {
+  width: 100%;
+  box-sizing: border-box;
+}
+.outsideHelp.ask {
+  padding: 12px;
+  border: 1px solid var(--warn);
+  border-radius: var(--radius);
+}
+.outsideHelp h4,
+.outsideHelp p,
+.settings .outsideHelp p,
+.settings .outsideDone {
+  margin: 0;
+}
+.outsideHelp small {
+  color: var(--muted);
+}

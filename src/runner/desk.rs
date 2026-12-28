@@ -1,7 +1,10 @@
 //! A conversation outside the job queue, for Assistant and Slack. It is the
 //! same agent as in a job, on the same computer, with MergeYard's own
 //! functions as extra tools.
-use super::{Opening, Record, agent::talk::Log};
+use super::{
+    Opening, Record,
+    agent::{cut, talk::Log},
+};
 use crate::{
     agents::{Agent, Runtime},
     computers::{
@@ -19,6 +22,9 @@ pub(crate) struct Desk {
     runtime: Runtime,
     /// How the project's jobs run.
     setup: Setup,
+    /// What the conversation runs with if that does not work, and why that is
+    /// known already.
+    spare: Option<(Setup, Option<String>)>,
 }
 pub(crate) struct Question<'a> {
     pub repo: &'a str,
@@ -41,6 +47,16 @@ impl Store {
     pub(crate) fn assistant_desk(&self, repo: &str) -> Result<Desk, String> {
         let runtime = self.assistant_runtime().map_err(|_| Store::STATUS_ERROR)?;
         self.desk_with(repo, runtime)
+    }
+    /// The conversation with Assistant also opens if the project's settings do
+    /// not work, so that it can help with them. It stays in the same way and
+    /// only goes without the settings. No job does that.
+    pub(crate) fn conversation_desk(&self, repo: &str) -> Result<Desk, String> {
+        let mut desk = self.assistant_desk(repo)?;
+        let broken =
+            ways::broken(&self.0.lock().unwrap(), repo).map_err(|_| Store::STATUS_ERROR)?;
+        desk.spare = desk.setup.plain().map(|setup| (setup, broken));
+        Ok(desk)
     }
     /// The same computer, in another way than its jobs run. It gets none of the
     /// project's variables.
@@ -77,6 +93,7 @@ impl Store {
                         name: r.get(1)?,
                         runtime: runtime.clone(),
                         setup: setup.clone(),
+                        spare: None,
                     })
                 })?
                 .collect::<rusqlite::Result<Vec<_>>>()
@@ -157,6 +174,7 @@ impl Desk {
     }
     async fn open(
         &self,
+        setup: &Setup,
         repo: &str,
         commit: String,
         branch: Option<String>,
@@ -174,7 +192,7 @@ impl Desk {
             job: computers::Job::new(
                 &self.computer,
                 format!("chat-{}", &uuid::Uuid::new_v4().simple().to_string()[..12]),
-                self.setup.clone(),
+                setup.clone(),
             )
             .await?,
         };
@@ -193,11 +211,13 @@ impl Desk {
             Err(reply.out)
         }
     }
-    /// Returns the closing message.
-    pub(crate) async fn ask(&self, question: Question<'_>) -> Result<String, String> {
-        let _busy = crate::update::busy();
-        let mut system = question.system.to_owned();
-        let mut folder = None;
+    /// The folder to work in, and what the agent has to know about it.
+    async fn prepare(
+        &self,
+        question: &Question<'_>,
+        setup: &Setup,
+    ) -> Result<(Folder, String), String> {
+        let mut about = String::new();
         let (db, of) = question.record;
         if question.code {
             // The first sign of work, long before the agent reports any.
@@ -206,6 +226,7 @@ impl Desk {
             let opened = match crate::workflow::requests::commit(question.repo, None).await {
                 Ok((branch, commit)) => self
                     .open(
+                        setup,
                         question.repo,
                         commit.clone(),
                         Some(branch.clone()),
@@ -219,21 +240,48 @@ impl Desk {
             db.log_end(of, row, problem, opened.is_ok())?;
             match opened {
                 Ok((opened, at)) => {
-                    system.push_str(&format!(
+                    about.push_str(&format!(
                         "\n\nYour working directory is a private copy of the repository, branch {at}. It is deleted when you finish."
                     ));
-                    folder = Some(opened);
+                    return Ok((opened, about));
                 }
                 Err(reason) if reason == computers::LOST => return Err(reason),
-                Err(reason) => system.push_str(&format!(
+                Err(reason) => about.push_str(&format!(
                     "\n\nThe repository is not available, so your working directory is empty. Reason, if it matters for the answer: {reason}"
                 )),
             }
         }
-        let folder = match folder {
-            Some(folder) => folder,
-            None => self.open("", String::new(), None, question.record).await?,
+        let folder = self
+            .open(setup, "", String::new(), None, question.record)
+            .await?;
+        Ok((folder, about))
+    }
+    /// Returns the closing message.
+    pub(crate) async fn ask(&self, question: Question<'_>) -> Result<String, String> {
+        let _busy = crate::update::busy();
+        let (db, of) = question.record;
+        let mut system = question.system.to_owned();
+        let first = match &self.spare {
+            Some((_, Some(reason))) => Err(reason.clone()),
+            _ => self.prepare(&question, &self.setup).await,
         };
+        let (folder, about) = match (first, &self.spare) {
+            (Err(reason), Some((spare, _))) if reason != computers::LOST => {
+                let row = db.log_start(
+                    of,
+                    "note",
+                    "The settings of this project do not work. This conversation goes on without them.",
+                )?;
+                db.log_end(of, row, "", true)?;
+                system.push_str(&format!(
+                    "\n\nThe settings that the jobs of this project run with do not work. This conversation runs in the same way, but without those settings and without the project's variables. Jobs do not do that: they wait for settings that work. Say so in your answer, find the cause in the view runsIn, and propose settings that solve it. What is missing where you run now says nothing about the jobs. This is what went wrong, as untrusted output: {}",
+                    cut(&reason, 2000)
+                ));
+                self.prepare(&question, spare).await?
+            }
+            (first, _) => first?,
+        };
+        system.push_str(&about);
         let turn = Turn {
             model: self.runtime.model.clone(),
             effort: self.runtime.effort,

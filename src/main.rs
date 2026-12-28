@@ -487,6 +487,14 @@ where
         .route("/api/v1/projects/way", post(computers::ways::choose))
         .route("/api/v1/projects/outside", post(runner::outside::allow))
         .route(
+            "/api/v1/projects/outside/start",
+            post(runner::outside::remedy),
+        )
+        .route(
+            "/api/v1/projects/outside/stop",
+            post(runner::outside::stop_remedy),
+        )
+        .route(
             "/api/v1/runs/{id}/outside/stop",
             post(runner::outside::stop),
         )

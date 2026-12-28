@@ -5,6 +5,7 @@ import type { Snapshot } from "./app";
 import { AgentSignIn } from "./AgentSignIn";
 import { isOnline, waysOf, type Computer } from "./Computers";
 import { Field } from "./Field";
+import { OutsideHelp } from "./OutsideHelp";
 import { agentProviders, type AgentProvider } from "./model";
 import { SaveState, useSaving, type Send } from "./saving";
 import { hasSign, WaySign } from "./WaySign";
@@ -142,6 +143,14 @@ export function RunsIn({
             {way.problem} Work waits until then.
           </p>
         )}
+        {!changed && (
+          <OutsideHelp
+            project={p}
+            computer={computer}
+            busy={busy}
+            send={send}
+          />
+        )}
         {way && offers && (
           <div
             className="waySetup"
@@ -250,7 +259,7 @@ export function RunsIn({
             Assistant may ask to work outside
           </label>
           <p>
-            For a stopped job that needs a change on {computer.name} itself.
+            For a problem that can only be solved on {computer.name} itself.
             Somebody approves the plan each time. Assistant then works once with
             the account of that computer's user and can reach their files and
             sign-ins.
@@ -270,6 +279,22 @@ export function RunsIn({
                   ? failedTest(tried)
                   : `The test passed. ${tried.detail}`}
             </p>
+          )}
+          {tried?.state === "failed" && (
+            <button
+              type="button"
+              className="primary"
+              disabled={busy || !online || !!way.problem}
+              onClick={() =>
+                assist(
+                  tried.suggested
+                    ? "The suggested settings for how jobs run failed their test. Find the cause and solve it."
+                    : "The settings for how the jobs of this project run failed their test. Find the cause and suggest settings that work.",
+                )
+              }
+            >
+              Let Assistant solve it
+            </button>
           )}
           {tried && <TestSteps repo={p.repo} tried={tried} />}
           {!running &&

@@ -187,6 +187,16 @@ test("browser — a project's jobs move into containers on the page alone", asyn
   computer.try = () => ({ code: 3, out: "Cannot build the image." });
   await page.getByRole("button", { name: "Test again" }).click();
   await page.getByText("The test failed. Cannot build the image.").waitFor();
+  await page.route(chat, (route) => {
+    if (route.request().method() !== "POST") return route.continue();
+    asked = route.request().postDataJSON();
+    return route.fulfill({ json: { reply: "Take :11.", thread: "t" } });
+  });
+  await page.getByRole("button", { name: "Let Assistant solve it" }).click();
+  await talk.getByText("Take :11.").waitFor();
+  assert.match(asked.message, /^The settings for how the jobs of this project/);
+  await page.unroute(chat);
+  await page.getByRole("button", { name: "Close assistant" }).click();
   await shot("failed");
 
   // Settings that Assistant suggested failed. One press has it find the cause.
@@ -234,6 +244,42 @@ test("browser — a project's jobs move into containers on the page alone", asyn
   await page.reload();
   await page.getByText(problem + " Work waits until then.").waitFor();
   await shot("missing");
+  // Assistant can do something about it, once that is turned on.
+  const remedy = "Assistant starts Docker and changes nothing else.";
+  const able = [
+    { ...ways[0], outside: true },
+    { ...ways[1], problem, remedy, fields: [] },
+  ];
+  const usual = computer.check;
+  computer.check = () => ({ ...usual(), ways: able });
+  sql(
+    `UPDATE computers SET ways='${JSON.stringify(able).replaceAll("'", "''")}'`,
+  );
+  await page.reload();
+  const allow = page.getByLabel("Assistant may ask to work outside");
+  await allow.waitFor();
+  assert.equal(await page.getByText(remedy).count(), 0);
+  await allow.click();
+  const main = page.locator(".projectSettings");
+  await main.getByText(remedy).waitFor();
+  await main.getByRole("button", { name: "Allow once" }).waitFor();
+  await shot("remedy");
+  const work = (state, report) =>
+    sql(
+      `INSERT INTO outside_work(repo,computer,approved,plan,state,report) VALUES('org/ledger','desk','Me','x','${state}','${report}');
+       INSERT INTO project_way_steps(repo,kind,title) VALUES('org/ledger','repair','x'),('org/ledger','command','open -a Docker')`,
+    );
+  work("running", "");
+  await main.getByText("open -a Docker").waitFor();
+  await main.getByRole("button", { name: "Stop Assistant" }).waitFor();
+  await shot("remedy-running");
+  sql("UPDATE outside_work SET state='failed',report='No rights.'");
+  await main.getByText("Last time: No rights.").waitFor();
+  await page.getByRole("button", { name: "Conversation" }).click();
+  await talk.getByRole("button", { name: "Allow once" }).waitFor();
+  await shot("remedy-talk");
+  computer.check = usual;
+  await page.getByRole("button", { name: "Close assistant" }).click();
   sql(
     `UPDATE computers SET ways='${JSON.stringify(ways).replaceAll("'", "''")}'`,
   );

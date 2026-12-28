@@ -528,7 +528,7 @@ impl Turn<'_> {
         let desk = self
             .app
             .db
-            .assistant_desk(if scope.repo == WORKSPACE {
+            .conversation_desk(if scope.repo == WORKSPACE {
                 ""
             } else {
                 &scope.repo

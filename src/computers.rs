@@ -392,6 +392,12 @@ fn offers(computer: &str, setup: &ways::Setup) -> Result<(), Lack> {
         found => found,
     }
 }
+/// Asks a computer again what it has, for example after something was repaired.
+pub(crate) async fn look(db: &crate::store::Store, computer: &str) {
+    if let Some(connection) = connection(computer) {
+        server::look(db, computer, connection).await;
+    }
+}
 /// Whether the current connection can do work of this project. A script needs
 /// no agent.
 pub fn ready(computer: &str, setup: &ways::Setup, agent: Option<&str>) -> Result<(), Lack> {

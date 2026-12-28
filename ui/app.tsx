@@ -49,6 +49,7 @@ import {
   rememberProject,
 } from "./ProjectSwitcher";
 import { Brand, Sidebar, Toolbar, Empty, type Update } from "./Shell";
+import { OutsideHelp } from "./OutsideHelp";
 import { feedsNeeding } from "./Feeds";
 import { followDefault, providerOf, type AgentProvider } from "./model";
 import { AgentSignIn } from "./AgentSignIn";
@@ -243,6 +244,8 @@ export type Snapshot = Intake & {
     vars?: string;
     /** Assistant may ask to work outside of where the jobs run. */
     outside?: number;
+    /** The last time it did so because no job could start, as JSON. */
+    helped?: string | null;
     /** Its private package feeds, as JSON. */
     feeds?: string;
     /** The repository's default branch, once GitHub named it. */
@@ -1934,6 +1937,20 @@ function Workspace({
               failed,
             )
           }
+          outside={(() => {
+            const p = projects.find((p) => p.repo === assistantRepo);
+            return (
+              p && (
+                <OutsideHelp
+                  key={p.repo}
+                  project={p}
+                  computer={computerOf(snapshot, p.computer)}
+                  busy={busy}
+                  send={send}
+                />
+              )
+            );
+          })()}
           help={assistantHelp(
             computerOf(
               snapshot,

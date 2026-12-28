@@ -337,6 +337,7 @@ export function ProjectAssistant({
   alone,
   leave,
   help,
+  outside,
   name,
   model,
   tried,
@@ -363,6 +364,8 @@ export function ProjectAssistant({
   leave: () => void;
   /** What can be done here when the agent cannot work. */
   help?: ReactNode;
+  /** What Assistant asks to do on the computer while no job can start. */
+  outside?: ReactNode;
   /** What people call the project. */
   name: string;
   /** Shows and changes what the messages run with. */
@@ -1104,6 +1107,7 @@ export function ProjectAssistant({
             stop={stopOutside}
             done={(text) => setLines((all) => [...all, { from: "note", text }])}
           />
+          {outside}
           {pending && steps.length > 0 && (
             <div
               className="paSteps"

@@ -59,6 +59,10 @@ A server without a desktop needs only Docker Engine, not Docker Desktop. On a ne
 
 It uses `sudo` to install Docker with [Docker's own script](https://docs.docker.com/engine/install/ubuntu/#install-using-the-convenience-script), starts it and adds the user of MergeYard to the group `docker`. A Docker that is already there stays as it is. Whoever is in that group can do on the computer what root can do, so use a computer for jobs only. The group counts after a restart of the computer. The installer says so and names a command that does without one. If the script does not know your Linux, install Docker and Buildx from its packages and run the command again.
 
+### Settings that do not work
+
+When the test of the settings fails, **Let Assistant solve it** opens the conversation next to the error. Assistant reads the steps of the test and suggests other settings, and **Test and use** saves them once they pass. This also works when the project's container does not open at all, for example because of a wrong image name. The conversation then runs in the standard container, without the project's settings and variables. Jobs never do that: they wait until the settings are right.
+
 ### Allow only containers
 
 The owner of a computer can rule out folders. Under **Computers → Connect computer** choose **Only containers**, or add the option to the command:

@@ -96,6 +96,8 @@ Assistant then repairs it by itself. It works in the folder of the job, on the c
 
 Some problems can only be solved on the computer itself, such as how much memory Docker has. Turn on **Assistant may ask to work outside** in the project's Runtime for that. It is off by default. Assistant then shows a plan in the conversation, and **Allow once** lets a new conversation of it carry out that plan with the account of the computer's user. It gets neither the code nor the variables of the project, but it can reach the files and sign-ins of that user. No job starts on the computer meanwhile, each command shows, and **Stop Assistant** ends it. MergeYard keeps who approved what. A computer that was connected with `--only-containers` never does this.
 
+The same setting helps when no job can start at all, for example because Docker does not run. Assistant cannot open in a container then, so the computer itself says what would help. The project's Runtime and the conversation show that plan, and **Allow once** lets Assistant carry it out.
+
 There is one repair for each run of a step, for at most an hour, and one at a time on a computer. It does not change the code or the workflow, and it does not enter passwords, accept licences or restart the computer. If the cause is there, or the repair does not work, the step stops with **Technical error**. It appears under **Needs attention** with what Assistant found and what a person has to do. **Retry** on the run page then starts the step again.
 
 Assistant uses the model that you chose for it, or the default agent. The time and the tokens of a repair do not count for the limits of the step. A test command that ends with another status when a test fails starts a repair as well, so end it with `|| exit 10`.

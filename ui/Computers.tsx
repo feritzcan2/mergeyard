@@ -58,6 +58,8 @@ export type Way = {
   about: string;
   /** Why it cannot be used now. */
   problem?: string;
+  /** What Assistant could do there about it, once somebody approves that. */
+  remedy?: string;
   /** It has the agents itself, whatever is installed on the computer. */
   agents: boolean;
   /** Assistant may work in it for a job that runs in another way. */

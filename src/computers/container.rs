@@ -40,6 +40,8 @@ const RECIPE: &str = include_str!("container/Dockerfile");
 const START: &str = include_str!("container/start");
 /// The home folder of a job's user, as the recipe creates it.
 const HOME: &str = "/home/mergeyard";
+const STOPPED: &str = "Docker is not running. Start it there.";
+const START_IT: &str = "Docker does not run on this computer. Assistant finds out why, starts it in the way it is usually started here, and waits until it answers. It changes no settings of Docker, and it removes no containers, images or volumes. To undo it, stop Docker again.";
 const NOT_FOUND: &str =
     "Docker is not installed. Install it there, on Linux with ./install.sh --docker.";
 
@@ -90,7 +92,7 @@ impl Docker {
             if reason.contains("permission denied") {
                 "The user that runs MergeYard may not use Docker there. Add it to the group docker and restart that computer."
             } else {
-                "Docker is not running. Start it there."
+                STOPPED
             }
         })?;
         let mut parts = text.splitn(3, ' ');
@@ -185,7 +187,12 @@ pub(super) async fn offer(here: &Here) -> Way {
         field("cpus", "CPUs", "For each job.", Kind::Text, "No limit"),
     ];
     match system {
-        Err(reason) => way.problem = reason,
+        Err(reason) => {
+            if reason == STOPPED {
+                way.remedy = START_IT.into();
+            }
+            way.problem = reason;
+        }
         Ok(system) if !docker_allowed(here, &system) => {}
         Ok(system) => {
             let about = if system.sysbox {

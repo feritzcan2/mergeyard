@@ -188,8 +188,7 @@ impl Store {
             drop(tx);
             drop(db);
             let approved = outside::Approved {
-                run: id,
-                ask,
+                job: Some((id, ask)),
                 repo: &repo,
                 plan,
                 device,

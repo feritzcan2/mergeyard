@@ -35,8 +35,8 @@ const ways = [
   },
 ];
 
-async function setup(t) {
-  const api = await assistantServer(t);
+async function setup(t, fallback) {
+  const api = await assistantServer(t, undefined, fallback);
   await api.call("projects", { repo });
   const { computer } = api;
   computer.check = () => ({
@@ -74,7 +74,7 @@ async function setup(t) {
       return value?.state === state && value;
     });
   const choice = async () => JSON.parse((await project()).choice ?? "null");
-  return { api, computer, choice, propose, tried };
+  return { api, computer, choice, project, propose, tried, until };
 }
 
 test("Assistant's settings count only after they passed", async (t) => {
@@ -174,4 +174,131 @@ test("a person's own settings win over a suggestion that is still tested", async
   await tried("passed");
   await delay(200);
   assert.deepEqual(await choice(), own);
+});
+
+test("Assistant opens without settings that somebody saved and that do not work", async (t) => {
+  const { api, computer, tried } = await setup(t);
+  const bad = { way: "box", settings: { tools: "bad" } };
+  await api.call("projects/value", { repo, name: "FEED", value: "x-secret-x" });
+  const opened = () => computer.ops.filter((o) => o.op === "open");
+  computer.open = ({ choice }) =>
+    choice.settings.tools === "bad"
+      ? { code: 3, out: "There are no tools called bad." }
+      : { code: 0, out: "" };
+  const asks = async (message) => {
+    const [ops, turns] = [opened().length, api.requests.length];
+    await api.ask(repo, message);
+    return [
+      opened()
+        .slice(ops)
+        .map((o) => [o.choice, o.values]),
+      api.requests[turns].system,
+    ];
+  };
+  const plain = [{ way: "box", settings: {} }, undefined];
+
+  // Nobody knows yet that they do not work, so they get a try.
+  computer.try = () => new Promise(() => {});
+  await api.call("projects/way", { repo, choice: bad });
+  let [ops, system] = await asks("One");
+  assert.deepEqual(ops[0][0], bad);
+  assert.deepEqual(ops.at(-1), plain);
+  assert.match(system, /do not work.*There are no tools called bad/s);
+
+  computer.try = () => ({ code: 3, out: "The test found no tools." });
+  await api.call("projects/way/test", { repo });
+  await tried("failed");
+  [ops, system] = await asks("Two");
+  assert.deepEqual(ops, [plain]);
+  assert.match(system, /The test found no tools/);
+
+  // Settings that work are used, whatever became of a suggestion.
+  computer.try = () => ({ code: 0, out: "Fine" });
+  const good = { way: "box", settings: { tools: "good" } };
+  await api.call("projects/way", { repo, choice: good });
+  await tried("passed");
+  [ops, system] = await asks("Three");
+  assert.deepEqual(ops, [[good, { FEED: "x-secret-x" }]]);
+  assert.doesNotMatch(system, /This conversation runs in the same way, but/);
+});
+
+test("Assistant repairs the computer while no job can start, once somebody allows it", async (t) => {
+  const plan = "Start the box office.";
+  const turns = [];
+  let finish;
+  const { api, computer, project, until } = await setup(t, (payload) => {
+    turns.push(payload);
+    return () => new Promise((r) => (finish = r));
+  });
+  const offered = (problem) => async () => {
+    const here = [
+      { ...ways[0], outside: true },
+      { ...ways[1], ...(problem && { problem, remedy: plan }) },
+    ];
+    return {
+      code: 0,
+      out: "{}",
+      agents: [{ id: "claude", version: "1" }],
+      ways: here,
+    };
+  };
+  await api.call("projects/way", { repo, choice: { way: "box" } });
+  const says = async (problem) => {
+    computer.check = offered(problem);
+    computer.disconnect();
+    await until("the problem", async () => {
+      const [{ ways }] = (await api.snapshot()).computers;
+      return ways && (JSON.parse(ways)[1].problem ?? "") === problem;
+    });
+  };
+  await says("The box is shut.");
+  const start = (status, given = plan) =>
+    api.call("projects/outside/start", { repo, plan: given }, status);
+  const helped = async () => JSON.parse((await project()).helped ?? "null");
+
+  // It stays off until somebody turns it on, and only this plan is approved.
+  await start(409);
+  await api.call("projects/outside", { repo, allow: true });
+  await start(409, "Do something else.");
+  assert.equal(await helped(), null);
+  assert.equal(turns.length, 0);
+
+  await start(204);
+  await until("the work", () => finish);
+  assert.equal((await helped()).state, "running");
+  await start(409);
+  assert.match(
+    (await api.call("projects/way/test", { repo }, 400)).error,
+    /Assistant works on this computer/,
+  );
+  // It runs on the computer, without code and variables, and knows the plan.
+  const { choice, repo: code } = computer.ops.findLast((o) => o.op === "open");
+  assert.deepEqual([choice.way, code], ["folder", ""]);
+  const prompt = JSON.stringify(turns[0].messages);
+  assert.match(prompt, /Start the box office/);
+  assert.match(prompt, /The box is shut/);
+
+  await api.call("projects/outside/stop", { repo });
+  assert.equal((await helped()).state, "stopped");
+  await api.call("projects/outside/stop", { repo }, 409);
+
+  finish = undefined;
+  await start(204);
+  await until("the second work", () => finish);
+  // The computer is asked again before anybody hears that it is done.
+  computer.check = offered("");
+  finish(JSON.stringify({ solved: true, report: "It is open." }));
+  await until("the end", async () => (await helped()).state === "solved");
+  assert.equal((await helped()).report, "It is open.");
+  const [{ ways: now }] = (await api.snapshot()).computers;
+  assert.equal(JSON.parse(now)[1].problem, undefined);
+  await start(409);
+  assert.equal(
+    api.sql("SELECT group_concat(state||':'||plan) FROM outside_work"),
+    `stopped:${plan},solved:${plan}`,
+  );
+  assert.equal(
+    await api.call("projects/delete", { repo }).then(() => "deleted"),
+    "deleted",
+  );
 });

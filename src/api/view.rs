@@ -290,6 +290,7 @@ const PROJECTS: &str = "SELECT repo,enabled,seeded,error,
     (SELECT tried FROM project_ways WHERE repo=projects.repo AND ?1 IS NULL) AS tried,
     (SELECT json_group_array(name) FROM (SELECT name FROM project_values WHERE repo=projects.repo AND ?1 IS NULL ORDER BY name)) AS vars,
     EXISTS(SELECT 1 FROM outside_projects WHERE repo=projects.repo AND ?1 IS NULL) AS outside,
+    (SELECT json_object('state',state,'report',report) FROM outside_work WHERE repo=projects.repo AND run IS NULL AND ?1 IS NULL ORDER BY id DESC LIMIT 1) AS helped,
     (SELECT json_group_array(json_object('name',name,'url',url,'state',state)) FROM (SELECT * FROM project_feeds WHERE repo=projects.repo AND ?1 IS NULL ORDER BY name)) AS feeds
     FROM projects LEFT JOIN policies USING(repo)
     WHERE ?1 IS NULL OR repo=?1 ORDER BY repo";
@@ -309,11 +310,11 @@ const RUNS: &str = "SELECT id,repo,number,title,sha,state,result,created,updated
     (SELECT json_remove(snapshot,'$.title','$.body','$.author','$.labels','$.defaultTarget') FROM request_sources WHERE request=-runs.number) AS source,
     (SELECT data FROM step_outputs WHERE run=id AND ?1 IS NULL) AS data,
     (SELECT report FROM repairs WHERE run=id AND solved) AS repair,
-    ?1 IS NULL AND state IN ('Preparing','Reviewing') AND EXISTS(SELECT 1 FROM agent_activity WHERE run=runs.id AND kind='repair' AND finished IS NULL) OR ?1 IS NULL AND EXISTS(SELECT 1 FROM outside_repairs WHERE run=runs.id AND state='running') AS repairing,
-    ?1 IS NULL AND EXISTS(SELECT 1 FROM outside_repairs WHERE run=runs.id AND state='running') AS outside,
+    ?1 IS NULL AND state IN ('Preparing','Reviewing') AND EXISTS(SELECT 1 FROM agent_activity WHERE run=runs.id AND kind='repair' AND finished IS NULL) OR ?1 IS NULL AND EXISTS(SELECT 1 FROM outside_work WHERE run=runs.id AND state='running') AS repairing,
+    ?1 IS NULL AND EXISTS(SELECT 1 FROM outside_work WHERE run=runs.id AND state='running') AS outside,
     CASE WHEN ?1 IS NULL THEN (SELECT json_object('changes',a.body->'changes','outside',a.body->'outside','place',a.body->'place',
-        'tried',(SELECT report FROM outside_repairs WHERE ask=a.id ORDER BY id DESC LIMIT 1),'solved',p.solved,'question',a.body->>'question','values',a.body->'values','report',p.report)
-        FROM repair_asks a JOIN repairs p ON p.run=a.run WHERE a.run=runs.id AND a.answer IS NULL AND (runs.state='Blocked' OR p.solved) AND NOT EXISTS(SELECT 1 FROM outside_repairs WHERE run=runs.id AND state='running')) END AS ask,
+        'tried',(SELECT report FROM outside_work WHERE ask=a.id ORDER BY id DESC LIMIT 1),'solved',p.solved,'question',a.body->>'question','values',a.body->'values','report',p.report)
+        FROM repair_asks a JOIN repairs p ON p.run=a.run WHERE a.run=runs.id AND a.answer IS NULL AND (runs.state='Blocked' OR p.solved) AND NOT EXISTS(SELECT 1 FROM outside_work WHERE run=runs.id AND state='running')) END AS ask,
     (SELECT text FROM advice WHERE run=id AND ?1 IS NULL) AS advice,
     (SELECT root FROM manual_chains WHERE run=id AND ?1 IS NULL) AS manualChain,
     (SELECT kind FROM assignments WHERE run=id) AS assignment,
