@@ -2,6 +2,7 @@ import { useEffect, useId, useState, type ReactNode } from "react";
 import "./library-impact.css";
 
 export type Impact = {
+  triggerInfo?: import("./Workflow").TriggerInfo[];
   projects: {
     repo: string;
     version: number;

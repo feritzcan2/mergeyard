@@ -84,6 +84,9 @@ pub struct Impact {
     pub profiles: Vec<String>,
     pub active: i64,
     pub warnings: Vec<String>,
+    /// Display only. The next occurrence can move while a plan is open.
+    #[serde(rename = "triggerInfo", skip_serializing_if = "Vec::is_empty")]
+    pub trigger_info: Vec<Value>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub lists: Option<[Vec<String>; 2]>,
     /// Settings that change, as the reviewer reads them.

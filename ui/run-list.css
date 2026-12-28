@@ -77,6 +77,22 @@
 .runList .runWork {
   position: relative;
 }
+/* Let the title open the whole row except for the separate GitHub link. */
+.runList .issueRow {
+  position: relative;
+}
+.runList .issueRow .runTitle a {
+  color: inherit;
+  text-decoration: none;
+}
+.runList .issueRow .runTitle a::after {
+  content: "";
+  position: absolute;
+  inset: 0;
+}
+.runList .issueRow .runWhere a {
+  position: relative;
+}
 .runList .runMore {
   position: absolute;
   z-index: 1;

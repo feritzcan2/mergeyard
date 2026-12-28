@@ -234,6 +234,16 @@ export function RunPage({
                 : "Cancel"}
         </button>
       );
+    if (run.source?.kind === "issue" && run.canRestart)
+      return (
+        <button
+          disabled={busy}
+          title="Start the current workflow with the latest issue text."
+          onClick={() => send("starts/" + -run.number + "/retry", {}, () => {})}
+        >
+          Start again
+        </button>
+      );
     if (run.assignment)
       return ["Blocked", "Interrupted"].includes(run.state) ? (
         <button
@@ -272,6 +282,8 @@ export function RunPage({
   const facts: [string, ReactNode][] = [["Project", run.repo]];
   if (run.number > 0)
     facts.push(["Pull request", link("/pull/" + run.number, target)]);
+  else if (run.source?.kind === "issue")
+    facts.push(["Trigger", link("/issues/" + run.source.number, target)]);
   else if (run.source) facts.push(["Trigger", target]);
   else if (run.number)
     facts.push([
@@ -467,7 +479,11 @@ export function RunPage({
           <p className="runSub">
             <span>
               {run.repo}{" "}
-              {run.number > 0 ? link("/pull/" + run.number, target) : target}
+              {run.number > 0
+                ? link("/pull/" + run.number, target)
+                : run.source?.kind === "issue"
+                  ? link("/issues/" + run.source.number, target)
+                  : target}
               {run.title && run.title !== heading && " · " + run.title}
             </span>
             {brief && (brief.startedFrom || brief.branch) && (

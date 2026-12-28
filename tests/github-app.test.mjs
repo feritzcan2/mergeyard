@@ -274,6 +274,9 @@ test("An existing installation keeps polling PRs while Issues read awaits approv
     return s.projects[0].seeded && s.problems.some((p) => p.code === "issues");
   }, "Missing access");
   assert.equal((await snapshot()).projects[0].error, null);
+  const missing = (await snapshot()).problems.find((p) => p.code === "issues");
+  assert.match(missing.detail, /approve the change/);
+  assert.doesNotMatch(missing.detail, /rate limits|saved token/);
   assert([...github.tokens.values()].every((t) => !t.permissions.issues));
   github.permissions.issues = "read";
   await post("connections/check", { service: "github", values: {} });

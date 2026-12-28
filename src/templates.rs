@@ -154,6 +154,13 @@ mod tests {
             match text(&t["trigger"]) {
                 "pull" => flow["entry"] = first,
                 "merge" => flow["merged"] = json!([{"branch":"main","entry":first}]),
+                "issue" => {
+                    flow["triggers"] =
+                        json!([{"on":"issue","id":"ready","entry":first,"label":"ready-for-dev"}])
+                }
+                "schedule" => {
+                    flow["triggers"] = json!([{"on":"schedule","id":"daily","entry":first,"time":"02:00","zone":"UTC"}])
+                }
                 "slack" => {
                     flow = json!(Flow::only_requests());
                     flow["steps"][1]["yes"] = first;

@@ -16,7 +16,7 @@ export type StepTemplate = Template & {
 };
 type FlowStep = Partial<Step> & { id: string; name: string; template?: string };
 export type WorkflowTemplate = Template & {
-  trigger: "pull" | "merge" | "slack";
+  trigger: "pull" | "merge" | "slack" | "schedule" | "issue";
   steps: FlowStep[];
 };
 // The server reads the same file, for the Assistant.

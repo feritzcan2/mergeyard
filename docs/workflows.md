@@ -1,10 +1,11 @@
 # Projects and workflows
 
-A workflow is a map of steps. It starts when a pull request is opened or updated, when a commit is merged, or from a request in Slack. Each step ends with Yes or No, and each answer leads to the next step or to the end.
+A workflow is a map of steps. It can start on a schedule, when a GitHub issue gets a label, when a pull request opens or changes, after a merge or from a Slack request. Each step ends with Yes or No, and each answer leads to the next step or to the end.
 
 - [Set up a project](#set-up-a-project)
 - [Agents](#agents)
 - [Design a workflow with Assistant](#design-a-workflow-with-assistant)
+- [Schedules and GitHub issues](#schedules-and-github-issues)
 - [Steps that write code](#steps-that-write-code)
 - [Review steps](#review-steps)
 - [Test steps](#test-steps)
@@ -52,6 +53,18 @@ Assistant runs on the project's computer, with the default agent unless you chos
 Changes to a shared agent or a saved step reach every linked workflow. Running jobs keep their original definitions. A pending suggestion stays available on that device for 30 minutes of inactivity or until the service restarts.
 
 The conversation itself is saved for each device and scope, up to the last 100 exchanges, until 30 days pass without a new one. **New chat** deletes it, and first stops an answer that is still in progress. Each message starts a new conversation of the agent with up to six recent exchanges of the conversation. While it works, the chat shows its commands, tool calls and notes. They are deleted when the turn ends.
+
+## Schedules and GitHub issues
+
+Ask Assistant to “Check the documentation every Monday at 02:00” or “Implement issues labeled ready-for-dev”. Check the start and the steps on the map before saving.
+
+**Schedules** use a local time every day or on selected weekdays. Assistant uses your browser’s time zone unless you name another. When the clock jumps forward, a missing time moves forward by the gap. A repeated time runs once, at its first occurrence. Turning automation on or changing the time starts from then. After downtime only the latest missed start runs. A schedule skips a start while earlier work is waiting or running, or its draft PR is still open. **Runs** shows which PR is open.
+
+**Issues** need [Issues read access](github.md) and one existing GitHub label without commas. The first complete scan skips issues that already match. Later scans start each issue once, even if the label returns. The first matching trigger on the map wins. If someone closes the issue or removes the label before work starts, it can qualify again. After work starts only a person can stop it. Add an approval before the first agent if outsiders can open issues or a form adds the label.
+
+Both paths start from one branch. A coding step opens a draft PR back to that branch. Reviews can post on that PR. Without a PR, read the results in **Runs**. These paths cannot notify or push to an existing PR branch.
+
+Retry a blocked start in **Needs attention**. An administrator can also choose **Start again** on an issue run once all its work has ended and no draft carries it. It uses the current workflow and issue text. The issue must still be open and have the label. A schedule waits for its next time.
 
 ## Steps that write code
 

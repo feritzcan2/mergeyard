@@ -7,6 +7,7 @@ import "./workflow-draft.css";
 
 type Props = {
   flow: Graph;
+  triggerInfo?: import("./Workflow").TriggerInfo[];
   version: number;
   /** What the draft changes, by the names of its steps. */
   changes?: string[];
@@ -30,6 +31,7 @@ const noRun = () => {};
 // map. It has no runs: nothing here is applied or started.
 export function WorkflowDraft({
   flow,
+  triggerInfo,
   version,
   changes,
   saved,
@@ -66,6 +68,13 @@ export function WorkflowDraft({
     const starts = [
       flow.entry === step.id && "pull request opened or updated",
       flow.slack === step.id && "Slack request",
+      ...(flow.triggers ?? [])
+        .filter((t) => t.entry === step.id)
+        .map((t) =>
+          t.on === "issue"
+            ? "issue labeled " + t.label
+            : "schedule at " + t.time + " (" + t.zone + ")",
+        ),
       ...mergeTriggers(flow)
         .filter((m) => m.entry === step.id)
         .map((m) => "merge to " + m.branch),
@@ -164,6 +173,7 @@ export function WorkflowDraft({
       {count ? (
         <WorkflowMap
           graph={flow}
+          triggerInfo={triggerInfo}
           version={version}
           runs={[]}
           denied={noProblem}

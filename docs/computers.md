@@ -38,6 +38,8 @@ A coding step commits, pushes a branch and opens a draft pull request, or pushes
 | Review step that posts its review, in a workflow run                                                      | Read code, write to pull requests     |
 | Everything else, such as other review steps, commands, tests of a step, Assistant and Slack conversations | Read                                  |
 
+When the installation allows it, all three GitHub App tokens also read issues and their comments. A scheduled or issue review without a draft PR keeps its report in MergeYard and gets read access only.
+
 The credential reaches every process of the job as `GH_TOKEN` and `GITHUB_TOKEN`, and Git uses it for the job's own repository. It does not change the computer's own Git settings and is not written into the repository. For every other repository Git keeps the sign-in of the computer's user, so a build can still fetch what it depends on. `gh` uses the job's credential for everything. Git and `gh` ask the server for a fresh token when they need one, so a push also works at the end of a long job. A program that read the variable itself keeps the token it started with. Commits carry the name of the account that the credential belongs to. With a saved token, the split between reading and publishing is only as strict as the tokens you saved.
 
 Without write access a coding step is a dry run: the agent is told that nothing can be published, and the step answers No. A test of a coding step is always one.

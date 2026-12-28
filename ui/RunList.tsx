@@ -284,8 +284,9 @@ export function RunList({
         ?.title ||
       run?.title;
     const place = [
-      repo,
-      number > 0 ? "#" + number : subject(number, run?.source),
+      ...(run?.source
+        ? [subject(number, run.source), repo]
+        : [repo, number > 0 ? "#" + number : subject(number)]),
     ]
       .join(" ")
       .trim();
@@ -443,6 +444,42 @@ export function RunList({
     // Two answers can wait in parallel branches. One line cannot show both.
     const both = row.waits && row.runs.filter(needsAnswer).length > 1;
     const expanded = several && shown.has(row.key) !== both;
+    const issue = run?.source?.kind === "issue" ? run.source : null;
+    const style = "row runRow" + (run && current === run.id ? " active" : "");
+    const link = {
+      href: run ? runHash(run.id) : requestHash(request!.id),
+      open: () => (run ? open(run.id) : openRequest(request!.id)),
+    };
+    const content = (
+      <>
+        {" "}
+        <Mark kind={line.mark} />
+        {row.waits ? (
+          <Age seconds={run!.updated ?? run!.created} />
+        ) : (
+          <Time seconds={row.created} />
+        )}
+        <span className="runWho">{line.agent}</span>
+        <span className="runTitle">
+          {issue ? <PageLink {...link}>{line.title}</PageLink> : line.title}
+        </span>
+        <span className="runWhere">
+          {issue ? (
+            <>
+              <a target="_blank" rel="noreferrer" href={issue.url}>
+                Issue #{issue.number}
+              </a>{" "}
+              · {run?.repo}
+            </>
+          ) : (
+            line.where
+          )}
+        </span>
+        <span className={"runResult " + line.state}>{line.result}</span>
+        <Worked worked={line.worked} since={line.since} />
+        <span className="runKind">{line.kind}</span>
+      </>
+    );
     return (
       <div className="runWork" key={row.key}>
         {several && (
@@ -457,26 +494,13 @@ export function RunList({
             </svg>
           </button>
         )}
-        <PageLink
-          className={
-            "row runRow" + (run && current === run.id ? " active" : "")
-          }
-          href={run ? runHash(run.id) : requestHash(request!.id)}
-          open={() => (run ? open(run.id) : openRequest(request!.id))}
-        >
-          <Mark kind={line.mark} />
-          {row.waits ? (
-            <Age seconds={run!.updated ?? run!.created} />
-          ) : (
-            <Time seconds={row.created} />
-          )}
-          <span className="runWho">{line.agent}</span>
-          <span className="runTitle">{line.title}</span>
-          <span className="runWhere">{line.where}</span>
-          <span className={"runResult " + line.state}>{line.result}</span>
-          <Worked worked={line.worked} since={line.since} />
-          <span className="runKind">{line.kind}</span>
-        </PageLink>
+        {issue ? (
+          <div className={style + " issueRow"}>{content}</div>
+        ) : (
+          <PageLink className={style} {...link}>
+            {content}
+          </PageLink>
+        )}
         {expanded && steps(row)}
       </div>
     );

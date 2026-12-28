@@ -158,6 +158,37 @@ test("Templates — start an agent, a saved step and a workflow, edit them and s
   assert.equal(chat.steps.find((s) => s.id === chat.slack).yes, gate.id);
   assert.deepEqual(state.runs, []);
 
+  for (const [on, name] of [
+    ["issue", "Implement labeled issues"],
+    ["schedule", "Keep documentation current"],
+  ]) {
+    const repo = "team/" + on;
+    assert.equal(await post("projects", { repo }), 204);
+    await page.goto(
+      api.origin + "/#/workflow?project=" + encodeURIComponent(repo),
+    );
+    await page.reload();
+    await page.getByText(name, { exact: true }).click();
+    if (on === "issue")
+      await field("Existing GitHub label").fill("ready for work");
+    else await field("Time zone").fill("Europe/Berlin");
+    for (const select of await page.getByLabel(/^Agent for /).all())
+      await select.selectOption({ index: 1 });
+    await button("Save workflow").click();
+    await page
+      .getByText("Or start from a template")
+      .waitFor({ state: "detached" });
+    const graph = JSON.parse(
+      (await snapshot()).projects.find((p) => p.repo === repo).graph,
+    );
+    assert.equal(graph.triggers[0].on, on);
+    assert.equal(graph.triggers[0].entry, graph.steps[0].id);
+    assert.equal(
+      graph.triggers[0].label ?? graph.triggers[0].zone,
+      on === "issue" ? "ready for work" : "Europe/Berlin",
+    );
+  }
+
   await page.setViewportSize({ width: 390, height: 800 });
   await page.goto(api.origin + "/#/agents");
   await page.reload();

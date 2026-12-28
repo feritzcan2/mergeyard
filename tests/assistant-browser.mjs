@@ -11,6 +11,7 @@ async function start(t, path, prepare, services = {}) {
   t.after(() => browser.close());
   const page = await browser.newPage({
     viewport: { width: 1380, height: 875 },
+    timezoneId: services.zone,
   });
   const [name, value] = api.cookie.split("=");
   await page
@@ -1674,4 +1675,179 @@ test("the chat shows what Assistant does while it works", async (t) => {
   release();
   await panel.getByText("Only the price.").waitFor();
   assert.equal(await steps.count(), 0);
+});
+
+test("Assistant uses the browser zone and shared steps belong to their own schedule and issue lanes", async (t) => {
+  const repo = "org/payments";
+  const issue = {
+    id: 1042,
+    number: 42,
+    html_url: "https://github.com/" + repo + "/issues/42",
+    state: "open",
+    title: "Include tax in invoice exports",
+    body: "Include tax in exported totals.",
+    labels: [{ name: "ready-for-dev" }],
+    user: { login: "ada" },
+  };
+  let items = [];
+  const github = (req, res) => {
+    const url = new URL(req.url, "http://fixture");
+    const path = url.pathname.slice(("/repos/" + repo).length);
+    const data =
+      path === ""
+        ? { default_branch: "main" }
+        : path === "/issues"
+          ? items
+          : path === "/issues/42"
+            ? issue
+            : [];
+    res.end(JSON.stringify(data));
+  };
+  const api = await start(
+    t,
+    "projects/org%2Fpayments/workflow",
+    (a) => a.call("projects", { repo }),
+    { github, zone: "Europe/Berlin" },
+  );
+  for (const name of ["Software engineer", "Code reviewer"])
+    await api.call("agents", {
+      version: 0,
+      name,
+      agent: { model: "opus", expertise: name },
+    });
+  const { page, send, suggest, requests, sql, btn } = api;
+  const zone = await page.evaluate(
+    () => Intl.DateTimeFormat().resolvedOptions().timeZone,
+  );
+  const message =
+    "Review invoices nightly at 02:00 and for issues labeled ready-for-dev";
+  suggest(
+    message,
+    {
+      kind: "workflow",
+      flow: {
+        entry: "",
+        triggers: [
+          { on: "schedule", id: "night", time: "02:00", zone, entry: "check" },
+          { on: "issue", id: "ready", label: "ready-for-dev", entry: "check" },
+        ],
+        steps: [
+          {
+            id: "check",
+            type: "approval",
+            name: "Approve the change",
+            instructions: "Should the agent update the invoice exporter?",
+            yes: "build",
+          },
+          {
+            id: "build",
+            type: "write",
+            name: "Update the exporter",
+            actor: "Software engineer",
+            instructions: "Update invoice exports and verify the totals.",
+            yes: "review",
+          },
+          {
+            id: "review",
+            type: "read",
+            name: "Review the change",
+            actor: "Code reviewer",
+            inputs: ["build"],
+          },
+        ],
+      },
+    },
+    "The schedule uses " + zone + ".",
+  );
+  const reply = await send(message);
+  assert.equal(assistantData(requests.at(-1)).browserZone, zone);
+  assert(reply.preview, reply.reply);
+  const daily = "Every day at 02:00 (" + zone + "), next on ";
+  const labeled =
+    "When an issue gets the label ready-for-dev. Issues that already have it do not start.";
+  await page.locator(".assistant").getByText(daily).first().waitFor();
+  await page.locator(".assistant").getByText(labeled).first().waitFor();
+  await btn("Save workflow").click();
+  await btn("Save workflow").waitFor({ state: "hidden" });
+  for (
+    let i = 0;
+    i < 100 &&
+    sql("SELECT baseline FROM trigger_watch WHERE id='ready'") !== "[]";
+    i++
+  )
+    await delay(50);
+  assert.equal(
+    sql("SELECT baseline FROM trigger_watch WHERE id='ready'"),
+    "[]",
+  );
+  items = [issue];
+  sql("UPDATE trigger_watch SET due=1 WHERE id='night'");
+  await page.goto("about:blank");
+  await page.goto(api.origin + "/#/projects/org%2Fpayments/workflow");
+  const night = page.getByRole("region", { name: /^Every day at 02:00/ });
+  const ready = page.getByRole("region", { name: labeled });
+  const link = (where) =>
+    where.getByRole("link", { name: "Issue #42", exact: true });
+  await link(ready).waitFor();
+  await night.getByText(/^Schedule · 0[23]:00/).waitFor();
+  assert.equal(await link(ready).getAttribute("href"), issue.html_url);
+  assert.equal(await link(night).count(), 0);
+  assert.doesNotMatch(await ready.innerText(), /Schedule/);
+  const shots = async (name) => {
+    for (const [size, width, height] of [
+      ["wide", 1536, 990],
+      ["narrow", 390, 1000],
+    ]) {
+      await page.setViewportSize({ width, height });
+      await page.evaluate(() => document.fonts.ready);
+      assert(
+        await page.evaluate(
+          () => document.documentElement.scrollWidth <= innerWidth + 1,
+        ),
+      );
+      if (name === "map")
+        assert(
+          await page
+            .locator(".workflow-group summary")
+            .evaluateAll((nodes) =>
+              nodes.every(
+                (node) => node.getBoundingClientRect().right <= innerWidth + 1,
+              ),
+            ),
+        );
+      await page.screenshot({
+        path:
+          (process.env.TRIGGER_SCREENS || "target") +
+          "/" +
+          name +
+          "-" +
+          size +
+          ".png",
+      });
+    }
+    await page.setViewportSize({ width: 1380, height: 870 });
+  };
+  await shots("map");
+  await page.goto(api.origin + "/#/runs");
+  await link(page).first().waitFor();
+  assert.equal(await link(page).first().getAttribute("href"), issue.html_url);
+  await page.getByText(issue.title, { exact: true }).first().click();
+  await btn("Approve").waitFor();
+  await link(page).first().waitFor();
+  await page.locator(".runNext").getByText(/Update the exporter/).waitFor();
+  await shots("issue");
+  await btn("Stop this run").click();
+  await btn("Start again").waitFor();
+  await page.goto(api.origin + "/#/problems");
+  await link(page).first().waitFor();
+  assert.equal(await link(page).first().getAttribute("href"), issue.html_url);
+  await page.goto(
+    api.origin +
+      "/#/runs/local/" +
+      sql(
+        "SELECT id FROM runs WHERE title='Include tax in invoice exports' LIMIT 1",
+      ),
+  );
+  await btn("Start again").click();
+  await btn("Start again").waitFor({ state: "hidden" });
 });

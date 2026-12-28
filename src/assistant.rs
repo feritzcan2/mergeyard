@@ -44,6 +44,7 @@ pub struct Message {
     /// The agent begins the first conversation of a project, without a message.
     /// This is the language of the person's browser, such as en-US.
     start: Option<String>,
+    zone: Option<String>,
     thread: Option<String>,
     focus: Option<Focus>,
     run: Option<i64>,
@@ -711,7 +712,11 @@ pub fn workflow_change(
             after: Some("On".into()),
         });
         // The same words as for a start that is asked for.
-        impact.warnings.push("Automation starts with this first workflow. New commits and merges run it. The first scan skips existing PR heads.".into());
+        impact.warnings.push(if flow.triggers.is_empty() {
+            "Automation starts with this first workflow. New commits and merges run it. The first scan skips existing PR heads."
+        } else {
+            "Automation starts with this first workflow. Schedules start from now. The first scan skips existing matches."
+        }.into());
         impact.warnings.push(project::WRITES.into());
     }
     if workflow::save_in(tx, repo, version, flow)? != 1 {
@@ -720,6 +725,7 @@ pub fn workflow_change(
         ));
     }
     integrations::check(flow, known.as_ref())?;
+    impact.trigger_info = workflow::triggers::info(tx, repo, &flow.triggers)?;
     if old.as_ref().is_some_and(|old| json!(old) == json!(flow)) {
         return Err(Problem::invalid(
             "This workflow already has those settings.",
@@ -928,6 +934,20 @@ pub fn workflow_change(
                 target(previous, Some(&old.entry)),
                 target(&flow.steps, Some(&flow.entry))
             ));
+        }
+        for t in &old.triggers {
+            if !flow
+                .triggers
+                .iter()
+                .any(|next| next.id() == t.id() && next.kind() == t.kind())
+            {
+                impact.note("Removes an existing workflow trigger.");
+                impact.warnings.push(format!(
+                    "Remove {} trigger “{}” and retire its pending starts.",
+                    t.kind(),
+                    t.id()
+                ));
+            }
         }
         if json!(old.merged) != json!(flow.merged) {
             for removed in old

@@ -135,6 +135,17 @@ pub(crate) fn dashboard(
             if let Some(graph) = crate::workflow::requests::shown(db, project)? {
                 project["graph"] = json!(graph);
             }
+            if let Some(body) = project["graph"]
+                .as_str()
+                .filter(|s| s.contains("\"triggers\""))
+            {
+                let flow = crate::workflow::decode(body.to_owned())?;
+                project["triggerInfo"] = json!(crate::workflow::triggers::info(
+                    db,
+                    project["repo"].as_str().unwrap_or_default(),
+                    &flow.triggers
+                )?);
+            }
         }
     }
     // Problem cards include step, setup and delivery fields from the run.
@@ -265,6 +276,7 @@ const PROBLEMS: &str = "SELECT p.*,(SELECT kind FROM assignments WHERE run=r.id)
         AND NOT EXISTS(SELECT 1 FROM assignments WHERE run=p.run))
     ORDER BY p.standing DESC,p.since DESC,p.code";
 const RUNS: &str = "SELECT id,repo,number,title,sha,state,result,created,updated,
+    CASE WHEN ?1 IS NULL AND number<0 THEN EXISTS(SELECT 1 FROM restartable_issues WHERE request=-runs.number) END AS canRestart,
     (SELECT json_remove(snapshot,'$.title','$.body','$.author','$.labels','$.defaultTarget') FROM request_sources WHERE request=-runs.number) AS source,
     (SELECT data FROM step_outputs WHERE run=id AND ?1 IS NULL) AS data,
     (SELECT report FROM repairs WHERE run=id AND solved) AS repair,

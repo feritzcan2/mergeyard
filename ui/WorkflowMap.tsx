@@ -48,6 +48,7 @@ export type MapRun = RunLink & {
 };
 type Props = {
   graph: Graph;
+  triggerInfo?: import("./Workflow").TriggerInfo[];
   subflow?: string;
   version: number;
   runs: MapRun[];
@@ -75,6 +76,8 @@ type Props = {
   branch?: string | null;
 };
 const paths = {
+  issue:
+    "M21 12a9 9 0 1 1-18 0 9 9 0 0 1 18 0ZM13 12a1 1 0 1 1-2 0 1 1 0 1 1 2 0Z",
   slack: "M10 3 8 21M16 3l-2 18M4 8.5h17M3 15.5h17",
   open: "M6 4a2 2 0 1 1-4 0 2 2 0 0 1 4 0ZM6 18a2 2 0 1 1-4 0 2 2 0 0 1 4 0Zm14 0a2 2 0 1 1-4 0 2 2 0 0 1 4 0ZM4 6v10M18 16V9a5 5 0 0 0-5-5h-2m3-3-3 3 3 3",
   merge:
@@ -256,6 +259,11 @@ function Activity({
   retries: Attempt[];
 }) {
   const active = runs.filter(running);
+  const named = runs.filter(
+    (r) =>
+      running(r) ||
+      (!!r.source && (asks(r) || blocked(r) || r.state === "Queued")),
+  );
   const retrying = retries.filter(
     (r) =>
       (running(r) || r.state === "Queued") &&
@@ -315,11 +323,11 @@ function Activity({
           {no} {words.no === "No" ? "answered No" : words.no}
         </span>
       )}
-      {active.length > 0 && (
+      {named.length > 0 && (
         <span className="line-live">
-          <i className="live-dot" />
+          {active.length > 0 && <i className="live-dot" />}
           <span>
-            {active.slice(0, 3).map((r, i) => {
+            {named.slice(0, 3).map((r, i) => {
               const text =
                 (step.type === "read" ? "Reviewing " : "") +
                 subject(r.number, r.source) +
@@ -327,10 +335,12 @@ function Activity({
               return (
                 <Fragment key={r.id}>
                   {i > 0 && ", "}
-                  {r.repo && r.number > 0 ? (
+                  {r.source?.kind === "issue" || (r.repo && r.number > 0) ? (
                     <a
                       href={
-                        "https://github.com/" + r.repo + "/pull/" + r.number
+                        r.source?.kind === "issue"
+                          ? r.source.url
+                          : "https://github.com/" + r.repo + "/pull/" + r.number
                       }
                       target="_blank"
                       rel="noreferrer"
@@ -347,7 +357,7 @@ function Activity({
                 </Fragment>
               );
             })}
-            {active.length > 3 ? " +" + (active.length - 3) : ""}
+            {named.length > 3 ? " +" + (named.length - 3) : ""}
           </span>
         </span>
       )}
@@ -355,8 +365,10 @@ function Activity({
   );
 }
 
-const starts = (r: MapRun, { branch, slack = false }: Trigger) =>
-  !r.source && r.number < 0 === slack && (r.merged ?? undefined) === branch;
+const starts = (r: MapRun, { branch, slack = false, source }: Trigger) =>
+  source
+    ? r.source?.triggerId === source.id && r.source.kind === source.on
+    : !r.source && r.number < 0 === slack && (r.merged ?? undefined) === branch;
 // Runs arrive newest first. Follow the most recent execution for each PR.
 // Work goes on in the version it started with. It stays on its step's card when
 // the workflow changes.
@@ -422,7 +434,11 @@ function ByHand({ run: r, open }: { run: MapRun; open: (id: number) => void }) {
     </span>
   );
 }
-type Trigger = { branch?: string; slack?: boolean };
+type Trigger = {
+  branch?: string;
+  slack?: boolean;
+  source?: import("./Workflow").Trigger;
+};
 type Path = "yes" | "no" | "next" | "start" | "join";
 /** Both ways of a step leave the same room, enough for the longer word. */
 function room({ yes, no }: Labels) {
@@ -500,6 +516,7 @@ function pan(e: PointerEvent<HTMLElement>) {
 
 export function WorkflowMap({
   graph,
+  triggerInfo,
   subflow,
   version,
   runs,
@@ -545,12 +562,15 @@ export function WorkflowMap({
 
   const all = runs;
   function group(entry: string, trigger: Trigger = {}) {
-    const { branch, slack } = trigger;
-    const lane = slack
-      ? "slack"
-      : branch
-        ? "merge-" + encodeURIComponent(branch)
-        : "pr";
+    const { branch, slack, source } = trigger;
+    const info = source && triggerInfo?.find((t) => t.id === source.id);
+    const lane = source
+      ? "trigger-" + source.id
+      : slack
+        ? "slack"
+        : branch
+          ? "merge-" + encodeURIComponent(branch)
+          : "pr";
     const picked =
       selection?.entry === lane ? byId.get(selection.id) : undefined;
     const activity = recent(runs, version, trigger);
@@ -568,13 +588,18 @@ export function WorkflowMap({
         inline: "center",
       });
     }
-    const label = subflow
-      ? "Subflow map · " + subflow
-      : slack
-        ? "Slack requests"
-        : branch
-          ? "Merged to " + branch
-          : "Pull request opened";
+    const label = source
+      ? (info?.description ??
+        (source.on === "issue"
+          ? "Issue labeled " + source.label
+          : "Schedule at " + source.time + " (" + source.zone + ")"))
+      : subflow
+        ? "Subflow map · " + subflow
+        : slack
+          ? "Slack requests"
+          : branch
+            ? "Merged to " + branch
+            : "Pull request opened";
     const startedBy = slack
       ? "Slack request"
       : branch
@@ -854,7 +879,13 @@ export function WorkflowMap({
     const changes = slack
       ? (channels?.requests ?? 0)
       : new Set(rows.map((r) => r.number)).size;
-    const unit = slack ? "request" : "change";
+    const unit = source
+      ? source.on === "issue"
+        ? "issue"
+        : "run"
+      : slack
+        ? "request"
+        : "change";
     const about =
       picked &&
       seen.has(picked.id) &&
@@ -884,8 +915,26 @@ export function WorkflowMap({
             {!subflow && (
               <div className="line-event">
                 <h3>
-                  <Icon name={slack ? "slack" : branch ? "merge" : "open"} />
-                  {slack ? (
+                  <Icon
+                    name={
+                      source
+                        ? source.on === "issue"
+                          ? "issue"
+                          : "wait"
+                        : slack
+                          ? "slack"
+                          : branch
+                            ? "merge"
+                            : "open"
+                    }
+                  />
+                  {source ? (
+                    source.on === "issue" ? (
+                      "GitHub issue"
+                    ) : (
+                      "Schedule"
+                    )
+                  ) : slack ? (
                     <span>{channels?.channels ?? "Slack request"}</span>
                   ) : branch ? (
                     label
@@ -893,15 +942,25 @@ export function WorkflowMap({
                     "PR opened"
                   )}
                 </h3>
-                {slack
-                  ? (channels?.notes ?? <p>App mentioned in a channel</p>)
-                  : !branch && <p>or updated</p>}
+                {source ? (
+                  <p>
+                    {source.on === "issue"
+                      ? source.label
+                      : source.time + " · " + source.zone}
+                  </p>
+                ) : slack ? (
+                  (channels?.notes ?? <p>App mentioned in a channel</p>)
+                ) : (
+                  !branch && <p>or updated</p>
+                )}
                 {slack && held && <p className="line-issue">{held}</p>}
                 <p
                   title={
-                    slack
-                      ? "Recent requests from these channels"
-                      : "Unique pull requests in recent workflow runs"
+                    source
+                      ? "Recent starts"
+                      : slack
+                        ? "Recent requests from these channels"
+                        : "Unique pull requests in recent workflow runs"
                   }
                 >
                   {changes} {changes === 1 ? unit : unit + "s"}
@@ -925,6 +984,7 @@ export function WorkflowMap({
   const lanes = [
     !subflow && graph.slack && group(graph.slack, { slack: true }),
     graph.entry && group(graph.entry),
+    ...(graph.triggers ?? []).map((source) => group(source.entry, { source })),
     ...(subflow ? [] : mergeTriggers(graph)).map((m) =>
       group(m.entry, { branch: m.branch }),
     ),

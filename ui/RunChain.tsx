@@ -10,7 +10,7 @@ export type RunSource =
       number: number;
       url: string;
     }
-  | { kind: "schedule"; triggerId: string; due: number };
+  | { kind: "schedule"; triggerId: string; due: number; time?: string };
 export type RunLink = {
   source?: RunSource | null;
   id: number;
@@ -28,13 +28,17 @@ export type RunLink = {
 };
 /** Older negative numbers belong to a Slack thread. */
 export const subject = (number: number, source?: RunSource | null) =>
-  source
-    ? source.triggerId
-    : number < 0
-      ? "Slack request #" + -number
-      : number
-        ? "PR #" + number
-        : "";
+  source?.kind === "issue"
+    ? "Issue #" + source.number
+    : source
+      ? "Schedule · " +
+        (source.time ??
+          new Date(source.due * 1000).toISOString().slice(11, 16) + " UTC")
+      : number < 0
+        ? "Slack request #" + -number
+        : number
+          ? "PR #" + number
+          : "";
 export const live = ["Preparing", "Reviewing", "Sending"];
 const held = ["Trial ready", "Awaiting approval", "Waiting", "Uncertain"];
 const bad = ["Blocked", "Failed"];

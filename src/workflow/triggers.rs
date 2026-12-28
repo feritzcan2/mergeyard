@@ -52,6 +52,12 @@ impl Trigger {
             Self::Schedule { entry, .. } | Self::Issue { entry, .. } => entry,
         }
     }
+    pub(crate) fn set_entry(&mut self, step: String) {
+        match self {
+            Self::Issue { entry, .. } | Self::Schedule { entry, .. } => *entry = step,
+        }
+    }
+
     fn same_watch(&self, other: &Self) -> bool {
         match (self, other) {
             (Self::Issue { label: a, .. }, Self::Issue { label: b, .. }) => {
@@ -72,6 +78,83 @@ impl Trigger {
     }
 }
 
+/// Keep changing dates and access separate from the editable graph.
+pub(crate) fn info(db: &Connection, repo: &str, triggers: &[Trigger]) -> Result<Vec<Value>> {
+    let mut list = Vec::new();
+    for t in triggers {
+        let id = t.id();
+        match t {
+            Trigger::Issue { label, .. } => {
+                let reason = db
+                    .query_row(
+                        "SELECT detail FROM problems WHERE repo=? AND code='issues'",
+                        [repo],
+                        |r| r.get::<_, String>(0),
+                    )
+                    .optional()?;
+                list.push(json!({
+                    "id":id,
+                    "description":format!("When an issue gets the label {label}. Issues that already have it do not start."),
+                    "issuesAccessMissing":reason.as_deref()==Some(issues::MISSING),
+                    "problem":reason
+                }));
+            }
+            Trigger::Schedule {
+                time, days, zone, ..
+            } => {
+                let watch = db.query_row(
+                    "SELECT due,config FROM trigger_watch WHERE repo=? AND id=? AND due IS NOT NULL",
+                    params![repo,id], |r| Ok((r.get::<_, i64>(0)?,r.get::<_,String>(1)?)),
+                ).optional()?;
+                // A draft may have a different time from the saved watch.
+                let next = match watch {
+                    Some((due, body)) if decode(&body).is_ok_and(|saved| t.same_watch(&saved)) => {
+                        Some(due)
+                    }
+                    _ if db.query_row(
+                        "SELECT EXISTS(SELECT 1 FROM policies WHERE repo=? AND NOT enabled)",
+                        [repo],
+                        |r| r.get(0),
+                    )? =>
+                    {
+                        None
+                    }
+                    _ => schedule::slots(t, jiff::Timestamp::now().as_second())
+                        .ok()
+                        .map(|(_, next)| next),
+                };
+                let when = if days.is_empty() || days.len() == 7 {
+                    "Every day".into()
+                } else {
+                    let names = days
+                        .iter()
+                        .map(|day| match day.as_str() {
+                            "mon" => "Monday",
+                            "tue" => "Tuesday",
+                            "wed" => "Wednesday",
+                            "thu" => "Thursday",
+                            "fri" => "Friday",
+                            "sat" => "Saturday",
+                            _ => "Sunday",
+                        })
+                        .collect::<Vec<_>>();
+                    format!("Every {}", names.join(", "))
+                };
+                let mut description = format!("{when} at {time} ({zone})");
+                if let Some(date) = next
+                    .and_then(|n| jiff::Timestamp::from_second(n).ok())
+                    .and_then(|at| at.in_tz(zone).ok())
+                {
+                    description
+                        .push_str(&format!(", next on {}", date.strftime("%a %-d %b, %H:%M")));
+                }
+                list.push(json!({"id":id,"description":description,"next":next}));
+            }
+        }
+    }
+    Ok(list)
+}
+
 impl Flow {
     pub(super) fn validate_triggers(&self) -> std::result::Result<(), Problem> {
         let mut ids = HashSet::new();
@@ -85,6 +168,11 @@ impl Flow {
             }
             match t {
                 Trigger::Issue { label, .. } => {
+                    if label.contains(',') {
+                        return Err(Problem::invalid(
+                            "Choose a label without a comma. GitHub uses commas to separate labels.",
+                        ));
+                    }
                     if label.is_empty()
                         || label.trim() != label
                         || label.chars().any(char::is_control)
@@ -120,15 +208,17 @@ fn decode(s: &str) -> Result<Trigger> {
 /// cannot be handed to a replacement trigger, even one with the same ID.
 pub(super) fn sync(tx: &Transaction<'_>, repo: &str, triggers: &[Trigger]) -> Result<()> {
     let old = tx
-        .prepare("SELECT config FROM trigger_watch WHERE repo=?")?
-        .query_map([repo], |r| decode(&r.get::<_, String>(0)?))?
+        .prepare("SELECT id,config FROM trigger_watch WHERE repo=?")?
+        .query_map([repo], |r| {
+            Ok((r.get::<_, String>(0)?, decode(&r.get::<_, String>(1)?).ok()))
+        })?
         .collect::<Result<Vec<_>>>()?;
-    for previous in &old {
-        let next = triggers.iter().find(|t| t.id() == previous.id());
-        if next == Some(previous) {
+    for (id, previous) in &old {
+        let next = triggers.iter().find(|t| t.id() == id);
+        if next.is_some() && next == previous.as_ref() {
             continue;
         }
-        let key = params![repo, previous.id()];
+        let key = params![repo, id];
         tx.execute(
             "DELETE FROM problems WHERE repo=?1 AND code IN (
                 SELECT 'trigger-start-'||request FROM request_sources WHERE repo=?1 AND trigger_id=?2)",
@@ -139,8 +229,12 @@ pub(super) fn sync(tx: &Transaction<'_>, repo: &str, triggers: &[Trigger]) -> Re
              AND request IN (SELECT request FROM request_sources WHERE repo=? AND trigger_id=?)",
             key,
         )?;
+        tx.execute(
+            "DELETE FROM problems WHERE repo=? AND code='schedule-'||?",
+            key,
+        )?;
         if let Some(t) = next
-            && previous.same_watch(t)
+            && previous.as_ref().is_some_and(|p| p.same_watch(t))
         {
             tx.execute(
                 "UPDATE trigger_watch SET config=? WHERE repo=? AND id=?",
@@ -158,6 +252,12 @@ pub(super) fn sync(tx: &Transaction<'_>, repo: &str, triggers: &[Trigger]) -> Re
     }
     let now = jiff::Timestamp::now().as_second();
     for t in triggers {
+        if old
+            .iter()
+            .any(|(id, a)| id == t.id() && a.as_ref().is_some_and(|p| p.same_watch(t)))
+        {
+            continue;
+        }
         let due = match t {
             Trigger::Schedule { .. } => Some(schedule::slots(t, now)?.1),
             Trigger::Issue { .. } => None,
@@ -173,7 +273,7 @@ pub(super) fn sync(tx: &Transaction<'_>, repo: &str, triggers: &[Trigger]) -> Re
 /// The transaction owns the writer. Check before allocating an ID so a
 /// repeated page or a second matching label leaves no orphan request.
 fn enqueue(
-    tx: &Transaction<'_>,
+    tx: &Connection,
     repo: &str,
     t: &Trigger,
     occurrence: &str,
@@ -222,7 +322,7 @@ pub(crate) fn source(db: &Connection, id: i64) -> Result<Option<Value>> {
     .optional()
 }
 
-pub(super) use issues::still_matches;
+pub(super) use issues::current;
 
 /// The original work can have finished days ago. A later schedule still
 /// waits for its PR, even if somebody has marked the draft ready for review.
@@ -261,20 +361,79 @@ pub(super) async fn open_pull(
     Ok(None)
 }
 
-/// A failed start has no run to resume. Keep the same occurrence and snapshot.
+/// A blocked start has no run yet. A deliberate restart after a run uses
+/// the issue as it stands now. Never hold the writer while asking GitHub.
 pub(crate) async fn retry(
     axum::extract::State(app): axum::extract::State<crate::App>,
     axum::extract::Path(id): axum::extract::Path<i64>,
-) -> axum::http::StatusCode {
-    use axum::http::StatusCode;
+) -> std::result::Result<axum::http::StatusCode, (axum::http::StatusCode, axum::Json<Value>)> {
+    use axum::{Json, http::StatusCode};
+    let error = |message: &str| (StatusCode::CONFLICT, Json(json!({"error":message})));
+    let storage = |_| {
+        (
+            StatusCode::INTERNAL_SERVER_ERROR,
+            Json(json!({"error":"Cannot read the request."})),
+        )
+    };
+    let restart = app
+        .db
+        .read(|db| {
+            db.query_row(
+                "SELECT repo,config,run FROM restartable_issues WHERE request=?",
+                [id],
+                |r| {
+                    Ok((
+                        r.get::<_, String>(0)?,
+                        r.get::<_, String>(1)?,
+                        r.get::<_, i64>(2)?,
+                    ))
+                },
+            )
+            .optional()
+        })
+        .map_err(storage)?;
+    let refresh = if let Some((repo, config, run)) = restart {
+        let t = decode(&config).map_err(storage)?;
+        let data = app
+            .db
+            .read(|db| source(db, id))
+            .map_err(storage)?
+            .ok_or_else(|| error("This issue has changed."))?;
+        let fresh = current(&repo, &data, &t)
+            .await
+            .map_err(error)?
+            .ok_or_else(|| error("The issue is closed or no longer has the trigger label."))?;
+        Some((config, run, fresh))
+    } else {
+        None
+    };
     let save = || -> Result<bool> {
         let mut db = app.db.0.lock().unwrap();
         let tx = db.transaction()?;
-        let changed = tx.execute(
-            "UPDATE request_work SET state='Pending' WHERE request=? AND state='Blocked'
-             AND request IN (SELECT request FROM request_sources JOIN policies USING(repo) WHERE enabled)",
-            [id],
-        )?;
+        let changed = if let Some((config, run, fresh)) = refresh {
+            let changed = tx.execute(
+                "UPDATE request_work SET state='Pending' WHERE request=? AND request IN
+                 (SELECT request FROM restartable_issues WHERE config=? AND run=?)",
+                params![id, config, run],
+            )?;
+            if changed == 1 {
+                tx.execute(
+                    "UPDATE request_sources SET snapshot=? WHERE request=?",
+                    params![fresh.to_string(), id],
+                )?;
+                tx.execute(
+                    "UPDATE requests SET author=? WHERE id=?",
+                    params![fresh["author"].as_str(), id],
+                )?;
+            }
+            changed
+        } else {
+            tx.execute(
+                "UPDATE request_work SET state='Pending' WHERE request=? AND state='Blocked'
+                 AND request IN (SELECT request FROM request_sources JOIN policies USING(repo) WHERE enabled)",
+                [id],
+            )?
+        };
         if changed == 0 {
             return Ok(false);
         }
@@ -282,13 +441,19 @@ pub(crate) async fn retry(
             "DELETE FROM problems WHERE code=?",
             [format!("trigger-start-{id}")],
         )?;
+        tx.execute(
+            "INSERT INTO events(run) SELECT id FROM runs WHERE number<0 AND number=-?",
+            [id],
+        )?;
         tx.commit()?;
         Ok(true)
     };
-    match save() {
-        Ok(true) => StatusCode::NO_CONTENT,
-        Ok(false) => StatusCode::CONFLICT,
-        Err(_) => StatusCode::INTERNAL_SERVER_ERROR,
+    if save().map_err(storage)? {
+        Ok(StatusCode::NO_CONTENT)
+    } else {
+        Err(error(
+            "This request cannot start again. Check its workflow, automation and current runs.",
+        ))
     }
 }
 
@@ -343,6 +508,7 @@ mod tests {
         assert!(!both.valid());
         for (t, key, value) in [
             (&issue, "label", json!("")),
+            (&issue, "label", json!("one,two")),
             (&issue, "entry", json!("missing")),
             (&schedule, "time", json!("2:00")),
             (&schedule, "time", json!("24:00")),
@@ -394,9 +560,19 @@ mod tests {
         };
         assert_eq!(add("1"), Some(1));
         assert_eq!(add("1"), None);
+        tx.execute("UPDATE trigger_watch SET baseline='[1,2]'", [])
+            .unwrap();
+        let other =
+            serde_json::from_value(json!({"on":"issue","id":"ready","entry":"b","label":"go"}))
+                .unwrap();
+        sync(&tx, "org/a", &[other]).unwrap();
+        let baseline: String = tx
+            .query_row("SELECT baseline FROM trigger_watch", [], |r| r.get(0))
+            .unwrap();
+        assert_eq!(baseline, "[2]");
         sync(&tx, "org/a", &[]).unwrap();
         sync(&tx, "org/a", std::slice::from_ref(&t)).unwrap();
-        assert_eq!(add("2"), Some(2));
+        assert_eq!(add("1"), Some(2));
         policy(false);
         policy(true);
         assert_eq!(

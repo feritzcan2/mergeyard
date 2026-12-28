@@ -26,6 +26,8 @@ const starts = {
   pull: "Pull request",
   merge: "Merge",
   slack: "Slack request",
+  issue: "GitHub issue",
+  schedule: "Schedule",
 };
 const NEW = "@new";
 
@@ -33,12 +35,27 @@ function build(
   template: WorkflowTemplate,
   graph: Graph,
   branch: string,
+  label: string,
+  time: string,
+  zone: string,
   actor: (role: string) => string | undefined,
 ): Graph {
   const steps = template.steps.map((step) =>
     copyStep(step, actor(stepTemplate(step.template)?.role ?? "")),
   );
   const entry = steps[0].id;
+  if (template.trigger === "issue")
+    return {
+      entry: "",
+      steps,
+      triggers: [{ on: "issue", id: "ready", entry, label }],
+    };
+  if (template.trigger === "schedule")
+    return {
+      entry: "",
+      steps,
+      triggers: [{ on: "schedule", id: "daily", entry, time, zone }],
+    };
   if (template.trigger === "pull") return { entry, steps };
   if (template.trigger === "merge")
     return { entry: "", merged: [{ branch, entry }], steps };
@@ -55,6 +72,11 @@ export function WorkflowTemplates({ project, graph, agents, library }: Props) {
   // Agent names, because a new agent has no ID here before the next refresh.
   const [chosen, choose] = useState<Record<string, string>>({});
   const [creating, create] = useState<string>();
+  const [label, setLabel] = useState("ready-for-dev");
+  const [time, setTime] = useState("02:00");
+  const [zone, setZone] = useState(
+    () => Intl.DateTimeFormat().resolvedOptions().timeZone || "",
+  );
   const [branch, setBranch] = useState("main");
 
   if (!picked)
@@ -105,6 +127,9 @@ export function WorkflowTemplates({ project, graph, agents, library }: Props) {
     picked,
     graph,
     branch.trim(),
+    label.trim(),
+    time,
+    zone.trim(),
     (role) => agentFor(role)?.id,
   );
   const ready = [...roles.keys()].every(agentFor);
@@ -133,6 +158,41 @@ export function WorkflowTemplates({ project, graph, agents, library }: Props) {
           );
         })}
       </ol>
+      {picked.trigger === "issue" && (
+        <>
+          <label>
+            Existing GitHub label
+            <input
+              required
+              pattern="[^,]+"
+              value={label}
+              onChange={(e) => setLabel(e.target.value)}
+            />
+          </label>
+          <small>Issues that already have it do not start.</small>
+        </>
+      )}
+      {picked.trigger === "schedule" && (
+        <>
+          <label>
+            Every day at
+            <input
+              required
+              type="time"
+              value={time}
+              onChange={(e) => setTime(e.target.value)}
+            />
+          </label>
+          <label>
+            Time zone
+            <input
+              required
+              value={zone}
+              onChange={(e) => setZone(e.target.value)}
+            />
+          </label>
+        </>
+      )}
       {picked.trigger === "merge" && (
         <label>
           After a merge to
@@ -171,7 +231,7 @@ export function WorkflowTemplates({ project, graph, agents, library }: Props) {
       ))}
       <small>
         {project.enabled == null
-          ? "Saving starts automation: new commits and requests run this workflow. To start it later, choose Manual under Settings first."
+          ? "Saving starts automation. To start it later, choose Manual under Settings first."
           : "Saving starts nothing. This project is manual until you start automation under Settings."}{" "}
         Ask Assistant to change any step later.
       </small>

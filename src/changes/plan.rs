@@ -105,6 +105,9 @@ impl Group {
             }
             merge(&mut summary.profiles, &impact.profiles);
             merge(&mut summary.warnings, &impact.warnings);
+            summary
+                .trigger_info
+                .extend(impact.trigger_info.iter().cloned());
         }
         summary
     }

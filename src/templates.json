@@ -276,6 +276,57 @@
       ]
     },
     {
+      "name": "Implement labeled issues",
+      "about": "Approve a labeled GitHub issue, implement it in a draft PR and review the change.",
+      "source": "MergeYard issue workflow",
+      "trigger": "issue",
+      "steps": [
+        {
+          "id": "approve",
+          "name": "Approve the issue",
+          "type": "approval",
+          "instructions": "Read the issue. Should the agent implement it?",
+          "yes": "build"
+        },
+        {
+          "id": "build",
+          "name": "Implement the issue",
+          "template": "Implement the request",
+          "yes": "review"
+        },
+        {
+          "id": "review",
+          "name": "Code review",
+          "template": "Code review",
+          "inputs": ["build"]
+        }
+      ]
+    },
+    {
+      "name": "Keep documentation current",
+      "about": "Check the documentation every day and open a draft PR for corrections.",
+      "source": "MergeYard schedule workflow",
+      "trigger": "schedule",
+      "steps": [
+        {
+          "id": "check",
+          "name": "Check documentation",
+          "template": "Documentation check",
+          "instructions": "Compare the current documentation with the repository. List concrete errors and missing instructions.",
+          "criteria": "The documentation is current and needs no corrections.",
+          "no": "update"
+        },
+        {
+          "id": "update",
+          "name": "Update documentation",
+          "template": "Implement the request",
+          "instructions": "Correct the documentation gaps identified in the previous check. Verify each instruction against the repository. Leave unrelated text and code alone.",
+          "criteria": "The documentation matches the repository and the examples work.",
+          "inputs": ["check"]
+        }
+      ]
+    },
+    {
       "name": "Build Slack requests",
       "about": "An agent builds and tests a request and opens a draft PR. A review follows.",
       "source": "multica-ai/multica docs tutorial, squad",

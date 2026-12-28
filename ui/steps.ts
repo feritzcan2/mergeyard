@@ -24,14 +24,18 @@ export const kinds: Record<Kind, string> = {
  */
 export function startOn(
   step: Pick<Step, "startFrom">,
-  { branch, slack }: { branch?: string; slack?: boolean },
+  {
+    branch,
+    slack,
+    source,
+  }: { branch?: string; slack?: boolean; source?: unknown },
   /** The repository's default branch, once GitHub named it. */
   main?: string | null,
 ) {
   if (step.startFrom && step.startFrom !== "@target") return step.startFrom;
   // A merge leaves the work on the branch that was merged into.
   if (branch) return branch;
-  if (slack) return main || "the default branch";
+  if (slack || source) return main || "the default branch";
   return step.startFrom ? "the PR's target branch" : "the PR's own branch";
 }
 
@@ -46,7 +50,7 @@ export function worksOn(
   steps: Step[],
   entry: string | undefined,
   step: Step,
-  trigger: { branch?: string; slack?: boolean },
+  trigger: { branch?: string; slack?: boolean; source?: unknown },
   main?: string | null,
 ): Code | undefined {
   const byId = new Map(steps.map((s) => [s.id, s]));
@@ -80,7 +84,7 @@ export function worksOn(
   const from =
     step.type === "write"
       ? step
-      : trigger.slack && step.type !== "define"
+      : (trigger.slack || trigger.source) && step.type !== "define"
         ? coding[0]
         : undefined;
   return {

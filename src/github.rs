@@ -352,8 +352,14 @@ impl Installation {
                 "deployments",
                 "issues",
             ],
-            Access::Review => &["metadata", "contents", "pull_requests"],
-            Access::Publish => &["metadata", "contents", "pull_requests", "workflows"],
+            Access::Review => &["metadata", "contents", "pull_requests", "issues"],
+            Access::Publish => &[
+                "metadata",
+                "contents",
+                "pull_requests",
+                "workflows",
+                "issues",
+            ],
         };
         let mut wanted = json!({});
         for name in names {
@@ -361,7 +367,7 @@ impl Installation {
                 let read = match access {
                     Access::Read => true,
                     Access::Review => *name != "pull_requests",
-                    Access::Publish => false,
+                    Access::Publish => *name == "issues",
                 };
                 wanted[*name] = json!(if read { "read" } else { granted });
             }
@@ -622,6 +628,28 @@ pub(crate) async fn listing() -> Result<Vec<String>, Issue> {
 
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn issue_access_is_read_only_even_when_publishing() {
+        for grant in ["read", "write", "none"] {
+            let installation = super::Installation {
+                id: 1,
+                account: String::new(),
+                suspended: false,
+                permissions: serde_json::json!({"issues":grant}),
+            };
+            for access in [
+                super::Access::Read,
+                super::Access::Review,
+                super::Access::Publish,
+            ] {
+                assert_eq!(
+                    installation.permissions(access)["issues"].as_str(),
+                    (grant != "none").then_some("read")
+                );
+            }
+        }
+    }
+
     #[test]
     fn reads_the_end_of_a_token() {
         let read = super::seconds;

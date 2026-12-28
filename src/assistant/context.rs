@@ -428,17 +428,25 @@ impl Turn<'_> {
                 "history": history,
                 "pending": input.prior.is_some(),
             });
+            if let Some(zone) = input
+                .zone
+                .as_deref()
+                .filter(|z| z.len() <= 100)
+                .and_then(|z| jiff::tz::TimeZone::get(z).ok())
+            {
+                data["browserZone"] = json!(zone.iana_name());
+            }
             if scope.repo != WORKSPACE {
                 data["version"] = json!(version);
                 if let Some(flow) = saved.as_ref() {
-                    data["workflow"] = flow_data(tx, flow, false)?;
+                    data["workflow"] = flow_data(tx, &scope.repo, flow, false)?;
                 }
                 for i in &on {
                     data[i.id()] = i.data(tx, &scope.repo)?;
                 }
             }
             if let Some(flow) = draft {
-                data["draft"] = flow_data(tx, flow, false)?;
+                data["draft"] = flow_data(tx, &scope.repo, flow, false)?;
                 data["lastEdited"] = json!(scope.edited);
             }
             if let Some(selected) = &input.focus {
@@ -785,13 +793,17 @@ fn step_data(tx: &Transaction<'_>, step: &workflow::Step, detailed: bool) -> Res
     });
     Ok(value)
 }
-fn flow_data(tx: &Transaction<'_>, flow: &Flow, detailed: bool) -> Result<Value> {
+fn flow_data(tx: &Transaction<'_>, repo: &str, flow: &Flow, detailed: bool) -> Result<Value> {
     let steps = flow
         .steps
         .iter()
         .map(|s| step_data(tx, s, detailed))
         .collect::<Result<Vec<_>>>()?;
     let mut data = json!({"entry":flow.entry, "merged":flow.merged, "steps":steps});
+    if !flow.triggers.is_empty() {
+        data["triggers"] = json!(flow.triggers);
+        data["triggerInfo"] = json!(workflow::triggers::info(tx, repo, &flow.triggers)?);
+    }
     if !flow.slack.is_empty() {
         data["slack"] = json!(flow.slack);
     }
@@ -1082,8 +1094,8 @@ impl Source<'_, '_> {
             Read::Projects { offset } if !project => list(
                 "SELECT json_object('repo',p.repo,'watch',coalesce(a.enabled,0))
                    FROM projects p LEFT JOIN policies a USING(repo) ORDER BY p.repo LIMIT 21 OFFSET ?2", *offset),
-            Read::Workflow {} if project => self.saved.map(|flow| flow_data(tx, flow, true)).transpose().map(Option::unwrap_or_default),
-            Read::Draft {} => self.draft.map(|flow| flow_data(tx, flow, true)).transpose().map(Option::unwrap_or_default),
+            Read::Workflow {} if project => self.saved.map(|flow| flow_data(tx, repo, flow, true)).transpose().map(Option::unwrap_or_default),
+            Read::Draft {} => self.draft.map(|flow| flow_data(tx, repo, flow, true)).transpose().map(Option::unwrap_or_default),
             Read::Step { name, saved } if project || self.draft.is_some() => {
                 if name.trim().is_empty() || name.len() > 100 { return Err(invalid()); }
                 let flow = if *saved { self.saved } else { self.draft.or(self.saved) };
@@ -1114,7 +1126,7 @@ impl Source<'_, '_> {
             Read::Subflow { name } => {
                 let Some((version,body))=definition("SELECT version,body FROM subflows WHERE name=? AND body IS NOT NULL",name)? else {return Ok(Value::Null);};
                 let flow=workflow::decode(body)?;
-                Ok(json!({"name":name,"version":version,"flow":flow_data(tx,&flow,true)?}))
+                Ok(json!({"name":name,"version":version,"flow":flow_data(tx,repo,&flow,true)?}))
             }
             Read::SavedSteps { offset } => list(
                 "SELECT json_object('name',name,'version',version,'type',json_extract(body,'$.type'))

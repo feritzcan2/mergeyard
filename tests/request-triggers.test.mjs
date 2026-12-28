@@ -35,6 +35,7 @@ async function setup(t) {
   const state = {
     items: [],
     pages: [],
+    labels: [],
     get: item,
     denied: 0,
     open: [],
@@ -46,7 +47,10 @@ async function setup(t) {
     if (path === "/issues") {
       const page = Number(url.searchParams.get("page"));
       state.pages.push(page);
-      if (page === state.denied) res.writeHead(403).end("{}");
+      const label = url.searchParams.get("labels");
+      state.labels.push(label);
+      if (page === state.denied && label === "second")
+        res.writeHead(403).end("{}");
       else
         res.end(
           JSON.stringify(state.items.slice((page - 1) * 100, page * 100)),
@@ -241,6 +245,13 @@ test("An incomplete scan seeds nothing, and one issue starts only the first matc
       s.projects.find((p) => p.repo === repo).seeded,
   );
   assert.match(denied.problems[0].detail, /Issues read/);
+  assert.deepEqual(state.labels.slice(0, 4), [
+    "ready-for-dev",
+    "ready-for-dev",
+    "second",
+    "second",
+  ]);
+  assert.match(denied.problems[0].detail, /refused/);
   assert.equal(denied.projects.find((p) => p.repo === repo).error, null);
   assert.equal(
     sql("SELECT count(*) FROM trigger_watch WHERE baseline IS NOT NULL"),
@@ -255,12 +266,15 @@ test("An incomplete scan seeds nothing, and one issue starts only the first matc
     "[1001],[1001]",
   );
   state.items.push(item(2), item(2), item(3), item(4));
-  state.get = (n) =>
-    n === 3
+  state.get = (n) => {
+    if (n === 3 || n === 4)
+      state.items = state.items.filter((i) => i.number !== n);
+    return n === 3
       ? { ...item(n), state: "closed" }
       : n === 4
         ? { ...item(n), labels: [] }
         : item(n);
+  };
   const s = await until(
     (s) =>
       s.runs.length === 1 &&
@@ -282,4 +296,147 @@ test("An incomplete scan seeds nothing, and one issue starts only the first matc
   assert.equal(sql("SELECT count(*) FROM requests"), "3");
   assert.equal(sql("SELECT count(*) FROM runs"), "1");
   assert.equal(sql("SELECT count(*) FROM request_notes"), "0");
+  state.get = item;
+  state.items.push({ ...item(3), user: null });
+  const retried = await until((s) => s.runs.length === 2);
+  assert.equal(retried.runs[0].source.number, 3);
+  assert.equal(sql("SELECT author FROM requests WHERE id=4"), "");
+});
+
+test("Only a stopped or finished issue without a draft can start again, using the current text", async (t) => {
+  const { state, call, save, seeded, until, sql } = await setup(t);
+  await save(
+    [issue],
+    [
+      {
+        id: "check",
+        name: "Check",
+        type: "approval",
+        instructions: "Approve?",
+      },
+    ],
+  );
+  await seeded();
+  state.items = [item(42)];
+  const ready = async (n) =>
+    (
+      await until(
+        (s) => s.runs.length === n && s.runs[0].state === "Awaiting approval",
+      )
+    ).runs[0];
+  const first = await ready(1);
+  const retry = "starts/1/retry";
+  await call(retry, {}, 409);
+  await call("runs/" + first.id + "/cancel", {});
+  const stopped = async () =>
+    await until((s) =>
+      s.problems.some((p) => p.code === "trigger-start-1" && p.run),
+    );
+  await stopped();
+  state.get = (n) => ({ ...item(n), state: "closed" });
+  assert.match((await call(retry, {}, 409)).error, /closed/);
+  state.get = (n) => ({ ...item(n), labels: [] });
+  assert.match((await call(retry, {}, 409)).error, /label/);
+  state.get = (n) => ({ ...item(n), title: "Updated", body: "New details" });
+  await call(retry, {});
+  assert.equal((await ready(2)).title, "Updated");
+  assert.equal(
+    sql("SELECT json_extract(snapshot,'$.body') FROM request_sources"),
+    "New details",
+  );
+  await call("policy", { repo, watch: false });
+  await call("policy", { repo, watch: true });
+  await stopped();
+  await call(retry, {});
+  const third = await ready(3);
+  await call("runs/" + third.id + "/answer", {
+    sha: third.sha,
+    yes: false,
+    always: false,
+  });
+  await until((s) => s.runs[0].state === "Done" && s.runs[0].canRestart);
+  await call(retry, {});
+  const last = await ready(4);
+  await call("runs/" + last.id + "/cancel", {});
+  sql(
+    "INSERT INTO published(run,repo,number,branch,target,start,email,tip,remote,open) SELECT id,repo,number,'implementation','main',sha,'',sha,98,0 FROM runs WHERE id=" +
+      last.id,
+  );
+  await call(retry, {}, 409);
+  assert.equal(sql("SELECT count(*) FROM requests"), "1");
+});
+
+test("Assistant keeps trigger order, rewires both entries, prunes private steps and reviews replacement", async (t) => {
+  const { propose, apply, data, snap } = await setup(t);
+  const gate = (id, yes = null) => ({
+    id,
+    name: "Check " + id,
+    type: "approval",
+    instructions: "Approve?",
+    yes,
+  });
+  const base = { entry: "shared", steps: [gate("shared")] };
+  const workflow = (flow) => ({ kind: "workflow", flow });
+  const set = (trigger) => ({ kind: "setTrigger", trigger });
+  const remove = (id) => ({ kind: "removeTrigger", id });
+  const graph = async () =>
+    JSON.parse((await snap()).projects.find((p) => p.repo === repo).graph);
+  const first = await propose(
+    workflow({
+      ...base,
+      triggers: [schedule, issue],
+      steps: [gate("check", "shared"), ...base.steps],
+    }),
+  );
+  const [night, ready] = first.impact.triggerInfo;
+  assert.match(
+    night.description,
+    /Every day at 02:30 \(Europe\/Berlin\), next on \w+ \d+ \w+, 0[23]:30/,
+  );
+  assert(night.next > 0);
+  assert.equal(
+    ready.description,
+    "When an issue gets the label ready-for-dev. Issues that already have it do not start.",
+  );
+  await apply(first);
+  await apply(
+    await propose({ kind: "removeStep", name: "check", keep: "yes" }),
+  );
+  assert.deepEqual(data().workflow.triggers, [schedule, issue]);
+  assert.equal(data().workflow.triggerInfo[0].next, night.next);
+  assert.deepEqual(
+    (await graph()).triggers.map((t) => t.entry),
+    ["shared", "shared"],
+  );
+  const changed = [
+    { ...schedule, entry: "shared", days: ["mon"] },
+    { ...issue, entry: "shared", label: "implement" },
+  ];
+  const edit = await propose(...changed.map(set));
+  assert.match(edit.impact.triggerInfo[0].description, /Every Monday/);
+  await apply(edit);
+  assert.deepEqual((await graph()).triggers, changed);
+  const replacement = await propose(workflow(base));
+  for (const kind of ["schedule", "issue"])
+    assert(
+      replacement.impact.warnings.some((w) =>
+        w.includes("Remove " + kind + " trigger"),
+      ),
+    );
+  await apply(replacement);
+  assert(!(await graph()).triggers);
+  await apply(
+    await propose(
+      { kind: "newStep", step: gate("check", "shared") },
+      set(issue),
+      set(schedule),
+    ),
+  );
+  await apply(await propose(remove("night")));
+  assert.equal((await graph()).steps.length, 2);
+  await apply(await propose(remove("ready")));
+  assert.deepEqual(
+    (await graph()).steps.map((s) => s.id),
+    ["shared"],
+  );
 });

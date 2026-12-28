@@ -194,6 +194,13 @@ function PlanSummary({
             Unsaved workflow · {change.flow.steps.length}{" "}
             {change.flow.steps.length === 1 ? "step" : "steps"}
           </span>
+          {workflow!.impact.triggerInfo?.map((t) => (
+            <p key={t.id}>{t.description}</p>
+          ))}
+          {!onMap &&
+            workflow!.impact.warnings
+              .filter((w) => /^Remove (schedule|issue) trigger/.test(w))
+              .map((w) => <p key={w}>{w}</p>)}
           {onMap ? (
             <WorkflowNotes
               flow={change.flow}
@@ -587,6 +594,7 @@ export function ProjectAssistant({
         headers: { "Content-Type": "application/json" },
         body: JSON.stringify({
           message: sending,
+          zone: Intl.DateTimeFormat().resolvedOptions().timeZone,
           start: begin ? navigator.language || "en" : undefined,
           turn: turn.current,
           thread,

@@ -86,6 +86,7 @@ export type BoundStep = {
   number: number;
 };
 export type Run = BoundStep & {
+  canRestart?: number | null;
   manualChain?: number | null;
   manualOwner?: boolean;
   branchRoot?: string | null;
@@ -185,6 +186,7 @@ export type Snapshot = Intake & {
     revision: number;
     workflow: number;
     graph: string | null;
+    triggerInfo?: import("./Workflow").TriggerInfo[];
     excluded?: string;
     error: string | null;
     seeded: number;
@@ -1588,6 +1590,7 @@ function Workspace({
                 {(!workflowProject || !compare) && (
                   <WorkflowDraft
                     flow={draft.flow}
+                    triggerInfo={workflowItem(proposal)?.impact.triggerInfo}
                     version={draft.version}
                     changes={workflowItem(proposal)?.impact.projects[0]?.steps}
                     saved={workflowProject?.graph}

@@ -4,9 +4,11 @@ use reqwest::Client;
 use rusqlite::{Result, Transaction, params};
 use serde::Deserialize;
 use serde_json::{Value, json};
-use std::collections::BTreeSet;
+use std::collections::{BTreeMap, BTreeSet};
 
-const ACCESS: &str = "Cannot read GitHub issues. Grant Issues read access to the GitHub App and approve the installation change, or give the saved token Issues read access. Check GitHub availability and rate limits.";
+pub(super) const MISSING: &str = "Give the GitHub App Issues read access in its settings on GitHub, then approve the change on the installation.";
+const ACCESS: &str = "GitHub did not answer or refused the issue request. Check GitHub availability, rate limits and Issues read access for the repository or saved token.";
+type Read<T> = std::result::Result<T, &'static str>;
 
 #[derive(Deserialize)]
 struct Issue {
@@ -14,7 +16,7 @@ struct Issue {
     number: i64,
     title: String,
     body: Option<String>,
-    user: User,
+    user: Option<User>,
     labels: Vec<Label>,
     html_url: String,
     state: String,
@@ -35,71 +37,80 @@ impl Issue {
     fn snapshot(&self, t: &Trigger) -> Value {
         let labels: Vec<_> = self.labels.iter().map(|l| &l.name).collect();
         json!({"kind":"issue","triggerId":t.id(),"id":self.id,"number":self.number,"title":self.title,
-            "body":self.body.as_deref().unwrap_or_default(),"author":self.user.login,"labels":labels,"url":self.html_url})
+            "body":self.body.as_deref().unwrap_or_default(),"author":self.user.as_ref().map_or("", |u| u.login.as_str()),"labels":labels,"url":self.html_url})
     }
 }
 
-async fn get(client: &Client, repo: &str, suffix: &str) -> Option<Value> {
-    let url = format!(
-        "{}/repos/{repo}/issues{suffix}",
-        endpoint("https://api.github.com")
-    );
-    let mut request = client.get(url);
-    if let Some(key) = github::credential(repo, github::Access::Read).await.ok()? {
+async fn get(repo: &str, mut request: reqwest::RequestBuilder) -> Read<Value> {
+    if let Some(key) = github::credential(repo, github::Access::Read)
+        .await
+        .map_err(|_| ACCESS)?
+    {
         if key.missing_issues {
-            return None;
+            return Err(MISSING);
         }
         request = request.bearer_auth(key.token());
     }
     crate::review::read(request, crate::review::GITHUB)
         .await
-        .ok()
+        .map_err(|_| ACCESS)
 }
 
-/// All labels use the same complete list. A failed page never establishes
-/// a baseline or gives a later trigger priority over an earlier one.
-async fn pages(client: &Client, repo: &str) -> Option<Vec<Issue>> {
-    let mut issues = Vec::new();
-    for page in 1.. {
-        if crate::draining() {
-            return None;
-        }
-        let Value::Array(rows) = get(
-            client,
-            repo,
-            &format!("?state=open&per_page=100&page={page}"),
-        )
-        .await?
-        else {
-            return None;
+fn url(repo: &str) -> String {
+    format!("{}/repos/{repo}/issues", endpoint("https://api.github.com"))
+}
+
+/// Finish all labels before recording any. One issue can appear on several
+/// pages, but trigger order, not page order, decides who starts it.
+async fn pages(client: &Client, repo: &str, triggers: &[Trigger]) -> Read<Vec<Issue>> {
+    let mut issues = BTreeMap::new();
+    for t in triggers {
+        let Trigger::Issue { label, .. } = t else {
+            continue;
         };
-        let last = rows.len() < 100;
-        for row in rows {
-            if row.get("pull_request").is_none() {
-                issues.push(serde_json::from_value(row).ok()?);
+        for page in 1.. {
+            if crate::draining() {
+                return Err(ACCESS);
+            }
+            let request = client.get(url(repo)).query(&[
+                ("state", "open"),
+                ("labels", label.as_str()),
+                ("per_page", "100"),
+                ("page", &page.to_string()),
+            ]);
+            let Value::Array(rows) = get(repo, request).await? else {
+                return Err(ACCESS);
+            };
+            let last = rows.len() < 100;
+            for row in rows {
+                if row.get("pull_request").is_none() {
+                    let issue: Issue = serde_json::from_value(row).map_err(|_| ACCESS)?;
+                    issues.insert(issue.id, issue);
+                }
+            }
+            if last {
+                break;
             }
         }
-        if last {
-            return Some(issues);
-        }
     }
-    None
+    Ok(issues.into_values().collect())
 }
 
-pub(crate) async fn still_matches(
-    repo: &str,
-    snapshot: &Value,
-    label: &str,
-) -> std::result::Result<bool, &'static str> {
+pub(crate) async fn current(repo: &str, snapshot: &Value, t: &Trigger) -> Read<Option<Value>> {
+    let Trigger::Issue { label, .. } = t else {
+        return Err(ACCESS);
+    };
     let number = snapshot["number"].as_i64().ok_or(ACCESS)?;
-    let row = get(&publication::github_client(), repo, &format!("/{number}"))
-        .await
-        .ok_or(ACCESS)?;
+    let request = publication::github_client().get(format!("{}/{number}", url(repo)));
+    let row = get(repo, request).await?;
     if row.get("pull_request").is_some() {
-        return Ok(false);
+        return Ok(None);
     }
     let issue: Issue = serde_json::from_value(row).map_err(|_| ACCESS)?;
-    Ok(snapshot["id"] == issue.id && issue.matches(&label.to_lowercase()))
+    Ok(
+        (snapshot["id"] == issue.id && issue.matches(&label.to_lowercase()))
+            .then(|| issue.snapshot(t)),
+    )
 }
 
 fn observe(tx: &Transaction<'_>, repo: &str, triggers: &[Trigger], issues: &[Issue]) -> Result<()> {
@@ -147,13 +158,21 @@ pub(crate) async fn poll(db: &Store, client: &Client, repo: &str, policy: i64) -
         WHERE repo=? AND p.enabled AND p.version=? AND EXISTS(SELECT 1 FROM trigger_watch WHERE repo=w.repo AND due IS NULL)",
         params![repo,policy],|r|r.get::<_,Option<i64>>(0))
     };
-    let Some(start) = db.read(version)? else {
+    let Some((start, flow)) = db.read(|conn| {
+        if version(conn)?.is_none() {
+            return Ok(None);
+        }
+        requests::latest(conn, repo)
+    })?
+    else {
         return Ok(());
     };
-    let read = tokio::time::timeout(publication::operation_timeout(), pages(client, repo))
-        .await
-        .ok()
-        .flatten();
+    let read = tokio::time::timeout(
+        publication::operation_timeout(),
+        pages(client, repo, &flow.triggers),
+    )
+    .await
+    .unwrap_or(Err(ACCESS));
     if crate::draining() {
         return Ok(());
     }
@@ -162,15 +181,15 @@ pub(crate) async fn poll(db: &Store, client: &Client, repo: &str, policy: i64) -
     if version(&tx)? != Some(start) {
         return Ok(());
     }
-    if let Some(issues) = read {
-        if let Some((_, flow)) = requests::latest(&tx, repo)? {
-            observe(&tx, repo, &flow.triggers, &issues)?;
+    match read {
+        Ok(issues) => observe(&tx, repo, &flow.triggers, &issues)?,
+        Err(reason) => {
+            tx.execute(
+                "INSERT INTO problems(repo,code,detail) VALUES(?,'issues',?)
+                ON CONFLICT(repo,code) DO UPDATE SET detail=excluded.detail WHERE detail<>excluded.detail",
+                params![repo, reason],
+            )?;
         }
-    } else {
-        tx.execute(
-            "INSERT OR IGNORE INTO problems(repo,code,detail) VALUES(?,'issues',?)",
-            params![repo, ACCESS],
-        )?;
     }
     tx.commit()
 }

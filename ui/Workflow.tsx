@@ -98,7 +98,19 @@ export type Step = {
   retry?: { target: string; limit: number };
 };
 type MergeTrigger = { entry: string; branch: string };
+export type TriggerInfo = {
+  id: string;
+  description: string;
+  next?: number | null;
+  issuesAccessMissing?: boolean;
+  problem?: string | null;
+};
+export type Trigger = { id: string; entry: string } & (
+  | { on: "schedule"; time: string; zone: string; days?: string[] }
+  | { on: "issue"; label: string }
+);
 export type Graph = {
+  triggers?: Trigger[];
   merged?: MergeTrigger | MergeTrigger[];
   entry: string;
   /** The define step where Slack requests begin. */
@@ -116,6 +128,7 @@ type Props = {
     enabled: number | null;
     workflow: number;
     graph: string | null;
+    triggerInfo?: TriggerInfo[];
     /** The repository's default branch, once GitHub named it. */
     branch?: string | null;
   };
@@ -136,6 +149,7 @@ type Props = {
 export type Serves = {
   pulls: boolean;
   requests: boolean;
+  sources?: Trigger[];
   gate?: boolean;
   /** Whether an opened or updated pull request reaches it. */
   opened?: boolean;
@@ -162,6 +176,7 @@ export function serves(graph: Graph, id: string): Serves {
     }
     return seen.has(id);
   }
+  const sources = graph.triggers?.filter((t) => reaches([t.entry])) ?? [];
   const requests = reaches([graph.slack]);
   const opened = reaches([graph.entry]);
   const merged = [
@@ -176,7 +191,8 @@ export function serves(graph: Graph, id: string): Serves {
     opened,
     merged,
     gate: settledAt(graph, id) === "gate",
-    pulls: !requests || opened || merged.length > 0,
+    sources,
+    pulls: (!requests && !sources.length) || opened || merged.length > 0,
   };
 }
 export const kindOf = (
@@ -198,13 +214,18 @@ export const kindOf = (
 /** The branch a coding step works on, for each kind of work that reaches it. */
 function branches(
   step: Step,
-  { pulls, requests, opened = pulls, merged = [] }: Serves,
+  { pulls, requests, sources = [], opened = pulls, merged = [] }: Serves,
   main?: string | null,
 ): [label: string, branch: string][] {
   if (step.startFrom && step.startFrom !== "@target")
     return [["", step.startFrom]];
   const lanes: [string, string][] = [];
-  if (opened || !(requests || merged.length))
+  if (sources.length)
+    lanes.push([
+      "For issues or schedules",
+      main || "the repository's default branch",
+    ]);
+  if (opened || !(requests || merged.length || sources.length))
     lanes.push(["", startOn(step, {})]);
   if (merged.length) lanes.push(["After a merge", merged.join(" or ")]);
   if (requests)
@@ -239,7 +260,7 @@ export function worksOnText(graph: Graph, step: Step, main?: string | null) {
   const add = (
     label: string,
     entry: string | undefined,
-    trigger: { branch?: string; slack?: boolean },
+    trigger: { branch?: string; slack?: boolean; source?: Trigger },
   ) => {
     const code = worksOn(graph.steps, entry, step, trigger, main);
     if (code) lanes.push([label, codeText(code)]);
@@ -248,6 +269,10 @@ export function worksOnText(graph: Graph, step: Step, main?: string | null) {
   for (const m of mergeTriggers(graph))
     add("After a merge", m.entry, { branch: m.branch });
   add("For a Slack request", graph.slack, { slack: true });
+  for (const source of graph.triggers ?? [])
+    add(source.on === "issue" ? "For issues" : "On schedule", source.entry, {
+      source,
+    });
   return said(lanes);
 }
 /** Where a coding agent's commits go. Work returns to the branch it began on. */
@@ -354,13 +379,20 @@ export function Workflow({
   }
   /** What the step may read, run or publish, in plain sentences. */
   function access(step: Step): string[] {
-    const { pulls, requests } = serves(graph, step.id);
+    const { pulls, requests, sources } = serves(graph, step.id);
     if (settledAt(graph, step.id) === "gate")
       return ["Decided in Slack, under the definition."];
     switch (step.type) {
       case "define":
         return ["Cannot change code, run commands or edit this workflow."];
       case "read":
+        if (sources?.length)
+          return [
+            "Reads the code on the project's computer. File changes are thrown away.",
+            step.publish
+              ? "Posts a review on the pull request. Without one, issue and schedule reports stay in Runs."
+              : "Posts nothing.",
+          ];
         if (requests)
           return [
             (pulls ? "Reads the pull request diff, or the" : "Reads the") +
@@ -583,6 +615,7 @@ export function Workflow({
       {graph.steps.length > 0 && (
         <WorkflowMap
           graph={graph}
+          triggerInfo={p.triggerInfo}
           version={p.workflow}
           runs={runs}
           denied={denied}

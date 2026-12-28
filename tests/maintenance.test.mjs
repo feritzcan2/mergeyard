@@ -186,7 +186,7 @@ os._exit(0)
   assert.ok(Number(read("SELECT oldest FROM slack_links")) >= beforeRestore);
   assert.equal(read("SELECT count(*) FROM merge_watch"), "0");
   assert.equal(read("SELECT count(*) FROM trigger_watch"), "0");
-  assert.equal(read("SELECT occurrence FROM request_sources"), "night:1");
+  assert.equal(read("SELECT occurrence FROM request_sources"), "retired:3");
   assert.equal(
     read("SELECT count(*) FROM sqlite_master WHERE name='computers'"),
     "0",

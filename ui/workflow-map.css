@@ -59,7 +59,9 @@
   align-items: center;
   gap: 10px;
   width: fit-content;
-  max-width: 100%;
+  max-width: 100cqi;
+  position: sticky;
+  left: 0;
   margin: 0;
   padding: 14px var(--gutter) 12px;
   border-radius: 0;
@@ -86,6 +88,7 @@
   transform: rotate(45deg) translateY(-2px);
 }
 .wfMap .workflow-group > summary span + span {
+  flex: none;
   font-size: 12px;
   font-weight: 400;
   color: var(--dim);

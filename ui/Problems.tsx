@@ -285,7 +285,14 @@ function Row({
     <article className={selected ? "chosen" : undefined}>
       <div>
         <h3>
-          {page ? (
+          {p.source?.kind === "issue" && page ? (
+            <>
+              <a href={p.source.url} target="_blank" rel="noreferrer">
+                Issue #{p.source.number}
+              </a>{" "}
+              · <PageLink {...page}>{p.title || "Run #" + p.run}</PageLink>
+            </>
+          ) : page ? (
             <PageLink
               {...page}
               open={() => {

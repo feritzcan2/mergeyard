@@ -694,10 +694,25 @@ async fn start(db: &Store, id: i64, repo: &str, yes: bool) -> rusqlite::Result<(
             return settle("Blocked", Some(&detail));
         }
     };
-    if let (Some(Trigger::Issue { label, .. }), Some(snapshot)) = (&plan.trigger, &data) {
-        match triggers::still_matches(repo, snapshot, label).await {
-            Ok(true) => (),
-            Ok(false) => return settle("Ended", None),
+    if let (Some(t @ Trigger::Issue { .. }), Some(snapshot)) = (&plan.trigger, &data) {
+        match triggers::current(repo, snapshot, t).await {
+            Ok(Some(_)) => (),
+            Ok(None) => {
+                let restarted = db.read(|conn| {
+                    conn.query_row(
+                        "SELECT EXISTS(SELECT 1 FROM runs WHERE repo=? AND number=-?)",
+                        params![repo, id],
+                        |r| r.get::<_, bool>(0),
+                    )
+                })?;
+                if restarted {
+                    return settle(
+                        "Blocked",
+                        Some("The issue is closed or no longer has the trigger label."),
+                    );
+                }
+                return settle("Ended", None);
+            }
             Err(why) => return settle("Blocked", Some(why)),
         }
     }

@@ -2,7 +2,7 @@
 use crate::{
     agents,
     changes::{Change, Problem, Result},
-    workflow::{Flow, Merge, Step, StepKind, subflows},
+    workflow::{Flow, Merge, Step, StepKind, subflows, triggers::Trigger},
 };
 use rusqlite::{OptionalExtension, Transaction};
 use serde::{Deserialize, Serialize};
@@ -18,6 +18,8 @@ pub struct Plan {
         skip_serializing_if = "Vec::is_empty"
     )]
     merged: Vec<Merge>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    triggers: Vec<Trigger>,
     #[serde(default, skip_serializing_if = "String::is_empty")]
     slack: String,
     steps: Vec<Map<String, Value>>,
@@ -39,7 +41,7 @@ impl Plan {
         Ok(Flow {
             entry: self.entry,
             merged: self.merged,
-            triggers: vec![],
+            triggers: self.triggers,
             slack: self.slack,
             steps,
         })
@@ -214,6 +216,12 @@ pub enum Intent {
         name: String,
         keep: Branch,
     },
+    SetTrigger {
+        trigger: Trigger,
+    },
+    RemoveTrigger {
+        id: String,
+    },
     Trigger {
         entry: String,
         branch: Option<String>,
@@ -361,6 +369,9 @@ fn describe(tx: &Transaction<'_>, repo: &str, view: View, draft: Option<&Flow>) 
             lines.push(format!("Pull request → {}",label(&flow.entry)));
             if !flow.slack.is_empty(){lines.push(format!("Slack request → {}",label(&flow.slack)));}
             for m in &flow.merged{lines.push(format!("Merge to {} → {}",m.branch,label(&m.entry)));}
+            for (t,info) in flow.triggers.iter().zip(crate::workflow::triggers::info(tx,repo,&flow.triggers)?) {
+                lines.push(format!("{} → {}",info["description"].as_str().unwrap_or_default(),label(t.entry())));
+            }
             for s in &flow.steps {
                 let route=|id:&Option<String>|id.as_ref().and_then(|id|flow.steps.iter().find(|step|step.id==*id)).map(|step|step.name.as_str()).unwrap_or("End");
                 lines.push(format!("{} · {:?}\n  Yes → {} · No → {}",s.name,s.kind,route(&s.yes),route(&s.no)));
@@ -456,6 +467,8 @@ impl Intent {
             Self::AddStep { .. }
                 | Self::NewStep { .. }
                 | Self::RemoveStep { .. }
+                | Self::SetTrigger { .. }
+                | Self::RemoveTrigger { .. }
                 | Self::Trigger { .. }
                 | Self::Workflow { .. }
                 | Self::Detach { .. }
@@ -720,9 +733,48 @@ impl Intent {
                 if flow.entry == drop.id {
                     flow.entry = next.clone().ok_or_else(invalid)?
                 }
+                for t in flow.triggers.iter_mut().filter(|t| t.entry() == drop.id) {
+                    t.set_entry(next.clone().ok_or_else(invalid)?);
+                }
                 for m in flow.merged.iter_mut().filter(|m| m.entry == drop.id) {
                     m.entry = next.clone().ok_or_else(invalid)?
                 }
+                Change::Workflow {
+                    version,
+                    flow,
+                    replacement,
+                }
+            }
+            Self::SetTrigger { mut trigger } => {
+                let (version, mut flow, replacement) = base()?;
+                let entry = flow.steps[resolve(&flow, trigger.entry())?].id.clone();
+                trigger.set_entry(entry.clone());
+                scope.edited = Some(entry);
+                if let Some(old) = flow.triggers.iter_mut().find(|t| t.id() == trigger.id()) {
+                    *old = trigger;
+                    flow.drop_unreachable();
+                } else {
+                    flow.triggers.push(trigger);
+                }
+                Change::Workflow {
+                    version,
+                    flow,
+                    replacement,
+                }
+            }
+            Self::RemoveTrigger { id } => {
+                let (version, mut flow, replacement) = base()?;
+                let i = flow
+                    .triggers
+                    .iter()
+                    .position(|t| t.id() == id)
+                    .ok_or_else(|| {
+                        Problem::invalid(format!(
+                            "There is no schedule or issue trigger named “{id}”."
+                        ))
+                    })?;
+                flow.triggers.remove(i);
+                flow.drop_unreachable();
                 Change::Workflow {
                     version,
                     flow,

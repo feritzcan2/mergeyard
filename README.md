@@ -1,6 +1,6 @@
 # MergeYard
 
-MergeYard runs workflows for pull requests, merged commits and Slack requests. A step can be a review or a fix by Claude Code or Codex, a command such as your tests, or a question to a person. You host it yourself, and the work runs on computers that you control.
+MergeYard runs workflows on a schedule or in response to pull requests, merges, labeled GitHub issues and Slack requests. A step can be a review or a fix by Claude Code or Codex, a command such as your tests, or a question to a person. You host it yourself, and the work runs on computers that you control.
 
 ![A workflow in MergeYard: an agent reviews each pull request, the tests run, and a person decides about the merge](docs/images/workflow.png)
 

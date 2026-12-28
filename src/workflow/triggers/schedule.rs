@@ -85,34 +85,60 @@ pub(super) fn slots(t: &Trigger, now: i64) -> Result<(i64, i64)> {
     Ok((find(false)?, find(true)?))
 }
 
-fn tick(tx: &Transaction<'_>, now: i64) -> Result<()> {
+fn tick(tx: &mut Transaction<'_>, now: i64) -> Result<()> {
     let due = tx.prepare(
-        "SELECT repo,config FROM trigger_watch JOIN policies USING(repo) WHERE enabled AND due<=?",
+        "SELECT repo,id,config FROM trigger_watch JOIN policies USING(repo) WHERE enabled AND due<=?",
     )?.query_map([now], |r| {
-        Ok((r.get::<_, String>(0)?, decode(&r.get::<_, String>(1)?)?))
+        Ok((r.get::<_, String>(0)?, r.get::<_,String>(1)?, r.get::<_,String>(2)?))
     })?.collect::<Result<Vec<_>>>()?;
-    for (repo, t) in due {
-        let (last, next) = slots(&t, now)?;
-        tx.execute(
-            "UPDATE trigger_watch SET due=? WHERE repo=? AND id=?",
-            params![next, repo, t.id()],
-        )?;
-        // Started outlives the work. Look at all its branches, including a
-        // human decision that a later step in another branch has passed.
-        let busy: bool = tx.query_row(
+    for (repo, id, config) in due {
+        let code = format!("schedule-{id}");
+        let slot = tx.savepoint()?;
+        if start(&slot, now, &repo, &id, &config).is_err() {
+            drop(slot);
+            tx.execute("INSERT OR IGNORE INTO problems(repo,code,detail) VALUES(?,?,?)",
+                params![repo,code,format!("Cannot start schedule {id}. Check the saved time, weekdays and time zone with Assistant.")])?;
+        } else {
+            slot.commit()?;
+            tx.execute(
+                "DELETE FROM problems WHERE repo=? AND code=?",
+                params![repo, code],
+            )?;
+        }
+    }
+    Ok(())
+}
+
+fn start(tx: &rusqlite::Connection, now: i64, repo: &str, id: &str, config: &str) -> Result<()> {
+    let t = decode(config)?;
+    if t.id() != id {
+        return Err(Error::InvalidQuery);
+    }
+    let (last, next) = slots(&t, now)?;
+    tx.execute(
+        "UPDATE trigger_watch SET due=? WHERE repo=? AND id=?",
+        params![next, repo, t.id()],
+    )?;
+    // Started outlives the work. Look at all its branches, including a
+    // human decision that a later step in another branch has passed.
+    let busy: bool = tx.query_row(
             "SELECT EXISTS(SELECT 1 FROM request_sources s JOIN request_work w USING(request)
              WHERE s.repo=? AND trigger_id=? AND kind='schedule' AND (w.state IN ('Pending','Blocked') OR
              EXISTS(SELECT 1 FROM runs WHERE repo=s.repo AND number=-s.request
                  AND state NOT IN ('Done','Cancelled','Skipped','Superseded'))))",
             params![repo, t.id()], |r| r.get(0),
         )?;
-        if busy {
-            continue;
-        }
-        let at = Timestamp::from_second(last).map_err(|_| Error::InvalidQuery)?;
-        let snapshot = json!({"kind":"schedule","triggerId":t.id(),"due":last,"title":format!("{} · {at}",t.id())});
-        enqueue(tx, &repo, &t, &format!("{}:{last}", t.id()), &snapshot)?;
+    if busy {
+        return Ok(());
     }
+    let at = Timestamp::from_second(last).map_err(|_| Error::InvalidQuery)?;
+    let Trigger::Schedule { zone, .. } = &t else {
+        return Err(Error::InvalidQuery);
+    };
+    let local = at.in_tz(zone).map_err(|_| Error::InvalidQuery)?;
+    let snapshot = json!({"kind":"schedule","triggerId":t.id(),"due":last,
+        "time":local.strftime("%H:%M %Z").to_string(),"title":format!("{} · {}",t.id(),local.strftime("%a %-d %b"))});
+    enqueue(tx, repo, &t, &format!("{}:{last}", t.id()), &snapshot)?;
     Ok(())
 }
 
@@ -120,8 +146,8 @@ pub(crate) async fn clock(db: Store) {
     while !crate::draining() {
         let run = || -> Result<()> {
             let mut conn = db.0.lock().unwrap();
-            let tx = conn.transaction()?;
-            tick(&tx, Timestamp::now().as_second())?;
+            let mut tx = conn.transaction()?;
+            tick(&mut tx, Timestamp::now().as_second())?;
             tx.commit()
         };
         if run().is_err() {
@@ -163,6 +189,28 @@ mod tests {
     }
 
     #[test]
+    fn one_broken_watch_cannot_starve_other_schedules() {
+        let db = Store::init(Connection::open_in_memory().unwrap()).unwrap();
+        let mut conn = db.0.lock().unwrap();
+        let mut tx = conn.transaction().unwrap();
+        tx.execute_batch(
+            "INSERT INTO projects VALUES('org/a'),('org/b');
+            INSERT INTO policies(repo,enabled) VALUES('org/a',1),('org/b',1);
+            INSERT INTO trigger_watch(repo,id,config,due) VALUES('org/a','broken','{',1);",
+        )
+        .unwrap();
+        sync(&tx, "org/b", &[nightly()]).unwrap();
+        tx.execute("UPDATE trigger_watch SET due=1", []).unwrap();
+        tick(&mut tx, at("2026-04-12T19:00Z")).unwrap();
+        let repo = |query| tx.query_row(query, [], |r| r.get::<_, String>(0)).unwrap();
+        assert_eq!(repo("SELECT repo FROM requests"), "org/b");
+        assert_eq!(
+            repo("SELECT repo FROM problems WHERE code='schedule-broken'"),
+            "org/a"
+        );
+    }
+
+    #[test]
     fn after_restart_only_the_latest_slot_runs_and_even_one_waiting_branch_skips_the_next() {
         let db = Store::init(Connection::open_in_memory().unwrap()).unwrap();
         let mut conn = db.0.lock().unwrap();
@@ -190,25 +238,25 @@ mod tests {
         drop(db);
         let reopened = Store::init(copy).unwrap();
         let mut conn = reopened.0.lock().unwrap();
-        let tx = conn.transaction().unwrap();
-        let count = || {
+        let mut tx = conn.transaction().unwrap();
+        let count = |tx: &Connection| {
             tx.query_row("SELECT count(*) FROM requests", [], |r| r.get::<_, i64>(0))
                 .unwrap()
         };
-        tick(&tx, at("2026-04-12T19:00Z")).unwrap();
-        assert_eq!(count(), 1);
+        tick(&mut tx, at("2026-04-12T19:00Z")).unwrap();
+        assert_eq!(count(&tx), 1);
         let source = super::super::source(&tx, 1).unwrap().unwrap();
         assert_eq!(source["due"], at("2026-04-12T00:30Z"));
-        tick(&tx, at("2026-04-13T00:30Z")).unwrap();
-        assert_eq!(count(), 1);
+        tick(&mut tx, at("2026-04-13T00:30Z")).unwrap();
+        assert_eq!(count(&tx), 1);
         tx.execute_batch("UPDATE request_work SET state='Started';
           INSERT INTO runs(repo,number,request,state) VALUES('org/a',-1,'left','Awaiting approval'),('org/a',-1,'right','Done');").unwrap();
-        tick(&tx, at("2026-04-14T01:00Z")).unwrap();
+        tick(&mut tx, at("2026-04-14T01:00Z")).unwrap();
         tx.execute("UPDATE runs SET state='Done'", []).unwrap();
-        tick(&tx, at("2026-04-14T02:00Z")).unwrap();
-        assert_eq!(count(), 1);
-        tick(&tx, at("2026-04-15T01:00Z")).unwrap();
-        assert_eq!(count(), 2);
+        tick(&mut tx, at("2026-04-14T02:00Z")).unwrap();
+        assert_eq!(count(&tx), 1);
+        tick(&mut tx, at("2026-04-15T01:00Z")).unwrap();
+        assert_eq!(count(&tx), 2);
         // Replacing a schedule retires pending work and starts forward.
         let mut replacement = t.clone();
         if let Trigger::Schedule { time, .. } = &mut replacement {

@@ -17,6 +17,30 @@ SELECT r.id AS run FROM runs r JOIN automatic a ON a.run=r.id JOIN policies p ON
 WHERE r.state IN ('Blocked','Interrupted') AND p.enabled AND p.version=a.version
   AND NOT EXISTS(SELECT 1 FROM parallel_branches WHERE fork=r.id);
 
+-- Keep the source on retired requests so they can never look like Slack.
+-- Only work that actually started owns its occurrence permanently.
+CREATE TRIGGER IF NOT EXISTS release_occurrence AFTER UPDATE OF state ON request_work
+WHEN NEW.state='Ended' AND NOT EXISTS(SELECT 1 FROM runs WHERE number<0 AND number=-NEW.request) BEGIN
+  UPDATE trigger_watch SET baseline=(
+    SELECT json_group_array(value) FROM json_each(baseline)
+    WHERE value<>(SELECT CAST(occurrence AS INTEGER) FROM request_sources WHERE request=NEW.request))
+  WHERE baseline IS NOT NULL AND (repo,id) IN
+    (SELECT repo,trigger_id FROM request_sources WHERE request=NEW.request AND kind='issue');
+  UPDATE request_sources SET occurrence='retired:'||NEW.request WHERE request=NEW.request;
+END;
+
+-- A stopped issue keeps its original identity. Only the current trigger
+-- can take it up, and no other branch may still be working on it.
+DROP VIEW IF EXISTS restartable_issues;
+CREATE VIEW restartable_issues AS
+SELECT s.request,s.repo,w.config,r.id AS run,r.state,r.updated FROM request_sources s
+JOIN request_work q USING(request) JOIN policies p USING(repo)
+JOIN trigger_watch w ON w.repo=s.repo AND w.id=s.trigger_id
+JOIN runs r ON r.id=(SELECT max(id) FROM runs WHERE repo=s.repo AND number=-s.request)
+WHERE s.kind='issue' AND w.due IS NULL AND p.enabled AND q.state IN ('Started','Ended','Blocked')
+  AND NOT EXISTS(SELECT 1 FROM runs WHERE repo=s.repo AND number=-s.request AND state NOT IN ('Superseded','Cancelled','Done','Skipped'))
+  AND NOT EXISTS(SELECT 1 FROM published WHERE repo=s.repo AND number=-s.request AND (tip IS NOT NULL OR remote IS NOT NULL OR open));
+
 -- `standing` marks a condition that ends by itself once its cause is gone. It
 -- cannot be dismissed, because work waits for it until then.
 DROP VIEW IF EXISTS open_problems;
@@ -69,6 +93,10 @@ FROM (
     AND NOT EXISTS(SELECT 1 FROM runs WHERE number<0 AND number=-q.id AND state NOT IN ('Superseded','Cancelled','Done','Skipped'))
     AND NOT EXISTS(SELECT 1 FROM published WHERE number=-q.id AND tip IS NOT NULL)
   UNION ALL
+  SELECT repo,'trigger-start-'||request,'Work on this issue stopped. Start again with the current issue text.',run,NULL,1,updated,0
+  FROM restartable_issues WHERE state IN ('Superseded','Cancelled')
+    AND NOT EXISTS(SELECT 1 FROM problems WHERE code='trigger-start-'||request)
+  UNION ALL
   SELECT repo,code,detail,NULL,NULL,hits,NULL,1 FROM problems WHERE run IS NULL AND code NOT GLOB 'slack-request-*'
 ) q) m;
 
@@ -91,7 +119,7 @@ CREATE TRIGGER IF NOT EXISTS problem_unmuted AFTER DELETE ON muted_steps BEGIN
   INSERT INTO events(run,topic) VALUES(NULL,'problems');
 END;
 CREATE TRIGGER IF NOT EXISTS problem_run_moved AFTER UPDATE OF state ON runs
-WHEN NEW.state<>OLD.state AND ('Interrupted' IN (NEW.state,OLD.state) OR (NEW.number<0 AND NEW.state='Superseded')) BEGIN
+WHEN NEW.state<>OLD.state AND ('Interrupted' IN (NEW.state,OLD.state) OR (NEW.number<0 AND NEW.state IN ('Superseded','Cancelled'))) BEGIN
   INSERT INTO events(run,topic) VALUES(NULL,'problems');
 END;
 CREATE TRIGGER IF NOT EXISTS problem_run_added AFTER INSERT ON runs
