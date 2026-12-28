@@ -391,6 +391,7 @@ function Workspace({
   useEffect(() => setCleared(undefined), [current?.id]);
   const followed = useRef(WORKSPACE);
   const [proposal, setProposal] = useState<AssistantPlan>();
+  const [assistantWorks, setAssistantWorks] = useState(false);
   const [compare, setCompare] = useState(false);
   const [origin, setOrigin] = useState<Origin>();
   // The place on that page, to continue there afterwards.
@@ -1433,10 +1434,19 @@ function Workspace({
             busy={busy}
             send={send}
             showComputers={() => go(10)}
+            assistant={
+              assistantRepo !== openProject.repo
+                ? undefined
+                : assistantWorks
+                  ? "working"
+                  : proposal
+                    ? "suggests"
+                    : undefined
+            }
             assist={(message) => {
               setAssistantTarget(openProject.repo);
               setDiscuss(true);
-              setAsking(message);
+              if (message) setAsking(message);
             }}
           />
         )}
@@ -1914,6 +1924,7 @@ function Workspace({
           show={() => setDiscuss(true)}
           asking={asking}
           asked={() => setAsking(undefined)}
+          works={setAssistantWorks}
           begins={projects.some(
             (p) => p.repo === assistantRepo && p.introducing,
           )}

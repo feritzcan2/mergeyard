@@ -2,6 +2,7 @@ import { feedVariables } from "./Feeds";
 import { useEffect, useState } from "react";
 import { Steps, useEntries } from "./Activity";
 import type { Snapshot } from "./app";
+import { Dots } from "./Dots";
 import { AgentSignIn } from "./AgentSignIn";
 import { isOnline, waysOf, type Computer } from "./Computers";
 import { Field } from "./Field";
@@ -11,6 +12,10 @@ import { SaveState, useSaving, type Send } from "./saving";
 import { hasSign, WaySign } from "./WaySign";
 
 type Project = Snapshot["projects"][number];
+/** Opens the conversation with Assistant, and sends it a message. */
+export type Assist = (message?: string) => void;
+/** What Assistant does for this project now. */
+export type AssistantState = "working" | "suggests";
 type Choice = { way: string; settings: Record<string, string> };
 export type Tried = {
   state: "running" | "passed" | "failed";
@@ -45,14 +50,15 @@ export function RunsIn({
   busy,
   send,
   assist,
+  assistant,
 }: {
   project: Project;
   snapshot: Snapshot;
   computer: Computer;
   busy: boolean;
   send: Send;
-  /** Sends Assistant a message and opens the conversation. */
-  assist: (message: string) => void;
+  assist: Assist;
+  assistant?: AssistantState;
 }) {
   const [saved, save] = useSaving(send);
   const [draft, setDraft] = useState<Choice>();
@@ -183,19 +189,38 @@ export function RunsIn({
               {way.fields.map((f) => f.name).join(", ")}. You approve the
               suggestion, and MergeYard tests it before any job uses it.
             </p>
-            <button
-              type="button"
-              className="primary"
-              disabled={busy || !online || !!way.problem || running}
-              onClick={() =>
-                assist(
-                  (ready ? "Check and improve" : "Set up") +
-                    ` how the jobs of this project run in “${way.title || way.name}” (${way.id}). Look at the project first and find out what its build and tests need. Then suggest all settings.`,
-                )
-              }
-            >
-              {ready ? "Let Assistant check it" : "Start with Assistant"}
-            </button>
+            {assistant ? (
+              <div className="wayState">
+                <p role="status">
+                  {assistant === "working" ? (
+                    <>
+                      Assistant is working <Dots />
+                    </>
+                  ) : (
+                    "Assistant has a suggestion for you."
+                  )}
+                </p>
+                <button type="button" onClick={() => assist()}>
+                  {assistant === "working"
+                    ? "Show conversation"
+                    : "Show suggestion"}
+                </button>
+              </div>
+            ) : (
+              <button
+                type="button"
+                className="primary"
+                disabled={busy || !online || !!way.problem || running}
+                onClick={() =>
+                  assist(
+                    (ready ? "Check and improve" : "Set up") +
+                      ` how the jobs of this project run in “${way.title || way.name}” (${way.id}). Look at the project first and find out what its build and tests need. Then suggest all settings.`,
+                  )
+                }
+              >
+                {ready ? "Let Assistant check it" : "Start with Assistant"}
+              </button>
+            )}
             {!online && (
               <p className="bad">
                 {computer.name} is offline. Start MergeYard there first.

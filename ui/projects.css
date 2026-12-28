@@ -280,6 +280,18 @@
   font-size: 13px;
   line-height: 1.55;
 }
+.settings .wayState {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 8px 14px;
+}
+.settings .wayState p {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  color: var(--text);
+}
 .settings .wayHelp p.bad {
   color: var(--warn);
 }

@@ -102,14 +102,25 @@ test("browser — a project's jobs move into containers on the page alone", asyn
   await shot("assistant");
   let asked;
   const chat = "**/api/v1/projects/org/ledger/assistant";
-  await page.route(chat, (route) => {
+  let answer;
+  await page.route(chat, async (route) => {
     if (route.request().method() !== "POST") return route.continue();
     asked = route.request().postDataJSON();
+    await new Promise((r) => (answer = r));
     return route.fulfill({ json: { reply: "It needs Node 22.", thread: "t" } });
   });
-  await page.getByRole("button", { name: "Start with Assistant" }).click();
+  const begin = page.getByRole("button", { name: "Start with Assistant" });
+  await begin.click();
+  // The page says so as well, and nobody can start it twice.
+  await page.getByText("Assistant is working").waitFor();
+  assert.equal(await begin.count(), 0);
+  await page.getByRole("button", { name: "Close assistant" }).click();
+  await shot("working");
+  await page.getByRole("button", { name: "Show conversation" }).click();
+  answer();
   const talk = page.getByRole("region", { name: "Assistant for org/ledger" });
   await talk.getByText("It needs Node 22.").waitFor();
+  await begin.waitFor();
   assert.match(
     asked.message,
     /^Set up how the jobs.*“Containers” \(container\)/,

@@ -6,7 +6,13 @@ import { Field, Settings } from "./Field";
 import { ProjectAccount, texts, useProjectChecks } from "./ProjectAccount";
 import { waitsFor } from "./attention";
 import { Feeds, feedsNeeding } from "./Feeds";
-import { choiceOf, RunsIn, Variables } from "./RunsIn";
+import {
+  choiceOf,
+  RunsIn,
+  Variables,
+  type Assist,
+  type AssistantState,
+} from "./RunsIn";
 import { SaveState, useSaving, type Send } from "./saving";
 import { Tabs } from "./Tabs";
 import "./projects.css";
@@ -284,13 +290,15 @@ export function ProjectRuntime({
   send,
   showComputers,
   assist,
+  assistant,
 }: {
   project: Project;
   snapshot: Snapshot;
   busy: boolean;
   send: Send;
   showComputers: () => void;
-  assist: (message: string) => void;
+  assist: Assist;
+  assistant?: AssistantState;
 }) {
   const computers = snapshot.computers ?? [];
   const at = place(snapshot, p);
@@ -336,6 +344,7 @@ export function ProjectRuntime({
             busy={busy}
             send={send}
             assist={assist}
+            assistant={assistant}
           />
         )}
         <button onClick={showComputers}>

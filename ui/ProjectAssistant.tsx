@@ -1,6 +1,7 @@
 import type { Run } from "./app";
 import { RepairState, RepairTalk, type Provide } from "./RepairTalk";
 import { Steps, useEntries } from "./Activity";
+import { Dots } from "./Dots";
 import { failedTest, type Tried } from "./RunsIn";
 import { Markdown } from "./Markdown";
 import {
@@ -256,15 +257,6 @@ function PlanSummary({
   );
 }
 
-/** Moves while Assistant works. */
-const Dots = () => (
-  <i className="paDots" aria-hidden="true">
-    <b />
-    <b />
-    <b />
-  </i>
-);
-
 function AssistantIcon() {
   return (
     <svg
@@ -319,6 +311,7 @@ export function ProjectAssistant({
   show,
   asking,
   asked,
+  works,
   close,
   apply,
   content,
@@ -384,6 +377,8 @@ export function ProjectAssistant({
   asking?: string;
   /** It was sent, or it is in the field. */
   asked: () => void;
+  /** Whether it works now, for the other pages. */
+  works: (now: boolean) => void;
   close: () => void;
   apply: (
     plan: Preview,
@@ -466,6 +461,10 @@ export function ProjectAssistant({
   const message = useRef("");
   const hidden = !open && !docked;
   const atWork = pending || repairs.some((r) => r.repairing);
+  useEffect(() => {
+    works(atWork);
+    return () => works(false);
+  }, [atWork, works]);
   const asks = repairs.filter((r) => r.ask);
   // A question that arrives now opens the conversation, once. Whoever writes
   // something elsewhere is not interrupted.

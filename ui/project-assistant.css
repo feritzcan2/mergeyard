@@ -617,50 +617,14 @@ aside nav .draftDot {
   align-items: center;
   gap: 8px;
 }
-.assistant .paDots {
-  flex: none;
-  width: auto;
-  height: auto;
-  background: none;
-  display: flex;
-  gap: 3px;
-}
-.assistant .paDots b {
-  flex: none;
-  width: 5px;
-  height: 5px;
-  border-radius: 50%;
-  background: var(--accent);
-}
 @media (prefers-reduced-motion: no-preference) {
   .assistant .paToggle.paAtWork {
     animation: paWorks 1.8s ease-in-out infinite;
-  }
-  .assistant .paDots b {
-    animation: paDot 1.2s ease-in-out infinite;
-  }
-  .assistant .paDots b:nth-child(2) {
-    animation-delay: 0.15s;
-  }
-  .assistant .paDots b:nth-child(3) {
-    animation-delay: 0.3s;
   }
 }
 @keyframes paWorks {
   50% {
     box-shadow: 0 0 12px color-mix(in srgb, var(--accent) 55%, transparent);
-  }
-}
-@keyframes paDot {
-  0%,
-  60%,
-  100% {
-    opacity: 0.45;
-    transform: none;
-  }
-  30% {
-    opacity: 1;
-    transform: translateY(-4px);
   }
 }
 

@@ -1,0 +1,38 @@
+i.paDots {
+  flex: none;
+  width: auto;
+  height: auto;
+  background: none;
+  display: flex;
+  gap: 3px;
+}
+i.paDots b {
+  flex: none;
+  width: 5px;
+  height: 5px;
+  border-radius: 50%;
+  background: var(--accent);
+}
+@media (prefers-reduced-motion: no-preference) {
+  i.paDots b {
+    animation: paDot 1.2s ease-in-out infinite;
+  }
+  i.paDots b:nth-child(2) {
+    animation-delay: 0.15s;
+  }
+  i.paDots b:nth-child(3) {
+    animation-delay: 0.3s;
+  }
+}
+@keyframes paDot {
+  0%,
+  60%,
+  100% {
+    opacity: 0.45;
+    transform: none;
+  }
+  30% {
+    opacity: 1;
+    transform: translateY(-4px);
+  }
+}
