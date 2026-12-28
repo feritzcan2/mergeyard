@@ -26,7 +26,7 @@ export type Tried = {
   suggested?: object;
   /** What Assistant could do on the computer about a failed test. */
   remedy?: string;
-  agents?: { id: AgentProvider; signedOut: boolean }[];
+  agents?: { id: AgentProvider; signedOut: boolean; signedIn?: boolean }[];
 };
 
 export const triedOf = (p?: Project): Tried | undefined =>

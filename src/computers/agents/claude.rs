@@ -141,20 +141,21 @@ fn total(result: &Value) -> u64 {
         })
         .sum()
 }
-/// Whether Claude Code says that nobody is signed in. An API key, a token or a
+/// Whether Claude Code says that somebody is signed in. An API key, a token or a
 /// cloud provider counts as a sign-in. An earlier version does not know the
 /// question and refuses `--json`, instead of taking the words as a prompt.
-pub(super) async fn no_sign_in(mut run: Command) -> bool {
+/// Then there is no answer.
+pub(super) async fn has_sign_in(mut run: Command) -> Option<bool> {
     run.args(["auth", "status", "--json"])
         .env("DISABLE_AUTOUPDATER", "1")
         .stdin(Stdio::null())
         .kill_on_drop(true);
     let answer = tokio::time::timeout(Duration::from_secs(20), run.output()).await;
     // It ends with an error status when nobody is signed in.
-    matches!(answer, Ok(Ok(out)) if says_no(&out.stdout))
+    logged_in(&answer.ok()?.ok()?.stdout)
 }
-fn says_no(answer: &[u8]) -> bool {
-    serde_json::from_slice::<Value>(answer).is_ok_and(|v| v["loggedIn"] == false)
+fn logged_in(answer: &[u8]) -> Option<bool> {
+    serde_json::from_slice::<Value>(answer).ok()?["loggedIn"].as_bool()
 }
 /// It prints the address of a page and waits for the code that the page shows.
 pub(super) async fn sign_in(
@@ -415,10 +416,12 @@ mod tests {
     }
 
     #[test]
-    fn only_a_clear_answer_counts_as_signed_out() {
-        assert!(says_no(br#"{"loggedIn":false,"authMethod":"none"}"#));
-        for other in [&br#"{"loggedIn":true}"#[..], b"{}", b"", b"error: unknown"] {
-            assert!(!says_no(other));
+    fn only_a_clear_answer_says_whether_somebody_is_signed_in() {
+        let out = br#"{"loggedIn":false,"authMethod":"none"}"#;
+        assert_eq!(logged_in(out), Some(false));
+        assert_eq!(logged_in(br#"{"loggedIn":true}"#), Some(true));
+        for other in [&b"{}"[..], b"", b"error: unknown"] {
+            assert_eq!(logged_in(other), None);
         }
     }
     #[test]

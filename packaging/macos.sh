@@ -3,7 +3,7 @@ set -euo pipefail
 export CARGO_TARGET_DIR="$PWD/target"
 profile=${1:-debug}
 version=$(awk -F '"' '/^version = /{print $2; exit}' Cargo.toml)
-export MERGEYARD_BUILD="$version-$(git rev-parse --short HEAD)-$(date -u +%Y%m%d%H%M%S)"
+export MERGEYARD_BUILD=${MERGEYARD_BUILD:-"$version-$(git rev-parse --short HEAD)-$(date -u +%Y%m%d%H%M%S)"}
 [[ $(uname -m) == arm64 ]] || exit 2
 flags=()
 if [[ $profile == release ]]; then flags+=(--release); elif [[ $profile != debug ]]; then exit 2; fi
@@ -42,13 +42,18 @@ cat > "$dir/Info.plist" <<PLIST
 <key>CFBundlePackageType</key><string>APPL</string>
 <key>CFBundleVersion</key><string>$(date -u +%Y%m%d%H%M%S)</string>
 <key>CFBundleShortVersionString</key><string>$version</string>
+<key>MergeYardBuild</key><string>$MERGEYARD_BUILD</string>
+<key>MergeYardRelease</key><$([[ $profile == release ]] && echo true || echo false)/>
 <key>LSMinimumSystemVersion</key><string>13.0</string>
 <key>NSHighResolutionCapable</key><true/>
 </dict></plist>
 PLIST
 identity=${MERGEYARD_SIGN_IDENTITY:--}
-codesign --force --options runtime --sign "$identity" "$dir/MacOS/mergeyard-engine"
-codesign --force --options runtime --sign "$identity" "$stage/MergeYard.app"
+sign=(codesign --force --options runtime --sign "$identity")
+# Apple only accepts signatures with a trusted time.
+if [[ $identity == 'Developer ID'* ]]; then sign+=(--timestamp); fi
+"${sign[@]}" "$dir/MacOS/mergeyard-engine"
+"${sign[@]}" "$stage/MergeYard.app"
 codesign --verify --deep --strict "$stage/MergeYard.app"
 if [[ -e "$app" ]]; then mv "$app" "$stage/previous.app"; fi
 mv "$stage/MergeYard.app" "$app"

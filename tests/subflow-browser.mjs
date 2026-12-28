@@ -50,7 +50,12 @@ test("Subflow review · inspecting the map never submits an approval", async (t)
           id: "security",
           name: "Security",
           type: "read",
-          instructions: "Check security.",
+          instructions:
+            "Check security.\n\n" +
+            Array.from(
+              { length: 30 },
+              (_, i) => `Inspect security concern ${i + 1}.`,
+            ).join("\n\n"),
         },
         {
           id: "speed",
@@ -75,6 +80,7 @@ test("Subflow review · inspecting the map never submits an approval", async (t)
   t.after(() => browser.close());
   const page = await browser.newPage({
     viewport: { width: 1240, height: 875 },
+    hasTouch: true,
   });
   page.setDefaultTimeout(7500);
   const [cookie, value] = api.cookie.split("=");
@@ -127,8 +133,34 @@ test("Subflow review · inspecting the map never submits an approval", async (t)
   const detail = plan.getByRole("group", { name: "Subflow step details" });
   await detail.getByText(/Test agent v1/).waitFor();
   await detail.getByText("Join at Compare").waitFor();
+  assert.ok(
+    await detail.getByText("2. Security", { exact: true }).evaluate((el) => {
+      const box = el.getBoundingClientRect();
+      return el.contains(
+        document.elementFromPoint(
+          box.x + box.width / 2,
+          box.y + box.height / 2,
+        ),
+      );
+    }),
+    "A long subflow step must open at its heading",
+  );
   await page.screenshot({ path: "target/subflow-review.png" });
   await page.setViewportSize({ width: 390, height: 785 });
+  await map.getByRole("button", { name: "Step 3: Performance" }).tap();
+  await map.getByRole("button", { name: "Step 2: Security" }).tap();
+  assert.ok(
+    await detail.getByText("2. Security", { exact: true }).evaluate((el) => {
+      const box = el.getBoundingClientRect();
+      return el.contains(
+        document.elementFromPoint(
+          box.x + box.width / 2,
+          box.y + box.height / 2,
+        ),
+      );
+    }),
+    "A long subflow step must open at its heading on mobile",
+  );
   await map.getByRole("button", { name: "Go to Decision" }).press("Enter");
   await detail.getByText("Approve release?").waitFor();
   assert.ok(

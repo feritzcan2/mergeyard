@@ -8,6 +8,7 @@ import { once } from "node:events";
 import { mkdir, mkdtemp, readFile, rename, rm } from "node:fs/promises";
 import { join, resolve } from "node:path";
 import { test } from "node:test";
+import { computer } from "./computer-fixture.mjs";
 import { setTimeout as delay } from "node:timers/promises";
 
 const output = (command, ...args) =>
@@ -54,8 +55,10 @@ test(
         "Requires a debug fixture build",
       );
     }
-    const home = await mkdtemp("/private/tmp/my-");
-    const data = join(home, "Library/Application Support/MergeYard");
+    const root = resolve(process.env.MERGEYARD_TEST_DIR || "/tmp/my-tests");
+    await mkdir(root, { recursive: true });
+    const home = await mkdtemp(join(root, "m-"));
+    const data = join(home, "d");
     const database = join(data, "mergeyard.db");
     const app = join(home, "MergeYard.app");
     await mkdir(join(home, "tmp"), { mode: 0o700 });
@@ -87,8 +90,16 @@ test(
             ? [{ filename: "src/example.ts", patch: "+1" }]
             : {
                 title: "Local upgrade probe",
-                head: { sha: "abc" },
-                base: { sha: "def" },
+                head: {
+                  sha: "a".repeat(40),
+                  ref: "feature",
+                  repo: { full_name: "example/upgrade" },
+                },
+                base: {
+                  sha: "b".repeat(40),
+                  ref: "main",
+                  repo: { full_name: "example/upgrade" },
+                },
                 changed_files: 1,
               },
         ),
@@ -127,7 +138,8 @@ test(
         );
         return (
           command.startsWith(data + "/runtime/") &&
-          command.endsWith("/MacOS/mergeyard-engine serve")
+          (command.endsWith("/MacOS/mergeyard-engine serve") ||
+            command.endsWith("/runtime/current serve"))
         );
       } catch {
         return false;
@@ -176,6 +188,7 @@ test(
       CFFIXED_USER_HOME: home,
       TMPDIR: join(home, "tmp"),
       MERGEYARD_HOME: data,
+      MERGEYARD_LOCAL: "0",
       MERGEYARD_FIXTURE_URL: "http://127.0.0.1:" + fixture.address().port,
       MERGEYARD_GITHUB_TOKEN: "local-fixture",
     };
@@ -189,15 +202,13 @@ test(
       if (!owned(engine)) {
         engine = await until("own engine process", () => {
           try {
-            const pid = Number(
-              output(
-                "/usr/bin/pgrep",
-                "-P",
-                String(win.pid),
-                "-x",
-                "mergeyard-engine",
-              ),
-            );
+            const line = output("/bin/ps", "-axo", "pid=,command=")
+              .split("\n")
+              .find(
+                (line) =>
+                  line.includes(data + "/runtime/") && line.endsWith(" serve"),
+              );
+            const pid = Number(line?.trim().split(/\s+/)[0]);
             if (owned(pid)) return pid;
           } catch {}
         });
@@ -227,6 +238,7 @@ test(
     const login = await post("pair", { code: first.code });
     assert.equal(login.status, 200);
     const cookie = login.headers.get("set-cookie").split(";")[0];
+    await computer(t, { origin, options: { env } });
     const trial = {
       repo: "example/upgrade",
       number: 3,

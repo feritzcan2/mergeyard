@@ -1,4 +1,4 @@
-import { useEffect, useRef, useState } from "react";
+import { useEffect, useRef, useState, type ReactNode } from "react";
 import {
   agentProviders,
   defaultAgent,
@@ -24,10 +24,12 @@ type Choice = {
   inherit?: DefaultAgent;
   /** Where the work can run, to say where the program is missing. */
   computers?: Computer[];
+  /** Says more about the chosen program than where it is missing. */
+  account?: (provider: AgentProvider) => ReactNode;
 };
 /** The program with its model and reasoning. The fields are named `provider`,
  * `model` and `effort` in their form. */
-export function ModelFields({ saved, inherit, computers }: Choice) {
+export function ModelFields({ saved, inherit, computers, account }: Choice) {
   const [provider, setProvider] = useState<AgentProvider>(
     providerOf(saved ?? inherit),
   );
@@ -50,7 +52,11 @@ export function ModelFields({ saved, inherit, computers }: Choice) {
           ))}
         </select>
       </label>
-      <AgentMissing provider={provider} computers={computers} />
+      {account ? (
+        account(provider)
+      ) : (
+        <AgentMissing provider={provider} computers={computers} />
+      )}
       <ProviderFields
         // A computer can tell its models while the form is open.
         key={provider + offered.map((m) => m.id)}
@@ -156,10 +162,11 @@ export function readModel(form: HTMLFormElement): DefaultAgent {
 export function DefaultAgentFields({
   saved,
   computers,
+  account,
 }: Omit<Choice, "inherit">) {
   return (
     <>
-      <ModelFields saved={saved} computers={computers} />
+      <ModelFields saved={saved} computers={computers} account={account} />
       <small>
         Assistant and Slack use this in every project, and so do agents that run
         with the same program. An agent can still have its own choice under

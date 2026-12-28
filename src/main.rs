@@ -230,6 +230,12 @@ async fn command() -> std::io::Result<()> {
         return computers::run_inside().await;
     }
     match args.as_slice() {
+        #[cfg(target_os = "macos")]
+        [cmd] if cmd == "mac-start" => return update::mac::start(),
+        #[cfg(target_os = "macos")]
+        [cmd, bundle] if cmd == "mac-register" => {
+            return update::mac::register(std::path::Path::new(bundle));
+        }
         [cmd] if cmd == "open" => return service::open(),
         [cmd] if cmd == "version" => {
             println!("{}", platform::BUILD);
@@ -520,7 +526,13 @@ where
         .with_graceful_shutdown(workers.monitor())
         .await?;
     if update::finish(&last) {
+        #[cfg(target_os = "macos")]
+        {
+            drop(_lock);
+            return Err(update::mac::restart());
+        }
         // The lock ends with the process, after everything is on the disk.
+        #[cfg(not(target_os = "macos"))]
         std::process::exit(update::RESTART.into());
     }
     Ok(())

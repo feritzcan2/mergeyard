@@ -36,3 +36,23 @@
 .signIn .signInNote {
   color: var(--muted);
 }
+/* Whether it is signed in, below the choice of the program */
+form p.agentAccount[role="status"] {
+  margin: 0;
+  font-size: 13px;
+  color: var(--muted);
+  overflow-wrap: anywhere;
+}
+form p.agentAccount[role="status"].warn {
+  color: var(--warn);
+}
+form p.agentAccount[role="status"].ok::before {
+  content: "";
+  display: inline-block;
+  width: 6px;
+  height: 6px;
+  margin-right: 6px;
+  border-radius: 50%;
+  background: var(--ok);
+  vertical-align: 2px;
+}

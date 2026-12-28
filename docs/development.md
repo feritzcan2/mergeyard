@@ -40,11 +40,17 @@ export MERGEYARD_NEXT_APP=/path/to/new/MergeYard.app
 node --test tests/mac-update.mjs
 ```
 
+`node --test tests/mac-auto-update.mjs` uses those same two debug bundles to make a real DMG and serve it from a local release server. Use distinct build names, for example `MERGEYARD_BUILD=0.1.0-old-20261228000000` and `MERGEYARD_BUILD=0.1.0-next-20261228000100`, when running `packaging/macos.sh`. Keep the first app before building the second. Both bundles must contain the automatic updater from this checkout.
+
+Both Mac update tests use `MERGEYARD_TEST_DIR` for temporary apps, images and homes, defaulting to `/tmp/my-tests`. Choose a short absolute path on a disk with room for several bundles; Unix sockets limit the path length. The tests remove their homes and images afterward. Remove your two fixture bundles when finished.
+
+The debug-only `MERGEYARD_TEST_UPDATE=1` enables updates for these fixtures, shortens polling/startup time, and permits a loopback HTTP manifest package URL. It also keeps the fixture WebView active behind other windows on macOS 14+. Set `MERGEYARD_TEST_SCENARIO=open` to run just the open-window case. The suite covers running work, open and closed windows, a newer window with an older engine, conflicting runtimes, startup crash/hang, loss of the keeper, missing manifests, wrong digests and manual replacement after a read-only app folder. It uses the connected-computer fixture, not a signed-in coding agent.
+
 ## Packages
 
 Packages are written to `target/release`, or to `release` in `CARGO_TARGET_DIR`.
 
-`bash packaging/dmg.sh` builds the Mac app on an Apple Silicon Mac with the Xcode tools. Without a certificate the signature is only good for this Mac. Set `MERGEYARD_SIGN_IDENTITY="Apple Development"` to use yours. Public distribution still needs Developer ID signing and notarization.
+`bash packaging/dmg.sh` builds the Mac app on an Apple Silicon Mac with the Xcode tools. Without a certificate it uses an ad hoc signature, which does not establish a publisher identity. Set `MERGEYARD_SIGN_IDENTITY="Apple Development"` to use yours. For an app that opens on every Mac, set it to `"Developer ID Application"` and set `MERGEYARD_NOTARY_PROFILE` to the name under which `xcrun notarytool store-credentials` has saved your Apple sign-in. Apple then checks the app and the image, which takes some minutes.
 
 `bash packaging/linux.sh x86_64` and `bash packaging/linux.sh aarch64` build the Linux archives from the current checkout. On a Mac this needs Zig and `cargo install --locked cargo-zigbuild --root target/linux-tools`. On Linux it needs a C compiler and works for the machine's own processor. Where the program would need a newer glibc than 2.35, as on Debian 13, it also needs Zig and `cargo-zigbuild`.
 
@@ -58,8 +64,20 @@ Packages are written to `target/release`, or to `release` in `CARGO_TARGET_DIR`.
 
 The workflow runs on a self-hosted runner with the label `mergeyard-linux`. The runner needs Rust stable with `rustfmt` and `clippy`, a C compiler, Zig, `cargo-zigbuild`, `gh` and `sqlite3`. The repository is public, so pull requests from outside have to wait for approval before they run there.
 
-`.github/workflows/mac.yml` then adds `MergeYard.dmg` to that release. It runs on an Apple Silicon Mac with the label `mergeyard-mac`, which needs the Xcode tools, Rust stable with the target `aarch64-unknown-linux-gnu`, Zig, `cargo-zigbuild` and `gh`. While that Mac is off, the release stays without the app, and GitHub waits up to a day for it. **Run workflow** builds the app without a release. GitHub takes this workflow from the default branch.
+`.github/workflows/mac.yml` then adds `MergeYard.dmg` to that release. It runs on an Apple Silicon Mac with the label `mergeyard-mac`, which needs the Xcode tools, Rust stable with the target `aarch64-unknown-linux-gnu`, Zig, `cargo-zigbuild` and `gh`. Its keychain holds a Developer ID Application certificate and a `notarytool` profile named `mergeyard`. While that Mac is off, the release stays without the app, and GitHub waits up to a day for it. **Run workflow** builds the app without a release. GitHub takes this workflow from the default branch.
 
 ## How the Mac app updates
 
 Each build of the Mac app keeps its engine under `~/Library/Application Support/MergeYard/runtime`, so an older build can continue with its files while jobs finish. The Linux installer does the same under `~/.local/lib/mergeyard`.
+
+Installed release apps automatically check every five minutes. Turn this off with **MergeYard → Automatically Install Updates**. Development builds and standalone engines do not enable updates. Linux remains opt-in. Whoever can publish an accepted release can execute programs on the Mac. A signed installation accepts only valid Apple signatures from the same Team ID, checked before any downloaded program runs. An ad hoc installation may upgrade to an ad hoc or signed app; after a signed app is installed, updates cannot go back to ad hoc or another team.
+
+The Mac workflow uploads the DMG and its checksum before publishing `MergeYard.mac.json`, which names the exact build, architecture, digest and a release-specific package URL. A release without that manifest is quietly ignored. Linux's `SHA256SUMS` is unchanged.
+
+The engine waits for running work and five quiet minutes, rehearses the new database on a copy, saves the current database, and changes `runtime/current`. The old engine then becomes the keeper, which starts and watches the candidate. Before acceptance, failure restores the earlier engine and database. A keeper failure stops an uncommitted candidate; opening the app recovers the journal. After a power loss, recovery happens when the user next opens the app. No login item or launchd job is installed. Once the new engine accepts work, its data is never rolled back automatically.
+
+Only afterward does it try once to replace the native app with an atomic bundle exchange. A failed replacement leaves the updated engine running and shows manual installation instructions. Opening a manually replaced app at the engine's build or newer clears that notice. The open window stays open, including its drafts; the next launch uses the new window. When a newer window opens while an earlier engine still runs, its title says so and how to change to the new one at once. A matching runtime prepared by that window can be adopted by the updater.
+
+The exchanged older bundle stays beside the app under `.mergeyard-<build>.app` while a process runs from it. At engine startup and update checks, unused bundles with those exact reserved names are removed. A successful app replacement also releases the runtime's full bundle copy once nothing runs from it; the separate runtime engine remains available for recovery.
+
+macOS may deny app replacement or request App Management, Keychain or other permissions when code changes. A successfully started staged window does not prove permission continuity or notarization. The updater never removes quarantine attributes or changes macOS privacy settings. Release packaging supports Developer ID signing and notarization; local ad hoc tests do not establish how a signed release behaves on a clean account.

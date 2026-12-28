@@ -203,7 +203,7 @@ test("a project's way and its values go along with each job", async (t) => {
   assert.deepEqual(result, {
     state: "passed",
     detail: "Box 1 with [redacted]",
-    agents: [{ id: "codex", signedOut: true }],
+    agents: [{ id: "codex", signedOut: true, signedIn: false }],
   });
   const project = await it.project();
   assert.deepEqual(JSON.parse(project.choice), {

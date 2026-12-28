@@ -857,7 +857,7 @@ fn begin_then(
     Ok(())
 }
 fn shorter(agent: &agents::Installed) -> Value {
-    json!({"id":agent.id,"signedOut":agent.signed_out})
+    json!({"id":agent.id,"signedOut":agent.signed_out,"signedIn":agent.signed_in})
 }
 fn record(store: &Store, repo: &str, tried: Value) {
     let db = store.0.lock().unwrap();

@@ -346,6 +346,10 @@ export function SavedSteps({
   send: AgentProps["send"];
 }) {
   const [edit, set] = useState<Profile>();
+  const form = useRef<HTMLFormElement>(null);
+  useEffect(() => {
+    form.current?.scrollIntoView({ block: "start", inline: "nearest" });
+  }, [edit]);
   const source: Step | undefined = edit ? JSON.parse(edit.body) : undefined;
   // Version 0 is a new step, filled from a built-in template.
   const start = (name: string) =>
@@ -371,6 +375,7 @@ export function SavedSteps({
       {source && edit && (
         <form
           key={edit.version ? undefined : edit.name}
+          ref={form}
           className="agentEdit"
           onSubmit={(e) => {
             e.preventDefault();

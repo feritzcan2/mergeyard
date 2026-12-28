@@ -65,6 +65,10 @@ pub struct Installed {
     /// because a project can bring a sign-in of its own.
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub signed_out: bool,
+    /// The program itself says that somebody is signed in. Where it says
+    /// neither, nobody knows.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub signed_in: bool,
     /// Empty where the program does not list them.
     #[serde(default)]
     pub models: Vec<Model>,
@@ -82,15 +86,16 @@ pub struct Model {
 /// Asks the program about its sign-in and its models. That uses no model.
 /// `run` is the program without arguments.
 pub(super) async fn look(agent: &str, version: String, run: Command) -> Installed {
-    let (signed_out, models) = match agent {
-        claude::ID => (claude::no_sign_in(run).await, Vec::new()),
+    let (signed_in, models) = match agent {
+        claude::ID => (claude::has_sign_in(run).await, Vec::new()),
         codex::ID => codex::look(run).await,
         _ => Default::default(),
     };
     Installed {
         id: agent.into(),
         version,
-        signed_out,
+        signed_out: signed_in == Some(false),
+        signed_in: signed_in == Some(true),
         models,
     }
 }

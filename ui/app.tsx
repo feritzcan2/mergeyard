@@ -513,6 +513,8 @@ function Workspace({
       setFocus((last) => (last?.seen && "step" in last ? undefined : last));
   }, [page]);
   function pickStep(version: number, step?: Step, trigger?: string) {
+    // The conversation would cover the details below the map on a narrow screen.
+    if (step && matchMedia("(max-width: 900px)").matches) setDiscuss(false);
     setFocus((last) =>
       step
         ? {
@@ -1173,7 +1175,7 @@ function Workspace({
       {admin && modal}
       {alone ? (
         <div className="aloneTop">
-          <div className="aloneBar">
+          <div className={"aloneBar" + (workflowProject ? "" : " setupBar")}>
             <Brand />
             {!workflowProject && (
               <button
@@ -1192,12 +1194,7 @@ function Workspace({
         <Sidebar
           pages={titles}
           shows={(n) =>
-            !admin
-              ? n < 2
-              : n === 10
-                ? // Runtime leads to a single one.
-                  snapshot.computers?.length !== 1 || !projects.length
-                : ![6, 12].includes(n) || !!projects.length
+            !admin ? n < 2 : ![6, 12].includes(n) || !!projects.length
           }
           page={page}
           go={go}

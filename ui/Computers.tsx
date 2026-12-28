@@ -88,6 +88,8 @@ type Reported = {
   id: AgentProvider;
   /** The program says that nobody is signed in. */
   signedOut?: boolean;
+  /** The program says that somebody is. Earlier programs say neither. */
+  signedIn?: boolean;
   models?: OfferedModel[];
 };
 const reported = (c: Computer): Reported[] | undefined =>
@@ -97,6 +99,12 @@ export const agentsOf = (c: Computer) =>
   ownAgents(c)
     ? (Object.keys(agentProviders) as AgentProvider[])
     : reported(c)?.map((a) => a.id);
+/** What a computer says about an agent of its own. It is null where the agent is
+ * missing, and undefined where the computer does not say. */
+export function agentAt(c: Computer, provider: AgentProvider) {
+  const all = reported(c);
+  return all && (all.find((a) => a.id === provider) ?? null);
+}
 export const signedOut = (c: Computer, provider: AgentProvider) =>
   !!reported(c)?.some((a) => a.id === provider && a.signedOut);
 /** The models that a program offers on any of the computers. */

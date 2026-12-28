@@ -14,17 +14,22 @@ use crate::{maintenance, platform, platform::BUILD, service, store::Store};
 use axum::{extract::State, http::StatusCode};
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
+#[cfg(not(target_os = "macos"))]
+use std::os::unix::fs::PermissionsExt;
 use std::{
     env,
     fs::{self, File},
     io::{self, Write},
-    os::unix::fs::{DirBuilderExt, OpenOptionsExt, PermissionsExt, symlink},
+    os::unix::fs::{DirBuilderExt, OpenOptionsExt, symlink},
     path::{Path, PathBuf},
     process::Stdio,
     sync::Mutex,
     time::{Duration, Instant},
 };
 use tokio::{io::AsyncWriteExt, process::Command, time::sleep};
+
+#[cfg(target_os = "macos")]
+pub mod mac;
 
 const UNITS: [&str; 2] = [service::SERVER, service::COMPUTER];
 const RELEASES: &str = "https://github.com/feritzcan2/mergeyard/releases/latest/download";
@@ -34,6 +39,7 @@ const QUIET: Duration = Duration::from_secs(5 * 60);
 /// Long enough to convert a large database. Then it counts as failed.
 const START: Duration = Duration::from_secs(15 * 60);
 /// Tells systemd to start the service again. The unit names it as well.
+#[cfg(not(target_os = "macos"))]
 pub const RESTART: u8 = 75;
 
 /// The switch is prepared.
@@ -61,6 +67,9 @@ struct Release {
 impl Release {
     /// It also changes the services themselves, which only the installer does.
     fn manual(&self) -> bool {
+        if cfg!(target_os = "macos") {
+            return false;
+        }
         self.units != UNITS.map(|unit| service::unit(unit).map(|file| digest(&file)))
     }
 }
@@ -144,7 +153,12 @@ pub fn stop() {
 }
 /// What the page shows.
 pub fn status() -> Option<Value> {
-    let found = FOUND.lock().unwrap().clone()?;
+    let found = FOUND.lock().unwrap().clone();
+    #[cfg(target_os = "macos")]
+    if found.is_none() {
+        return mac::notice();
+    }
+    let found = found?;
     let state = if BROKEN.lock().unwrap().as_ref() == Some(&found.build) {
         "failed"
     } else if found.manual() {
@@ -201,12 +215,24 @@ impl Paths {
         Ok(Self {
             state: platform::home().join("update"),
             database: platform::home().join("mergeyard.db"),
-            builds: home.join(".local/lib/mergeyard"),
-            link: home.join(".local/bin/mergeyard"),
+            builds: if cfg!(target_os = "macos") {
+                platform::home().join("runtime")
+            } else {
+                home.join(".local/lib/mergeyard")
+            },
+            link: if cfg!(target_os = "macos") {
+                platform::home().join("runtime/current")
+            } else {
+                home.join(".local/bin/mergeyard")
+            },
         })
     }
     fn program(&self, build: &str) -> PathBuf {
-        self.builds.join(build).join("mergeyard")
+        self.builds.join(build).join(if cfg!(target_os = "macos") {
+            "MacOS/mergeyard-engine"
+        } else {
+            "mergeyard"
+        })
     }
     /// The program that watches over the start of a new one.
     fn keeper(&self) -> PathBuf {
@@ -256,7 +282,13 @@ impl Paths {
     }
     /// Earlier programs that nothing runs any more.
     fn prune(&self, keep: &str) {
+        #[cfg(target_os = "macos")]
+        let Some(running) = mac::running() else {
+            return;
+        };
+        #[cfg(not(target_os = "macos"))]
         let running = fs::read_dir("/proc").into_iter().flatten().flatten();
+        #[cfg(not(target_os = "macos"))]
         let running: Vec<_> = running
             .filter_map(|p| fs::read_link(p.path().join("exe")).ok())
             .collect();
@@ -270,10 +302,19 @@ impl Paths {
         }
         for folder in fs::read_dir(&self.builds).into_iter().flatten().flatten() {
             let name = folder.file_name();
-            let program = folder.path().join("mergeyard");
+            let program = self.program(&name.to_string_lossy());
+            #[cfg(target_os = "macos")]
+            let program = fs::canonicalize(&program).unwrap_or(program);
             if name != keep && name != BUILD && program.is_file() && !running.contains(&program) {
-                let _ = fs::remove_file(program);
-                let _ = fs::remove_dir(folder.path());
+                #[cfg(target_os = "macos")]
+                {
+                    let _ = fs::remove_dir_all(folder.path());
+                }
+                #[cfg(not(target_os = "macos"))]
+                {
+                    let _ = fs::remove_file(program);
+                    let _ = fs::remove_dir(folder.path());
+                }
             }
         }
     }
@@ -409,14 +450,22 @@ pub fn rehearse() -> io::Result<()> {
 pub fn check_start() -> io::Result<()> {
     let paths = Paths::new()?;
     let Some((state, switch)) = paths.pending()? else {
+        #[cfg(target_os = "macos")]
+        if env::var_os("MERGEYARD_UPDATE_ATTEMPT").is_some() {
+            return Err(io::Error::other("This update attempt has already ended."));
+        }
         return Ok(());
     };
     let ready = paths.keeper().is_file() && paths.database.try_exists()?;
     if state != STARTED || switch.to != BUILD || !ready {
-        return Err(io::Error::other(
-            "An update has not ended. Start MergeYard with its service: systemctl --user start mergeyard",
-        ));
+        #[cfg(target_os = "macos")]
+        let message = "An update has not ended. Reopen the MergeYard app to recover.";
+        #[cfg(not(target_os = "macos"))]
+        let message = "An update has not ended. Start MergeYard with its service: systemctl --user start mergeyard";
+        return Err(io::Error::other(message));
     }
+    #[cfg(target_os = "macos")]
+    mac::guard_start()?;
     std::thread::spawn(move || {
         std::thread::sleep(START);
         if !matches!(paths.record(STARTED), Ok(None)) {
@@ -435,6 +484,8 @@ pub fn accept() -> io::Result<()> {
     if state != STARTED || switch.to != BUILD {
         return Err(io::Error::other("The records of the update have changed."));
     }
+    #[cfg(target_os = "macos")]
+    mac::parent_alive()?;
     paths.step(STARTED, LAST)?;
     paths.done();
     println!("Updated from {} to {BUILD}.", switch.from);
@@ -456,16 +507,23 @@ fn newer(build: &str) -> bool {
 }
 /// Read again each time, so that it can be turned off without a restart.
 fn wanted() -> bool {
-    let Some(home) = env::var_os("HOME") else {
-        return false;
-    };
-    let file = PathBuf::from(home).join(".config/mergeyard/server.env");
-    fs::read_to_string(file).is_ok_and(|all| {
-        all.lines()
-            .filter_map(|l| l.trim().strip_prefix("MERGEYARD_AUTO_UPDATE="))
-            .next_back()
-            == Some("1")
-    })
+    #[cfg(target_os = "macos")]
+    {
+        mac::wanted()
+    }
+    #[cfg(not(target_os = "macos"))]
+    {
+        let Some(home) = env::var_os("HOME") else {
+            return false;
+        };
+        let file = PathBuf::from(home).join(".config/mergeyard/server.env");
+        fs::read_to_string(file).is_ok_and(|all| {
+            all.lines()
+                .filter_map(|l| l.trim().strip_prefix("MERGEYARD_AUTO_UPDATE="))
+                .next_back()
+                == Some("1")
+        })
+    }
 }
 /// Whether this process is the installed service, and runs what is installed.
 /// Someone can have put another version in place that waits for a restart.
@@ -474,8 +532,13 @@ fn ours(paths: &Paths) -> bool {
     current.is_some()
         && current == fs::canonicalize(&paths.link).ok()
         && current == fs::canonicalize(paths.program(BUILD)).ok()
-        && service::main_process(service::SERVER) == Some(std::process::id())
+        && if cfg!(target_os = "macos") {
+            true
+        } else {
+            service::main_process(service::SERVER) == Some(std::process::id())
+        }
 }
+#[cfg(not(target_os = "macos"))]
 async fn get(client: &reqwest::Client, name: &str) -> Result<Vec<u8>, String> {
     let from = env::var("MERGEYARD_RELEASES").unwrap_or_else(|_| RELEASES.into());
     let url = format!("{}/{name}", from.trim_end_matches('/'));
@@ -488,6 +551,7 @@ async fn get(client: &reqwest::Client, name: &str) -> Result<Vec<u8>, String> {
         .map_err(|e| e.to_string())?;
     Ok(reply.bytes().await.map_err(|e| e.to_string())?.to_vec())
 }
+#[cfg(any(test, not(target_os = "macos")))]
 fn listed(sums: &str, name: &str) -> Option<String> {
     sums.lines().find_map(|line| {
         let (digest, file) = line.split_once(char::is_whitespace)?;
@@ -496,38 +560,47 @@ fn listed(sums: &str, name: &str) -> Option<String> {
     })
 }
 async fn look(paths: &Paths, client: &reqwest::Client) -> Result<Option<Release>, String> {
-    let name = format!("mergeyard-linux-{}", env::consts::ARCH);
-    let archive = format!("{name}.tar.gz");
-    let sums = String::from_utf8(get(client, "SHA256SUMS").await?).map_err(|e| e.to_string())?;
-    let expected = listed(&sums, &archive).ok_or_else(|| {
-        format!(
-            "The newest release has no package for {}.",
-            env::consts::ARCH
-        )
-    })?;
-    let known = paths.state.join("release");
-    if let Some(release) = fs::read(&known)
-        .ok()
-        .and_then(|f| serde_json::from_slice::<Release>(&f).ok())
-        && release.digest == expected
-        && (!newer(&release.build)
-            || digest_of(&paths.program(&release.build)).is_ok_and(|d| d == release.program))
+    #[cfg(target_os = "macos")]
     {
-        return Ok(Some(release));
+        mac::look(paths, client).await
     }
-    let data = get(client, &archive).await?;
-    if digest(&data) != expected {
-        return Err("The package is not the one that the release names.".into());
+    #[cfg(not(target_os = "macos"))]
+    {
+        let name = format!("mergeyard-linux-{}", env::consts::ARCH);
+        let archive = format!("{name}.tar.gz");
+        let sums =
+            String::from_utf8(get(client, "SHA256SUMS").await?).map_err(|e| e.to_string())?;
+        let expected = listed(&sums, &archive).ok_or_else(|| {
+            format!(
+                "The newest release has no package for {}.",
+                env::consts::ARCH
+            )
+        })?;
+        let known = paths.state.join("release");
+        if let Some(release) = fs::read(&known)
+            .ok()
+            .and_then(|f| serde_json::from_slice::<Release>(&f).ok())
+            && release.digest == expected
+            && (!newer(&release.build)
+                || digest_of(&paths.program(&release.build)).is_ok_and(|d| d == release.program))
+        {
+            return Ok(Some(release));
+        }
+        let data = get(client, &archive).await?;
+        if digest(&data) != expected {
+            return Err("The package is not the one that the release names.".into());
+        }
+        let stage = paths.state.join("package");
+        let _ = fs::remove_dir_all(&stage);
+        fs::create_dir(&stage).map_err(|e| e.to_string())?;
+        let release = unpack(paths, &stage.join(&name), &stage, &data, expected).await;
+        let _ = fs::remove_dir_all(&stage);
+        let release = release.map_err(|e| e.to_string())?;
+        let _ = write(&known, &serde_json::to_vec(&release).unwrap_or_default());
+        Ok(Some(release))
     }
-    let stage = paths.state.join("package");
-    let _ = fs::remove_dir_all(&stage);
-    fs::create_dir(&stage).map_err(|e| e.to_string())?;
-    let release = unpack(paths, &stage.join(&name), &stage, &data, expected).await;
-    let _ = fs::remove_dir_all(&stage);
-    let release = release.map_err(|e| e.to_string())?;
-    let _ = write(&known, &serde_json::to_vec(&release).unwrap_or_default());
-    Ok(Some(release))
 }
+#[cfg(not(target_os = "macos"))]
 async fn unpack(
     paths: &Paths,
     package: &Path,
@@ -617,7 +690,7 @@ fn still(db: &Store) -> bool {
 }
 pub async fn work(db: Store) {
     let paths = match Paths::new() {
-        Ok(paths) if cfg!(target_os = "linux") && ours(&paths) => paths,
+        Ok(paths) if ours(&paths) => paths,
         _ => return crate::supervisor::wait_for_drain().await,
     };
     let _ = fs::DirBuilder::new()
@@ -626,6 +699,8 @@ pub async fn work(db: Store) {
         .create(&paths.state);
     let _ = settle(&platform::home());
     *BROKEN.lock().unwrap() = paths.record(FAILED).ok().flatten().map(|s| s.to);
+    #[cfg(target_os = "macos")]
+    mac::install_bundle(&paths, &db).await;
     tokio::select! {
         _ = watch(&db, &paths) => (),
         _ = install(&db, &paths) => (),
@@ -634,10 +709,16 @@ pub async fn work(db: Store) {
 }
 async fn watch(db: &Store, paths: &Paths) {
     let client = crate::computers::http();
-    let mut every = tokio::time::interval(EVERY);
+    #[cfg(target_os = "macos")]
+    let interval = mac::poll_interval();
+    #[cfg(not(target_os = "macos"))]
+    let interval = EVERY;
+    let mut every = tokio::time::interval(interval);
     every.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Delay);
     loop {
         every.tick().await;
+        #[cfg(target_os = "macos")]
+        mac::maintain(paths, db);
         let found = if wanted() {
             match look(paths, &client).await {
                 Ok(release) => release.filter(|r| newer(&r.build)),
@@ -724,6 +805,8 @@ async fn install(db: &Store, paths: &Paths) {
 /// Whether the new program can use a copy of this database. False if there is
 /// no room to find out.
 async fn rehearsal(db: &Store, paths: &Paths, release: &Release) -> Result<bool, String> {
+    #[cfg(target_os = "macos")]
+    mac::verify_runtime(paths, &release.build).map_err(|e| e.to_string())?;
     let program = digest_of(&paths.program(&release.build));
     if !program.is_ok_and(|digest| digest == release.program) {
         // The next look fetches it again.
@@ -776,6 +859,8 @@ pub fn finish(db: &Store) -> bool {
 }
 fn switch(db: &Store, paths: &Paths, release: &Release) -> io::Result<()> {
     let _install = paths.lock(false)?;
+    #[cfg(target_os = "macos")]
+    mac::verify_runtime(paths, &release.build)?;
     let program = paths.program(&release.build);
     if !wanted()
         || !ours(paths)
@@ -876,7 +961,7 @@ mod tests {
         };
         fs::create_dir_all(&paths.state).unwrap();
         for build in ["old", "new"] {
-            fs::create_dir_all(paths.builds.join(build)).unwrap();
+            fs::create_dir_all(paths.program(build).parent().unwrap()).unwrap();
             fs::write(paths.program(build), build).unwrap();
         }
         let named = |name: &str| {
@@ -926,7 +1011,7 @@ mod tests {
             assert!(paths.record(RETURNING).unwrap().is_none());
         }
         // It keeps what someone else has just installed.
-        fs::create_dir_all(paths.builds.join(BUILD)).unwrap();
+        fs::create_dir_all(paths.program(BUILD).parent().unwrap()).unwrap();
         fs::write(paths.program(BUILD), BUILD).unwrap();
         point(&paths.link, &paths.program("new")).unwrap();
         paths.prune("old");

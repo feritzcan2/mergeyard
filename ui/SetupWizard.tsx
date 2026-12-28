@@ -1,5 +1,6 @@
 import { useEffect, useId, useRef, useState } from "react";
 import type { Snapshot } from "./app";
+import { AgentAccount } from "./AgentAccount";
 import { computerOf, ConnectComputer, isOnline } from "./Computers";
 import { DefaultAgentFields, readModel } from "./DefaultAgent";
 import { repositorySlug } from "./repository";
@@ -248,7 +249,21 @@ export function SetupWizard({
               );
             }}
           >
-            <DefaultAgentFields saved={agent} computers={snapshot.computers} />
+            <DefaultAgentFields
+              saved={agent}
+              computers={snapshot.computers}
+              account={
+                ready && project
+                  ? (provider) => (
+                      <AgentAccount
+                        provider={provider}
+                        computer={computer}
+                        project={project}
+                      />
+                    )
+                  : undefined
+              }
+            />
           </form>
         </>
       )}

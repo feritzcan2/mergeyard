@@ -37,7 +37,11 @@ jobs:
           node-version: 22
           package-manager-cache: false
       - run: pnpm install --frozen-lockfile
+      # The certificate and the sign-in for Apple are in the keychain of that Mac.
       - run: bash packaging/dmg.sh
+        env:
+          MERGEYARD_SIGN_IDENTITY: Developer ID Application
+          MERGEYARD_NOTARY_PROFILE: mergeyard
       - run: cd target/release && shasum -a 256 MergeYard.dmg >MergeYard.dmg.sha256
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
@@ -55,6 +59,15 @@ jobs:
           version=$(awk -F '"' '/^version = /{print $2; exit}' Cargo.toml)
           gh release upload "v$version-$RUN" --repo "$GITHUB_REPOSITORY" --clobber \
             target/release/MergeYard.dmg target/release/MergeYard.dmg.sha256
+          # Publish the manifest last. Its package address names this release,
+          # even if a newer Linux release becomes latest during the download.
+          build=$(/usr/bin/plutil -extract MergeYardBuild raw -o - target/release/MergeYard.app/Contents/Info.plist)
+          digest=$(awk '{print $1}' target/release/MergeYard.dmg.sha256)
+          node -e 'process.stdout.write(JSON.stringify({build:process.argv[1],sha256:process.argv[2],url:process.argv[3],arch:"aarch64"})+"\n")' \
+            "$build" "$digest" "https://github.com/$GITHUB_REPOSITORY/releases/download/v$version-$RUN/MergeYard.dmg" \
+            >target/release/MergeYard.mac.json
+          gh release upload "v$version-$RUN" --repo "$GITHUB_REPOSITORY" --clobber \
+            target/release/MergeYard.mac.json
       # A build takes gigabytes of a disk that belongs to somebody.
       - if: always()
         run: rm -rf target

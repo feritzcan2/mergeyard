@@ -504,12 +504,15 @@ pub(super) async fn sign_in(mut run: Command, show: Show<'_>) -> Result<Reply, S
     })
 }
 /// Codex can also work without an account, for example with a model provider of
-/// the user's own. It says so itself.
-fn no_sign_in(account: &Value) -> bool {
-    account["requiresOpenaiAuth"] == true && account["account"].is_null()
+/// the user's own. It says so itself, and then there is no answer.
+fn has_sign_in(account: &Value) -> Option<bool> {
+    if account["account"].is_object() {
+        return Some(true);
+    }
+    (account["requiresOpenaiAuth"] == true).then_some(false)
 }
-/// Whether nobody is signed in, and the models.
-pub(super) async fn look(mut run: Command) -> (bool, Vec<Model>) {
+/// Whether somebody is signed in, and the models.
+pub(super) async fn look(mut run: Command) -> (Option<bool>, Vec<Model>) {
     run.args(["app-server", "--disable", "hooks", "--disable", "plugins"]);
     let (sender, input) = mpsc::unbounded_channel();
     let config = json!({"id":OPEN,"method":"config/read","params":{}});
@@ -539,7 +542,7 @@ pub(super) async fn look(mut run: Command) -> (bool, Vec<Model>) {
     let _ = local::feed(run, input, 20, &mut line).await;
     let config = config.unwrap_or_default();
     (
-        no_sign_in(&account.unwrap_or_default()),
+        has_sign_in(&account.unwrap_or_default()),
         offered(&config["config"], &list.unwrap_or_default()),
     )
 }
@@ -730,17 +733,14 @@ mod tests {
 
     #[test]
     fn only_a_needed_account_can_be_missing() {
-        assert!(no_sign_in(
-            &json!({"account":null,"requiresOpenaiAuth":true})
-        ));
-        assert!(!no_sign_in(
-            &json!({"account":null,"requiresOpenaiAuth":false})
-        ));
-        assert!(!no_sign_in(
-            &json!({"account":{"type":"chatgpt"},"requiresOpenaiAuth":true})
-        ));
+        let says = |account: Value, needed: bool| {
+            has_sign_in(&json!({"account":account,"requiresOpenaiAuth":needed}))
+        };
+        assert_eq!(says(Value::Null, true), Some(false));
+        assert_eq!(says(Value::Null, false), None);
+        assert_eq!(says(json!({"type":"chatgpt"}), true), Some(true));
         // An earlier Codex does not know the question.
-        assert!(!no_sign_in(&Value::Null));
+        assert_eq!(has_sign_in(&Value::Null), None);
     }
     #[test]
     fn the_users_own_model_comes_before_the_usual_one() {

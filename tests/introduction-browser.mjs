@@ -326,3 +326,63 @@ test("First start — on a phone the conversation and the map take turns", async
   await button("Menu").click();
   await menu.waitFor();
 });
+
+test("First start — the setup says whether the agent is signed in, and signs it in", async (t) => {
+  const { origin, page, button, heading, computer } = await open(t);
+  let account = {};
+  const box = {
+    id: "container",
+    name: "Container",
+    about: "Apart",
+    agents: true,
+    fields: [],
+  };
+  const reply = (more) => ({
+    code: 0,
+    out: "{}",
+    place: { way: "Local folder", folder: "~/work" },
+    ...more,
+  });
+  const program = () => [{ id: "claude", version: "1", ...account }];
+  computer.check = () => reply({ agents: program() });
+  const says = (text) => page.getByRole("status").getByText(text).waitFor();
+  const signIn = page.getByRole("button", { name: /^Sign in to Claude Code/ });
+  computer.disconnect();
+  await page.goto(origin);
+  await page.getByLabel("Project name").fill("Payments");
+  await page.getByLabel("Git repository").fill(repo);
+  await button("Create project").click();
+  await heading("Choose the default agent").waitFor();
+  // An earlier program does not say it.
+  await says(/^MergeYard does not know yet whether Claude Code is signed in/);
+  assert.equal(await signIn.count(), 1);
+  account = { signedOut: true };
+  await says("Claude Code is not signed in on Desk, so its work fails there.");
+  await page.screenshot({ path: "target/setup-signed-out.png" });
+  // The computer is asked again as soon as the sign-in worked.
+  await signIn.click();
+  account = { signedIn: true };
+  await button("Claude subscription").click();
+  await says("Claude Code is signed in on Desk.");
+  assert.equal(await signIn.count(), 0);
+  await page.screenshot({ path: "target/setup-signed-in.png" });
+  await page.setViewportSize({ width: 390, height: 820 });
+  assert(
+    await page.evaluate(
+      () => document.documentElement.scrollWidth <= innerWidth,
+    ),
+  );
+  await page.screenshot({ path: "target/setup-signed-in-390.png" });
+  // The other program is missing there.
+  await page.locator("select[name=provider]").selectOption("codex");
+  await says(/^Codex was not found on Desk\./);
+  await page.locator("select[name=provider]").selectOption("claude");
+  // Containers have a sign-in of their own, which only a test looks at.
+  computer.check = () => reply({ agents: [], ways: [box] });
+  computer.try = () => ({ code: 0, out: "Works", agents: program() });
+  computer.disconnect();
+  await says(/^MergeYard does not know yet .* on Desk \(container\)\.$/);
+  await signIn.click();
+  await button("Claude subscription").click();
+  await says("Claude Code is signed in on Desk (container).");
+});

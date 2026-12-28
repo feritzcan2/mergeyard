@@ -22,8 +22,6 @@ Every computer that runs jobs needs Git and at least one agent: [Claude Code](ht
 
 Download `MergeYard.dmg` from the [latest release](https://github.com/feritzcan2/mergeyard/releases/latest), open it and copy MergeYard to Applications. It needs an Apple Silicon Mac. A release gets the app some minutes after the Linux package.
 
-The app is not notarized by Apple yet, so macOS refuses to open it the first time. Allow it under **System Settings → Privacy & Security → Open Anyway**.
-
 Jobs run on this Mac. To run them in containers, install Docker, for example Docker Desktop. Closing the window keeps MergeYard running.
 
 You can also build the app yourself, with Git, the Xcode tools, Rust stable with the target `aarch64-unknown-linux-gnu`, Zig, `cargo-zigbuild`, Node and pnpm 10.14.0.

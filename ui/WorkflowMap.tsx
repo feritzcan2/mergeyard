@@ -3,6 +3,7 @@ import {
   Fragment,
   useEffect,
   useId,
+  useLayoutEffect,
   useRef,
   useState,
   type CSSProperties,
@@ -566,23 +567,41 @@ export function WorkflowMap({
   const byId = new Map(graph.steps.map((step) => [step.id, step]));
   const drawn: { trigger: Trigger; steps: Set<string> }[] = [];
   const side = useRef<HTMLElement>(null);
+  const contents = useRef<HTMLDivElement>(null);
   /** The details of the selected step, beside the map. */
   let details: ReactNode;
-  // The map gets narrower, or the details come below it in a narrow window.
-  // Neither the card nor its details may be out of view then.
+  // On narrow screens the details follow the entire map. Bring the panel to
+  // the top, so its contents do not stay below the viewport or the Assistant.
   useEffect(() => {
-    if (!selection || !side.current) return;
-    const { entry, id } = selection;
-    const near = { block: "nearest", inline: "nearest" } as const;
-    document
-      .getElementById(mapId + "-card-" + entry + "-" + id)
-      ?.parentElement?.scrollIntoView(near);
-    const heading = side.current.querySelector("h3");
-    if (heading && heading.getBoundingClientRect().bottom > innerHeight)
-      heading.scrollIntoView(near);
+    if (!selection) return;
+    // Selecting a step can close the conversation and change the space below
+    // the map. Scroll after that layout change, not before it.
+    const frame = requestAnimationFrame(() => {
+      const panel = side.current;
+      if (!panel) return;
+      contents.current?.scrollTo(0, 0);
+      if (
+        panel.parentElement &&
+        getComputedStyle(panel.parentElement).flexDirection === "column"
+      ) {
+        panel.scrollIntoView({ block: "start", inline: "nearest" });
+        return;
+      }
+      // Opening the side panel makes the map narrower on a wide screen.
+      const { entry, id } = selection;
+      const near = { block: "nearest", inline: "nearest" } as const;
+      document
+        .getElementById(mapId + "-card-" + entry + "-" + id)
+        ?.parentElement?.scrollIntoView(near);
+      const heading = panel.querySelector("h3");
+      if (heading && heading.getBoundingClientRect().bottom > innerHeight)
+        heading.scrollIntoView(near);
+    });
+    return () => cancelAnimationFrame(frame);
   }, [selection, mapId]);
   // A saved change of the workflow leaves the step selected, in its new version.
-  useEffect(() => {
+  // Update its context before measuring the room left by the conversation.
+  useLayoutEffect(() => {
     tell?.(selection && byId.get(selection.id), selection?.trigger);
   }, [selection, version]);
 
@@ -1039,9 +1058,16 @@ export function WorkflowMap({
   function close() {
     const { entry, id } = selection!;
     select(undefined);
-    document
-      .getElementById(mapId + "-card-" + entry + "-" + id)
-      ?.focus({ preventScroll: true });
+    // Let the panel leave the layout before returning to its card. On a tall
+    // map, closing the details otherwise leaves the card far above the screen.
+    requestAnimationFrame(() => {
+      const card = document.getElementById(mapId + "-card-" + entry + "-" + id);
+      card?.focus({ preventScroll: true });
+      card?.parentElement?.scrollIntoView({
+        block: "nearest",
+        inline: "nearest",
+      });
+    });
   }
   const map = (
     <div className="wfMap" onPointerDown={pan}>
@@ -1077,7 +1103,7 @@ export function WorkflowMap({
             close();
           }}
         >
-          <div className="wfSideIn">
+          <div className="wfSideIn" ref={contents}>
             <button
               type="button"
               className="wfSideClose"

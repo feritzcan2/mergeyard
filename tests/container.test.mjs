@@ -253,7 +253,9 @@ git push -q ${REMOTE} HEAD:refs/heads/fixed 2>&1`,
   assert.equal(new Set(names).size, names.length);
   assert(steps.every((s) => s.ok));
   assert.match(steps.find((s) => /step 10 of 10/.test(s.title)).body, /RUN/);
-  assert.deepEqual(tried.agents, [{ id: "claude", signedOut: false }]);
+  assert.deepEqual(tried.agents, [
+    { id: "claude", signedOut: false, signedIn: true },
+  ]);
   assert.deepEqual((await api.project()).vars, '["FEED"]');
   await workflow(api, [
     { id: "fix", name: "Fix", type: "write", instructions: "Fix it" },

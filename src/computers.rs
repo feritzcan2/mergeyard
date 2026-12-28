@@ -556,6 +556,7 @@ async fn call_with(
                         id: clean(&a.id),
                         version: clean(&a.version),
                         signed_out: a.signed_out,
+                        signed_in: a.signed_in,
                         models: a.models,
                     })
                     .collect()

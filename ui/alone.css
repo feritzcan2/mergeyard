@@ -34,6 +34,23 @@
   background: var(--hover);
   color: var(--text);
 }
+/* The setup has no conversation yet, so the name stands large in the middle. */
+.aloneBar.setupBar {
+  display: grid;
+  grid-template-columns: 1fr auto 1fr;
+  height: auto;
+  padding-block: 28px 12px;
+}
+.setupBar > strong {
+  grid-column: 2;
+}
+.setupBar > button {
+  justify-self: end;
+  align-self: start;
+}
+.aloneBar.setupBar img {
+  height: 56px;
+}
 .layout.alone > .body {
   grid-area: 2 / 1;
   min-height: 0;

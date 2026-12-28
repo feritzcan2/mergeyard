@@ -891,6 +891,7 @@
   }
   .wfSide {
     width: auto;
+    scroll-margin-top: var(--toolbar);
     padding-bottom: var(--covered);
     contain: none;
     border-top: 1px solid var(--line);

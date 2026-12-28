@@ -1,4 +1,5 @@
 .body form.agentEdit {
+  scroll-margin-top: var(--toolbar);
   display: grid;
   gap: 12px;
   width: 100%;

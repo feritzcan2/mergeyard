@@ -176,6 +176,7 @@ export function Sidebar({
 export type Update = {
   build: string;
   state: "waiting" | "asked" | "manual" | "failed";
+  reason?: string;
 };
 const news = {
   waiting: [
@@ -222,7 +223,7 @@ function UpdateNote({
   return (
     <div className="updateNote" role="status" title={update.build}>
       <b>{title}</b>
-      <span>{text}</span>
+      <span>{update.reason ?? text}</span>
       {update.state === "waiting" && install && (
         <button onClick={() => install(update.build)}>Install now</button>
       )}
