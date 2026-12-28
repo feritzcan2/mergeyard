@@ -221,5 +221,55 @@ test("browser — follow a coding agent and open what it published", async (t) =
   await talk.getByRole("button", { name: "Do not allow" }).click();
   await page.getByText("Assistant does not work outside.").waitFor();
   assert.equal(await talk.count(), 0);
+
+  // What it repaired stays in the conversation until somebody dismisses it.
+  sql(`BEGIN;
+    UPDATE agent_activity SET finished=unixepoch(),ok=1 WHERE run=2 AND finished IS NULL;
+    UPDATE runs SET state='Preparing',updated=unixepoch() WHERE id=2;
+    UPDATE repairs SET solved=1,report='The tool is there again.' || char(10,10) || 'Cause: its image had no jq.' WHERE run=2;
+    INSERT INTO events(run) VALUES(2);
+    COMMIT;`);
+  await talk.getByText("The tool is there again.").waitFor();
+  assert.ok(await talk.getByText("Cause: its image had no jq.").isHidden());
+  await talk.getByText("What Assistant found and did").click();
+  await talk.getByText("Cause: its image had no jq.").waitFor();
+  assert.match(
+    await talk.getByRole("link", { name: "Open run" }).getAttribute("href"),
+    /^#\/runs\/local\/2/,
+  );
+  await talk.scrollIntoViewIfNeeded();
+  await page.screenshot({ path: "target/repair-repaired.png" });
+  // It is no work any more, and no question.
+  assert.equal(await page.getByTitle("Assistant is working").count(), 0);
+  await page.getByRole("button", { name: "Close assistant" }).click();
+  await page
+    .getByText("Assistant repaired a technical problem of run #2")
+    .waitFor();
+  // The button stands out until then.
+  const told = page.getByTitle("Assistant repaired a problem");
+  await told.waitFor();
+  assert.match(await toggle.getAttribute("class"), /paAsks/);
+  await page.screenshot({ path: "target/repair-told.png" });
+  // It is there after a reload too, but not a day later.
+  await page.reload();
+  const read = page.getByRole("button", { name: "Read", exact: true });
+  await read.waitFor();
+  const at = (seconds) =>
+    sql(`BEGIN;
+      UPDATE runs SET updated=unixepoch()-${seconds} WHERE id=2;
+      INSERT INTO events(run) VALUES(2);
+      COMMIT;`);
+  at(90000);
+  await read.waitFor({ state: "detached" });
+  at(0);
+  await read.click();
+  await talk.getByRole("button", { name: "Dismiss" }).click();
+  await talk.waitFor({ state: "detached" });
+  await page.reload();
+  await toggle.waitFor();
+  await box.waitFor();
+  assert.equal(await read.count(), 0);
+  assert.equal(await told.count(), 0);
+  assert.equal(await talk.count(), 0);
   assert.deepEqual(errors, []);
 });

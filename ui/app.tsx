@@ -1,4 +1,4 @@
-import { repairsOf } from "./RepairTalk";
+import { repairsOf, useReadRepairs } from "./RepairTalk";
 import { looksOf, preparing } from "./LookTalk";
 import type { Labels } from "./steps";
 import {
@@ -126,6 +126,7 @@ export type Run = BoundStep & {
   number: number;
   state: string;
   created: number;
+  updated: number;
   /** Seconds in a working state, over every attempt that ended. */
   worked?: number | null;
   /** When the work that still goes on began. */
@@ -398,6 +399,7 @@ function Workspace({
   const followed = useRef(WORKSPACE);
   const [proposal, setProposal] = useState<AssistantPlan>();
   const [assistantWorks, setAssistantWorks] = useState(false);
+  const [readRepairs, readRepair] = useReadRepairs();
   const [runtimePlace, setRuntimePlace] = useState<HTMLElement | null>(null);
   const [compare, setCompare] = useState(false);
   const [origin, setOrigin] = useState<Origin>();
@@ -1984,7 +1986,9 @@ function Workspace({
           repairs={repairsOf(
             runs,
             assistantRepo === WORKSPACE ? undefined : assistantRepo,
+            readRepairs,
           )}
+          readRepair={readRepair}
           looks={looksOf(
             runs,
             waiting.problems,

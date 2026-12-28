@@ -574,6 +574,7 @@ aside nav .draftDot {
 }
 
 /* A stopped job that Assistant works on, or asks about */
+.assistant .paRepaired > * + *,
 .assistant .paLook > * + * {
   margin-top: 10px;
 }

@@ -1,5 +1,5 @@
 import type { Run } from "./app";
-import { RepairState, RepairTalk, type Provide } from "./RepairTalk";
+import { repaired, RepairState, RepairTalk, type Provide } from "./RepairTalk";
 import {
   LookState,
   LookTalk,
@@ -371,6 +371,7 @@ export function ProjectAssistant({
   model,
   tried,
   repairs,
+  readRepair,
   looks,
   runs,
   dismiss,
@@ -379,8 +380,10 @@ export function ProjectAssistant({
   stopOutside,
 }: {
   repo: string;
-  /** The runs that Assistant repairs or has a question about. */
+  /** The runs that Assistant repairs, has a question about or repaired lately. */
   repairs: Run[];
+  /** Takes a finished repair off the conversation. */
+  readRepair: (run: number) => void;
   /** The long runs that Assistant looks at or has a suggestion about. */
   looks: Look[];
   runs: Run[];
@@ -1237,6 +1240,7 @@ export function ProjectAssistant({
             busy={busy || !!testing}
             provide={provide}
             stop={stopOutside}
+            dismiss={readRepair}
             done={(text) => setLines((all) => [...all, { from: "note", text }])}
           />
           <LookTalk
@@ -1408,7 +1412,11 @@ export function ProjectAssistant({
                   type="button"
                   className={
                     "paToggle" +
-                    (moves ? " paAtWork" : asksNow ? " paAsks" : "")
+                    (moves
+                      ? " paAtWork"
+                      : asksNow || repairs.some(repaired)
+                        ? " paAsks"
+                        : "")
                   }
                   title={
                     moves
@@ -1417,7 +1425,9 @@ export function ProjectAssistant({
                         ? "Assistant needs you"
                         : suggested.length
                           ? "Assistant has a suggestion"
-                          : undefined
+                          : repairs.some(repaired)
+                            ? "Assistant repaired a problem"
+                            : undefined
                   }
                   aria-label="Conversation"
                   aria-expanded={open}

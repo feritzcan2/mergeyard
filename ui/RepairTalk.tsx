@@ -3,6 +3,7 @@ import { useState } from "react";
 import type { Run } from "./app";
 import { Repair, splitRepair, useEntries } from "./Activity";
 import { Markdown } from "./Markdown";
+import { runHash } from "./routes";
 
 export type Provide = (
   run: Run,
@@ -20,9 +21,34 @@ export type Provide = (
   failed: (reason: string) => void,
 ) => void;
 
-/** The runs of a project that Assistant repairs now or has a question about,
- *  oldest first. A newer run of the same step makes a question obsolete. */
-export function repairsOf(runs: Run[], repo?: string) {
+const READ = "mergeyard-read-repairs";
+/** The repairs that somebody took off the conversation in this browser. */
+export function useReadRepairs() {
+  const [read, set] = useState<number[]>(() => {
+    try {
+      return JSON.parse(localStorage.getItem(READ) ?? "[]");
+    } catch {
+      return [];
+    }
+  });
+  const add = (run: number) => {
+    const next = [...read, run].slice(-100);
+    localStorage.setItem(READ, JSON.stringify(next));
+    set(next);
+  };
+  return [read, add] as const;
+}
+
+/** How long a finished repair stays in the conversation, in seconds. */
+const RECENT = 24 * 60 * 60;
+/** Assistant repaired it and needs nothing any more. */
+export const repaired = (r: Run) => !r.repairing && !r.ask && !!r.repair;
+
+/** The runs of a project that Assistant repairs now, has a question about or
+ *  repaired lately, oldest first. A newer run of the same step makes a
+ *  question and a finished repair obsolete. */
+export function repairsOf(runs: Run[], repo?: string, read: number[] = []) {
+  const since = Date.now() / 1000 - RECENT;
   const newest = new Map<string, number>();
   const key = (r: Run) => [r.repo, r.number, r.step].join("\n");
   for (const r of runs)
@@ -31,7 +57,10 @@ export function repairsOf(runs: Run[], repo?: string) {
     .filter(
       (r) =>
         (!repo || r.repo === repo) &&
-        (r.repairing || (r.ask && (!r.step || newest.get(key(r)) === r.id))),
+        (r.repairing ||
+          ((r.ask ||
+            (repaired(r) && r.updated > since && !read.includes(r.id))) &&
+            (!r.step || newest.get(key(r)) === r.id))),
     )
     .sort((a, b) => a.id - b.id);
 }
@@ -220,14 +249,49 @@ function Question({
   );
 }
 
+/** What it did stays here, so nobody has to look for it on the run's page. */
+function Repaired({ run, dismiss }: { run: Run; dismiss: () => void }) {
+  // The first paragraph says what became of it.
+  const [first, ...rest] = run.repair!.trim().split(/\n\s*\n/);
+  return (
+    <>
+      <p>
+        <b>Assistant repaired this, and the step went on.</b>
+      </p>
+      <Markdown text={first!} />
+      {rest.length > 0 && (
+        <details>
+          <summary>What Assistant found and did</summary>
+          <Markdown text={rest.join("\n\n")} />
+        </details>
+      )}
+      <div className="paAnswer">
+        <a className="linkButton" href={runHash(run.id, run.repo)}>
+          Open run
+        </a>
+        <button
+          type="button"
+          title="Remove this from the conversation. It stays on the page of the run."
+          onClick={dismiss}
+        >
+          Dismiss
+        </button>
+      </div>
+    </>
+  );
+}
+
 export function RepairTalk({
   runs,
   busy,
   provide,
   stop,
+  dismiss,
   done,
 }: {
   runs: Run[];
+  /** Takes a finished repair off the conversation. */
+  dismiss: (run: number) => void;
   /** Ends work outside of where the job runs. */
   stop: (run: Run) => void;
   busy: boolean;
@@ -237,7 +301,14 @@ export function RepairTalk({
   return runs.map((run) => (
     <div
       key={run.id}
-      className={"paLine paRepair" + (run.repairing ? "" : " paAsking")}
+      className={
+        "paLine paRepair" +
+        (run.ask && !run.repairing
+          ? " paAsking"
+          : repaired(run)
+            ? " paRepaired"
+            : "")
+      }
       role="group"
       aria-label={"Assistant on run #" + run.id}
     >
@@ -251,16 +322,16 @@ export function RepairTalk({
             </button>
           )}
         </>
+      ) : run.ask ? (
+        <Question
+          run={run}
+          ask={run.ask}
+          busy={busy}
+          provide={provide}
+          done={done}
+        />
       ) : (
-        run.ask && (
-          <Question
-            run={run}
-            ask={run.ask}
-            busy={busy}
-            provide={provide}
-            done={done}
-          />
-        )
+        <Repaired run={run} dismiss={() => dismiss(run.id)} />
       )}
     </div>
   ));
@@ -268,18 +339,21 @@ export function RepairTalk({
 
 /** The same in one line, while the conversation is closed. */
 export function RepairState({ runs, show }: { runs: Run[]; show: () => void }) {
-  const run = runs.find((r) => r.ask) ?? runs[0];
+  const run =
+    runs.find((r) => r.ask) ?? runs.find((r) => r.repairing) ?? runs.at(-1);
   if (!run) return null;
   return (
     <p className="paNote paRepairState" role="status">
       <span>
         {run.ask
           ? "Assistant needs you for run #" + run.id
-          : "Assistant is solving a technical problem of run #" + run.id}
+          : repaired(run)
+            ? "Assistant repaired a technical problem of run #" + run.id
+            : "Assistant is solving a technical problem of run #" + run.id}
         {runs.length > 1 && " and " + (runs.length - 1) + " more"}
       </span>
       <button type="button" onClick={show}>
-        {run.ask ? "Answer" : "Watch"}
+        {run.ask ? "Answer" : repaired(run) ? "Read" : "Watch"}
       </button>
     </p>
   );

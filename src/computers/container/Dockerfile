@@ -35,7 +35,8 @@ RUN set -eu; \
     echo 'mergeyard ALL=(ALL) NOPASSWD:ALL' >/etc/sudoers.d/mergeyard; \
     install -d -o mergeyard -g mergeyard /sign-in
 # The agents are for every user of the image, because the home folder is a
-# volume that outlives the image. They get newer once a week.
+# volume that outlives the image. They get newer once a week. Codex starts
+# other programs of its package, so the whole package is installed.
 ARG WEEK
 RUN set -eu; \
     echo "Week $WEEK"; \
@@ -46,11 +47,12 @@ RUN set -eu; \
       rm -rf /tmp/claude /tmp/claude.sh; \
     fi; \
     if ! command -v codex >/dev/null; then \
-      name="codex-$(uname -m)-unknown-linux-musl"; \
+      name="codex-package-$(uname -m)-unknown-linux-musl"; \
       curl -fsSL --retry 5 "https://github.com/openai/codex/releases/latest/download/$name.tar.gz" -o /tmp/codex.tar.gz; \
-      tar -xzf /tmp/codex.tar.gz -C /tmp; \
-      install -m 755 "/tmp/$name" /usr/local/bin/codex; \
-      rm "/tmp/$name" /tmp/codex.tar.gz; \
+      install -d -m 755 /usr/local/lib/codex; \
+      tar -xzf /tmp/codex.tar.gz --no-same-owner -C /usr/local/lib/codex; \
+      ln -s /usr/local/lib/codex/bin/codex /usr/local/bin/codex; \
+      rm /tmp/codex.tar.gz; \
     fi
 # What the project needs beside its image. A trial run names what does not exist.
 ARG PACKAGES
