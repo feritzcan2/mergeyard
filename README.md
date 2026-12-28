@@ -28,18 +28,17 @@
 
 <p align="center"><sub>The real app with simulated pull requests. The waiting time is cut.</sub></p>
 
+<br>
+
 ## Every pull request has an owner
 
 MergeYard is like a personal assistant for every developer on your team. It takes care of each pull request from the first commit until the change works in production, and tells its author what they need to know. For example:
 
-| What happens | What the author hears |
-| --- | --- |
-| The review finds a bug | *“I found a problem and I am fixing it.”* |
-| The fix is checked and tested | *“Your pull request is ready to merge.”* |
-| The change is live | *“Your change is live and works.”* |
-| The deployment fails | *“The deployment failed. A pull request with the fix is ready.”* |
+<p align="center"><img src="docs/images/messages.svg" alt="Messages that the author of a pull request can get. The review finds a bug: I found a problem and I am fixing it. The fix is checked and tested: Your pull request is ready to merge. The change is live: Your change is live and works. The deployment fails: The deployment failed. A pull request with the fix is ready." width="840"></p>
 
 Nobody has to ask what happened to a pull request. You choose when it writes and what it says.
+
+<br>
 
 ## What you get
 
@@ -68,34 +67,19 @@ Nobody has to ask what happened to a pull request. You choose when it writes and
       The pull request is reviewed, fixed and tested when you are asked. You only say yes or no.</p>
     </td>
     <td width="33%" valign="top">
-      <p><a href="docs/workflows.md#long-runs"><img src="docs/images/features/faster.svg" width="36" alt="More about: Learns from slow runs"></a></p>
-      <p><b>Learns from slow runs</b><br>
-      Assistant looks at long runs and suggests how the next ones get faster.</p>
-    </td>
-    <td width="33%" valign="top">
       <p><a href="docs/workflows.md#requests-in-a-channel"><img src="docs/images/features/message.svg" width="36" alt="More about: Turns a message into code"></a></p>
       <p><b>Turns a message into code</b><br>
       Describe a bug or an idea in your team chat. An agent asks what is unclear. You approve, and it becomes a draft pull request.</p>
-    </td>
-  </tr>
-  <tr>
-    <td width="33%" valign="top">
-      <p><a href="docs/workflows.md#schedules-and-github-issues"><img src="docs/images/features/schedule.svg" width="36" alt="More about: Works through the night"></a></p>
-      <p><b>Works through the night</b><br>
-      Label an issue or set a time. You can find a draft pull request in the morning.</p>
     </td>
     <td width="33%" valign="top">
       <p><a href="docs/workflows.md#technical-errors"><img src="docs/images/features/repair.svg" width="36" alt="More about: Gets itself unstuck"></a></p>
       <p><b>Gets itself unstuck</b><br>
       A tool is missing or a service is down? Assistant installs or starts it, and the job goes on.</p>
     </td>
-    <td width="33%" valign="top">
-      <p><a href="docs/computers.md#run-jobs-in-containers"><img src="docs/images/features/container.svg" width="36" alt="More about: Runs on your computers"></a></p>
-      <p><b>Runs on your computers</b><br>
-      It uses your own Claude Code and Codex. Give each job a container of its own if you like.</p>
-    </td>
   </tr>
 </table>
+
+<br>
 
 ## Describe it, don't configure it
 

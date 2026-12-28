@@ -1,0 +1,16 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="840" height="352" viewBox="0 0 840 352" font-family="-apple-system,BlinkMacSystemFont,'Segoe UI','Noto Sans',Helvetica,Arial,sans-serif">
+<rect x=".5" y=".5" width="839" height="351" rx="16" fill="#15171c" stroke="#30343d"/>
+<path d="M52 62V290" stroke="#343945" stroke-width="2"/>
+<circle cx="52" cy="62" r="18" fill="#5558cf"/><g transform="translate(41.2 51.2) scale(.9)" fill="none" stroke="#fff" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round"><path d="M4 12a8 8 0 0 1 13.7-5.6L20 8.5M20 4v4.5h-4.5M20 12a8 8 0 0 1-13.7 5.6L4 15.5M4 20v-4.5h4.5"/><path d="m9 12 2.2 2.2L15.2 10"/></g>
+<text x="88" y="67" font-size="15" fill="#a9b0be">The review finds a bug</text>
+<rect x="322" y="39" width="308" height="46" rx="14" fill="#262b38"/><path d="M324 56l-9 6 9 6z" fill="#262b38"/><text x="342" y="67.5" font-size="16" fill="#eef1f7">I found a problem and I am fixing it.</text>
+<circle cx="52" cy="138" r="18" fill="#a8590f"/><g transform="translate(41.2 127.2) scale(.9)" fill="none" stroke="#fff" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round"><circle cx="10" cy="8" r="4"/><path d="M3.5 20c0-3.6 2.9-6 6.5-6 1.3 0 2.5.3 3.5.9M14.5 18.5l2.2 2.2 4.3-4.7"/></g>
+<text x="88" y="143" font-size="15" fill="#a9b0be">The fix is checked and tested</text>
+<rect x="322" y="115" width="300" height="46" rx="14" fill="#262b38"/><path d="M324 132l-9 6 9 6z" fill="#262b38"/><text x="342" y="143.5" font-size="16" fill="#eef1f7">Your pull request is ready to merge.</text>
+<circle cx="52" cy="214" r="18" fill="#2a7d50"/><g transform="translate(41.2 203.2) scale(.9)" fill="none" stroke="#fff" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round"><path d="m5 12.500 4.500 4.500L19 7.500"/></g>
+<text x="88" y="219" font-size="15" fill="#a9b0be">The change is live</text>
+<rect x="322" y="191" width="256" height="46" rx="14" fill="#262b38"/><path d="M324 208l-9 6 9 6z" fill="#262b38"/><text x="342" y="219.5" font-size="16" fill="#eef1f7">Your change is live and works.</text>
+<circle cx="52" cy="290" r="18" fill="#b3413a"/><g transform="translate(41.2 279.2) scale(.9)" fill="none" stroke="#fff" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round"><path d="M3 12h4l3-7.5 4.5 15 3-7.5H21"/></g>
+<text x="88" y="295" font-size="15" fill="#a9b0be">Or the deployment fails</text>
+<rect x="322" y="267" width="475" height="46" rx="14" fill="#262b38"/><path d="M324 284l-9 6 9 6z" fill="#262b38"/><text x="342" y="295.5" font-size="16" fill="#eef1f7">The deployment failed. A pull request with the fix is ready.</text>
+</svg>
