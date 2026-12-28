@@ -39,6 +39,7 @@ impl Plan {
         Ok(Flow {
             entry: self.entry,
             merged: self.merged,
+            triggers: vec![],
             slack: self.slack,
             steps,
         })

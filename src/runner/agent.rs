@@ -168,9 +168,8 @@ fn diff(changes: &[Value], files: &mut Files) -> (Vec<Value>, Option<&'static st
     (shown, left.then_some(FILE))
 }
 
-/// What the agent learns about the pull request, or about the Slack request
-/// that has none yet. All of it is untrusted. What is too long for the prompt
-/// goes into `files`.
+/// What the agent learns about the pull request or the work that started
+/// without one. All of it is untrusted. Long text goes into `files`.
 async fn subject(
     task: &Task,
     client: &reqwest::Client,
@@ -179,6 +178,11 @@ async fn subject(
 ) -> Result<Value, String> {
     if let Some(subject) = request {
         let mut about = subject["request"].clone();
+        if let Some(body) = about["body"].as_str().filter(|s| s.len() > 8000) {
+            files.0.push(("issue.txt".into(), body.into()));
+            about["body"] = json!(cut(body, 8000));
+            about["descriptionFile"] = json!("issue.txt");
+        }
         // People change their mind in a thread. The definition is what counts,
         // so the prompt does not repeat the way to it.
         if let Some(thread) = subject["thread"].as_str() {
@@ -336,7 +340,13 @@ pub(super) async fn work(
     let access = task.open(&source).await?;
     let place = task.give(files).await?;
     let duty = duty(db, task, step, &source, pr, access).map_err(|_| Store::STATUS_ERROR)?;
-    let mut context = step.context(about, chosen, others, request.is_some());
+    use crate::workflow::prompt::Subject;
+    let subject = if request.is_some() {
+        Subject::request(&about)
+    } else {
+        Subject::Pull
+    };
+    let mut context = step.context(about, chosen, others, subject);
     if let Some(work) = db.work(id).map_err(|_| Store::STATUS_ERROR)? {
         context["publishedByEarlierSteps"] =
             json!({"branch":work.branch,"commit":work.tip,"pullRequest":work.pull});
@@ -345,7 +355,7 @@ pub(super) async fn work(
         db,
         task,
         runtime.clone(),
-        step.system_prompt(request.is_some(), Some(&duty)),
+        step.system_prompt(subject, Some(&duty)),
         step.token_limit,
         limit(step),
     );

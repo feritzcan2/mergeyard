@@ -88,6 +88,7 @@ pub(crate) struct Credential {
     token: String,
     /// The name of the App that this token belongs to.
     app: Option<String>,
+    pub(crate) missing_issues: bool,
 }
 
 struct Kept<T> {
@@ -344,13 +345,19 @@ impl Installation {
     /// GitHub refuses a token that asks for more than the owner has granted.
     fn permissions(&self, access: Access) -> Value {
         let names: &[&str] = match access {
-            Access::Read => &["metadata", "contents", "pull_requests", "deployments"],
+            Access::Read => &[
+                "metadata",
+                "contents",
+                "pull_requests",
+                "deployments",
+                "issues",
+            ],
             Access::Review => &["metadata", "contents", "pull_requests"],
             Access::Publish => &["metadata", "contents", "pull_requests", "workflows"],
         };
         let mut wanted = json!({});
         for name in names {
-            if let Some(granted) = self.permissions[*name].as_str() {
+            if let Some(granted @ ("read" | "write")) = self.permissions[*name].as_str() {
                 let read = match access {
                     Access::Read => true,
                     Access::Review => *name != "pull_requests",
@@ -468,7 +475,15 @@ async fn find(repo: &str, access: Access, least: u64) -> Result<Option<(Credenti
             Access::Read => Some(account.read),
             Access::Review | Access::Publish => account.write,
         };
-        return Ok(token.map(|token| (Credential { token, app: None }, true)));
+        return Ok(token.map(|token| {
+            (
+                Credential {
+                    token,
+                    ..Default::default()
+                },
+                true,
+            )
+        }));
     }
     usual(repo, access, least).await
 }
@@ -484,6 +499,10 @@ async fn usual(
         let credential = Credential {
             token: app.token(&installation, Some(repo), access, least).await?,
             app: Some(app.slug),
+            missing_issues: !matches!(
+                installation.permissions["issues"].as_str(),
+                Some("read" | "write")
+            ),
         };
         return Ok(Some((credential, installation.allows(access))));
     }
@@ -491,7 +510,15 @@ async fn usual(
         Access::Read => READ,
         Access::Review | Access::Publish => WRITE,
     };
-    Ok(setting(key).map(|token| (Credential { token, app: None }, true)))
+    Ok(setting(key).map(|token| {
+        (
+            Credential {
+                token,
+                ..Default::default()
+            },
+            true,
+        )
+    }))
 }
 /// Whether a project without its own account works as the App. Unknown while
 /// GitHub does not answer.

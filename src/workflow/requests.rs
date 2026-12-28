@@ -1,10 +1,13 @@
-//! A Slack request starts a path of the workflow, as a pull request does.
-//! The path begins with Define, which the channel agent and the people in the
+//! Slack, schedules and issues share one queue. Only Slack settles a definition.
+//! Its path begins with Define, which the channel agent and the people in the
 //! thread settle. An approval directly after it is given on the definition.
 //! Every later step is an ordinary run. Such a run carries the negative ID of
 //! its request where others carry a pull request number, and it works on one
 //! pinned commit of a branch.
-use super::{Flow, Step, StepKind, bind, decode};
+use super::{
+    Flow, Step, StepKind, bind, decode,
+    triggers::{self, Trigger},
+};
 use crate::{
     changes::Problem,
     review::{GITHUB, endpoint},
@@ -48,6 +51,7 @@ impl Flow {
     pub(crate) fn only_requests() -> Self {
         Self {
             merged: Vec::new(),
+            triggers: vec![],
             entry: String::new(),
             slack: String::new(),
             steps: Vec::new(),
@@ -73,8 +77,12 @@ impl Flow {
     }
     /// Whether a pull request or a merge can reach this step.
     pub(crate) fn serves_pulls(&self, id: &str) -> bool {
-        self.reachable(self.entries().filter(|e| *e != self.slack), None)
-            .contains(id)
+        self.reachable(
+            std::iter::once(self.entry.as_str())
+                .chain(self.merged.iter().map(|m| m.entry.as_str())),
+            None,
+        )
+        .contains(id)
     }
     /// Without a Slack trigger, the steps that only it reached go as well.
     pub(crate) fn drop_unreachable(&mut self) {
@@ -153,12 +161,22 @@ impl Flow {
                 gate.name
             )));
         }
+        self.validate_path(&define.id, true)
+    }
+
+    pub(super) fn validate_path(&self, entry: &str, slack: bool) -> Result<(), Problem> {
         let mut start: Option<&Step> = None;
-        let path = self.reachable(define.routes(), None);
+        let path = self.reachable([entry], None);
         for step in self.steps.iter().filter(|s| path.contains(s.id.as_str())) {
+            if !slack && step.kind == StepKind::Notify {
+                return Err(Problem::invalid(format!(
+                    "“{}” needs a Slack thread or a pull request author. Remove it from the issue or schedule path.",
+                    step.name
+                )));
+            }
             if step.push {
                 return Err(Problem::invalid(format!(
-                    "A Slack request has no pull request branch, so “{}” cannot push to one. Let it open a draft PR.",
+                    "This path has no pull request branch, so “{}” cannot push to one. Let it open a draft PR.",
                     step.name
                 )));
             }
@@ -169,7 +187,7 @@ impl Flow {
                 && first.start != step.start
             {
                 return Err(Problem::invalid(format!(
-                    "All work on a Slack request starts from one branch. Use the same start for “{}” and “{}”.",
+                    "All work on this path starts from one branch. Use the same start for “{}” and “{}”.",
                     first.name, step.name
                 )));
             }
@@ -213,7 +231,7 @@ pub(crate) fn shown(db: &Connection, project: &Value) -> rusqlite::Result<Option
     };
     Ok(Some(json!(flow).to_string()))
 }
-fn latest(db: &Connection, repo: &str) -> rusqlite::Result<Option<(i64, Flow)>> {
+pub(super) fn latest(db: &Connection, repo: &str) -> rusqlite::Result<Option<(i64, Flow)>> {
     db.query_row(
         "SELECT version,body FROM workflows WHERE repo=? ORDER BY version DESC LIMIT 1",
         [repo],
@@ -369,7 +387,7 @@ fn thread(db: &Connection, id: i64, secrets: &[String]) -> rusqlite::Result<Stri
 }
 
 impl Store {
-    /// What a run of a Slack request works on, in the shape GitHub gives a
+    /// What a run of a request works on, in the shape GitHub gives a
     /// pull request. None for a run of a pull request.
     pub(crate) fn request_subject(&self, job: &Job) -> rusqlite::Result<Option<Value>> {
         let Some(id) = job.request() else {
@@ -378,7 +396,6 @@ impl Store {
         let paths = self.published_files(job.id)?;
         let secrets = crate::connections::secrets();
         self.read(|db| {
-            let text = text(db, id)?;
             let (branch, sha, author) = db.query_row(
                 "SELECT s.branch,s.sha,coalesce(n.name,q.author) FROM starts s JOIN requests q ON q.id=?
                  LEFT JOIN slack_names n ON n.id=q.author WHERE s.run=?",
@@ -391,24 +408,37 @@ impl Store {
                     ))
                 },
             )?;
+            let (data, author, thread) = match triggers::source(db, id)? {
+                Some(data) => {
+                    let login = data["author"].as_str().unwrap_or_default().to_owned();
+                    (data, login, None)
+                }
+                None => {
+                    let text = text(db, id)?;
+                    let data = json!({"title":text.title,"definition":text.definition});
+                    (data, author, Some(thread(db, id, &secrets)?))
+                }
+            };
+            let labels: Vec<_> = data["labels"].as_array().into_iter().flatten()
+                .map(|name| json!({"name":name})).collect();
             let place = json!({"ref":branch,"sha":sha,"repo":{"full_name":job.repo}});
             Ok(Some(json!({
-                "state":"open","draft":false,"title":text.title,"labels":[],
+                "state":"open","draft":false,"title":data["title"],"labels":labels,
                 "user":{"login":author},"head":place,"base":place,
-                "changed_files":paths.len(),"paths":paths,
-                "request":{"title":text.title,"definition":text.definition},
-                "thread":thread(db, id, &secrets)?,
+                "changed_files":paths.len(),"paths":paths,"request":data,"thread":thread,
             })))
         })
     }
 }
 
 const OFF: &str = "The request was approved, but automation is off for this project, so no work started. Turn it on in the Settings of the project, then choose Start work.";
-const CHANGED: &str = "The workflow or its automation changed while the work was starting. Choose Start work in Requests.";
-const STORAGE: &str =
-    "Cannot read the workflow. Check available disk space, then choose Start work in Requests.";
+const CHANGED: &str =
+    "The workflow or its automation changed while the work was starting. Try again.";
+const STORAGE: &str = "Cannot read the workflow. Check available disk space, then try again.";
 
 struct Plan {
+    entry: String,
+    trigger: Option<Trigger>,
     version: i64,
     policy: i64,
     branch: Option<String>,
@@ -418,11 +448,21 @@ fn check(
     db: &Connection,
     repo: &str,
     yes: bool,
+    data: Option<&Value>,
 ) -> rusqlite::Result<Result<Option<Plan>, &'static str>> {
     let Some((version, flow)) = latest(db, repo)? else {
         return Ok(Ok(None));
     };
-    let Some(step) = first(&flow, yes) else {
+    let trigger = data.and_then(|s| {
+        flow.triggers
+            .iter()
+            .find(|t| s["triggerId"] == t.id() && s["kind"] == t.kind())
+    });
+    let step = match data {
+        Some(_) => trigger.and_then(|t| flow.find(t.entry())),
+        None => first(&flow, yes),
+    };
+    let Some(step) = step else {
         return Ok(Ok(None));
     };
     let policy = db
@@ -436,6 +476,8 @@ fn check(
         return Ok(Err(OFF));
     };
     Ok(Ok(Some(Plan {
+        entry: step.id.clone(),
+        trigger: trigger.cloned(),
         version,
         policy,
         branch: flow.request_branch(&step.id).map(str::to_owned),
@@ -450,10 +492,15 @@ enum Missing {
 }
 /// The branch to start from and its present commit.
 pub(crate) async fn commit(repo: &str, branch: Option<String>) -> Result<(String, String), String> {
+    pin(repo, branch)
+        .await
+        .map(|(branch, sha, _)| (branch, sha))
+}
+async fn pin(repo: &str, branch: Option<String>) -> Result<(String, String, bool), String> {
     find(repo, branch).await.map_err(|missing| match missing {
         Missing::Client => "MergeYard cannot start a GitHub client. Restart it.".into(),
         Missing::Repository => format!("MergeYard cannot read {repo} on GitHub. Give it access to this repository under Server → GitHub."),
-        Missing::Branch { name, default } => format!("The request was approved, but GitHub did not show the branch “{name}”. The default branch is “{default}”. Ask Assistant to change where the work starts."),
+        Missing::Branch { name, default } => format!("GitHub did not show the branch “{name}”. The default branch is “{default}”. Ask Assistant to change where the work starts."),
     })
 }
 /// Tells Assistant about a start that does not exist, before anyone approves
@@ -487,7 +534,7 @@ pub(crate) async fn wrong_start(repo: &str, plan: &Value) -> Option<String> {
     }
     None
 }
-async fn find(repo: &str, branch: Option<String>) -> Result<(String, String), Missing> {
+async fn find(repo: &str, branch: Option<String>) -> Result<(String, String, bool), Missing> {
     let client = reqwest::Client::builder()
         .user_agent("MergeYard")
         .redirect(reqwest::redirect::Policy::none())
@@ -517,6 +564,7 @@ async fn find(repo: &str, branch: Option<String>) -> Result<(String, String), Mi
         .and_then(|v| Some(v["default_branch"].as_str()?.to_owned()))
         .ok_or(Missing::Repository)?;
     let branch = branch.unwrap_or_else(|| default.clone());
+    let is_default = branch == default;
     let sha = get(format!("/git/ref/heads/{branch}"))
         .await
         .and_then(|v| Some(v["object"]["sha"].as_str()?.to_owned()))
@@ -525,7 +573,7 @@ async fn find(repo: &str, branch: Option<String>) -> Result<(String, String), Mi
             name: branch.clone(),
             default,
         })?;
-    Ok((branch, sha))
+    Ok((branch, sha, is_default))
 }
 
 /// Creates the first run. It inherits every gate of an automatic run.
@@ -533,21 +581,28 @@ fn begin(
     tx: &Transaction<'_>,
     id: i64,
     repo: &str,
-    yes: bool,
-    policy: i64,
-    (branch, sha): &(String, String),
+    plan: &Plan,
+    data: Option<&Value>,
+    (branch, sha, is_default): &(String, String, bool),
 ) -> rusqlite::Result<()> {
     let (version, flow) = latest(tx, repo)?.ok_or(rusqlite::Error::InvalidQuery)?;
-    let step = first(&flow, yes).ok_or(rusqlite::Error::InvalidQuery)?;
+    let step = flow
+        .find(&plan.entry)
+        .ok_or(rusqlite::Error::InvalidQuery)?;
+    let title = if let Some(source) = data {
+        if source["kind"] == "issue" {
+            tx.execute("UPDATE request_sources SET snapshot=json_set(snapshot,'$.defaultTarget',json(?)) WHERE request=?",params![is_default.to_string(),id])?;
+        }
+        source["title"]
+            .as_str()
+            .ok_or(rusqlite::Error::InvalidQuery)?
+            .to_owned()
+    } else {
+        text(tx, id)?.title
+    };
     tx.execute(
         "INSERT INTO runs(repo,number,request,state,sha,title) VALUES(?,?,?,'Queued',?,?)",
-        params![
-            repo,
-            -id,
-            uuid::Uuid::new_v4().to_string(),
-            sha,
-            text(tx, id)?.title
-        ],
+        params![repo, -id, uuid::Uuid::new_v4().to_string(), sha, title],
     )?;
     let run = tx.last_insert_rowid();
     tx.execute(
@@ -556,7 +611,7 @@ fn begin(
     )?;
     tx.execute(
         "INSERT INTO automatic(run,base,version,publish) VALUES(?,?,?,1)",
-        params![run, sha, policy],
+        params![run, sha, plan.policy],
     )?;
     tx.execute(
         "INSERT INTO starts(run,branch,sha) VALUES(?,?,?)",
@@ -566,6 +621,7 @@ fn begin(
 }
 
 async fn start(db: &Store, id: i64, repo: &str, yes: bool) -> rusqlite::Result<()> {
+    let data = db.read(|conn| triggers::source(conn, id))?;
     let settle = |state: &str, problem: Option<&str>| -> rusqlite::Result<()> {
         let mut conn = db.0.lock().unwrap();
         let tx = conn.transaction()?;
@@ -575,6 +631,21 @@ async fn start(db: &Store, id: i64, repo: &str, yes: bool) -> rusqlite::Result<(
         )? == 1
             && let Some(detail) = problem
         {
+            if let Some(source) = &data {
+                if state == "Skipped" {
+                    tx.execute("INSERT INTO runs(repo,number,request,state,title,result) VALUES(?,?,?,'Skipped',?,?)",
+                        params![repo,-id,uuid::Uuid::new_v4().to_string(),source["title"].as_str(),detail])?;
+                } else {
+                    let trigger = source["triggerId"].as_str().unwrap_or_default();
+                    let issue = source["number"]
+                        .as_i64()
+                        .map(|n| format!(" for issue #{n}"))
+                        .unwrap_or_default();
+                    let why = format!("Could not start {trigger}{issue}. {detail}");
+                    tx.execute("INSERT INTO problems(repo,code,detail) VALUES(?,?,?) ON CONFLICT(repo,code) DO UPDATE SET hits=hits+1,detail=excluded.detail",params![repo,format!("trigger-start-{id}"),why])?;
+                }
+                return tx.commit();
+            }
             tx.execute(
                 "INSERT INTO problems(repo,code,detail) VALUES(?,?,?) ON CONFLICT(repo,code) DO UPDATE SET hits=hits+1,detail=excluded.detail",
                 params![repo, format!("slack-request-{id}"), detail],
@@ -591,7 +662,7 @@ async fn start(db: &Store, id: i64, repo: &str, yes: bool) -> rusqlite::Result<(
         }
         tx.commit()
     };
-    let checked = check(&db.0.lock().unwrap(), repo, yes);
+    let checked = check(&db.0.lock().unwrap(), repo, yes, data.as_ref());
     let plan = match checked {
         Err(_) => return settle("Blocked", Some(STORAGE)),
         Ok(Err(reason)) => return settle("Blocked", Some(reason)),
@@ -599,18 +670,41 @@ async fn start(db: &Store, id: i64, repo: &str, yes: bool) -> rusqlite::Result<(
         Ok(Ok(Some(plan))) => plan,
     };
     // Without a branch of its own, the work starts on the default branch.
-    let default = plan.branch.is_none();
-    let source = match commit(repo, plan.branch).await {
+    if let Some(Trigger::Schedule { id, .. }) = &plan.trigger {
+        match triggers::open_pull(db, repo, id).await {
+            Ok(Some(n)) => {
+                return settle(
+                    "Skipped",
+                    Some(&format!(
+                        "Skipped because pull request #{n} from this schedule is still open."
+                    )),
+                );
+            }
+            Ok(None) => (),
+            Err(why) => return settle("Blocked", Some(why)),
+        }
+    }
+    let source = match pin(repo, plan.branch.clone()).await {
         Ok(source) => source,
         Err(reason) => {
+            if data.is_some() {
+                return settle("Blocked", Some(&reason));
+            }
             let detail = format!("{reason} Then choose Start work in Requests.");
             return settle("Blocked", Some(&detail));
         }
     };
+    if let (Some(Trigger::Issue { label, .. }), Some(snapshot)) = (&plan.trigger, &data) {
+        match triggers::still_matches(repo, snapshot, label).await {
+            Ok(true) => (),
+            Ok(false) => return settle("Ended", None),
+            Err(why) => return settle("Blocked", Some(why)),
+        }
+    }
     let created = || -> rusqlite::Result<Result<(), &'static str>> {
         let mut conn = db.0.lock().unwrap();
         let tx = conn.transaction()?;
-        match check(&tx, repo, yes)? {
+        match check(&tx, repo, yes, data.as_ref())? {
             Err(reason) => return Ok(Err(reason)),
             Ok(Some(now)) if now.version == plan.version && now.policy == plan.policy => {}
             Ok(_) => return Ok(Err(CHANGED)),
@@ -622,8 +716,8 @@ async fn start(db: &Store, id: i64, repo: &str, yes: bool) -> rusqlite::Result<(
         {
             return Ok(Ok(()));
         }
-        begin(&tx, id, repo, yes, plan.policy, &source)?;
-        if default {
+        begin(&tx, id, repo, &plan, data.as_ref(), &source)?;
+        if source.2 {
             crate::publication::default_branch(&tx, repo, &source.0)?;
         }
         tx.commit()?;
@@ -646,11 +740,11 @@ pub(crate) async fn work(db: Store) {
         match next {
             Ok(Some((id, repo, yes))) => {
                 if start(&db, id, &repo, yes).await.is_err() {
-                    eprintln!("Cannot start the work of a Slack request")
+                    eprintln!("Cannot start work on a request")
                 }
             }
             Ok(None) => {}
-            Err(_) => eprintln!("Cannot load approved Slack requests"),
+            Err(_) => eprintln!("Cannot load pending requests"),
         }
         tokio::time::sleep(Duration::from_millis(500)).await;
     }
@@ -665,6 +759,7 @@ pub(crate) fn decide(
 ) -> rusqlite::Result<bool> {
     if tx.execute(
         "UPDATE runs SET state='Done',updated=unixepoch() WHERE id=? AND number<0 AND state='Awaiting approval'
+           AND -number NOT IN (SELECT request FROM request_sources)
            AND id IN (SELECT run_id FROM step_info WHERE type='approval')
            AND EXISTS(SELECT 1 FROM automatic a JOIN policies p ON p.repo=runs.repo WHERE a.run=runs.id AND p.enabled AND p.version=a.version)",
         [run],

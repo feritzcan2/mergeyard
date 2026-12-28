@@ -324,7 +324,7 @@ impl Store {
                 asked,
                 runtime,
             } = work;
-            let job_id = job.id;
+            let access = Self::access_in(&tx, &job, step.as_ref())?;
             let suffix = &uuid::Uuid::new_v4().simple().to_string()[..8];
             Some(Task {
                 key: format!("{}-{suffix}", job.id),
@@ -332,7 +332,7 @@ impl Store {
                 job,
                 computer,
                 name,
-                access: Self::access_in(&tx, job_id, step.as_ref())?,
+                access,
                 grants: Default::default(),
                 repaired: Default::default(),
                 step,
@@ -375,12 +375,21 @@ impl Store {
     /// read.
     fn access_in(
         tx: &rusqlite::Transaction<'_>,
-        run: i64,
+        job: &Job,
         step: Option<&crate::workflow::Step>,
     ) -> rusqlite::Result<Access> {
+        let run = job.id;
         let wanted = match step {
             Some(s) if s.kind == StepKind::Write => Access::Publish,
-            Some(s) if s.kind == StepKind::Read && s.publish => Access::Review,
+            Some(s) if s.kind == StepKind::Read && s.publish => {
+                if let Some(id) = job.request()
+                    && !crate::workflow::triggers::is_slack(tx, id)?
+                    && published::work_in(tx, run)?.and_then(|w| w.pull).is_none()
+                {
+                    return Ok(Access::Read);
+                }
+                Access::Review
+            }
             _ => return Ok(Access::Read),
         };
         let automatic: bool = tx.query_row(
@@ -431,7 +440,7 @@ async fn revision(db: &Store, job: &Job) -> Result<(String, Client, Value), Stri
     let client = github_client()?;
     let request = db
         .request_subject(job)
-        .map_err(|_| "Cannot read the Slack request")?;
+        .map_err(|_| "Cannot read the request")?;
     let mut retries = 0;
     let pr = loop {
         if let Some(subject) = &request {

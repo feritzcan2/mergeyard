@@ -10,6 +10,7 @@ pub(crate) mod prompt;
 pub(crate) mod requests;
 pub(crate) mod subflows;
 pub(crate) mod trials;
+pub(crate) mod triggers;
 use crate::{
     Access, App,
     changes::{self, Change, Impact, Problem},
@@ -170,6 +171,8 @@ pub struct Flow {
     /// linked channels only define and approve requests.
     #[serde(default, skip_serializing_if = "String::is_empty")]
     pub(crate) slack: String,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub(crate) triggers: Vec<triggers::Trigger>,
     pub(crate) steps: Vec<Step>,
 }
 #[derive(Deserialize)]
@@ -238,6 +241,7 @@ impl Flow {
             .into_iter()
             .filter(|id| !id.is_empty())
             .chain(self.merged.iter().map(|m| m.entry.as_str()))
+            .chain(self.triggers.iter().map(triggers::Trigger::entry))
     }
     pub(crate) fn valid(&self) -> bool {
         self.validate().is_ok()
@@ -451,6 +455,7 @@ impl Flow {
         }
         self.validate_starts()?;
         self.validate_requests()?;
+        self.validate_triggers()?;
         self.validate_retries()
     }
     // Later steps go on with what a coding step pushed. The coding steps of
@@ -862,8 +867,16 @@ pub async fn ask_again(
     Ok(StatusCode::NO_CONTENT)
 }
 pub fn sync_trigger(tx: &Transaction<'_>, repo: &str) -> rusqlite::Result<()> {
-    let branches=tx.query_row("SELECT body FROM workflows JOIN policies USING(repo) WHERE repo=? AND enabled ORDER BY workflows.version DESC LIMIT 1",[repo],|r|r.get::<_,String>(0))
-        .optional()?.map(decode).transpose()?.map(|f| f.merged.into_iter().map(|m|m.branch).collect::<Vec<_>>()).unwrap_or_default();
+    let flow=tx.query_row("SELECT body FROM workflows JOIN policies USING(repo) WHERE repo=? AND enabled ORDER BY workflows.version DESC LIMIT 1",[repo],|r|r.get::<_,String>(0))
+        .optional()?.map(decode).transpose()?;
+    triggers::sync(
+        tx,
+        repo,
+        flow.as_ref().map_or(&[], |f| f.triggers.as_slice()),
+    )?;
+    let branches = flow
+        .map(|f| f.merged.into_iter().map(|m| m.branch).collect::<Vec<_>>())
+        .unwrap_or_default();
     // Keep the existing cursors of all unchanged branches across graph edits.
     tx.execute(
         "DELETE FROM merge_watch WHERE repo=? AND branch NOT IN (SELECT value FROM json_each(?))",
@@ -1282,6 +1295,7 @@ impl ProfileEdit {
                 entry: s.id.clone(),
                 steps: vec![s],
                 merged: vec![],
+                triggers: vec![],
                 slack: String::new(),
             };
             if !flow.valid() {

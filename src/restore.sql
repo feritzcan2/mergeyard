@@ -35,6 +35,8 @@ UPDATE devices SET revoked=unixepoch() WHERE revoked IS NULL;
 UPDATE policies SET enabled=0, seeded=0, version=version+1;
 -- Re-enabling a policy recreates the window at that moment.
 DELETE FROM merge_watch;
+DELETE FROM trigger_watch;
+DELETE FROM problems WHERE code='issues' OR code GLOB 'trigger-start-*';
 UPDATE slack_links SET enabled=0, oldest=unixepoch();
 DELETE FROM responders;
 DELETE FROM slack_status;
@@ -46,6 +48,7 @@ UPDATE replies SET refresh=-1;
 UPDATE requests SET state='Uncertain' WHERE state IN ('Sending','Resend');
 -- Older backups have no work of Slack requests. Nothing continues by itself.
 CREATE TABLE IF NOT EXISTS request_work(request INTEGER PRIMARY KEY REFERENCES requests,answer INTEGER NOT NULL,state TEXT NOT NULL);
+UPDATE request_work SET state='Ended' WHERE state IN ('Pending','Blocked') AND request IN (SELECT request FROM request_sources);
 UPDATE request_work SET state='Blocked' WHERE state='Pending';
 DROP TABLE IF EXISTS request_notes;
 

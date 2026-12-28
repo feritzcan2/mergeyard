@@ -136,7 +136,7 @@ fn new_branch(db: &Connection, job: &Job) -> rusqlite::Result<String> {
     let key = key.collect::<String>();
     Ok(format!("mergeyard/{}-{key}", job.subject()))
 }
-fn work_in(db: &Connection, run: i64) -> rusqlite::Result<Option<Work>> {
+pub(crate) fn work_in(db: &Connection, run: i64) -> rusqlite::Result<Option<Work>> {
     db.query_row(
         concat!(include_str!("workflow/history.sql"),
             "SELECT branch,target,tip,remote FROM published WHERE tip IS NOT NULL AND (run=?1 OR run IN chain) ORDER BY run DESC LIMIT 1"),

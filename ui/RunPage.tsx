@@ -162,7 +162,8 @@ export function RunPage({
     run.label ||
     run.title ||
     (run.setup === null ? "PR review" : run.setup ? "Setup" : "Unit tests");
-  const target = run.number > 0 ? "#" + run.number : subject(run.number);
+  const target =
+    run.number > 0 ? "#" + run.number : subject(run.number, run.source);
   const log = prints(run);
   const asked = run.stepType === "approval";
   // A model wrote these, usually as Markdown.
@@ -254,7 +255,7 @@ export function RunPage({
       return canTry(run.stepType) ? (
         <button onClick={() => retryStep(run)}>Test this step</button>
       ) : null;
-    if (!run.number) return null;
+    if (run.number <= 0) return null;
     return (
       <button onClick={() => start(run.repo, String(run.number))}>
         Test again
@@ -271,6 +272,7 @@ export function RunPage({
   const facts: [string, ReactNode][] = [["Project", run.repo]];
   if (run.number > 0)
     facts.push(["Pull request", link("/pull/" + run.number, target)]);
+  else if (run.source) facts.push(["Trigger", target]);
   else if (run.number)
     facts.push([
       "Request",

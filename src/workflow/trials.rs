@@ -45,6 +45,17 @@ pub(crate) fn digest(s: &Step, flow: &Flow) -> String {
     if prompt.is_some() && flow.serves_requests(&s.id) {
         settings.as_array_mut().unwrap().push(json!("request"));
     }
+    if prompt.is_some() {
+        let kinds: std::collections::BTreeSet<_> = flow
+            .triggers
+            .iter()
+            .filter(|t| flow.reachable([t.entry()], None).contains(s.id.as_str()))
+            .map(|t| t.kind())
+            .collect();
+        if !kinds.is_empty() {
+            settings.as_array_mut().unwrap().push(json!(kinds));
+        }
+    }
     let schemas = flow.input_schemas(s);
     if !schemas.is_empty() {
         settings.as_array_mut().unwrap().push(json!(schemas));
@@ -108,7 +119,7 @@ fn always(tx: &Transaction<'_>, repo: &str, device: &str) -> Result<bool> {
 pub(super) fn register(tx: &Transaction<'_>, id: i64, step: &Step, flow: &Flow) -> Result<()> {
     let Some((repo, reviewed, thread)) = tx
         .query_row(
-            "SELECT r.repo,v.version IS NOT NULL,a.publish AND r.number<0 FROM runs r
+            "SELECT r.repo,v.version IS NOT NULL,a.publish AND r.number<0 AND NOT EXISTS(SELECT 1 FROM request_sources WHERE request=-r.number) FROM runs r
              JOIN automatic a ON a.run=r.id JOIN bindings b ON b.run=r.id
              LEFT JOIN reviewed_flows v ON v.repo=r.repo AND v.version=b.workflow
              WHERE r.id=?",
@@ -139,7 +150,9 @@ pub(super) fn register(tx: &Transaction<'_>, id: i64, step: &Step, flow: &Flow) 
 }
 pub(crate) fn release(tx: &Transaction<'_>, job: &Job, answer: bool) -> Result<()> {
     super::advance(tx, job, answer)?;
-    if job.request().is_some() {
+    if let Some(id) = job.request()
+        && super::triggers::is_slack(tx, id)?
+    {
         return crate::slack::progress::publish(tx, job);
     }
     Ok(())

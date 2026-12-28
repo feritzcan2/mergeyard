@@ -28,7 +28,7 @@ impl Trial {
 pub struct Job {
     pub id: i64,
     pub repo: String,
-    /// The pull request, 0 without one, or the negative ID of a Slack request.
+    /// The pull request, 0 without one, or the negative ID of a request.
     pub number: i64,
 }
 impl Job {
@@ -376,6 +376,7 @@ impl Store {
         )? {
             db.execute_batch("ALTER TABLE replies ADD COLUMN blocks TEXT")?;
         }
+        db.execute_batch(crate::workflow::triggers::TABLES)?;
         db.execute_batch(crate::published::TABLES)?;
         db.execute_batch(crate::agents::TABLES)?;
         db.execute_batch(crate::projects::TABLES)?;

@@ -313,6 +313,7 @@ where
     // writes and reconcile unresolved deliveries on the next pass.
     workers.restartable("slack", slack::work);
     workers.restartable("people", slack::people::work);
+    workers.restartable("schedules", workflow::triggers::clock);
     workers.restartable("requests", workflow::requests::work);
     workers.restartable("publication", publication::work);
     for slot in 1..=3 {
@@ -323,6 +324,7 @@ where
     let health = workers.health.clone();
     let router = Router::new()
         .route("/api/v1/drain", post(drain))
+        .route("/api/v1/starts/{id}/retry", post(workflow::triggers::retry))
         .route(
             "/api/v1/slack/requests/{id}/retry",
             post(slack::replies::retry),

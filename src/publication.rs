@@ -438,7 +438,7 @@ async fn poll(client: &Client, repo: &str, windows: Vec<Window>, first: usize) -
     }
     result
 }
-async fn pages(
+pub(crate) async fn pages(
     client: &Client,
     repo: &str,
     window: Option<&(String, String)>,
@@ -497,11 +497,22 @@ async fn run_project(
         // looks like a new one.
         let _ = crate::published::reconcile(db, client, &repo).await;
         let next_first = (first + 1) % (windows.len() + 1);
-        let result = poll(client, &repo, windows, first).await;
-        let mut complete = result.complete();
-        if !crate::draining() && db.observe(&repo, version, result).is_err() {
-            eprintln!("Could not record pull request sync for {repo}");
-            complete = false;
+        // An issue permission or a slow page must not delay recording PRs.
+        let pulls = async {
+            let result = poll(client, &repo, windows, first).await;
+            let complete = result.complete();
+            if !crate::draining() && db.observe(&repo, version, result).is_err() {
+                eprintln!("Could not record pull request sync for {repo}");
+                return false;
+            }
+            complete
+        };
+        let (complete, issues) = tokio::join!(
+            pulls,
+            crate::workflow::triggers::poll(db, client, &repo, version)
+        );
+        if issues.is_err() {
+            eprintln!("Could not record issue sync for {repo}");
         }
         // A timeout may already have consumed the entire interval.
         let due = if complete { started } else { Instant::now() } + period;
@@ -519,7 +530,7 @@ async fn run_project(
 
 const PROJECT_LIMIT: usize = 4;
 
-fn github_client() -> Client {
+pub(crate) fn github_client() -> Client {
     Client::builder()
         .user_agent("MergeYard")
         .redirect(reqwest::redirect::Policy::none())

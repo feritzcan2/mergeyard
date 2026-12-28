@@ -905,7 +905,7 @@ impl Retry {
             .0
             .lock()
             .unwrap()
-            .prepare("SELECT id FROM requests WHERE repo=? AND (state IN ('Blocked','Uncertain','Missing')
+            .prepare("SELECT id FROM requests WHERE repo=? AND id NOT IN (SELECT request FROM request_sources) AND (state IN ('Blocked','Uncertain','Missing')
                 OR id IN (SELECT request FROM request_work WHERE state='Blocked')) ORDER BY id DESC LIMIT 10")?
             .query_map([repo], |r| r.get::<_, i64>(0))?
             .collect::<Db<Vec<_>>>()?;
@@ -929,7 +929,7 @@ impl Retry {
     fn stage(&self, tx: &Transaction<'_>, repo: &str, impact: &mut Impact) -> Result<String> {
         let (state, revision) = tx
             .query_row(
-                "SELECT state,revision FROM requests WHERE repo=? AND id=?",
+                "SELECT state,revision FROM requests WHERE repo=? AND id=? AND id NOT IN (SELECT request FROM request_sources)",
                 params![repo, self.id],
                 |r| Ok((r.get::<_, String>(0)?, r.get::<_, i64>(1)?)),
             )

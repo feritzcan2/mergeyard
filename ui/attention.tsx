@@ -26,8 +26,10 @@ export const suggests = (p: { code: string }) => p.code.startsWith("advice-");
 type News = { key: string; title: string; body: string; hash: string };
 /** All that waits for an administrator now. */
 function news(snapshot: Snapshot): News[] {
-  const work = (r: { number: number; repo: string; title?: string | null }) =>
-    [subject(r.number) || r.repo, r.title].filter(Boolean).join(" · ");
+  const work = (r: Snapshot["runs"][number] | Snapshot["problems"][number]) =>
+    [subject(r.number, r.source) || r.repo, r.title]
+      .filter(Boolean)
+      .join(" · ");
   const { answers, problems } = waitsFor(snapshot);
   return [
     ...answers.map((r) => ({

@@ -16,7 +16,7 @@ fn rows(db: &Connection, sql: &str, args: impl rusqlite::Params) -> Result<Value
             for (n, name) in names.iter().enumerate() {
                 value[name] = match row.get_ref(n)? {
                     rusqlite::types::ValueRef::Text(s)
-                        if matches!(name.as_str(), "data" | "labels") =>
+                        if matches!(name.as_str(), "data" | "labels" | "source") =>
                     {
                         serde_json::from_slice(s).unwrap_or(Value::Null)
                     }
@@ -227,7 +227,7 @@ const ADMIN: &[(&str, &str)] = &[
             (SELECT sum(took) FROM (SELECT max(coalesce(finished,created))-min(created) AS took FROM request_steps
                 WHERE request=r.id AND NOT (r.state='Received' AND revision=r.revision) GROUP BY revision)) AS worked,
             CASE WHEN r.state='Received' THEN (SELECT touched FROM request_activity WHERE request=r.id) END AS workingSince
-         FROM requests r ORDER BY id DESC LIMIT 100",
+         FROM requests r WHERE r.id NOT IN (SELECT request FROM request_sources) ORDER BY id DESC LIMIT 100",
     ),
     (
         "computers",
@@ -255,6 +255,7 @@ const PROJECTS: &str = "SELECT repo,enabled,seeded,error,
     FROM projects LEFT JOIN policies USING(repo)
     WHERE ?1 IS NULL OR repo=?1 ORDER BY repo";
 const PROBLEMS: &str = "SELECT p.*,(SELECT kind FROM assignments WHERE run=r.id) AS assignment,
+    (SELECT json_remove(snapshot,'$.title','$.body','$.author','$.labels','$.defaultTarget') FROM request_sources WHERE request=-r.number) AS source,
     r.number,r.title,EXISTS(SELECT 1 FROM resumable_runs WHERE run=r.id) AS resumable,i.label,i.step,i.workflow AS version,
     i.type AS stepType,i.push,CASE WHEN EXISTS(SELECT 1 FROM asks WHERE run=r.id)
         OR (SELECT type FROM step_info WHERE run_id=r.id) <>'command' THEN NULL ELSE (SELECT setup FROM commands WHERE run=r.id) END AS setup,
@@ -264,6 +265,7 @@ const PROBLEMS: &str = "SELECT p.*,(SELECT kind FROM assignments WHERE run=r.id)
         AND NOT EXISTS(SELECT 1 FROM assignments WHERE run=p.run))
     ORDER BY p.standing DESC,p.since DESC,p.code";
 const RUNS: &str = "SELECT id,repo,number,title,sha,state,result,created,updated,
+    (SELECT json_remove(snapshot,'$.title','$.body','$.author','$.labels','$.defaultTarget') FROM request_sources WHERE request=-runs.number) AS source,
     (SELECT data FROM step_outputs WHERE run=id AND ?1 IS NULL) AS data,
     (SELECT report FROM repairs WHERE run=id AND solved) AS repair,
     (SELECT text FROM advice WHERE run=id AND ?1 IS NULL) AS advice,

@@ -41,11 +41,12 @@ fn valid_name(name: &str) -> bool {
 fn shape(flow: &Flow) -> Result<()> {
     if !(1..=32).contains(&flow.steps.len())
         || flow.find(&flow.entry).is_none()
+        || !flow.triggers.is_empty()
         || !flow.merged.is_empty()
         || !flow.slack.is_empty()
     {
         return Err(Problem::invalid(
-            "A subflow needs 1–32 steps, one local entry and no merge or request triggers.",
+            "A subflow needs 1–32 steps, one local entry and no other triggers.",
         ));
     }
     if flow.steps.iter().any(|s| s.subflow.is_some()) {
@@ -525,6 +526,18 @@ mod tests {
             {"id":"start","name":"Measure","type":"read","actor":"acct","outputs":{"x":"number"},
              "origin":{"linked":true,"name":"Classify","version":1},"yes":"details"}
         ]})).unwrap()
+    }
+
+    #[test]
+    fn only_a_workflow_can_watch_a_schedule_or_issues() {
+        for value in [
+            json!({"on":"issue","id":"ready","label":"go","entry":"start"}),
+            json!({"on":"schedule","id":"daily","time":"02:00","zone":"UTC","entry":"start"}),
+        ] {
+            let mut flow = template();
+            flow.triggers.push(serde_json::from_value(value).unwrap());
+            assert!(shape(&flow).is_err());
+        }
     }
 
     fn edit(db: &mut Connection, version: i64, flow: Option<Flow>) -> Result<Impact> {

@@ -145,5 +145,34 @@ test("browser — Needs attention says what stopped, why and what to do", async 
   await page.goto(api.origin + "/#/problems?project=org%2Fother");
   await row("Other work").getByRole("button", { name: "Dismiss" }).click();
   await row("Other work").waitFor({ state: "detached" });
+  // A blocked schedule has a request ID, but no Slack conversation.
+  sql(`BEGIN;
+    INSERT INTO requests(id,repo) VALUES(6,'org/other');
+    INSERT INTO request_sources VALUES(6,'org/other','night','schedule','night:1','{"kind":"schedule","triggerId":"night","due":1}');
+    INSERT INTO request_work VALUES(6,1,'Blocked');
+    INSERT INTO problems(repo,code,detail) VALUES('org/other','trigger-start-6','Could not start night.');
+    COMMIT;`);
+  const start = row("Could not start night");
+  await start.waitFor();
+  assert.doesNotMatch(await start.innerText(), /Slack request/);
+  const retry = page.waitForResponse("**/api/v1/starts/6/retry");
+  await start.getByRole("button", { name: "Retry" }).click();
+  assert.equal((await retry).status(), 204);
+  await start.waitFor({ state: "detached" });
+  sql(`INSERT INTO runs(id,repo,number,request,state,title,result)
+    VALUES(6,'org/other',-6,'night','Skipped','Nightly check','Pull request #77 is still open.');`);
+  await page.goto(api.origin + "/#/runs");
+  const skipped = page.getByRole("link", { name: /Nightly check/ });
+  await skipped.waitFor();
+  assert.doesNotMatch(await skipped.innerText(), /Slack|PR review/);
+  const filter = page.getByRole("button", { name: "From Slack" });
+  await filter.click();
+  await skipped.waitFor({ state: "detached" });
+  await filter.click();
+  await skipped.click();
+  await page
+    .getByText(/Pull request #77 is still open/)
+    .first()
+    .waitFor();
   assert.deepEqual(errors, []);
 });

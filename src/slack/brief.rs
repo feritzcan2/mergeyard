@@ -110,14 +110,14 @@ pub(crate) const REQUESTS: &str =
         'work',(SELECT state FROM request_work WHERE request=r.id),
         'draftPullRequest',(SELECT max(remote) FROM published p WHERE p.repo=r.repo AND p.number=-r.id),
         'problem',(SELECT detail FROM problems p WHERE p.repo=r.repo AND p.code='slack-request-'||r.id))
-       FROM requests r LEFT JOIN slack_names n ON n.id=r.channel WHERE r.repo=?1 ORDER BY r.id DESC LIMIT 21 OFFSET ?2";
+       FROM requests r LEFT JOIN slack_names n ON n.id=r.channel WHERE r.repo=?1 AND r.id NOT IN (SELECT request FROM request_sources) ORDER BY r.id DESC LIMIT 21 OFFSET ?2";
 
 /// One thread as the channel agent saw it, with every reply of the agent.
 pub(crate) fn request(tx: &Transaction<'_>, repo: &str, id: i64) -> Db<Option<Value>> {
     let found = tx
         .query_row(
             "SELECT state,channel,prompt,(SELECT detail FROM problems WHERE repo=r.repo AND code='slack-request-'||r.id)
-             FROM requests r WHERE repo=? AND id=?",
+             FROM requests r WHERE repo=? AND id=? AND id NOT IN (SELECT request FROM request_sources)",
             params![repo, id],
             |r| {
                 Ok(json!({

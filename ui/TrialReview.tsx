@@ -4,6 +4,7 @@ import { subject } from "./RunChain";
 import { answerOf, type Labels } from "./steps";
 
 type Held = {
+  source?: import("./RunChain").RunSource | null;
   id: number;
   repo: string;
   number: number;
@@ -114,8 +115,9 @@ export function TrialReview({
             {same.map((r) => (
               <li key={r.id}>
                 <button onClick={() => open(r.id)}>
-                  {r.repo} {r.number > 0 ? "#" + r.number : subject(r.number)} ·{" "}
-                  {r.sha?.slice(0, 8)} · {answerOf(r, r.trialAnswer)}
+                  {r.repo}{" "}
+                  {r.number > 0 ? "#" + r.number : subject(r.number, r.source)}{" "}
+                  · {r.sha?.slice(0, 8)} · {answerOf(r, r.trialAnswer)}
                 </button>
               </li>
             ))}

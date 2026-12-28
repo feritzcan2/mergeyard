@@ -57,14 +57,14 @@ FROM (
   SELECT q.repo,p.code,p.detail,NULL,q.id,p.hits,coalesce(a.touched,CAST(q.thread AS INTEGER)),q.state='Received'
   FROM problems p JOIN requests q ON q.id=CAST(substr(p.code,15) AS INTEGER) AND q.repo=p.repo
     LEFT JOIN request_activity a ON a.request=q.id
-  WHERE p.run IS NULL AND p.code GLOB 'slack-request-*'
+  WHERE p.run IS NULL AND p.code GLOB 'slack-request-*' AND q.id NOT IN (SELECT request FROM request_sources)
   UNION ALL
   -- The runs of a request ended without a result. It can be started again as
   -- long as automation is on and no draft PR carries the work.
   SELECT q.repo,'slack-request-'||q.id,'The work on this request stopped before it was complete.',NULL,q.id,1,r.updated,0
   FROM request_work w JOIN requests q ON q.id=w.request JOIN policies o ON o.repo=q.repo
     JOIN runs r ON r.id=(SELECT max(id) FROM runs WHERE number<0 AND number=-q.id)
-  WHERE w.state='Started' AND o.enabled AND r.state='Superseded'
+  WHERE w.state='Started' AND q.id NOT IN (SELECT request FROM request_sources) AND o.enabled AND r.state='Superseded'
     AND NOT EXISTS(SELECT 1 FROM problems WHERE repo=q.repo AND code='slack-request-'||q.id)
     AND NOT EXISTS(SELECT 1 FROM runs WHERE number<0 AND number=-q.id AND state NOT IN ('Superseded','Cancelled','Done','Skipped'))
     AND NOT EXISTS(SELECT 1 FROM published WHERE number=-q.id AND tip IS NOT NULL)

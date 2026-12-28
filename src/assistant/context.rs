@@ -920,7 +920,7 @@ fn run(tx: &Transaction<'_>, repo: &str, id: i64, detailed: bool) -> Result<Valu
                 let number = r.get::<_, i64>(0)?;
                 let mut value = json!({
                     "id":id, "number":(number >= 0).then_some(number),
-                    "request":(number < 0).then_some(-number), "state":r.get::<_,String>(1)?,
+                    "request":(number < 0 && crate::workflow::triggers::is_slack(tx,-number)?).then_some(-number), "state":r.get::<_,String>(1)?,
                     "workflow":r.get::<_,Option<i64>>(2)?, "step":r.get::<_,Option<String>>(3)?,
                     "answer":r.get::<_,Option<bool>>(4)?,
                     "createdUtc":r.get::<_,String>(7)?, "workedSeconds":r.get::<_,Option<i64>>(8)?
@@ -1128,7 +1128,7 @@ impl Source<'_, '_> {
             Read::Templates {} => Ok(crate::templates::names()),
             Read::Template { name } => Ok(crate::templates::show(name)),
             Read::Runs { offset } if project => list(
-                &format!("SELECT json_object('id',r.id,'number',iif(r.number<0,NULL,r.number),'request',iif(r.number<0,-r.number,NULL),'state',{STATE},'workflow',b.workflow,'step',b.step,
+                &format!("SELECT json_object('id',r.id,'number',iif(r.number<0,NULL,r.number),'request',iif(r.number<0 AND -r.number NOT IN (SELECT request FROM request_sources),-r.number,NULL),'state',{STATE},'workflow',b.workflow,'step',b.step,
                          'createdUtc',datetime(r.created,'unixepoch'),'workedSeconds',w.worked+coalesce(unixepoch()-w.since,0))
                    FROM runs r LEFT JOIN run_work w ON w.run=r.id LEFT JOIN bindings b ON b.run=r.id WHERE r.repo=?1 ORDER BY r.id DESC LIMIT 21 OFFSET ?2"), *offset),
             Read::Run { id, offset } if project => {

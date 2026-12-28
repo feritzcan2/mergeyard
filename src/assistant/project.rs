@@ -120,7 +120,14 @@ pub(super) fn describe_run(
     if number > 0 {
         text.push_str(&format!(" · PR #{number}"));
     } else if number < 0 {
-        text.push_str(&format!(" · Slack request #{}", -number));
+        if let Some(data) = workflow::triggers::source(tx, -number)? {
+            text.push_str(&format!(
+                " · {}",
+                data["triggerId"].as_str().unwrap_or_default()
+            ));
+        } else {
+            text.push_str(&format!(" · Slack request #{}", -number));
+        }
     }
     if let Some(sha) = sha {
         text.push_str(&format!(" · {sha}"));

@@ -19,7 +19,7 @@ pub(crate) fn install(db: &Connection) -> Result<()> {
         &format!(
             "INSERT OR IGNORE INTO request_notes(request,run,kind,body,marker,delivery)
              SELECT -number,max(id),'stopped','','mergeyard-'||lower(hex(randomblob(16))),'Dropped' FROM runs
-             WHERE number<0 AND number IN (SELECT number FROM runs WHERE id IN ({OUTDATED})) GROUP BY number"
+             WHERE number<0 AND -number NOT IN (SELECT request FROM request_sources) AND number IN (SELECT number FROM runs WHERE id IN ({OUTDATED})) GROUP BY number"
         ),
         [],
     )?;

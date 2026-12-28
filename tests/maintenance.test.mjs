@@ -93,7 +93,10 @@ INSERT INTO slack_links(repo,team,channel,enabled,oldest) VALUES('org/private','
 INSERT INTO responders VALUES('T1','C1',0);
 INSERT INTO slack_code VALUES('T1','C1');
 INSERT INTO requests(id,repo,team,channel,thread,state) VALUES(1,'org/private','T1','C1','1.1','Done'),(2,'org/private','T1','C1','1.2','Done');
-INSERT INTO request_work VALUES(1,1,'Pending'),(2,1,'Started');
+INSERT INTO requests(id,repo) VALUES(3,'org/private');
+INSERT INTO request_sources VALUES(3,'org/private','night','schedule','night:1','{}');
+INSERT INTO trigger_watch VALUES('org/private','night','{}',1,NULL);
+INSERT INTO request_work VALUES(1,1,'Pending'),(2,1,'Started'),(3,1,'Pending');
 INSERT INTO request_notes(request,run,kind,body,marker) VALUES(1,NULL,'problem','x','note-mark');
 INSERT INTO first_trials VALUES(1,'org/private','old-proof',1,'test',1);
 INSERT INTO reviewed_flows VALUES('org/private',1);
@@ -165,7 +168,7 @@ os._exit(0)
   // The work of a Slack request waits for a person and tells no thread.
   assert.equal(
     read("SELECT group_concat(state) FROM request_work"),
-    "Blocked,Started",
+    "Blocked,Started,Ended",
   );
   assert.equal(read("SELECT count(*) FROM responders"), "0");
   assert.equal(read("SELECT enabled FROM slack_links"), "0");
@@ -182,6 +185,8 @@ os._exit(0)
   );
   assert.ok(Number(read("SELECT oldest FROM slack_links")) >= beforeRestore);
   assert.equal(read("SELECT count(*) FROM merge_watch"), "0");
+  assert.equal(read("SELECT count(*) FROM trigger_watch"), "0");
+  assert.equal(read("SELECT occurrence FROM request_sources"), "night:1");
   assert.equal(
     read("SELECT count(*) FROM sqlite_master WHERE name='computers'"),
     "0",
@@ -321,10 +326,10 @@ os._exit(0)
   assert.ok(historyStart >= resumeTime);
   assert.ok(threads.every((oldest) => oldest >= resumeTime));
   // No old message becomes a request, and no earlier one starts its work.
-  assert.equal(read("SELECT count(*) FROM requests"), "2");
+  assert.equal(read("SELECT count(*) FROM requests"), "3");
   assert.equal(
     read("SELECT group_concat(state) FROM request_work"),
-    "Blocked,Started",
+    "Blocked,Started,Ended",
   );
   assert.equal(read("SELECT count(*) FROM runs"), "4");
   assert.equal(unexpected, 0);

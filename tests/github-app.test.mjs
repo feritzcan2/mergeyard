@@ -86,7 +86,10 @@ test("GitHub App — an admin creates it on GitHub, installs it and removes it",
   assert.equal(manifest.redirect_url, api.origin + "/github-app/return");
   assert.equal(manifest.public, false);
   assert.equal(manifest.hook_attributes.active, false);
-  assert.deepEqual(manifest.default_permissions, github.permissions);
+  assert.deepEqual(manifest.default_permissions, {
+    ...github.permissions,
+    issues: "read",
+  });
 
   const back = (code, state) =>
     visit(api, `/github-app/return?code=${code}&state=${state}`);
@@ -245,4 +248,41 @@ test("GitHub App — a token that GitHub ended early is replaced", async (t) => 
   github.tokens.clear();
   await pulls();
   assert.equal(await pulls(), 200);
+});
+
+test("An existing installation keeps polling PRs while Issues read awaits approval", async (t) => {
+  const github = await appGithub(t, ({ path, limits }) => {
+    if (path.endsWith("/pulls") && limits?.permissions.pull_requests === "read")
+      return { data: [] };
+    if (path.endsWith("/issues") && limits?.permissions.issues === "read")
+      return { data: [] };
+  });
+  const { api, post, wait, sql, snapshot } = await start(t, github);
+  saveApp(api);
+  const repo = "org/repo";
+  assert.equal((await post("projects", { repo }))[0], 204);
+  const flow = {
+    entry: "work",
+    triggers: [{ on: "issue", entry: "work", label: "ready", id: "ready" }],
+    steps: [
+      { id: "work", type: "approval", name: "Start", instructions: "Go?" },
+    ],
+  };
+  assert.equal((await post("workflows", { repo, version: 0, flow }))[0], 204);
+  await wait(async () => {
+    const s = await snapshot();
+    return s.projects[0].seeded && s.problems.some((p) => p.code === "issues");
+  }, "Missing access");
+  assert.equal((await snapshot()).projects[0].error, null);
+  assert([...github.tokens.values()].every((t) => !t.permissions.issues));
+  github.permissions.issues = "read";
+  await post("connections/check", { service: "github", values: {} });
+  await wait(
+    () => sql("SELECT baseline FROM trigger_watch") === "[]",
+    "First complete issue scan",
+  );
+  assert(
+    [...github.tokens.values()].some((t) => t.permissions.issues === "read"),
+  );
+  assert.deepEqual((await snapshot()).problems, []);
 });

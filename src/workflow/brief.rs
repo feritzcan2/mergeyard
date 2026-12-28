@@ -3,7 +3,7 @@
 //! are rebuilt from the run's own workflow version with the functions the run
 //! used, so nothing is stored twice. Only the branch names are kept, because
 //! GitHub alone knows them.
-use super::{Flow, Step, StepKind, decode, destination, parallel};
+use super::{Flow, Step, StepKind, decode, destination, parallel, prompt::Subject};
 use crate::{
     App,
     store::{Job, Store},
@@ -95,8 +95,14 @@ impl Store {
         if !matches!(step.kind, StepKind::Read | StepKind::Write) {
             return Ok(Some((job, brief)));
         }
-        let request = number < 0;
-        let system = step.system_prompt(request, self.duty(id)?.as_ref());
+        let subject = match job.request() {
+            Some(id) => self
+                .read(|db| super::triggers::source(db, id))?
+                .as_ref()
+                .map_or(Subject::Slack, Subject::request),
+            None => Subject::Pull,
+        };
+        let system = step.system_prompt(subject, self.duty(id)?.as_ref());
         let secrets = crate::connections::secrets();
         let clean = |text: &str| {
             secrets.iter().fold(text.to_owned(), |text, secret| {
@@ -167,6 +173,7 @@ pub async fn brief(State(app): State<App>, Path(id): Path<i64>) -> Result<Json<V
 
 #[cfg(test)]
 mod tests {
+    use super::Subject;
     use crate::store::{Job, Store};
     use serde_json::json;
 
@@ -214,13 +221,13 @@ mod tests {
         assert_eq!(brief["task"], "Fix every finding.");
         assert_eq!(brief["criteria"], "The tests pass.");
         let step = db.step(2).unwrap().unwrap();
-        assert_eq!(brief["system"], step.system_prompt(false, None));
+        assert_eq!(brief["system"], step.system_prompt(Subject::Pull, None));
         let duty = crate::published::Duty::Push {
             branch: "fix/run-filters".into(),
         };
         db.note_duty(2, &duty).unwrap();
         let system = &db.brief(2).unwrap().unwrap().1["system"];
-        assert_eq!(*system, step.system_prompt(false, Some(&duty)));
+        assert_eq!(*system, step.system_prompt(Subject::Pull, Some(&duty)));
         assert!(
             system
                 .as_str()

@@ -438,6 +438,9 @@ pub(super) fn retry_in(
     device: &str,
     resend: bool,
 ) -> Db<bool> {
+    if !crate::workflow::triggers::is_slack(tx, id)? {
+        return Ok(false);
+    }
     if requests::restart(tx, id)? {
         tx.execute(
             "INSERT INTO request_retries(request,revision,device,resend) VALUES(?,?,?,0)",

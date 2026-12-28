@@ -322,7 +322,7 @@ function Activity({
             {active.slice(0, 3).map((r, i) => {
               const text =
                 (step.type === "read" ? "Reviewing " : "") +
-                subject(r.number) +
+                subject(r.number, r.source) +
                 (r.attempt > 1 ? " · Attempt " + r.attempt : "");
               return (
                 <Fragment key={r.id}>
@@ -356,7 +356,7 @@ function Activity({
 }
 
 const starts = (r: MapRun, { branch, slack = false }: Trigger) =>
-  r.number < 0 === slack && (r.merged ?? undefined) === branch;
+  !r.source && r.number < 0 === slack && (r.merged ?? undefined) === branch;
 // Runs arrive newest first. Follow the most recent execution for each PR.
 // Work goes on in the version it started with. It stays on its step's card when
 // the workflow changes.
@@ -415,7 +415,7 @@ function ByHand({ run: r, open }: { run: MapRun; open: (id: number) => void }) {
         }}
       >
         {(r.manualChain ? "Run by hand" : "Test") +
-          (r.number ? " · " + subject(r.number) : "") +
+          (r.number ? " · " + subject(r.number, r.source) : "") +
           " · " +
           outcome(r)}
       </button>
@@ -962,7 +962,7 @@ export function WorkflowMap({
           </summary>
           {removed.map((r) => (
             <button type="button" key={r.id} onClick={() => selectRun(r.id)}>
-              Run #{r.id} · v{r.version} · {subject(r.number)} ·{" "}
+              Run #{r.id} · v{r.version} · {subject(r.number, r.source)} ·{" "}
               {r.label || r.step} · {stateText(r.state)}
             </button>
           ))}

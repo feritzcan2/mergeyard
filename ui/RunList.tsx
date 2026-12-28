@@ -163,11 +163,12 @@ function phase(run?: ListRun, tone?: ReturnType<typeof stage>[2]): Phase {
 const stepName = (r: ListRun) =>
   r.assignment ||
   r.label ||
+  (r.source?.kind === "schedule" && "Schedule") ||
   (r.setup === null ? "PR review" : r.setup ? "Setup" : "Unit tests");
 const kindOf = (r: ListRun) =>
   r.assignment
     ? "Question"
-    : r.automatic
+    : r.automatic || r.source
       ? "Auto"
       : r.setup !== null && !r.step
         ? "Command"
@@ -282,7 +283,10 @@ export function RunList({
       [...work.runs].reverse().find((r) => r.title && r.title !== r.label)
         ?.title ||
       run?.title;
-    const place = [repo, number > 0 ? "#" + number : subject(number)]
+    const place = [
+      repo,
+      number > 0 ? "#" + number : subject(number, run?.source),
+    ]
       .join(" ")
       .trim();
     const steps = work.runs.length + (request ? 1 : 0);
@@ -331,7 +335,8 @@ export function RunList({
   type Row = (typeof rows)[number];
 
   const words = query.toLowerCase().split(/\s+/).filter(Boolean);
-  const fromSlack = (row: Row) => row.key.startsWith("request ");
+  const fromSlack = (row: Row) =>
+    !row.run?.source && row.key.startsWith("request ");
   const matching = rows.filter(
     (row) =>
       (!only || row.phase === only) &&

@@ -92,7 +92,7 @@ pub(super) fn summary(tx: &Transaction<'_>, repo: &str, view: View) -> Result<St
         ),
         View::Requests => query(
             "SELECT printf('Request #%d · %s · %s',id,repo,state) FROM requests
-                WHERE ?1 IS NULL OR repo=?1 ORDER BY id DESC LIMIT 31",
+                WHERE (?1 IS NULL OR repo=?1) AND id NOT IN (SELECT request FROM request_sources) ORDER BY id DESC LIMIT 31",
             "No Slack requests.",
         ),
         View::Members => query(

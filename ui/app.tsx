@@ -75,6 +75,7 @@ declare global {
   }
 }
 export type BoundStep = {
+  source?: import("./RunChain").RunSource | null;
   stepType: string | null;
   labels?: Labels | null;
   push?: number | null;
@@ -407,7 +408,10 @@ function Workspace({
         ? {
             repo: current.repo,
             run: current.id,
-            name: current.label || subject(current.number) || current.state,
+            name:
+              current.label ||
+              subject(current.number, current.source) ||
+              current.state,
             seen: true,
           }
         : undefined,
@@ -966,7 +970,7 @@ function Workspace({
     setFocus({
       repo: run.repo,
       run: run.id,
-      name: run.label || subject(run.number) || run.state,
+      name: run.label || subject(run.number, run.source) || run.state,
     });
     setDiscuss(true);
   }

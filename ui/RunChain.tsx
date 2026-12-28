@@ -2,7 +2,17 @@ import { useEffect, useState } from "react";
 import { answerOf, type Labels } from "./steps";
 import "./run-chain.css";
 
+export type RunSource =
+  | {
+      kind: "issue";
+      triggerId: string;
+      id: number;
+      number: number;
+      url: string;
+    }
+  | { kind: "schedule"; triggerId: string; due: number };
 export type RunLink = {
+  source?: RunSource | null;
   id: number;
   parent: number | null;
   repo?: string;
@@ -16,9 +26,15 @@ export type RunLink = {
   stepType?: string | null;
   labels?: Labels | null;
 };
-/** What a run works on. A negative number is the ID of a Slack request. */
-export const subject = (number: number) =>
-  number < 0 ? "Slack request #" + -number : number ? "PR #" + number : "";
+/** Older negative numbers belong to a Slack thread. */
+export const subject = (number: number, source?: RunSource | null) =>
+  source
+    ? source.triggerId
+    : number < 0
+      ? "Slack request #" + -number
+      : number
+        ? "PR #" + number
+        : "";
 export const live = ["Preparing", "Reviewing", "Sending"];
 const held = ["Trial ready", "Awaiting approval", "Waiting", "Uncertain"];
 const bad = ["Blocked", "Failed"];

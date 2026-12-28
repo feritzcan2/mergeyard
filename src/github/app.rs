@@ -137,7 +137,7 @@ fn manifest(origin: &str, organization: Option<&str>) -> Value {
         "public":false,
         "hook_attributes":{"url":WEBHOOK,"active":false},
         "default_permissions":{
-            "metadata":"read","contents":"write","pull_requests":"write","deployments":"read",
+            "metadata":"read","contents":"write","pull_requests":"write","deployments":"read","issues":"read",
         },
         "default_events":[],
     })

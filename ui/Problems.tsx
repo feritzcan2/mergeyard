@@ -141,7 +141,7 @@ function Row({
   choose,
 }: Props & { problem: Problem }) {
   const name = slackNames(names);
-  const id = p.request ?? (p.number < 0 ? -p.number : undefined);
+  const id = p.request ?? (!p.source && p.number < 0 ? -p.number : undefined);
   const request = requests.find((r) => r.id === id);
   const project = projects.find((x) => x.repo === p.repo);
   const is = (code: string) => p.code.startsWith(code);
@@ -162,7 +162,9 @@ function Row({
       return "No Slack account for " + p.code.slice("unlinked-".length);
     const about = request ? plain(request.title, name) : p.title;
     return (
-      [subject(id ? -id : p.number), about].filter(Boolean).join(" · ") ||
+      [subject(id ? -id : p.number, p.source), about]
+        .filter(Boolean)
+        .join(" · ") ||
       project?.name ||
       p.repo
     );
@@ -181,6 +183,14 @@ function Row({
   function action(): ReactNode {
     if (advice)
       return button("Read the suggestion", () => openRun(p.run!, p.repo));
+    if (is("trigger-start-"))
+      return button("Retry", () =>
+        send(
+          "starts/" + p.code.slice("trigger-start-".length) + "/retry",
+          {},
+          () => {},
+        ),
+      );
     if (is("worker-")) return button("Check health", health);
     // A request can wait for a computer as well, before its first run.
     if (p.code === "computer" || (p.request && p.standing))
