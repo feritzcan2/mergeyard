@@ -74,7 +74,7 @@ test("browser — pair, trial, access problem and successful retry", async (t) =
   await page.getByRole("button", { name: "Start test" }).click();
   await page.getByText("Review passed.").waitFor();
   await page.screenshot({ path: "target/review.png" });
-  await page.getByRole("button", { name: "Settings", exact: true }).click();
+  await page.getByRole("button", { name: "Runtime", exact: true }).click();
   const place = page.getByLabel("Computer for org/repo");
   assert.equal(await place.inputValue(), "desk");
   await page.screenshot({ path: "target/projects.png" });
@@ -109,7 +109,7 @@ test("browser — pair, trial, access problem and successful retry", async (t) =
   );
   // Needs attention is listed only while something waits there.
   for (const [group, pages] of [
-    ["Project", ["Workflow", "Runs", "Settings"]],
+    ["Project", ["Workflow", "Runs", "Runtime", "Settings"]],
     [
       "Server",
       [
@@ -667,7 +667,7 @@ test("P22D · design, refine, approve and inspect a workflow through the scoped 
   const menu = page.locator("aside").getByRole("button", { name: /^Menu/ });
   assert.equal(await page.locator("aside nav button:visible").count(), 0);
   await menu.click();
-  assert.equal(await page.locator("aside nav button:visible").count(), 10);
+  assert.equal(await page.locator("aside nav button:visible").count(), 11);
   assert(
     await page
       .locator("aside")

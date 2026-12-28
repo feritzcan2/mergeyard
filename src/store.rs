@@ -337,7 +337,7 @@ impl Store {
             db.execute_batch(include_str!("publication.sql"))?;
         }
         db.execute_batch(crate::runner::TABLES)?;
-        db.execute_batch(crate::runner::REPAIRS)?;
+        db.execute_batch(&crate::runner::REPAIRS.concat())?;
         db.execute_batch(crate::assistant::advice::TABLES)?;
         if db.query_row(
             "SELECT EXISTS(SELECT 1 FROM sqlite_master WHERE name='environments')",
@@ -368,6 +368,16 @@ impl Store {
         )? {
             db.execute_batch("ALTER TABLE computers ADD COLUMN agents TEXT")?;
         }
+        // Nor the ways that it has to run jobs.
+        if !db.query_row(
+            "SELECT EXISTS(SELECT 1 FROM pragma_table_info('computers') WHERE name='ways')",
+            [],
+            |r| r.get::<_, bool>(0),
+        )? {
+            db.execute_batch("ALTER TABLE computers ADD COLUMN ways TEXT")?;
+        }
+        db.execute_batch(crate::computers::ways::TABLES)?;
+        db.execute_batch(crate::feeds::TABLES)?;
         // Earlier versions sent every reply as plain words.
         if !db.query_row(
             "SELECT EXISTS(SELECT 1 FROM pragma_table_info('replies') WHERE name='blocks')",

@@ -1,11 +1,13 @@
 #!/usr/bin/env bash
-# Installs or updates MergeYard for the user who runs it. Needs no root.
+# Installs or updates MergeYard for the user who runs it. Only Docker needs root,
+# and it is installed only if somebody asks for it.
 set -euo pipefail
 umask 022
 
 usage() {
   cat <<'TEXT'
 Usage: ./install.sh [--desktop | --server [ADDRESS] [--no-local] | --computer]
+                    [--docker]
 
   --desktop           Use MergeYard on this computer. Adds it to the
                       applications menu, and jobs run here.
@@ -15,6 +17,10 @@ Usage: ./install.sh [--desktop | --server [ADDRESS] [--no-local] | --computer]
   --server ADDRESS    The same behind HTTPS, as https://mergeyard.example.com.
   --no-local          Jobs run only on the computers that you connect.
   --computer          Only run jobs for a MergeYard server elsewhere.
+  --docker            Jobs can run in containers here. Installs Docker with sudo
+                      if it is missing, and lets this user use it, which is as
+                      much as root can do. In a terminal, a new installation
+                      asks for it.
   --auto-update       The server looks for a new release every five minutes and
                       installs it when no job is running. --no-auto-update
                       turns that off. On an installed server, either one alone
@@ -32,11 +38,13 @@ role=''
 address=''
 here=''
 updates=''
+docker=''
 for word; do
   case "$role $word" in
     'computer --auto-update' | 'computer --no-auto-update') usage >&2; exit 2 ;;
     *' --auto-update') [[ -z $updates && $word == --auto-update ]] || { usage >&2; exit 2; }; updates=1 ;;
     *' --no-auto-update') [[ -z $updates && $word == --no-auto-update ]] || { usage >&2; exit 2; }; updates=0 ;;
+    *' --docker') docker=1 ;;
     ' --desktop' | ' --server' | ' --computer') role=${word#--} ;;
     'server --local') here=1 ;;
     'server --no-local') here=0 ;;
@@ -112,6 +120,69 @@ set_value() {
   if [[ -n $2 ]]; then echo "$1=$2" >>"$tmp"; fi
   mv -fT "$tmp" "$file"
 }
+
+# Docker, for jobs in containers. What it needs from a person comes last.
+gid() { getent group docker | cut -d: -f3; }
+has_group() { [[ -n $(gid) && " $(id -G "$user") " == *" $(gid) "* ]]; }
+docker_works() {
+  { docker version || { has_group && sudo -n docker version; }; } >/dev/null 2>&1 &&
+    docker buildx version >/dev/null 2>&1
+}
+set_up_docker() {
+  local script
+  if ! command -v docker >/dev/null; then
+    command -v curl >/dev/null || { echo 'Installing Docker needs curl.' >&2; return 1; }
+    script=$(mktemp)
+    # Docker's own script knows the package sources of the usual systems.
+    if ! curl -fsSL --retry 3 https://get.docker.com -o "$script" ||
+      ! sudo sh "$script" </dev/null; then
+      rm -f "$script"
+      echo 'Docker could not be installed. Install it as https://docs.docker.com/engine/install describes.' >&2
+      return 1
+    fi
+    rm -f "$script"
+  fi
+  if ! docker buildx version >/dev/null 2>&1; then
+    echo 'Docker has no Buildx here. Install its package, such as docker-buildx or docker-buildx-plugin.' >&2
+    return 1
+  fi
+  if ! docker version >/dev/null 2>&1; then
+    sudo systemctl enable --now docker || return 1
+    if [[ -n $(gid) ]] && ! has_group; then sudo usermod -aG docker "$user" || return 1; fi
+  fi
+}
+# The services of a user keep the groups from when their manager started.
+docker_note() {
+  local status=$? manager
+  manager=$(systemctl show "user@$EUID" -p MainPID --value 2>/dev/null) || true
+  if ((status)) || ! has_group ||
+    grep -qE "^Groups:.*[[:space:]]$(gid)([[:space:]]|\$)" "/proc/$manager/status" 2>/dev/null; then return; fi
+  echo 'MergeYard can use Docker after a restart of this computer.'
+  if [[ -z ${WAYLAND_DISPLAY:-}${DISPLAY:-} ]]; then
+    echo 'Without a restart, run this when no job is running. It restarts all services of this user:'
+    echo "  sudo systemctl restart user@$EUID"
+  fi
+}
+jobs_here() {
+  case "$role" in
+    desktop | computer) true ;;
+    server) [[ $here == 1 || (-z $here && -n $fresh) ]] || { [[ -z $here ]] && grep -qsx MERGEYARD_LOCAL=1 "$settings/server.env"; } ;;
+    *) false ;;
+  esac
+}
+if [[ -n $docker ]]; then
+  # The lock is not for what this starts.
+  set_up_docker 9>&- || fail 'Nothing of MergeYard was changed.'
+  trap docker_note EXIT
+elif [[ -t 0 && -t 1 ]] && jobs_here && ! docker_works; then
+  echo 'Projects can run their jobs in containers here. That needs Docker, and this user has to be allowed to use it.'
+  echo 'Whoever may use Docker can do on this computer what root can do.'
+  read -rp 'Set up Docker now, with sudo? [y/N] ' answer || answer=''
+  if [[ $answer == [yY]* ]]; then
+    if set_up_docker 9>&-; then trap docker_note EXIT; else echo 'MergeYard is installed without it. Try again later with ./install.sh --docker.' >&2; fi
+  fi
+fi
+
 # Only the setting. The installed version stays, which can be newer than this one.
 if [[ -z $role && -n $updates && -e $bin/mergeyard && -e $units/mergeyard.service ]]; then
   set_value MERGEYARD_AUTO_UPDATE "$updates"

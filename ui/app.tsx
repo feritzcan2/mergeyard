@@ -1,11 +1,19 @@
+import { repairsOf } from "./RepairTalk";
 import type { Labels } from "./steps";
-import { glance, ProjectDetail, runsOn } from "./Projects";
+import {
+  glance,
+  ProjectDetail,
+  ProjectRuntime,
+  runsOn,
+  signOf,
+} from "./Projects";
 import { MutedSteps, Problems, type Problem } from "./Problems";
 import { NotifyButton, suggests, useAttention, waitsFor } from "./attention";
 import { RunList, type Skipped } from "./RunList";
 import { live, subject } from "./RunChain";
 import "./alone.css";
 import { RequestPage } from "./RequestPage";
+import { triedOf } from "./RunsIn";
 import { RunPage } from "./RunPage";
 import { SetupWizard } from "./SetupWizard";
 import {
@@ -41,6 +49,7 @@ import {
   rememberProject,
 } from "./ProjectSwitcher";
 import { Brand, Sidebar, Toolbar, Empty, type Update } from "./Shell";
+import { feedsNeeding } from "./Feeds";
 import { followDefault, providerOf, type AgentProvider } from "./model";
 import { AgentSignIn } from "./AgentSignIn";
 import type { Intake } from "./Requests";
@@ -118,10 +127,38 @@ export type Run = BoundStep & {
   worked?: number | null;
   /** When the work that still goes on began. */
   workingSince?: number | null;
+  /** The computer and how it runs the job there. */
+  place?: string | null;
   title: string | null;
   result: string | null;
   /** What Assistant repaired on the computer before the step went on. */
   repair?: string | null;
+  /** Assistant solves a technical problem of this run now. */
+  repairing?: number;
+  /** It does that outside of where the job runs. */
+  outside?: number;
+  /** What Assistant needs from an administrator to solve it. */
+  ask?: {
+    question: string;
+    report: string;
+    values: { name: string; label: string }[];
+    /** Other settings for how the jobs of the project run. */
+    changes?:
+      | {
+          name: string;
+          before: string;
+          after: string;
+          about?: string | null;
+        }[]
+      | null;
+    /** What Assistant would do outside of where the job runs. */
+    outside?: string | null;
+    place?: { computer: string; about: string } | null;
+    /** What became of it the last time. */
+    tried?: string | null;
+    /** The step went on, so this is only for the next ones. */
+    solved: number;
+  } | null;
   /** What Assistant suggests after a long run. Only for administrators. */
   advice?: string | null;
   sha: string | null;
@@ -198,6 +235,16 @@ export type Snapshot = Intake & {
     alwaysApprove: string;
     /** The chosen computer, only for administrators. */
     computer?: string | null;
+    /** The chosen way to run jobs with its settings, as JSON. */
+    choice?: string | null;
+    /** What came of the last test of that way, as JSON. */
+    tried?: string | null;
+    /** The names of its secret variables, as JSON. */
+    vars?: string;
+    /** Assistant may ask to work outside of where the jobs run. */
+    outside?: number;
+    /** Its private package feeds, as JSON. */
+    feeds?: string;
     /** The repository's default branch, once GitHub named it. */
     branch?: string | null;
   }[];
@@ -219,6 +266,7 @@ const paths = [
   "M10 3 8 21M16 3l-2 18M4 8.5h17M3 15.5h17",
   "M3 4h18v12H3zM8 20h8M12 16v4",
   "M16 7a4 4 0 1 1-8 0 4 4 0 1 1 8 0M4 21v-2a4 4 0 0 1 4-4h8a4 4 0 0 1 4 4v2",
+  "m12 3 8 4.5v9L12 21l-8-4.5v-9zM4 7.5l8 4.5 8-4.5M12 12v9",
 ];
 function Icon({ n }: { n: number }) {
   return (
@@ -371,7 +419,7 @@ function Workspace({
     if (gone.includes(assistantTarget)) setAssistantTarget(WORKSPACE);
     if (!gone.includes(current?.repo ?? filter)) return;
     // A page of the server only loses its choice.
-    if ([0, 1, 2, 4, 6].includes(page)) location.replace(pageHash(0));
+    if ([0, 1, 2, 4, 6, 12].includes(page)) location.replace(pageHash(0));
     else setFilter("");
   }, [snapshot?.projects]);
   useEffect(() => {
@@ -634,9 +682,9 @@ function Workspace({
             : "",
       );
       tell("");
-      // Setup and Settings show nothing without their project.
+      // Setup, Settings and Runtime show nothing without their project.
       const shown =
-        allowed && !(missing && [2, 6].includes(r.page)) ? r.page : 0;
+        allowed && !(missing && [2, 6, 12].includes(r.page)) ? r.page : 0;
       setPage(shown);
       setSlackOnly(!!r.slack);
       setOrigin(savedOrigin());
@@ -659,7 +707,9 @@ function Workspace({
       select(!missing && allowed ? r.run : undefined, r.repo);
       setRequestId(missing ? undefined : r.request);
       setFilter(
-        [4, 6].includes(shown) && !workspace ? (r.repo ?? last) : project || "",
+        [4, 6, 12].includes(shown) && !workspace
+          ? (r.repo ?? last)
+          : project || "",
       );
       if (allowed && workspace) {
         setAssistantTarget(WORKSPACE);
@@ -763,7 +813,7 @@ function Workspace({
       return showFlow(projects.find((p) => p.repo === project)?.repo ?? last);
     const scope = projects.some((p) => p.repo === project)
       ? project
-      : n === 6
+      : n === 6 || n === 12
         ? last
         : "";
     setInvite("");
@@ -785,7 +835,7 @@ function Workspace({
     (projects.length === 1 ? projects[0] : undefined);
   // The first project starts in the wizard, as does every later one.
   const settingUp =
-    admin && (page === 2 || (!projects.length && (page === 0 || page === 6)));
+    admin && (page === 2 || (!projects.length && [0, 6, 12].includes(page)));
   const addProject = () => go(2, "");
   // Until the first project has a workflow, the window shows only its setup and
   // the conversation with the agent. The menu comes with the workflow, or as
@@ -1039,7 +1089,7 @@ function Workspace({
   function chooseProject(repo: string) {
     if (page === 4 && repo) return showFlow(repo);
     // The pages of the server do not change with it, so it leads to its runs.
-    const stays = page < 2 || (page === 6 && repo);
+    const stays = page < 2 || ([6, 12].includes(page) && repo);
     go(stays ? page : 0, repo, { slack: slackOnly });
   }
   const dialog = task
@@ -1101,11 +1151,14 @@ function Workspace({
       ) : (
         <Sidebar
           pages={titles}
-          shows={(n) => (admin ? n !== 6 || !!projects.length : n < 2)}
+          shows={(n) =>
+            admin ? ![6, 12].includes(n) || !!projects.length : n < 2
+          }
           page={page}
           go={go}
           icon={(i) => <Icon n={i >= 3 ? i + 3 : i} />}
-          counts={{ 1: needed }}
+          counts={{ 1: needed, 12: admin ? feedsNeeding(openProject) : 0 }}
+          needs={{ 12: "Needs token" }}
           work={[
             [
               list.filter((r) => live.includes(r.state)).length +
@@ -1200,7 +1253,7 @@ function Workspace({
         {!alone && (
           <Toolbar
             scope={
-              !settingUp && [0, 1, 4, 6].includes(page)
+              !settingUp && [0, 1, 4, 6, 12].includes(page)
                 ? openProject
                   ? openProject.name || openProject.repo.split("/").pop()
                   : projects.length && page !== 4
@@ -1329,7 +1382,7 @@ function Workspace({
                 retryRequest={retryRequest}
                 retryStep={retryStep}
                 start={start}
-                settings={(repo) => go(6, repo)}
+                runtime={(repo) => go(12, repo)}
                 computers={() => go(10)}
                 slack={() => go(9)}
                 developers={() => go(11)}
@@ -1367,7 +1420,21 @@ function Workspace({
             showRuns={() => go(0, openProject.repo)}
             showProblems={() => go(1, openProject.repo)}
             showFlow={showFlow}
+          />
+        )}
+        {page === 12 && admin && openProject && (
+          <ProjectRuntime
+            key={openProject.repo}
+            project={openProject}
+            snapshot={snapshot}
+            busy={busy}
+            send={send}
             showComputers={() => go(10)}
+            assist={(message) => {
+              setAssistantTarget(openProject.repo);
+              setDiscuss(true);
+              setAsking(message);
+            }}
           />
         )}
         {page === 7 && admin && (
@@ -1596,6 +1663,7 @@ function Workspace({
                     saved={workflowProject?.graph}
                     repo={proposal?.target ?? assistantRepo}
                     place={runsOn(snapshot, proposal?.target ?? assistantRepo)}
+                    sign={signOf(snapshot, proposal?.target ?? assistantRepo)}
                     branch={
                       snapshot.projects.find(
                         (p) => p.repo === (proposal?.target ?? assistantRepo),
@@ -1640,6 +1708,7 @@ function Workspace({
                   agents={snapshot.agents ?? []}
                   finder={finderOf(snapshot.helpers, snapshot.agents)?.name}
                   place={runsOn(snapshot, workflowProject.repo)}
+                  sign={signOf(snapshot, workflowProject.repo)}
                   runs={runs.filter((r) => r.repo === workflowProject.repo)}
                   select={(id) => openRun(id, workflowProject.repo)}
                   trialStarted={(id) => {
@@ -1847,6 +1916,24 @@ function Workspace({
           )}
           alone={alone}
           leave={leaveSetup}
+          tried={triedOf(projects.find((p) => p.repo === assistantRepo))}
+          repairs={repairsOf(
+            runs,
+            assistantRepo === WORKSPACE ? undefined : assistantRepo,
+          )}
+          busy={busy}
+          stopOutside={(run) =>
+            void send("runs/" + run.id + "/outside/stop", {}, () => {})
+          }
+          provide={(run, given, done, failed) =>
+            void send(
+              "runs/" + run.id + "/provide",
+              given,
+              done,
+              failed,
+              failed,
+            )
+          }
           help={assistantHelp(
             computerOf(
               snapshot,

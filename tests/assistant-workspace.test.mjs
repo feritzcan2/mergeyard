@@ -82,9 +82,10 @@ test("P24D · reject a disconnected workflow before offering the first approval 
     actions: [create, agent, workflow, watch],
   });
   const { reply, preview } = await ask(api, message);
-  assert.doesNotMatch(reply, /already created|enabled publication/);
+  // The agent's words stay, and the server says after them what is true.
+  assert.match(reply, /^I have already created/);
   // The first workflow starts automation, so the start after it is left out.
-  assert.match(reply, /3 changes are ready/);
+  assert.match(reply, /\n\n3 changes are ready\. Nothing is saved yet\.$/);
   assert.equal(preview.change.kind, "createProject");
   assert.equal(preview.total, 1);
   assert.deepEqual(preview.later, []);

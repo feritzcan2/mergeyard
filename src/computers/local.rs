@@ -1,9 +1,14 @@
 //! Runs a job in its own folder on this computer, with the rights of the user
 //! who connected it. The folder keeps jobs apart. It is not a security boundary.
-use super::{Line, Op, Place, REFUSED, Reply, TIMEOUT, agents, clone, group, place::Here};
+use super::{
+    Line, Op, Place, REFUSED, Reply, TIMEOUT, agents, clone, group,
+    place::Here,
+    ways::{Values, Way},
+};
 use std::{
-    env, fs, io,
-    os::unix::fs::{DirBuilderExt, PermissionsExt},
+    env, fs,
+    io::{self, Write},
+    os::unix::fs::{DirBuilderExt, OpenOptionsExt, PermissionsExt},
     path::{Path, PathBuf},
     process::Stdio,
     sync::Arc,
@@ -15,6 +20,7 @@ use tokio::{
     sync::mpsc,
 };
 
+pub(super) const ID: &str = "folder";
 const MAX_LINE: usize = 8 * 1024 * 1024;
 const TAIL: usize = 64 * 1024;
 
@@ -33,16 +39,27 @@ pub(super) fn private(path: &Path) -> io::Result<()> {
 
 pub(super) async fn run(here: &Here, op: Op, line: Line<'_>) -> Result<Reply, String> {
     match op {
-        Op::Check => check(here).await,
+        Op::Check => Ok(look(&[]).await.reply(false)),
+        // What a job would find here.
+        Op::Try { values, .. } => {
+            let own: Vec<_> = values.0.into_iter().collect();
+            Ok(look(&own).await.reply(false))
+        }
         Op::Open {
             key,
             repo,
             commit,
             branch,
             pass,
+            values,
+            ..
         } => {
             let job = folder(here, &key)?;
-            match open(here, &job, &repo, &commit, branch.as_deref(), pass).await {
+            let opened = async {
+                create(&job, &values)?;
+                open(here, &job, &repo, &commit, branch.as_deref(), pass).await
+            };
+            match opened.await {
                 Ok(()) => Ok(Reply::default()),
                 Err(reason) => Ok(Reply {
                     code: REFUSED,
@@ -61,7 +78,8 @@ pub(super) async fn run(here: &Here, op: Op, line: Line<'_>) -> Result<Reply, St
             agents::run(here, &folder(here, &key)?, &agent, turn, line).await
         }
         Op::Claude { key, turn } => agents::raw(here, &folder(here, &key)?, turn, line).await,
-        // The jobs of this computer share the environment of its user.
+        Op::Look { .. } => Ok(Reply::default()),
+        // All jobs here share the environment of the user.
         Op::Refresh { .. } => {
             refresh().await;
             Ok(Reply::default())
@@ -79,9 +97,47 @@ pub(super) async fn run(here: &Here, op: Op, line: Line<'_>) -> Result<Reply, St
             key,
             agent,
             account,
+            ..
         } => agents::sign_in(key, &agent, account, line).await,
         Op::Answer { key, text } => agents::answer(&key, &text),
     }
+}
+
+/// What a program of the job gets on top of this computer's environment.
+const VALUES_FILE: &str = "values.json";
+fn create(job: &Path, values: &Values) -> Result<(), String> {
+    if job.exists() {
+        return Err("The job folder already exists.".into());
+    }
+    let made = ["source", "tmp"]
+        .iter()
+        .try_for_each(|name| private(&job.join(name)));
+    let saved = made.and_then(|()| {
+        if values.is_empty() {
+            return Ok(());
+        }
+        fs::OpenOptions::new()
+            .create_new(true)
+            .write(true)
+            .mode(0o600)
+            .open(job.join(VALUES_FILE))?
+            .write_all(&serde_json::to_vec(values)?)
+    });
+    saved.map_err(|_| "Cannot create the job folder. Check the free disk space.".into())
+}
+fn own(job: &Path) -> Vec<(String, String)> {
+    let saved = fs::read(job.join(VALUES_FILE)).ok();
+    saved
+        .and_then(|text| serde_json::from_slice::<Values>(&text).ok())
+        .map(|values| values.0.into_iter().collect())
+        .unwrap_or_default()
+}
+/// Later values replace earlier ones.
+fn joined(values: &[(String, String)], own: &[(String, String)]) -> Vec<(String, String)> {
+    let mut all = values.to_vec();
+    all.retain(|(name, _)| !own.iter().any(|(other, _)| other == name));
+    all.extend_from_slice(own);
+    all
 }
 
 /// Without a project the folder is empty.
@@ -94,12 +150,6 @@ async fn open(
     pass: Option<Box<super::Pass>>,
 ) -> Result<(), String> {
     let failed = |_| "Cannot create the job folder. Check the free disk space.".to_owned();
-    if job.exists() {
-        return Err("The job folder already exists.".into());
-    }
-    for name in ["source", "tmp"] {
-        private(&job.join(name)).map_err(failed)?;
-    }
     if commit.is_empty() {
         return Ok(());
     }
@@ -146,11 +196,11 @@ pub(super) fn remove(job: &Path) -> Result<(), String> {
     Err(format!("Cannot remove the job folder {}.", job.display()))
 }
 
-type Values = Arc<Vec<(String, String)>>;
-static VALUES: tokio::sync::Mutex<Option<Values>> = tokio::sync::Mutex::const_new(None);
+type Environment = Arc<Vec<(String, String)>>;
+static VALUES: tokio::sync::Mutex<Option<Environment>> = tokio::sync::Mutex::const_new(None);
 
 /// The environment of the jobs, read for the first one.
-pub(super) async fn environment() -> Values {
+pub(super) async fn environment() -> Environment {
     let mut kept = VALUES.lock().await;
     if let Some(values) = &*kept {
         return values.clone();
@@ -161,7 +211,7 @@ pub(super) async fn environment() -> Values {
 }
 /// The same with the place of a program that the job needs. It can have been
 /// installed after the first job, so a missing one is worth another look.
-async fn environment_with(program: &str) -> (Values, Option<PathBuf>) {
+async fn environment_with(program: &str) -> (Environment, Option<PathBuf>) {
     let values = environment().await;
     if let Some(file) = find(&values, program) {
         return (values, Some(file));
@@ -250,8 +300,13 @@ fn search(values: &[(String, String)]) -> &str {
 pub(super) async fn plain(program: &str, job: &Path) -> Command {
     start(program, job).await.0
 }
-async fn start(program: &str, job: &Path) -> (Command, Values) {
-    let (values, file) = environment_with(program).await;
+async fn start(program: &str, job: &Path) -> (Command, Environment) {
+    let (mut values, mut file) = environment_with(program).await;
+    let own = own(job);
+    if !own.is_empty() {
+        values = joined(&values, &own).into();
+        file = find(&values, program).or(file);
+    }
     let mut command = Command::new(file.unwrap_or_else(|| program.into()));
     command
         .env_clear()
@@ -299,13 +354,63 @@ pub(super) async fn program(name: &str) -> Option<Command> {
     let values = terminal().await;
     find(&values, name).map(|file| outside(&file, &values))
 }
+/// A program that MergeYard itself uses here, with the environment that the
+/// jobs have as well.
+pub(super) async fn tool(name: &str) -> Option<(PathBuf, Environment)> {
+    let (values, file) = environment_with(name).await;
+    file.map(|file| (file, values))
+}
+pub(super) fn place(here: &Here) -> Place {
+    Place {
+        way: way().name,
+        folder: short(&here.base.join("work")),
+    }
+}
+pub(super) fn way() -> Way {
+    Way {
+        id: ID.into(),
+        name: "Local folder".into(),
+        title: "This computer".into(),
+        about: "Jobs run with the account of this computer's user. They have its tools, files and network.".into(),
+        outside: true,
+        ..Way::default()
+    }
+}
+/// The programs that a job needs.
+pub(super) struct Found {
+    missing: Vec<&'static str>,
+    versions: Vec<String>,
+    agents: Vec<agents::Installed>,
+}
+impl Found {
+    /// Jobs of this computer can have their agents elsewhere.
+    pub fn reply(self, elsewhere: bool) -> Reply {
+        let mut missing = self.missing;
+        // One agent is enough. Work for another one says what it waits for.
+        if self.agents.is_empty() && !elsewhere {
+            missing.push("claude or codex");
+        }
+        let (code, out) = if missing.is_empty() {
+            (0, self.versions.join(", "))
+        } else {
+            let names = missing.join(", ");
+            (REFUSED, format!("Install {names} on this computer."))
+        };
+        Reply {
+            code,
+            out,
+            agents: Some(self.agents),
+            ..Reply::default()
+        }
+    }
+}
 /// Reads the environment again each time, so it sees what was installed in the
 /// meantime. The environment of the jobs is not its business.
-async fn check(here: &Here) -> Result<Reply, String> {
+pub(super) async fn look(own: &[(String, String)]) -> Found {
     let mut missing = Vec::new();
     let mut found = Vec::new();
     let mut installed = Vec::new();
-    let values = terminal().await;
+    let values = joined(&terminal().await, own);
     if find(&values, "bash").is_none() {
         missing.push("bash");
     }
@@ -336,35 +441,14 @@ async fn check(here: &Here) -> Result<Reply, String> {
             _ => {}
         }
     }
-    // One agent is enough. Work for another one says what it waits for.
-    if installed.is_empty() {
-        missing.push("claude or codex");
+    Found {
+        missing,
+        versions: found,
+        agents: installed,
     }
-    let agents = Some(installed);
-    let place = Some(Place {
-        way: "Local folder".into(),
-        folder: short(&here.base.join("work")),
-    });
-    Ok(if missing.is_empty() {
-        Reply {
-            code: 0,
-            out: found.join(", "),
-            place,
-            agents,
-            ..Reply::default()
-        }
-    } else {
-        Reply {
-            code: REFUSED,
-            out: format!("Install {} on this computer.", missing.join(", ")),
-            place,
-            agents,
-            ..Reply::default()
-        }
-    })
 }
 
-async fn tail(mut pipe: impl AsyncRead + Unpin) -> String {
+pub(super) async fn tail(mut pipe: impl AsyncRead + Unpin) -> String {
     let mut kept = Vec::new();
     let mut buffer = [0; 8192];
     while let Ok(len) = pipe.read(&mut buffer).await {

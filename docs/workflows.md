@@ -28,9 +28,9 @@ Then the agent begins. It looks at the code, its checks and the open pull reques
 
 With the first project, the window shows only this conversation. The menu appears when the first workflow is saved. If the agent cannot work, **Continue without the agent** opens the app without one, where you can start from a template. After the first workflow is saved, MergeYard offers to test one of its steps on an open pull request. The test posts nothing to GitHub.
 
-In the menu, the frame at the top holds the project you chose and the pages that show only this project: **Workflow**, **Runs**, **Needs attention** and **Settings**. MergeYard opens with the workflow of the project you chose last. The list there also says how much needs attention in each project, and which ones run only what you start (**Manual**). **All projects** shows the runs and problems of every project together. **Workflow** and **Settings** then open for the project you chose last. Everything under **Server** is shared by all projects.
+In the menu, the frame at the top holds the project you chose and the pages that show only this project: **Workflow**, **Runs**, **Needs attention**, **Runtime** and **Settings**. MergeYard opens with the workflow of the project you chose last. The list there also says how much needs attention in each project, and which ones run only what you start (**Manual**). **All projects** shows the runs and problems of every project together. **Workflow**, **Runtime** and **Settings** then open for the project you chose last. Everything under **Server** is shared by all projects.
 
-To delete a project, open its **Settings** and choose **Delete project…** at the end. Its work stops, and MergeYard deletes its workflow, settings, runs, Slack requests and channel links. People who were invited to it lose access. This cannot be undone, but a [backup](maintenance.md) from before still has it all. The repository, its pull requests and the messages in Slack stay, and so do the agents and saved steps that all projects share. A computer that worked for the project keeps its copy of the repository. If you add the same repository again, it starts without a workflow or history.
+To delete a project, open **Settings → General** and choose **Delete project…**. Its work stops, and MergeYard deletes its workflow, settings, runs, Slack requests and channel links. People who were invited to it lose access. This cannot be undone, but a [backup](maintenance.md) from before still has it all. The repository, its pull requests and the messages in Slack stay, and so do the agents and saved steps that all projects share. A computer that worked for the project keeps its copy of the repository. If you add the same repository again, it starts without a workflow or history.
 
 ## Agents
 
@@ -92,7 +92,9 @@ An agent finds out by itself how a project is built and tested, from the project
 
 A step that cannot do its work does not answer No. If a program, a service or a sign-in that it needs is missing on the computer, an agent reports a technical error. That also counts where the instructions of the step ask for a No in this case. A script does the same with every exit status other than 0 and 10. No tells you something about the change, and a technical error only about the computer.
 
-Assistant then repairs it by itself. It works in the folder of the job, on the computer that runs it, looks for the cause and installs or starts what is missing, for example a program, a service or the version of a tool that the project asks for. It has the rights of the job and installs with the account that the computer was [connected with](computers.md#agents-have-full-access). Then the step goes on: an agent continues where it stopped, and a script runs again in a clean checkout. The run page shows what was done under **Repaired by Assistant**, and the commands under the activity of the run.
+Assistant then repairs it by itself. It works in the folder of the job, on the computer that runs it, looks for the cause and installs or starts what is missing, for example a program, a service or the version of a tool that the project asks for. It has the rights of the job and installs with the account that the computer was [connected with](computers.md#agents-have-full-access). Then the step goes on: an agent continues where it stopped, and a script runs again in a clean checkout. While it works, the run page says so in a box of its own above the other activity, with each command. Afterwards the box shows what was done, or what a person has to do. The same work shows in the conversation with Assistant. If it needs something from you, it asks there. A secret goes into a protected field, which saves it as a variable of the project, and the step then starts again. It can also suggest other settings for how the jobs run. You see what changes and approve it with one button. MergeYard tests the settings, uses them once they pass, and starts the step again.
+
+Some problems can only be solved on the computer itself, such as how much memory Docker has. Turn on **Assistant may ask to work outside** in the project's Runtime for that. It is off by default. Assistant then shows a plan in the conversation, and **Allow once** lets a new conversation of it carry out that plan with the account of the computer's user. It gets neither the code nor the variables of the project, but it can reach the files and sign-ins of that user. No job starts on the computer meanwhile, each command shows, and **Stop Assistant** ends it. MergeYard keeps who approved what. A computer that was connected with `--only-containers` never does this.
 
 There is one repair for each run of a step, for at most an hour, and one at a time on a computer. It does not change the code or the workflow, and it does not enter passwords, accept licences or restart the computer. If the cause is there, or the repair does not work, the step stops with **Technical error**. It appears under **Needs attention** with what Assistant found and what a person has to do. **Retry** on the run page then starts the step again.
 
@@ -120,7 +122,7 @@ Automation is on by default. It starts when the first workflow of a project is s
 
 **Runs** lists these PRs under **Skipped**, together with those whose author is skipped in the project or whose developer is off. **Start workflow** runs the real workflow on the current commit of one of them, as **Run workflow** does. It counts for that commit only. A PR leaves the group when its workflow starts or when it is closed.
 
-To save a workflow without starting it, first turn **Workflow** off in the project's **Settings**, or ask Assistant to keep the project manual. You stop and start automation in the same place.
+To save a workflow without starting it, first turn **Workflow** off in the project's **Settings → Automation**, or ask Assistant to keep the project manual. You stop and start automation in the same place.
 
 Once automation is on, every coding step can write to the repository, and reviews appear on GitHub as soon as the agent posts them. To test single steps first, keep the project manual, because the test of a step never writes to GitHub. Writing requires the [GitHub App](github.md#github-app) or a separate GitHub write token. Only one installation should run automation for a repository.
 
@@ -130,11 +132,11 @@ Earlier versions had a separate switch for publication. An update turns automati
 
 The first result of a step with new settings waits for you before the workflow goes on. It does not hold back what the agent already published. A report in a Slack thread is held.
 
-**Always accept first results** on the run page turns this review off for the whole project when you accept the result, so later messages and reports are sent without it. Results that already wait still need your answer. To turn the review on again, set **First results** to **Wait for review** in **Settings**.
+**Always accept first results** on the run page turns this review off for the whole project when you accept the result, so later messages and reports are sent without it. Results that already wait still need your answer. To turn the review on again, set **First results** to **Wait for review** in **Settings → Automation**.
 
 ## Approvals
 
-An approval step asks a person. It has **Always approve this step** above its answers. If it is checked when you approve, the step is approved in every later run without asking anyone, also in Slack, and whatever follows Yes starts by itself. The step asks again when its question changes, or after **Ask again** in **Settings**.
+An approval step asks a person. It has **Always approve this step** above its answers. If it is checked when you approve, the step is approved in every later run without asking anyone, also in Slack, and whatever follows Yes starts by itself. The step asks again when its question changes, or after **Ask again** in **Settings → Automation**.
 
 ## What waits for you
 

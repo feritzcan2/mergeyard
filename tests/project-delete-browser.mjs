@@ -59,6 +59,10 @@ test("browser — a project is deleted in its settings, and other windows leave 
   await title(page, "Payments / Settings");
 
   // Nothing happens before a second look.
+  const general = page.getByRole("tab", { name: "General" });
+  // GitHub does not answer here, so its tab is marked.
+  await general.getByLabel("Needs attention").waitFor();
+  await general.click();
   await button(page, "Delete project…").click();
   const review = page.getByRole("group", { name: "Confirm deletion" });
   await review.getByText("Delete Payments (org/payments)?").waitFor();
@@ -95,6 +99,7 @@ test("browser — a project is deleted in its settings, and other windows leave 
 
   // Without a project, the setup begins again.
   await page.goto(api.origin + "/#/settings?project=org%2Fledger");
+  await page.getByRole("tab", { name: "General" }).click();
   await button(page, "Delete project…").click();
   await button(page, "Delete project").click();
   await page.getByLabel("Project name").waitFor();

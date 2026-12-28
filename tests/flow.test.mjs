@@ -388,7 +388,7 @@ test(
       { message: "Let the fixer explain its change" },
       200,
     );
-    assert.match(reply, /^The change is ready/);
+    assert.match(reply, /^I prepared the new wording\.\n\nThe change is ready/);
     assert.equal((await snapshot()).projects[0].workflow, 1);
     await post("changes/apply", {
       repo: "org/repo",

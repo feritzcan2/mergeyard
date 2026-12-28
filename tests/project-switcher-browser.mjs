@@ -53,7 +53,7 @@ test("browser — the sidebar switches the project across pages", async (t) => {
     );
   const title = (name) => page.getByRole("heading", { name, exact: true });
   await title("All projects / Needs attention").waitFor();
-  const all = ["Workflow", "Runs", "Needs attention", "Settings"];
+  const all = ["Workflow", "Runs", "Needs attention", "Runtime", "Settings"];
   assert.deepEqual(await pages(), all);
 
   // The list says what waits in each project and which one runs by hand only.
@@ -83,10 +83,12 @@ test("browser — the sidebar switches the project across pages", async (t) => {
   await title("payments / Needs attention").waitFor();
   await nav("Settings").click();
   await title("payments / Settings").waitFor();
+  await page.getByRole("tab", { name: "Automation" }).click();
   await page.getByLabel("First results for org/payments").waitFor();
   await page.screenshot({ path: "target/project-settings.png" });
   await trigger.click();
   await option("org/ledger").click();
+  await page.getByRole("tab", { name: "Automation" }).click();
   await page.getByLabel("First results for org/ledger").waitFor();
 
   // A page of the server stays the same and keeps the choice. Another choice
@@ -116,7 +118,7 @@ test("browser — the sidebar switches the project across pages", async (t) => {
 
   // What needs one project takes the one that was chosen last. So does
   // MergeYard when it is opened again.
-  for (const name of ["Settings", "Workflow"]) {
+  for (const name of ["Settings", "Runtime", "Workflow"]) {
     await nav(name).click();
     await title("ledger / " + name).waitFor();
     await trigger.click();

@@ -1,0 +1,30 @@
+.tabs {
+  display: flex;
+  gap: 20px;
+  padding: 0 var(--gutter);
+  border-bottom: 1px solid var(--line);
+  overflow-x: auto;
+}
+.tabs button {
+  flex: none;
+  padding: 10px 0;
+  border: 0;
+  border-bottom: 2px solid transparent;
+  border-radius: 0;
+  background: none;
+  color: var(--muted);
+  outline-offset: -2px;
+}
+.tabs button:hover {
+  color: var(--text);
+}
+.tabs button[aria-selected="true"] {
+  border-bottom-color: currentColor;
+  color: var(--text);
+}
+.tabs span {
+  margin-left: 6px;
+  color: var(--warn);
+  font-size: 9px;
+  vertical-align: 1px;
+}

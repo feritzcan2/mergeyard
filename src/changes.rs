@@ -110,7 +110,7 @@ pub struct Impact {
 }
 #[derive(Clone, Serialize, PartialEq)]
 pub struct Field {
-    pub label: &'static str,
+    pub label: String,
     /// Nothing for a setting that is new.
     pub before: Option<String>,
     pub after: Option<String>,
@@ -602,6 +602,13 @@ pub async fn apply(
         &mut group.items,
         Some(verified),
     )?;
+    if let Some(scope) = &pending.scope {
+        for item in &group.items {
+            if let Change::Project { operation, .. } = &item.change {
+                operation.follow(&app.db, &scope.repo);
+            }
+        }
+    }
     pending.plan.approved += 1;
     let mut result = json!({});
     if let Some(name) = &created {

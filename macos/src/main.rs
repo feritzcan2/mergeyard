@@ -39,14 +39,23 @@ fn connect() -> io::Result<(Url, String, bool)> {
         if !dest.exists() {
             let tmp = runtime.join(format!(".{}-{}", build, std::process::id()));
             std::fs::create_dir(&tmp)?;
-            let engine = "MacOS/mergeyard-engine";
-            if !Command::new("/usr/bin/ditto")
-                .arg(contents.join(engine))
-                .arg(tmp.join(engine))
-                .status()?
-                .success()
+            // The engine finds the other one beside it. That runs in containers,
+            // and a build for development can be without it.
+            let engine = contents.join("MacOS/mergeyard-engine");
+            let linux = contents.join("Resources/mergeyard-linux-aarch64");
+            for file in [Some(engine), Some(linux).filter(|file| file.exists())]
+                .into_iter()
+                .flatten()
             {
-                return Err(io::Error::other("Cannot prepare runtime"));
+                let inside = file.strip_prefix(contents).map_err(io::Error::other)?;
+                if !Command::new("/usr/bin/ditto")
+                    .arg(&file)
+                    .arg(tmp.join(inside))
+                    .status()?
+                    .success()
+                {
+                    return Err(io::Error::other("Cannot prepare runtime"));
+                }
             }
             std::fs::rename(tmp, &dest)?;
         }

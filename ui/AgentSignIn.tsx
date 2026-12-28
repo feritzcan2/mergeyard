@@ -1,8 +1,11 @@
 import { useEffect, useId, useState } from "react";
+import { CopyField } from "./CopyField";
 import { agentProviders, type AgentProvider } from "./model";
 import "./agent-sign-in.css";
 
 type State = {
+  /** What the computer does before it can ask for anything. */
+  step?: string | null;
   url: string | null;
   /** What to enter on that page. Otherwise the page shows a code to paste. */
   code: string | null;
@@ -34,9 +37,12 @@ async function request(path: string, body?: unknown) {
 export function AgentSignIn({
   computer,
   provider,
+  project,
 }: {
   computer: { id: string; name: string };
   provider: AgentProvider;
+  /** Signs in where the jobs of this project run on the computer. */
+  project?: string;
 }) {
   const field = useId();
   const [choosing, setChoosing] = useState(false);
@@ -82,6 +88,7 @@ export function AgentSignIn({
         computer: computer.id,
         agent: provider,
         account,
+        project,
       });
       setId(reply.id);
     } catch (e) {
@@ -160,16 +167,23 @@ export function AgentSignIn({
           {name} is signed in on {computer.name}.
         </p>
       ) : !state?.url ? (
-        <p role="status">Opening the sign-in on {computer.name}…</p>
+        <p role="status">
+          Opening the sign-in on {computer.name}
+          {state?.step && ": " + state.step}…
+        </p>
       ) : sent ? (
         <p role="status">Checking the code on {computer.name}…</p>
       ) : (
         <ol>
           <li>
-            <a href={state.url} target="_blank" rel="noopener noreferrer">
-              Open the sign-in page
-            </a>{" "}
-            in any browser.
+            <label htmlFor={field + "page"}>
+              Open this sign-in page in any browser
+            </label>
+            <CopyField
+              id={field + "page"}
+              value={state.url}
+              action="Copy link"
+            />
           </li>
           {state.code ? (
             <li>

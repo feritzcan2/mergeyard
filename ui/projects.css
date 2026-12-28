@@ -1,4 +1,4 @@
-/* The settings of one project. */
+/* The runtime and the settings of one project. */
 .projectSettings {
   container-type: inline-size;
 }
@@ -155,6 +155,200 @@
   transform: translateX(14px);
 }
 
+/* How jobs run, as the computer describes it. */
+.settings form > p,
+.settings .wayField > p {
+  color: var(--muted);
+  font-size: 12px;
+}
+.settings form > p.bad {
+  color: var(--warn);
+}
+/* The ways to run jobs. This choice decides the most, so it is the largest. */
+.settings .ways {
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(230px, 1fr));
+  gap: 12px;
+  margin: 4px 0;
+}
+.settings .wayCard {
+  display: grid;
+  grid-template-columns: auto 1fr auto;
+  align-content: start;
+  align-items: center;
+  gap: 8px 10px;
+  margin: 0;
+  padding: 16px;
+  border: 1px solid var(--line);
+  border-radius: 10px;
+  background: var(--surface);
+  font-weight: 400;
+  cursor: pointer;
+}
+.settings .wayCard:hover {
+  border-color: var(--muted);
+}
+.settings .wayCard.recommended {
+  border-color: color-mix(in srgb, var(--accent) 55%, transparent);
+}
+.settings .wayCard:has(:checked) {
+  border-color: var(--accent);
+  background: var(--selected);
+  box-shadow: 0 0 0 1px var(--accent);
+}
+.settings .wayCard:has(:focus-visible) {
+  outline: 2px solid var(--accent);
+  outline-offset: 3px;
+}
+.settings .wayCard input {
+  width: 16px;
+  height: 16px;
+  margin: 0;
+  outline: none;
+}
+.settings .wayCard b {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  font-size: 15px;
+  font-weight: 600;
+}
+.settings .wayCard svg {
+  width: 20px;
+  color: var(--accent);
+}
+.settings .wayCard em {
+  padding: 2px 8px;
+  border-radius: 99px;
+  background: var(--accent-fill);
+  color: #fff;
+  font-size: 11px;
+  font-style: normal;
+  font-weight: 600;
+}
+.settings .wayCard > span {
+  grid-column: 1 / -1;
+  color: var(--muted);
+  font-size: 12px;
+  line-height: 1.5;
+}
+/* Who chooses the settings of a way */
+.settings .waySetup {
+  display: flex;
+  width: fit-content;
+  max-width: 100%;
+  margin: 4px 0;
+  padding: 3px;
+  border: 1px solid var(--line);
+  border-radius: 10px;
+  background: var(--surface);
+}
+.settings .waySetup label {
+  margin: 0;
+  padding: 7px 14px;
+  border-radius: 7px;
+  color: var(--muted);
+  font-size: 13px;
+  text-align: center;
+  cursor: pointer;
+}
+.settings .waySetup label:hover {
+  color: var(--text);
+}
+.settings .waySetup label:has(:checked) {
+  background: var(--accent-fill);
+  color: #fff;
+}
+.settings .waySetup label:has(:focus-visible) {
+  outline: 2px solid var(--accent);
+  outline-offset: 2px;
+}
+.settings .waySetup input {
+  position: absolute;
+  opacity: 0;
+  pointer-events: none;
+}
+.settings .wayHelp {
+  display: grid;
+  gap: 12px;
+  justify-items: start;
+}
+.settings .wayHelp p {
+  max-width: 62ch;
+  margin: 0;
+  color: var(--muted);
+  font-size: 13px;
+  line-height: 1.55;
+}
+.settings .wayHelp p.bad {
+  color: var(--warn);
+}
+.settings .wayField {
+  display: grid;
+  gap: 4px;
+}
+.settings .wayField .check {
+  gap: 8px;
+}
+.settings .wayTest {
+  display: grid;
+  gap: 8px;
+  margin-left: 122px;
+}
+.settings .wayTest p:not(.bad) {
+  color: var(--muted);
+}
+.settings .wayTest p {
+  margin: 0;
+  font-size: 12px;
+  overflow-wrap: anywhere;
+}
+.settings .wayTest > button {
+  justify-self: start;
+}
+.settings .testSteps {
+  min-width: 0;
+}
+.settings .testSteps > summary {
+  color: var(--muted);
+  font-size: 12px;
+  cursor: pointer;
+}
+.settings .variable input {
+  flex: 1 1 130px;
+  min-width: 0;
+}
+
+/* Private package feeds. One without a token stands out. */
+.feedsWait {
+  background: color-mix(in srgb, var(--warn) 9%, transparent);
+  box-shadow: inset 3px 0 var(--warn);
+}
+.settings .feeds {
+  display: grid;
+  gap: 16px;
+}
+.settings .feed input {
+  flex: 1 1 130px;
+  min-width: 0;
+}
+.settings .field > label {
+  margin: 0;
+  color: var(--muted);
+  font-weight: 400;
+}
+.settings .feedLink > .copyField {
+  flex: 1;
+  margin: 0;
+}
+.settings .feedHost {
+  color: var(--muted);
+  overflow-wrap: anywhere;
+}
+.settings .feed > .saveState {
+  margin-left: 122px;
+}
+
 /* Confirming a change of automation */
 .autoReview {
   padding-top: 4px;
@@ -205,6 +399,9 @@
   .settings :is(p, .check),
   .settings > button,
   .settings form > button {
+    margin-left: 102px;
+  }
+  .settings .wayTest {
     margin-left: 102px;
   }
   .settings .autoReview {

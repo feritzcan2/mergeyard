@@ -123,6 +123,8 @@ type Props = {
   finder?: string;
   /** How and where the project’s jobs run. */
   place: string;
+  /** The sign for that. */
+  sign?: string;
   project: {
     repo: string;
     enabled: number | null;
@@ -345,6 +347,7 @@ export function Workflow({
   agents,
   finder,
   place,
+  sign,
   runs,
   select,
   trialStarted,
@@ -618,6 +621,8 @@ export function Workflow({
       )}
       {graph.steps.length > 0 && (
         <WorkflowMap
+          place={place}
+          sign={sign}
           graph={graph}
           triggerInfo={p.triggerInfo}
           scheduleAction={(id) => (

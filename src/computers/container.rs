@@ -1,0 +1,1039 @@
+//! Runs each job in a container of its own on this computer. The same program
+//! runs inside and does the work in the usual local way (`inside.rs`). This
+//! side starts the container, passes operations and their output on, and
+//! removes it.
+//!
+//! What outlives a container is in volumes: the home folder of a project's
+//! jobs, the images of the Docker that a job can have for itself, and the
+//! sign-in of the agents.
+use super::{
+    Event, Line, Op, Order, REFUSED, Reply,
+    inside::{Down, PATHS, Up},
+    local, look,
+    place::Here,
+    ways::{Choice, Field, Kind, Way},
+};
+use crate::access::digest;
+use ring::digest::{Context, SHA256};
+use std::{
+    collections::{BTreeMap, BTreeSet, HashMap, VecDeque},
+    env, fs,
+    path::{Path, PathBuf},
+    process::Stdio,
+    sync::{
+        Arc, LazyLock, Mutex,
+        atomic::{AtomicBool, AtomicU64, Ordering},
+    },
+    time::{Duration, Instant, SystemTime, UNIX_EPOCH},
+};
+use tokio::{
+    io::{AsyncBufReadExt, AsyncReadExt, AsyncWriteExt, BufReader},
+    process::Command,
+    sync::{OnceCell, mpsc, oneshot},
+    task::JoinSet,
+};
+
+pub(super) const ID: &str = "container";
+/// For a project that did not name one.
+const IMAGE: &str = "ubuntu:24.04";
+const RECIPE: &str = include_str!("container/Dockerfile");
+const START: &str = include_str!("container/start");
+/// The home folder of a job's user, as the recipe creates it.
+const HOME: &str = "/home/mergeyard";
+const NOT_FOUND: &str =
+    "Docker is not installed. Install it there, on Linux with ./install.sh --docker.";
+
+/// The `docker` program with the environment of this computer's user.
+#[derive(Clone)]
+struct Docker {
+    program: PathBuf,
+    values: Arc<Vec<(String, String)>>,
+}
+struct System {
+    arch: String,
+    /// Containers can have a Docker of their own without rights outside.
+    sysbox: bool,
+}
+impl Docker {
+    async fn find() -> Option<Self> {
+        let (program, values) = local::tool("docker").await?;
+        Some(Self { program, values })
+    }
+    fn command(&self) -> std::process::Command {
+        let mut command = std::process::Command::new(&self.program);
+        command
+            .env_clear()
+            .envs(self.values.iter().map(|(k, v)| (k, v)))
+            .env("DOCKER_BUILDKIT", "1")
+            .current_dir("/")
+            .stdin(Stdio::null());
+        command
+    }
+    /// What it prints, or why it failed.
+    async fn read(&self, args: &[&str]) -> Result<String, String> {
+        let mut command = Command::from(self.command());
+        command.args(args).kill_on_drop(true);
+        let done = tokio::time::timeout(Duration::from_secs(60), command.output()).await;
+        let out = done
+            .map_err(|_| "Docker does not answer.".to_owned())?
+            .map_err(|e| format!("Cannot start Docker: {e}"))?;
+        if out.status.success() {
+            Ok(String::from_utf8_lossy(&out.stdout).trim().to_owned())
+        } else {
+            Err(String::from_utf8_lossy(&out.stderr).trim().to_owned())
+        }
+    }
+    async fn system(&self) -> Result<System, String> {
+        let format = "{{.OSType}} {{.Architecture}} {{json .Runtimes}}";
+        let text = self.read(&["info", "--format", format]).await;
+        let text = text.map_err(|reason| {
+            if reason.contains("permission denied") {
+                "The user that runs MergeYard may not use Docker there. Add it to the group docker and restart that computer."
+            } else {
+                "Docker is not running. Start it there."
+            }
+        })?;
+        let mut parts = text.splitn(3, ' ');
+        let mut next = || parts.next().unwrap_or_default();
+        if next() != "linux" {
+            return Err("Docker runs no Linux containers there.".into());
+        }
+        let arch = match next() {
+            "arm64" => "aarch64",
+            "amd64" => "x86_64",
+            other => other,
+        };
+        Ok(System {
+            arch: arch.into(),
+            sysbox: next().contains("\"sysbox-runc\""),
+        })
+    }
+}
+
+/// This program for Linux, which runs in the container.
+fn program(arch: &str) -> Result<PathBuf, String> {
+    // For those who build MergeYard themselves.
+    if let Some(file) = env::var_os("MERGEYARD_LINUX_PROGRAM") {
+        return Ok(file.into());
+    }
+    if cfg!(target_os = "linux") && arch == env::consts::ARCH {
+        // It stays readable after an update has replaced the file.
+        return Ok("/proc/self/exe".into());
+    }
+    env::current_exe()
+        .and_then(|exe| exe.canonicalize())
+        .ok()
+        .and_then(|exe| {
+            let name = format!("Resources/mergeyard-linux-{arch}");
+            Some(exe.parent()?.parent()?.join(name))
+        })
+        .filter(|file| file.is_file())
+        .ok_or_else(|| format!("This build of MergeYard has no program for containers on {arch}."))
+}
+
+/// A Docker inside needs rights that reach out of the container, unless Sysbox
+/// is there.
+fn docker_allowed(here: &Here, system: &System) -> bool {
+    system.sysbox || !here.limits.only_containers || here.limits.docker
+}
+fn way() -> Way {
+    Way {
+        id: ID.into(),
+        name: "Container".into(),
+        title: "Containers".into(),
+        recommended: true,
+        about: "Each job runs in a container of its own. It has the tools of the image, and does not see the files of this computer.".into(),
+        agents: true,
+        sign: "docker".into(),
+        looks: true,
+        ..Way::default()
+    }
+}
+/// Also where Docker is missing, so that the page can say what to do.
+pub(super) async fn offer(here: &Here) -> Way {
+    let Some(docker) = Docker::find().await else {
+        return Way {
+            problem: NOT_FOUND.into(),
+            ..way()
+        };
+    };
+    let system = docker.system().await;
+    let system = system.and_then(|system| program(&system.arch).map(|_| system));
+    let field = |id: &str, name: &str, about: &str, kind, example: &str| Field {
+        id: id.into(),
+        name: name.into(),
+        about: about.into(),
+        kind,
+        example: example.into(),
+    };
+    let mut way = way();
+    way.fields = vec![
+        field(
+            "image",
+            "Image",
+            "Based on Debian or Ubuntu, with the tools of this project. MergeYard adds Git, GitHub CLI, Claude Code and Codex.",
+            Kind::Text,
+            IMAGE,
+        ),
+        field(
+            "memory",
+            "Memory in GB",
+            "For each job.",
+            Kind::Text,
+            "No limit",
+        ),
+        field("cpus", "CPUs", "For each job.", Kind::Text, "No limit"),
+    ];
+    match system {
+        Err(reason) => way.problem = reason,
+        Ok(system) if !docker_allowed(here, &system) => {}
+        Ok(system) => {
+            let about = if system.sysbox {
+                "Each job gets a Docker of its own in its container. Sysbox keeps it apart from this computer."
+            } else if cfg!(target_os = "macos") {
+                "Each job gets a Docker of its own in its container. That container is privileged: harmful code in it could take over Docker on this Mac and the folders that Docker can open."
+            } else {
+                "Each job gets a Docker of its own in its container. That container is privileged: harmful code in it could take over this computer. With Sysbox installed here it is not."
+            };
+            way.fields.push(field(
+                "docker",
+                "Jobs can use Docker",
+                about,
+                Kind::Switch,
+                "",
+            ));
+        }
+    }
+    way
+}
+
+#[derive(Debug, Default, PartialEq)]
+struct Settings {
+    image: String,
+    memory: Option<f64>,
+    cpus: Option<f64>,
+    docker: bool,
+}
+impl Settings {
+    fn read(choice: Option<&Choice>) -> Result<Self, String> {
+        let mut found = Self {
+            image: IMAGE.into(),
+            ..Self::default()
+        };
+        let number = |value: &str, what: &str| {
+            let number = value.trim().parse::<f64>().ok();
+            number
+                .filter(|n| (0.1..=4096.0).contains(n))
+                .map(Some)
+                .ok_or_else(|| format!("Enter {what} as a number, such as 4."))
+        };
+        for (name, value) in choice.iter().flat_map(|choice| &choice.settings) {
+            match name.as_str() {
+                "image" => {
+                    let image = value.trim();
+                    let plain = |b: u8| b.is_ascii_alphanumeric() || b"._-/:@".contains(&b);
+                    if !image.bytes().all(plain) || !image.starts_with(char::is_alphanumeric) {
+                        return Err(
+                            "Enter the name of an image, such as ghcr.io/company/build:1.".into(),
+                        );
+                    }
+                    found.image = image.into();
+                }
+                "memory" => found.memory = number(value, "the memory in GB")?,
+                "cpus" => found.cpus = number(value, "the CPUs")?,
+                "docker" => found.docker = value == "on",
+                _ => {
+                    return Err(
+                        "MergeYard on this computer does not know all of these settings. Update it there."
+                            .into(),
+                    );
+                }
+            }
+        }
+        Ok(found)
+    }
+}
+
+fn hex(bytes: &[u8]) -> String {
+    bytes.iter().map(|b| format!("{b:02x}")).collect()
+}
+/// The base image and the agents get newer once in this time.
+const WEEK: u64 = 7 * 24 * 3600;
+fn week() -> u64 {
+    let now = SystemTime::now().duration_since(UNIX_EPOCH);
+    now.map_or(0, |now| now.as_secs() / WEEK)
+}
+/// One at a time. Projects share most of their layers. The value says when a
+/// newer image was not to be had.
+static BUILDS: tokio::sync::Mutex<Option<Instant>> = tokio::sync::Mutex::const_new(None);
+
+/// The project's image with everything that a job needs in it.
+async fn image(
+    here: &Here,
+    docker: &Docker,
+    system: &System,
+    base: &str,
+    line: Line<'_>,
+) -> Result<String, String> {
+    let mut failed = BUILDS.lock().await;
+    let program = program(&system.arch)?;
+    let program = tokio::task::spawn_blocking(move || fs::read(program))
+        .await
+        .ok()
+        .and_then(Result::ok)
+        .ok_or("Cannot read the program for containers.")?;
+    let mut hash = Context::new(&SHA256);
+    for part in [
+        base.as_bytes(),
+        RECIPE.as_bytes(),
+        START.as_bytes(),
+        &program,
+    ] {
+        hash.update(&(part.len() as u64).to_le_bytes());
+        hash.update(part);
+    }
+    let tag = format!(
+        "mergeyard-job:{}-{}",
+        here.name,
+        hex(&hash.finish().as_ref()[..6])
+    );
+    let label = r#"{{index .Config.Labels "mergeyard.week"}}"#;
+    let built = docker
+        .read(&["image", "inspect", "--format", label, &tag])
+        .await
+        .ok();
+    let week = week().to_string();
+    let lately = failed.is_some_and(|at| at.elapsed() < Duration::from_secs(3600));
+    if built.as_ref().is_some_and(|old| *old == week || lately) {
+        return Ok(tag);
+    }
+    let name = format!("image-{}", uuid::Uuid::new_v4().simple());
+    let folder = Folder(here.base.join(name));
+    let written = local::private(&folder.0)
+        .and_then(|()| fs::write(folder.0.join("Dockerfile"), RECIPE))
+        .and_then(|()| fs::write(folder.0.join("start"), START))
+        .and_then(|()| fs::write(folder.0.join("mergeyard"), &program));
+    let done = match written {
+        Ok(()) => {
+            let build = Build {
+                docker,
+                base,
+                week: &week,
+                owner: &here.name,
+                tag: &tag,
+                folder: &folder.0,
+            };
+            match build.run(true, line).await {
+                // An image can also exist only on this computer.
+                Err(_) if docker.read(&["image", "inspect", base]).await.is_ok() => {
+                    build.run(false, line).await
+                }
+                done => done,
+            }
+        }
+        Err(_) => Err("Cannot write the image. Check the free disk space.".into()),
+    };
+    match done {
+        Ok(()) => {
+            *failed = None;
+            forget_images(here, docker, base, &tag).await;
+            Ok(tag)
+        }
+        // Last week's image still works.
+        Err(reason) if built.is_some() => {
+            eprintln!("Cannot renew the image of {base}: {reason}");
+            line("Using the earlier image, because the new one failed")?;
+            line(&format!("\t{reason}"))?;
+            *failed = Some(Instant::now());
+            Ok(tag)
+        }
+        Err(reason) => Err(format!("Cannot build the image from {base}. {reason}")),
+    }
+}
+/// What Docker builds from. It also goes when the build is cancelled.
+struct Folder(PathBuf);
+impl Drop for Folder {
+    fn drop(&mut self) {
+        let _ = fs::remove_dir_all(&self.0);
+    }
+}
+struct Build<'a> {
+    docker: &'a Docker,
+    base: &'a str,
+    week: &'a str,
+    owner: &'a str,
+    tag: &'a str,
+    folder: &'a Path,
+}
+impl Build<'_> {
+    async fn run(&self, pull: bool, line: Line<'_>) -> Result<(), String> {
+        let docker = self.docker.command();
+        let mut command = Command::new("/bin/sh");
+        command
+            .env_clear()
+            .envs(docker.get_envs().filter_map(|(k, v)| Some((k, v?))))
+            .args(["-c", r#"exec "$0" "$@" 2>&1"#])
+            .arg(docker.get_program())
+            .args(["build", "--progress", "plain", "--tag", self.tag]);
+        if pull {
+            command.arg("--pull");
+        }
+        for value in [
+            format!("IMAGE={}", self.base),
+            format!("WEEK={}", self.week),
+        ] {
+            command.args(["--build-arg", &value]);
+        }
+        for label in [
+            format!("mergeyard.owner={}", self.owner),
+            format!("mergeyard.base={}", self.base),
+            format!("mergeyard.week={}", self.week),
+        ] {
+            command.args(["--label", &label]);
+        }
+        command.arg(self.folder);
+        let mut last = VecDeque::new();
+        let mut at = 0;
+        let mut watch = |text: &str| {
+            if last.len() == 60 {
+                last.pop_front();
+            }
+            last.push_back(text.to_owned());
+            // Docker names a step again when it comes back to it.
+            if let Some((step, all)) = step(text).filter(|(step, _)| *step > at) {
+                at = step;
+                line(&format!("Building the image, step {step} of {all}"))?;
+            }
+            let short: String = text.chars().take(400).collect();
+            line(&format!("\t{short}"))
+        };
+        let reply = local::follow(command, b"", 1800, &mut watch).await?;
+        match reply.code {
+            0 => Ok(()),
+            super::TIMEOUT => Err("It took longer than half an hour.".into()),
+            _ => Err(cause(last.make_contiguous())),
+        }
+    }
+}
+/// Reads `#7 [3/8] RUN …`.
+fn step(line: &str) -> Option<(u32, u32)> {
+    let (_, rest) = line.strip_prefix('#')?.split_once(" [")?;
+    let (step, all) = rest
+        .split_once(']')?
+        .0
+        .rsplit(' ')
+        .next()?
+        .split_once('/')?;
+    let number = |text: &str| text.parse::<u32>().ok();
+    Some((number(step)?, number(all)?))
+}
+/// The lines that tell a person what went wrong in a build.
+fn cause(last: &[String]) -> String {
+    // The recipe says some reasons itself. Its own text is also in the output.
+    let own = last.iter().find_map(|line| {
+        let (before, reason) = line.split_once("MERGEYARD: ")?;
+        (before.starts_with('#') && !before.contains("echo")).then_some(reason)
+    });
+    if let Some(reason) = own {
+        return reason.into();
+    }
+    // Some Linux systems have it in a package of its own.
+    if last
+        .iter()
+        .any(|line| line.contains("buildx component is missing"))
+    {
+        return "Docker there has no Buildx. Install it, for example with the package docker-buildx or docker-buildx-plugin.".into();
+    }
+    let error = last.iter().rev().find(|line| line.starts_with("ERROR: "));
+    match error {
+        Some(line) => line.trim_start_matches("ERROR: ").into(),
+        None => last[last.len().saturating_sub(5)..].join("\n"),
+    }
+}
+/// Images of earlier versions of this program or of the recipe.
+async fn forget_images(here: &Here, docker: &Docker, base: &str, tag: &str) {
+    let owner = format!("label=mergeyard.owner={}", here.name);
+    let base = format!("label=mergeyard.base={base}");
+    let list = [
+        "image",
+        "ls",
+        "--filter",
+        &owner,
+        "--filter",
+        &base,
+        "--format",
+        "{{.Repository}}:{{.Tag}}",
+    ];
+    let old = docker.read(&list).await.unwrap_or_default();
+    for old in old.lines().filter(|old| *old != tag && !old.contains('<')) {
+        // One that is still in use goes the next time.
+        let _ = docker.read(&["image", "rm", old]).await;
+    }
+    let _ = docker
+        .read(&["image", "prune", "-f", "--filter", &owner])
+        .await;
+}
+
+/// The volumes for Docker's own files that a container uses now. Two of them
+/// cannot share one.
+static SLOTS: Mutex<BTreeSet<String>> = Mutex::new(BTreeSet::new());
+struct Slot(String);
+impl Slot {
+    fn take(name: &str) -> Self {
+        let mut used = SLOTS.lock().unwrap();
+        let free = (1..)
+            .map(|n| format!("{name}-{n}"))
+            .find(|name| !used.contains(name))
+            .unwrap_or_default();
+        used.insert(free.clone());
+        Self(free)
+    }
+}
+impl Drop for Slot {
+    fn drop(&mut self) {
+        SLOTS.lock().unwrap().remove(&self.0);
+    }
+}
+
+/// The containers that run now, for the end of this program.
+static RUNNING: Mutex<BTreeMap<String, Docker>> = Mutex::new(BTreeMap::new());
+/// The end of its program is known once `ended` is set.
+struct Container {
+    name: String,
+    docker: Docker,
+    slot: Option<Slot>,
+    ended: Arc<AtomicBool>,
+}
+impl Drop for Container {
+    fn drop(&mut self) {
+        let (name, docker) = (self.name.clone(), self.docker.clone());
+        let (slot, ended) = (self.slot.take(), self.ended.clone());
+        let remove = move || {
+            // One that is just being created cannot be removed yet.
+            for _ in 0..60 {
+                let _ = docker
+                    .command()
+                    .args(["rm", "-f", "-v", &name])
+                    .stdout(Stdio::null())
+                    .stderr(Stdio::null())
+                    .status();
+                for _ in 0..20 {
+                    if ended.load(Ordering::Acquire) {
+                        break;
+                    }
+                    std::thread::sleep(Duration::from_millis(50));
+                }
+                if ended.load(Ordering::Acquire) {
+                    break;
+                }
+            }
+            RUNNING.lock().unwrap().remove(&name);
+            drop(slot);
+        };
+        let _ = std::thread::Builder::new().spawn(remove);
+    }
+}
+
+/// What the program in a container is asked now.
+struct Calls {
+    open: HashMap<u64, mpsc::UnboundedSender<Event>>,
+    /// Why nothing can be asked any more.
+    end: Option<String>,
+}
+struct Link {
+    down: mpsc::UnboundedSender<Down>,
+    calls: Arc<Mutex<Calls>>,
+    next: AtomicU64,
+    container: Container,
+    image: String,
+    seen: Mutex<look::Seen>,
+}
+static LINKS: LazyLock<Mutex<HashMap<String, Arc<Link>>>> = LazyLock::new(Default::default);
+pub(super) fn has(key: &str) -> bool {
+    LINKS.lock().unwrap().contains_key(key)
+}
+/// Every job has ended with its connection.
+pub(super) fn clear() {
+    LINKS.lock().unwrap().clear();
+}
+/// This program ends now.
+pub(super) fn stop() {
+    let running = RUNNING.lock().unwrap().clone();
+    let Some(docker) = running.values().next() else {
+        return;
+    };
+    let mut command = docker.command();
+    command
+        .args(["rm", "-f", "-v"])
+        .args(running.keys())
+        .stdout(Stdio::null())
+        .stderr(Stdio::null());
+    let Ok(mut child) = command.spawn() else {
+        return;
+    };
+    // Without an answer they still end, because their input has ended.
+    for _ in 0..200 {
+        if !matches!(child.try_wait(), Ok(None)) {
+            return;
+        }
+        std::thread::sleep(Duration::from_millis(50));
+    }
+}
+
+/// Ends an operation whose caller went away.
+struct Call<'a> {
+    link: &'a Link,
+    id: u64,
+}
+impl Drop for Call<'_> {
+    fn drop(&mut self) {
+        let open = self.link.calls.lock().unwrap().open.remove(&self.id);
+        if open.is_some() {
+            let stop = Order::Stop { call: self.id };
+            let _ = self.link.down.send(Down::Order(stop));
+        }
+    }
+}
+impl Link {
+    fn end(&self) -> String {
+        let calls = self.calls.lock().unwrap();
+        calls.end.clone().unwrap_or_else(|| super::LOST.into())
+    }
+    async fn look(&self) -> Result<String, String> {
+        let Container {
+            name, docker, slot, ..
+        } = &self.container;
+        let format = "{{.CPUPerc}}|{{.MemUsage}}";
+        let stats = ["stats", "--no-stream", "--format", format, name];
+        let inner = ["exec", name, "sh", "-c", look::SCRIPT];
+        let (stats, inner) = tokio::join!(docker.read(&stats), async {
+            match slot {
+                Some(_) => docker.read(&inner).await.ok(),
+                None => None,
+            }
+        });
+        let mut seen = self.seen.lock().unwrap();
+        let mut facts = seen.stats(&stats?);
+        facts.push(look::Fact {
+            name: "Image",
+            value: self.image.clone(),
+            live: false,
+        });
+        if let Some(inner) = inner {
+            seen.containers(&inner);
+        }
+        let look = look::Look {
+            title: "Container",
+            facts,
+            parts: &seen.parts,
+        };
+        serde_json::to_string(&look).map_err(|e| e.to_string())
+    }
+    async fn call(&self, op: Op, line: Line<'_>) -> Result<Reply, String> {
+        let id = self.next.fetch_add(1, Ordering::Relaxed);
+        let (events, mut inbox) = mpsc::unbounded_channel();
+        {
+            let mut calls = self.calls.lock().unwrap();
+            if let Some(reason) = &calls.end {
+                return Err(reason.clone());
+            }
+            calls.open.insert(id, events);
+        }
+        let call = Call { link: self, id };
+        let _ = self.down.send(Down::Order(Order::Start { call: id, op }));
+        let result = loop {
+            match inbox.recv().await {
+                Some(Event::Line { text, .. }) => line(&text)?,
+                Some(Event::Done { reply, .. }) => break Ok(reply),
+                Some(Event::Failed { reason, .. }) => break Err(reason),
+                None => break Err(self.end()),
+            }
+        };
+        // It is finished, so there is nothing to stop.
+        self.calls.lock().unwrap().open.remove(&id);
+        drop(call);
+        result
+    }
+}
+
+/// Containers of an earlier program of this owner, which it could not remove.
+async fn sweep(here: &Here, docker: &Docker) {
+    static DONE: OnceCell<()> = OnceCell::const_new();
+    DONE.get_or_init(|| async {
+        let owner = format!("label=mergeyard.owner={}", here.name);
+        let old = docker.read(&["ps", "-aq", "--filter", &owner]).await;
+        let old = old.unwrap_or_default();
+        if !old.is_empty() {
+            let mut args = vec!["rm", "-f", "-v"];
+            args.extend(old.lines());
+            let _ = docker.read(&args).await;
+        }
+    })
+    .await;
+}
+
+/// Starts a container and waits until the program in it takes orders.
+async fn start(
+    here: &Here,
+    key: &str,
+    repo: &str,
+    choice: Option<&Choice>,
+    line: Line<'_>,
+) -> Result<Arc<Link>, String> {
+    if key.is_empty() || !key.bytes().all(|b| b.is_ascii_alphanumeric() || b == b'-') {
+        return Err("Invalid job".into());
+    }
+    let settings = Settings::read(choice)?;
+    let docker = Docker::find().await.ok_or(NOT_FOUND)?;
+    let system = docker.system().await?;
+    if settings.docker && !docker_allowed(here, &system) {
+        return Err("The owner of this computer does not allow Docker inside of containers. Turn it off in the project's Runtime, or install Sysbox there.".into());
+    }
+    sweep(here, &docker).await;
+    line("Looking for the image")?;
+    let image = image(here, &docker, &system, &settings.image, line).await?;
+    line("Starting the container")?;
+
+    let ours = format!("mergeyard-{}", here.name);
+    let project = format!("{ours}-{}", hex(&digest(&repo.to_lowercase())[..6]));
+    let container = Container {
+        name: format!("{ours}-{key}"),
+        docker: docker.clone(),
+        slot: settings
+            .docker
+            .then(|| Slot::take(&format!("{project}-docker"))),
+        ended: Default::default(),
+    };
+    let mut run = Command::from(docker.command());
+    let volume = |name: &str, path: &str| {
+        let label = format!("volume-label=mergeyard.owner={}", here.name);
+        format!("type=volume,src={name},dst={path},{label}")
+    };
+    run.args(["run", "--interactive", "--init", "--rm", "--pull", "never"])
+        // Browsers need more than Docker gives.
+        .args(["--shm-size", "1g"])
+        .args(["--name", &container.name])
+        .args(["--hostname", "mergeyard"])
+        .args(["--label", &format!("mergeyard.owner={}", here.name)])
+        .args(["--mount", &volume(&format!("{project}-home"), HOME)])
+        .args(["--mount", &volume(&format!("{ours}-sign-in"), "/sign-in")]);
+    if let Some(memory) = settings.memory {
+        run.args(["--memory", &format!("{}m", (memory * 1024.0).round())]);
+    }
+    if let Some(cpus) = settings.cpus {
+        run.args(["--cpus", &cpus.to_string()]);
+    }
+    if let Some(slot) = &container.slot {
+        let rights = if system.sysbox {
+            "--runtime=sysbox-runc"
+        } else {
+            "--privileged"
+        };
+        run.args([rights, "--env", "MERGEYARD_DOCKER=1"])
+            .args(["--mount", &volume(&slot.0, "/var/lib/docker")]);
+    }
+    // Tests replace GitHub and the model with a server on this computer.
+    let fixture = crate::review::endpoint("");
+    if !fixture.is_empty() {
+        run.args(["--env", &format!("MERGEYARD_FIXTURE_URL={fixture}")])
+            .args(["--add-host", "host.docker.internal:host-gateway"]);
+    }
+    run.args([&image, "/usr/local/bin/mergeyard", "job"])
+        .stdin(Stdio::piped())
+        .stdout(Stdio::piped())
+        .stderr(Stdio::piped())
+        // Ctrl-C in a terminal goes to this program, which removes it.
+        .process_group(0);
+    let mut child = run
+        .spawn()
+        .map_err(|e| format!("Cannot start Docker: {e}"))?;
+    RUNNING
+        .lock()
+        .unwrap()
+        .insert(container.name.clone(), docker);
+
+    let (down, mut orders) = mpsc::unbounded_channel::<Down>();
+    let mut stdin = child.stdin.take().unwrap();
+    tokio::spawn(async move {
+        while let Some(order) = orders.recv().await {
+            let Ok(mut text) = serde_json::to_vec(&order) else {
+                continue;
+            };
+            text.push(b'\n');
+            if stdin.write_all(&text).await.is_err() || stdin.flush().await.is_err() {
+                return;
+            }
+        }
+    });
+    let calls = Arc::new(Mutex::new(Calls {
+        open: HashMap::new(),
+        end: None,
+    }));
+    let (started, ready) = oneshot::channel();
+    let link = Arc::new(Link {
+        down: down.clone(),
+        calls: calls.clone(),
+        next: AtomicU64::new(1),
+        container,
+        image: settings.image,
+        seen: Default::default(),
+    });
+    let ended = link.container.ended.clone();
+    let server = here.server.clone();
+    tokio::spawn(async move {
+        // The link goes away before the container does. Only then this ends.
+        let down = down.downgrade();
+        let reason = read(&mut child, &calls, down, started, server).await;
+        let mut calls = calls.lock().unwrap();
+        calls.end = Some(reason);
+        calls.open.clear();
+        ended.store(true, Ordering::Release);
+    });
+    match tokio::time::timeout(Duration::from_secs(180), ready).await {
+        Ok(Ok(())) => Ok(link),
+        Ok(Err(_)) => Err(link.end()),
+        Err(_) => Err("The container did not start in time.".into()),
+    }
+}
+/// Passes on what the program in the container says, until it ends. Returns
+/// why it ended.
+async fn read(
+    child: &mut tokio::process::Child,
+    calls: &Mutex<Calls>,
+    down: mpsc::WeakUnboundedSender<Down>,
+    started: oneshot::Sender<()>,
+    server: String,
+) -> String {
+    let mut out = BufReader::new(child.stdout.take().unwrap());
+    let errors = tokio::spawn(local::tail(child.stderr.take().unwrap()));
+    let mut started = Some(started);
+    let mut asks = JoinSet::new();
+    let mut line = Vec::new();
+    loop {
+        line.clear();
+        let most = super::server::MAX_MESSAGE as u64;
+        let read = (&mut out).take(most).read_until(b'\n', &mut line).await;
+        if !matches!(read, Ok(1..)) || !line.ends_with(b"\n") {
+            break;
+        }
+        while asks.try_join_next().is_some() {}
+        match serde_json::from_slice(&line) {
+            Ok(Up::Ready) => {
+                if let Some(started) = started.take() {
+                    let _ = started.send(());
+                }
+            }
+            Ok(Up::Event(event)) => {
+                let (Event::Line { call, .. }
+                | Event::Done { call, .. }
+                | Event::Failed { call, .. }) = &event;
+                if let Some(inbox) = calls.lock().unwrap().open.get(call) {
+                    let _ = inbox.send(event);
+                }
+            }
+            Ok(Up::Ask {
+                id,
+                path,
+                key,
+                body,
+            }) => {
+                let (server, down) = (server.clone(), down.clone());
+                asks.spawn(async move {
+                    let (status, body) = ask(&server, &path, &key, body).await;
+                    if let Some(down) = down.upgrade() {
+                        let _ = down.send(Down::Answer { id, status, body });
+                    }
+                });
+            }
+            Err(_) => break,
+        }
+    }
+    drop(out);
+    let status = child.wait().await;
+    let errors = errors.await.unwrap_or_default();
+    let errors = errors.trim();
+    match status.ok().and_then(|status| status.code()) {
+        Some(137) => "The container of this job was stopped. The job may need more memory than its container has.".into(),
+        _ if errors.is_empty() => "The container of this job ended.".into(),
+        // The script that starts it says why.
+        Some(70) => errors.into(),
+        _ => format!("The container of this job ended. {errors}"),
+    }
+}
+/// The server knows the job by its key, wherever the request comes from.
+async fn ask(server: &str, path: &str, key: &str, body: String) -> (u16, String) {
+    static CLIENT: LazyLock<reqwest::Client> = LazyLock::new(super::http);
+    if !PATHS.contains(&path) {
+        return (404, String::new());
+    }
+    let reply = CLIENT
+        .post(format!("{server}{path}"))
+        .header("origin", server)
+        .header("content-type", "application/json")
+        .bearer_auth(key)
+        .body(body)
+        .send()
+        .await;
+    match reply {
+        Ok(reply) => (
+            reply.status().as_u16(),
+            reply.text().await.unwrap_or_default(),
+        ),
+        Err(_) => (502, String::new()),
+    }
+}
+
+/// Ends the container when its one operation has ended.
+struct Only(String);
+impl Drop for Only {
+    fn drop(&mut self) {
+        LINKS.lock().unwrap().remove(&self.0);
+    }
+}
+fn keep(key: &str, link: &Arc<Link>) {
+    LINKS.lock().unwrap().insert(key.into(), link.clone());
+}
+
+pub(super) async fn run(here: &Here, op: Op, line: Line<'_>) -> Result<Reply, String> {
+    let key = op.key().to_owned();
+    let refused = |reason| Reply {
+        code: REFUSED,
+        out: reason,
+        ..Reply::default()
+    };
+    match &op {
+        Op::Open {
+            repo,
+            choice,
+            commit,
+            ..
+        } => {
+            let link = match start(here, &key, repo, choice.as_ref(), line).await {
+                Ok(link) => link,
+                Err(reason) => return Ok(refused(reason)),
+            };
+            keep(&key, &link);
+            if !commit.is_empty() {
+                line("Getting the code")?;
+            }
+            link.call(op, line).await
+        }
+        Op::Try { repo, choice, .. } => {
+            let link = match start(here, &key, repo, choice.as_ref(), line).await {
+                Ok(link) => link,
+                Err(reason) => return Ok(refused(reason)),
+            };
+            line("Looking at the tools")?;
+            link.call(op, line).await
+        }
+        Op::SignIn { choice, .. } => {
+            // Only the volume of the sign-in matters here.
+            let mut choice = choice.clone();
+            if let Some(choice) = &mut choice {
+                choice.settings.remove("docker");
+            }
+            let link = match start(here, &key, "", choice.as_ref(), line).await {
+                Ok(link) => link,
+                Err(reason) => return Ok(refused(reason)),
+            };
+            keep(&key, &link);
+            let _only = Only(key);
+            link.call(op, line).await
+        }
+        Op::Close { .. } => {
+            let link = LINKS.lock().unwrap().remove(&key);
+            let Some(link) = link else {
+                return Ok(Reply::default());
+            };
+            // The container goes away in any case. This also removes what the
+            // job left in the volumes.
+            let time = Duration::from_secs(90);
+            let _ = tokio::time::timeout(time, link.call(op, line)).await;
+            Ok(Reply::default())
+        }
+        _ => {
+            let link = LINKS.lock().unwrap().get(&key).cloned();
+            let link = link.ok_or("This job has no container any more.")?;
+            if matches!(op, Op::Look { .. }) {
+                return Ok(Reply {
+                    out: link.look().await?,
+                    ..Reply::default()
+                });
+            }
+            link.call(op, line).await
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn choice(settings: &[(&str, &str)]) -> Choice {
+        Choice {
+            way: ID.into(),
+            settings: settings
+                .iter()
+                .map(|(k, v)| ((*k).to_owned(), (*v).to_owned()))
+                .collect(),
+        }
+    }
+
+    #[test]
+    fn settings_have_a_meaning_or_are_refused() {
+        let read = |settings: &[_]| Settings::read(Some(&choice(settings)));
+        assert_eq!(read(&[]).unwrap(), Settings::read(None).unwrap());
+        let all = [
+            ("image", " mcr.example.com/dotnet/sdk:10.0-noble "),
+            ("memory", "8"),
+            ("cpus", "1.5"),
+            ("docker", "on"),
+        ];
+        let expected = Settings {
+            image: "mcr.example.com/dotnet/sdk:10.0-noble".into(),
+            memory: Some(8.0),
+            cpus: Some(1.5),
+            docker: true,
+        };
+        assert_eq!(read(&all).unwrap(), expected);
+        for wrong in [
+            ("image", "--privileged"),
+            ("image", "a b"),
+            ("memory", "much"),
+            ("memory", "0"),
+            ("cpus", "NaN"),
+            ("network", "host"),
+        ] {
+            assert!(read(&[wrong]).is_err(), "{wrong:?}");
+        }
+    }
+
+    #[test]
+    fn a_failed_build_tells_its_reason() {
+        let lines = |text: &str| text.lines().map(str::to_owned).collect::<Vec<_>>();
+        let own = "#6 0.1 + command -v apt-get\n#6 0.2 MERGEYARD: Use Debian.\n  15 | >>> echo 'MERGEYARD: Use Debian.' >&2\nERROR: failed to solve: exit code: 1";
+        assert_eq!(cause(&lines(own)), "Use Debian.");
+        let missing = "#2 ERROR: x\nERROR: failed to solve: nothing/here: not found\n";
+        assert_eq!(
+            cause(&lines(missing)),
+            "failed to solve: nothing/here: not found"
+        );
+        let buildx = "ERROR: BuildKit is enabled but the buildx component is missing or broken.\n  Install it";
+        assert!(cause(&lines(buildx)).starts_with("Docker there has no Buildx."));
+        assert_eq!(cause(&lines("a\nb")), "a\nb");
+        assert_eq!(step("#9 [ 3/10] RUN set -eu;"), Some((3, 10)));
+        for other in ["#9 0.4 Get:1 [3 kB]", "#1 [internal] load", "#9 DONE 0.1s"] {
+            assert_eq!(step(other), None, "{other}");
+        }
+    }
+
+    #[test]
+    fn two_containers_never_share_the_files_of_docker() {
+        let [one, two] = [Slot::take("test"), Slot::take("test")];
+        assert_ne!(one.0, two.0);
+        let first = one.0.clone();
+        drop(one);
+        assert_eq!(Slot::take("test").0, first);
+        drop(two);
+    }
+}

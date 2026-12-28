@@ -588,7 +588,7 @@ impl Channel {
         for ((label, after), before) in after.into_iter().zip(before) {
             if before.as_ref() != Some(&after) {
                 impact.fields.push(Field {
-                    label,
+                    label: label.into(),
                     before,
                     after: Some(after),
                 });
@@ -816,7 +816,7 @@ impl Recipient {
             ));
         }
         impact.fields.push(Field {
-            label: "Slack account",
+            label: "Slack account".into(),
             before: Some(old.unwrap_or_else(|| "Not linked".into())),
             after: Some(if self.remove {
                 "Not linked".into()
@@ -863,7 +863,7 @@ impl Finder {
         let nobody = || "Nobody".to_owned();
         self.agent = chosen.map_or_else(String::new, |(_, name)| name);
         impact.fields.push(Field {
-            label: "Finds people",
+            label: "Finds people".into(),
             before: Some(now.map_or_else(nobody, |(_, name, _)| name)),
             after: Some(if self.agent.is_empty() {
                 nobody()

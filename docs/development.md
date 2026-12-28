@@ -48,6 +48,8 @@ Packages are written to `target/release`, or to `release` in `CARGO_TARGET_DIR`.
 
 `bash packaging/linux.sh x86_64` and `bash packaging/linux.sh aarch64` build the Linux archives from the current checkout. On a Mac this needs Zig and `cargo install --locked cargo-zigbuild --root target/linux-tools`. On Linux it needs a C compiler and works for the machine's own processor. Where the program would need a newer glibc than 2.35, as on Debian 13, it also needs Zig and `cargo-zigbuild`.
 
+`tests/container.test.mjs` runs jobs in real containers, with MergeYard for Linux inside. It needs a running Docker, and on a Mac also `bash packaging/linux.sh aarch64 debug` after each change to `src/computers`. Without them it is skipped. `MERGEYARD_LINUX_PROGRAM` names another program for the containers.
+
 `bash tests/linux-smoke.sh` installs the archive on a clean virtual machine from [Lima](https://lima-vm.io) and tries every role, an update and a restart of the machine.
 
 ## Pull requests and releases

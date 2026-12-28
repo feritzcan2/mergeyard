@@ -4,7 +4,7 @@
 mod claude;
 mod codex;
 
-use super::{Lack, Line, Op, Reply, TIMEOUT, Turn, local, place::Here};
+use super::{Line, Op, Reply, TIMEOUT, Turn, local, place::Here};
 use serde::{Deserialize, Serialize};
 use std::{
     collections::HashMap,
@@ -244,20 +244,10 @@ pub async fn talk(
     turn: Turn,
     watch: Watch<'_>,
 ) -> Result<Reply, String> {
-    // A computer that has just connected says it in a moment.
-    let mut rounds = 0;
-    let route = loop {
-        // Another connection says nothing about this job.
-        if !job.here() {
-            return Err(super::LOST.into());
-        }
-        match super::route(&job.computer, agent) {
-            Ok(route) => break route,
-            Err(Lack::Unknown) if rounds < 900 => rounds += 1,
-            Err(lack) => return Err(lack.reason(agent, "the computer")),
-        }
-        tokio::time::sleep(Duration::from_millis(100)).await;
-    };
+    let route = job
+        .said(|| super::route(&job.computer, job.setup.way(), agent))
+        .await?
+        .map_err(|lack| lack.reason(agent, "the computer"))?;
     let key = job.key.clone();
     if route.earlier {
         let mut decoder = claude::Decoder::default();

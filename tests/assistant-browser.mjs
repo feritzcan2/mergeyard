@@ -315,7 +315,11 @@ test("P25 · one approval saves the proposed agent, its workflow and monitoring"
     name: "Workflow draft for " + repo,
   });
   await draft.getByText("API reviewer", { exact: true }).waitFor();
-  assert.equal(await panel.getByText(/already publishing/).count(), 0);
+  // Whatever the agent claims, the server has the last word.
+  await panel.getByText(/already publishing/).waitFor();
+  await panel
+    .getByText(/changes are ready\. Nothing is saved yet\.$/)
+    .waitFor();
   assert.equal((await snapshot()).agents.length, 0);
   await page.reload();
   await draft.waitFor();

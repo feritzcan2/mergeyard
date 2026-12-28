@@ -84,6 +84,7 @@ pub async fn delete(
         // Last, because a file does not come back with the transaction.
         accounts::release(&tx, &actor.device, repo)?;
         tx.commit()?;
+        crate::computers::ways::forget(repo);
         Ok(())
     })?;
     let mut previews = app.previews.lock().unwrap();

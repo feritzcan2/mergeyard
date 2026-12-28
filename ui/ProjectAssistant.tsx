@@ -1,4 +1,7 @@
+import type { Run } from "./app";
+import { RepairState, RepairTalk, type Provide } from "./RepairTalk";
 import { Steps, useEntries } from "./Activity";
+import { failedTest, type Tried } from "./RunsIn";
 import { Markdown } from "./Markdown";
 import {
   useEffect,
@@ -82,6 +85,8 @@ function describe({ change, impact }: ChangeDetail): string {
     switch (op.type) {
       case "developers":
         return "Excluded GitHub accounts";
+      case "runsIn":
+        return "How jobs run";
       case "automation":
         return "Automation " + (op.watch ? "on" : "off");
       case "assignment":
@@ -121,6 +126,8 @@ function action(plan: AssistantPlan) {
       return "Start task";
     case "stepTrial":
       return "Start test";
+    case "runsIn":
+      return "Test and use";
     case "cancelRun":
       return "Cancel run";
     case "retryRun":
@@ -249,6 +256,15 @@ function PlanSummary({
   );
 }
 
+/** Moves while Assistant works. */
+const Dots = () => (
+  <i className="paDots" aria-hidden="true">
+    <b />
+    <b />
+    <b />
+  </i>
+);
+
 function AssistantIcon() {
   return (
     <svg
@@ -323,8 +339,22 @@ export function ProjectAssistant({
   help,
   name,
   model,
+  tried,
+  repairs,
+  busy,
+  provide,
+  stopOutside,
 }: {
   repo: string;
+  /** The runs that Assistant repairs or has a question about. */
+  repairs: Run[];
+  busy: boolean;
+  /** Ends the work of Assistant outside of where a job runs. */
+  stopOutside: (run: Run) => void;
+  /** Gives Assistant what it asked for, and starts the step again. */
+  provide: Provide;
+  /** The last test of how the jobs of the project run. */
+  tried?: Tried;
   /** The agent speaks first, as long as nothing was said here. */
   begins: boolean;
   /** Nothing else of the app is shown yet, so there is nothing to choose. */
@@ -393,6 +423,24 @@ export function ProjectAssistant({
   // The agent began by itself. It does so once, and again only when asked to.
   const [began, setBegan] = useState(false);
   const [opening, setOpening] = useState(false);
+  // The failed test that was already talked about here.
+  const [settled, setSettled] = useState<string>();
+  const testing = tried?.suggested && tried.state === "running";
+  const watched = useRef(false);
+  useEffect(() => {
+    if (testing) watched.current = true;
+    else if (watched.current) {
+      watched.current = false;
+      if (tried?.suggested && tried.state === "passed")
+        setLines((all) => [
+          ...all,
+          {
+            from: "note",
+            text: "The new settings passed their test. Jobs use them from now on.",
+          },
+        ]);
+    }
+  }, [testing, tried]);
   const spoken = lines.some((line) => line.from !== "note");
   const draft = workflowDraft(plan);
   const onMap = !!plan && savedOnMap(plan);
@@ -414,6 +462,24 @@ export function ProjectAssistant({
   const turn = useRef<string | undefined>(undefined);
   const message = useRef("");
   const hidden = !open && !docked;
+  const atWork = pending || repairs.some((r) => r.repairing);
+  const asks = repairs.filter((r) => r.ask);
+  // A question that arrives now opens the conversation, once. Whoever writes
+  // something elsewhere is not interrupted.
+  const asksNow = asks.map((r) => r.id).join(" ");
+  const known = useRef(asksNow);
+  useEffect(() => {
+    const before = known.current.split(" ");
+    known.current = asksNow;
+    if (!asksNow || asksNow.split(" ").every((id) => before.includes(id)))
+      return;
+    const at = document.activeElement;
+    const writes =
+      at instanceof HTMLElement &&
+      at !== field.current &&
+      at.matches("input, textarea, select, [contenteditable]");
+    if (!writes && !document.querySelector("dialog[open]")) show();
+  }, [asksNow, show]);
   const closed = useRef(hidden);
   closed.current = hidden;
   const mounted = useRef(true);
@@ -489,6 +555,13 @@ export function ProjectAssistant({
     if (follow.current && log.current)
       log.current.scrollTop = log.current.scrollHeight;
   }, [steps]);
+  // What Assistant needs comes first, also below a long conversation.
+  useEffect(() => {
+    if (open && asksNow)
+      log.current?.querySelector(".paAsking")?.scrollIntoView({
+        block: "start",
+      });
+  }, [open, asksNow, restoring]);
 
   function post(body: object) {
     return {
@@ -579,6 +652,7 @@ export function ProjectAssistant({
     setError("");
     setPending(true);
     setOpening(begin);
+    setSettled(tried?.id);
     if (!begin) {
       setLines((all) => [...all, { from: "you", text: sending }]);
       show();
@@ -814,8 +888,9 @@ export function ProjectAssistant({
   const said = lines.filter((line) => line.from !== "note").length;
   // Both are in the conversation, or on the line while it is closed.
   const working = pending && (
-    <p className="paNote" role="status">
+    <p className="paNote paWorking" role="status">
       Working…
+      <Dots />
     </p>
   );
   const offered =
@@ -824,6 +899,31 @@ export function ProjectAssistant({
     !restoring &&
     lines.at(-1)?.from === "assistant";
   const trouble = error && <p role="alert">{error}</p>;
+  const test = testing ? (
+    <p className="paNote" role="status">
+      Testing the new settings: {tried.detail}…
+    </p>
+  ) : (
+    tried?.suggested &&
+    tried.state === "failed" &&
+    tried.id !== settled &&
+    !pending &&
+    !restoring && (
+      <div className="paOffers" role="group" aria-label="Failed test">
+        <p role="alert">{failedTest(tried)}</p>
+        <button
+          disabled={reviewing || unknown}
+          onClick={() =>
+            void send(
+              "The suggested settings for how jobs run failed their test. Find the cause and solve it.",
+            )
+          }
+        >
+          Let Assistant solve it
+        </button>
+      </div>
+    )
+  );
   return (
     <section
       ref={dock}
@@ -969,15 +1069,18 @@ export function ProjectAssistant({
               </p>
             </div>
           )}
-          {!lines.length && !opening && (!begins || (began && !error)) && (
-            <p className="paHint">
-              {focus
-                ? words(focus).hint
-                : space
-                  ? "Describe a project, its agents and when the workflow should run. Review the whole plan before saving."
-                  : "Describe when the workflow should start and what each step should do. You can refine a suggestion before applying it."}
-            </p>
-          )}
+          {!lines.length &&
+            !repairs.length &&
+            !opening &&
+            (!begins || (began && !error)) && (
+              <p className="paHint">
+                {focus
+                  ? words(focus).hint
+                  : space
+                    ? "Describe a project, its agents and when the workflow should run. Review the whole plan before saving."
+                    : "Describe when the workflow should start and what each step should do. You can refine a suggestion before applying it."}
+              </p>
+            )}
           {lines.map((line, n) =>
             line.from === "note" ? (
               <p key={n} className="paNote">
@@ -994,6 +1097,13 @@ export function ProjectAssistant({
               </div>
             ),
           )}
+          <RepairTalk
+            runs={repairs}
+            busy={busy || !!testing}
+            provide={provide}
+            stop={stopOutside}
+            done={(text) => setLines((all) => [...all, { from: "note", text }])}
+          />
           {pending && steps.length > 0 && (
             <div
               className="paSteps"
@@ -1033,6 +1143,7 @@ export function ProjectAssistant({
               )}
             </div>
           )}
+          {open && test}
           {open && trouble}
           {alone && opening && <button onClick={stop}>Stop</button>}
           {begins &&
@@ -1053,9 +1164,11 @@ export function ProjectAssistant({
           )}
         </div>
       </div>
-      {!open && (working || trouble) && (
+      {!open && (working || trouble || test || repairs.length > 0) && (
         <div className="paState">
+          <RepairState runs={repairs} show={show} />
           {working}
+          {test}
           {trouble}
         </div>
       )}
@@ -1167,7 +1280,17 @@ export function ProjectAssistant({
                 <button
                   ref={toggle}
                   type="button"
-                  className="paToggle"
+                  className={
+                    "paToggle" +
+                    (atWork ? " paAtWork" : asks.length ? " paAsks" : "")
+                  }
+                  title={
+                    atWork
+                      ? "Assistant is working"
+                      : asks.length
+                        ? "Assistant needs you"
+                        : undefined
+                  }
                   aria-label="Conversation"
                   aria-expanded={open}
                   aria-controls={talk}
@@ -1175,7 +1298,7 @@ export function ProjectAssistant({
                 >
                   <AssistantIcon />
                   <span>Conversation</span>
-                  {said > 0 && <small>{said}</small>}
+                  {atWork ? <Dots /> : said > 0 && <small>{said}</small>}
                 </button>
               )}
               <div className="paBox">

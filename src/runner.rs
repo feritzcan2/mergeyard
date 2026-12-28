@@ -3,7 +3,10 @@
 //! means. The computer only gets the source and works on it.
 use crate::{
     agents::{Provider, Runtime},
-    computers::{self, Lack, Op},
+    computers::{
+        self, Lack, Op,
+        ways::{self, Setup},
+    },
     github::Access,
     published,
     review::{GITHUB, endpoint},
@@ -16,9 +19,10 @@ use serde_json::Value;
 use std::{collections::HashMap, time::Duration};
 
 mod agent;
-pub(crate) use agent::Record;
+pub(crate) use agent::{Opening, Record};
 pub(crate) mod desk;
-mod repair;
+pub(crate) mod outside;
+pub(crate) mod repair;
 
 /// A test script may run this long.
 const CHECK_TIME: Duration = Duration::from_secs(7200);
@@ -28,12 +32,13 @@ const OUTPUT: usize = 4 * 1024 * 1024;
 /// output. The agents of later steps get all that is kept.
 const RESULT: usize = 128 * 1024;
 
-pub(crate) const REPAIRS: &str = repair::TABLES;
+pub(crate) const REPAIRS: [&str; 2] = [repair::TABLES, outside::TABLES];
 pub(crate) const TABLES: &str =
     "CREATE TABLE IF NOT EXISTS leases(run INTEGER PRIMARY KEY,computer TEXT NOT NULL);
      CREATE TABLE IF NOT EXISTS asks(run INTEGER PRIMARY KEY REFERENCES runs);
      CREATE TABLE IF NOT EXISTS run_places(run INTEGER PRIMARY KEY REFERENCES runs,computer TEXT NOT NULL,sha TEXT,branch TEXT);
      CREATE TABLE IF NOT EXISTS long_outputs(run INTEGER PRIMARY KEY REFERENCES runs,text TEXT NOT NULL);
+     CREATE TABLE IF NOT EXISTS run_looks(run INTEGER PRIMARY KEY REFERENCES runs,body TEXT NOT NULL);
      DELETE FROM leases;";
 
 #[derive(Debug)]
@@ -46,6 +51,8 @@ struct Task {
     key: String,
     /// Its folder, once that was asked for.
     place: std::sync::OnceLock<computers::Job>,
+    /// How its project's jobs run.
+    setup: Setup,
     step: Option<crate::workflow::Step>,
     /// A question of the operator, without a workflow step.
     asked: bool,
@@ -83,28 +90,38 @@ impl Task {
     }
     /// Returns what the job may really do on GitHub, and the address of the
     /// commits that it makes to publish.
-    async fn open(&self, source: &Source) -> Result<(Access, String), String> {
+    async fn open(&self, db: &Store, source: &Source) -> Result<(Access, String), String> {
         let grant = computers::access::grant(&self.job.repo, self.access).await?;
         let (pass, granted) = match grant {
             Some((pass, grant)) => {
                 let granted = (grant.access(), pass.email().to_owned());
                 self.grants.lock().unwrap().push(grant);
-                (Some(Box::new(pass)), granted)
+                (Some(pass), granted)
             }
             None => (None, (Access::Read, String::new())),
         };
-        let op = Op::Open {
-            key: self.key.clone(),
-            repo: self.job.repo.clone(),
-            commit: source.commit.clone(),
-            branch: source.branch.clone(),
-            pass,
-        };
         // Everything after this happens on the same connection.
-        let place = computers::Job::new(&self.computer, self.key.clone())?;
+        let place =
+            computers::Job::new(&self.computer, self.key.clone(), self.setup.clone()).await?;
         let _ = self.place.set(place);
-        self.ask(op).await?;
-        Ok(granted)
+        let (repo, commit) = (self.job.repo.clone(), source.commit.clone());
+        let mut opening = Opening::new(db, Record::Run(self.job.id));
+        let reply = self
+            .place()?
+            .open(repo, commit, source.branch.clone(), pass, &mut |text| {
+                if opening.line(text)? {
+                    db.progress(self.job.id, &format!("{text} on {}", self.name))?;
+                }
+                Ok(())
+            })
+            .await;
+        opening.close(&reply)?;
+        let reply = reply?;
+        if reply.code == 0 {
+            Ok(granted)
+        } else {
+            Err(reply.out)
+        }
     }
     /// Puts texts next to the source. Returns the words that tell the agent
     /// where they are, or nothing without a text.
@@ -118,24 +135,69 @@ impl Task {
             format!(" The files that it names are in {folder}.")
         }))
     }
-    /// Runs a check and returns its exit status and output.
-    async fn check(&self, script: &str) -> Result<(i32, String), String> {
+    /// Keeps what the computer says about the surroundings of the job, if it
+    /// can. Best effort.
+    async fn look(&self, db: &Store) {
+        if !self.place.get().is_some_and(computers::Job::looks) {
+            return;
+        }
+        let key = self.key.clone();
+        let asked = self.ask(Op::Look { key });
+        let time = Duration::from_secs(10);
+        let Ok(Ok(body)) = tokio::time::timeout(time, asked).await else {
+            return;
+        };
+        if serde_json::from_str::<Value>(&body).is_ok() {
+            // The project may be deleted by now.
+            let _ = db.0.lock().unwrap().execute(
+                "INSERT OR REPLACE INTO run_looks SELECT id,?2 FROM runs WHERE id=?1",
+                params![self.job.id, body],
+            );
+        }
+    }
+    async fn keep_looking(&self, db: &Store) -> std::convert::Infallible {
+        loop {
+            tokio::time::sleep(Duration::from_secs(3)).await;
+            self.look(db).await;
+        }
+    }
+    /// Runs a check and returns its exit status and output. The output is also
+    /// there while it runs.
+    async fn check(&self, db: &Store, script: &str) -> Result<(i32, String), String> {
+        let log = std::sync::Mutex::new(Opening::new(db, Record::Run(self.job.id)));
+        log.lock().unwrap().line("Run the command")?;
         let mut out = String::new();
         let op = Op::Shell {
             key: self.key.clone(),
             script: script.into(),
             seconds: CHECK_TIME.as_secs(),
         };
-        let reply = self
-            .call(op, &mut |line| {
-                out.push_str(line);
-                out.push('\n');
-                if out.len() > 2 * OUTPUT {
-                    out = agent::cut(&out, OUTPUT);
-                }
-                Ok(())
-            })
-            .await?;
+        let mut line = |line: &str| {
+            log.lock().unwrap().line(&format!("\t{line}"))?;
+            out.push_str(line);
+            out.push('\n');
+            if out.len() > 2 * OUTPUT {
+                out = agent::cut(&out, OUTPUT);
+            }
+            Ok(())
+        };
+        let mut call = Box::pin(self.call(op, &mut line));
+        // A command can print something and then be silent for long.
+        let mut tick = tokio::time::interval(Duration::from_secs(1));
+        let reply = loop {
+            tokio::select! {
+                reply = &mut call => break reply,
+                _ = tick.tick() => log.lock().unwrap().save()?,
+            }
+        };
+        drop(call);
+        log.lock().unwrap().end(&match &reply {
+            // Both are an answer.
+            Ok(reply) if matches!(reply.code, 0 | 10) => String::new(),
+            Ok(reply) => format!("Exit status {}", reply.code),
+            Err(reason) => reason.clone(),
+        })?;
+        let reply = reply?;
         Ok((reply.code, agent::cut(&out, OUTPUT)))
     }
     /// Takes back everything that a script left in the source.
@@ -215,7 +277,7 @@ impl Store {
     fn reserve(
         &self,
         online: impl Fn(&str) -> bool,
-        can: impl Fn(&str, Provider) -> Result<(), Lack>,
+        ready: impl Fn(&str, &Setup, Option<Provider>) -> Result<(), Lack>,
     ) -> rusqlite::Result<Option<Task>> {
         let mut db = self.0.lock().unwrap();
         let tx = db.transaction()?;
@@ -253,12 +315,16 @@ impl Store {
         for (job, result, place) in queued {
             let (reason, problem) = match place {
                 None => (
-                    "Choose a computer for this project in its Settings.".to_owned(),
+                    "Choose a computer for this project in its Runtime.".to_owned(),
                     true,
                 ),
                 Some((id, name, _)) if !online(&id) => (
                     format!("Waiting for {name}. Start MergeYard on that computer."),
                     true,
+                ),
+                Some((id, name, _)) if outside::busy(&tx, &id)? => (
+                    format!("Waiting until Assistant has finished its work on {name}."),
+                    false,
                 ),
                 Some((id, name, slots)) => {
                     let used = used.entry(id.clone()).or_default();
@@ -270,14 +336,20 @@ impl Store {
                     } else {
                         let work = Self::work_in(&tx, job.id)?;
                         let agent = work.runtime.as_ref().map(|r| r.provider);
-                        match agent.map_or(Ok(()), |agent| can(&id, agent)) {
+                        let setup = ways::setup(&tx, &job.repo)?;
+                        let ready = match crate::feeds::refused(&tx, &job.repo)? {
+                            Some(reason) => Err(Lack::Other(reason)),
+                            None => ready(&id, &setup, agent),
+                        };
+                        match ready {
                             Ok(()) => {
-                                next = Some((job, id, name, work));
+                                next = Some((job, id, name, work, setup));
                                 continue;
                             }
                             Err(lack) => {
                                 let title = agent.map_or("", Provider::title);
-                                (lack.reason(title, &name), lack != Lack::Unknown)
+                                let problem = lack != Lack::Unknown;
+                                (lack.reason(title, &name), problem)
                             }
                         }
                     }
@@ -305,7 +377,7 @@ impl Store {
             "DELETE FROM problems WHERE code='computer' AND repo NOT IN (SELECT value FROM json_each(?))",
             [serde_json::json!(missing.keys().collect::<Vec<_>>()).to_string()],
         )?;
-        let task = if let Some((job, computer, name, work)) = next {
+        let task = if let Some((job, computer, name, work, setup)) = next {
             tx.execute(
                 "INSERT OR REPLACE INTO leases VALUES(?,?)",
                 params![job.id, computer],
@@ -313,7 +385,7 @@ impl Store {
             // Stays after the lease, for whoever looks into the run later.
             tx.execute(
                 "INSERT OR REPLACE INTO run_places(run,computer) VALUES(?,?)",
-                params![job.id, name],
+                params![job.id, ways::place(&tx, &computer, &name, &setup)],
             )?;
             tx.execute(
                 "UPDATE runs SET state='Preparing',result=?,updated=unixepoch() WHERE id=?",
@@ -329,6 +401,7 @@ impl Store {
             Some(Task {
                 key: format!("{}-{suffix}", job.id),
                 place: Default::default(),
+                setup,
                 job,
                 computer,
                 name,
@@ -660,12 +733,11 @@ async fn execute(db: &Store, t: &Task) -> Outcome {
         Some((step, StepKind::Command)) => step.instructions.trim().to_owned(),
         _ => return Err("This job belongs to an earlier version. Start a new run.".into()),
     };
-    // Only a repair writes something here. An earlier try can have had one.
     db.clear_activity(Record::Run(id))?;
-    t.open(&source).await?;
+    t.open(db, &source).await?;
     let running = format!("Running the check on {}", t.name);
     db.progress(id, &running)?;
-    let (mut code, full) = t.check(&script).await?;
+    let (mut code, full) = t.check(db, &script).await?;
     let mut problem = String::new();
     if !matches!(code, 0 | 10 | computers::TIMEOUT) {
         problem = stopped(code, "", &full);
@@ -675,7 +747,7 @@ async fn execute(db: &Store, t: &Task) -> Outcome {
         repair::solve(db, t, &problem, |why| stopped(code, why, &out)).await?;
         t.clean(&source.commit).await?;
         db.progress(id, &running)?;
-        let (again, full) = t.check(&script).await?;
+        let (again, full) = t.check(db, &script).await?;
         code = again;
         out = db.keep_output(id, full).map_err(|_| Store::STATUS_ERROR)?;
     }
@@ -723,7 +795,10 @@ async fn run_job(db: Store, task: Task) {
             Ok(()) => Err("Cancelled".into()),
             Err(_) => Err(Store::STATUS_ERROR.into()),
         },
+        never = task.keep_looking(&db) => match never {},
     };
+    // Its surroundings go away with the job.
+    task.look(&db).await;
     let saved = match result {
         Err(reason) if reason == computers::LOST => db.interrupt(id, &reason),
         Ok(decision) => db.complete(&task.job, Ok(decision)),
@@ -757,8 +832,8 @@ pub async fn work(db: Store) {
                 return;
             }
         } else if let Some(_admitted) = crate::update::enter() {
-            while let Ok(Some(task)) = db.reserve(computers::online, |id, agent| {
-                computers::can(id, agent.id())
+            while let Ok(Some(task)) = db.reserve(computers::online, |id, setup, agent| {
+                computers::ready(id, setup, agent.map(Provider::id))
             }) {
                 let run = task.job.id;
                 jobs.insert(running.spawn(run_job(db.clone(), task)).id(), run);
@@ -816,14 +891,18 @@ mod tests {
     fn a_full_computer_makes_later_jobs_wait() {
         let db = project("('one','Desk',x'01',0,0,2)");
         for id in [1, 2] {
-            let task = db.reserve(|_| true, |_, _| Ok(())).unwrap().unwrap();
+            let task = db.reserve(|_| true, |_, _, _| Ok(())).unwrap().unwrap();
             assert_eq!((task.job.id, task.computer.as_str()), (id, "one"));
         }
-        assert!(db.reserve(|_| true, |_, _| Ok(())).unwrap().is_none());
+        assert!(db.reserve(|_| true, |_, _, _| Ok(())).unwrap().is_none());
         assert_eq!(result(&db, 3), "Waiting for a free place on Desk.");
         db.release(1).unwrap();
         assert_eq!(
-            db.reserve(|_| true, |_, _| Ok(())).unwrap().unwrap().job.id,
+            db.reserve(|_| true, |_, _, _| Ok(()))
+                .unwrap()
+                .unwrap()
+                .job
+                .id,
             3
         );
     }
@@ -835,29 +914,33 @@ mod tests {
             .execute("INSERT INTO project_computers VALUES('a/c','two')", [])
             .unwrap();
         let task = db
-            .reserve(|id| id == "two", |_, _| Ok(()))
+            .reserve(|id| id == "two", |_, _, _| Ok(()))
             .unwrap()
             .unwrap();
         assert_eq!((task.job.id, task.name.as_str()), (3, "Rack"));
-        assert!(db.reserve(|_| true, |_, _| Ok(())).unwrap().is_none());
+        assert!(db.reserve(|_| true, |_, _, _| Ok(())).unwrap().is_none());
         assert_eq!(
             result(&db, 1),
-            "Choose a computer for this project in its Settings."
+            "Choose a computer for this project in its Runtime."
         );
         let cursor = db.cursor().unwrap();
-        assert!(db.reserve(|_| true, |_, _| Ok(())).unwrap().is_none());
+        assert!(db.reserve(|_| true, |_, _, _| Ok(())).unwrap().is_none());
         assert_eq!(db.cursor().unwrap(), cursor);
         db.0.lock()
             .unwrap()
             .execute("INSERT INTO project_computers VALUES('a/b','one')", [])
             .unwrap();
-        assert!(db.reserve(|_| false, |_, _| Ok(())).unwrap().is_none());
+        assert!(db.reserve(|_| false, |_, _, _| Ok(())).unwrap().is_none());
         assert!(result(&db, 1).starts_with("Waiting for Desk."));
         assert_eq!(
-            db.reserve(|_| true, |_, _| Ok(())).unwrap().unwrap().job.id,
+            db.reserve(|_| true, |_, _, _| Ok(()))
+                .unwrap()
+                .unwrap()
+                .job
+                .id,
             1
         );
-        db.reserve(|_| true, |_, _| Ok(())).unwrap();
+        db.reserve(|_| true, |_, _, _| Ok(())).unwrap();
         let left: i64 =
             db.0.lock()
                 .unwrap()
@@ -875,13 +958,10 @@ mod tests {
                 INSERT INTO default_agent VALUES(1,'{"provider":"codex","model":"gpt"}');"#,
             )
             .unwrap();
-        let only = |lack| {
-            move |_: &str, agent| {
-                if agent == Provider::Claude {
-                    Ok(())
-                } else {
-                    Err(lack)
-                }
+        let only = |lack: Lack| {
+            move |_: &str, _: &Setup, agent| match agent {
+                Some(Provider::Codex) => Err(lack.clone()),
+                _ => Ok(()),
             }
         };
         let problems = || {
@@ -898,7 +978,7 @@ mod tests {
         db.release(2).unwrap();
         db.reserve(|_| true, only(Lack::Unknown)).unwrap().unwrap();
         assert_eq!(problems(), 0);
-        let task = db.reserve(|_| true, |_, _| Ok(())).unwrap().unwrap();
+        let task = db.reserve(|_| true, |_, _, _| Ok(())).unwrap().unwrap();
         let runtime = task.runtime.unwrap();
         assert_eq!((task.job.id, runtime.model.as_str()), (1, "gpt"));
         assert_eq!(runtime.provider, Provider::Codex);

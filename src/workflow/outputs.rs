@@ -205,11 +205,78 @@ pub(crate) fn technical(text: &str, secrets: &[String]) -> Option<String> {
 pub(crate) struct Repair {
     pub solved: bool,
     pub report: String,
+    /// What Assistant needs from a person to solve it.
+    #[serde(default)]
+    pub ask: Option<Ask>,
+}
+#[derive(Default, Deserialize, Serialize)]
+#[serde(deny_unknown_fields)]
+pub(crate) struct Ask {
+    pub question: String,
+    /// Secrets that the job has to find in its environment.
+    #[serde(default)]
+    pub values: Vec<Needed>,
+    /// Other settings for how the jobs of the project run.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub settings: Option<crate::computers::ways::Suggestion>,
+    /// What Assistant would do outside of where the job runs.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub outside: Option<String>,
+}
+#[derive(Deserialize, Serialize)]
+#[serde(deny_unknown_fields)]
+pub(crate) struct Needed {
+    pub name: String,
+    /// What a person enters, such as "Token of the package feed".
+    pub label: String,
+    /// The whole value, if it is more than the secret: `Password=<token>`.
+    #[serde(default)]
+    pub form: Option<String>,
+}
+impl Needed {
+    /// The value with the secret in its place.
+    pub(crate) fn fill(&self, secret: &str) -> String {
+        match self.form.as_deref().and_then(placeholder) {
+            Some((before, after)) => format!("{before}{secret}{after}"),
+            None => secret.into(),
+        }
+    }
+}
+/// What stands before and after the only placeholder.
+fn placeholder(form: &str) -> Option<(&str, &str)> {
+    let (before, rest) = form.split_once('<')?;
+    let (_, after) = rest.split_once('>')?;
+    (!after.contains('<')).then_some((before, after))
 }
 impl Repair {
     pub(crate) fn parse(text: &str, secrets: &[String]) -> Option<Self> {
         let mut repair: Self = serde_json::from_str(crate::review::json_body(text)).ok()?;
         repair.report = redact(repair.report.trim().into(), secrets);
+        if let Some(ask) = &mut repair.ask {
+            let clean = |text: &str, most| -> String {
+                redact(text.trim().into(), secrets)
+                    .chars()
+                    .take(most)
+                    .collect()
+            };
+            ask.question = clean(&ask.question, 2000);
+            ask.outside = ask
+                .outside
+                .take()
+                .map(|plan| clean(&plan, 2000))
+                .filter(|plan| !plan.is_empty());
+            ask.values
+                .retain(|v| crate::computers::ways::variable(&v.name));
+            ask.values.truncate(5);
+            for value in &mut ask.values {
+                value.label = clean(&value.label, 200);
+                value.form = value
+                    .form
+                    .take()
+                    .map(|form| clean(&form, 1000))
+                    .filter(|form| placeholder(form).is_some());
+            }
+        }
         (!repair.report.is_empty()).then_some(repair)
     }
 }
@@ -245,6 +312,28 @@ pub(super) fn validate(schema: &Schema, data: &mut Data, secrets: &[String]) -> 
 
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn a_repair_asks_for_a_value_in_the_form_that_a_tool_reads() {
+        let parse = |form: &str| {
+            let text = serde_json::json!({"solved":false,"report":"No sign-in.","ask":{"question":"Which token?",
+                "values":[{"name":"FEED","label":"Token","form":form},{"name":"MERGEYARD_X","label":"No"},{"name":"a b","label":"No"}]}});
+            super::Repair::parse(&text.to_string(), &[])
+                .unwrap()
+                .ask
+                .unwrap()
+        };
+        let ask = parse("Username=me;Password=<token>;Types=Basic");
+        assert_eq!(ask.values.len(), 1);
+        assert_eq!(
+            ask.values[0].fill("a<b"),
+            "Username=me;Password=a<b;Types=Basic"
+        );
+        // Without one clear place for it, the secret is the whole value.
+        for form in ["Password=real", "", "<user>:<token>"] {
+            assert_eq!(parse(form).values[0].fill("abc"), "abc");
+        }
+    }
+
     use super::*;
     use serde_json::json;
 

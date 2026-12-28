@@ -2,7 +2,8 @@ import { canTry } from "./WorkflowTrial";
 import { answerOf } from "./steps";
 import { useMemo, useRef, useState, type ReactNode } from "react";
 import type { Run, Snapshot } from "./app";
-import { Activity } from "./Activity";
+import { Activity, Repair, splitRepair, useEntries } from "./Activity";
+import { Look } from "./Look";
 import { EarlierResults, prints } from "./EarlierResults";
 import { Markdown } from "./Markdown";
 import { NextStep, type Next } from "./NextStep";
@@ -180,6 +181,10 @@ export function RunPage({
   const active =
     ["Preparing", "Reviewing"].includes(run.state) ||
     (run.state === "Waiting" && run.stepType === "notify");
+  const work = useEntries(
+    admin ? "/api/v1/runs/" + run.id + "/activity" : undefined,
+    active || !!run.repairing,
+  );
 
   function rerun() {
     if (!admin || run.state === "Trial ready") return null;
@@ -299,6 +304,7 @@ export function RunPage({
     ]);
   if (run.merged) facts.push(["Merged into", run.merged]);
   if (agent) facts.push(["Agent", agent]);
+  if (run.place) facts.push(["Runs on", run.place]);
   facts.push(["Started", <Started created={run.created} />]);
   if (run.worked || run.workingSince != null)
     facts.push([
@@ -341,11 +347,21 @@ export function RunPage({
       <p>{run.question}</p>
     </section>
   );
-  const repair = run.repair && (
-    <section key="repair" className="runQuestion" aria-label="Repair">
-      <h3>Repaired by Assistant</h3>
-      <p>{run.repair}</p>
-    </section>
+  const { repair: repairing, others } = splitRepair(work.entries);
+  const repair = repairing ? (
+    <Repair
+      key="repair"
+      {...repairing}
+      active={active || !!run.repairing}
+      answer={run.ask && discuss ? discuss : undefined}
+    />
+  ) : (
+    run.repair && (
+      <section key="repair" className="runQuestion" aria-label="Repair">
+        <h3>Repaired by Assistant</h3>
+        <p>{run.repair}</p>
+      </section>
+    )
   );
   // The first line says what to change.
   const [change, ...reasons] = run.advice?.split("\n") ?? [];
@@ -435,7 +451,15 @@ export function RunPage({
     </section>
   );
   const activity = admin && (
-    <Activity key={"activity" + run.id} id={run.id} active={active} />
+    <Activity
+      key={"activity" + run.id}
+      entries={others}
+      error={work.error}
+      active={active}
+    />
+  );
+  const look = admin && (
+    <Look key={"look" + run.id} id={run.id} active={active} />
   );
 
   return (
@@ -517,6 +541,7 @@ export function RunPage({
               repair,
               advice,
               activity,
+              look,
               input,
               result,
               earlier,
@@ -531,6 +556,7 @@ export function RunPage({
               earlier,
               outputs,
               activity,
+              look,
             ]}
       </div>
 

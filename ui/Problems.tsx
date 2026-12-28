@@ -57,7 +57,7 @@ type Props = {
   retryRequest: (id: number, revision: number, resend?: boolean) => void;
   retryStep: (row: BoundStep) => void;
   start: (repo: string, pr: string) => void;
-  settings: (repo: string) => void;
+  runtime: (repo: string) => void;
   computers: () => void;
   slack: () => void;
   developers: () => void;
@@ -132,7 +132,7 @@ function Row({
   retryRequest,
   retryStep,
   start,
-  settings,
+  runtime,
   computers,
   slack,
   developers,
@@ -195,7 +195,7 @@ function Row({
     // A request can wait for a computer as well, before its first run.
     if (p.code === "computer" || (p.request && p.standing))
       return several && project && !project.computer
-        ? button("Choose a computer", () => settings(p.repo))
+        ? button("Choose a computer", () => runtime(p.repo))
         : button("Open Computers", computers);
     if (is("unlinked-")) {
       const search = searches.find((s) => p.code === "unlinked-" + s.login);

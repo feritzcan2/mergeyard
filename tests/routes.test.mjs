@@ -14,6 +14,7 @@ test("P08 — old screen links, malformed and ambiguous run IDs", () => {
     work: "Runs",
     computers: "Computers",
     developers: "Developers",
+    runtime: "Runtime",
     "projects/proj/workflow": "Workflow",
     "projects/proj/settings": "Settings",
     "projects/proj/settings/run-environment": "Settings",

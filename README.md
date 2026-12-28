@@ -5,7 +5,7 @@ MergeYard runs workflows on a schedule or in response to pull requests, merges, 
 ![A workflow in MergeYard: an agent reviews each pull request, the tests run, and a person decides about the merge](docs/images/workflow.png)
 
 > [!WARNING]
-> **Agents have full access.** Every agent is an ordinary Claude Code or Codex without permission prompts. It can read the files of the user account it runs in, use its network and run any program, and so can the code of a pull request during a test. Use a separate account or a machine of its own where that is too much. [What an agent can reach](docs/computers.md#agents-have-full-access)
+> **Agents have full access.** Every agent is an ordinary Claude Code or Codex without permission prompts. It can read the files of the user account it runs in, use its network and run any program, and so can the code of a pull request during a test. Run the jobs in [containers](docs/computers.md#run-jobs-in-containers), or use a separate account or a machine of its own, where that is too much. [What an agent can reach](docs/computers.md#agents-have-full-access)
 
 ## Choose an installation
 
@@ -16,7 +16,7 @@ MergeYard runs workflows on a schedule or in response to pull requests, merges, 
 | run a server for a team             | `./install.sh --server https://mergeyard.example.com`, see [server](docs/server.md)    |
 | let a computer do the server's work | the same program there, then `mergeyard connect …`, see [computers](docs/computers.md) |
 
-Every computer that runs jobs needs Git and at least one agent: [Claude Code](https://claude.com/claude-code), signed in once with `claude`, or [Codex](https://developers.openai.com/codex/cli), signed in once with `codex login`. It also needs whatever your projects need to build and test.
+Every computer that runs jobs needs Git and at least one agent: [Claude Code](https://claude.com/claude-code), signed in once with `claude`, or [Codex](https://developers.openai.com/codex/cli), signed in once with `codex login`. It also needs whatever your projects need to build and test. For projects whose jobs run in [containers](docs/computers.md#run-jobs-in-containers) it only needs Docker.
 
 ### Mac
 
@@ -53,7 +53,7 @@ To update, run `./install.sh` from the new archive. It keeps your data, never in
 
 1. The setup wizard asks for a name, a GitHub repository, a computer and the model of the agents.
 2. The agent looks at the code and the open pull requests. Then it asks a question or two and draws a workflow with you.
-3. Choose **Save workflow** when the map fits. The rest of the app opens, and automation starts with this first workflow. In the project's **Settings**, turn **Workflow** off if you want to try the workflow before it reacts to every commit.
+3. Choose **Save workflow** when the map fits. The rest of the app opens, and automation starts with this first workflow. In the project's **Settings → Automation**, turn **Workflow** off if you want to try the workflow before it reacts to every commit.
 4. Test the review on an open pull request, which MergeYard then offers. A test publishes nothing.
 5. Under **Server → GitHub**, connect a [GitHub App or a token](docs/github.md) that may write, so that agents can push and post reviews.
 6. The first result of each step waits for you under **Needs attention**.

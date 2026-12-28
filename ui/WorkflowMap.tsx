@@ -31,6 +31,7 @@ import {
 import { AgentFace } from "./AgentFace";
 import { describeAgentModel } from "./model";
 import { ProviderMark } from "./ProviderMark";
+import { hasSign, WaySign } from "./WaySign";
 import "./workflow-map.css";
 
 export function mergeTriggers(graph: Graph) {
@@ -75,6 +76,9 @@ type Props = {
   finder?: string;
   /** The repository's default branch, once GitHub named it. */
   branch?: string | null;
+  /** Where the jobs of the project run, and the sign for that. */
+  place?: string;
+  sign?: string;
 };
 const paths = {
   issue:
@@ -130,6 +134,8 @@ function Owner({
   into,
   code,
   finder,
+  place,
+  sign,
 }: {
   step: Step;
   who?: string;
@@ -138,6 +144,8 @@ function Owner({
   code?: Code;
   /** The agent that finds the person this message is for. */
   finder?: string;
+  place?: string;
+  sign?: string;
 }) {
   const kind = s.type;
   const hub = github(s, into);
@@ -171,6 +179,16 @@ function Owner({
             </>
           )}
         </span>
+        {hasSign(sign) && ["agent", "command"].includes(groups[kind]) && (
+          <i
+            className="way-sign"
+            title={"Runs on " + place}
+            role="img"
+            aria-label={"Runs on " + place}
+          >
+            <WaySign />
+          </i>
+        )}
         {ai && s.identity && (
           <i
             className="program-mark"
@@ -532,6 +550,8 @@ export function WorkflowMap({
   finder,
   branch: main,
   spotlight,
+  place,
+  sign,
 }: Props) {
   const mapId = useId();
   const [selection, select] = useState<{
@@ -776,6 +796,8 @@ export function WorkflowMap({
                   step={s}
                   who={settled?.who}
                   finder={slack ? undefined : finder}
+                  place={place}
+                  sign={sign}
                   // A subflow does not know which trigger calls it.
                   into={subflow ? undefined : startOn(s, trigger, main)}
                   code={

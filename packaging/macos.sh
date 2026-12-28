@@ -9,12 +9,21 @@ flags=()
 if [[ $profile == release ]]; then flags+=(--release); elif [[ $profile != debug ]]; then exit 2; fi
 cargo build --locked ${flags[@]+"${flags[@]}"}
 cargo build --locked --manifest-path macos/Cargo.toml ${flags[@]+"${flags[@]}"}
+# Jobs can run in containers, which need this program for Linux.
+linux="$CARGO_TARGET_DIR/aarch64-unknown-linux-gnu/$profile/mergeyard"
+if [[ $profile == release ]] || PATH="$PWD/target/linux-tools/bin:$PATH" command -v cargo-zigbuild >/dev/null; then
+  bash packaging/linux.sh aarch64 "$profile"
+else
+  linux=''
+  echo 'Without cargo-zigbuild this app cannot run jobs in containers. See packaging/linux.sh.' >&2
+fi
 app="$CARGO_TARGET_DIR/$profile/MergeYard.app"
 stage=$(mktemp -d "$CARGO_TARGET_DIR/$profile/app.XXXXXX")
 dir="$stage/MergeYard.app/Contents"
 mkdir -p "$dir/MacOS" "$dir/Resources"
 install -m 755 "$CARGO_TARGET_DIR/$profile/mergeyard-macos" "$dir/MacOS/MergeYard"
 install -m 755 "$CARGO_TARGET_DIR/$profile/mergeyard" "$dir/MacOS/mergeyard-engine"
+if [[ -n $linux ]]; then install -m 755 "$linux" "$dir/Resources/mergeyard-linux-aarch64"; fi
 cmp docs/brand/mergeyard-icon-1024.png macos/icons/icon.png || { echo "Run swift packaging/icon.swift to sync the Mac icon." >&2; exit 1; }
 icons=$(mktemp -d "$CARGO_TARGET_DIR/icon.XXXXXX")/MergeYard.iconset
 mkdir "$icons"

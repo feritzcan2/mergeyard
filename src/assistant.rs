@@ -373,6 +373,8 @@ struct Rehearsal<'a> {
     /// The first conversation of a project, which the agent leads.
     introducing: bool,
 }
+/// Stands for the answer of an agent that only proposed something.
+const UNSAID: &str = "Please review this suggestion.";
 struct Outcome {
     scope: Scope,
     reply: String,
@@ -385,9 +387,9 @@ impl Rehearsal<'_> {
     async fn run(&self, answer: Answer, read_diagnostics: bool) -> Result<Outcome> {
         let Answer { mut reply, actions } = answer;
         let local_display = matches!(actions.as_slice(), [intent::Intent::Inspect { .. }]);
-        // The operator gets to know the agent there, so its own words stay.
-        // Elsewhere the server says itself what a plan or its absence means.
-        let words = (self.introducing && !reply.is_empty()).then(|| reply.clone());
+        // The agent explains its plan in its own words. What became of the plan
+        // the server says itself, after them.
+        let words = (!reply.is_empty()).then(|| reply.clone());
         let quiet = actions.is_empty();
         let mut scope = self.scope.clone();
         scope.read_diagnostics |= read_diagnostics;
@@ -406,8 +408,12 @@ impl Rehearsal<'_> {
             &mut reply,
         )
         .await?;
-        if let Some(words) = words.filter(|_| quiet || plan.is_some()) {
-            reply = words;
+        if let Some(words) = words {
+            if self.introducing && (quiet || plan.is_some()) {
+                reply = words;
+            } else if plan.is_some() && words != UNSAID {
+                reply = format!("{words}\n\n{reply}");
+            }
         }
         Ok(Outcome {
             scope,
@@ -707,7 +713,7 @@ pub fn workflow_change(
     let (_, known) = intent::saved_workflow(tx, repo)?;
     if workflow::starts_automation(tx, repo, version)? {
         impact.fields.push(changes::Field {
-            label: "Automation",
+            label: "Automation".into(),
             before: None,
             after: Some("On".into()),
         });

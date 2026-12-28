@@ -14,7 +14,7 @@ export function Brand() {
 
 /** What the chosen project narrows down, and what the whole server shares.
  *  They list page indexes, so their order is independent of the router. */
-const ofProject = [4, 0, 1, 6];
+const ofProject = [4, 0, 1, 12, 6];
 const ofServer = [7, 11, 5, 9, 10, 3, 8];
 /** Needs attention is listed only while something waits there, and stands out. */
 const urgent = 1;
@@ -31,6 +31,7 @@ export function Sidebar({
   go,
   icon,
   counts = {},
+  needs = {},
   work = [],
   draft = false,
   switcher,
@@ -46,6 +47,8 @@ export function Sidebar({
   go: (index: number) => void;
   icon: (index: number) => ReactNode;
   counts?: Record<number, number>;
+  /** What a page waits for, in words instead of its count. */
+  needs?: Record<number, string>;
   /** What goes on in Runs, as in 2 active and 3 queued. */
   work?: [count: number, word: string][];
   draft?: boolean;
@@ -93,7 +96,7 @@ export function Sidebar({
             ))}
           </span>
         )}
-        {counts[index] ? <em>{counts[index]}</em> : null}
+        {counts[index] ? <em>{needs[index] ?? counts[index]}</em> : null}
       </button>
     );
   };

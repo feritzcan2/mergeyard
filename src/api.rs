@@ -205,6 +205,20 @@ pub async fn activity(
     .map(|rows| Json(json!(rows)))
     .map_err(|_| StatusCode::INTERNAL_SERVER_ERROR)
 }
+/// What the computer last said about the surroundings of a job. For
+/// administrators only, because logs can hold data of customers.
+pub async fn look(State(app): State<App>, Path(id): Path<i64>) -> Result<Json<Value>, StatusCode> {
+    let body = app.db.0.lock().unwrap().query_row(
+        "SELECT (SELECT body FROM run_looks WHERE run=?)",
+        [id],
+        |r| r.get::<_, Option<String>>(0),
+    );
+    let body = body.map_err(|_| StatusCode::INTERNAL_SERVER_ERROR)?;
+    Ok(Json(
+        body.and_then(|body| serde_json::from_str(&body).ok())
+            .unwrap_or_default(),
+    ))
+}
 /// The query returns the newest steps of an agent first.
 pub(crate) fn entries(
     db: &rusqlite::Connection,

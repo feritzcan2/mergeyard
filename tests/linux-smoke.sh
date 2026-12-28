@@ -222,7 +222,7 @@ sync ~/state
 VM
 # At once, without ending any program. The connection from before would hang.
 limactl shell --workdir / "$vm" sudo systemd-run --quiet --on-active=1 sh -c 'echo b >/proc/sysrq-trigger'
-rm -f "$HOME/.lima/$vm/ssh.sock"
+rm -f "${LIMA_HOME:-$HOME/.lima}/$vm/ssh.sock"
 sleep 8
 for _ in {1..60}; do
   if limactl shell --workdir / "$vm" true 2>/dev/null; then break; fi
@@ -294,6 +294,18 @@ code=$(curl -s -b ~/cookies -H "origin: $origin" -X POST $origin/api/v1/computer
 $my connect $origin "$code" org/repo >/dev/null
 systemctl --user is-active --quiet mergeyard-connect
 refused $my connect $origin other org/repo 2>/dev/null
+
+step 'sets up Docker for jobs in containers'
+# Nobody is asked without a terminal.
+refused command -v docker
+./install.sh --computer | tee ~/quiet.log >/dev/null
+refused grep Docker ~/quiet.log
+echo n | script -qec './install.sh --computer' ~/asked.log >/dev/null
+grep -q 'Set up Docker now' ~/asked.log
+refused command -v docker
+./install.sh --docker >~/docker.log 2>&1 || { tail -20 ~/docker.log; exit 1; }
+grep -qx "  sudo systemctl restart user@$EUID" ~/docker.log
+docker buildx version >/dev/null
 VM
 
 echo '· everything is back after a restart of the machine, without a sign-in'
@@ -307,6 +319,11 @@ inside <<'VM'
 # Lima's own sign-in must not be what starts them.
 [[ $(loginctl show-user "$(id -un)" -p Linger --value) == yes ]]
 systemctl --user is-active --quiet mergeyard mergeyard-connect
+# The services may use Docker now, and there is nothing left to say about it.
+systemd-run --user --quiet --wait --pipe docker version >/dev/null
+cd ~/mergeyard-linux-*
+./install.sh --docker >~/docker.log 2>&1
+if grep 'restart user@' ~/docker.log; then exit 1; fi
 for _ in {1..100}; do
   if journalctl _SYSTEMD_USER_UNIT=mergeyard-connect.service -b --no-pager 2>/dev/null |
     grep -q 'Ready for work' ||

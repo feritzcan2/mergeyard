@@ -201,12 +201,37 @@ test("Setup — the first visit starts in the wizard and ends with a connected c
   });
   const signIn = page.getByRole("button", { name: /^Sign in to Codex on / });
   const signing = page.getByRole("group", { name: /^Sign-in to Codex on / });
-  const link = signing.getByRole("link", { name: "Open the sign-in page" });
+  const link = signing.getByLabel("Open this sign-in page in any browser");
   await signIn.click();
   await signing.getByText(/^Opening the sign-in/).waitFor();
   state = { ...state, url: "https://example.com/device", code: "ABCD-1234" };
   await signing.getByText("ABCD-1234", { exact: true }).waitFor();
-  assert.equal(await link.getAttribute("href"), state.url);
+  assert.equal(await link.inputValue(), state.url);
+  // The window of the Mac app opens no other sites, so the link is copied.
+  // Without HTTPS the browser has no clipboard, and the older way copies.
+  for (const secure of [true, false]) {
+    await page.evaluate((secure) => {
+      window.copied = undefined;
+      const writeText = async (text) => void (window.copied = text);
+      const clipboard = secure ? { writeText } : undefined;
+      Object.defineProperty(navigator, "clipboard", {
+        configurable: true,
+        value: clipboard,
+      });
+      document.execCommand = (what) => {
+        const { value, selectionStart, selectionEnd } = document.activeElement;
+        window.copied = what + value.slice(selectionStart, selectionEnd);
+        return true;
+      };
+    }, secure);
+    await signing.getByRole("button", { name: /^(Copy link|Copied)$/ }).click();
+    await page.waitForFunction(() => window.copied);
+    assert.equal(
+      await page.evaluate(() => window.copied),
+      (secure ? "" : "copy") + state.url,
+    );
+    await signing.getByRole("button", { name: "Copied" }).waitFor();
+  }
   await page.screenshot({ path: "target/sign-in-device.png" });
   await signing.getByRole("button", { name: "Cancel sign-in" }).click();
   await signIn.click();
@@ -323,7 +348,7 @@ test("Setup — the first visit starts in the wizard and ends with a connected c
   await page.screenshot({ path: "target/computers.png" });
   program.kill();
   await list.getByText(/^Offline/).waitFor();
-  await button("Settings").click();
+  await button("Runtime").click();
   await page.getByText(/^Work waits until MergeYard runs again/).waitFor();
   program = start("connect");
   await page.getByText(/^Work waits until/).waitFor({ state: "detached" });

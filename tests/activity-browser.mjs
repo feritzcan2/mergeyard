@@ -43,12 +43,33 @@ test("browser — follow a coding agent and open what it published", async (t) =
   page.on("pageerror", (e) => errors.push(e.message));
   await page.goto(api.origin + "/#/runs");
   await page.getByText("Fix prices", { exact: true }).first().click();
-  const work = page.getByRole("region", { name: "Agent activity" });
+  const work = page.getByRole("region", { name: "Activity" });
   await work.getByText("I will look at the tests first.").waitFor();
   await work.getByText(/Running/).waitFor();
   await work.getByText(/Failed · 1 min/).waitFor();
   await work.getByText("dotnet test", { exact: true }).click();
   await work.getByText("2 failed <b>").waitFor();
+  const look = {
+    title: "Container",
+    facts: [
+      { name: "CPU", value: "167%", live: true },
+      { name: "Most memory seen", value: "1.5 GB of 3.8 GB", live: false },
+    ],
+    parts: [
+      {
+        id: "a",
+        name: "db",
+        about: "mongo:7",
+        state: "Up 2 minutes",
+        log: "Ready <b>",
+      },
+    ],
+  };
+  sql(`INSERT INTO run_looks VALUES(1,'${JSON.stringify(look)}')`);
+  const place = page.getByRole("region", { name: "Container" });
+  await place.getByText("167%").waitFor();
+  await place.getByText("db · mongo:7").click();
+  await place.getByText("Ready <b>").waitFor();
   await page.getByRole("button", { name: "Stop agent" }).waitFor();
   await page.screenshot({ path: "target/agent-activity.png" });
   // Polling adds later entries without a reload.
@@ -69,6 +90,9 @@ test("browser — follow a coding agent and open what it published", async (t) =
   const link = (name) => page.getByRole("link", { name });
   const site = "https://github.com/org/repo/";
   assert.equal(await link(/#8/).getAttribute("href"), site + "pull/8");
+  // What was only true during the work is gone.
+  await place.getByText("1.5 GB of 3.8 GB").waitFor();
+  assert.equal(await place.getByText("167%").count(), 0);
   await link(/b{7}/).waitFor();
   await page.screenshot({ path: "target/published-work.png" });
   await page.setViewportSize({ width: 390, height: 800 });
@@ -91,5 +115,111 @@ test("browser — follow a coding agent and open what it published", async (t) =
   await page.getByText("Review prices", { exact: true }).first().click();
   await work.getByText("git show --stat HEAD").waitFor();
   await work.getByText(/Running/).waitFor();
+
+  // Assistant's work on a technical problem has a box of its own.
+  const box = page.getByRole("region", { name: "Assistant", exact: true });
+  assert.equal(await box.count(), 0);
+  sql(`BEGIN;
+    UPDATE agent_activity SET finished=unixepoch(),ok=1 WHERE run=2;
+    INSERT INTO agent_activity(run,kind,title,ok,finished) VALUES
+      (2,'note','{"technicalError":"No feed"}',1,unixepoch());
+    INSERT INTO agent_activity(run,kind,title) VALUES
+      (2,'repair','No sign-in to the feed.'),(2,'command','curl feed');
+    INSERT INTO events(run) VALUES(2);
+    COMMIT;`);
+  await box.getByText("Assistant is solving a technical problem").waitFor();
+  await box.getByText("curl feed").waitFor();
+  assert.equal(await work.getByText("curl feed").count(), 0);
+  assert.equal(await work.getByText("technicalError").count(), 0);
+  const toggle = page.getByRole("button", {
+    name: "Conversation",
+    exact: true,
+  });
+  await page.getByTitle("Assistant is working").waitFor();
+  assert.notEqual(
+    await toggle.evaluate((el) => getComputedStyle(el).animationName),
+    "none",
+  );
+  await page.screenshot({ path: "target/repair-live.png" });
+  sql(`BEGIN;
+    UPDATE agent_activity SET finished=unixepoch(),ok=0 WHERE run=2 AND finished IS NULL;
+    INSERT INTO agent_activity(run,kind,title,ok,finished) VALUES
+      (2,'repaired','Not solved: a person must provide a token.',0,unixepoch());
+    UPDATE runs SET state='Blocked',result='No sign-in to the feed.' WHERE id=2;
+    INSERT INTO events(run) VALUES(2);
+    COMMIT;`);
+  await box.getByText("Assistant could not solve it alone").waitFor();
+  await box.getByText("a person must provide a token").waitFor();
+  await box.getByText("What Assistant did").click();
+  await box.getByText("curl feed").waitFor();
+  await page.screenshot({ path: "target/repair-done.png" });
+
+  // It asks in the conversation, with a protected field for the secret.
+  sql(`BEGIN;
+    INSERT INTO repairs(run,computer,problem,report,solved)
+      VALUES(2,'x','No sign-in to the feed.','The feed answers 401.',0);
+    INSERT INTO repair_asks(run,body) VALUES(2,'{"question":"Which token opens the feed?","values":[{"name":"FEED","label":"Token of the feed"}]}');
+    INSERT INTO events(run) VALUES(2);
+    COMMIT;`);
+  // The conversation opens by itself, and only once.
+  const talk = page.getByRole("group", { name: "Assistant on run #2" });
+  await talk.getByText("Which token opens the feed?").waitFor();
+  await page.getByRole("button", { name: "Close assistant" }).click();
+  await page.getByText("Assistant needs you for run #2").waitFor();
+  await page.getByTitle("Assistant needs you").waitFor();
+  await box.getByRole("button", { name: "Answer Assistant" }).click();
+  const token = talk.getByLabel("Token of the feed");
+  assert.equal(await token.getAttribute("type"), "password");
+  const retry = talk.getByRole("button", { name: "Save and retry" });
+  assert.ok(await retry.isDisabled());
+  await token.fill("abc");
+  await page.screenshot({ path: "target/repair-ask.png" });
+  await retry.click();
+  await page.getByText(/^Saved\./).waitFor();
+  assert.equal(await talk.count(), 0);
+
+  // Other settings show what changes, and can be refused.
+  sql(`BEGIN;
+    UPDATE runs SET number=99 WHERE id>2;
+    UPDATE runs SET state='Blocked' WHERE id=2;
+    INSERT INTO repair_asks(run,body) VALUES(2,'{"question":"The build needs more memory.","values":[],"settings":{"settings":{"memory":"8"}},"changes":[{"name":"Memory in GB","before":"4","after":"8","about":null}]}');
+    INSERT INTO events(run) VALUES(2);
+    COMMIT;`);
+  await talk.getByText("The build needs more memory.").waitFor();
+  await talk.getByText("Memory in GB").waitFor();
+  assert.ok(
+    await talk.getByRole("button", { name: "Test and retry" }).isEnabled(),
+  );
+  await page.screenshot({ path: "target/repair-settings.png" });
+  await talk.getByRole("button", { name: "Keep present settings" }).click();
+  await page.getByText("The present settings stay.").waitFor();
+
+  // Work outside shows its plan, and its commands once it is allowed.
+  sql(`BEGIN;
+    INSERT INTO repair_asks(run,body) VALUES(2,'{"question":"Docker has too little memory.","values":[],"outside":"Set the memory of Docker from 4 to 8 GB.","place":{"computer":"Desk","about":"x"}}');
+    INSERT INTO events(run) VALUES(2);
+    COMMIT;`);
+  await talk.getByText("Set the memory of Docker from 4 to 8 GB.").waitFor();
+  await talk.getByText(/It works directly on Desk/).waitFor();
+  await talk
+    .getByRole("button", { name: "Allow once" })
+    .scrollIntoViewIfNeeded();
+  await page.screenshot({ path: "target/repair-outside.png" });
+  sql(`BEGIN;
+    INSERT INTO outside_repairs(run,ask,computer,approved,plan) SELECT 2,max(id),'desk','Me','Plan' FROM repair_asks;
+    INSERT INTO agent_activity(run,kind,title) VALUES(2,'repair','Set the memory'),(2,'command','docker info');
+    INSERT INTO events(run) VALUES(2);
+    COMMIT;`);
+  await talk.getByText("docker info").waitFor();
+  await talk.getByRole("button", { name: "Stop Assistant" }).waitFor();
+  await page.screenshot({ path: "target/repair-outside-live.png" });
+  sql(`BEGIN;
+    UPDATE outside_repairs SET state='failed',report='It is in use.';
+    INSERT INTO events(run) VALUES(2);
+    COMMIT;`);
+  await talk.getByText("Last time: It is in use.").waitFor();
+  await talk.getByRole("button", { name: "Do not allow" }).click();
+  await page.getByText("Assistant does not work outside.").waitFor();
+  assert.equal(await talk.count(), 0);
   assert.deepEqual(errors, []);
 });

@@ -56,6 +56,13 @@ test("Automation — a project runs its workflow unless it chose to stay manual"
   });
   const button = (name) => page.getByRole("button", { name, exact: true });
   const review = page.getByRole("group", { name: "Review automation" });
+  // The arrow keys move through the tabs, and only one is open.
+  const tab = (name) => page.getByRole("tab", { name });
+  assert.equal(await tab("Automation").getAttribute("aria-selected"), "true");
+  await tab("Automation").press("ArrowRight");
+  await button("Delete project…").waitFor();
+  assert.equal(await choice.isVisible(), false);
+  await tab("General").press("ArrowLeft");
   await choice.waitFor();
   // A new project runs its workflow as soon as it has one.
   assert.equal(await choice.isChecked(), true);

@@ -120,8 +120,16 @@ test("GitHub accounts — a project without access gets an account that has it",
 
   // The same choice is a setting of the project.
   await page.goto(api.origin + "/#/projects/home%2Fshop/settings");
+  await page.getByRole("tab", { name: "General" }).click();
   const works = page.getByRole("region", { name: "GitHub", exact: true });
   await works.getByText("Ready").waitFor();
+  assert.equal(
+    await page
+      .getByRole("tab", { name: "General" })
+      .getByLabel("Needs attention")
+      .count(),
+    0,
+  );
   await works.scrollIntoViewIfNeeded();
   await shot("accounts-project");
 

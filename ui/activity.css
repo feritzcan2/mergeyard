@@ -57,3 +57,27 @@
   white-space: pre-wrap;
   overflow-wrap: anywhere;
 }
+/* Assistant's work for the job stands out from the work of the job. */
+.acRepair {
+  padding: 14px 16px;
+  border: 1px solid var(--accent);
+  border-radius: var(--radius);
+}
+.acRepair h3 {
+  display: flex;
+  justify-content: space-between;
+  gap: 12px;
+}
+.acRepair h3 span {
+  flex: none;
+  color: var(--muted);
+}
+.acRepair p {
+  max-width: 78ch;
+  margin: 0 0 10px;
+  font-size: 14px;
+  line-height: 1.65;
+  color: var(--text);
+  white-space: pre-wrap;
+  overflow-wrap: anywhere;
+}

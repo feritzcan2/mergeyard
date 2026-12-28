@@ -15,6 +15,7 @@ import {
 type Operation =
   | { type: "automation"; watch: boolean }
   | { type: "developers" }
+  | { type: "runsIn" }
   | { type: "assignment"; number: number; question: string }
   | { type: "stepTrial"; number: number; step: string }
   | { type: "slackChannel" | "removeSlackChannel"; name: string }
@@ -142,6 +143,8 @@ function ProjectAction({
           ))}
         </>
       );
+    case "runsIn":
+      return <b>How jobs of this project run</b>;
     case "slackChannel":
     case "removeSlackChannel":
     case "slackRecipient":

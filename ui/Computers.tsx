@@ -7,6 +7,7 @@ import {
   type OfferedModel,
 } from "./model";
 import { AgentSignIn } from "./AgentSignIn";
+import { CopyField } from "./CopyField";
 import "./rows.css";
 import "./computers.css";
 
@@ -22,6 +23,8 @@ export type Computer = {
   folder: string | null;
   /** The agents that it can run, as JSON. Earlier programs do not say. */
   agents: string | null;
+  /** The ways that it has to run jobs, as JSON. Earlier programs do not say. */
+  ways?: string | null;
   jobs: number;
 };
 type Send = (
@@ -42,7 +45,39 @@ const LOCAL = "local";
 
 export const isOnline = (snapshot: Snapshot, id: string) =>
   !!snapshot.server?.online.includes(id);
-const missing = (c: Computer) => c.info.startsWith("Install ");
+/** What it says instead of its programs while it can run nothing. */
+const missing = (c: Computer) =>
+  c.info.startsWith("Install ") || !!waysOf(c)?.every((w) => w.problem);
+/** A way to run jobs, in the words of the computer. */
+export type Way = {
+  id: string;
+  name: string;
+  /** What it is called where somebody chooses between the ways. */
+  title?: string;
+  recommended?: boolean;
+  about: string;
+  /** Why it cannot be used now. */
+  problem?: string;
+  /** It has the agents itself, whatever is installed on the computer. */
+  agents: boolean;
+  /** Assistant may work in it for a job that runs in another way. */
+  outside?: boolean;
+  /** Names the sign that stands for it. */
+  sign?: string;
+  fields: {
+    id: string;
+    name: string;
+    about: string;
+    kind: "text" | "switch";
+    /** What stands in an empty field. */
+    example: string;
+  }[];
+};
+/** The first one is the usual one. */
+export const waysOf = (c: Computer): Way[] | undefined =>
+  c.ways ? JSON.parse(c.ways) : undefined;
+/** No job there uses what is installed on the computer. */
+const ownAgents = (c: Computer) => !!waysOf(c)?.every((w) => w.agents);
 type Reported = {
   id: AgentProvider;
   /** The program says that nobody is signed in. */
@@ -52,7 +87,10 @@ type Reported = {
 const reported = (c: Computer): Reported[] | undefined =>
   c.agents ? JSON.parse(c.agents) : undefined;
 /** The agents of a computer, or nothing where it does not say. */
-export const agentsOf = (c: Computer) => reported(c)?.map((a) => a.id);
+export const agentsOf = (c: Computer) =>
+  ownAgents(c)
+    ? (Object.keys(agentProviders) as AgentProvider[])
+    : reported(c)?.map((a) => a.id);
 export const signedOut = (c: Computer, provider: AgentProvider) =>
   !!reported(c)?.some((a) => a.id === provider && a.signedOut);
 /** The models that a program offers on any of the computers. */
@@ -66,6 +104,10 @@ export function offeredModels(provider: AgentProvider, computers?: Computer[]) {
 function AgentsThere({ computer }: { computer: Computer }) {
   const there = agentsOf(computer);
   if (!there) return null;
+  if (ownAgents(computer)) {
+    const names = waysOf(computer)!.map((w) => w.name);
+    return <p>{names.join(" · ")} · Brings the agents along</p>;
+  }
   return (
     <p>
       {Object.entries(agentProviders)
@@ -132,8 +174,9 @@ export function ConnectComputer({
   const id = useId();
   const all = snapshot.projects.map((p) => p.repo);
   const [chosen, choose] = useState(repo ? [repo] : all);
+  const [containers, setContainers] = useState(false);
+  const [docker, setDocker] = useState(false);
   const [code, setCode] = useState("");
-  const [copied, setCopied] = useState(false);
   const [error, setError] = useState("");
   // The code works for 15 minutes.
   useEffect(() => {
@@ -141,15 +184,55 @@ export function ConnectComputer({
     const timer = setTimeout(() => setCode(""), 15 * 60000);
     return () => clearTimeout(timer);
   }, [code]);
-  const command =
-    "mergeyard connect " + [location.origin, code, ...chosen].join(" ");
+  const limits = !containers
+    ? []
+    : ["--only-containers", ...(docker ? ["--allow-docker"] : [])];
+  const command = [
+    "mergeyard connect",
+    ...limits,
+    location.origin,
+    code,
+    ...chosen,
+  ].join(" ");
   return (
     <div className="connect">
       <p>
-        Agents work on this computer with the rights of the user who connects
-        it. They can read that user’s files and use the network. A user account
-        of its own for MergeYard keeps other files out of reach.
+        {containers
+          ? "Each job runs in a container of its own on this computer. It does not see the files there and can use the network."
+          : "Agents work on this computer with the rights of the user who connects it. They can read that user’s files and use the network. A user account of its own for MergeYard keeps other files out of reach."}
       </p>
+      <fieldset disabled={!!code}>
+        <legend>What jobs may use there</legend>
+        <label>
+          <input
+            type="radio"
+            name={id + "limits"}
+            checked={!containers}
+            onChange={() => setContainers(false)}
+          />
+          The user’s account, or containers
+        </label>
+        <label>
+          <input
+            type="radio"
+            name={id + "limits"}
+            checked={containers}
+            onChange={() => setContainers(true)}
+          />
+          Only containers
+        </label>
+        {containers && (
+          <label className="connectMore">
+            <input
+              type="checkbox"
+              checked={docker}
+              onChange={(e) => setDocker(e.target.checked)}
+            />
+            Also privileged ones, for projects whose jobs use Docker. Harmful
+            code in them could take over the computer.
+          </label>
+        )}
+      </fieldset>
       {!repo && (
         <fieldset disabled={!!code}>
           <legend>Projects that may run there</legend>
@@ -176,31 +259,23 @@ export function ConnectComputer({
         <>
           <ol>
             <li>
-              Install MergeYard, Git and Claude Code or Codex there, on Linux
-              with <code>./install.sh --computer</code>. Sign in with{" "}
-              <code>claude</code> or <code>codex login</code>.
+              {containers ? (
+                <div>
+                  Install Docker and MergeYard there, on Linux with{" "}
+                  <code>./install.sh --computer</code>. You sign in to the
+                  agents later, in the settings of a project.
+                </div>
+              ) : (
+                <div>
+                  Install MergeYard, Git and Claude Code or Codex there, on
+                  Linux with <code>./install.sh --computer</code>. Sign in with{" "}
+                  <code>claude</code> or <code>codex login</code>.
+                </div>
+              )}
             </li>
             <li>
               <label htmlFor={id}>Run this command in its terminal</label>
-              <div className="connectCommand">
-                <input
-                  id={id}
-                  readOnly
-                  value={command}
-                  onFocus={(e) => e.target.select()}
-                />
-                <button
-                  type="button"
-                  onClick={() =>
-                    void navigator.clipboard.writeText(command).then(
-                      () => setCopied(true),
-                      () => setError("Select the command and copy it."),
-                    )
-                  }
-                >
-                  {copied ? "Copied" : "Copy"}
-                </button>
-              </div>
+              <CopyField id={id} value={command} />
             </li>
           </ol>
           {location.protocol !== "https:" && (
@@ -219,7 +294,6 @@ export function ConnectComputer({
           disabled={busy || !chosen.length}
           onClick={() => {
             setError("");
-            setCopied(false);
             void send(
               "computers/invite",
               {},

@@ -7,6 +7,7 @@ A server runs jobs itself unless it was installed with `--no-local`. More comput
 - The `mergeyard` program from the same release as the server. Linux or macOS.
 - Git. It needs no GitHub sign-in of its own once [GitHub is connected](github.md) in MergeYard, because every job then brings its own access. Where that access cannot read the repository, or without a connection, Git fetches with its own sign-in on that computer, for example from `gh auth login` and `gh auth setup-git`. Without a connection, jobs publish nothing.
 - Optionally the GitHub CLI `gh`. Agents use it to open pull requests and to post reviews. Without it they call GitHub's API directly.
+- For [containers](#run-jobs-in-containers), Docker with Buildx. Some Linux systems have Buildx in a package of its own, such as `docker-buildx`. On Linux, [`./install.sh --docker`](#docker-on-linux) sets it up, also without a desktop. Then nothing else of this list has to be installed.
 - Claude Code, signed in once with `claude`, or Codex, signed in once with `codex login`. Work waits while the program that its agent runs with is missing. Where nobody is signed in, the setup and the **Computers** page say so and offer **Sign in**. It opens the program's own sign-in, which you finish in any browser, so the computer needs none. For Claude Code you choose between a Claude subscription (Pro, Max, Team or Enterprise) and the Anthropic Console, where your organization pays for what it uses. Then you paste the code that the page shows, and for Codex you enter a code there. The sign-in stays on the computer, and every job there uses it. Work that starts without one fails. MergeYard uses this sign-in as it is and never reads or copies it. A personal subscription is meant for one person's own use. If the work serves a team, sign in with an account of your organization, and check the provider's current terms.
 - Whatever the projects need to build and test, for example Node, .NET or Docker. If something is missing during a job, Assistant [tries to install it](workflows.md#technical-errors).
 
@@ -22,11 +23,64 @@ The code works once and for 15 minutes. On Linux the command starts a service th
 
 ## Agents have full access
 
-Every agent is an ordinary Claude Code or Codex without permission prompts. It works with your user account, can read your files, use your network and run any program, and so can the code of a pull request during a test. Only connect a computer and projects for which you accept that. A separate user account or a machine of its own limits the reach. MergeYard refuses pull requests from forks. Only the projects named on the computer can run there, whatever the server asks for.
+Every agent is an ordinary Claude Code or Codex without permission prompts. It works with your user account, can read your files, use your network and run any program, and so can the code of a pull request during a test. Only connect a computer and projects for which you accept that. [Containers](#run-jobs-in-containers), a separate user account or a machine of its own limit the reach. MergeYard refuses pull requests from forks. Only the projects named on the computer can run there, whatever the server asks for.
 
 ## Jobs and their folders
 
-MergeYard keeps one shared copy of each repository and gives every job its own folder, so several jobs can run side by side without seeing each other's changes. The folder is like an ordinary clone: the commit is checked out on its branch, or on the new branch that a coding step will push, and the default branch and the tags are there. Build tools that read the history, for example to find a version, work as in a clone of your own. If GitHub cannot be reached, a job starts from what the shared copy has. If its branch cannot be created, or the server has an older MergeYard, the commit is checked out without a branch. The folders are deleted afterwards. Choose the number of jobs at once under **Computers**. In a project's **Workflow**, the details of a step with an agent show this under **Runs on**: the computer, how it runs jobs and the folder of the jobs, for example `Mac-mini · Local folder · ~/.mergeyard/work`. The computer reports the last two itself, so a computer with an older MergeYard shows only its name. Everything lives in `~/.mergeyard`. Set `MERGEYARD_WORK` to use another place. Services that tests start still share the computer's ports and Docker.
+MergeYard keeps one shared copy of each repository and gives every job its own folder, so several jobs can run side by side without seeing each other's changes. The folder is like an ordinary clone: the commit is checked out on its branch, or on the new branch that a coding step will push, and the default branch and the tags are there. Build tools that read the history, for example to find a version, work as in a clone of your own. If GitHub cannot be reached, a job starts from what the shared copy has. If its branch cannot be created, or the server has an older MergeYard, the commit is checked out without a branch. The folders are deleted afterwards. Choose the number of jobs at once under **Computers**. In a project's **Workflow**, the details of a step with an agent show this under **Runs on**: the computer, how it runs jobs and the folder of the jobs, for example `Mac-mini · Local folder · ~/.mergeyard/work`. The computer reports the last two itself, so a computer with an older MergeYard shows only its name. Everything lives in `~/.mergeyard`. Set `MERGEYARD_WORK` to use another place. Services that tests start still share the computer's ports and Docker. In [containers](#run-jobs-in-containers) they do not.
+
+## Run jobs in containers
+
+By default a job runs in a folder, with the account of the computer's user. A project can run each of its jobs in a container of its own instead. Everything is set on the page. In the project's **Runtime → Computer** choose **Containers**, which MergeYard recommends, instead of **This computer**:
+
+- **Image**: based on Debian 12, Ubuntu 22.04 or a later version, with the tools of the project, for example the SDK of its language. Without one it is a plain Ubuntu. MergeYard adds Git, `gh`, Claude Code, Codex and Docker to it, and renews them once a week. An image from a private registry needs a `docker login` on the computer.
+- **Memory** and **CPUs**: the most that one job can use.
+- **Jobs can use Docker**: for projects whose jobs start containers themselves, for example databases for their tests. Each job then has a Docker of its own inside its container. Two jobs can use the same port at the same time, and what one of them leaves behind goes away with its container. No job gets the Docker of the computer.
+
+**Save and test** builds the image, starts a container and says what is missing. The first time takes a few minutes. Later jobs start in seconds. The page shows each step with its time and its output while it runs. The same test runs again by itself after a sign-in, and its first line says why it started. A run shows what its container needed under **Activity**, and **Runs on** in its details names the computer and the way. Under **Container** it shows the CPU and memory that the job uses, and the containers that the job started in its own Docker, each with the end of its log. It looks every few seconds, so a container that lives shorter can be missing. The last look stays after the job. Only administrators see it. Containers work on Linux, and on a Mac with the MergeYard app. If Docker is missing, does not run or may not be used, the page says so under **Containers** and the work waits. A job never falls back to a folder.
+
+Assistant knows these settings, the steps and output of their last test, and the names of the project's variables, but never their values. **Set up with Assistant** on the page has it choose the image and the other settings, and **Set up yourself** shows the fields. You can change between the two at any time. Ask it as well when a program or a service is missing in the jobs. It looks at what the project needs and suggests settings. **Test and use** approves them: MergeYard tests them while jobs go on with the earlier ones, and uses them from the moment that the test passes. If it fails, nothing changes, and **Let Assistant solve it** has the cause found. Assistant works in the project's container itself. If settings that you saved by hand keep the container from starting, correct them on the page. A secret value, such as the password of a package feed, you always enter yourself. Assistant tells you its name and form.
+
+The sign-in of the agents in containers is separate from the one of the computer. The test says when it is missing and offers **Sign in**. All containers on that computer share it.
+
+In the project's **Workflow**, the Docker sign marks every step that runs in a container.
+
+The agent in the container is the same as elsewhere, without permission prompts and with an open network. The container is the boundary: a job does not see the computer's files, its Git sign-in or its Docker. With **Jobs can use Docker** that boundary is weaker, because the container has to be privileged. Harmful code in it could take over a Linux computer, or on a Mac the machine of Docker Desktop and the folders that are shared with it. On Linux, install [Sysbox](https://github.com/nestybox/sysbox) and MergeYard uses it by itself. The containers are then not privileged.
+
+What stays between the jobs of a project is in Docker volumes: the home folder with the shared copy of the repository and the caches of build tools, and the images that jobs have pulled. `docker volume ls --filter label=mergeyard.owner` lists them. If you remove one while no job runs, the next job fills it again. The volume that ends in `sign-in` holds the sign-in of the agents.
+
+### Docker on Linux
+
+A server without a desktop needs only Docker Engine, not Docker Desktop. On a new computer `./install.sh` asks in the terminal whether to set it up. Otherwise add the option, also later on an installed computer:
+
+```sh
+./install.sh --computer --docker
+```
+
+It uses `sudo` to install Docker with [Docker's own script](https://docs.docker.com/engine/install/ubuntu/#install-using-the-convenience-script), starts it and adds the user of MergeYard to the group `docker`. A Docker that is already there stays as it is. Whoever is in that group can do on the computer what root can do, so use a computer for jobs only. The group counts after a restart of the computer. The installer says so and names a command that does without one. If the script does not know your Linux, install Docker and Buildx from its packages and run the command again.
+
+### Allow only containers
+
+The owner of a computer can rule out folders. Under **Computers → Connect computer** choose **Only containers**, or add the option to the command:
+
+```sh
+mergeyard connect --only-containers https://mergeyard.example.com CODE owner/repo
+```
+
+The server cannot change that later. Privileged containers are refused as well, unless you also allow them, with `--allow-docker`.
+
+## Variables of a project
+
+A project's **Runtime → Variables** hold secret values that each of its jobs gets in its environment, in a folder as well as in a container. Use them for what a build needs, for example the password of a private package feed. A value never comes back to the page, and MergeYard replaces it with `[redacted]` in results. It recognizes a whole value, a whole line of one, or what follows `Password=` in it, from 8 characters on, but no other part of it. The job itself can read it, and so can the code that it runs. The server keeps the values in its data folder, in files that only its user can read. A backup does not contain them.
+
+### Private NuGet feeds
+
+MergeYard reads every `nuget.config` on the default branch of a project and asks its feeds without a password. When one refuses, **Runtime** of that project is marked in the menu and asks for a token under **Private packages**. A project without such a feed does not show that section. MergeYard tries the token before it saves it. Each job then gets it in the variable `NuGetPackageSourceCredentials_<name of the feed>`, which NuGet reads by itself, so the repository needs no change. Like every variable, the job and the code that it runs can read it, so use a token that can only read packages.
+
+- Without a token the jobs run as before. Choose **Not needed** when the computer has access of its own.
+- MergeYard tries saved tokens about every 10 minutes. When a feed refuses one, new jobs of the project wait until somebody enters another.
+- The server must be able to reach the feed over HTTPS. For one that it cannot reach, or that no file names, enter the variable by hand.
+- Some shells drop variables whose names have a dot, a hyphen or a space, for example `sh` on Debian and Ubuntu. Give such a feed a plain name if scripts restore its packages with `sh`.
 
 ## Git and GitHub in a job
 

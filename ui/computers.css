@@ -36,22 +36,15 @@
   gap: 8px;
   overflow-wrap: anywhere;
 }
+.connect .connectMore {
+  align-items: flex-start;
+  margin-left: 22px;
+}
 .connect ol {
   display: grid;
   gap: 10px;
   margin: 0 0 12px;
   padding-left: 20px;
-}
-.connectCommand {
-  display: flex;
-  gap: 8px;
-  margin-top: 6px;
-}
-.connectCommand input {
-  flex: 1;
-  min-width: 0;
-  font-family: ui-monospace, monospace;
-  font-size: 12px;
 }
 .connect > button + button {
   margin-left: 8px;

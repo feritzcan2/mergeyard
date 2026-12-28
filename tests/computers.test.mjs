@@ -518,6 +518,12 @@ for (const failedFirst of [false, true])
       (_, s) =>
         s.computers[0]?.info === "Install claude or codex on this computer.",
     );
+    // Containers are there without Docker as well, and say what is missing.
+    if (!existsSync("/usr/bin/docker")) {
+      const { ways } = (await api.snapshot()).computers[0];
+      const way = JSON.parse(ways).find((w) => w.id === "container");
+      assert.match(way.problem, /^Docker is not installed\./);
+    }
     if (failedFirst) {
       // The job waits for it and says so.
       await api.start(1, "fix");

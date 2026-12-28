@@ -1,7 +1,6 @@
 // A step that cannot do its work because of its computer, and the repair of it.
 import test from "node:test";
 import assert from "node:assert/strict";
-import { setTimeout as delay } from "node:timers/promises";
 import { agents } from "./agent-fixture.mjs";
 
 const say = (value) => ({ say: JSON.stringify(value) });
@@ -79,7 +78,13 @@ test("an agent goes on after Assistant installed what was missing", async (t) =>
   const [first, repair, next] = api.turns;
   assert.equal(api.turns.length, 3);
   assert.match(first.system, /"technicalError"/);
-  assert.deepEqual(about(repair), {
+  const { runsIn, answers, operatorWrote, outsideAllowed, ...known } =
+    about(repair);
+  assert.equal(outsideAllowed, false);
+  assert.deepEqual([answers, operatorWrote], [[], null]);
+  assert.equal(runsIn.online, true);
+  assert.deepEqual(runsIn.now, { way: "folder", settings: {} });
+  assert.deepEqual(known, {
     problem: "The program tool is missing.",
     earlierRepairs: [],
     step: { name: "review", type: "read", instructions: "Run tool" },
@@ -89,9 +94,9 @@ test("an agent goes on after Assistant installed what was missing", async (t) =>
   assert.match(next.prompt, /was repaired.*Installed tool 1\.0\./);
   assert.match(
     api.db(
-      "select group_concat(title,'|') from agent_activity where kind='note'",
+      "select group_concat(title,'|') from agent_activity where kind like 'repair%'",
     ),
-    /repairs a technical problem: The program tool is missing\.\|.*Installed tool 1\.0\./,
+    /^The program tool is missing\.\|Installed tool 1\.0\.$/,
   );
 
   // Nothing is missing any more, so a coding step needs no repair.
@@ -172,6 +177,9 @@ test("a script runs again in a clean checkout, and only once", async (t) => {
 test("a computer gets one repair at a time", async (t) => {
   let now = 0;
   let most = 0;
+  // The first repair goes on until the second job waits for it.
+  let release;
+  const waited = new Promise((r) => (release = r));
   const { api, start } = await project(
     t,
     [{ id: "check", type: "command", instructions: "tool" }],
@@ -181,7 +189,7 @@ test("a computer gets one repair at a time", async (t) => {
         return say({ solved: true, report: "Installed tool." });
       }
       most = Math.max(most, ++now);
-      await delay(1500);
+      await waited;
       return { run: install() };
     },
   );
@@ -189,7 +197,91 @@ test("a computer gets one repair at a time", async (t) => {
   await api.wait("the second job", (runs) =>
     runs.some((r) => /^Waiting for another repair on /.test(r.result ?? "")),
   );
+  release();
   for (const id of ids) assert.equal((await api.ended(id)).state, "Done");
   assert.equal(most, 1);
   assert.equal(about(api.turns[1]).earlierRepairs.length, 1);
+});
+
+test("Assistant asks for a secret, and the answer starts the step again", async (t) => {
+  const ask = {
+    question: "Which token opens the feed?",
+    values: [
+      { name: "FEED_LOGIN", label: "Token", form: "User=me;Password=<token>" },
+    ],
+  };
+  const { api, run } = await project(
+    t,
+    [{ id: "review", type: "read", instructions: "Use the feed" }],
+    (turn) => {
+      if (repairs(turn))
+        return say({ solved: false, report: "No sign-in to the feed.", ask });
+      if (turn.out === undefined) return { run: 'echo "${#FEED_LOGIN}"' };
+      return turn.out.trim() === "0"
+        ? missing
+        : say({ answer: true, report: "Length " + turn.out.trim() });
+    },
+  );
+  const stopped = await run();
+  assert.equal(stopped.state, "Blocked");
+  assert.equal(stopped.ask.question, ask.question);
+  assert.equal(stopped.ask.report, "No sign-in to the feed.");
+  assert.equal(stopped.ask.values[0].name, "FEED_LOGIN");
+  const provide = (body, status) =>
+    api.json("runs/" + stopped.id + "/provide", body, status);
+  await provide({ values: {} }, 400);
+  await provide({ values: { FEED_LOGIN: "s3cret-token", OTHER: "x" } }, 400);
+  const res = await provide({ values: { FEED_LOGIN: "s3cret-token" } }, 200);
+  const next = typeof res.json === "function" ? await res.json() : res;
+  assert.notEqual(next.run, stopped.id);
+  const done = await api.ended(next.run);
+  assert.equal(done.state, "Done", done.result);
+  assert.equal(done.result, "Length " + "User=me;Password=s3cret-token".length);
+  // A question is answered once, and the secret is in no table and no prompt.
+  await provide({ values: { FEED_LOGIN: "s3cret-token" } }, 409);
+  assert.match(
+    api.db("select answer from repair_asks"),
+    /The variable FEED_LOGIN is saved/,
+  );
+  assert.doesNotMatch(JSON.stringify(api.turns), /s3cret-token/);
+});
+
+test("an answer in words reaches the next repair", async (t) => {
+  let asked = 0;
+  const { api, run } = await project(
+    t,
+    [{ id: "review", type: "read", instructions: "Run tool" }],
+    (turn, install) => {
+      if (repairs(turn)) {
+        if (!about(turn).answers.length) {
+          asked++;
+          return say({
+            solved: false,
+            report: "The licence is not accepted.",
+            ask: { question: "Do you accept the licence?" },
+          });
+        }
+        if (turn.out === undefined) return { run: install() };
+        return say({ solved: true, report: "Installed tool 1.0." });
+      }
+      if (turn.out === undefined) return { run: "tool" };
+      return turn.code ? missing : say({ answer: true, report: "Fine" });
+    },
+  );
+  const stopped = await run();
+  const res = await api.json(
+    "runs/" + stopped.id + "/provide",
+    { answer: "Yes, I do" },
+    200,
+  );
+  const next = typeof res.json === "function" ? await res.json() : res;
+  const done = await api.ended(next.run);
+  assert.equal(done.state, "Done", done.result);
+  assert.equal(asked, 1);
+  const [known] = api.turns
+    .filter(repairs)
+    .map((turn) => about(turn).answers)
+    .at(-1);
+  assert.equal(known.question, "Do you accept the licence?");
+  assert.equal(known.answer, "Yes, I do");
 });

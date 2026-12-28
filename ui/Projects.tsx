@@ -1,11 +1,14 @@
 import { useState } from "react";
 import type { Snapshot } from "./app";
 import { Automation, startsWithWorkflow } from "./Automation";
-import { computerOf, isOnline } from "./Computers";
+import { computerOf, isOnline, waysOf } from "./Computers";
 import { Field, Settings } from "./Field";
-import { ProjectAccount, useProjectChecks } from "./ProjectAccount";
+import { ProjectAccount, texts, useProjectChecks } from "./ProjectAccount";
 import { waitsFor } from "./attention";
+import { Feeds, feedsNeeding } from "./Feeds";
+import { choiceOf, RunsIn, Variables } from "./RunsIn";
 import { SaveState, useSaving, type Send } from "./saving";
+import { Tabs } from "./Tabs";
 import "./projects.css";
 
 type Project = Snapshot["projects"][number];
@@ -58,7 +61,24 @@ function place(snapshot: Snapshot, p?: Project) {
 export function runsOn(snapshot: Snapshot, repo: string) {
   const project = snapshot.projects.find((p) => p.repo === repo);
   const { computer, text } = place(snapshot, project);
-  return [text, computer?.way, computer?.folder].filter(Boolean).join(" · ");
+  const choice = choiceOf(project);
+  // Without a choice it is the usual way of the computer.
+  const chosen =
+    choice && computer && waysOf(computer)?.find((w) => w.id === choice.way);
+  const how =
+    !chosen || chosen.name === computer?.way
+      ? [computer?.way, computer?.folder]
+      : [chosen.name];
+  return [text, ...how].filter(Boolean).join(" · ");
+}
+
+/** The sign of the way that the jobs of a project run, if it has one. */
+export function signOf(snapshot: Snapshot, repo: string) {
+  const project = snapshot.projects.find((p) => p.repo === repo);
+  const { computer } = place(snapshot, project);
+  const ways = computer && waysOf(computer);
+  const choice = choiceOf(project);
+  return (choice ? ways?.find((w) => w.id === choice.way) : ways?.[0])?.sign;
 }
 
 /** What the project switcher says about a project. Automation is the normal
@@ -67,7 +87,7 @@ export function glance(snapshot: Snapshot, p: Project) {
   return {
     repo: p.repo,
     name: p.name,
-    waiting: waits(snapshot, p.repo),
+    waiting: waits(snapshot, p.repo) + feedsNeeding(p),
     error: p.error,
     manual: !p.enabled && !startsWithWorkflow(p),
   };
@@ -256,106 +276,27 @@ function DeleteProject({
   );
 }
 
-/** The settings of one project. */
-export function ProjectDetail({
+/** Where the jobs of one project run, and what they get there. */
+export function ProjectRuntime({
   project: p,
   snapshot,
   busy,
   send,
-  showRuns,
-  showProblems,
-  showFlow,
   showComputers,
+  assist,
 }: {
   project: Project;
   snapshot: Snapshot;
   busy: boolean;
   send: Send;
-  showRuns: () => void;
-  showProblems: () => void;
-  showFlow: (repo: string) => void;
   showComputers: () => void;
+  assist: (message: string) => void;
 }) {
-  const problems = waits(snapshot, p.repo);
-  const [started, saveStart] = useSaving(send);
-  const [account, saveAccount] = useSaving(send);
   const computers = snapshot.computers ?? [];
   const at = place(snapshot, p);
-  useProjectChecks(snapshot, [p.repo]);
   return (
     <div className="projectSettings">
-      <div className="projectBar">
-        <h3>{p.name || p.repo}</h3>
-        {p.name && <span>{p.repo}</span>}
-        <span className={p.error ? "bad" : undefined}>
-          {p.error || watching(p)}
-        </span>
-        {problems > 0 && (
-          <button className="bad" onClick={showProblems}>
-            {problems + (problems === 1 ? " needs" : " need") + " attention"}
-          </button>
-        )}
-        <button onClick={showRuns}>View runs</button>
-      </div>
-      <Automation
-        key={[p.repo, p.workflow, p.enabled].join(":")}
-        project={p}
-        busy={busy}
-        saved={started}
-        send={saveStart}
-        showFlow={showFlow}
-      >
-        <Choice
-          label="First results"
-          name={"First results for " + p.repo}
-          title="Whether the workflow waits for you when a step with new settings has its first result"
-          value={p.alwaysAccept ? "always" : "review"}
-          options={[
-            ["review", "Wait for review"],
-            ["always", "Always accept"],
-          ]}
-          busy={busy}
-          send={send}
-          path="projects/first-results"
-          body={(value) => ({ repo: p.repo, always: value === "always" })}
-        />
-        {alwaysApproved(p).map((step) => (
-          <div className="field" key={step.id}>
-            <span>Always approved</span>
-            <div>
-              <output>{step.name}</output>
-              <button
-                aria-label={"Ask again about " + step.name}
-                disabled={busy}
-                onClick={() =>
-                  void send(
-                    "projects/ask-again",
-                    { repo: p.repo, step: step.id },
-                    () => {},
-                  )
-                }
-              >
-                Ask again
-              </button>
-            </div>
-          </div>
-        ))}
-        <SkippedAuthors project={p} busy={busy} send={send} />
-      </Automation>
-      <Settings title="GitHub">
-        <div className="field">
-          <span>Works as</span>
-          <div>
-            <ProjectAccount
-              repo={p.repo}
-              snapshot={snapshot}
-              busy={busy}
-              send={saveAccount}
-            />
-            <SaveState saved={account} />
-          </div>
-        </div>
-      </Settings>
+      {feedsNeeding(p) > 0 && <Feeds project={p} busy={busy} send={send} />}
       <Settings title="Computer">
         {computers.length > 0 && (
           <Choice
@@ -386,11 +327,144 @@ export function ProjectDetail({
                 : "Work waits until MergeYard runs again on this computer."}
           </p>
         )}
+        {at.computer && (
+          <RunsIn
+            key={at.computer.id}
+            project={p}
+            snapshot={snapshot}
+            computer={at.computer}
+            busy={busy}
+            send={send}
+            assist={assist}
+          />
+        )}
         <button onClick={showComputers}>
           {computers.length ? "Open Computers" : "Connect computer"}
         </button>
       </Settings>
+      {!feedsNeeding(p) && <Feeds project={p} busy={busy} send={send} />}
+      <Settings title="Variables">
+        <Variables project={p} busy={busy} send={send} />
+      </Settings>
+    </div>
+  );
+}
+
+/** The settings of one project. */
+export function ProjectDetail({
+  project: p,
+  snapshot,
+  busy,
+  send,
+  showRuns,
+  showProblems,
+  showFlow,
+}: {
+  project: Project;
+  snapshot: Snapshot;
+  busy: boolean;
+  send: Send;
+  showRuns: () => void;
+  showProblems: () => void;
+  showFlow: (repo: string) => void;
+}) {
+  const problems = waits(snapshot, p.repo);
+  const [started, saveStart] = useSaving(send);
+  const [account, saveAccount] = useSaving(send);
+  const github = snapshot.githubAccess?.projects[p.repo];
+  useProjectChecks(snapshot, [p.repo]);
+  const automation = (
+    <Automation
+      key={[p.repo, p.workflow, p.enabled].join(":")}
+      project={p}
+      busy={busy}
+      saved={started}
+      send={saveStart}
+      showFlow={showFlow}
+    >
+      <Choice
+        label="First results"
+        name={"First results for " + p.repo}
+        title="Whether the workflow waits for you when a step with new settings has its first result"
+        value={p.alwaysAccept ? "always" : "review"}
+        options={[
+          ["review", "Wait for review"],
+          ["always", "Always accept"],
+        ]}
+        busy={busy}
+        send={send}
+        path="projects/first-results"
+        body={(value) => ({ repo: p.repo, always: value === "always" })}
+      />
+      {alwaysApproved(p).map((step) => (
+        <div className="field" key={step.id}>
+          <span>Always approved</span>
+          <div>
+            <output>{step.name}</output>
+            <button
+              aria-label={"Ask again about " + step.name}
+              disabled={busy}
+              onClick={() =>
+                void send(
+                  "projects/ask-again",
+                  { repo: p.repo, step: step.id },
+                  () => {},
+                )
+              }
+            >
+              Ask again
+            </button>
+          </div>
+        </div>
+      ))}
+      <SkippedAuthors project={p} busy={busy} send={send} />
+    </Automation>
+  );
+  const general = (
+    <>
+      <Settings title="GitHub">
+        <div className="field">
+          <span>Works as</span>
+          <div>
+            <ProjectAccount
+              repo={p.repo}
+              snapshot={snapshot}
+              busy={busy}
+              send={saveAccount}
+            />
+            <SaveState saved={account} />
+          </div>
+        </div>
+      </Settings>
       <DeleteProject project={p} busy={busy} send={send} />
+    </>
+  );
+  return (
+    <div className="projectSettings">
+      <div className="projectBar">
+        <h3>{p.name || p.repo}</h3>
+        {p.name && <span>{p.repo}</span>}
+        <span className={p.error ? "bad" : undefined}>
+          {p.error || watching(p)}
+        </span>
+        {problems > 0 && (
+          <button className="bad" onClick={showProblems}>
+            {problems + (problems === 1 ? " needs" : " need") + " attention"}
+          </button>
+        )}
+        <button onClick={showRuns}>View runs</button>
+      </div>
+      <Tabs
+        label="Settings"
+        tabs={[
+          { name: "Automation", content: automation },
+          {
+            name: "General",
+            waits: !!github && texts[github.access].tone === "warn",
+            content: general,
+          },
+        ]}
+      />
     </div>
   );
 }

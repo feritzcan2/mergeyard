@@ -16,6 +16,8 @@ type Props = {
   repo: string;
   /** How and where the project’s jobs run. */
   place: string;
+  /** The sign for that. */
+  sign?: string;
   /** The repository's default branch, once GitHub named it. */
   branch?: string | null;
   /** The agent that finds authors in Slack who are not linked yet. */
@@ -37,6 +39,7 @@ export function WorkflowDraft({
   saved,
   repo,
   place,
+  sign,
   branch,
   finder,
   discuss,
@@ -172,6 +175,8 @@ export function WorkflowDraft({
       </div>
       {count ? (
         <WorkflowMap
+          place={place}
+          sign={sign}
           graph={flow}
           triggerInfo={triggerInfo}
           version={version}

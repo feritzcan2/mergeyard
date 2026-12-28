@@ -1,7 +1,7 @@
 //! Signs in an agent's program on a computer from MergeYard's page. The program
 //! there does its own sign-in and keeps the result. The browser can be on any
 //! device, so the computer needs none. Nothing of it is saved here.
-use super::{Op, agents, call, connection, server};
+use super::{Op, agents, call, connection, server, ways};
 use crate::{
     App,
     changes::{Problem, Result},
@@ -24,6 +24,8 @@ struct SignIn {
     computer: String,
     agent: String,
     connection: u64,
+    /// What the computer does before the program there can start.
+    step: Option<String>,
     /// What the person has to do, once the program has said it.
     ask: Option<agents::Ask>,
     /// Why it failed. Empty when the program is signed in.
@@ -55,12 +57,16 @@ pub struct Start {
     computer: String,
     agent: String,
     account: Option<agents::Account>,
+    /// Signs in where the jobs of this project run, which can be apart from
+    /// the computer itself.
+    project: Option<String>,
 }
 pub async fn start(State(app): State<App>, Json(input): Json<Start>) -> Result<Json<Value>> {
     let Start {
         computer,
         agent,
         account,
+        project,
     } = input;
     if !agents::PROGRAMS.iter().any(|(id, _)| *id == agent) {
         return Err(Problem::invalid("Choose Claude Code or Codex."));
@@ -73,6 +79,7 @@ pub async fn start(State(app): State<App>, Json(input): Json<Start>) -> Result<J
     let connection = connection(&computer).ok_or_else(|| {
         Problem::invalid("This computer is offline. Start MergeYard there and try again.")
     })?;
+    let choice = project.as_ref().and_then(|repo| ways::of(&app.db, repo));
     let id = uuid::Uuid::new_v4().to_string();
     let mut all = OPEN.lock().unwrap();
     // Only the newest one counts, also when a page was closed in between.
@@ -83,6 +90,7 @@ pub async fn start(State(app): State<App>, Json(input): Json<Start>) -> Result<J
             computer: computer.clone(),
             agent: agent.clone(),
             connection,
+            step: None,
             ask: None,
             end: None,
             work: None,
@@ -94,8 +102,15 @@ pub async fn start(State(app): State<App>, Json(input): Json<Start>) -> Result<J
             key: key.clone(),
             agent,
             account,
+            choice,
         };
         let mut line = |text: &str| {
+            if !text.starts_with('{') {
+                if !text.starts_with('\t') {
+                    with(&key, |s| s.step = Some(text.into()));
+                }
+                return Ok(());
+            }
             let ask: agents::Ask = serde_json::from_str(text)
                 .map_err(|_| "The computer sent a sign-in that MergeYard cannot read.")?;
             // It becomes a link on the page.
@@ -109,6 +124,9 @@ pub async fn start(State(app): State<App>, Json(input): Json<Start>) -> Result<J
             Ok(reply) if reply.code == 0 => {
                 // The page shows at once that the program can work.
                 server::look(&app.db, &computer, connection).await;
+                if let Some(repo) = project {
+                    let _ = ways::begin(&app.db, &repo, "An agent was signed in.", None);
+                }
                 String::new()
             }
             Ok(reply) => reply.out,
@@ -128,6 +146,7 @@ pub async fn state(Path(id): Path<String>) -> Result<Json<Value>> {
     let all = OPEN.lock().unwrap();
     let open = all.get(&id).ok_or_else(gone)?;
     Ok(Json(json!({
+        "step":open.step,
         "url":open.ask.as_ref().map(|a| &a.url),
         "code":open.ask.as_ref().and_then(|a| a.code.as_ref()),
         "done":open.end.is_some(),

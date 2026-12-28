@@ -20,7 +20,8 @@ import { server } from "./fixture.mjs";
 import { gitHttp } from "./git-fixture.mjs";
 import { appGithub, saveApp } from "./github-app-fixture.mjs";
 
-const CLAUDE = `#!${process.execPath}
+/** The program for a computer whose Node is at this path. */
+export const claude = (node) => `#!${node}
 const { execFileSync, spawnSync } = require("node:child_process");
 const { readFileSync } = require("node:fs");
 const args = process.argv.slice(2);
@@ -56,11 +57,24 @@ const ask = async (body) => {
 })();
 `;
 
+/** GitHub's program for the test's GitHub. */
+const gh = (url) => `#!/bin/sh
+send() {
+  curl -sS -o /dev/null -w "%{http_code}" -H "authorization: Bearer $GH_TOKEN" -d "$2" ${url}/repos/org/repo/pulls$1
+}
+case "$1 $2" in
+"pr create") send "" "{\\"head\\":\\"$3\\",\\"base\\":\\"$4\\",\\"title\\":\\"Work\\",\\"draft\\":true}" ;;
+"pr review") send "/$3/reviews" "{\\"event\\":\\"COMMENT\\",\\"commit_id\\":\\"$4\\",\\"body\\":\\"$5\\"}" ;;
+*) echo "gh $GH_TOKEN $GITHUB_TOKEN" ;;
+esac
+`;
+
 /** `agent(turn)` returns {run} or {say}. A turn has the system prompt, the
- * prompt and the output of the last command. */
+ * prompt and the output of the last command. `computer` changes how the
+ * computer connects. */
 export async function agents(
   t,
-  { agent, settings = {}, env = {}, tokens = {} },
+  { agent, settings = {}, env = {}, tokens = {}, computer = {} },
 ) {
   const dir = mkdtempSync(join(tmpdir(), "mergeyard-agent-"));
   const origin = join(dir, "origin.git");
@@ -340,24 +354,12 @@ export async function agents(
   symlinkSync(origin, join(own, "org/repo.git"));
   mkdirSync(home);
   mkdirSync(bin);
-  writeFileSync(join(bin, "claude"), CLAUDE);
+  writeFileSync(join(bin, "claude"), claude(process.execPath));
   chmodSync(join(bin, "claude"), 0o755);
   // A login shell would add this machine's own programs, such as its real gh.
   writeFileSync(join(bin, "shell"), '#!/bin/sh\nexec /bin/sh -c "$2"\n');
   chmodSync(join(bin, "shell"), 0o755);
-  writeFileSync(
-    join(bin, "gh"),
-    `#!/bin/sh
-send() {
-  curl -sS -o /dev/null -w "%{http_code}" -H "authorization: Bearer $GH_TOKEN" -d "$2" ${app.url}/repos/org/repo/pulls$1
-}
-case "$1 $2" in
-"pr create") send "" "{\\"head\\":\\"$3\\",\\"base\\":\\"$4\\",\\"title\\":\\"Work\\",\\"draft\\":true}" ;;
-"pr review") send "/$3/reviews" "{\\"event\\":\\"COMMENT\\",\\"commit_id\\":\\"$4\\",\\"body\\":\\"$5\\"}" ;;
-*) echo "gh $GH_TOKEN $GITHUB_TOKEN" ;;
-esac
-`,
-  );
+  writeFileSync(join(bin, "gh"), gh(app.url));
   chmodSync(join(bin, "gh"), 0o755);
   writeFileSync(
     join(home, ".gitconfig"),
@@ -372,17 +374,22 @@ esac
 `,
   );
   const { code } = await post("computers/invite", {}, 200);
-  const proc = spawn(api.binary, ["connect", api.origin, code, "org/repo"], {
-    env: {
-      HOME: home,
-      SHELL: join(bin, "shell"),
-      PATH: bin + ":/usr/bin:/bin",
-      MERGEYARD_WORK: join(dir, "mergeyard"),
-      MERGEYARD_FIXTURE_URL: app.url,
-      GITHUB_TOKEN: "computer-secret",
-    },
-    stdio: ["ignore", "ignore", "inherit"],
-  });
+  const connect = (...args) =>
+    spawn(api.binary, ["connect", ...args], {
+      env: {
+        HOME: home,
+        SHELL: join(bin, "shell"),
+        PATH: bin + ":/usr/bin:/bin",
+        MERGEYARD_WORK: join(dir, "mergeyard"),
+        MERGEYARD_FIXTURE_URL: app.url,
+        GITHUB_TOKEN: "computer-secret",
+        ...(typeof computer.env === "function"
+          ? computer.env(bin)
+          : computer.env),
+      },
+      stdio: ["ignore", "ignore", "inherit"],
+    });
+  let proc = connect(...(computer.options ?? []), api.origin, code, "org/repo");
   t.after(async () => {
     if (proc.exitCode === null && proc.signalCode === null) {
       const exit = once(proc, "exit");
@@ -394,7 +401,8 @@ esac
   t.after(() => rmSync(dir, { recursive: true, force: true, maxRetries: 9 }));
   await wait("connection", async () => {
     const { computers } = await get("snapshot");
-    return computers.some((c) => /git version/.test(c.info));
+    const ready = computer.ready ?? ((c) => /git version/.test(c.info));
+    return computers.some(ready);
   });
   await post("projects/setup", { name: "Repo", repo: "org/repo" });
   return Object.assign(api, {
@@ -407,6 +415,14 @@ esac
     git: inOrigin,
     github,
     head,
+    home,
+    /** The computer's program ends without a chance to clean up. */
+    crash: async () => {
+      const exit = once(proc, "exit");
+      proc.kill("SIGKILL");
+      await exit;
+      return () => (proc = connect());
+    },
     json: post,
     person,
     turns,

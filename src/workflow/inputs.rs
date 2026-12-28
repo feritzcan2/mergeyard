@@ -42,13 +42,35 @@ impl Flow {
     }
 }
 
+/// A line as the search for secrets reads it. `Password=<token>` only shows
+/// where a person has to put one.
+pub(crate) fn without_placeholders(line: &str) -> String {
+    let mut clean = String::new();
+    let mut rest = line;
+    while let Some(at) = rest.find("=<") {
+        let (before, after) = rest.split_at(at);
+        clean.push_str(before);
+        let word = after[2..].split('>').next().unwrap_or_default();
+        let plain = |b: u8| b.is_ascii_lowercase() || matches!(b, b' ' | b'-' | b'_');
+        let placeholder = (1..=30).contains(&word.len())
+            && word.bytes().all(plain)
+            && after[2 + word.len()..]
+                .strip_prefix('>')
+                .is_some_and(|next| !next.starts_with(|c: char| !" ;,&)\"'`".contains(c)));
+        if !placeholder {
+            clean.push_str("=<");
+        }
+        rest = &after[2..];
+    }
+    clean + rest
+}
 pub(crate) fn redact(mut text: String, secrets: &[String]) -> String {
     for value in secrets {
         text = text.replace(value, "[redacted]")
     }
     let mut output = String::new();
     for (index, line) in text.split('\n').enumerate() {
-        let lower = line.to_ascii_lowercase();
+        let lower = without_placeholders(line).to_ascii_lowercase();
         let hidden = [
             "authorization:",
             "bearer ",
@@ -347,6 +369,22 @@ mod tests {
         assert!(
             cut && text.len() <= 5000 && !text.contains("secret-value") && !text.contains("abc")
         );
+    }
+
+    #[test]
+    fn a_placeholder_is_no_secret() {
+        let shown = |text: &str| super::redact(text.into(), &[]) == text;
+        assert!(shown("Value: Username=me;Password=<token>;Types=Basic"));
+        assert!(shown("api_key=<your key>"));
+        for text in [
+            "Password=<token>real",
+            "Password=<Token1>",
+            "Password=<token>;token=real",
+            "Password=<token",
+            "Password=<>",
+        ] {
+            assert!(!shown(text), "{text}");
+        }
     }
 
     #[test]

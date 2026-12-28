@@ -1,10 +1,13 @@
 //! A conversation outside the job queue, for Assistant and Slack. It is the
 //! same agent as in a job, on the same computer, with MergeYard's own
 //! functions as extra tools.
-use super::{Record, agent::talk::Log};
+use super::{Opening, Record, agent::talk::Log};
 use crate::{
     agents::{Agent, Runtime},
-    computers::{self, Op, Turn, agents},
+    computers::{
+        self, Op, Turn, agents,
+        ways::{self, Setup},
+    },
     store::Store,
 };
 use rusqlite::{OptionalExtension, params};
@@ -14,6 +17,8 @@ pub(crate) struct Desk {
     computer: String,
     name: String,
     runtime: Runtime,
+    /// How the project's jobs run.
+    setup: Setup,
 }
 pub(crate) struct Question<'a> {
     pub repo: &'a str,
@@ -37,8 +42,26 @@ impl Store {
         let runtime = self.assistant_runtime().map_err(|_| Store::STATUS_ERROR)?;
         self.desk_with(repo, runtime)
     }
+    /// The same computer, in another way than its jobs run. It gets none of the
+    /// project's variables.
+    pub(super) fn outside_desk(&self, repo: &str, way: String) -> Result<Desk, String> {
+        let runtime = self.assistant_runtime().map_err(|_| Store::STATUS_ERROR)?;
+        let choice = ways::Choice {
+            way,
+            ..Default::default()
+        };
+        let setup = Setup {
+            choice: Some(choice),
+            ..Setup::default()
+        };
+        self.desk_in(repo, runtime, setup)
+    }
     /// Without a project any connected computer will do.
     fn desk_with(&self, repo: &str, runtime: Runtime) -> Result<Desk, String> {
+        let setup = ways::setup(&self.0.lock().unwrap(), repo).map_err(|_| Store::STATUS_ERROR)?;
+        self.desk_in(repo, runtime, setup)
+    }
+    fn desk_in(&self, repo: &str, runtime: Runtime, setup: Setup) -> Result<Desk, String> {
         let db = self.0.lock().unwrap();
         let known = db
             .prepare(
@@ -53,6 +76,7 @@ impl Store {
                         computer: r.get(0)?,
                         name: r.get(1)?,
                         runtime: runtime.clone(),
+                        setup: setup.clone(),
                     })
                 })?
                 .collect::<rusqlite::Result<Vec<_>>>()
@@ -68,7 +92,7 @@ impl Store {
             .map_err(|_| Store::STATUS_ERROR)?;
         let Some(first) = known.first().map(|d| d.name.clone()) else {
             return Err(if any.is_some() {
-                "Choose a computer for this project in its Settings.".into()
+                "Choose a computer for this project in its Runtime.".into()
             } else {
                 "No computer is connected. Connect one under Computers.".into()
             });
@@ -81,7 +105,7 @@ impl Store {
             if !computers::online(&desk.computer) {
                 continue;
             }
-            match computers::can(&desk.computer, agent.id()) {
+            match computers::ready(&desk.computer, &setup, Some(agent.id())) {
                 Ok(()) => return Ok(desk),
                 // It has just connected and says it before the work begins.
                 Err(computers::Lack::Unknown) => {
@@ -128,11 +152,15 @@ impl Drop for Folder {
     }
 }
 impl Desk {
+    pub(super) fn computer(&self) -> &str {
+        &self.computer
+    }
     async fn open(
         &self,
         repo: &str,
         commit: String,
         branch: Option<String>,
+        (db, of): (&Store, Record<'_>),
     ) -> Result<Folder, String> {
         let (pass, grant) = if repo.is_empty() {
             (None, None)
@@ -146,16 +174,19 @@ impl Desk {
             job: computers::Job::new(
                 &self.computer,
                 format!("chat-{}", &uuid::Uuid::new_v4().simple().to_string()[..12]),
-            )?,
+                self.setup.clone(),
+            )
+            .await?,
         };
-        let op = Op::Open {
-            key: folder.job.key.clone(),
-            repo: repo.into(),
-            commit,
-            branch,
-            pass: pass.map(Box::new),
-        };
-        let reply = folder.job.call(op, &mut |_| Ok(())).await?;
+        let mut opening = Opening::new(db, of);
+        let reply = folder
+            .job
+            .open(repo.into(), commit, branch, pass, &mut |text| {
+                opening.line(text).map(|_| ())
+            })
+            .await;
+        opening.close(&reply)?;
+        let reply = reply?;
         if reply.code == 0 {
             Ok(folder)
         } else {
@@ -174,7 +205,12 @@ impl Desk {
             let row = db.log_start(of, "tool", &title)?;
             let opened = match crate::workflow::requests::commit(question.repo, None).await {
                 Ok((branch, commit)) => self
-                    .open(question.repo, commit.clone(), Some(branch.clone()))
+                    .open(
+                        question.repo,
+                        commit.clone(),
+                        Some(branch.clone()),
+                        question.record,
+                    )
                     .await
                     .map(|f| (f, format!("{branch} at {commit}"))),
                 Err(reason) => Err(reason),
@@ -196,7 +232,7 @@ impl Desk {
         }
         let folder = match folder {
             Some(folder) => folder,
-            None => self.open("", String::new(), None).await?,
+            None => self.open("", String::new(), None, question.record).await?,
         };
         let turn = Turn {
             model: self.runtime.model.clone(),

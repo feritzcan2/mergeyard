@@ -226,15 +226,15 @@ test("Live work — the activity stands above the result until the agent is done
   await page.context().addCookies([{ url: api.origin, name, value }]);
   page.setDefaultTimeout(7500);
   await page.goto(api.origin + "/#/runs/local/1");
-  const activity = page.getByRole("region", { name: "Agent activity" });
+  const activity = page.getByRole("region", { name: "Activity" });
   await activity.getByText("npm test").waitFor();
   const parts = () =>
     page
       .locator(".runMain > section")
       .evaluateAll((all) => all.map((s) => s.getAttribute("aria-label")));
   const order = async () =>
-    (await parts()).filter((s) => ["Agent activity", "Result"].includes(s));
-  assert.deepEqual(await order(), ["Agent activity", "Result"]);
+    (await parts()).filter((s) => ["Activity", "Result"].includes(s));
+  assert.deepEqual(await order(), ["Activity", "Result"]);
   await activity.getByText("git show --stat HEAD").click();
   await activity.getByText("3 files changed").waitFor();
   await page.screenshot({ path: "target/live-run.png" });
@@ -244,7 +244,7 @@ test("Live work — the activity stands above the result until the agent is done
     INSERT INTO events(run) VALUES(1);
     COMMIT;`);
   await page.getByText("All fine").waitFor();
-  assert.deepEqual(await order(), ["Result", "Agent activity"]);
+  assert.deepEqual(await order(), ["Result", "Activity"]);
   // What someone opened there stays open.
   await activity.getByText("3 files changed").waitFor();
 });

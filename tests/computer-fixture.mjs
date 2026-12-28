@@ -34,6 +34,8 @@ export async function computer(t, api) {
     place: undefined,
     // Answers a check in another way.
     check: undefined,
+    // What a test of the project's way says.
+    try: () => ({ code: 0, out: "git version 2", agents: [] }),
     // Its advice after a turn that failed.
     advice: undefined,
     // What a script returns, and what the coding agent changed.
@@ -156,10 +158,21 @@ export async function computer(t, api) {
         return (
           (await state.check?.()) ?? { code: 0, out: "{}", place: state.place }
         );
+      case "try":
+        return await state.try(input, line, stop);
+      case "open":
+        return (await state.open?.(input, line, stop)) ?? { code: 0, out: "" };
+      case "agent": {
+        const text = await claude(input.turn, stop);
+        line(JSON.stringify({ event: "finished", ok: true, text }));
+        return { code: 0, out: "" };
+      }
+      case "look":
+        return { code: 0, out: JSON.stringify(state.look()) };
       case "give":
         return { code: 0, out: "/job/given" };
       case "shell":
-        return await state.shell(input.script, key, stop);
+        return await state.shell(input.script, key, stop, line);
       case "claude": {
         const result = { type: "result", subtype: "success", is_error: false };
         for (const event of state.events(input.turn, key))

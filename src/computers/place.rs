@@ -1,6 +1,7 @@
 //! Where the jobs of this computer run. Everything that starts a job here comes
 //! through `run`, so this is the one place that knows more than one way.
-use super::{Line, Op, Reply, group, local};
+use super::{Line, Op, Place, Reply, container, group, local, ways::Way};
+use serde::{Deserialize, Serialize};
 use std::{
     env, fs,
     future::poll_fn,
@@ -20,6 +21,21 @@ pub(super) struct Here {
     pub jobs: PathBuf,
     /// How a job reaches the server.
     pub server: String,
+    /// Tells apart what belongs to this program where all share one space.
+    pub name: String,
+    pub limits: Limits,
+}
+/// What the owner of a computer allows there. A server cannot change it.
+#[derive(Clone, Copy, Debug, Default, Deserialize, PartialEq, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct Limits {
+    /// No job runs in a folder, with the rights of the user.
+    #[serde(default)]
+    pub only_containers: bool,
+    /// Containers may have rights that reach this computer. Without the limit
+    /// above a job has them anyway.
+    #[serde(default)]
+    pub docker: bool,
 }
 impl Here {
     /// What is left of the jobs of earlier connections.
@@ -41,15 +57,17 @@ fn base() -> PathBuf {
 /// Servers and connections of one user must not touch each other's folders.
 /// `owner` is a path that its caller has locked. No job runs yet, so this also
 /// removes what a stopped program left behind.
-pub fn prepare(owner: &Path, server: &str) -> io::Result<()> {
+pub fn prepare(owner: &Path, server: &str, limits: Limits) -> io::Result<()> {
     let here = HERE.get_or_init(|| {
         let digest = crate::access::digest(&owner.to_string_lossy());
         let name: String = digest[..4].iter().map(|b| format!("{b:02x}")).collect();
         let base = base();
         Here {
-            jobs: base.join("work").join(name),
+            jobs: base.join("work").join(&name),
             base,
             server: server.into(),
+            name,
+            limits,
         }
     });
     super::access::remember();
@@ -72,7 +90,10 @@ pub fn prepare(owner: &Path, server: &str) -> io::Result<()> {
             }
         })
         .await;
-        group::stop();
+        std::thread::scope(|scope| {
+            scope.spawn(container::stop);
+            group::stop();
+        });
         let _ = fs::remove_dir_all(&here.jobs);
         std::process::exit(143);
     });
@@ -83,6 +104,7 @@ pub fn prepare(owner: &Path, server: &str) -> io::Result<()> {
 /// The next connection does not wait for the task that this returns.
 pub async fn clear() -> Option<tokio::task::JoinHandle<()>> {
     let here = HERE.get()?;
+    container::clear();
     group::settled().await;
     let old = here.old().join(uuid::Uuid::new_v4().to_string());
     if !here.jobs.exists() {
@@ -110,8 +132,105 @@ pub async fn clear() -> Option<tokio::task::JoinHandle<()>> {
     }))
 }
 
+/// The same for the program inside a container. The containers of a project
+/// share this folder, so each one holds a lock while it works. What is left of
+/// those that have ended is removed in the background.
+pub(super) fn inside(server: &str) -> io::Result<&'static Here> {
+    let base = base();
+    let work = base.join("work");
+    local::private(&work)?;
+    let one = fs::File::create(work.join("lock"))?;
+    one.lock()?;
+    let mut old = Vec::new();
+    for entry in fs::read_dir(&work)?.flatten() {
+        let path = entry.path();
+        if path.extension().is_some_and(|kind| kind == "running")
+            && let Ok(lock) = fs::File::open(&path)
+            && lock.try_lock().is_ok()
+        {
+            old.push((path, lock));
+        }
+    }
+    let name = uuid::Uuid::new_v4().simple().to_string();
+    let jobs = work.join(&name);
+    let mine = fs::File::create(jobs.with_extension("running"))?;
+    mine.lock()?;
+    // Until this program ends.
+    std::mem::forget(mine);
+    drop(one);
+    tokio::spawn(async move {
+        for (path, lock) in old {
+            let jobs = path.with_extension("");
+            for job in fs::read_dir(&jobs).into_iter().flatten().flatten() {
+                let history = super::agents::history(&job.path()).await;
+                super::agents::forget(&job.path(), history).await;
+            }
+            let removed = tokio::task::spawn_blocking(move || local::remove(&jobs)).await;
+            if matches!(removed, Ok(Ok(()))) {
+                let _ = fs::remove_file(path);
+            }
+            drop(lock);
+        }
+    });
+    super::access::remember();
+    Ok(HERE.get_or_init(|| Here {
+        base,
+        jobs,
+        server: server.into(),
+        name,
+        limits: Limits::default(),
+    }))
+}
+
 /// Runs one operation of a job. Another way to run a job is another arm here.
 pub async fn run(op: Op, line: Line<'_>) -> Result<Reply, String> {
     let here = HERE.get().ok_or("This computer is not ready for jobs")?;
-    local::run(here, op, line).await
+    let only = here.limits.only_containers;
+    let way = match &op {
+        Op::Check => return check(here).await,
+        Op::Open { choice, .. } | Op::Try { choice, .. } | Op::SignIn { choice, .. } => {
+            match choice {
+                Some(choice) => choice.way.as_str(),
+                None if only => container::ID,
+                None => local::ID,
+            }
+        }
+        _ if only || container::has(op.key()) => container::ID,
+        _ => local::ID,
+    };
+    match way {
+        container::ID => container::run(here, op, line).await,
+        local::ID if only => Err(
+            "The owner of this computer allows jobs only in containers. Choose that in the project's Runtime."
+                .into(),
+        ),
+        local::ID => local::run(here, op, line).await,
+        _ => Err("MergeYard on this computer does not know this way to run jobs. Update it there.".into()),
+    }
+}
+async fn check(here: &Here) -> Result<Reply, String> {
+    let containers = container::offer(here);
+    if here.limits.only_containers {
+        let way = containers.await;
+        let ready = way.problem.is_empty();
+        return Ok(Reply {
+            code: if ready { 0 } else { super::REFUSED },
+            out: way.problem.clone(),
+            place: Some(Place {
+                way: way.name.clone(),
+                folder: String::new(),
+            }),
+            // Those on the computer itself have nothing to do with its jobs.
+            agents: Some(Vec::new()),
+            ways: Some(vec![way]),
+            ..Reply::default()
+        });
+    }
+    let (found, containers) = tokio::join!(local::look(&[]), containers);
+    // The container has its own agents, so none has to be installed here.
+    let ready = |way: &Way| way.agents && way.problem.is_empty();
+    let mut reply = found.reply(ready(&containers));
+    reply.place = Some(local::place(here));
+    reply.ways = Some(vec![local::way(), containers]);
+    Ok(reply)
 }

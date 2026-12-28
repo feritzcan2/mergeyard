@@ -3,7 +3,8 @@
 use super::intent;
 use crate::{
     assignments::Assignment,
-    changes::{Impact, Problem, Result},
+    changes::{Field, Impact, Problem, Result},
+    computers::ways::Suggestion,
     projects::Project,
     publication::Policy,
     store::{Store, Trial},
@@ -57,6 +58,8 @@ pub enum Operation {
         #[serde(default)]
         id: i64,
     },
+    /// How the jobs of the project run.
+    RunsIn(Suggestion),
     #[serde(untagged)]
     Slack(crate::slack::edit::Edit),
 }
@@ -216,6 +219,13 @@ impl Operation {
         }
     }
 
+    /// What begins once the change is saved.
+    pub(crate) fn follow(&self, db: &Store, repo: &str) {
+        if let Self::RunsIn(suggestion) = self {
+            suggestion.start(db, repo);
+        }
+    }
+
     /// Returns only an audit target and revision. No question, script or reply
     /// is copied into the audit log.
     pub fn stage(
@@ -226,6 +236,20 @@ impl Operation {
     ) -> Result<(String, Option<i64>)> {
         let version = match self {
             Self::Slack(edit) => return Ok((edit.stage(tx, repo, impact)?, None)),
+            Self::RunsIn(suggestion) => {
+                let (_, changes) = suggestion.resolve(tx, repo)?;
+                impact.note("Changes how every job of this project runs.");
+                impact.warnings.push("MergeYard tests these settings first. New jobs use them once the test passes. If it fails, the earlier settings stay.".into());
+                for change in changes {
+                    impact.warnings.extend(change.about);
+                    impact.fields.push(Field {
+                        label: change.name,
+                        before: Some(change.before),
+                        after: Some(change.after),
+                    });
+                }
+                None
+            }
             Self::Automation { watch } => {
                 let watch = *watch;
                 let (chosen,revision,saved)=tx.query_row("SELECT a.enabled,coalesce(a.version,0),EXISTS(SELECT 1 FROM workflows WHERE repo=p.repo) FROM projects p LEFT JOIN policies a USING(repo) WHERE p.repo=?",[repo],

@@ -551,12 +551,20 @@
 .wfMap .face-service {
   background: #2a7d50;
 }
+.wfMap .way-sign,
 .wfMap .program-mark {
   flex: none;
   display: grid;
   margin-left: auto;
   color: var(--fg);
 }
+.wfMap .way-sign {
+  color: #2496ed;
+}
+.wfMap .way-sign + .program-mark {
+  margin-left: 0;
+}
+.wfMap .way-sign > svg,
 .wfMap .program-mark > svg {
   width: 16px;
   height: 16px;

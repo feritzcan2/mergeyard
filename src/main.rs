@@ -9,6 +9,7 @@ mod checks;
 mod computers;
 mod connections;
 mod developers;
+mod feeds;
 mod github;
 mod integrations;
 mod maintenance;
@@ -225,6 +226,9 @@ async fn command() -> std::io::Result<()> {
     if args.first().is_some_and(|cmd| cmd == "credential") {
         return computers::access::print(env::args().nth(2).as_deref()).await;
     }
+    if args.first().is_some_and(|cmd| cmd == "job") {
+        return computers::run_inside().await;
+    }
     match args.as_slice() {
         [cmd] if cmd == "open" => return service::open(),
         [cmd] if cmd == "version" => {
@@ -303,7 +307,7 @@ where
     let local_work =
         env::var("MERGEYARD_LOCAL").map_or(cfg!(target_os = "macos") && personal, |v| v == "1");
     if local_work {
-        computers::prepare(&platform::home(), &app.origin)?;
+        computers::prepare(&platform::home(), &app.origin, Default::default())?;
     }
     computers::offer_local(&app.db, local_work, personal).map_err(std::io::Error::other)?;
     // Everything is ready. From here on the server works and changes things.
@@ -321,6 +325,7 @@ where
     }
     workers.restartable("advice", assistant::advice::work);
     workers.restartable("update", update::work);
+    workers.restartable("feeds", feeds::work);
     let health = workers.health.clone();
     let router = Router::new()
         .route("/api/v1/drain", post(drain))
@@ -366,9 +371,11 @@ where
         .route("/api/v1/events", get(api::events))
         .route("/api/v1/runs/{id}", get(api::run))
         .route("/api/v1/runs/{id}/activity", get(api::activity))
+        .route("/api/v1/runs/{id}/look", get(api::look))
         .route("/api/v1/runs/{id}/brief", get(workflow::brief::brief))
         .route("/api/v1/runs/{id}/answer", post(workflow::answer))
         .route("/api/v1/runs/{id}/decision", post(api::decision))
+        .route("/api/v1/runs/{id}/provide", post(runner::repair::provide))
         .route("/api/v1/step-trials", post(workflow::trial))
         .route("/api/v1/workflow-trials", post(workflow::manual::start))
         .route(
@@ -477,6 +484,16 @@ where
             get(computers::sign_in::state).post(computers::sign_in::answer),
         )
         .route("/api/v1/projects/computer", post(computers::assign))
+        .route("/api/v1/projects/way", post(computers::ways::choose))
+        .route("/api/v1/projects/outside", post(runner::outside::allow))
+        .route(
+            "/api/v1/runs/{id}/outside/stop",
+            post(runner::outside::stop),
+        )
+        .route("/api/v1/projects/way/test", post(computers::ways::test))
+        .route("/api/v1/projects/way/steps", get(computers::ways::steps))
+        .route("/api/v1/projects/value", post(computers::ways::value))
+        .route("/api/v1/projects/feed", post(feeds::change))
         .route("/api/v1/pair", post(login))
         .route("/api/v1/logout", post(logout))
         .route("/api/v1/me", get(access::me))

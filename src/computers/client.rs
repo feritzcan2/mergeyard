@@ -1,5 +1,8 @@
 //! `mergeyard connect`: runs on a person's computer and works for one server.
-use super::{Event, Op, Order, place};
+use super::{
+    Event, Op, Order,
+    place::{self, Limits},
+};
 use crate::service;
 use futures_util::{FutureExt, SinkExt, StreamExt};
 use serde::{Deserialize, Serialize};
@@ -28,6 +31,9 @@ struct Connection {
     token: String,
     /// The owner of this computer decides which projects may use it.
     projects: Vec<String>,
+    /// So is this the owner's decision.
+    #[serde(default)]
+    limits: Limits,
 }
 fn file() -> PathBuf {
     env::var_os("MERGEYARD_CONNECTION")
@@ -103,27 +109,44 @@ pub fn allow(projects: &[String]) -> io::Result<()> {
 /// `connect SERVER CODE OWNER/REPO...` pairs once. `connect` alone continues.
 pub async fn connect(args: &[String]) -> io::Result<()> {
     let lock = lock()?;
+    let options = args.iter().take_while(|arg| arg.starts_with("--")).count();
+    let (options, args) = args.split_at(options);
+    let has = |name: &str| options.iter().any(|option| option == name);
+    let limits = Limits {
+        only_containers: has("--only-containers"),
+        docker: has("--allow-docker"),
+    };
+    let known = ["--only-containers", "--allow-docker"];
+    let usable = options.iter().all(|o| known.contains(&o.as_str()))
+        && (options.is_empty() || (limits.only_containers && !args.is_empty()));
     let connection = match args {
         [] => match saved() {
             Ok(connection) => connection,
             Err(e) => give_up(&e.to_string()),
         },
         [server, code, projects @ ..]
-            if !projects.is_empty() && projects.iter().all(|p| crate::projects::valid_repo(p)) =>
+            if usable
+                && !projects.is_empty()
+                && projects.iter().all(|p| crate::projects::valid_repo(p)) =>
         {
-            let connection = pair(server, code, projects).await?;
+            let connection = pair(server, code, projects, limits).await?;
             save(&connection)?;
             connection
         }
         _ => {
             return Err(io::Error::other(
-                "Usage: mergeyard connect SERVER CODE OWNER/REPO...",
+                "Usage: mergeyard connect [--only-containers [--allow-docker]] SERVER CODE OWNER/REPO...",
             ));
         }
     };
     println!(
-        "Connected projects: {}\nJobs run with your user account. They can read your files and use your network.",
-        connection.projects.join(", ")
+        "Connected projects: {}\n{}",
+        connection.projects.join(", "),
+        if connection.limits.only_containers {
+            "Each job runs in a container of its own. It does not see your files and can use your network."
+        } else {
+            "Jobs run with your user account. They can read your files and use your network."
+        }
     );
     // The service knows only the usual place of the connection.
     let usual = env::var_os("MERGEYARD_CONNECTION").is_none();
@@ -139,7 +162,7 @@ pub async fn connect(args: &[String]) -> io::Result<()> {
             "The connection is saved, but the service did not start. Run “mergeyard connect” to work in this window.",
         ));
     }
-    place::prepare(&file(), &connection.server)?;
+    place::prepare(&file(), &connection.server, connection.limits)?;
     if io::stdout().is_terminal() {
         println!("Press Ctrl-C to disconnect.");
     }
@@ -201,7 +224,12 @@ fn reason(mut error: &dyn std::error::Error) -> String {
     }
     error.to_string()
 }
-async fn pair(server: &str, code: &str, projects: &[String]) -> io::Result<Connection> {
+async fn pair(
+    server: &str,
+    code: &str,
+    projects: &[String],
+    limits: Limits,
+) -> io::Result<Connection> {
     let server = server.trim_end_matches('/');
     // The code and the later token must not cross a network in the clear.
     if !server.starts_with("https://") && !server.starts_with("http://127.0.0.1:") {
@@ -233,6 +261,7 @@ async fn pair(server: &str, code: &str, projects: &[String]) -> io::Result<Conne
         server: server.into(),
         token: data["token"].as_str().unwrap_or_default().into(),
         projects: projects.to_vec(),
+        limits,
     })
 }
 
@@ -327,7 +356,7 @@ async fn session(connection: &Connection, jobs: &mut tokio::task::JoinSet<()>) -
 }
 async fn work(call: u64, op: Op, events: mpsc::UnboundedSender<Event>) {
     // Every job starts with its source, so this one place covers all of them.
-    if let Op::Open { repo, .. } = &op {
+    if let Op::Open { repo, .. } | Op::Try { repo, .. } = &op {
         // Read again for each job, so a project can be added at any time.
         let allowed =
             saved().is_ok_and(|c| c.projects.iter().any(|p| p.eq_ignore_ascii_case(repo)));
@@ -338,10 +367,10 @@ async fn work(call: u64, op: Op, events: mpsc::UnboundedSender<Event>) {
             let _ = events.send(Event::Failed { call, reason });
             return;
         }
-        if repo.is_empty() {
-            println!("Answering a question");
-        } else {
-            println!("Working on {repo}");
+        match &op {
+            Op::Try { .. } => println!("Testing how {repo} runs"),
+            _ if repo.is_empty() => println!("Answering a question"),
+            _ => println!("Working on {repo}"),
         }
     }
     let mut line = |text: &str| {

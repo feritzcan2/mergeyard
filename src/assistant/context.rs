@@ -5,11 +5,12 @@ use super::{
     changes, intent, workflow,
 };
 use crate::{
-    computers::Tools,
+    computers::{Tools, ways},
     integrations::{self, Integration},
     runner::{Record, desk::Question},
     slack::brief,
     store::Store,
+    workflow::inputs::without_placeholders,
 };
 use rusqlite::{OptionalExtension, Transaction, params};
 use serde::{Deserialize, Serialize};
@@ -108,7 +109,7 @@ pub(crate) fn mask(text: &str, secrets: &[String]) -> String {
                 private = !(lower.contains("-----end") && lower.contains("private key"));
                 return "[redacted]".to_owned();
             }
-            let compact: String = lower
+            let compact: String = without_placeholders(&lower)
                 .chars()
                 .filter(|c| !c.is_whitespace() && !matches!(c, '"' | '\''))
                 .collect();
@@ -303,6 +304,8 @@ enum Read {
         #[serde(default)]
         offset: u16,
     },
+    /// How the jobs of the project run, and what their last test did.
+    RunsIn {},
     Slack {},
     Requests {
         #[serde(default)]
@@ -325,7 +328,9 @@ impl Read {
             } => (3 * PART, PART),
             // The list cuts each entry itself. One entry is whole, as far as it
             // was kept.
-            Read::Activity { .. } | Read::ActivityEntry { .. } => (5 * PART, PART),
+            Read::Activity { .. } | Read::ActivityEntry { .. } | Read::RunsIn {} => {
+                (5 * PART, PART)
+            }
             _ => (MAX_RESULT, TEXT),
         }
     }
@@ -438,6 +443,11 @@ impl Turn<'_> {
             }
             if scope.repo != WORKSPACE {
                 data["version"] = json!(version);
+                data["runsIn"] = ways::describe(tx, &scope.repo, false)?;
+                let asked = questions(tx, &scope.repo)?;
+                if !asked.is_empty() {
+                    data["openQuestions"] = json!(asked);
+                }
                 if let Some(flow) = saved.as_ref() {
                     data["workflow"] = flow_data(tx, &scope.repo, flow, false)?;
                 }
@@ -490,6 +500,8 @@ impl Turn<'_> {
             partial_workflow |= bound(key, 10_000, TEXT);
         }
         partial_workflow |= bound("selectedStep", STEP, STEP);
+        bound("runsIn", 4_000, TEXT);
+        bound("openQuestions", 6_000, TEXT);
         bound("selectedRun", 10_000, TEXT);
         bound("selectedProblem", 10_000, TEXT);
         bound("selectedAgent", STEP, STEP);
@@ -605,6 +617,7 @@ impl Turn<'_> {
                                 | Read::Activity { .. }
                                 | Read::ActivityEntry { .. }
                                 | Read::Problems { .. }
+                                | Read::RunsIn {}
                                 | Read::Requests { .. }
                                 | Read::Request { .. }
                         );
@@ -643,7 +656,7 @@ impl Turn<'_> {
         self.checked(scope, input, |_, _| Ok(()))?;
         let mut reply = clip(text.trim(), 16_000);
         if reply.is_empty() {
-            reply = "Please review this suggestion.".into();
+            reply = super::UNSAID.into();
         }
         let mut outcome = rehearsal
             .run(
@@ -688,6 +701,8 @@ fn tools(on: &[Integration], project: bool) -> (Value, Vec<Value>) {
     if project {
         // Only the workspace lists the projects.
         views.retain(|v| v != "projects");
+    } else {
+        views.retain(|v| v != "runsIn");
     }
     for view in on.iter().flat_map(|i| i.views()) {
         // Several integrations can share one view, such as the requests.
@@ -983,6 +998,19 @@ fn agent_data(name: &str, version: i64, body: &str) -> Result<Value> {
 
 /// One entry of the list of what needs a person. Those of the server belong to
 /// no project.
+/// What a repair needs from a person. The conversation shows it as well.
+fn questions(tx: &Transaction<'_>, repo: &str) -> rusqlite::Result<Vec<Value>> {
+    tx.prepare(
+        "SELECT a.run,a.body,p.report FROM repair_asks a JOIN runs r ON r.id=a.run JOIN repairs p ON p.run=a.run
+         WHERE r.repo=? AND (r.state='Blocked' OR p.solved) AND a.answer IS NULL ORDER BY a.id DESC LIMIT 3",
+    )?
+    .query_map([repo], |r| {
+        let body: Value = serde_json::from_str(&r.get::<_, String>(1)?).unwrap_or_default();
+        Ok(json!({"run":r.get::<_, i64>(0)?,"asked":body,"report":r.get::<_, String>(2)?}))
+    })?
+    .collect()
+}
+
 fn problem(tx: &Transaction<'_>, repo: &str, code: &str) -> Result<Value> {
     let owner = if repo == WORKSPACE { "MergeYard" } else { repo };
     tx.query_row(
@@ -1158,6 +1186,7 @@ impl Source<'_, '_> {
                 "SELECT json_object('code',code,'detail',CASE WHEN length(CAST(detail AS BLOB)) > 32768
                          THEN '[truncated]' ELSE detail END,'run',run,'hits',hits)
                    FROM open_problems WHERE repo=?1 AND NOT dismissed ORDER BY standing DESC,since DESC,code LIMIT 21 OFFSET ?2", *offset),
+            Read::RunsIn {} if project => Ok(ways::describe(tx, repo, true)?),
             Read::Slack {} if project => Ok(brief::channels(tx, repo, true)?),
             Read::Requests { offset } if project => list(brief::REQUESTS, *offset),
             Read::Request { id } if project => Ok(brief::request(tx, repo, *id)?.unwrap_or_default()),

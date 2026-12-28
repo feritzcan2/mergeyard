@@ -56,6 +56,11 @@ DROP TABLE IF EXISTS request_notes;
 DROP TABLE IF EXISTS leases;
 DROP TABLE IF EXISTS project_computers;
 DROP TABLE IF EXISTS computers;
+-- Secret values stay with the old installation, like the other credentials.
+DROP TABLE IF EXISTS project_values;
+-- Whoever connects the computer again decides anew where Assistant may work.
+DROP TABLE IF EXISTS outside_projects;
+DROP TABLE IF EXISTS project_feeds;
 DELETE FROM problems WHERE code='computer';
 UPDATE first_trials SET digest='archived-' || digest WHERE accepted IS NOT NULL AND digest NOT LIKE 'archived-%';
 -- Keep the Assistant audit trail, but do not transfer review grants to a new installation.

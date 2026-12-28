@@ -1,0 +1,11 @@
+.copyField {
+  display: flex;
+  gap: 8px;
+  margin-top: 6px;
+}
+.copyField input {
+  flex: 1;
+  min-width: 0;
+  font-family: ui-monospace, monospace;
+  font-size: 12px;
+}

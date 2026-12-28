@@ -1,0 +1,40 @@
+#!/bin/sh
+# Starts a job's container as root and hands over to the job's own user. With
+# MERGEYARD_DOCKER the container has a Docker of its own.
+set -eu
+fail() {
+  echo "$*" >&2
+  exit 70
+}
+if [ -n "${MERGEYARD_DOCKER:-}" ]; then
+  # A group with processes of its own cannot give its limits to containers.
+  if [ -w /sys/fs/cgroup/cgroup.subtree_control ]; then
+    mkdir -p /sys/fs/cgroup/init
+    for _ in 1 2 3 4 5; do
+      while read -r id; do echo "$id" >/sys/fs/cgroup/init/cgroup.procs 2>/dev/null || true; done </sys/fs/cgroup/cgroup.procs
+      if sed -e 's/ / +/g' -e 's/^/+/' /sys/fs/cgroup/cgroup.controllers >/sys/fs/cgroup/cgroup.subtree_control 2>/dev/null; then break; fi
+    done
+  fi
+  rm -f /var/run/docker.pid /var/run/docker/containerd/containerd.pid
+  dockerd >/var/log/docker.log 2>&1 &
+  daemon=$!
+  tries=0
+  until docker version >/dev/null 2>&1; do
+    tries=$((tries + 1))
+    if [ "$tries" -gt 300 ] || ! kill -0 "$daemon" 2>/dev/null; then
+      fail "Docker did not start in the container. $(tail -n 5 /var/log/docker.log)"
+    fi
+    sleep 0.2
+  done
+  # The images stay for the next job. Everything else is of an earlier one.
+  docker ps -aq | xargs -r docker rm -fv >/dev/null 2>&1 || true
+  docker volume prune -af >/dev/null 2>&1 || true
+  docker network prune -f >/dev/null 2>&1 || true
+  # Images that nobody needs any more must not fill the disk.
+  if [ "$(du -sm /var/lib/docker 2>/dev/null | cut -f1)" -gt 30000 ]; then
+    docker system prune -af >/dev/null 2>&1 || true
+  fi
+fi
+unset MERGEYARD_DOCKER
+install -d -o mergeyard -g mergeyard -m 700 /sign-in/claude /sign-in/codex
+exec setpriv --reuid mergeyard --regid mergeyard --init-groups "$@"

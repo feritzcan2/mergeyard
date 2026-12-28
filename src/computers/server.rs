@@ -135,6 +135,8 @@ pub async fn assign(State(app): State<App>, Json(input): Json<Assign>) -> Result
     }
     tx.execute("INSERT INTO events(run) VALUES(NULL)", [])?;
     tx.commit()?;
+    drop(db);
+    super::ways::moved(&app.db, &input.repo)?;
     Ok(StatusCode::NO_CONTENT)
 }
 
@@ -176,7 +178,7 @@ fn seen(db: &Store, id: &str) {
 /// What an earlier connection said about its jobs may not be true any more.
 pub(super) fn unknown(db: &rusqlite::Connection, id: &str) -> rusqlite::Result<usize> {
     db.execute(
-        "UPDATE computers SET way=NULL,folder=NULL,agents=NULL WHERE id=?",
+        "UPDATE computers SET way=NULL,folder=NULL,agents=NULL,ways=NULL WHERE id=?",
         [id],
     )
 }
@@ -232,13 +234,18 @@ fn record(db: &Store, id: &str, connection: u64, reply: Reply) {
     if super::connection(id) != Some(connection) {
         return;
     }
-    let agents = reply.agents;
+    let (agents, ways) = (reply.agents, reply.ways);
     let listed = agents.as_ref().map(|all| json!(all).to_string());
-    let report = Report { connection, agents };
+    let offered = ways.as_ref().map(|all| json!(all).to_string());
+    let report = Report {
+        connection,
+        agents,
+        ways,
+    };
     REPORTS.lock().unwrap().insert(id.into(), report);
     let changed = db.execute(
-        "UPDATE computers SET info=?1,way=?2,folder=?3,agents=?5 WHERE id=?4 AND (info,way,folder,agents) IS NOT (?1,?2,?3,?5)",
-        params![reply.out, way, folder, id, listed],
+        "UPDATE computers SET info=?1,way=?2,folder=?3,agents=?5,ways=?6 WHERE id=?4 AND (info,way,folder,agents,ways) IS NOT (?1,?2,?3,?5,?6)",
+        params![reply.out, way, folder, id, listed, offered],
     );
     if changed == Ok(1) {
         if let Err(e) = crate::agents::settle(&db) {

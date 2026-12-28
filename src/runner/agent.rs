@@ -2,6 +2,7 @@
 //! A coding step publishes its own work, and a review step its own review.
 use super::{Outcome, Source, Task, github_client, repair, revision};
 use crate::{
+    computers::Reply,
     github::{Access, Pull},
     published::{self, Duty, Found},
     store::{Job, Store},
@@ -13,7 +14,7 @@ use crate::{
 };
 use rusqlite::params;
 use serde_json::{Value, json};
-use std::time::Duration;
+use std::time::{Duration, Instant};
 
 pub(super) mod talk;
 use talk::Talk;
@@ -52,21 +53,28 @@ pub(crate) enum Record<'a> {
     },
     /// One turn of Assistant, kept only while it works.
     Chat(&'a str),
+    /// The last test of the way that a project's jobs run.
+    Way(&'a str),
 }
 impl Store {
     /// A retry starts over. Keep the log bounded to recent work.
     pub(crate) fn clear_activity(&self, of: Record) -> Result<(), String> {
         let db = self.0.lock().unwrap();
         match of {
-            Record::Run(run) => db.execute(
-                "DELETE FROM agent_activity WHERE run=?1 OR run<?1-500",
-                [run],
-            ),
+            Record::Run(run) => db
+                .execute("DELETE FROM run_looks WHERE run=?1 OR run<?1-500", [run])
+                .and_then(|_| {
+                    db.execute(
+                        "DELETE FROM agent_activity WHERE run=?1 OR run<?1-500",
+                        [run],
+                    )
+                }),
             Record::Request { id, revision } => db.execute(
                 "DELETE FROM request_steps WHERE request=?1 AND revision=?2 OR request<?1-500",
                 [id, revision],
             ),
             Record::Chat(turn) => db.execute("DELETE FROM assistant_steps WHERE turn=?", [turn]),
+            Record::Way(repo) => db.execute("DELETE FROM project_way_steps WHERE repo=?", [repo]),
         }
         .map_err(|_| "Cannot record the agent's work")?;
         Ok(())
@@ -87,25 +95,117 @@ impl Store {
                 "INSERT INTO assistant_steps(turn,kind,title) VALUES(?,?,?)",
                 params![turn, kind, title],
             ),
+            Record::Way(repo) => db.execute(
+                "INSERT INTO project_way_steps(repo,kind,title) VALUES(?,?,?)",
+                params![repo, kind, title],
+            ),
         }
         .map_err(|_| "Cannot record the agent's work")?;
         Ok(db.last_insert_rowid())
     }
     pub(super) fn log_end(&self, of: Record, row: i64, body: &str, ok: bool) -> Result<(), String> {
+        self.log_body(of, row, &cut(body, 6000), Some(ok))
+    }
+    /// Without a result the step goes on.
+    fn log_body(&self, of: Record, row: i64, body: &str, ok: Option<bool>) -> Result<(), String> {
         let table = match of {
             Record::Run(_) => "agent_activity",
             Record::Request { .. } => "request_steps",
             Record::Chat(_) => "assistant_steps",
+            Record::Way(_) => "project_way_steps",
         };
         self.0
             .lock()
             .unwrap()
             .execute(
-                &format!("UPDATE {table} SET body=?,ok=?,finished=unixepoch() WHERE id=?"),
-                params![cut(body, 6000), ok, row],
+                &format!(
+                    "UPDATE {table} SET body=?1,ok=?2,finished=iif(?2 IS NULL,NULL,unixepoch()) WHERE id=?3"
+                ),
+                params![body, ok, row],
             )
             .map_err(|_| "Cannot record the agent's work")?;
         Ok(())
+    }
+}
+
+/// Records what a computer does before the work begins. [`computers::Line`]
+/// says how it tells its steps.
+///
+/// [`computers::Line`]: crate::computers::Line
+pub(crate) struct Opening<'a> {
+    db: &'a Store,
+    of: Record<'a>,
+    step: Option<i64>,
+    out: String,
+    /// Whether there is output that is not saved yet.
+    fresh: bool,
+    saved: Instant,
+}
+impl<'a> Opening<'a> {
+    /// What is kept of the output of one step.
+    const OUTPUT: usize = 20_000;
+
+    pub(crate) fn new(db: &'a Store, of: Record<'a>) -> Self {
+        Self {
+            db,
+            of,
+            step: None,
+            out: String::new(),
+            fresh: false,
+            saved: Instant::now(),
+        }
+    }
+    pub(crate) fn note(&mut self, text: &str) -> Result<(), String> {
+        let row = self.db.log_start(self.of, "note", text)?;
+        self.db.log_end(self.of, row, "", true)
+    }
+    /// Returns whether a new step begins.
+    pub(crate) fn line(&mut self, text: &str) -> Result<bool, String> {
+        let Some(out) = text.strip_prefix('\t') else {
+            self.end("")?;
+            self.step = Some(self.db.log_start(self.of, "tool", text)?);
+            return Ok(true);
+        };
+        self.out.push_str(out);
+        self.out.push('\n');
+        if self.out.len() > 2 * Self::OUTPUT {
+            self.out = cut(&self.out, Self::OUTPUT);
+        }
+        self.fresh = true;
+        self.save()?;
+        Ok(false)
+    }
+    /// Shows the output so far, at most once a second.
+    pub(crate) fn save(&mut self) -> Result<(), String> {
+        if let Some(step) = self.step
+            && self.fresh
+            && self.saved.elapsed() > Duration::from_secs(1)
+        {
+            self.fresh = false;
+            self.saved = Instant::now();
+            let out = cut(&self.out, Self::OUTPUT);
+            self.db.log_body(self.of, step, &out, None)?;
+        }
+        Ok(())
+    }
+    /// The last step is over, either well or with a problem.
+    pub(crate) fn end(&mut self, problem: &str) -> Result<(), String> {
+        let out = std::mem::take(&mut self.out) + problem;
+        self.fresh = false;
+        let Some(step) = self.step.take() else {
+            return Ok(());
+        };
+        let out = cut(&out, Self::OUTPUT);
+        self.db
+            .log_body(self.of, step, &out, Some(problem.is_empty()))
+    }
+    /// The same for the answer of the computer.
+    pub(crate) fn close(&mut self, reply: &Result<Reply, String>) -> Result<(), String> {
+        self.end(match reply {
+            Ok(reply) if reply.code == 0 => "",
+            Ok(reply) => &reply.out,
+            Err(reason) => reason,
+        })
     }
 }
 
@@ -223,7 +323,7 @@ pub(super) async fn ask(db: &Store, task: &Task, source: Source) -> Outcome {
     };
     db.clear_activity(Record::Run(id))?;
     db.progress(id, &format!("Getting the code on {}", task.name))?;
-    task.open(&source).await?;
+    task.open(db, &source).await?;
     let place = task.give(files).await?;
     let system = format!(
         "{}{}\nTask: {question}",
@@ -337,7 +437,7 @@ pub(super) async fn work(
     if let Some((branch, _)) = db.start(id).map_err(|_| Store::STATUS_ERROR)? {
         about["startedFrom"] = json!(branch);
     }
-    let access = task.open(&source).await?;
+    let access = task.open(db, &source).await?;
     let place = task.give(files).await?;
     let duty = duty(db, task, step, &source, pr, access).map_err(|_| Store::STATUS_ERROR)?;
     use crate::workflow::prompt::Subject;

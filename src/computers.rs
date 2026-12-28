@@ -5,12 +5,16 @@ pub mod access;
 pub mod agents;
 mod client;
 mod clone;
+mod container;
 mod group;
+mod inside;
 mod local;
+mod look;
 mod place;
 mod server;
 pub mod sign_in;
 pub mod tools;
+pub mod ways;
 pub use client::http;
 use serde::{Deserialize, Serialize};
 use std::{
@@ -25,6 +29,7 @@ use tokio::sync::mpsc;
 
 pub use access::Pass;
 pub use client::{allow, connect};
+pub use inside::run as run_inside;
 pub use place::prepare;
 pub use server::{assign, change, invite, link, pair};
 pub use tools::Tools;
@@ -34,6 +39,9 @@ const REFUSED: i32 = 3;
 /// The exit status of a process that used up its time.
 pub const TIMEOUT: i32 = 124;
 
+/// What an operation says while it runs, usually the output of a program. To
+/// open or try a job can take minutes. There a line names the step that begins,
+/// and a line after a tab is output of that step.
 pub type Line<'a> = &'a mut (dyn FnMut(&str) -> Result<(), String> + Send);
 
 /// The computer that runs the server itself. The Mac app and a personal
@@ -43,7 +51,7 @@ pub const LOCAL: &str = "local";
 static DESKTOP: AtomicU64 = AtomicU64::new(0);
 
 pub(crate) const TABLES: &str = "CREATE TABLE IF NOT EXISTS computers(id TEXT PRIMARY KEY,name TEXT NOT NULL,digest BLOB UNIQUE NOT NULL,
-        pending INTEGER NOT NULL,expires INTEGER NOT NULL,slots INTEGER NOT NULL DEFAULT 2,seen INTEGER,info TEXT NOT NULL DEFAULT '',revoked INTEGER,way TEXT,folder TEXT,agents TEXT);
+        pending INTEGER NOT NULL,expires INTEGER NOT NULL,slots INTEGER NOT NULL DEFAULT 2,seen INTEGER,info TEXT NOT NULL DEFAULT '',revoked INTEGER,way TEXT,folder TEXT,agents TEXT,ways TEXT);
      CREATE TABLE IF NOT EXISTS project_computers(repo TEXT PRIMARY KEY REFERENCES projects,computer TEXT NOT NULL REFERENCES computers);";
 
 #[derive(Clone, Debug, Default, Deserialize, Serialize)]
@@ -60,6 +68,10 @@ pub struct Reply {
     /// leaves it out. It can only run Claude Code, with `Op::Claude`.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub agents: Option<Vec<agents::Installed>>,
+    /// The ways to run jobs that it has, in the answer to `Check`. An earlier
+    /// program leaves them out. It only has the usual one.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub ways: Option<Vec<ways::Way>>,
 }
 /// How and where a computer runs its jobs, in its own words. The server only
 /// keeps and shows them.
@@ -100,6 +112,22 @@ pub enum Op {
         /// Without it Git uses the sign-in of the computer's user.
         #[serde(default, skip_serializing_if = "Option::is_none")]
         pass: Option<Box<Pass>>,
+        /// The way that the project chose. Without it the computer uses its
+        /// first one.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        choice: Option<ways::Choice>,
+        #[serde(default, skip_serializing_if = "ways::Values::is_empty")]
+        values: ways::Values,
+    },
+    /// Starts a way without any code, to see whether jobs can run in it. The
+    /// output says what it does, and the reply is the one of `Check` there.
+    Try {
+        key: String,
+        repo: String,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        choice: Option<ways::Choice>,
+        #[serde(default, skip_serializing_if = "ways::Values::is_empty")]
+        values: ways::Values,
     },
     /// Keeps a text as a file for the agent, outside the source. The reply is
     /// the folder of these files.
@@ -125,6 +153,11 @@ pub enum Op {
         key: String,
         turn: Turn,
     },
+    /// What goes on around the job now, as one `look::Look`. Only for a way
+    /// that says it can tell.
+    Look {
+        key: String,
+    },
     /// Something was installed for the job. What it runs from now on finds it.
     Refresh {
         key: String,
@@ -141,12 +174,34 @@ pub enum Op {
         /// Which kind of account, where the program knows more than one.
         #[serde(default, skip_serializing_if = "Option::is_none")]
         account: Option<agents::Account>,
+        /// Where the program is, as in `Open`.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        choice: Option<ways::Choice>,
     },
     /// The code that the person got, for the open sign-in with this key.
     Answer {
         key: String,
         text: String,
     },
+}
+impl Op {
+    /// The job or the sign-in that it belongs to.
+    fn key(&self) -> &str {
+        match self {
+            Self::Check => "",
+            Self::Open { key, .. }
+            | Self::Try { key, .. }
+            | Self::Give { key, .. }
+            | Self::Shell { key, .. }
+            | Self::Agent { key, .. }
+            | Self::Claude { key, .. }
+            | Self::Look { key }
+            | Self::Refresh { key }
+            | Self::Close { key }
+            | Self::SignIn { key, .. }
+            | Self::Answer { key, .. } => key,
+        }
+    }
 }
 
 /// Server to computer.
@@ -231,24 +286,42 @@ fn connection(computer: &str) -> Option<u64> {
     }
     PEERS.lock().unwrap().get(computer).map(|p| p.connection)
 }
-/// What a connection said about its agents.
+/// What a connection said about itself.
 struct Report {
     connection: u64,
     /// None from an earlier program.
     agents: Option<Vec<agents::Installed>>,
+    /// None from an earlier program.
+    ways: Option<Vec<ways::Way>>,
+}
+impl Report {
+    /// The way of a project, or the first one if it did not choose.
+    fn way(&self, id: Option<&str>) -> Option<&ways::Way> {
+        let mut all = self.ways.iter().flatten();
+        match id {
+            Some(id) => all.find(|way| way.id == id),
+            None => all.next(),
+        }
+    }
 }
 static REPORTS: LazyLock<Mutex<HashMap<String, Report>>> = LazyLock::new(Default::default);
 /// Computers that should look for new programs again.
 static LOOK: LazyLock<Mutex<HashSet<String>>> = LazyLock::new(Default::default);
 
-/// Why a computer cannot run an agent now.
-#[derive(Clone, Copy, Debug, PartialEq)]
+/// Why a computer cannot do the work now.
+#[derive(Clone, Debug, PartialEq)]
 pub enum Lack {
     /// It has just connected and did not say yet what it has.
     Unknown,
     /// Its program is older than the agent.
     Outdated,
     Missing,
+    /// Its program is older than what the project chose.
+    Older,
+    /// It does not have the way that the project chose.
+    Way,
+    /// In the words of the computer.
+    Other(String),
 }
 impl Lack {
     pub fn reason(self, agent: &str, computer: &str) -> String {
@@ -260,6 +333,13 @@ impl Lack {
             Self::Missing => {
                 format!("{agent} is not installed on {computer}. Install it there and sign in.")
             }
+            Self::Older => format!(
+                "MergeYard on {computer} is too old for this project's settings. Update it there."
+            ),
+            Self::Way => format!(
+                "{computer} cannot run jobs in the way that this project chose. Choose another one in the project's Runtime."
+            ),
+            Self::Other(reason) => format!("{computer} cannot run jobs now. {reason}"),
         }
     }
 }
@@ -269,28 +349,60 @@ struct Route {
     /// An earlier program knows only Claude Code, with `Op::Claude`.
     earlier: bool,
 }
-fn route(computer: &str, agent: &str) -> Result<Route, Lack> {
+/// Reads what the current connection said.
+fn report<T>(computer: &str, read: impl FnOnce(&Report) -> Result<T, Lack>) -> Result<T, Lack> {
     let current = connection(computer);
     let reports = REPORTS.lock().unwrap();
     let report = reports
         .get(computer)
         .filter(|r| Some(r.connection) == current)
         .ok_or(Lack::Unknown)?;
+    let result = read(report);
+    if matches!(result, Err(Lack::Missing | Lack::Other(_))) {
+        LOOK.lock().unwrap().insert(computer.into());
+    }
+    result
+}
+fn route(computer: &str, way: Option<&str>, agent: &str) -> Result<Route, Lack> {
     let route = |earlier| Route { earlier };
-    match &report.agents {
+    report(computer, |report| match &report.agents {
+        _ if report.way(way).is_some_and(|way| way.agents) => Ok(route(false)),
         None if agent == crate::agents::Provider::Claude.id() => Ok(route(true)),
         None => Err(Lack::Outdated),
         Some(agents) if agents.iter().any(|a| a.id == agent) => Ok(route(false)),
-        Some(_) => {
-            LOOK.lock().unwrap().insert(computer.into());
-            Err(Lack::Missing)
+        Some(_) => Err(Lack::Missing),
+    })
+}
+/// Whether the current connection has what the project chose.
+fn offers(computer: &str, setup: &ways::Setup) -> Result<(), Lack> {
+    setup.check().map_err(Lack::Other)?;
+    let found = report(computer, |report| {
+        if report.ways.is_none() {
+            return Err(Lack::Older);
         }
+        let way = report.way(setup.way()).ok_or(Lack::Way)?;
+        match way.problem.as_str() {
+            "" => Ok(()),
+            problem => Err(Lack::Other(problem.into())),
+        }
+    });
+    match found {
+        // Nothing was chosen. An earlier program can do that as well.
+        Err(Lack::Unknown | Lack::Older | Lack::Way) if setup.usual() => Ok(()),
+        found => found,
     }
 }
-/// Whether the current connection can run this agent.
-pub fn can(computer: &str, agent: &str) -> Result<(), Lack> {
-    route(computer, agent).map(|_| ())
+/// Whether the current connection can do work of this project. A script needs
+/// no agent.
+pub fn ready(computer: &str, setup: &ways::Setup, agent: Option<&str>) -> Result<(), Lack> {
+    offers(computer, setup)?;
+    match agent {
+        Some(agent) => route(computer, setup.way(), agent).map(|_| ()),
+        None => Ok(()),
+    }
 }
+/// How long the caller waits for a computer that has just connected.
+const ROUNDS: u32 = 900;
 /// One job on one connection of a computer. Another connection has no folder for
 /// it and can be another program, so the job ends with this one.
 #[derive(Clone, Debug)]
@@ -298,20 +410,72 @@ pub struct Job {
     computer: String,
     pub key: String,
     connection: u64,
+    setup: std::sync::Arc<ways::Setup>,
 }
 impl Job {
-    pub fn new(computer: &str, key: String) -> Result<Self, String> {
-        Ok(Self {
+    pub async fn new(computer: &str, key: String, setup: ways::Setup) -> Result<Self, String> {
+        let job = Self {
             computer: computer.into(),
             key,
             connection: connection(computer).ok_or(LOST)?,
-        })
+            setup: setup.into(),
+        };
+        job.said(|| offers(computer, &job.setup))
+            .await?
+            .map_err(|lack| lack.reason("", "The computer"))?;
+        Ok(job)
+    }
+    /// Asks until the computer has said what it has. That takes a moment after
+    /// it has connected.
+    async fn said<T>(&self, ask: impl Fn() -> Result<T, Lack>) -> Result<Result<T, Lack>, String> {
+        for round in 0.. {
+            // Another connection says nothing about this job.
+            if !self.here() {
+                return Err(LOST.into());
+            }
+            match ask() {
+                Err(Lack::Unknown) if round < ROUNDS => {}
+                done => return Ok(done),
+            }
+            tokio::time::sleep(Duration::from_millis(100)).await;
+        }
+        unreachable!()
     }
     fn here(&self) -> bool {
         connection(&self.computer) == Some(self.connection)
     }
+    /// Whether it can answer `Op::Look`. An earlier program cannot read it.
+    pub fn looks(&self) -> bool {
+        let way = self.setup.way();
+        self.here()
+            && report(&self.computer, |report| {
+                Ok(report.way(way).is_some_and(|way| way.looks))
+            })
+            .unwrap_or_default()
+    }
+    /// The operation that opens it. The project's own settings come along.
+    pub async fn open(
+        &self,
+        repo: String,
+        commit: String,
+        branch: Option<String>,
+        pass: Option<Pass>,
+        line: Line<'_>,
+    ) -> Result<Reply, String> {
+        let op = Op::Open {
+            key: self.key.clone(),
+            repo,
+            commit,
+            branch,
+            pass: pass.map(Box::new),
+            choice: self.setup.choice.clone(),
+            values: self.setup.values.clone(),
+        };
+        self.call(op, line).await
+    }
     pub async fn call(&self, op: Op, line: Line<'_>) -> Result<Reply, String> {
-        call(&self.computer, self.connection, op, line).await
+        let own = &self.setup.values;
+        call_with(&self.computer, self.connection, own, op, line).await
     }
 }
 
@@ -332,8 +496,19 @@ impl Drop for Call<'_> {
 /// Runs one operation. A job knows its GitHub token and can print it, so what
 /// comes back is free of tokens before anyone keeps or shows it.
 async fn call(computer: &str, connection: u64, op: Op, line: Line<'_>) -> Result<Reply, String> {
+    call_with(computer, connection, &Default::default(), op, line).await
+}
+/// The same for a project with secret values of its own.
+async fn call_with(
+    computer: &str,
+    connection: u64,
+    own: &ways::Values,
+    op: Op,
+    line: Line<'_>,
+) -> Result<Reply, String> {
     let _busy = (!matches!(op, Op::Check)).then(crate::update::busy);
     let mut saved = crate::connections::secrets();
+    saved.extend(own.shown());
     if let Op::Agent { turn, .. } | Op::Claude { turn, .. } = &op {
         saved.push(turn.tools.clone());
     }
@@ -368,6 +543,7 @@ async fn call(computer: &str, connection: u64, op: Op, line: Line<'_>) -> Result
                     })
                     .collect()
             }),
+            ways: reply.ways,
         }),
         Err(reason) => Err(clean(&reason)),
     }

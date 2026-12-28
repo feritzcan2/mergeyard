@@ -16,7 +16,7 @@ fn rows(db: &Connection, sql: &str, args: impl rusqlite::Params) -> Result<Value
             for (n, name) in names.iter().enumerate() {
                 value[name] = match row.get_ref(n)? {
                     rusqlite::types::ValueRef::Text(s)
-                        if matches!(name.as_str(), "data" | "labels" | "source") =>
+                        if matches!(name.as_str(), "data" | "labels" | "source" | "ask") =>
                     {
                         serde_json::from_slice(s).unwrap_or(Value::Null)
                     }
@@ -265,7 +265,7 @@ const ADMIN: &[(&str, &str)] = &[
     ),
     (
         "computers",
-        "SELECT id,name,slots,seen,info,way,folder,agents,(SELECT count(*) FROM leases WHERE computer=id) AS jobs
+        "SELECT id,name,slots,seen,info,way,folder,agents,ways,(SELECT count(*) FROM leases WHERE computer=id) AS jobs
          FROM computers WHERE pending=0 AND revoked IS NULL ORDER BY name",
     ),
 ];
@@ -285,7 +285,12 @@ const PROJECTS: &str = "SELECT repo,enabled,seeded,error,
     (SELECT body FROM workflows WHERE repo=projects.repo ORDER BY version DESC LIMIT 1) AS graph,
     coalesce((SELECT max(revision) FROM scopes WHERE repo=projects.repo),1) AS revision,
     coalesce((SELECT excluded FROM scopes WHERE repo=projects.repo ORDER BY revision DESC LIMIT 1),'') AS excluded,
-    (SELECT computer FROM project_computers WHERE repo=projects.repo AND ?1 IS NULL) AS computer
+    (SELECT computer FROM project_computers WHERE repo=projects.repo AND ?1 IS NULL) AS computer,
+    (SELECT choice FROM project_ways WHERE repo=projects.repo AND ?1 IS NULL) AS choice,
+    (SELECT tried FROM project_ways WHERE repo=projects.repo AND ?1 IS NULL) AS tried,
+    (SELECT json_group_array(name) FROM (SELECT name FROM project_values WHERE repo=projects.repo AND ?1 IS NULL ORDER BY name)) AS vars,
+    EXISTS(SELECT 1 FROM outside_projects WHERE repo=projects.repo AND ?1 IS NULL) AS outside,
+    (SELECT json_group_array(json_object('name',name,'url',url,'state',state)) FROM (SELECT * FROM project_feeds WHERE repo=projects.repo AND ?1 IS NULL ORDER BY name)) AS feeds
     FROM projects LEFT JOIN policies USING(repo)
     WHERE ?1 IS NULL OR repo=?1 ORDER BY repo";
 const PROBLEMS: &str = "SELECT p.*,(SELECT kind FROM assignments WHERE run=r.id) AS assignment,
@@ -304,6 +309,11 @@ const RUNS: &str = "SELECT id,repo,number,title,sha,state,result,created,updated
     (SELECT json_remove(snapshot,'$.title','$.body','$.author','$.labels','$.defaultTarget') FROM request_sources WHERE request=-runs.number) AS source,
     (SELECT data FROM step_outputs WHERE run=id AND ?1 IS NULL) AS data,
     (SELECT report FROM repairs WHERE run=id AND solved) AS repair,
+    ?1 IS NULL AND state IN ('Preparing','Reviewing') AND EXISTS(SELECT 1 FROM agent_activity WHERE run=runs.id AND kind='repair' AND finished IS NULL) OR ?1 IS NULL AND EXISTS(SELECT 1 FROM outside_repairs WHERE run=runs.id AND state='running') AS repairing,
+    ?1 IS NULL AND EXISTS(SELECT 1 FROM outside_repairs WHERE run=runs.id AND state='running') AS outside,
+    CASE WHEN ?1 IS NULL THEN (SELECT json_object('changes',a.body->'changes','outside',a.body->'outside','place',a.body->'place',
+        'tried',(SELECT report FROM outside_repairs WHERE ask=a.id ORDER BY id DESC LIMIT 1),'solved',p.solved,'question',a.body->>'question','values',a.body->'values','report',p.report)
+        FROM repair_asks a JOIN repairs p ON p.run=a.run WHERE a.run=runs.id AND a.answer IS NULL AND (runs.state='Blocked' OR p.solved) AND NOT EXISTS(SELECT 1 FROM outside_repairs WHERE run=runs.id AND state='running')) END AS ask,
     (SELECT text FROM advice WHERE run=id AND ?1 IS NULL) AS advice,
     (SELECT root FROM manual_chains WHERE run=id AND ?1 IS NULL) AS manualChain,
     (SELECT kind FROM assignments WHERE run=id) AS assignment,
@@ -333,7 +343,8 @@ const RUNS: &str = "SELECT id,repo,number,title,sha,state,result,created,updated
     (SELECT tip FROM published WHERE run=id) AS pushed,
     EXISTS(SELECT 1 FROM automatic WHERE run=id) AS automatic,
     (SELECT worked FROM run_work WHERE run=id) AS worked,
-    (SELECT since FROM run_work WHERE run=id) AS workingSince
+    (SELECT since FROM run_work WHERE run=id) AS workingSince,
+    (SELECT computer FROM run_places WHERE run=id AND ?1 IS NULL) AS place
     FROM runs WHERE id IN (SELECT value FROM json_each(?2))
         AND (?1 IS NULL OR (repo=?1 AND NOT EXISTS(SELECT 1 FROM assignments WHERE run=id)))
         AND (?3 IS NULL OR repo=?3)
