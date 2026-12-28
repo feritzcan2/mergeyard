@@ -28,6 +28,21 @@
 
 <p align="center"><sub>The real app with simulated pull requests. The waiting time is cut.</sub></p>
 
+## Every pull request has an owner
+
+MergeYard is like a personal assistant for every developer on your team. It takes care of each pull request from the first commit until the change works in production, and tells its author what they need to know. For example:
+
+| What happens | What the author hears |
+| --- | --- |
+| The review finds a bug | *“I found a problem and I am fixing it.”* |
+| The fix is checked and tested | *“Your pull request is ready to merge.”* |
+| The change is live | *“Your change is live and works.”* |
+| The deployment fails | *“The deployment failed. A pull request with the fix is ready.”* |
+
+Nobody has to ask what happened to a pull request. You choose when it writes and what it says.
+
+## What you get
+
 <table>
   <tr>
     <td width="33%" valign="top">
@@ -53,9 +68,9 @@
       The pull request is reviewed, fixed and tested when you are asked. You only say yes or no.</p>
     </td>
     <td width="33%" valign="top">
-      <p><a href="docs/workflows.md#messages-to-the-author-of-a-pull-request"><img src="docs/images/features/notify.svg" width="36" alt="More about: Tells the right person"></a></p>
-      <p><b>Tells the right person</b><br>
-      The author of the pull request gets a direct message when the change is ready or needs work.</p>
+      <p><a href="docs/workflows.md#long-runs"><img src="docs/images/features/faster.svg" width="36" alt="More about: Learns from slow runs"></a></p>
+      <p><b>Learns from slow runs</b><br>
+      Assistant looks at long runs and suggests how the next ones get faster.</p>
     </td>
     <td width="33%" valign="top">
       <p><a href="docs/workflows.md#requests-in-a-channel"><img src="docs/images/features/message.svg" width="36" alt="More about: Turns a message into code"></a></p>
