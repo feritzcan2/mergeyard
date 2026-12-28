@@ -28,6 +28,7 @@ import {
   type Code,
   type Labels,
 } from "./steps";
+import { AgentFace } from "./AgentFace";
 import { describeAgentModel } from "./model";
 import { ProviderMark } from "./ProviderMark";
 import "./workflow-map.css";
@@ -150,9 +151,13 @@ function Owner({
   return (
     <>
       <span className="line-who">
-        <i className={"face face-" + groups[kind]}>
-          <Icon name={icon} />
-        </i>
+        {ai && s.identity ? (
+          <AgentFace name={s.identity.name} />
+        ) : (
+          <i className={"face face-" + groups[kind]}>
+            <Icon name={icon} />
+          </i>
+        )}
         <span>
           {name}
           {by && (

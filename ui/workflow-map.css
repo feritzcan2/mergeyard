@@ -523,6 +523,11 @@
   width: 17px;
   height: 17px;
 }
+.wfMap .agentFace {
+  flex: none;
+  width: 24px;
+  height: 24px;
+}
 /* Agent, command, person, flow, GitHub and Slack */
 .wfMap .face-agent {
   background: #7a4fb5;

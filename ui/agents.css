@@ -192,34 +192,8 @@
 }
 .agentList .agentFace {
   flex: none;
-  display: grid;
-  place-items: center;
-  width: 20px;
-  height: 20px;
-  border-radius: 50%;
-  color: #fff;
-}
-.agentList .agentFace svg {
-  width: 13px;
-  height: 13px;
-}
-.agentList .agentFace.t0 {
-  background: #b0527a;
-}
-.agentList .agentFace.t1 {
-  background: #3f8f7f;
-}
-.agentList .agentFace.t2 {
-  background: #5b6fc4;
-}
-.agentList .agentFace.t3 {
-  background: #a8743a;
-}
-.agentList .agentFace.t4 {
-  background: #7d5bb8;
-}
-.agentList .agentFace.t5 {
-  background: #3d86a8;
+  width: 24px;
+  height: 24px;
 }
 .agentList .agentName .agentText:hover:not(:disabled) {
   color: var(--text);

@@ -2,6 +2,7 @@ import { useState } from "react";
 import { ModelFields, readModel, type DefaultAgent } from "./DefaultAgent";
 import { defaultAgent, type AgentModel } from "./model";
 import type { Computer } from "./Computers";
+import { AgentFace } from "./AgentFace";
 import { AgentRuntime } from "./AgentRuntime";
 import { templates } from "./templates";
 import "./agents.css";
@@ -202,11 +203,6 @@ export function AgentEditor({
     </form>
   );
 }
-function tint(name: string) {
-  let sum = 0;
-  for (const ch of name) sum = (sum * 31 + ch.charCodeAt(0)) >>> 0;
-  return "agentFace t" + (sum % 6);
-}
 const bot =
   "M12 3v4m-1-4h2M4 10a3 3 0 0 1 3-3h10a3 3 0 0 1 3 3v7a2 2 0 0 1-2 2H6a2 2 0 0 1-2-2ZM2 12v3m20-3v3M9 12v2m6-2v2";
 function Bot() {
@@ -271,9 +267,7 @@ export function Agents(props: AgentProps) {
           return (
             <li key={a.id} className={chosen ? "chosen" : undefined}>
               <div className="agentName">
-                <span className={tint(a.name)} aria-hidden="true">
-                  <Bot />
-                </span>
+                <AgentFace name={a.name} />
                 <h3>
                   {props.choose ? (
                     <button
