@@ -761,6 +761,7 @@ test(
         `echo retained > output
 echo ready > ~/keep-started
 while ! test -e ~/keep-release; do sleep 0.1; done
+rm ~/keep-started ~/keep-release
 pwd`,
       ),
       command(
@@ -815,17 +816,20 @@ echo reused`,
     assert(fresh.result.startsWith(`clean\n${path}\n`), fresh.result);
     await idle();
 
-    await trial(api, "hold");
-    const holding = await api.wait("holding the kept source", () => {
-      for (const id of api.mine.containers()) {
-        try {
-          if (
-            run("exec", id, "cat", "/home/mergeyard/keep-started") === "ready"
-          )
-            return id;
-        } catch {}
-      }
-    });
+    const hold = async () => {
+      await trial(api, "hold");
+      return api.wait("holding the kept source", () => {
+        for (const id of api.mine.containers()) {
+          try {
+            if (
+              run("exec", id, "cat", "/home/mergeyard/keep-started") === "ready"
+            )
+              return id;
+          } catch {}
+        }
+      });
+    };
+    let holding = await hold();
     await trial(api, "fresh");
     const concurrent = await api.ended(6);
     passed(concurrent);
@@ -841,10 +845,28 @@ echo reused`,
       1,
     );
 
+    // With two folders, a second job at the same time gets one of its own.
+    const two = { image: api.image, keep: "on", "keep-folders": "2" };
+    assert.equal((await api.choose(two)).state, "passed");
+    await idle();
+    holding = await hold();
+    await trial(api, "seed");
+    const beside = await api.ended(9);
+    passed(beside);
+    const besidePath = beside.result.match(/^\/kept\/[^\n]+\/source$/m)?.[0];
+    assert(besidePath && besidePath !== path, beside.result);
+    run("exec", holding, "touch", "/home/mergeyard/keep-release");
+    passed(await api.ended(8));
+    await idle();
+    assert.equal(
+      api.mine.volumes().filter((v) => v.includes("-source-")).length,
+      2,
+    );
+
     assert.equal((await api.choose({ image: api.image })).state, "passed");
     await idle();
     await trial(api, "fresh");
-    passed(await api.ended(8));
+    passed(await api.ended(10));
     await idle();
     assert.equal(
       api.mine.volumes().filter((v) => v.includes("-source-")).length,
@@ -862,11 +884,16 @@ echo reused`,
       version: 1,
       flow: { entry: "chain-seed", steps: flow.steps.slice(-2) },
     });
+    // The first result of a step does not wait for a person here.
+    await api.json("projects/first-results", {
+      repo: "org/repo",
+      always: true,
+    });
     await watch(api);
     api.commit("next-feature", { ".gitignore": "root-output/\n" }, "main");
     api.github.open("next-feature");
-    const seed = await api.ended(9);
-    const read = await api.ended(10);
+    const seed = await api.ended(11);
+    const read = await api.ended(12);
     passed(seed);
     passed(read);
     assert(seed.result.startsWith(`${path}\n`), seed.result);
@@ -876,17 +903,21 @@ echo reused`,
     // A person deletes it. Another branch than the chosen ones keeps nothing.
     const clear = async () => {
       const body = { repo: "org/repo", field: "keep" };
-      return (await (await api.json("projects/way/clear", body)).json()).text;
+      return (await api.json("projects/way/clear", body, 200)).text;
     };
-    assert.equal(await clear(), "Deleted 1 folder.");
+    // The folder is free only a moment after its container is gone.
+    await api.wait(
+      "deleting the kept source",
+      async () => (await clear()) === "Deleted 1 folder.",
+    );
     assert.equal(await clear(), "There are no kept files.");
     const other = { image: api.image, keep: "on", "keep-branches": "other/*" };
     assert.equal((await api.choose(other)).state, "passed");
     await idle();
     api.commit("last-feature", { ".gitignore": "root-output/\n" }, "main");
     api.github.open("last-feature");
-    passed(await api.ended(11));
-    await api.ended(12);
+    passed(await api.ended(13));
+    await api.ended(14);
     await idle();
     assert.equal(await clear(), "There are no kept files.");
   },
