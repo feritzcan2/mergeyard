@@ -52,11 +52,13 @@ The recording shows the real app with simulated pull requests, and the waiting t
 
 ## Describe it, don't configure it
 
-> Review every pull request, then build and test it. Fix what you find, check the fix, and tell the author on Slack.
+> Review every pull request. Fix what you find and check the fix.
 
-Assistant looks at your code and draws that sentence as a map. Keep talking to change it. Nothing runs until you save it.
+Assistant looks at your code and draws that sentence as a map. Keep talking and the map grows. Five messages make the workflow from the top of this page. Nothing runs until you save it.
 
-![The conversation with Assistant, above it the workflow of six steps that it drew from one sentence](docs/images/describe.png)
+![A conversation with Assistant in MergeYard: with each of five messages the workflow map grows, from the review of a pull request to the deployment of master and requests from Slack](docs/images/describe.webp)
+
+This recording is staged too: the answers are prepared and the waiting time is cut.
 
 ## What you can build with
 
