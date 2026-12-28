@@ -25,7 +25,6 @@ pub struct Pass {
     name: String,
     email: String,
 }
-#[cfg(unix)]
 impl Pass {
     pub(crate) fn email(&self) -> &str {
         &self.email
@@ -37,9 +36,7 @@ impl fmt::Debug for Pass {
     }
 }
 
-#[cfg(unix)]
 mod grants;
-#[cfg(unix)]
 pub use grants::*;
 
 // The computer's side.

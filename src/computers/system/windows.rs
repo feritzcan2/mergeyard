@@ -9,15 +9,27 @@ use std::{
     path::{Path, PathBuf},
     ptr::null_mut,
 };
+use tokio::net::windows::named_pipe::{NamedPipeServer, ServerOptions};
 use windows_sys::Win32::{
-    Foundation::{GENERIC_WRITE, INVALID_HANDLE_VALUE},
-    Security::*,
+    Foundation::{GENERIC_WRITE, INVALID_HANDLE_VALUE, LocalFree, STILL_ACTIVE},
+    Security::{Authorization::*, *},
     Storage::FileSystem::{
         CREATE_NEW, CreateDirectoryW, CreateFileW, FILE_ALL_ACCESS, FILE_ATTRIBUTE_NORMAL,
+        GetDiskFreeSpaceExW,
     },
     System::{
-        SystemServices::SECURITY_DESCRIPTOR_REVISION,
-        Threading::{GetCurrentProcess, OpenProcessToken},
+        Diagnostics::ToolHelp::{
+            CreateToolhelp32Snapshot, PROCESSENTRY32W, Process32FirstW, Process32NextW,
+            TH32CS_SNAPPROCESS,
+        },
+        Pipes::GetNamedPipeServerProcessId,
+        SystemServices::{
+            ACCESS_ALLOWED_ACE_TYPE, ACCESS_DENIED_ACE_TYPE, SECURITY_DESCRIPTOR_REVISION,
+        },
+        Threading::{
+            GetCurrentProcess, GetExitCodeProcess, OpenProcess, OpenProcessToken,
+            PROCESS_QUERY_LIMITED_INFORMATION,
+        },
     },
 };
 pub(super) const BASH: &str = "Git Bash (Git for Windows)";
@@ -119,17 +131,16 @@ pub(super) fn shell_path(path: &Path) -> String {
     }
 }
 
-/// Create the object with a protected ACL from the start. In particular a
-/// connection saved in a shared directory must never inherit its readers.
-fn with_user_access<T>(
-    create: impl FnOnce(&SECURITY_ATTRIBUTES) -> io::Result<T>,
+/// The user that a process runs as, given to `with`.
+fn with_user_of<T>(
+    process: windows_sys::Win32::Foundation::HANDLE,
+    with: impl FnOnce(PSID) -> io::Result<T>,
 ) -> io::Result<T> {
-    // SAFETY: token and ACL buffers are aligned for TOKEN_USER and ACL and
-    // large enough for a maximum-length SID. The descriptor and all buffers
-    // it borrows live until the synchronous creation call returns.
+    // SAFETY: the token buffer is aligned for TOKEN_USER and large enough for a
+    // maximum-length SID. It lives until `with` returns.
     unsafe {
         let mut token = null_mut();
-        if OpenProcessToken(GetCurrentProcess(), TOKEN_QUERY, &mut token) == 0 {
+        if OpenProcessToken(process, TOKEN_QUERY, &mut token) == 0 {
             return Err(io::Error::last_os_error());
         }
         let token = OwnedHandle::from_raw_handle(token);
@@ -145,7 +156,22 @@ fn with_user_access<T>(
         {
             return Err(io::Error::last_os_error());
         }
-        let sid = (*user.as_ptr().cast::<TOKEN_USER>()).User.Sid;
+        with((*user.as_ptr().cast::<TOKEN_USER>()).User.Sid)
+    }
+}
+fn with_user<T>(with: impl FnOnce(PSID) -> io::Result<T>) -> io::Result<T> {
+    // SAFETY: the pseudo handle of this process needs no closing.
+    with_user_of(unsafe { GetCurrentProcess() }, with)
+}
+/// Create the object with a protected ACL from the start. In particular a
+/// connection saved in a shared directory must never inherit its readers.
+fn with_user_access<T>(
+    create: impl FnOnce(&SECURITY_ATTRIBUTES) -> io::Result<T>,
+) -> io::Result<T> {
+    // SAFETY: the ACL buffer is aligned for ACL and large enough for one entry
+    // with a maximum-length SID. The descriptor and all buffers it borrows
+    // live until the synchronous creation call returns.
+    with_user(|sid| unsafe {
         let mut storage = [0u32; 32];
         let acl = storage.as_mut_ptr().cast::<ACL>();
         let mut descriptor = SECURITY_DESCRIPTOR::default();
@@ -169,6 +195,146 @@ fn with_user_access<T>(
             lpSecurityDescriptor: sd,
             bInheritHandle: 0,
         })
+    })
+}
+/// Whether only this user can use a file or folder. The system and the
+/// administrators can use everything anyway, so they may be named as well.
+pub(crate) fn only_mine(path: &Path) -> io::Result<bool> {
+    if path.symlink_metadata()?.file_type().is_symlink() {
+        return Ok(false);
+    }
+    let name = wide(path)?;
+    with_user(|me| {
+        // SAFETY: the descriptor that GetNamedSecurityInfoW allocates owns the
+        // DACL and is freed after the last read of its entries.
+        unsafe {
+            let (mut dacl, mut descriptor) = (null_mut(), null_mut());
+            let status = GetNamedSecurityInfoW(
+                name.as_ptr(),
+                SE_FILE_OBJECT,
+                DACL_SECURITY_INFORMATION,
+                null_mut(),
+                null_mut(),
+                &mut dacl,
+                null_mut(),
+                &mut descriptor,
+            );
+            if status != 0 {
+                return Err(io::Error::from_raw_os_error(status as i32));
+            }
+            // A missing DACL lets everybody in.
+            let mut mine = !dacl.is_null();
+            let count = if mine { (*dacl).AceCount } else { 0 };
+            for index in 0..count {
+                let mut ace = null_mut();
+                if GetAce(dacl, index.into(), &mut ace) == 0 {
+                    mine = false;
+                    break;
+                }
+                let kind = u32::from((*ace.cast::<ACE_HEADER>()).AceType);
+                if kind == ACCESS_DENIED_ACE_TYPE {
+                    continue;
+                }
+                let sid = (&raw mut (*ace.cast::<ACCESS_ALLOWED_ACE>()).SidStart).cast();
+                let known = |kind| IsWellKnownSid(sid, kind) != 0;
+                if kind != ACCESS_ALLOWED_ACE_TYPE
+                    || !(EqualSid(sid, me) != 0
+                        || known(WinLocalSystemSid)
+                        || known(WinBuiltinAdministratorsSid)
+                        || known(WinCreatorOwnerSid))
+                {
+                    mine = false;
+                    break;
+                }
+            }
+            LocalFree(descriptor);
+            Ok(mine)
+        }
+    })
+}
+/// A pipe that only this user can open, and only on this computer.
+pub(crate) fn pipe(name: &str, first: bool) -> io::Result<NamedPipeServer> {
+    with_user_access(|access| {
+        let access: *const SECURITY_ATTRIBUTES = access;
+        // SAFETY: the attributes stay live for the call, which copies them.
+        unsafe {
+            ServerOptions::new()
+                .first_pipe_instance(first)
+                .reject_remote_clients(true)
+                .access_inbound(false)
+                .create_with_security_attributes_raw(name, access.cast_mut().cast())
+        }
+    })
+}
+/// Whether a process of this user serves the pipe. Someone else could have
+/// made one of the same name before the server started.
+pub(crate) fn served_by_me(pipe: &fs::File) -> bool {
+    with_user(|me| {
+        let mut pid = 0;
+        // SAFETY: the pipe handle is live, and the process handle is owned.
+        let process = unsafe {
+            if GetNamedPipeServerProcessId(pipe.as_raw_handle(), &mut pid) == 0 {
+                return Ok(false);
+            }
+            let process = OpenProcess(PROCESS_QUERY_LIMITED_INFORMATION, 0, pid);
+            if process.is_null() {
+                return Ok(false);
+            }
+            OwnedHandle::from_raw_handle(process)
+        };
+        // SAFETY: both SIDs are live for the comparison.
+        with_user_of(process.as_raw_handle(), |owner| unsafe {
+            Ok(EqualSid(owner, me) != 0)
+        })
+    })
+    .unwrap_or(false)
+}
+/// The space that this user can still use on the disk of a folder.
+pub(crate) fn free_space(path: &Path) -> io::Result<u64> {
+    let name = wide(path)?;
+    let mut free = 0;
+    // SAFETY: the name is terminated and the counter is a live u64.
+    if unsafe { GetDiskFreeSpaceExW(name.as_ptr(), &mut free, null_mut(), null_mut()) } == 0 {
+        return Err(io::Error::last_os_error());
+    }
+    Ok(free)
+}
+/// Whether a process still runs.
+pub(crate) fn alive(pid: u32) -> bool {
+    // SAFETY: the process handle is owned and the exit code is a live u32.
+    unsafe {
+        let process = OpenProcess(PROCESS_QUERY_LIMITED_INFORMATION, 0, pid);
+        if process.is_null() {
+            return false;
+        }
+        let process = OwnedHandle::from_raw_handle(process);
+        let mut code = 0;
+        GetExitCodeProcess(process.as_raw_handle(), &mut code) != 0 && code == STILL_ACTIVE as u32
+    }
+}
+/// The process that started this one.
+pub(crate) fn parent() -> Option<u32> {
+    // SAFETY: the snapshot handle is owned and the entry is initialized with
+    // its size, as the API requires.
+    unsafe {
+        let snapshot = CreateToolhelp32Snapshot(TH32CS_SNAPPROCESS, 0);
+        if snapshot == INVALID_HANDLE_VALUE {
+            return None;
+        }
+        let snapshot = OwnedHandle::from_raw_handle(snapshot);
+        let mut entry = PROCESSENTRY32W {
+            dwSize: size_of::<PROCESSENTRY32W>() as u32,
+            ..std::mem::zeroed()
+        };
+        let me = std::process::id();
+        let mut more = Process32FirstW(snapshot.as_raw_handle(), &mut entry) != 0;
+        while more {
+            if entry.th32ProcessID == me {
+                return Some(entry.th32ParentProcessID);
+            }
+            more = Process32NextW(snapshot.as_raw_handle(), &mut entry) != 0;
+        }
+        None
     }
 }
 /// Without the verbatim prefix, which the standard library adds by itself,
@@ -193,7 +359,7 @@ fn wide(path: &Path) -> io::Result<Vec<u16>> {
         .chain([0])
         .collect())
 }
-pub(super) fn secret(path: &Path) -> io::Result<fs::File> {
+pub(crate) fn secret(path: &Path) -> io::Result<fs::File> {
     let path = wide(path)?;
     with_user_access(|access| {
         // SAFETY: the terminated name and descriptor stay live for the call.
@@ -215,7 +381,7 @@ pub(super) fn secret(path: &Path) -> io::Result<fs::File> {
         }
     })
 }
-pub(super) fn private(path: &Path) -> io::Result<()> {
+pub(crate) fn private(path: &Path) -> io::Result<()> {
     if path.as_os_str().is_empty() || path.is_dir() {
         return Ok(());
     }

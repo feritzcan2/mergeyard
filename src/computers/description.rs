@@ -1,5 +1,4 @@
 use serde::{Deserialize, Serialize};
-#[cfg(unix)]
 use serde_json::json;
 use std::{collections::BTreeMap, fmt};
 /// A way to run jobs, in the answer to `Check`. The first one is the usual one.
@@ -74,7 +73,6 @@ pub struct Choice {
     #[serde(default)]
     pub settings: BTreeMap<String, String>,
 }
-#[cfg(unix)]
 impl Choice {
     pub(super) fn valid(&self) -> bool {
         let plain = |text: &str, most| text.len() <= most && !text.chars().any(char::is_control);
@@ -96,7 +94,6 @@ impl Values {
     }
     /// What can stand in the output of a job. That comes line by line, and what
     /// an agent does comes as JSON.
-    #[cfg(unix)]
     pub fn shown(&self) -> Vec<String> {
         let mut all = Vec::new();
         for value in self.0.values() {

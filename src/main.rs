@@ -1,10 +1,8 @@
 mod computers;
 use std::env;
 
-#[cfg(unix)]
 #[path = "server.rs"]
 mod server;
-#[cfg(unix)]
 use server::*;
 
 #[tokio::main]
@@ -37,12 +35,7 @@ async fn command() -> std::io::Result<()> {
         println!("{}", BUILD);
         return Ok(());
     }
-    #[cfg(unix)]
-    return server::command(args).await;
-    #[cfg(windows)]
-    Err(std::io::Error::other(
-        "This Windows build runs jobs for a MergeYard server. Use mergeyard connect, allow or version.",
-    ))
+    server::command(args).await
 }
 
 /// Which build this is. The Linux installer keeps each one in a folder of this

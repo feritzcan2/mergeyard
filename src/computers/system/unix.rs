@@ -33,7 +33,7 @@ pub(super) fn writable(job: &Path) {
         .stderr(Stdio::null())
         .status();
 }
-pub(super) fn secret(path: &Path) -> io::Result<fs::File> {
+pub(crate) fn secret(path: &Path) -> io::Result<fs::File> {
     fs::OpenOptions::new()
         .create_new(true)
         .write(true)
@@ -69,7 +69,7 @@ pub(super) fn name() -> String {
         name => name.to_owned(),
     }
 }
-pub(super) fn private(path: &Path) -> io::Result<()> {
+pub(crate) fn private(path: &Path) -> io::Result<()> {
     fs::DirBuilder::new()
         .recursive(true)
         .mode(0o700)

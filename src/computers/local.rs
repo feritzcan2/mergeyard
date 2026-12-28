@@ -340,7 +340,6 @@ pub(super) async fn program(name: &str) -> Option<Command> {
 }
 /// A program that MergeYard itself uses here, with the environment that the
 /// jobs have as well.
-#[cfg(unix)]
 pub(super) async fn tool(name: &str) -> Option<(PathBuf, Environment)> {
     let (values, file) = environment_with(name).await;
     file.map(|file| (file, values))

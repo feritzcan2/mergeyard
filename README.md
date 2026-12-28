@@ -102,13 +102,19 @@ Run it as a regular user, without `sudo`. It needs an x86_64 processor, systemd 
 
 MergeYard is then in the applications menu and opens in your browser. So does `mergeyard open`. `./install.sh` also offers to set up Docker for containers, and only that part uses `sudo`. To update, run `./install.sh` from a new archive. It keeps your data and never interrupts work.
 
+### Windows
+
+Download [`MergeYard-Setup.exe`](https://github.com/feritzcan2/mergeyard/releases/latest/download/MergeYard-Setup.exe) and open it. It installs MergeYard for your Windows account, without administrator rights, and needs x64 Windows 10 or 11 with WebView2, which Windows 11 has. Jobs run with [Git for Windows](https://git-scm.com/download/win), whose Bash runs the commands of a workflow.
+
+MergeYard then lives in the notification area and starts when you sign in. Its menu opens the window, turns **Start at sign-in** and **Install updates automatically** on and off, and quits. Jobs run on this computer, in folders or, with [Docker Desktop](https://docs.docker.com/desktop/setup/install/windows-install/), in containers. The app [updates itself](docs/development.md#how-the-windows-app-updates) without interrupting work. Remove it under **Settings → Apps**. Your data stays in `%LOCALAPPDATA%\MergeYard`.
+
 ### For a team
 
 | You want to                                   | Do this                                                                               |
 | --------------------------------------------- | ------------------------------------------------------------------------------------- |
 | run a server that is always on                | `./install.sh --server https://mergeyard.example.com`, see [server](docs/server.md)   |
 | let more computers do the work                | `mergeyard connect …` on each of them, see [computers](docs/computers.md)             |
-| try a Windows computer for jobs, as a preview | see [Windows preview](docs/computers.md#windows-preview)                              |
+| let a Windows computer do the work            | install the app and run `mergeyard connect …`, see [Windows](docs/computers.md#windows) |
 
 ## Your first project
 
@@ -126,4 +132,4 @@ MergeYard is then in the applications menu and opens in your browser. So does `m
 - [Connect GitHub](docs/github.md): the GitHub App and several accounts
 - [Run a server on Linux](docs/server.md): HTTPS, settings and updates
 - [Back up and restore](docs/maintenance.md)
-- [Build and test](docs/development.md): the Mac app and the Linux package from source
+- [Build and test](docs/development.md): the Mac app, the Windows app and the Linux package from source

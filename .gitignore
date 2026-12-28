@@ -5,4 +5,5 @@ dist/
 *.log
 .env
 macos/gen/
+windows/gen/
 .claude/

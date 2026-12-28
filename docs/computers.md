@@ -4,36 +4,26 @@ A server runs jobs itself unless it was installed with `--no-local`. More comput
 
 ## What it needs
 
-- The `mergeyard` program from the same release as the server. Linux or macOS.
+- The `mergeyard` program from the same release as the server. Linux, macOS or [Windows](#windows).
 - Git. It needs no GitHub sign-in of its own once [GitHub is connected](github.md) in MergeYard, because every job then brings its own access. Where that access cannot read the repository, or without a connection, Git fetches with its own sign-in on that computer, for example from `gh auth login` and `gh auth setup-git`. Without a connection, jobs publish nothing.
 - Optionally the GitHub CLI `gh`. Agents use it to open pull requests and to post reviews. Without it they call GitHub's API directly.
 - For [containers](#run-jobs-in-containers), Docker with Buildx. Some Linux systems have Buildx in a package of its own, such as `docker-buildx`. On Linux, [`./install.sh --docker`](#docker-on-linux) sets it up, also without a desktop. Then nothing else of this list has to be installed.
 - Claude Code, signed in once with `claude`, or Codex, signed in once with `codex login`. Work waits while the program that its agent runs with is missing. Where nobody is signed in, the setup and the **Computers** page say so and offer **Sign in**. The setup also says when the chosen agent is signed in. **Sign in** opens the program's own sign-in, which you finish in any browser, so the computer needs none. For Claude Code you choose between a Claude subscription (Pro, Max, Team or Enterprise) and the Anthropic Console, where your organization pays for what it uses. Then you paste the code that the page shows, and for Codex you enter a code there. The sign-in stays on the computer, and every job there uses it. Work that starts without one fails. MergeYard uses this sign-in as it is and never reads or copies it. A personal subscription is meant for one person's own use. If the work serves a team, sign in with an account of your organization, and check the provider's current terms.
 - Whatever the projects need to build and test, for example Node, .NET or Docker. If something is missing during a job, Assistant [tries to install it](workflows.md#technical-errors).
 
-## Windows preview
+## Windows
 
-On x64 Windows, the **Windows computer** workflow builds a foreground connector.
-Use the artifact from the same commit as the server or build it with
-`cargo build --locked --release` using Rust for MSVC. Install Git for Windows
-with Git on PATH. The connector uses the Bash that comes with Git for command
-steps. Install and sign in to the coding agent in the same Windows account.
+On x64 Windows, [`MergeYard-Setup.exe`](https://github.com/feritzcan2/mergeyard/releases/latest/download/MergeYard-Setup.exe) installs the app for the Windows account that runs it, without administrator rights. It puts `mergeyard.exe` on the PATH, starts at sign-in and lives in the notification area. The computer runs jobs itself, as a Mac does. Install Git for Windows with Git on the PATH: command steps run with its Bash. Install and sign in to the coding agent in the same Windows account.
 
-Run the command from **Computers** in PowerShell, using the path to the executable.
+To let the computer work for another server, run the command from **Computers** in PowerShell:
 
 ```powershell
-.\mergeyard.exe connect https://mergeyard.example.com CODE owner/repo
+mergeyard connect https://mergeyard.example.com CODE owner/repo
 ```
 
-Leave this window open while it runs. Ctrl+C disconnects. To reconnect, run
-`.\mergeyard.exe connect`. The connection is saved under
-`%USERPROFILE%\.mergeyard`. Jobs run in local folders with your account's access.
-Windows starts no program in a folder whose path is longer than 258 characters,
-so a `MERGEYARD_WORK` of more than about 200 characters refuses every job.
-A project set to use a container will wait for a compatible computer, and
-`--only-containers` is refused.
-The preview has no server, background service or automatic updater.
-The executable is unsigned and distributed as a CI artifact only.
+The app keeps this connection, also after a restart of Windows, until you turn off **Keep this computer connected to its server** in its menu. Without the app, the command works in that window, Ctrl+C disconnects, and `mergeyard connect` alone continues the connection later. The connection is saved under `%USERPROFILE%\.mergeyard`, the app's data under `%LOCALAPPDATA%\MergeYard`, which only your account can open. Jobs run in local folders with your account's access. Windows starts no program in a folder whose path is longer than 258 characters, so a `MERGEYARD_WORK` of more than about 200 characters refuses every job.
+
+For [containers](#run-jobs-in-containers), install [Docker Desktop](https://docs.docker.com/desktop/setup/install/windows-install/) with Linux containers. The package brings MergeYard for Linux, which runs inside of each container. The executables are not signed yet, so SmartScreen may ask once whether to run the installer.
 
 ## Connect it
 
@@ -43,7 +33,7 @@ While only one computer is connected, the menu does not list **Computers**. **Op
 mergeyard connect https://mergeyard.example.com CODE owner/repo
 ```
 
-The code works once and for 15 minutes. On Linux the command starts a service that also runs after a restart of the computer. On a Mac, or with only the `mergeyard` program, it works in that window, and `mergeyard connect` alone continues the connection later. `mergeyard allow owner/other` adds a project. The computer opens the connection itself, so it needs no open port. The server must have an HTTPS address, except on the same machine.
+The code works once and for 15 minutes. On Linux the command starts a service that also runs after a restart of the computer. On Windows the app keeps it. On a Mac, or with only the `mergeyard` program, it works in that window, and `mergeyard connect` alone continues the connection later. `mergeyard allow owner/other` adds a project. The computer opens the connection itself, so it needs no open port. The server must have an HTTPS address, except on the same machine.
 
 ## Agents have full access
 

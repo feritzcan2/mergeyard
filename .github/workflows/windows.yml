@@ -1,27 +1,39 @@
-name: Windows computer
+name: Windows
 
+# Tests every pull request on Windows. After the Linux workflow has published a
+# release from master, it adds the Windows app to that same release. Computers
+# with Windows install it from there by themselves.
 on:
   pull_request:
-  push:
+  workflow_run:
+    workflows: [Linux]
     branches: [master]
+    types: [completed]
   workflow_dispatch:
 
 permissions:
   contents: read
 
 concurrency:
-  group: windows-${{ github.ref }}
+  group: windows-${{ github.event.workflow_run.id || github.ref }}
   cancel-in-progress: ${{ github.event_name == 'pull_request' }}
 
 jobs:
-  computer:
+  windows:
+    if: >-
+      github.event_name != 'workflow_run' ||
+      (github.event.workflow_run.conclusion == 'success' &&
+       github.event.workflow_run.event == 'push')
     runs-on: windows-latest
-    timeout-minutes: 30
+    timeout-minutes: 75
+    permissions:
+      contents: write
     env:
       RUSTFLAGS: -C target-feature=+crt-static
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
+          ref: ${{ github.event.workflow_run.head_sha || github.sha }}
           persist-credentials: false
       - uses: pnpm/action-setup@73e46992e05b19abd31f2f3c20e0e7370d762115 # v6.1.1
       - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
@@ -29,17 +41,57 @@ jobs:
           node-version: 22
           package-manager-cache: false
       - run: pnpm install --frozen-lockfile
+      - run: pnpm ui
       - run: cargo clippy --locked --all-targets -- -D warnings
       - run: cargo test --locked
-      - name: Build the foreground connector
+      - run: cargo clippy --locked --all-targets --manifest-path windows/Cargo.toml -- -D warnings
+      - run: cargo test --locked --manifest-path windows/Cargo.toml
+      # The program for containers comes from the release of the same commit.
+      - name: Find the release
+        if: github.event_name == 'workflow_run'
+        shell: bash
+        env:
+          GH_TOKEN: ${{ github.token }}
+          RUN: ${{ github.event.workflow_run.run_number }}
         run: |
-          $version = (Get-Content Cargo.toml | Select-String '^version = "([^"]+)"').Matches[0].Groups[1].Value
-          $env:MERGEYARD_BUILD = "$version-$($env:GITHUB_SHA.Substring(0,7))-$([DateTime]::UtcNow.ToString('yyyyMMddHHmmss'))"
-          cargo build --locked --release
+          version=$(awk -F '"' '/^version = /{print $2; exit}' Cargo.toml)
+          tag="v$version-$RUN"
+          mkdir -p target/linux
+          gh release download "$tag" --repo "$GITHUB_REPOSITORY" \
+            --pattern mergeyard-linux-x86_64.tar.gz --dir target/linux
+          tar -xzf target/linux/mergeyard-linux-x86_64.tar.gz -C target/linux
+          echo "TAG=$tag" >>"$GITHUB_ENV"
+          echo "LINUX=$PWD/target/linux/mergeyard-linux-x86_64/mergeyard" >>"$GITHUB_ENV"
+      - name: Build the package
+        shell: pwsh
+        run: |
+          $options = @{ Profile = 'release' }
+          if ($env:TAG) {
+            $options.Linux = $env:LINUX
+            $options.Url = "https://github.com/$env:GITHUB_REPOSITORY/releases/download/$env:TAG/MergeYard-windows-x86_64.zip"
+          }
+          ./packaging/windows.ps1 @options
       - run: node tests/computer-smoke.mjs target/release/mergeyard.exe
+      - run: node tests/windows-install.mjs target/release/windows
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
-          name: mergeyard-computer-windows-x86_64
-          path: target/release/mergeyard.exe
+          name: MergeYard-windows
+          path: |
+            target/release/windows/MergeYard-Setup.exe*
+            target/release/windows/MergeYard-windows-x86_64.zip*
+            target/release/windows/MergeYard.windows.json
           if-no-files-found: error
           retention-days: 14
+      - name: Add to the release
+        if: github.event_name == 'workflow_run'
+        shell: bash
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          cd target/release/windows
+          gh release upload "$TAG" --repo "$GITHUB_REPOSITORY" --clobber \
+            MergeYard-Setup.exe MergeYard-Setup.exe.sha256 \
+            MergeYard-windows-x86_64.zip MergeYard-windows-x86_64.zip.sha256
+          # The manifest comes last. Its package address names this release,
+          # even if a newer Linux release becomes latest in the meantime.
+          gh release upload "$TAG" --repo "$GITHUB_REPOSITORY" --clobber MergeYard.windows.json

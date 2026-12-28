@@ -4,7 +4,6 @@
 mod claude;
 mod codex;
 
-#[cfg(unix)]
 use super::Op;
 use super::{Line, Reply, TIMEOUT, Turn, local, place::Here};
 use serde::{Deserialize, Serialize};
@@ -245,7 +244,6 @@ pub(super) async fn forget(job: &Path, history: Option<PathBuf>) {
 }
 
 /// Lets an agent work on one turn. `agent` is one of the IDs above.
-#[cfg(unix)]
 pub async fn talk(
     job: &super::Job,
     agent: &str,

@@ -1,4 +1,4 @@
-//! The server and its commands are available on macOS and Linux.
+//! The server and its commands.
 use super::computers;
 pub(super) mod access;
 pub(super) use access::{Access, Ticket, issue};
@@ -207,6 +207,7 @@ async fn logout(State(app): State<App>, req: Request) -> Response {
     }
 }
 pub(super) async fn command(args: Vec<std::ffi::OsString>) -> std::io::Result<()> {
+    #[cfg(unix)]
     if args.first().is_some_and(|cmd| cmd == "job") {
         return computers::run_inside().await;
     }
@@ -217,6 +218,19 @@ pub(super) async fn command(args: Vec<std::ffi::OsString>) -> std::io::Result<()
         [cmd, bundle] if cmd == "mac-register" => {
             return update::mac::register(std::path::Path::new(bundle));
         }
+        #[cfg(windows)]
+        [cmd] if cmd == "windows-start" => return update::windows::start(),
+        #[cfg(windows)]
+        [cmd, folder] if cmd == "windows-register" => {
+            return update::windows::register(std::path::Path::new(folder));
+        }
+        // The app pairs its window with what this prints.
+        #[cfg(windows)]
+        [cmd] if cmd == "windows-code" => {
+            print!("{}", platform::read_code("desktop.sock")?);
+            return Ok(());
+        }
+        [cmd] if cmd == "stop" => return platform::stop(),
         [cmd] if cmd == "open" => return service::open(),
         [cmd] if cmd == "pair" => return platform::print_code(),
         [cmd] if cmd == "diagnose" => return maintenance::diagnose(),
@@ -228,7 +242,7 @@ pub(super) async fn command(args: Vec<std::ffi::OsString>) -> std::io::Result<()
         [cmd] if cmd == "serve" => {}
         _ => {
             return Err(std::io::Error::other(
-                "Usage: mergeyard serve | open | pair | connect | allow | diagnose | backup FILE | restore FILE | version",
+                "Usage: mergeyard serve | open | pair | stop | connect | allow | diagnose | backup FILE | restore FILE | version",
             ));
         }
     }
@@ -287,8 +301,10 @@ where
             _ = supervisor::wait_for_drain() => (),
         }
     });
-    let local_work =
-        env::var("MERGEYARD_LOCAL").map_or(cfg!(target_os = "macos") && personal, |v| v == "1");
+    let local_work = env::var("MERGEYARD_LOCAL").map_or(
+        (cfg!(target_os = "macos") || cfg!(windows)) && personal,
+        |v| v == "1",
+    );
     if local_work {
         computers::prepare(&platform::home(), &app.origin, Default::default())?;
     }
@@ -507,6 +523,11 @@ where
         {
             drop(_lock);
             return Err(update::mac::restart());
+        }
+        #[cfg(windows)]
+        {
+            drop(_lock);
+            return update::windows::restart();
         }
         // The lock ends with the process, after everything is on the disk.
         #[cfg(target_os = "linux")]

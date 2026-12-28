@@ -169,12 +169,6 @@ test(
       (await run({ ...open, repo: "org/other" })).reason,
       /did not allow/,
     );
-    if (windows) {
-      assert.match(
-        (await run({ ...open, choice: { way: "container" } })).reason,
-        /cannot run container/,
-      );
-    }
     const pass = { token: "first", key: "renew-key", name: "", email: "" };
     const opened = await run({ ...open, pass });
     assert.equal(opened.reply?.code, 0, JSON.stringify(opened));
@@ -254,36 +248,101 @@ test(
   },
 );
 
+/// Docker that runs Linux containers, or why there is none.
+function linuxDocker() {
+  const done = spawnSync("docker", ["info", "--format", "{{.OSType}}"], {
+    encoding: "utf8",
+  });
+  if (done.status !== 0) return "Docker is not running";
+  if (done.stdout.trim() !== "linux") return "Docker runs no Linux containers";
+  if (!process.env.MERGEYARD_LINUX_PROGRAM)
+    return "Set MERGEYARD_LINUX_PROGRAM to MergeYard for Linux";
+}
+const noDocker = linuxDocker();
+
 test(
-  "a Windows computer refuses to run only containers before it pairs",
-  { skip: !windows, timeout: 30000 },
-  async () => {
+  "a computer runs a job in a container of its own",
+  { skip: noDocker, timeout: 1200000 },
+  async (t) => {
     const dir = mkdtempSync(join(tmpdir(), "MergeYard "));
-    let paired = false;
-    const server = createServer((req, res) => {
-      paired = true;
-      res.writeHead(404).end();
-    });
-    server.listen(0, "127.0.0.1");
-    await once(server, "listening");
-    const address = `http://127.0.0.1:${server.address().port}`;
+    const repo = "org/test";
     const env = {
       ...process.env,
+      MERGEYARD_WORK: join(dir, "work"),
       MERGEYARD_CONNECTION: join(dir, "connection.json"),
     };
-    const args = ["connect", "--only-containers", address, "code", "org/test"];
-    // The server must stay able to answer while the connector runs.
-    const connector = spawn(program, args, {
-      env,
-      stdio: ["ignore", "ignore", "pipe"],
+    const server = createServer((req, res) => {
+      res.setHeader("Content-Type", "application/json");
+      if (req.url === "/computers/pair")
+        return res.end(JSON.stringify({ token: "test-token" }));
+      res.writeHead(404).end();
     });
-    let stderr = "";
-    connector.stderr.on("data", (data) => (stderr += data));
-    const [status] = await once(connector, "exit");
-    server.close();
-    rmSync(dir, { recursive: true, force: true });
-    assert.equal(status, 1);
-    assert.match(stderr, /cannot run container jobs/);
-    assert.equal(paired, false);
+    const peers = new WebSocketServer({ server, path: "/computers/link" });
+    server.listen(0, "127.0.0.1");
+    await once(server, "listening");
+    const connected = once(peers, "connection", {
+      signal: AbortSignal.timeout(15000),
+    });
+    const address = `http://127.0.0.1:${server.address().port}`;
+    const child = spawn(program, ["connect", address, "test-code", repo], {
+      env,
+      stdio: ["ignore", "ignore", "inherit"],
+    });
+    t.after(async () => {
+      if (child.exitCode === null && child.signalCode === null) {
+        const exited = once(child, "exit");
+        child.kill();
+        await exited;
+      }
+      for (const socket of peers.clients) socket.terminate();
+      peers.close();
+      server.close();
+      rmSync(dir, { recursive: true, force: true, maxRetries: 10 });
+    });
+    const [link] = await connected;
+    let call = 0;
+    const key = "box-1";
+    const run = (op, seconds) =>
+      new Promise((resolve, reject) => {
+        const lines = [];
+        const number = ++call;
+        const timer = setTimeout(
+          () => reject(new Error(`No answer to ${op.op}: ${lines.slice(-5)}`)),
+          seconds * 1000,
+        );
+        function receive(data) {
+          const { line, done, failed } = JSON.parse(data);
+          if (line) return lines.push(line.text);
+          clearTimeout(timer);
+          link.off("message", receive);
+          resolve({ lines, reply: done?.reply, reason: failed?.reason });
+        }
+        link.on("message", receive);
+        link.send(
+          JSON.stringify({ start: { call: number, op: { key, ...op } } }),
+        );
+      });
+    const choice = { way: "container", settings: {} };
+    // The first job builds the image, which takes minutes.
+    const opened = await run({ op: "open", repo, commit: "", choice }, 1100);
+    assert.equal(opened.reply?.code, 0, JSON.stringify(opened));
+    const inside = await run(
+      {
+        op: "shell",
+        script: "uname -s; id -un; test ! -e /c && echo apart",
+        seconds: 30,
+      },
+      60,
+    );
+    assert.equal(inside.reply?.code, 0, JSON.stringify(inside));
+    assert.deepEqual(inside.lines, ["Linux", "mergeyard", "apart"]);
+    assert.equal((await run({ op: "close" }, 120)).reply?.code, 0);
+    // The container goes away in the background.
+    const names = () =>
+      execFileSync("docker", ["ps", "-a", "--format", "{{.Names}}"], {
+        encoding: "utf8",
+      });
+    for (let i = 0; i < 100 && names().includes(key); i++) await delay(200);
+    assert.doesNotMatch(names(), new RegExp(key));
   },
 );

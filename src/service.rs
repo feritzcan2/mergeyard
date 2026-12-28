@@ -1,18 +1,13 @@
 //! The systemd user services of a Linux installation, and how a person at that
 //! computer opens MergeYard. `packaging/install-linux.sh` sets the services up.
+//! On Windows the app in the notification area keeps the server running.
 use crate::platform;
-use std::{
-    env,
-    io::{self, Read},
-    os::unix::net::UnixStream,
-    path::{Path, PathBuf},
-    process::Command,
-    time::Duration,
-};
+use std::{env, io, path::PathBuf, process::Command, time::Duration};
 
 pub const SERVER: &str = "mergeyard.service";
 pub const COMPUTER: &str = "mergeyard-connect.service";
 
+#[cfg(unix)]
 pub fn installed(unit: &str) -> bool {
     cfg!(target_os = "linux")
         && env::var_os("HOME").is_some_and(|home| {
@@ -22,6 +17,18 @@ pub fn installed(unit: &str) -> bool {
                 .is_file()
         })
 }
+/// The Windows app keeps a connection of this computer in the background. It
+/// says in the data folder where it is installed.
+#[cfg(windows)]
+pub fn installed(unit: &str) -> bool {
+    unit == COMPUTER && app().is_some()
+}
+#[cfg(windows)]
+fn app() -> Option<PathBuf> {
+    let folder = std::fs::read_to_string(platform::home().join("app")).ok()?;
+    Some(PathBuf::from(folder.trim()).join("mergeyard-app.exe")).filter(|app| app.is_file())
+}
+#[cfg(unix)]
 fn systemctl(args: &[&str]) -> bool {
     let mut command = Command::new("systemctl");
     // A shell from `su` or `sudo` does not know where the user's services are.
@@ -35,6 +42,7 @@ fn systemctl(args: &[&str]) -> bool {
         .status()
         .is_ok_and(|status| status.success())
 }
+
 /// The process that systemd watches for this service.
 pub fn main_process(unit: &str) -> Option<u32> {
     let out = Command::new("systemctl")
@@ -49,8 +57,25 @@ pub fn unit(unit: &str) -> Option<Vec<u8>> {
     std::fs::read(home.join(".config/systemd/user").join(unit)).ok()
 }
 /// Starts it now and with every start of the computer or sign-in of its user.
+#[cfg(unix)]
 pub fn enable(unit: &str) -> bool {
     systemctl(&["enable", "--now", unit])
+}
+/// The app starts the connection when this file is there, now if it runs and
+/// otherwise once it starts.
+#[cfg(windows)]
+pub fn enable(unit: &str) -> bool {
+    use std::os::windows::process::CommandExt;
+    let Some(app) = app().filter(|_| unit == COMPUTER) else {
+        return false;
+    };
+    // A second app only hands this over to the first one and ends.
+    std::fs::write(platform::home().join("connect"), "1").is_ok()
+        && Command::new(app)
+            .arg("--background")
+            .creation_flags(0x0000_0008)
+            .spawn()
+            .is_ok()
 }
 
 /// `mergeyard open`: starts the server if needed and opens it in the browser,
@@ -58,6 +83,7 @@ pub fn enable(unit: &str) -> bool {
 pub fn open() -> io::Result<()> {
     let result = visit();
     // The applications menu has no terminal that could show it.
+    #[cfg(unix)]
     if let Err(problem) = &result {
         let _ = Command::new("notify-send")
             .args(["--app-name=MergeYard", "MergeYard did not open"])
@@ -67,19 +93,24 @@ pub fn open() -> io::Result<()> {
     result
 }
 fn visit() -> io::Result<()> {
-    let desktop = platform::home().join("desktop.sock");
-    if UnixStream::connect(&desktop).is_err() {
-        if UnixStream::connect(platform::home().join("control.sock")).is_ok() {
+    if platform::read_code("desktop.sock").is_err() {
+        if platform::read_code("control.sock").is_ok() {
             return Err(io::Error::other(
                 "This server has an address of its own. Open that address and sign in with a code from “mergeyard pair”.",
             ));
         }
-        if !installed(SERVER) || !systemctl(&["start", SERVER]) {
+        #[cfg(windows)]
+        let started = crate::update::windows::start().is_ok();
+        #[cfg(unix)]
+        let started = installed(SERVER) && systemctl(&["start", SERVER]);
+        if !started {
             return Err(io::Error::other("The MergeYard service is not running."));
         }
     }
-    let address = ticket(&desktop)?;
-    let openers: [&[&str]; 2] = if cfg!(target_os = "macos") {
+    let address = ticket()?;
+    let openers: [&[&str]; 2] = if cfg!(windows) {
+        [&["rundll32", "url.dll,FileProtocolHandler"], &[]]
+    } else if cfg!(target_os = "macos") {
         [&["/usr/bin/open"], &[]]
     } else {
         [&["xdg-open"], &["gio", "open"]]
@@ -98,12 +129,9 @@ fn visit() -> io::Result<()> {
 /// The address with a code that works once, for two minutes and only for a
 /// browser of this user (`Ticket::accepts`), because other users of a computer
 /// can read the arguments of a program.
-fn ticket(socket: &Path) -> io::Result<String> {
+fn ticket() -> io::Result<String> {
     for _ in 0..100 {
-        if let Ok(stream) = UnixStream::connect(socket) {
-            stream.set_read_timeout(Some(Duration::from_secs(2)))?;
-            let mut line = String::new();
-            stream.take(512).read_to_string(&mut line)?;
+        if let Ok(line) = platform::read_code("desktop.sock") {
             let mut words = line.split(' ');
             if let (Some(origin), Some(code)) = (words.next(), words.next()) {
                 return Ok(format!("{origin}/#sign-in={code}"));
@@ -111,9 +139,11 @@ fn ticket(socket: &Path) -> io::Result<String> {
         }
         std::thread::sleep(Duration::from_millis(100));
     }
-    Err(io::Error::other(
-        "The MergeYard service did not start. See “journalctl --user -u mergeyard”.",
-    ))
+    Err(io::Error::other(if cfg!(windows) {
+        "MergeYard did not start. See server.log in its data folder."
+    } else {
+        "The MergeYard service did not start. See “journalctl --user -u mergeyard”."
+    }))
 }
 
 /// Whether the other end of a connection on this computer belongs to the user

@@ -4,7 +4,6 @@ use super::{
     Event, Op, Order,
     place::{self, Limits},
 };
-#[cfg(unix)]
 use crate::service;
 use futures_util::{FutureExt, SinkExt, StreamExt};
 use serde::{Deserialize, Serialize};
@@ -53,12 +52,18 @@ fn lock() -> io::Result<fs::File> {
     }
     let lock = fs::File::create(path.with_extension("lock"))?;
     lock.try_lock().map_err(|_| {
-        #[cfg(unix)]
         if service::installed(service::COMPUTER) {
-            return io::Error::other(concat!(
-                "This computer is already connected. To connect it to another server, ",
-                "first run “systemctl --user stop mergeyard-connect”."
-            ));
+            return io::Error::other(if cfg!(windows) {
+                concat!(
+                    "This computer is already connected. To connect it to another server, ",
+                    "first choose Disconnect in the MergeYard menu in the notification area."
+                )
+            } else {
+                concat!(
+                    "This computer is already connected. To connect it to another server, ",
+                    "first run “systemctl --user stop mergeyard-connect”."
+                )
+            });
         }
         io::Error::other("This computer is already connected in another window.")
     })?;
@@ -115,12 +120,6 @@ pub async fn connect(args: &[String]) -> io::Result<()> {
         docker: has("--allow-docker"),
     };
     // Before pairing, which uses up the code.
-    #[cfg(windows)]
-    if limits.only_containers {
-        return Err(io::Error::other(
-            "This Windows build cannot run container jobs. Connect without --only-containers, or use a Linux computer or a Mac.",
-        ));
-    }
     let known = ["--only-containers", "--allow-docker"];
     let usable = options.iter().all(|o| known.contains(&o.as_str()))
         && (options.is_empty() || (limits.only_containers && !args.is_empty()));
@@ -154,14 +153,17 @@ pub async fn connect(args: &[String]) -> io::Result<()> {
         }
     );
     // The service knows only the usual place of the connection.
-    #[cfg(unix)]
     let usual = env::var_os("MERGEYARD_CONNECTION").is_none();
-    #[cfg(unix)]
     if !args.is_empty() && usual && service::installed(service::COMPUTER) {
         drop(_lock);
         if service::enable(service::COMPUTER) {
             println!(
-                "MergeYard now works in the background, also after a restart.\nStatus: systemctl --user status mergeyard-connect\nDisconnect: systemctl --user disable --now mergeyard-connect"
+                "{}",
+                if cfg!(windows) {
+                    "MergeYard now works in the background, also after a restart.\nDisconnect: choose Disconnect in the MergeYard menu in the notification area."
+                } else {
+                    "MergeYard now works in the background, also after a restart.\nStatus: systemctl --user status mergeyard-connect\nDisconnect: systemctl --user disable --now mergeyard-connect"
+                }
             );
             return Ok(());
         }
@@ -198,6 +200,9 @@ pub async fn connect(args: &[String]) -> io::Result<()> {
                 wait = 30;
             }
             Err(Stop::Lost) => wait = (wait * 2).min(30),
+        }
+        if replaced() {
+            std::process::exit(RESTART);
         }
         eprintln!("Disconnected. Trying again in {wait} s.");
         tokio::time::sleep(Duration::from_secs(wait)).await;
@@ -304,8 +309,15 @@ async fn session(connection: &Connection, jobs: &mut tokio::task::JoinSet<()>) -
     let (events, mut queue) = mpsc::unbounded_channel::<Event>();
     let mut calls = HashMap::<u64, AbortHandle>::new();
     let mut heard = Instant::now();
+    let mut look = tokio::time::interval(Duration::from_secs(10));
     loop {
         tokio::select! {
+            _ = look.tick() => {
+                if calls.is_empty() && place::idle() && replaced() {
+                    println!("A new version of MergeYard is installed. Starting it.");
+                    std::process::exit(RESTART);
+                }
+            }
             message = timeout_at(heard + silence, inbox.next()) => {
                 let Ok(Some(Ok(message))) = message else { return Ok(()) };
                 heard = Instant::now();
@@ -352,6 +364,22 @@ async fn session(connection: &Connection, jobs: &mut tokio::task::JoinSet<()>) -
             Some(_) = jobs.join_next(), if !jobs.is_empty() => {}
         }
     }
+}
+/// Tells the app that started this program to start the new one.
+const RESTART: i32 = 75;
+/// Whether the app has installed another program in place of this one. It
+/// names the file that says which program it starts.
+fn replaced() -> bool {
+    let Some(link) = env::var_os("MERGEYARD_RESTART_WHEN") else {
+        return false;
+    };
+    #[cfg(unix)]
+    let named = fs::read_link(link);
+    #[cfg(windows)]
+    let named = fs::read_to_string(link).map(PathBuf::from);
+    let named = named.and_then(fs::canonicalize);
+    let current = env::current_exe().and_then(fs::canonicalize);
+    matches!((named, current), (Ok(named), Ok(current)) if named != current)
 }
 async fn work(call: u64, op: Op, events: mpsc::UnboundedSender<Event>) {
     // Every job starts with its source, so this one place covers all of them.

@@ -20,7 +20,6 @@ pub(super) struct Here {
     /// How a job reaches the server.
     pub server: String,
     /// Tells apart what belongs to this program where all share one space.
-    #[cfg(unix)]
     pub name: String,
     pub limits: Limits,
 }
@@ -70,7 +69,6 @@ pub fn prepare(owner: &Path, server: &str, limits: Limits) -> io::Result<()> {
             kept: None,
             base,
             server: server.into(),
-            #[cfg(unix)]
             name,
             limits,
         }
@@ -89,6 +87,12 @@ pub fn prepare(owner: &Path, server: &str, limits: Limits) -> io::Result<()> {
         std::process::exit(143);
     });
     Ok(())
+}
+
+/// Whether no job has a folder here.
+pub fn idle() -> bool {
+    HERE.get()
+        .is_none_or(|here| fs::read_dir(&here.jobs).map_or(true, |mut jobs| jobs.next().is_none()))
 }
 
 /// Removes what is left of the jobs of a connection that has ended.
@@ -130,7 +134,6 @@ pub async fn clear() -> Option<tokio::task::JoinHandle<()>> {
 /// The same for the program inside a container. The containers of a project
 /// share this folder, so each one holds a lock while it works. What is left of
 /// those that have ended is removed in the background.
-#[cfg(unix)]
 pub(super) fn inside(server: &str) -> io::Result<&'static Here> {
     let base = base();
     let work = base.join("work");

@@ -5,51 +5,35 @@ pub mod access;
 pub mod agents;
 mod client;
 mod clone;
-#[cfg(unix)]
 mod container;
-#[cfg(windows)]
-#[path = "computers/container/unavailable.rs"]
-mod container;
-#[cfg(unix)]
 mod coordination;
-#[cfg(unix)]
 pub use coordination::*;
 mod description;
 #[cfg_attr(unix, path = "computers/group/unix.rs")]
 #[cfg_attr(windows, path = "computers/group/windows.rs")]
 mod group;
-#[cfg(unix)]
+// Only the Linux program in a container runs jobs this way.
+#[cfg_attr(not(unix), allow(dead_code))]
 mod inside;
 mod local;
-#[cfg(unix)]
 mod look;
 mod place;
-#[cfg(unix)]
 mod server;
-#[cfg(unix)]
 pub mod sign_in;
 #[cfg_attr(unix, path = "computers/system/unix.rs")]
 #[cfg_attr(windows, path = "computers/system/windows.rs")]
-mod system;
-#[cfg(unix)]
+pub(crate) mod system;
 pub mod tools;
-#[cfg(unix)]
 pub mod ways;
 pub use access::Pass;
-#[cfg(unix)]
 pub use client::http;
 pub use client::{allow, connect};
-#[cfg(windows)]
-use description as ways;
 #[cfg(unix)]
 pub use inside::run as run_inside;
-#[cfg(unix)]
 pub use place::prepare;
 use serde::{Deserialize, Serialize};
-#[cfg(unix)]
 pub use server::{assign, change, invite, link, pair};
 use std::time::Duration;
-#[cfg(unix)]
 pub use tools::Tools;
 
 /// The exit status of an operation that this computer cannot do.
