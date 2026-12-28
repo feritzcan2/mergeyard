@@ -1,0 +1,415 @@
+//! A schedule and a labeled issue both start work without a pull request.
+//! Watching and accepting the work happen together. Pinning the branch can wait.
+mod issues;
+mod schedule;
+
+use super::Flow;
+use crate::{changes::Problem, store::Store};
+use rusqlite::{Connection, OptionalExtension, Result, Transaction, params};
+use serde::{Deserialize, Serialize};
+use serde_json::{Value, json};
+use std::collections::HashSet;
+
+pub(crate) use issues::poll;
+pub(crate) use schedule::clock;
+
+pub(crate) const TABLES: &str = "
+    CREATE TABLE IF NOT EXISTS trigger_watch(
+        repo TEXT REFERENCES projects, id TEXT NOT NULL, config TEXT NOT NULL,
+        due INTEGER, baseline TEXT, PRIMARY KEY(repo,id));
+    CREATE TABLE IF NOT EXISTS request_sources(
+        request INTEGER PRIMARY KEY REFERENCES requests, repo TEXT NOT NULL REFERENCES projects,
+        trigger_id TEXT NOT NULL, kind TEXT NOT NULL, occurrence TEXT NOT NULL,
+        snapshot TEXT NOT NULL, UNIQUE(repo,kind,occurrence));
+    CREATE INDEX IF NOT EXISTS trigger_requests ON request_sources(repo,trigger_id,kind);";
+
+#[derive(Clone, Debug, Deserialize, Serialize, PartialEq)]
+#[serde(tag = "on", rename_all = "lowercase", deny_unknown_fields)]
+pub(crate) enum Trigger {
+    Schedule {
+        id: String,
+        entry: String,
+        time: String,
+        #[serde(default, skip_serializing_if = "Vec::is_empty")]
+        days: Vec<String>,
+        zone: String,
+    },
+    Issue {
+        id: String,
+        entry: String,
+        label: String,
+    },
+}
+
+impl Trigger {
+    pub(crate) fn id(&self) -> &str {
+        match self {
+            Self::Schedule { id, .. } | Self::Issue { id, .. } => id,
+        }
+    }
+    pub(crate) fn entry(&self) -> &str {
+        match self {
+            Self::Schedule { entry, .. } | Self::Issue { entry, .. } => entry,
+        }
+    }
+    fn same_watch(&self, other: &Self) -> bool {
+        match (self, other) {
+            (Self::Issue { label: a, .. }, Self::Issue { label: b, .. }) => {
+                a.to_lowercase() == b.to_lowercase()
+            }
+            (Self::Schedule { .. }, Self::Schedule { .. }) => {
+                schedule::timing(self) == schedule::timing(other)
+            }
+            _ => false,
+        }
+    }
+
+    pub(crate) fn kind(&self) -> &'static str {
+        match self {
+            Self::Schedule { .. } => "schedule",
+            Self::Issue { .. } => "issue",
+        }
+    }
+}
+
+impl Flow {
+    pub(super) fn validate_triggers(&self) -> std::result::Result<(), Problem> {
+        let mut ids = HashSet::new();
+        let mut labels = HashSet::new();
+        let mut times = HashSet::new();
+        for t in &self.triggers {
+            if !super::valid_id(t.id()) || !ids.insert(t.id()) {
+                return Err(Problem::invalid(
+                    "Give each schedule and issue trigger a unique ID.",
+                ));
+            }
+            match t {
+                Trigger::Issue { label, .. } => {
+                    if label.is_empty()
+                        || label.trim() != label
+                        || label.chars().any(char::is_control)
+                        || !labels.insert(label.to_lowercase())
+                    {
+                        return Err(Problem::invalid(
+                            "Choose one distinct label for each issue trigger.",
+                        ));
+                    }
+                }
+                Trigger::Schedule { .. } => {
+                    let Some(timing) = schedule::timing(t) else {
+                        return Err(Problem::invalid(
+                            "Choose a time in HH:MM, weekdays from mon to sun and an IANA time zone.",
+                        ));
+                    };
+                    if !times.insert(timing) {
+                        return Err(Problem::invalid("This schedule already starts work."));
+                    }
+                }
+            }
+            self.validate_path(t.entry(), false)?;
+        }
+        Ok(())
+    }
+}
+
+fn decode(s: &str) -> Result<Trigger> {
+    serde_json::from_str(s).map_err(|_| rusqlite::Error::InvalidQuery)
+}
+
+/// Keep watches across unrelated edits. A request still waiting to start
+/// cannot be handed to a replacement trigger, even one with the same ID.
+pub(super) fn sync(tx: &Transaction<'_>, repo: &str, triggers: &[Trigger]) -> Result<()> {
+    let old = tx
+        .prepare("SELECT config FROM trigger_watch WHERE repo=?")?
+        .query_map([repo], |r| decode(&r.get::<_, String>(0)?))?
+        .collect::<Result<Vec<_>>>()?;
+    for previous in &old {
+        let next = triggers.iter().find(|t| t.id() == previous.id());
+        if next == Some(previous) {
+            continue;
+        }
+        let key = params![repo, previous.id()];
+        tx.execute(
+            "DELETE FROM problems WHERE repo=?1 AND code IN (
+                SELECT 'trigger-start-'||request FROM request_sources WHERE repo=?1 AND trigger_id=?2)",
+            key,
+        )?;
+        tx.execute(
+            "UPDATE request_work SET state='Ended' WHERE state IN ('Pending','Blocked')
+             AND request IN (SELECT request FROM request_sources WHERE repo=? AND trigger_id=?)",
+            key,
+        )?;
+        if let Some(t) = next
+            && previous.same_watch(t)
+        {
+            tx.execute(
+                "UPDATE trigger_watch SET config=? WHERE repo=? AND id=?",
+                params![json!(t).to_string(), repo, t.id()],
+            )?;
+        } else {
+            tx.execute("DELETE FROM trigger_watch WHERE repo=? AND id=?", key)?;
+        }
+    }
+    if !triggers.iter().any(|t| matches!(t, Trigger::Issue { .. })) {
+        tx.execute(
+            "DELETE FROM problems WHERE repo=? AND code='issues'",
+            [repo],
+        )?;
+    }
+    let now = jiff::Timestamp::now().as_second();
+    for t in triggers {
+        let due = match t {
+            Trigger::Schedule { .. } => Some(schedule::slots(t, now)?.1),
+            Trigger::Issue { .. } => None,
+        };
+        tx.execute(
+            "INSERT OR IGNORE INTO trigger_watch(repo,id,config,due) VALUES(?,?,?,?)",
+            params![repo, t.id(), json!(t).to_string(), due],
+        )?;
+    }
+    Ok(())
+}
+
+/// The transaction owns the writer. Check before allocating an ID so a
+/// repeated page or a second matching label leaves no orphan request.
+fn enqueue(
+    tx: &Transaction<'_>,
+    repo: &str,
+    t: &Trigger,
+    occurrence: &str,
+    snapshot: &Value,
+) -> Result<Option<i64>> {
+    if tx.execute(
+        "INSERT INTO requests(repo,author) SELECT ?1,?2 WHERE NOT EXISTS(
+        SELECT 1 FROM request_sources WHERE repo=?1 AND kind=?3 AND occurrence=?4)",
+        params![
+            repo,
+            snapshot["author"].as_str().unwrap_or_default(),
+            t.kind(),
+            occurrence
+        ],
+    )? == 0
+    {
+        return Ok(None);
+    }
+    let id = tx.last_insert_rowid();
+    tx.execute("INSERT INTO request_sources(request,repo,trigger_id,kind,occurrence,snapshot) VALUES(?,?,?,?,?,?)",
+        params![id,repo,t.id(),t.kind(),occurrence,snapshot.to_string()])?;
+    // Only Slack uses the answer to select a route.
+    tx.execute(
+        "INSERT INTO request_work(request,answer,state) VALUES(?,1,'Pending')",
+        [id],
+    )?;
+    Ok(Some(id))
+}
+
+pub(crate) fn is_slack(db: &Connection, id: i64) -> Result<bool> {
+    db.query_row(
+        "SELECT NOT EXISTS(SELECT 1 FROM request_sources WHERE request=?)",
+        [id],
+        |r| r.get(0),
+    )
+}
+
+pub(crate) fn source(db: &Connection, id: i64) -> Result<Option<Value>> {
+    db.query_row(
+        "SELECT snapshot FROM request_sources WHERE request=?",
+        [id],
+        |r| {
+            serde_json::from_str(&r.get::<_, String>(0)?).map_err(|_| rusqlite::Error::InvalidQuery)
+        },
+    )
+    .optional()
+}
+
+pub(super) use issues::still_matches;
+
+/// The original work can have finished days ago. A later schedule still
+/// waits for its PR, even if somebody has marked the draft ready for review.
+pub(super) async fn open_pull(
+    db: &Store,
+    repo: &str,
+    id: &str,
+) -> std::result::Result<Option<i64>, &'static str> {
+    let opened = db
+        .read(|conn| {
+            conn.prepare(
+                "SELECT DISTINCT p.remote FROM request_sources s
+            JOIN published p ON p.repo=s.repo AND p.number=-s.request
+            WHERE s.repo=? AND s.trigger_id=? AND s.kind='schedule'
+            AND p.remote IS NOT NULL AND p.target IS NOT NULL",
+            )?
+            .query_map(params![repo, id], |r| r.get::<_, i64>(0))?
+            .collect::<Result<HashSet<_>>>()
+        })
+        .map_err(|_| "Cannot read earlier scheduled work.")?;
+    if opened.is_empty() {
+        return Ok(None);
+    }
+    let deadline = tokio::time::Instant::now() + crate::publication::operation_timeout();
+    let error = "Cannot check earlier pull requests. Check GitHub access and try again.";
+    let pulls =
+        crate::publication::pages(&crate::publication::github_client(), repo, None, deadline)
+            .await
+            .ok_or(error)?;
+    for pull in pulls {
+        let n = pull["number"].as_i64().ok_or(error)?;
+        if opened.contains(&n) && pull["state"] != "closed" {
+            return Ok(Some(n));
+        }
+    }
+    Ok(None)
+}
+
+/// A failed start has no run to resume. Keep the same occurrence and snapshot.
+pub(crate) async fn retry(
+    axum::extract::State(app): axum::extract::State<crate::App>,
+    axum::extract::Path(id): axum::extract::Path<i64>,
+) -> axum::http::StatusCode {
+    use axum::http::StatusCode;
+    let save = || -> Result<bool> {
+        let mut db = app.db.0.lock().unwrap();
+        let tx = db.transaction()?;
+        let changed = tx.execute(
+            "UPDATE request_work SET state='Pending' WHERE request=? AND state='Blocked'
+             AND request IN (SELECT request FROM request_sources JOIN policies USING(repo) WHERE enabled)",
+            [id],
+        )?;
+        if changed == 0 {
+            return Ok(false);
+        }
+        tx.execute(
+            "DELETE FROM problems WHERE code=?",
+            [format!("trigger-start-{id}")],
+        )?;
+        tx.commit()?;
+        Ok(true)
+    };
+    match save() {
+        Ok(true) => StatusCode::NO_CONTENT,
+        Ok(false) => StatusCode::CONFLICT,
+        Err(_) => StatusCode::INTERNAL_SERVER_ERROR,
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn old_workflows_keep_their_bytes() {
+        let saved = r#"{"merged":{"branch":"main","entry":"a"},"entry":"a","steps":[{"id":"a","name":"Check","type":"approval","instructions":"Ready?","publish":false,"exclusive":false,"yes":null,"no":null}]}"#;
+        let flow: Flow = serde_json::from_str(saved).unwrap();
+        assert!(flow.triggers.is_empty());
+        assert_eq!(serde_json::to_string(&flow).unwrap(), saved);
+    }
+
+    #[test]
+    fn only_a_valid_trigger_can_reach_an_ordinary_path() {
+        let schedule = json!({"on":"schedule","id":"night","entry":"a","time":"02:00","days":["mon"],"zone":"UTC"});
+        let issue = json!({"on":"issue","id":"ready","entry":"a","label":"ready-for-dev"});
+        let workflow = |t: &Value| {
+            serde_json::from_value::<Flow>(json!({"entry":"","triggers":[t],"steps":[
+            {"id":"a","name":"Check","type":"read","actor":"a","yes":"b","no":"c","publish":true},
+            {"id":"b","name":"Implement","type":"write","actor":"a","instructions":"Fix it"},
+            {"id":"c","name":"Plan","type":"write","actor":"a","instructions":"Document it"}
+        ]})).unwrap()
+        };
+        for t in [&schedule, &issue] {
+            let mut f = workflow(t);
+            assert!(f.valid());
+            assert!(!f.serves_pulls("a") && !f.serves_requests("a"));
+            f.steps[1].push = true;
+            assert!(!f.valid());
+            f.steps[1].push = false;
+            f.steps[1].start = "dev".into();
+            assert!(!f.valid());
+            f.steps[1] = serde_json::from_value(
+                json!({"id":"b","name":"Tell","type":"notify","instructions":"Hi"}),
+            )
+            .unwrap();
+            assert!(!f.valid());
+            let mut unknown = t.clone();
+            unknown["extra"] = json!(true);
+            assert!(serde_json::from_value::<Trigger>(unknown).is_err());
+        }
+        let mut both = workflow(&issue);
+        both.triggers.push(workflow(&schedule).triggers.remove(0));
+        assert!(both.valid());
+        both.triggers[1] = serde_json::from_value(
+            json!({"id":"ready","on":"schedule","entry":"a","time":"02:00","zone":"UTC"}),
+        )
+        .unwrap();
+        assert!(!both.valid());
+        for (t, key, value) in [
+            (&issue, "label", json!("")),
+            (&issue, "entry", json!("missing")),
+            (&schedule, "time", json!("2:00")),
+            (&schedule, "time", json!("24:00")),
+            (&schedule, "zone", json!("Mars/Here")),
+            (&schedule, "days", json!(["mon", "mon"])),
+            (&schedule, "days", json!(["mo"])),
+        ] {
+            let mut invalid = t.clone();
+            invalid[key] = value;
+            assert!(!workflow(&invalid).valid());
+        }
+    }
+
+    #[test]
+    fn each_occurrence_has_one_queue_row_and_retired_work_never_comes_back() {
+        let db = Store::init(Connection::open_in_memory().unwrap()).unwrap();
+        let mut conn = db.0.lock().unwrap();
+        let tx = conn.transaction().unwrap();
+        let config = json!({"on":"issue","id":"ready","entry":"a","label":"go"});
+        let t: Trigger = serde_json::from_value(config.clone()).unwrap();
+        let flow = json!({"entry":"","triggers":[config],"steps":[{"id":"a","name":"Review","type":"approval","instructions":"Ready?"}]});
+        tx.execute("INSERT INTO projects VALUES('org/a')", [])
+            .unwrap();
+        tx.execute(
+            "INSERT INTO workflows VALUES('org/a',1,?)",
+            [flow.to_string()],
+        )
+        .unwrap();
+        let policy = |watch| {
+            Store::policy_in(
+                &tx,
+                &crate::publication::Policy {
+                    repo: "org/a".into(),
+                    watch,
+                },
+            )
+            .unwrap_or_else(|e| panic!("{e}"))
+        };
+        policy(true);
+        let add = |n: &str| {
+            enqueue(
+                &tx,
+                "org/a",
+                &t,
+                n,
+                &json!({"kind":"issue","triggerId":"ready"}),
+            )
+            .unwrap()
+        };
+        assert_eq!(add("1"), Some(1));
+        assert_eq!(add("1"), None);
+        sync(&tx, "org/a", &[]).unwrap();
+        sync(&tx, "org/a", std::slice::from_ref(&t)).unwrap();
+        assert_eq!(add("2"), Some(2));
+        policy(false);
+        policy(true);
+        assert_eq!(
+            tx.query_row("SELECT group_concat(state) FROM request_work", [], |r| {
+                r.get::<_, String>(0)
+            })
+            .unwrap(),
+            "Ended,Ended"
+        );
+        assert_eq!(
+            tx.query_row("SELECT count(*) FROM requests", [], |r| r.get::<_, i64>(0))
+                .unwrap(),
+            2
+        );
+    }
+}
