@@ -1,0 +1,60 @@
+name: Mac
+
+# Adds the Mac app to the release that the Linux workflow has published. It is
+# apart from it, so that Linux servers get their release while the Mac is off.
+on:
+  workflow_run:
+    workflows: [Linux]
+    branches: [master]
+    types: [completed]
+  # Builds the app without a release, to try it.
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: mac-${{ github.event.workflow_run.id || github.run_id }}
+
+jobs:
+  build:
+    if: >-
+      github.event_name == 'workflow_dispatch' ||
+      (github.event.workflow_run.conclusion == 'success' &&
+       github.event.workflow_run.event == 'push')
+    runs-on: [self-hosted, macOS, ARM64, mergeyard-mac]
+    timeout-minutes: 60
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          ref: ${{ github.event.workflow_run.head_sha || github.sha }}
+          persist-credentials: false
+      - uses: pnpm/action-setup@73e46992e05b19abd31f2f3c20e0e7370d762115 # v6.1.1
+      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
+        with:
+          node-version: 22
+          package-manager-cache: false
+      - run: pnpm install --frozen-lockfile
+      - run: bash packaging/dmg.sh
+      - run: cd target/release && shasum -a 256 MergeYard.dmg >MergeYard.dmg.sha256
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: MergeYard-mac
+          path: |
+            target/release/MergeYard.dmg
+            target/release/MergeYard.dmg.sha256
+          if-no-files-found: error
+          retention-days: 14
+      - if: github.event_name == 'workflow_run'
+        env:
+          GH_TOKEN: ${{ github.token }}
+          RUN: ${{ github.event.workflow_run.run_number }}
+        run: |
+          version=$(awk -F '"' '/^version = /{print $2; exit}' Cargo.toml)
+          gh release upload "v$version-$RUN" --repo "$GITHUB_REPOSITORY" --clobber \
+            target/release/MergeYard.dmg target/release/MergeYard.dmg.sha256
+      # A build takes gigabytes of a disk that belongs to somebody.
+      - if: always()
+        run: rm -rf target

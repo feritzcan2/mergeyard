@@ -58,6 +58,8 @@ Packages are written to `target/release`, or to `release` in `CARGO_TARGET_DIR`.
 
 The workflow runs on a self-hosted runner with the label `mergeyard-linux`. The runner needs Rust stable with `rustfmt` and `clippy`, a C compiler, Zig, `cargo-zigbuild`, `gh` and `sqlite3`. The repository is public, so pull requests from outside have to wait for approval before they run there.
 
+`.github/workflows/mac.yml` then adds `MergeYard.dmg` to that release. It runs on an Apple Silicon Mac with the label `mergeyard-mac`, which needs the Xcode tools, Rust stable with the target `aarch64-unknown-linux-gnu`, Zig, `cargo-zigbuild` and `gh`. While that Mac is off, the release stays without the app, and GitHub waits up to a day for it. **Run workflow** builds the app without a release. GitHub takes this workflow from the default branch.
+
 ## How the Mac app updates
 
 Each build of the Mac app keeps its engine under `~/Library/Application Support/MergeYard/runtime`, so an older build can continue with its files while jobs finish. The Linux installer does the same under `~/.local/lib/mergeyard`.

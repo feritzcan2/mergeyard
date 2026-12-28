@@ -18,6 +18,8 @@ hdiutil attach -nobrowse -readonly -mountpoint "$mount" "$stage/MergeYard.dmg"
 trap 'hdiutil detach "$mount"' EXIT
 codesign --verify --deep --strict "$mount/MergeYard.app"
 test -L "$mount/Applications"
+# Without it the app cannot run jobs in containers.
+test -x "$mount/MergeYard.app/Contents/Resources/mergeyard-linux-aarch64"
 hdiutil detach "$mount"
 trap - EXIT
 rmdir "$mount"
