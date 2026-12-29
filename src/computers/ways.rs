@@ -57,14 +57,25 @@ impl Setup {
         }
         setup
     }
-    /// The same way without what this project set. None if it set nothing.
-    pub fn plain(&self) -> Option<Self> {
-        let set = self.choice.as_ref().is_some_and(|c| !c.settings.is_empty());
-        (set || !self.values.is_empty()).then(|| Self {
-            choice: self.choice.as_ref().map(|choice| Choice {
-                way: choice.way.clone(),
-                ..Choice::default()
-            }),
+    /// The same way without what this project set, and with every switch off,
+    /// because one that starts on can be what fails. None if that is the same.
+    pub fn plain(&self, ways: &[Way]) -> Option<Self> {
+        let way = match &self.choice {
+            Some(choice) => ways.iter().find(|way| way.id == choice.way),
+            None => ways.first(),
+        };
+        let on = way.into_iter().flat_map(|way| &way.fields).filter(|f| f.on);
+        let settings: BTreeMap<_, _> = on.map(|f| (f.id.clone(), "off".to_owned())).collect();
+        let id = match &self.choice {
+            Some(choice) => Some(&choice.way),
+            None => way.filter(|_| !settings.is_empty()).map(|way| &way.id),
+        };
+        let choice = id.map(|id| Choice {
+            way: id.clone(),
+            settings,
+        });
+        (choice != self.choice || !self.values.is_empty()).then(|| Self {
+            choice,
             source: self.source.clone(),
             ..Self::default()
         })
@@ -241,9 +252,14 @@ impl Suggestion {
                 )));
             };
             match value.as_deref().map(str::trim).filter(|v| !v.is_empty()) {
-                Some(value) if field.kind == Kind::Switch && value != field.switched() => {
-                    let value = field.switched();
-                    return Err(Problem::invalid(format!("{id} is \"{value}\" or null.")));
+                Some(value) if field.kind == Kind::Switch && !["on", "off"].contains(&value) => {
+                    return Err(Problem::invalid(format!(
+                        "{id} is \"on\", \"off\" or null."
+                    )));
+                }
+                // As it starts, so there is nothing to keep.
+                Some(value) if field.kind == Kind::Switch && (value == "on") == field.on => {
+                    choice.settings.remove(id)
                 }
                 Some(value) => choice.settings.insert(id.clone(), value.into()),
                 None => choice.settings.remove(id),
@@ -263,21 +279,16 @@ impl Suggestion {
         }
         for field in &way.fields {
             let (old, new) = (before.get(&field.id), choice.settings.get(&field.id));
-            if old == new {
+            let shown = |value: Option<&String>| match (field.kind, value) {
+                (Kind::Switch, value) if field.is_on(value) => "On".into(),
+                (Kind::Switch, _) => "Off".into(),
+                (_, Some(value)) => value.clone(),
+                (_, None) => "Not set".to_owned(),
+            };
+            if shown(old) == shown(new) {
                 continue;
             }
-            let shown = |value: Option<&String>| match (field.kind, value) {
-                (Kind::Switch, value) => if value.is_some() != field.on {
-                    "On"
-                } else {
-                    "Off"
-                }
-                .to_owned(),
-                (_, Some(value)) => value.clone(),
-                (_, None) => "Not set".into(),
-            };
-            let on =
-                field.kind == Kind::Switch && new.is_some() != field.on && !field.about.is_empty();
+            let on = field.kind == Kind::Switch && field.is_on(new) && !field.about.is_empty();
             changes.push(Difference {
                 name: field.name.clone(),
                 before: shown(old),
@@ -319,6 +330,11 @@ impl Suggestion {
     }
 }
 
+/// The ways of a computer that is connected now.
+pub(crate) fn offered(computer: &str) -> Vec<Way> {
+    let ways = super::report(computer, |report| Ok(report.ways.clone()));
+    ways.ok().flatten().unwrap_or_default()
+}
 /// The way for work outside of where this project's jobs run now, or outside of
 /// the given way.
 pub(crate) fn outside(
@@ -329,8 +345,7 @@ pub(crate) fn outside(
     let Some(computer) = computer(db, repo)? else {
         return Ok(None);
     };
-    let ways = super::report(&computer, |report| Ok(report.ways.clone()));
-    let ways = ways.ok().flatten().unwrap_or_default();
+    let ways = offered(&computer);
     let now = match of.map(str::to_owned) {
         None => chosen(db, repo)?.map(|choice| choice.way),
         given => given,
@@ -483,6 +498,21 @@ pub fn describe(db: &Connection, repo: &str, detailed: bool) -> rusqlite::Result
         .collect::<rusqlite::Result<Vec<_>>>()?;
     steps.reverse();
     all["ways"] = json!(ways);
+    all["outsideAllowed"] = json!(crate::runner::outside::way(db, repo, None)?.is_some());
+    all["lastOutsideWork"] = db
+        .query_row(
+            "SELECT state,plan,report FROM outside_work WHERE repo=? ORDER BY id DESC LIMIT 1",
+            [repo],
+            |r| {
+                Ok(json!({
+                    "state": r.get::<_, String>(0)?,
+                    "plan": r.get::<_, String>(1)?,
+                    "report": r.get::<_, Option<String>>(2)?,
+                }))
+            },
+        )
+        .optional()?
+        .unwrap_or_default();
     all["variables"] = json!(names);
     if !tried.is_null() {
         tried["steps"] = json!(steps);
@@ -568,6 +598,10 @@ pub(crate) fn put(tx: &Connection, repo: &str, name: &str, value: Option<String>
 /// The tests that run now, one for each project.
 static TESTS: LazyLock<Mutex<HashMap<String, (String, AbortHandle)>>> =
     LazyLock::new(Default::default);
+/// Whether the settings of this project are being tried now.
+pub(crate) fn testing(repo: &str) -> bool {
+    TESTS.lock().unwrap().contains_key(repo)
+}
 #[derive(Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct Test {
@@ -827,20 +861,28 @@ mod tests {
             settings: [("image".to_owned(), value.to_owned())].into(),
         };
         assert!(choice("container", "debian:13").valid());
-        for (way, value) in [("", "a"), ("container", " "), ("container", "a\nb")] {
+        assert!(choice("container", "one\n\ttwo").valid());
+        for (way, value) in [("", "a"), ("container", " "), ("container", "a\rb")] {
             assert!(!choice(way, value).valid());
         }
-        assert!(!choice("container", &"a".repeat(301)).valid());
+        assert!(!choice("container", &"a".repeat(8001)).valid());
     }
 
     #[test]
     fn a_lost_value_stops_the_work_and_a_secret_is_never_printed() {
         let mut setup = Setup::default();
         assert!(setup.usual() && setup.check().is_ok());
-        assert!(setup.plain().is_none());
+        assert!(setup.plain(&[]).is_none());
         setup.values.0.insert("FEED".into(), "secret-1".into());
         assert!(!setup.usual() && setup.check().is_ok());
-        assert!(setup.plain().unwrap().usual());
+        assert!(setup.plain(&[]).unwrap().usual());
+        // A switch that starts on can be what fails.
+        let field = json!({"id":"docker","name":"Docker","kind":"switch","on":true});
+        let way = json!({"id":"container","name":"Container","fields":[field]});
+        let ways: Vec<Way> = vec![serde_json::from_value(way).unwrap()];
+        let bare = Setup::default().plain(&ways).unwrap();
+        assert_eq!(bare.choice.as_ref().unwrap().settings["docker"], "off");
+        assert!(bare.plain(&ways).is_none());
         assert!(!format!("{setup:?}").contains("secret-1"));
         setup.values.0.insert("KEY".into(), "one\"1\ntwo".into());
         let shown = setup.values.shown();

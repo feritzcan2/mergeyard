@@ -61,7 +61,7 @@ MergeYard knows people by the ID that the sign-in service gives them, not by the
 
 ## Where jobs run
 
-Jobs run on the server itself, with [all rights of the user](computers.md#agents-have-full-access) who installed it. Install it as a separate user if that is too much. Git and Claude Code or Codex must be installed there, and that user [signs in](computers.md#sign-in-the-agent) once with `claude` or `codex login`.
+Jobs run on the server itself, with [all rights of the user](computers.md#agents-have-full-access) who installed it. Install it as a separate user if that is too much. Git and Claude Code or Codex must be installed there, and that user [signs in](computers.md#install-and-sign-in-the-agent) once with `claude` or `codex login`.
 
 You can also [connect other computers](computers.md). With more than one, choose the computer in each project's settings. If jobs should run only on connected computers, install with `--no-local`. A server that was installed before keeps what it did, and `--local` lets it run jobs as well.
 

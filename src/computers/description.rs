@@ -63,18 +63,19 @@ pub struct Field {
     pub on: bool,
 }
 impl Field {
-    /// The only value that a switch can have. Without it, the switch is as it
+    /// Whether this switch is on with that value. Without one it is as it
     /// starts.
-    pub fn switched(&self) -> &'static str {
-        if self.on { "off" } else { "on" }
+    pub fn is_on(&self, value: Option<&String>) -> bool {
+        value.map_or(self.on, |value| value == "on")
     }
 }
 #[derive(Clone, Copy, Debug, Deserialize, PartialEq, Serialize)]
 #[serde(rename_all = "camelCase")]
 pub enum Kind {
     Text,
-    /// The value is `on`, or missing. For one that starts on it is `off`, or
-    /// missing.
+    /// A text of several lines, such as a script.
+    Lines,
+    /// The value is `on` or `off`. Without one it is as it starts.
     Switch,
 }
 #[derive(Clone, Debug, Default, Deserialize, PartialEq, Serialize)]
@@ -87,12 +88,15 @@ pub struct Choice {
 impl Choice {
     pub(super) fn valid(&self) -> bool {
         let plain = |text: &str, most| text.len() <= most && !text.chars().any(char::is_control);
+        // Which setting may have several lines, the computer knows.
+        let text = |text: &str| plain(&text.replace(['\n', '\t'], " "), 8000);
         !self.way.is_empty()
             && plain(&self.way, 40)
             && self.settings.len() <= 20
-            && self.settings.iter().all(|(k, v)| {
-                !k.is_empty() && plain(k, 40) && !v.trim().is_empty() && plain(v, 300)
-            })
+            && self
+                .settings
+                .iter()
+                .all(|(k, v)| !k.is_empty() && plain(k, 40) && !v.trim().is_empty() && text(v))
     }
 }
 /// More environment of a job. The values are secret.

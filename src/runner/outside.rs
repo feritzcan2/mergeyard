@@ -44,7 +44,7 @@ pub(crate) fn busy(db: &Connection, computer: &str) -> rusqlite::Result<bool> {
 }
 /// The way for it, if this project allows it and its jobs run in another one.
 /// With `of` it is about that way instead.
-pub(super) fn way(
+pub(crate) fn way(
     db: &Connection,
     repo: &str,
     of: Option<&str>,
@@ -94,6 +94,44 @@ pub(super) struct Approved<'a> {
     pub repo: &'a str,
     pub plan: &'a str,
     pub device: &'a str,
+    /// Assistant proposed it in the conversation. Nothing has to be broken.
+    pub proposed: bool,
+}
+/// Whether nothing else goes on at the project's computer now.
+pub(crate) fn free(db: &Connection, repo: &str) -> changes::Result<()> {
+    if ways::testing(repo) {
+        return Err(Problem::conflict(
+            "The settings of this project are being tested. Approve this once the test has ended.",
+        ));
+    }
+    match ways::computer(db, repo)? {
+        Some(computer) => unused(db, &computer),
+        None => Ok(()),
+    }
+}
+fn unused(db: &Connection, computer: &str) -> changes::Result<()> {
+    let taken = db.query_row(
+        "SELECT EXISTS(SELECT 1 FROM leases WHERE computer=?)",
+        [computer],
+        |r| r.get::<_, bool>(0),
+    )?;
+    if taken || busy(db, computer)? {
+        return Err(Problem::conflict(
+            "Other work goes on at this computer. Approve this once it has ended.",
+        ));
+    }
+    Ok(())
+}
+/// Starts what somebody approved in the conversation.
+pub(crate) fn begin(store: &Store, repo: &str, plan: &str, device: &str) -> changes::Result<()> {
+    let approved = Approved {
+        job: None,
+        repo,
+        plan: plan.trim(),
+        device,
+        proposed: true,
+    };
+    start(store, approved)
 }
 /// Starts the work. It holds the only place on this computer until it ends.
 pub(super) fn start(store: &Store, approved: Approved<'_>) -> changes::Result<()> {
@@ -102,12 +140,14 @@ pub(super) fn start(store: &Store, approved: Approved<'_>) -> changes::Result<()
         repo,
         plan,
         device,
+        proposed,
     } = approved;
     let (run, ask) = job.unzip();
     let (cure, way) = {
         let db = store.0.lock().unwrap();
         let cure = match job {
             Some(_) => None,
+            None if proposed => None,
             None => ways::remedy(&db, repo)?,
         };
         let of = cure.as_ref().and_then(|cure| cure.tested.as_deref());
@@ -139,6 +179,8 @@ pub(super) fn start(store: &Store, approved: Approved<'_>) -> changes::Result<()
                     ))
                 },
             )?
+        } else if proposed {
+            (desk.computer().to_owned(), String::new(), String::new())
         } else {
             // The person approved what the page showed. It can be old by now.
             let cure = cure
@@ -158,16 +200,7 @@ pub(super) fn start(store: &Store, approved: Approved<'_>) -> changes::Result<()
                 "The project moved to another computer. Start the step again.",
             ));
         }
-        let taken = tx.query_row(
-            "SELECT EXISTS(SELECT 1 FROM leases WHERE computer=?)",
-            [&computer],
-            |r| r.get::<_, bool>(0),
-        )?;
-        if taken || busy(&tx, &computer)? {
-            return Err(Problem::conflict(
-                "Other work goes on at this computer. Approve this once it has ended.",
-            ));
-        }
+        unused(&tx, &computer)?;
         let who = tx
             .query_row("SELECT name FROM devices WHERE device=?", [device], |r| {
                 r.get::<_, String>(0)
@@ -270,6 +303,7 @@ pub async fn remedy(
         repo: &input.repo,
         plan: &input.plan,
         device: &actor.device,
+        proposed: false,
     };
     start(&app.db, approved)?;
     Ok(StatusCode::NO_CONTENT)

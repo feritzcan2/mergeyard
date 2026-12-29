@@ -25,13 +25,7 @@ import { triedOf } from "./RunsIn";
 import { RunPage } from "./RunPage";
 import { OnlyGit } from "./GitSource";
 import { SetupWizard } from "./SetupWizard";
-import {
-  computerOf,
-  Computers,
-  isOnline,
-  signedOut,
-  type Computer,
-} from "./Computers";
+import { computerOf, Computers, isOnline, type Computer } from "./Computers";
 import { type Connection, type ConnectionChecks } from "./ServerConnections";
 import { Developers, type Developer } from "./Developers";
 import { GitHub } from "./GitHub";
@@ -61,8 +55,8 @@ import {
 import { Brand, Sidebar, Toolbar, Empty, type Update } from "./Shell";
 import { OutsideHelp, testPlan } from "./OutsideHelp";
 import { feedsNeeding } from "./Feeds";
-import { followDefault, providerOf, type AgentProvider } from "./model";
-import { AgentSignIn } from "./AgentSignIn";
+import { followDefault, providerOf } from "./model";
+import { AgentAccount, agentLacks } from "./AgentAccount";
 import type { Intake } from "./Requests";
 import {
   finderOf,
@@ -312,15 +306,20 @@ function Icon({ n }: { n: number }) {
     </svg>
   );
 }
-/** The agent of Assistant can miss a sign-in on the computer of the project. */
+/** The agent of Assistant can be missing or signed out where the project runs. */
 function assistantHelp(
-  computer: Computer | undefined,
-  provider: AgentProvider,
+  snapshot: Snapshot,
+  project: Snapshot["projects"][number] | undefined,
 ) {
+  const computer = computerOf(snapshot, project);
+  const provider = providerOf(
+    snapshot.assistantAgent?.[0] ?? snapshot.defaultAgent?.[0],
+  );
   return (
     computer &&
-    signedOut(computer, provider) && (
-      <AgentSignIn key={provider} computer={computer} provider={provider} />
+    isOnline(snapshot, computer.id) &&
+    agentLacks(computer, provider, project) && (
+      <AgentAccount provider={provider} computer={computer} project={project} />
     )
   );
 }
@@ -2067,6 +2066,9 @@ function Workspace({
             )
           }
           runtime={runtimePlan ? runtimePlace : undefined}
+          helped={
+            projects.find((p) => p.repo === assistantRepo)?.helped ?? undefined
+          }
           curable={(() => {
             const p = projects.find((p) => p.repo === assistantRepo);
             return !!testPlan(p, computerOf(snapshot, p));
@@ -2086,13 +2088,8 @@ function Workspace({
             );
           })()}
           help={assistantHelp(
-            computerOf(
-              snapshot,
-              projects.find((p) => p.repo === assistantRepo),
-            ),
-            providerOf(
-              snapshot.assistantAgent?.[0] ?? snapshot.defaultAgent?.[0],
-            ),
+            snapshot,
+            projects.find((p) => p.repo === assistantRepo),
           )}
           model={
             <AssistantAgent

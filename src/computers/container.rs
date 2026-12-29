@@ -205,6 +205,13 @@ pub(super) async fn offer(here: &Here) -> Way {
             "python3 jq",
         ),
         field(
+            SETUP,
+            "Setup script",
+            "Bash commands for what packages cannot bring, such as one exact version of a tool. They run as root while the image is built, without the project's code and variables, and again once a week. Install for all users, such as in /usr/local, because the home folder is not part of the image. Do not enter secrets.",
+            Kind::Lines,
+            "curl -fsSL https://example.com/tool.tar.gz | tar -xz -C /usr/local",
+        ),
+        field(
             "memory",
             "Memory in GB",
             "For each job.",
@@ -269,13 +276,15 @@ pub(super) async fn offer(here: &Here) -> Way {
             } else {
                 "Each job gets a Docker of its own in its container. That container is privileged: harmful code in it could take over this computer. With Sysbox installed here it is not."
             };
-            way.fields.push(field(
-                "docker",
-                "Jobs can use Docker",
-                about,
-                Kind::Switch,
-                "",
-            ));
+            if !system.sysbox {
+                way.about.push_str(
+                    " It also has a Docker of its own and is privileged for that, unless you turn that off.",
+                );
+            }
+            way.fields.push(Field {
+                on: true,
+                ..field("docker", "Jobs can use Docker", about, Kind::Switch, "")
+            });
         }
     }
     way
@@ -286,9 +295,12 @@ struct Settings {
     image: String,
     /// In a fixed order, with one space between them.
     packages: String,
+    /// What else builds the image. Empty without one.
+    setup: String,
     memory: Option<f64>,
     cpus: Option<f64>,
-    docker: bool,
+    /// None if nobody chose. Jobs then have it where the computer allows it.
+    docker: Option<bool>,
     keep: bool,
     /// Patterns of base branches. None means all of them.
     branches: Vec<String>,
@@ -325,9 +337,10 @@ impl Settings {
                     found.image = image.into();
                 }
                 "packages" => found.packages = packages(value)?,
+                SETUP => found.setup = format!("{}\n", value.trim()),
                 "memory" => found.memory = number(value, "the memory in GB")?,
                 "cpus" => found.cpus = number(value, "the CPUs")?,
-                "docker" => found.docker = value == "on",
+                "docker" => found.docker = Some(value != "off"),
                 KEEP => found.keep = value == "on",
                 TIDY => found.tidy = value != "off",
                 "keep-branches" => found.branches = branches(value)?,
@@ -348,6 +361,8 @@ impl Settings {
     }
 }
 
+/// The script that finishes the image.
+const SETUP: &str = "setup";
 /// The switch for build output that stays.
 const KEEP: &str = "keep";
 /// The switch for `tidy.rs`. It is on unless a person turns it off.
@@ -417,6 +432,7 @@ async fn image(
     let Settings {
         image: base,
         packages,
+        setup,
         ..
     } = settings;
     let mut failed = BUILDS.lock().await;
@@ -430,6 +446,7 @@ async fn image(
     for part in [
         base.as_bytes(),
         packages.as_bytes(),
+        setup.as_bytes(),
         RECIPE.as_bytes(),
         START.as_bytes(),
         &program,
@@ -458,6 +475,7 @@ async fn image(
     let written = local::private(&folder.0)
         .and_then(|()| fs::write(folder.0.join("Dockerfile"), RECIPE))
         .and_then(|()| fs::write(folder.0.join("start"), START))
+        .and_then(|()| fs::write(folder.0.join("setup"), setup))
         .and_then(|()| fs::write(folder.0.join("mergeyard"), &program));
     let done = match written {
         Ok(()) => {
@@ -465,6 +483,7 @@ async fn image(
                 docker,
                 base,
                 packages,
+                setup,
                 week: &week,
                 owner: &here.name,
                 tag: &tag,
@@ -483,7 +502,7 @@ async fn image(
     match done {
         Ok(()) => {
             *failed = None;
-            forget_images(here, docker, &chosen(base, packages), &tag).await;
+            forget_images(here, docker, &chosen(base, packages, setup), &tag).await;
             Ok(tag)
         }
         // Last week's image still works.
@@ -508,6 +527,7 @@ struct Build<'a> {
     docker: &'a Docker,
     base: &'a str,
     packages: &'a str,
+    setup: &'a str,
     week: &'a str,
     owner: &'a str,
     tag: &'a str,
@@ -548,7 +568,10 @@ impl Build<'_> {
         }
         for label in [
             format!("mergeyard.owner={}", self.owner),
-            format!("mergeyard.base={}", chosen(self.base, self.packages)),
+            format!(
+                "mergeyard.base={}",
+                chosen(self.base, self.packages, self.setup)
+            ),
             format!("mergeyard.week={}", self.week),
         ] {
             command.args(["--label", &label]);
@@ -612,10 +635,16 @@ fn cause(last: &[String]) -> String {
         None => last[last.len().saturating_sub(5)..].join("\n"),
     }
 }
-/// What a project chose for its image. Another project can add other packages
+/// What a project chose for its image. Another project can add something else
 /// to the same one, and both images stay.
-fn chosen(base: &str, packages: &str) -> String {
-    format!("{base} {packages}").trim_end().into()
+fn chosen(base: &str, packages: &str, setup: &str) -> String {
+    let setup = match setup {
+        "" => String::new(),
+        _ => format!("+{}", hex(&digest(setup)[..6])),
+    };
+    let parts = [base, packages, &setup];
+    let parts: Vec<_> = parts.into_iter().filter(|part| !part.is_empty()).collect();
+    parts.join(" ")
 }
 /// Images of earlier versions of this program or of the recipe.
 async fn forget_images(here: &Here, docker: &Docker, base: &str, tag: &str) {
@@ -955,9 +984,12 @@ async fn start(
     let settings = Settings::read(choice)?;
     let docker = Docker::find().await.ok_or(NOT_FOUND)?;
     let system = docker.system().await?;
-    if settings.docker && !docker_allowed(here, &system) {
+    let allowed = docker_allowed(here, &system);
+    if settings.docker == Some(true) && !allowed {
         return Err("The owner of this computer does not allow Docker inside of containers. Turn it off in the project's Runtime, or install Sysbox there.".into());
     }
+    // A sign-in or a question without a project needs none.
+    let own_docker = !repo.is_empty() && settings.docker.unwrap_or(allowed);
     sweep(here, &docker).await;
     line("Looking for the image")?;
     let image = image(here, &docker, &system, &settings, line).await?;
@@ -991,9 +1023,7 @@ async fn start(
     let container = Container {
         name: format!("{ours}-{key}"),
         docker: docker.clone(),
-        slot: settings
-            .docker
-            .then(|| Slot::take(&format!("{project}-docker"))),
+        slot: own_docker.then(|| Slot::take(&format!("{project}-docker"))),
         ended: Default::default(),
         source,
     };
@@ -1276,10 +1306,6 @@ pub(super) async fn run(here: &Here, op: Op, line: Line<'_>) -> Result<Reply, St
         }
         Op::SignIn { choice, .. } => {
             // Only the volume of the sign-in matters here.
-            let mut choice = choice.clone();
-            if let Some(choice) = &mut choice {
-                choice.settings.remove("docker");
-            }
             let link = match start(here, &key, "", choice.as_ref(), None, false, line).await {
                 Ok(link) => link,
                 Err(reason) => return Ok(refused(reason)),
@@ -1345,6 +1371,7 @@ mod tests {
             ("packages", " python3, jq  g++ python3 "),
             ("memory", "8"),
             ("cpus", "1.5"),
+            ("setup", " set -x\n\tcurl example.com "),
             ("docker", "on"),
             ("keep", "on"),
             ("keep-branches", " main, release/*  "),
@@ -1356,17 +1383,22 @@ mod tests {
             packages: "g++ jq python3".into(),
             memory: Some(8.0),
             cpus: Some(1.5),
-            docker: true,
+            setup: "set -x\n\tcurl example.com\n".into(),
+            docker: Some(true),
             keep: true,
             branches: vec!["main".into(), "release/*".into()],
             folders: 3,
             tidy: false,
         };
         assert!(read(&[]).unwrap().tidy);
+        assert_eq!(read(&[]).unwrap().docker, None);
+        assert_eq!(read(&[("docker", "off")]).unwrap().docker, Some(false));
         assert_eq!(read(&all).unwrap(), expected);
         for wrong in [
             ("image", "--privileged"),
             ("image", "a b"),
+            ("image", "a\nb"),
+            ("packages", "jq\nid"),
             ("packages", "jq; id"),
             ("packages", "--reinstall"),
             ("packages", "$(id)"),

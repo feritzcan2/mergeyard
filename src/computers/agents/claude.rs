@@ -1,5 +1,5 @@
 //! Claude Code. It prints what it does as lines of JSON.
-use super::{Account, Ask, PATIENCE, Progress, Show, Watch, count, home, value};
+use super::{Account, Ask, Installer, PATIENCE, Progress, Show, Watch, count, home, value};
 use crate::computers::{Line, Reply, Turn, local, place::Here};
 use serde_json::{Value, json};
 use std::{
@@ -21,6 +21,11 @@ fn config(server: &str, token: &str) -> Value {
 
 pub(super) const ID: &str = "claude";
 pub(super) const PROGRAM: &str = "claude";
+pub(super) const INSTALLER: Installer = Installer {
+    site: "https://claude.ai",
+    path: "/install",
+    shell: "bash",
+};
 pub(super) const SIGN_IN: &str = "Run claude there and sign in.";
 
 /// Reads the output of one turn.

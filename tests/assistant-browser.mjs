@@ -1882,6 +1882,7 @@ test("a suggestion for how jobs run shows on Runtime and in the sidebar, and wor
     { id: "box", name: "Container", title: "Containers", fields: [image] },
   ];
   const tries = [];
+  let works = true;
   const api = await start(t, "runtime?project=org%2Fledger", async (a) => {
     await a.call("projects", { repo });
     a.computer.check = () => ({
@@ -1892,7 +1893,9 @@ test("a suggestion for how jobs run shows on Runtime and in the sidebar, and wor
     });
     a.computer.try = ({ choice }) => {
       tries.push(choice);
-      return { code: 0, out: "Fine", agents: [] };
+      return works
+        ? { code: 0, out: "Fine", agents: [] }
+        : { code: 3, out: "There is no such image." };
     };
     a.computer.disconnect();
   });
@@ -1925,11 +1928,34 @@ test("a suggestion for how jobs run shows on Runtime and in the sidebar, and wor
   assert.equal(await panel.locator(".paPlan").count(), 0);
   assert.deepEqual(tries, []);
 
+  // Once the test has ended, Assistant goes on without another message.
+  const passed =
+    "The new settings passed their test. Build the project and run its tests with them now, and solve what is still missing.";
+  const failed =
+    "The suggested settings for how jobs run failed their test. Find the cause and solve it.";
+  api.responses.set(passed, { reply: "The project builds." });
+  api.responses.set(failed, { reply: "The image was wrong." });
   await send(ask);
   await card.getByRole("button", { name: "Test and use" }).click();
   await page.getByText("The test passed. Fine").waitFor();
   assert.deepEqual(tries, [choice]);
+  await panel.getByText("The project builds.").waitFor({ state: "attached" });
+  assert.equal(await panel.getByText(passed).count(), 1);
   assert.equal(await card.count(), 0);
   assert.equal(await badge.count(), 0);
   assert.equal(await btn("Test and use").count(), 0);
+
+  works = false;
+  const other = "Use another image";
+  suggest(other, {
+    kind: "project",
+    operation: { type: "runsIn", settings: { image: "debian:nope" } },
+  });
+  await send(other);
+  await card.getByRole("button", { name: "Test and use" }).click();
+  await panel.getByText("The image was wrong.").waitFor({ state: "attached" });
+  // It says so once and then waits for a person.
+  await page.waitForTimeout(1500);
+  assert.equal(await panel.getByText(failed).count(), 1);
+  assert.equal(tries.length, 2);
 });

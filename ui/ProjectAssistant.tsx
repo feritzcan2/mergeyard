@@ -111,6 +111,8 @@ function describe({ change, impact }: ChangeDetail): string {
         return "Excluded GitHub accounts";
       case "runsIn":
         return "How jobs run";
+      case "outside":
+        return "Work on the computer";
       case "automation":
         return "Automation " + (op.watch ? "on" : "off");
       case "assignment":
@@ -133,13 +135,25 @@ function summary(plan: AssistantPlan) {
   return count > 1 ? count + " changes" : describe(plan);
 }
 
-/** Whether it changes how the jobs of the project run. */
-export const setsRuntime = (plan?: AssistantPlan) =>
+const has = (type: string, plan?: AssistantPlan) =>
   !!plan &&
   approvalOf(plan).some(
-    ({ change }) =>
-      change.kind === "project" && change.operation.type === "runsIn",
+    ({ change }) => change.kind === "project" && change.operation.type === type,
   );
+/** Whether it changes how the jobs of the project run. */
+export const setsRuntime = (plan?: AssistantPlan) => has("runsIn", plan);
+
+/** What was approved here and takes a while. Assistant goes on by itself once
+ *  it has ended. */
+type Awaited = { what: "test" | "outside"; since?: string | number };
+const NEXT = {
+  passed:
+    "The new settings passed their test. Build the project and run its tests with them now, and solve what is still missing.",
+  failed:
+    "The suggested settings for how jobs run failed their test. Find the cause and solve it.",
+  outside:
+    "The approved work on the computer has ended. Check what came of it and go on.",
+};
 
 type Content = (item: ChangeDetail, together: ChangeDetail[]) => ReactNode;
 
@@ -160,6 +174,8 @@ function action(plan: AssistantPlan) {
       return "Start test";
     case "runsIn":
       return "Test and use";
+    case "outside":
+      return "Allow once";
     case "cancelRun":
       return "Cancel run";
     case "retryRun":
@@ -366,6 +382,7 @@ export function ProjectAssistant({
   help,
   outside,
   curable,
+  helped,
   runtime,
   name,
   model,
@@ -408,6 +425,8 @@ export function ProjectAssistant({
   outside?: ReactNode;
   /** That is about the failed test of suggested settings. */
   curable?: boolean;
+  /** The last work of Assistant on the computer itself, as JSON. */
+  helped?: string;
   /** The place on the project's Runtime for a plan that is about it. */
   runtime?: Element | null;
   /** What people call the project. */
@@ -502,6 +521,12 @@ export function ProjectAssistant({
     }
   }, [testing, tried]);
   const spoken = lines.some((line) => line.from !== "note");
+  // The first conversation waits until the agent can work, and then begins.
+  const blocked = alone && begins && !!help && !spoken && !pending && !plan;
+  const awaited = useRef<Awaited | undefined>(undefined);
+  const lastHelp: { id: number; state: string } | undefined = helped
+    ? JSON.parse(helped)
+    : undefined;
   const draft = workflowDraft(plan);
   const onMap = !!plan && savedOnMap(plan);
   const request = useRef<AbortController | undefined>(undefined);
@@ -592,11 +617,37 @@ export function ProjectAssistant({
   }, [open]);
   useEffect(() => {
     if (!begins && opening) stop();
+    if (blocked) {
+      setBegan(false);
+      setError("");
+      return;
+    }
     if (begins && open && !restoring && !unknown && !began && !spoken) {
       setBegan(true);
       if (!plan) void send("", true);
     }
-  }, [begins, open, restoring, unknown]);
+  }, [begins, open, restoring, unknown, blocked]);
+  // Nobody has to say that Assistant should go on after an approval. Another
+  // plan that waits for a decision comes first.
+  useEffect(() => {
+    const next = awaited.current;
+    if (!next || pending || plan || restoring || reviewing || unknown) return;
+    let message = "";
+    if (next.what === "outside") {
+      if (!lastHelp || lastHelp.id === next.since) return;
+      if (lastHelp.state === "running") return;
+      // Whoever stopped it decides what comes next.
+      if (lastHelp.state !== "stopped") message = NEXT.outside;
+    } else {
+      if (!tried?.id || tried.id === next.since) return;
+      if (tried.state === "passed") message = NEXT.passed;
+      // The plan for the computer comes first. A new test follows it.
+      else if (tried.state === "failed" && !curable) message = NEXT.failed;
+      else return;
+    }
+    awaited.current = undefined;
+    if (message) void send(message, false, true);
+  }, [tried, helped, curable, pending, plan, restoring, reviewing, unknown]);
   useEffect(() => {
     if (!asking || restoring) return;
     asked();
@@ -710,8 +761,9 @@ export function ProjectAssistant({
   function returnMessage() {
     setText((draft) => draft || message.current);
   }
-  /** Sends a message, or lets the agent begin without one. */
-  async function send(sending = text.trim(), begin = false) {
+  /** Sends a message, or lets the agent begin without one. A quiet one does not
+   *  open the conversation over the page. */
+  async function send(sending = text.trim(), begin = false, quiet = false) {
     if (!sending !== begin || restoring || unknown || pending || reviewing)
       return;
     request.current?.abort();
@@ -726,7 +778,7 @@ export function ProjectAssistant({
     setSettled(tried?.id);
     if (!begin) {
       setLines((all) => [...all, { from: "you", text: sending }]);
-      show();
+      if (!quiet) show();
     }
     turn.current = crypto.randomUUID();
     let conflict = false;
@@ -820,7 +872,7 @@ export function ProjectAssistant({
         if (!closed.current && !draft && workflowDraft(next)) showDraft(false);
       } else setError("A suggestion for another project was ignored.");
     }
-    field.current?.focus();
+    if (!quiet) field.current?.focus();
   }
   function stop() {
     request.current?.abort();
@@ -913,10 +965,16 @@ export function ProjectAssistant({
   }
   function save(current: AssistantPlan) {
     setReviewing(true);
+    const follows: Awaited | undefined = setsRuntime(current)
+      ? { what: "test", since: tried?.id }
+      : has("outside", current)
+        ? { what: "outside", since: lastHelp?.id }
+        : undefined;
     apply(
       current,
       (status) => {
         if (!mounted.current) return;
+        if (follows) awaited.current = follows;
         applied();
         setReviewing(false);
         setOffers([]);
@@ -997,11 +1055,7 @@ export function ProjectAssistant({
         ) : (
           <button
             disabled={reviewing || unknown}
-            onClick={() =>
-              void send(
-                "The suggested settings for how jobs run failed their test. Find the cause and solve it.",
-              )
-            }
+            onClick={() => void send(NEXT.failed)}
           >
             Let Assistant solve it
           </button>
@@ -1197,6 +1251,13 @@ export function ProjectAssistant({
           {thread && !lines.length && !begins && (
             <p className="paNote">Continuing your recent chat in this scope.</p>
           )}
+          {blocked && (
+            <div className="paOpening">
+              <h1>One more step before the agent can begin</h1>
+              {help}
+              <p>It then gets to know {name} by itself.</p>
+            </div>
+          )}
           {opening && (
             <div className="paOpening">
               {alone && <h1>Getting to know {name}</h1>}
@@ -1210,6 +1271,7 @@ export function ProjectAssistant({
             !repairs.length &&
             !looks.length &&
             !opening &&
+            !blocked &&
             (!begins || (began && !error)) && (
               <p className="paHint">
                 {focus
@@ -1311,6 +1373,7 @@ export function ProjectAssistant({
           {alone && opening && <button onClick={stop}>Stop</button>}
           {begins &&
             began &&
+            !blocked &&
             !spoken &&
             !pending &&
             !restoring &&
@@ -1320,9 +1383,9 @@ export function ProjectAssistant({
                 Let the agent begin
               </button>
             )}
-          {error && !pending && help}
+          {error && !pending && !blocked && help}
           {/* Nobody is locked in when the agent cannot work here. */}
-          {alone && error && !pending && (
+          {alone && (error || blocked) && !pending && (
             <button onClick={leave}>Continue without the agent</button>
           )}
         </div>
@@ -1349,7 +1412,7 @@ export function ProjectAssistant({
             createPortal(decide(plan, true), runtime)}
         </>
       )}
-      {!(alone && opening) && (
+      {!(alone && (opening || blocked)) && (
         <>
           <form
             className="paForm"

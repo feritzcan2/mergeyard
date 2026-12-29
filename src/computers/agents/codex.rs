@@ -9,6 +9,11 @@ use tokio::sync::{Notify, mpsc};
 
 pub(super) const ID: &str = "codex";
 pub(super) const PROGRAM: &str = "codex";
+pub(super) const INSTALLER: super::Installer = super::Installer {
+    site: "https://chatgpt.com",
+    path: "/codex/install",
+    shell: "sh",
+};
 pub(super) const SIGN_IN: &str = "Run codex login there.";
 
 /// The conversations of a job with their tokens. The first is the agent's own,

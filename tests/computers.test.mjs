@@ -28,7 +28,7 @@ const bash = (command) =>
 
 // Real programs: the server, `mergeyard connect` and the installed Claude
 // Code. Only the model and GitHub are servers of this test.
-async function setup(t, { plans = {}, fork = false } = {}) {
+async function setup(t, { plans = {}, fork = false, installer } = {}) {
   const dir = mkdtempSync(join(tmpdir(), "mergeyard-computer-"));
   // A program that still runs would go on writing there.
   const running = [];
@@ -58,6 +58,7 @@ async function setup(t, { plans = {}, fork = false } = {}) {
   const mock = createServer(async (req, res) => {
     const send = (data) => res.end(JSON.stringify(data));
     let raw = "";
+    if (installer && req.url.includes("/install.")) return installer(req, res);
     req.setEncoding("utf8");
     for await (const chunk of req) raw += chunk;
     if (req.url.startsWith("/v1/messages") && req.method === "POST") {
@@ -689,6 +690,58 @@ require("node:readline").createInterface({ input: process.stdin }).on("line", (l
   await api.wait("offline", (_, s) => !s.server.online.length);
   const refused = await api.json(path, { computer, agent: "codex" }, 400);
   assert.match(refused.error, /offline/);
+});
+
+test("an agent's program is installed from the page and found afterwards", async (t) => {
+  // It stands for the site of the maker.
+  let script = "echo 'No space left' >&2; exit 1";
+  const asked = [];
+  const api = await setup(t, {
+    installer: (req, res) => {
+      asked.push(req.url);
+      if (!script) return res.writeHead(500).end();
+      res.end(script);
+    },
+  });
+  // The folder of the installer is not on the PATH of this user.
+  writeFileSync(join(api.home, ".profile"), 'export PATH="/usr/bin:/bin"\n');
+  api.connect(api.origin, await api.invite(), "org/repo");
+  const agents = (s) => s.computers[0]?.agents;
+  await api.wait("no agents", (_, s) => agents(s) === "[]");
+  const [{ id: computer }] = (await api.snapshot()).computers;
+  const install = async (agent) => {
+    const { id } = await api.json(
+      "computers/install",
+      { computer, agent },
+      200,
+    );
+    for (let i = 0; i < 300; i++) {
+      const reply = await api.read("computers/sign-in/" + id);
+      if (reply.done) return reply.problem;
+      await delay(50);
+    }
+    assert.fail("The installation does not end");
+  };
+  await api.json("computers/install", { computer, agent: "other" }, 400);
+  assert.match(
+    await install("claude"),
+    /^The installer failed\. No space left$/,
+  );
+  script = "";
+  assert.match(await install("claude"), /Cannot download http/);
+  script = "true";
+  assert.match(await install("claude"), /claude was not found/);
+  script = `mkdir -p "$HOME/.local/bin"
+printf '#!/bin/sh\\necho "9.9 (Test)"\\n' > "$HOME/.local/bin/claude"
+chmod +x "$HOME/.local/bin/claude"`;
+  assert.equal(await install("claude"), null);
+  assert.deepEqual(
+    JSON.parse(agents(await api.snapshot())).map((a) => a.id),
+    ["claude"],
+  );
+  script = "exit 1";
+  await install("codex");
+  assert.deepEqual([...new Set(asked)], ["/install.sh", "/codex/install.sh"]);
 });
 
 test("a new connection forgets where the last one ran its jobs", async (t) => {

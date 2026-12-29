@@ -1,5 +1,5 @@
-//! Signs in an agent's program on a computer from MergeYard's page. The program
-//! there does its own sign-in and keeps the result. The browser can be on any
+//! Installs an agent's program on a computer and signs it in, from MergeYard's
+//! page. The program there does its own sign-in and keeps the result. The browser can be on any
 //! device, so the computer needs none. Nothing of it is saved here.
 use super::{Op, agents, call, connection, server, ways};
 use crate::{
@@ -61,6 +61,12 @@ pub struct Start {
     /// the computer itself.
     project: Option<String>,
 }
+fn known(agent: &str) -> Result<()> {
+    if agents::PROGRAMS.iter().any(|(id, _)| *id == agent) {
+        return Ok(());
+    }
+    Err(Problem::invalid("Choose Claude Code or Codex."))
+}
 pub async fn start(State(app): State<App>, Json(input): Json<Start>) -> Result<Json<Value>> {
     let Start {
         computer,
@@ -68,18 +74,45 @@ pub async fn start(State(app): State<App>, Json(input): Json<Start>) -> Result<J
         account,
         project,
     } = input;
-    if !agents::PROGRAMS.iter().any(|(id, _)| *id == agent) {
-        return Err(Problem::invalid("Choose Claude Code or Codex."));
-    }
+    known(&agent)?;
     if (agent == crate::agents::Provider::Claude.id()) != account.is_some() {
         return Err(Problem::invalid(
             "Choose a subscription or the Anthropic Console for Claude Code.",
         ));
     }
+    let choice = project.as_ref().and_then(|repo| ways::of(&app.db, repo));
+    begin(app, computer, agent.clone(), project, |key| Op::SignIn {
+        key,
+        agent,
+        account,
+        choice,
+    })
+}
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct Install {
+    computer: String,
+    agent: String,
+}
+/// The page follows and cancels it in the same way as a sign-in.
+pub async fn install(State(app): State<App>, Json(input): Json<Install>) -> Result<Json<Value>> {
+    let Install { computer, agent } = input;
+    known(&agent)?;
+    begin(app, computer, agent.clone(), None, |key| Op::Install {
+        key,
+        agent,
+    })
+}
+fn begin(
+    app: App,
+    computer: String,
+    agent: String,
+    project: Option<String>,
+    op: impl FnOnce(String) -> Op,
+) -> Result<Json<Value>> {
     let connection = connection(&computer).ok_or_else(|| {
         Problem::invalid("This computer is offline. Start MergeYard there and try again.")
     })?;
-    let choice = project.as_ref().and_then(|repo| ways::of(&app.db, repo));
     let id = uuid::Uuid::new_v4().to_string();
     let mut all = OPEN.lock().unwrap();
     // Only the newest one counts, also when a page was closed in between.
@@ -88,7 +121,7 @@ pub async fn start(State(app): State<App>, Json(input): Json<Start>) -> Result<J
         id.clone(),
         SignIn {
             computer: computer.clone(),
-            agent: agent.clone(),
+            agent,
             connection,
             step: None,
             ask: None,
@@ -97,13 +130,8 @@ pub async fn start(State(app): State<App>, Json(input): Json<Start>) -> Result<J
         },
     );
     let key = id.clone();
+    let op = op(id.clone());
     let work = tokio::spawn(async move {
-        let op = Op::SignIn {
-            key: key.clone(),
-            agent,
-            account,
-            choice,
-        };
         let mut line = |text: &str| {
             if !text.starts_with('{') {
                 if !text.starts_with('\t') {

@@ -504,6 +504,10 @@ where
         .route("/computers/tools", post(computers::tools::serve))
         .route("/api/v1/computers/invite", post(computers::invite))
         .route("/api/v1/computers", post(computers::change))
+        .route(
+            "/api/v1/computers/install",
+            post(computers::sign_in::install),
+        )
         .route("/api/v1/computers/sign-in", post(computers::sign_in::start))
         .route(
             "/api/v1/computers/sign-in/{id}",

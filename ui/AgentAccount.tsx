@@ -1,12 +1,45 @@
 import type { Snapshot } from "./app";
+import { AgentInstall } from "./AgentInstall";
 import { AgentSignIn } from "./AgentSignIn";
 import { agentAt, waysOf, type Computer } from "./Computers";
 import { agentProviders, type AgentProvider } from "./model";
 import { choiceOf, triedOf } from "./RunsIn";
 import "./agent-sign-in.css";
 
-/** Says whether an agent is signed in where the jobs of a project run, and
- * signs it in there. */
+/** Where the jobs of a project find an agent, and what is known about it there. */
+function lookUp(
+  computer: Computer,
+  provider: AgentProvider,
+  project?: Snapshot["projects"][number],
+) {
+  const ways = waysOf(computer);
+  const chosen = choiceOf(project)?.way;
+  const way = chosen ? ways?.find((w) => w.id === chosen) : ways?.[0];
+  // Such a way has agents and sign-ins of its own. Only a test looks at them.
+  const apart = !!way?.agents;
+  const there = agentAt(computer, provider);
+  return {
+    apart,
+    there,
+    place: apart
+      ? `${computer.name} (${way.name.toLowerCase()})`
+      : computer.name,
+    found: apart
+      ? triedOf(project)?.agents?.find((a) => a.id === provider)
+      : there,
+  };
+}
+/** Whether it is certain that the agent cannot work there yet. */
+export function agentLacks(
+  computer: Computer,
+  provider: AgentProvider,
+  project?: Snapshot["projects"][number],
+) {
+  const { apart, there, found } = lookUp(computer, provider, project);
+  return (!apart && there === null) || !!found?.signedOut;
+}
+/** Says whether an agent is ready where the jobs of a project run, and
+ * installs it and signs it in there. */
 export function AgentAccount({
   provider,
   computer,
@@ -15,21 +48,10 @@ export function AgentAccount({
   provider: AgentProvider;
   /** It is online. */
   computer: Computer;
-  project: Snapshot["projects"][number];
+  project?: Snapshot["projects"][number];
 }) {
   const name = agentProviders[provider];
-  const ways = waysOf(computer);
-  const chosen = choiceOf(project)?.way;
-  const way = chosen ? ways?.find((w) => w.id === chosen) : ways?.[0];
-  // Such a way has agents and sign-ins of its own. Only a test looks at them.
-  const apart = !!way?.agents;
-  const place = apart
-    ? `${computer.name} (${way.name.toLowerCase()})`
-    : computer.name;
-  const there = agentAt(computer, provider);
-  const found = apart
-    ? triedOf(project)?.agents?.find((a) => a.id === provider)
-    : there;
+  const { apart, there, place, found } = lookUp(computer, provider, project);
 
   // It takes a moment after the computer has connected.
   if (!apart && there === undefined && !computer.way)
@@ -40,10 +62,17 @@ export function AgentAccount({
     );
   if (!apart && there === null)
     return (
-      <p className="agentAccount warn" role="status">
-        {name} was not found on {place}. Work for it waits there until it is
-        installed.
-      </p>
+      <div>
+        <p className="agentAccount warn" role="status">
+          {name} was not found on {place}. Work for it waits there until it is
+          installed.
+        </p>
+        <AgentInstall
+          key={provider + computer.id}
+          computer={computer}
+          provider={provider}
+        />
+      </div>
     );
   if (found?.signedIn)
     return (
@@ -62,7 +91,7 @@ export function AgentAccount({
         key={provider + computer.id}
         computer={{ id: computer.id, name: place }}
         provider={provider}
-        project={project.repo}
+        project={project?.repo}
       />
     </div>
   );

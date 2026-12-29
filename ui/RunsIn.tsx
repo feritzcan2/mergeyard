@@ -45,9 +45,9 @@ const same = (a: Choice, b: Choice) =>
 
 /** Only a switch that is not as it starts has a value. */
 const isOn = (way: Way | undefined, id: string, choice: Choice) =>
-  way?.fields.find((f) => f.id === id)?.on
-    ? choice.settings[id] !== "off"
-    : choice.settings[id] === "on";
+  choice.settings[id]
+    ? choice.settings[id] === "on"
+    : !!way?.fields.find((f) => f.id === id)?.on;
 
 /** How the jobs of a project run on its computer. The computer says which ways
  *  it has and what there is to choose. */
@@ -300,16 +300,32 @@ export function RunsIn({
           ) : (
             <div className="wayField" key={f.id}>
               <Field label={f.name} saved={undefined}>
-                <input
-                  aria-label={f.name}
-                  disabled={busy}
-                  value={shown.settings[f.id] ?? ""}
-                  placeholder={f.example}
-                  autoCapitalize="off"
-                  autoComplete="off"
-                  spellCheck={false}
-                  onChange={(e) => set(f.id, e.target.value)}
-                />
+                {f.kind === "lines" ? (
+                  <textarea
+                    className="wayLines"
+                    aria-label={f.name}
+                    disabled={busy}
+                    rows={4}
+                    maxLength={8000}
+                    value={shown.settings[f.id] ?? ""}
+                    placeholder={f.example}
+                    autoCapitalize="off"
+                    autoComplete="off"
+                    spellCheck={false}
+                    onChange={(e) => set(f.id, e.target.value)}
+                  />
+                ) : (
+                  <input
+                    aria-label={f.name}
+                    disabled={busy}
+                    value={shown.settings[f.id] ?? ""}
+                    placeholder={f.example}
+                    autoCapitalize="off"
+                    autoComplete="off"
+                    spellCheck={false}
+                    onChange={(e) => set(f.id, e.target.value)}
+                  />
+                )}
               </Field>
               {f.about && <p>{f.about}</p>}
             </div>

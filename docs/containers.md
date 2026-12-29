@@ -7,6 +7,7 @@ By default a job runs in a folder, with the account of the computer's user. In a
 - [Settings](#settings)
 - [Docker inside a job](#docker-inside-a-job)
 - [Keep build output between jobs](#keep-build-output-between-jobs)
+- [Assistant goes on after the test](#assistant-goes-on-after-the-test)
 - [Settings that do not work](#settings-that-do-not-work)
 - [Allow only containers](#allow-only-containers)
 - [What stays on the computer](#what-stays-on-the-computer)
@@ -50,14 +51,23 @@ The group counts after a restart of the computer. The installer also names a com
 | ---------------------------------- | ----------------------------------------------------------------------------------------------------------------------------------------------------------------- |
 | **Image**                          | An image with the project's tools, based on Debian 12, Ubuntu 22.04 or later. Empty means a plain Ubuntu. A private registry needs `docker login` on the computer |
 | **Extra packages**                 | Debian or Ubuntu packages that the image lacks, for example `python3 jq`. `name=version` asks for one version                                                     |
+| **Setup script**                   | Bash commands for what packages do not have, such as one exact version of a tool. See [Setup script](#setup-script)                                               |
 | **Memory** and **CPUs**            | The most that one job can use                                                                                                                                     |
-| **Jobs can use Docker**            | Gives each job [a Docker of its own](#docker-inside-a-job)                                                                                                        |
+| **Jobs can use Docker**            | Gives each job [a Docker of its own](#docker-inside-a-job). On by default                                                                                         |
 | **Keep build output between jobs** | [Reuses build output](#keep-build-output-between-jobs)                                                                                                            |
 | **Clean up by itself**             | [Deletes what no job uses any more](#what-stays-on-the-computer). On by default                                                                                   |
 
 MergeYard adds Git, `gh`, Claude Code, Codex and Docker to the image and renews them once a week.
 
 The page of a run shows its CPU, memory and the containers it started, for administrators.
+
+### Setup script
+
+The script runs as root while the image is built, after the extra packages, and again once a week. It has no access to the project's code or its variables.
+
+- Install for all users, for example in `/usr/local`. The home folder is not part of the image.
+- Do not write secrets into it. They would stay in the image.
+- If a command fails, the test of the settings fails and shows the output.
 
 ### A Git server with a certificate of your company
 
@@ -72,12 +82,12 @@ RUN update-ca-certificates
 
 ## Docker inside a job
 
-Turn on **Jobs can use Docker** if jobs start containers themselves, for example databases for tests. Each job gets its own Docker, so two jobs can use the same port, and what they leave behind goes away with them.
+Jobs can start containers themselves, for example databases for tests. This is on by default. Turn off **Jobs can use Docker** if a project does not need it. Each job gets its own Docker, so two jobs can use the same port, and what they leave behind goes away with them.
 
 > [!WARNING]
 > The container of the job is then privileged. Harmful code in it could take over the computer. On a Mac, it could take over Docker and the folders that Docker can open.
 
-On Linux, install [Sysbox](https://github.com/nestybox/sysbox) to avoid this. MergeYard uses it by itself, and the containers are then not privileged.
+On Linux, install [Sysbox](https://github.com/nestybox/sysbox) to avoid this. MergeYard uses it by itself, and the containers are then not privileged. You can ask Assistant to install it. It shows its plan first and starts after you choose **Allow once**.
 
 ## Keep build output between jobs
 
@@ -90,6 +100,10 @@ This is off by default. When it is on, a job that ends with Yes or No leaves its
 - **Base branches** limits it to pull requests into certain branches, such as `main, release/*`.
 - **Delete kept files** removes what is kept on this computer.
 - After a technical error or a cancellation the output is discarded. Repositories with submodules always start fresh.
+
+## Assistant goes on after the test
+
+The test of the settings only shows that a job starts and finds Git and the agents. If you approved a suggestion of Assistant and the page stays open, Assistant then builds the project and runs its tests with the new settings. If something is still missing, it suggests the next change.
 
 ## Settings that do not work
 
@@ -105,7 +119,7 @@ The owner of a computer can rule out folders. Choose **Only containers** under *
 mergeyard connect --only-containers https://mergeyard.example.com CODE owner/repo
 ```
 
-The server cannot change this later. Privileged containers are refused too, unless you add `--allow-docker`.
+The server cannot change this later. Privileged containers are refused too, unless you add `--allow-docker`. Without it, jobs there have no Docker of their own.
 
 ## What stays on the computer
 

@@ -110,12 +110,15 @@ test("Setup — the first visit starts in the wizard and ends with a connected c
   await fits();
   await page.setViewportSize({ width: 1280, height: 860 });
   await button("Save agent").click();
-  // The agent goes on from here. This computer has no Claude Code, so it says so.
-  await button("Let the agent begin").waitFor();
+  // The agent goes on from here. This computer has no Claude Code, so it is
+  // offered first, and nothing that cannot work yet.
+  await heading("One more step before the agent can begin").waitFor();
   assert.match(page.url(), /projects\/acme%2Fpayments\/workflow$/);
   await page
-    .getByText(/^Claude Code is not installed on .* Install it there/)
+    .getByRole("button", { name: /^Install Claude Code on / })
     .waitFor();
+  assert.equal(await button("Let the agent begin").count(), 0);
+  assert.equal(await page.getByLabel("Message", { exact: true }).count(), 0);
   assert.equal(await button("Agents").count(), 0);
   await page.screenshot({ path: "target/setup-begins.png" });
   // The rest of the app is one press away, with templates to start from.

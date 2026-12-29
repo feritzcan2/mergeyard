@@ -322,6 +322,11 @@
   display: grid;
   gap: 4px;
 }
+.settings .wayLines {
+  font-family: ui-monospace, monospace;
+  font-size: 12px;
+  resize: vertical;
+}
 .settings .wayField .check {
   gap: 8px;
 }

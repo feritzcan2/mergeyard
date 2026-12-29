@@ -723,7 +723,7 @@ fn offers(input: &Value) -> std::result::Result<Vec<String>, String> {
 }
 
 /// How long Assistant may work on one message.
-const TIME: u64 = 1500;
+const TIME: u64 = 3000;
 const PARTIAL: &str = "You only received part of the workflow or draft because it is too long. Do not replace the whole workflow. Edit specific steps instead.";
 /// The tools of a turn and the views that its tool read has.
 fn tools(on: &[Integration], project: bool) -> (Value, Vec<Value>) {

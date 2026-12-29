@@ -224,6 +224,8 @@ pub async fn run(op: Op, line: Line<'_>) -> Result<Reply, String> {
             }
         }
         Op::Clear { way, .. } => way.as_str(),
+        // A container brings its agents along.
+        Op::Install { .. } => local::ID,
         _ if only || container::has(op.key()) => container::ID,
         _ => local::ID,
     };

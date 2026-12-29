@@ -105,6 +105,59 @@ pub(super) async fn look(agent: &str, version: String, run: Command) -> Installe
 pub(super) const PROGRAMS: [(&str, &str); 2] =
     [(claude::ID, claude::PROGRAM), (codex::ID, codex::PROGRAM)];
 
+/// Where the maker of a program offers its installer. It is a script for Unix
+/// and another one for Windows, and needs no administrator.
+struct Installer {
+    site: &'static str,
+    /// Without the ending.
+    path: &'static str,
+    /// What runs it on Unix.
+    shell: &'static str,
+}
+/// Seconds for the download and the installation.
+const INSTALL_TIME: u64 = 900;
+/// Installs the program for this computer's user, as the person would do it in
+/// a terminal.
+pub(super) async fn install(agent: &str) -> Result<Reply, String> {
+    let (program, installer) = match agent {
+        claude::ID => (claude::PROGRAM, claude::INSTALLER),
+        codex::ID => (codex::PROGRAM, codex::INSTALLER),
+        _ => {
+            return Err(
+                "MergeYard on this computer does not know this agent. Update it there.".into(),
+            );
+        }
+    };
+    let url = super::endpoint(installer.site) + installer.path;
+    let (runner, arguments) = super::system::installer(&url, installer.shell);
+    let mut run = local::program(runner)
+        .await
+        .ok_or_else(|| format!("Cannot find {runner} on this computer."))?;
+    // Nobody is there to answer a question.
+    run.args(arguments).env("CODEX_NON_INTERACTIVE", "1");
+    let mut said = String::new();
+    let mut line = |text: &str| {
+        if !text.trim().is_empty() {
+            said = text.trim().into();
+        }
+        Ok(())
+    };
+    let mut reply = local::follow(run, b"", INSTALL_TIME, &mut line).await?;
+    if reply.code == TIMEOUT {
+        reply.out = "The installation took too long. Try again.".into();
+    } else if reply.code != 0 {
+        let lines: Vec<_> = reply.out.lines().filter(|l| !l.trim().is_empty()).collect();
+        let reason = lines[lines.len().saturating_sub(3)..].join("\n");
+        let reason = if reason.is_empty() { said } else { reason };
+        reply.out = format!("The installer failed. {reason}").trim_end().into();
+    } else if local::program(program).await.is_none() {
+        return Err(format!(
+            "The installer finished, but {program} was not found on this computer afterwards."
+        ));
+    }
+    Ok(reply)
+}
+
 /// What a person does to sign in, on any device with a browser.
 #[derive(Clone, Debug, Deserialize, Serialize)]
 pub struct Ask {

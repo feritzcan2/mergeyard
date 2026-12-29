@@ -4,7 +4,7 @@ A server runs jobs itself unless it was installed with `--no-local`. More comput
 
 - [Agents have full access](#agents-have-full-access)
 - [What it needs](#what-it-needs)
-- [Sign in the agent](#sign-in-the-agent)
+- [Install and sign in the agent](#install-and-sign-in-the-agent)
 - [Connect it](#connect-it)
 - [Mac](#mac)
 - [Windows](#windows)
@@ -26,18 +26,20 @@ Only the projects named on the computer can run there, whatever the server asks 
 
 ## What it needs
 
-|                                                              | Jobs in folders         | Jobs in containers      |
-| ------------------------------------------------------------ | ----------------------- | ----------------------- |
-| The `mergeyard` program, from the same release as the server | Yes                     | Yes                     |
-| Git                                                          | Yes                     | No                      |
-| Claude Code or Codex, [signed in](#sign-in-the-agent)        | Yes                     | No, sign in on the page |
-| What the projects need to build and test                     | Yes                     | In the image            |
-| GitHub CLI `gh`                                              | Optional                | No                      |
-| [Docker](containers.md#install-docker)                       | Only if projects use it | Yes                     |
+|                                                                   | Jobs in folders         | Jobs in containers      |
+| ----------------------------------------------------------------- | ----------------------- | ----------------------- |
+| The `mergeyard` program, from the same release as the server      | Yes                     | Yes                     |
+| Git                                                               | Yes                     | No                      |
+| Claude Code or Codex, [signed in](#install-and-sign-in-the-agent) | Yes                     | No, sign in on the page |
+| What the projects need to build and test                          | Yes                     | In the image            |
+| GitHub CLI `gh`                                                   | Optional                | No                      |
+| [Docker](containers.md#install-docker)                            | Only if projects use it | Yes                     |
 
 Git needs no sign-in of its own once [GitHub is connected](github.md). Without a connection, or where it cannot read a repository, Git uses its sign-in on that computer. If a program is missing during a job, Assistant [tries to install it](troubleshooting.md#technical-errors).
 
-## Sign in the agent
+## Install and sign in the agent
+
+If Claude Code or Codex is missing, choose **Install** in the setup or under **Computers**. MergeYard then runs the official installer of that program on the computer, for the user who connected it. You can also install it there yourself.
 
 Run `claude` or `codex login` once on the computer, or choose **Sign in** under **Computers**. You finish it in any browser, so the computer needs none. Every job there uses this sign-in, and MergeYard never reads or copies it.
 
@@ -66,7 +68,7 @@ The computer opens the connection itself and needs no open port. The server must
 ## Mac
 
 1. Install [the app](install.md#mac) on an Apple Silicon Mac. It runs jobs for its own MergeYard.
-2. Install Git and the agent, and [sign in to the agent](#sign-in-the-agent).
+2. Install Git and the agent, and [sign in to the agent](#install-and-sign-in-the-agent).
 3. To let the Mac work for another server, run the [command from **Computers**](#connect-it) in Terminal. The app does not add `mergeyard` to the PATH, so use its full path instead:
 
 ```sh

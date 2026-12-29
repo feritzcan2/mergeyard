@@ -582,6 +582,13 @@ pub async fn apply(
             return Err(problem);
         }
         let group = &p.plan.groups[0];
+        if let Some(scope) = &p.scope {
+            for item in &group.items {
+                if let Change::Project { operation, .. } = &item.change {
+                    operation.ready(&db, &scope.repo)?;
+                }
+            }
+        }
         if !request.acknowledge && group.needs_acknowledgement() {
             return Err(Problem::invalid(
                 "Acknowledge the highlighted changes first.",
@@ -612,7 +619,7 @@ pub async fn apply(
     if let Some(scope) = &pending.scope {
         for item in &group.items {
             if let Change::Project { operation, .. } = &item.change {
-                operation.follow(&app.db, &scope.repo);
+                operation.follow(&app.db, &scope.repo, &actor.device)?;
             }
         }
     }

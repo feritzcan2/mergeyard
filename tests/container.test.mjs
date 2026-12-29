@@ -247,14 +247,14 @@ git push -q ${REMOTE} HEAD:refs/heads/fixed 2>&1`,
   const names = titles(steps);
   for (const title of [
     "Looking for the image",
-    "Building the image, step 10 of 10",
+    "Building the image, step 12 of 12",
     "Starting the container",
     "Looking at the tools",
   ])
     assert(names.includes(title), title + " is not in " + names);
   assert.equal(new Set(names).size, names.length);
   assert(steps.every((s) => s.ok));
-  assert.match(steps.find((s) => /step 10 of 10/.test(s.title)).body, /RUN/);
+  assert.match(steps.find((s) => /step 12 of 12/.test(s.title)).body, /RUN/);
   assert.deepEqual(tried.agents, [
     { id: "claude", signedOut: false, signedIn: true },
   ]);
@@ -451,7 +451,8 @@ git push -q origin HEAD:refs/heads/${branch}; echo code $?`,
 
 test("a job has a Docker of its own", options, async (t) => {
   const api = await containers(t, { limits: ["--allow-docker"] });
-  const tried = await api.choose({ image: api.image, docker: "on" });
+  // Nobody has to turn it on.
+  const tried = await api.choose({ image: api.image });
   assert.equal(tried.state, "passed", tried.detail);
   await workflow(api, [
     command(
@@ -591,6 +592,11 @@ test(
       packages.detail,
       /The extra packages cannot be installed\. Unable to locate package no-such-package/,
     );
+    const script = await api.choose({
+      image: api.image,
+      setup: "echo first\nfalse\necho never",
+    });
+    assert.match(script.detail, /The setup script ended with status 1\./);
     const wrong = await api.choose({ memory: "a lot" });
     assert.match(wrong.detail, /Enter the memory in GB as a number/);
 
@@ -599,7 +605,7 @@ test(
     await workflow(api, [
       command(
         "check",
-        "pwd; tree --version; docker ps 2>&1 && exit 1; test -w /var/run/docker.sock || exit 10",
+        "pwd; tree --version; made-here; docker ps 2>&1 && exit 1; test -w /var/run/docker.sock || exit 10",
       ),
     ]);
     api.github.open("feature");
@@ -607,9 +613,15 @@ test(
     await api.wait("a reason", (runs) =>
       /cannot run jobs in the way/.test(runs[0]?.result),
     );
-    await api.choose({ image: api.image, packages: "tree" });
+    await api.choose({
+      image: api.image,
+      packages: "tree",
+      setup: `printf '#!/bin/sh\\necho "made by $0"\\n' > /usr/local/bin/made-here
+chmod +x /usr/local/bin/made-here`,
+    });
     const run1 = await api.ended(1);
     assert.match(run1.result, /tree v\d/);
+    assert.match(run1.result, /made by \/usr\/local\/bin\/made-here/);
     assert.match(run1.result, /Command decision: no$/);
     assert.match(run1.result, /\/home\/mergeyard\//);
     await api.wait("no container", () => !api.mine.containers().length);
@@ -884,7 +896,7 @@ test("Assistant starts Docker once somebody allows it", options, async (t) => {
     const helped = JSON.parse((await api.project()).helped);
     return helped.state !== "running" && helped;
   });
-  assert.deepEqual(helped, { state: "solved", report: "It runs." });
+  assert.deepEqual([helped.state, helped.report], ["solved", "It runs."]);
   assert.equal((await container()).problem, undefined);
   await api.json("projects/way/test", { repo: "org/repo" });
   assert.equal((await api.tested()).state, "passed");

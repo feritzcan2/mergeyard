@@ -3,7 +3,7 @@ import { CopyField } from "./CopyField";
 import { agentProviders, type AgentProvider } from "./model";
 import "./agent-sign-in.css";
 
-type State = {
+export type State = {
   /** What the computer does before it can ask for anything. */
   step?: string | null;
   url: string | null;
@@ -13,10 +13,11 @@ type State = {
   problem: string | null;
 };
 
-async function request(path: string, body?: unknown) {
+/** Starts, follows or cancels work on an agent's program. */
+export async function request(path: string, body?: unknown) {
   let res;
   try {
-    res = await fetch("/api/v1/computers/sign-in" + path, {
+    res = await fetch("/api/v1/computers/" + path, {
       ...(body !== undefined && {
         method: "POST",
         headers: { "Content-Type": "application/json" },
@@ -28,7 +29,7 @@ async function request(path: string, body?: unknown) {
   }
   if (res.status === 204) return null;
   const reply = await res.json().catch(() => null);
-  if (!res.ok) throw Error(reply?.error || "Could not sign in. Try again.");
+  if (!res.ok) throw Error(reply?.error || "That did not work. Try again.");
   return reply;
 }
 
@@ -58,7 +59,7 @@ export function AgentSignIn({
     let left = false;
     const timer = setTimeout(async () => {
       try {
-        const next: State = await request("/" + id);
+        const next: State = await request("sign-in/" + id);
         if (left) return;
         setState(next);
         if (next.problem) {
@@ -84,7 +85,7 @@ export function AgentSignIn({
     setPasted("");
     setSent(false);
     try {
-      const reply = await request("", {
+      const reply = await request("sign-in", {
         computer: computer.id,
         agent: provider,
         account,
@@ -100,7 +101,7 @@ export function AgentSignIn({
     setSent(true);
     setError("");
     try {
-      await request("/" + id, { code: pasted });
+      await request("sign-in/" + id, { code: pasted });
       setPasted("");
     } catch (e) {
       setSent(false);
@@ -108,7 +109,7 @@ export function AgentSignIn({
     }
   }
   function cancel() {
-    void request("/" + id, {}).catch(() => {});
+    void request("sign-in/" + id, {}).catch(() => {});
     setId("");
     setState(undefined);
   }

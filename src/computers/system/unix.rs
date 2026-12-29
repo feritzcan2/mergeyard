@@ -84,6 +84,24 @@ pub(super) fn find(values: &[(String, String)], program: &str) -> Option<PathBuf
                 .is_ok_and(|m| m.is_file() && m.permissions().mode() & 0o111 != 0)
         })
 }
+/// Where the installers of the agents put their programs.
+pub(super) fn agent_folders(values: &[(String, String)]) -> Vec<PathBuf> {
+    let home = values.iter().find(|(key, _)| key == HOME);
+    home.map(|(_, home)| Path::new(home).join(".local/bin"))
+        .into_iter()
+        .collect()
+}
+/// Runs an installer from the web. A download that breaks off runs nothing.
+pub(super) fn installer(url: &str, shell: &str) -> (&'static str, Vec<String>) {
+    const RUN: &str = r#"if command -v curl >/dev/null; then script=$(curl -fsSL "$1")
+elif command -v wget >/dev/null; then script=$(wget -qO- "$1")
+else echo "Install curl on this computer first." >&2; exit 1
+fi || { echo "Cannot download $1." >&2; exit 1; }
+printf '%s\n' "$script" | "$2""#;
+    let url = format!("{url}.sh");
+    let arguments = ["-c", RUN, "sh", &url, shell];
+    ("sh", arguments.map(String::from).into())
+}
 /// Runs it without the terminal that MergeYard may have been started from. An
 /// interactive shell takes hold of its terminal, and the system stops it there
 /// for good if it is in the background.

@@ -99,6 +99,29 @@ pub(super) fn find(values: &[(String, String)], program: &str) -> Option<PathBuf
     None
 }
 
+/// Where the installers of the agents put their programs. This process does not
+/// see a PATH that they change.
+pub(super) fn agent_folders(values: &[(String, String)]) -> Vec<PathBuf> {
+    [
+        (HOME, r".local\bin"),
+        ("LOCALAPPDATA", r"Programs\OpenAI\Codex\bin"),
+    ]
+    .into_iter()
+    .filter_map(|(name, folder)| {
+        let (_, base) = values.iter().find(|(key, _)| matches_key(key, name))?;
+        Some(Path::new(base).join(folder))
+    })
+    .collect()
+}
+/// Runs an installer from the web.
+pub(super) fn installer(url: &str, _: &str) -> (&'static str, Vec<String>) {
+    let run = format!(
+        "$ErrorActionPreference='Stop'; $ProgressPreference='SilentlyContinue'; irm '{url}.ps1' | iex"
+    );
+    let arguments = ["-NoProfile", "-ExecutionPolicy", "Bypass", "-Command", &run];
+    ("powershell", arguments.map(String::from).into())
+}
+
 pub(super) fn canonical(path: &Path) -> io::Result<PathBuf> {
     let path = path.canonicalize()?;
     // Git Bash and agent conversation names use ordinary drive paths.

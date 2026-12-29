@@ -29,7 +29,7 @@ use std::{
     time::{Duration, Instant},
 };
 
-pub(crate) const SESSION_DURATION: Duration = Duration::from_secs(1800);
+pub(crate) const SESSION_DURATION: Duration = Duration::from_secs(3600);
 const INSTRUCTIONS: &str = include_str!("assistant/instructions.txt");
 /// Added to them in the first conversation of a project.
 const INTRODUCTION: &str = include_str!("assistant/introduction.txt");

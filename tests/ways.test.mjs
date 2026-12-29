@@ -235,7 +235,7 @@ test("a project's way and its values go along with each job", async (t) => {
     await it.value(name, "x", 400);
   await it.value("FEED", "", 400);
   await it.choose("", {}, 400);
-  await it.choose("box", { size: "a\nb" }, 400);
+  await it.choose("box", { size: "a\rb" }, 400);
   await it.value("FEED", null);
   assert.deepEqual(files(), []);
   assert.equal((await it.project()).vars, "[]");

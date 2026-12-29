@@ -16,6 +16,7 @@ type Operation =
   | { type: "automation"; watch: boolean }
   | { type: "developers" }
   | { type: "runsIn" }
+  | { type: "outside"; plan: string }
   | { type: "assignment"; number: number; question: string }
   | { type: "stepTrial"; number: number; step: string }
   | { type: "slackChannel" | "removeSlackChannel"; name: string }
@@ -145,6 +146,8 @@ function ProjectAction({
       );
     case "runsIn":
       return <b>How jobs of this project run</b>;
+    case "outside":
+      return <b>Work on the computer</b>;
     case "slackChannel":
     case "removeSlackChannel":
     case "slackRecipient":

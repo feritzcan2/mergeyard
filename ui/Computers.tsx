@@ -6,6 +6,7 @@ import {
   type AgentProvider,
   type OfferedModel,
 } from "./model";
+import { AgentInstall } from "./AgentInstall";
 import { AgentSignIn } from "./AgentSignIn";
 import { CopyField } from "./CopyField";
 import { addressOf } from "./GitSource";
@@ -71,7 +72,7 @@ export type Way = {
     id: string;
     name: string;
     about: string;
-    kind: "text" | "switch";
+    kind: "text" | "lines" | "switch";
     /** What stands in an empty field. */
     example: string;
     /** The switch that has to be on for it. */
@@ -163,6 +164,9 @@ export function AgentMissing({
         {!!closed.length &&
           `${name} is not signed in on ${names(closed)}, so its work fails there.`}
       </small>
+      {without.map((c) => (
+        <AgentInstall key={c.id} computer={c} provider={provider} />
+      ))}
       {closed.map((c) => (
         <AgentSignIn key={c.id} computer={c} provider={provider} />
       ))}
@@ -416,6 +420,12 @@ export function Computers({ snapshot, busy, send }: Props) {
                         <AgentSignIn computer={c} provider={id} />
                       </div>
                     ))}
+                {/* One agent is enough. */}
+                {online &&
+                  agentsOf(c)?.length === 0 &&
+                  (Object.keys(agentProviders) as AgentProvider[]).map((id) => (
+                    <AgentInstall key={id} computer={c} provider={id} />
+                  ))}
                 {projects.length > 0 && (
                   <p>Chosen for {projects.map((p) => p.repo).join(", ")}</p>
                 )}

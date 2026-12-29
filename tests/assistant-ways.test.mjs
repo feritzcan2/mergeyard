@@ -85,8 +85,7 @@ test("Assistant's settings count only after they passed", async (t) => {
     [{ way: "moon" }, /way must be one of folder, box, cloud/],
     [{ way: "cloud" }, /The cloud is closed/],
     [{ settings: { tools: "x" } }, /Folder has no setting tools/],
-    [{ way: "box", settings: { deep: "yes" } }, /"on" or null/],
-    [{ way: "box", settings: { tidy: "on" } }, /"off" or null/],
+    [{ way: "box", settings: { deep: "yes" } }, /"on", "off" or null/],
   ])
     assert.match((await propose(operation, 400)).error, reason);
 
@@ -154,7 +153,9 @@ test("Assistant's settings count only after they passed", async (t) => {
     way: "box",
     settings: { tools: "good", deep: "on" },
   });
-  // This switch is on without a value.
+  // This switch is on without a value, so turning it on changes nothing.
+  const same = await propose({ settings: { tidy: "on" } }, 400);
+  assert.match(same.error, /already in effect/);
   const off = await propose({ settings: { tidy: "off" } });
   assert.deepEqual(off.preview.impact.fields, [
     { label: "Tidy", before: "On", after: "Off" },
@@ -203,7 +204,8 @@ test("Assistant opens without settings that somebody saved and that do not work"
       api.requests[turns].system,
     ];
   };
-  const plain = [{ way: "box", settings: {} }, undefined];
+  // A switch that starts on is off as well, because it can be what fails.
+  const plain = [{ way: "box", settings: { tidy: "off" } }, undefined];
 
   // Nobody knows yet that they do not work, so they get a try.
   computer.try = () => new Promise(() => {});
@@ -312,6 +314,67 @@ test("Assistant repairs the computer while no job can start, once somebody allow
     await api.call("projects/delete", { repo }).then(() => "deleted"),
     "deleted",
   );
+});
+
+test("Assistant works on the computer once somebody approved its own proposal", async (t) => {
+  const turns = [];
+  let finish;
+  const { api, computer, project, until } = await setup(t, (payload) => {
+    turns.push(payload);
+    return () => new Promise((r) => (finish = r));
+  });
+  const plan = "Make the boxes safer.";
+  const propose = (operation, status) => {
+    const message = "outside " + JSON.stringify(operation);
+    api.suggest(message, {
+      kind: "project",
+      operation: { type: "outside", ...operation },
+    });
+    return api.ask(repo, message, status);
+  };
+  // The jobs run directly on the computer, so there is nothing outside.
+  assert.match((await propose({ plan }, 400)).error, /not possible here/);
+
+  computer.check = () => ({
+    code: 0,
+    out: "{}",
+    agents: [{ id: "claude", version: "1" }],
+    ways: [{ ...ways[0], outside: true }, ways[1]],
+  });
+  computer.disconnect();
+  await until("the way outside", async () =>
+    (await api.snapshot()).computers[0].ways?.includes('"outside":true'),
+  );
+  computer.try = () => ({ code: 0, out: "Fine" });
+  await api.call("projects/way", { repo, choice: { way: "box" } });
+  await until("a passed test", async () =>
+    (await project()).tried?.includes("passed"),
+  );
+  assert.match((await propose({ plan: " " }, 400)).error, /1 to 4000/);
+  await api.call("projects/outside", { repo, allow: false });
+  assert.match((await propose({ plan }, 400)).error, /not possible here/);
+  await api.call("projects/outside", { repo, allow: true });
+
+  const { preview } = await propose({ plan });
+  assert.deepEqual(preview.impact.fields, [
+    { label: "Plan", before: null, after: plan },
+  ]);
+  assert.match(preview.impact.warnings.join(), /can reach their files/);
+  assert.equal(turns.length, 0);
+  assert.equal((await project()).helped, null);
+
+  await api.apply(preview);
+  await until("the work", () => finish);
+  assert.match(JSON.stringify(turns[0].messages), /Make the boxes safer/);
+  const { choice, repo: code } = computer.ops.findLast((o) => o.op === "open");
+  assert.deepEqual([choice.way, code], ["folder", ""]);
+  finish(JSON.stringify({ solved: true, report: "They are safer." }));
+  const helped = await until("the end", async () => {
+    const helped = JSON.parse((await project()).helped);
+    return helped.state === "solved" && helped;
+  });
+  assert.equal(helped.report, "They are safer.");
+  assert(helped.id);
 });
 
 test("Assistant repairs what failed the test of a suggestion, and the test runs again", async (t) => {

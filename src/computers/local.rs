@@ -124,6 +124,7 @@ pub(super) async fn run(here: &Here, op: Op, line: Line<'_>) -> Result<Reply, St
             account,
             ..
         } => agents::sign_in(key, &agent, account, line).await,
+        Op::Install { agent, .. } => agents::install(&agent).await,
         Op::Answer { key, text } => agents::answer(&key, &text),
     }
 }
@@ -244,20 +245,47 @@ async fn environment_with(program: &str) -> (Environment, Option<PathBuf>) {
 }
 /// A shell that does not answer must not replace what works.
 async fn refresh() {
-    if let Some(fresh) = shell_values().await {
+    if let Some(mut fresh) = shell_values().await {
+        reach_agents(&mut fresh);
         *VALUES.lock().await = Some(Arc::new(fresh));
     }
 }
 /// The user's own environment, as a new terminal has it. A desktop app starts
 /// without it and would not find installed tools.
 async fn terminal() -> Vec<(String, String)> {
-    if let Some(values) = shell_values().await {
+    if let Some(mut values) = shell_values().await {
+        reach_agents(&mut values);
         return values;
     }
     eprintln!("The login shell did not report its environment. Jobs use the one of this program.");
     let mut values = env::vars().collect();
     keep_out(&mut values);
+    reach_agents(&mut values);
     values
+}
+/// The installers of the agents use folders that are often not on the PATH.
+/// These come last, so that nothing else changes.
+fn reach_agents(values: &mut Vec<(String, String)>) {
+    for folder in system::agent_folders(values) {
+        let mut all: Vec<_> = env::split_paths(search(values)).collect();
+        if !folder.is_dir() || all.contains(&folder) {
+            continue;
+        }
+        all.push(folder);
+        let Some(path) = env::join_paths(all)
+            .ok()
+            .and_then(|path| path.into_string().ok())
+        else {
+            continue;
+        };
+        match values
+            .iter_mut()
+            .find(|(key, _)| system::matches_key(key, "PATH"))
+        {
+            Some((_, value)) => *value = path,
+            None => values.push(("PATH".into(), path)),
+        }
+    }
 }
 /// The server's own settings stay out of a job.
 pub(super) fn keep_out(values: &mut Vec<(String, String)>) {

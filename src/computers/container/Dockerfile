@@ -68,6 +68,14 @@ RUN set -eu; \
     fi; \
     apt-get install -yq --no-install-recommends $PACKAGES; \
     rm -rf /var/lib/apt/lists/*
+# What packages cannot bring. The file is empty without a script.
+COPY setup /usr/local/lib/mergeyard/setup
+RUN set -eu; \
+    [ -s /usr/local/lib/mergeyard/setup ] || exit 0; \
+    code=0; \
+    HOME=/root DEBIAN_FRONTEND=noninteractive bash -e -o pipefail /usr/local/lib/mergeyard/setup </dev/null || code=$?; \
+    [ "$code" = 0 ] || { echo "MERGEYARD: The setup script ended with status $code. Its output says why." >&2; exit 1; }; \
+    rm -rf /var/lib/apt/lists/*
 ENV HOME=/home/mergeyard USER=mergeyard SHELL=/bin/bash CLAUDE_CONFIG_DIR=/sign-in/claude CODEX_HOME=/sign-in/codex
 WORKDIR /home/mergeyard
 COPY --chmod=755 start /usr/local/lib/mergeyard/start

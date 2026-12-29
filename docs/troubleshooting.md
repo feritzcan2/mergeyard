@@ -6,7 +6,8 @@ Look at **Needs attention** first. It says what stopped and what to do.
 | ------------------------------------- | ----------------------------------------------------------------------------------------------------- |
 | **Technical error**                   | Read what Assistant found, solve it, then choose **Retry** on the run page. [More](#technical-errors) |
 | Work waits for a computer             | See whether it is online under **Computers**. [More](computers.md#offline-restarted-or-removed)       |
-| An agent is not signed in             | Choose **Sign in** where the page offers it. [More](computers.md#sign-in-the-agent)                   |
+| An agent is not installed             | Choose **Install** where the page offers it. [More](computers.md#install-and-sign-in-the-agent)       |
+| An agent is not signed in             | Choose **Sign in** where the page offers it. [More](computers.md#install-and-sign-in-the-agent)       |
 | The settings of the containers fail   | Choose **Let Assistant solve it**. [More](containers.md#settings-that-do-not-work)                    |
 | An open pull request does not run     | Look under **Skipped** in **Runs** and choose **Start workflow**. [More](workflows.md#automation)     |
 | An agent cannot push or post a review | Check the project's account under **Integrations → GitHub**. [More](github.md)                        |

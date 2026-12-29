@@ -386,3 +386,46 @@ test("First start — the setup says whether the agent is signed in, and signs i
   await button("Claude subscription").click();
   await says("Claude Code is signed in on Desk (container).");
 });
+
+test("First start — a missing agent is installed and signed in, and then begins", async (t) => {
+  const api = await open(t);
+  const { page, button, heading, computer } = api;
+  let agents = [];
+  computer.check = () => ({
+    code: 0,
+    out: "{}",
+    place: { way: "Local folder", folder: "~/work" },
+    agents,
+  });
+  computer.disconnect();
+  api.responses.set(opening, { reply: "Shall I begin with a review?" });
+  await page.goto(api.origin);
+  await page.getByLabel("Project name").fill("Payments");
+  await page.getByLabel("Git repository").fill(repo);
+  await button("Create project").click();
+  await page.getByText(/^Claude Code was not found on Desk\./).waitFor();
+  await page.screenshot({ path: "target/setup-install.png" });
+  await button("Save agent").click();
+  await heading("One more step before the agent can begin").waitFor();
+  await button("Continue without the agent").waitFor();
+  assert.equal(await page.getByLabel("Message", { exact: true }).count(), 0);
+  assert.equal(await page.getByRole("alert").count(), 0);
+  await page.screenshot({ path: "target/first-install.png" });
+  await page.setViewportSize({ width: 390, height: 820 });
+  assert((await api.wide()) <= 0);
+  await page.setViewportSize({ width: 1280, height: 860 });
+  await page
+    .getByRole("button", { name: "Install Claude Code on Desk" })
+    .click();
+  agents = [{ id: "claude", version: "1", signedOut: true }];
+  const signIn = page.getByRole("button", { name: /^Sign in to Claude Code/ });
+  await signIn.waitFor();
+  assert(computer.ops.some((o) => o.op === "install" && o.agent === "claude"));
+  await page.screenshot({ path: "target/first-sign-in.png" });
+  await signIn.click();
+  agents = [{ id: "claude", version: "1", signedIn: true }];
+  await button("Claude subscription").click();
+  // Nobody has to ask for it.
+  await page.getByText("Shall I begin with a review?").waitFor();
+  await page.getByLabel("Message", { exact: true }).waitFor();
+});

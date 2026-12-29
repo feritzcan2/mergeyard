@@ -65,7 +65,8 @@ impl Store {
         let mut desk = self.assistant_desk(repo)?;
         let broken =
             ways::broken(&self.0.lock().unwrap(), repo).map_err(|_| Store::STATUS_ERROR)?;
-        desk.spare = desk.setup.plain().map(|setup| (setup, broken));
+        let bare = desk.setup.plain(&ways::offered(&desk.computer));
+        desk.spare = bare.map(|setup| (setup, broken));
         desk.thread = Some(thread.into());
         Ok(desk)
     }

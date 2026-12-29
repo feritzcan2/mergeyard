@@ -31,6 +31,7 @@ impl Proposal {
                 Operation::CancelRun { id } => format!("Cancel run #{id}"),
                 Operation::RetryRun { id } => format!("Retry run #{id}"),
                 Operation::RunsIn(_) => "How jobs run".into(),
+                Operation::Outside { .. } => "Work on the computer".into(),
                 Operation::Slack(edit) => edit.title(),
             },
             _ => "Workflow".into(),

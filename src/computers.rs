@@ -204,6 +204,9 @@ pub enum Op {
         #[serde(default, skip_serializing_if = "Option::is_none")]
         choice: Option<ways::Choice>,
     },
+    /// Installs an agent's program for this computer's user, with the installer
+    /// of its maker. The exit status says whether it worked.
+    Install { key: String, agent: String },
     /// The code that the person got, for the open sign-in with this key.
     Answer { key: String, text: String },
 }
@@ -223,6 +226,7 @@ impl Op {
             | Self::Clear { key, .. }
             | Self::Close { key, .. }
             | Self::SignIn { key, .. }
+            | Self::Install { key, .. }
             | Self::Answer { key, .. } => key,
         }
     }

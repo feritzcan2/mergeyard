@@ -76,7 +76,7 @@
   },
   {
     "name": "offer",
-    "description": "Offers short answers to the question in your last message. The operator can press one instead of writing. A later call replaces the earlier answers.",
+    "description": "Offers short answers to the question in your last message. The operator presses one instead of writing. Call it before every last message. A later call replaces the earlier answers.",
     "inputSchema": {
       "type": "object",
       "additionalProperties": false,

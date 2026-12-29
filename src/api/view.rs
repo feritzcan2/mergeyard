@@ -410,7 +410,7 @@ const PROJECTS: &str = "SELECT repo,enabled,seeded OR EXISTS(SELECT 1 FROM proje
     (SELECT tried FROM project_ways WHERE repo=projects.repo AND ?1 IS NULL) AS tried,
     (SELECT json_group_array(name) FROM (SELECT name FROM project_values WHERE repo=projects.repo AND ?1 IS NULL ORDER BY name)) AS vars,
     ?1 IS NULL AND NOT EXISTS(SELECT 1 FROM outside_refused WHERE repo=projects.repo) AS outside,
-    (SELECT json_object('state',state,'report',report) FROM outside_work WHERE repo=projects.repo AND run IS NULL AND ?1 IS NULL ORDER BY id DESC LIMIT 1) AS helped,
+    (SELECT json_object('id',id,'state',state,'report',report) FROM outside_work WHERE repo=projects.repo AND run IS NULL AND ?1 IS NULL ORDER BY id DESC LIMIT 1) AS helped,
     (SELECT json_group_array(json_object('name',name,'url',url,'state',state)) FROM (SELECT * FROM project_feeds WHERE repo=projects.repo AND ?1 IS NULL ORDER BY name)) AS feeds
     FROM projects LEFT JOIN policies USING(repo)
     WHERE ?1 IS NULL OR repo IN (SELECT value FROM json_each(?1)) ORDER BY repo";

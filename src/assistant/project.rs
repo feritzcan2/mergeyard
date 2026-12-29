@@ -7,10 +7,11 @@ use crate::{
     computers::ways::Suggestion,
     projects::Project,
     publication::Policy,
+    runner::outside,
     store::{Store, Trial},
     workflow::{self, StepTrial},
 };
-use rusqlite::{OptionalExtension, Transaction, params};
+use rusqlite::{Connection, OptionalExtension, Transaction, params};
 use serde::{Deserialize, Serialize};
 
 /// What a person approves with every start of automation.
@@ -60,6 +61,10 @@ pub enum Operation {
     },
     /// How the jobs of the project run.
     RunsIn(Suggestion),
+    /// Work on the computer itself, outside of where the jobs run.
+    Outside {
+        plan: String,
+    },
     #[serde(untagged)]
     Slack(crate::slack::edit::Edit),
 }
@@ -220,9 +225,20 @@ impl Operation {
     }
 
     /// What begins once the change is saved.
-    pub(crate) fn follow(&self, db: &Store, repo: &str) {
-        if let Self::RunsIn(suggestion) = self {
-            suggestion.start(db, repo);
+    pub(crate) fn follow(&self, db: &Store, repo: &str, device: &str) -> Result<()> {
+        match self {
+            Self::RunsIn(suggestion) => suggestion.start(db, repo),
+            Self::Outside { plan } => outside::begin(db, repo, plan, device)?,
+            _ => {}
+        }
+        Ok(())
+    }
+    /// What must be so at the moment of the approval. The plan stays if it is
+    /// not.
+    pub(crate) fn ready(&self, db: &Connection, repo: &str) -> Result<()> {
+        match self {
+            Self::Outside { .. } => outside::free(db, repo),
+            _ => Ok(()),
         }
     }
 
@@ -248,6 +264,25 @@ impl Operation {
                         after: Some(change.after),
                     });
                 }
+                None
+            }
+            Self::Outside { plan } => {
+                let plan = plan.trim();
+                if plan.is_empty() || plan.chars().count() > 4000 {
+                    return Err(Problem::invalid("plan is a text of 1 to 4000 characters."));
+                }
+                if outside::way(tx, repo, None)?.is_none() {
+                    return Err(Problem::conflict(
+                        "Work on the computer itself is not possible here. Either the jobs of this project already run directly on it, or the project's Runtime does not allow it, or the computer is offline.",
+                    ));
+                }
+                impact.alone("Assistant works directly on the project's computer, once.");
+                impact.warnings.push("It uses the account of that computer's user and can reach their files, keys and sign-ins there. No job starts on the computer until it is done.".into());
+                impact.fields.push(Field {
+                    label: "Plan".into(),
+                    before: None,
+                    after: Some(plan.into()),
+                });
                 None
             }
             Self::Automation { watch } => {
