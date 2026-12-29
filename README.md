@@ -42,20 +42,13 @@ Nobody has to ask what happened to a pull request. You choose when it writes and
 
 ## From a message to production
 
-<table>
-  <tr>
-    <td width="50%" valign="top">
-      <p><b>1. Ask for it in Slack</b><br>
-      An agent settles the details in the thread. You approve, and it becomes a draft pull request.</p>
-      <a href="https://raw.githubusercontent.com/feritzcan2/mergeyard/development/docs/images/slack.webp"><img src="docs/images/slack.webp" alt="A Slack thread: Mona asks for a discount code, MergeYard asks what is unclear and describes the work. Mona asks for a change, then approves, and MergeYard opens draft pull request 42"></a>
-    </td>
-    <td width="50%" valign="top">
-      <p><b>2. It takes care of the pull request</b><br>
-      Mark the draft as ready, and agents review, fix and test it, then watch the deployment. You decide, and the author gets the news in Slack.</p>
-      <a href="https://raw.githubusercontent.com/feritzcan2/mergeyard/development/docs/images/pull-request.webp"><img src="docs/images/pull-request.webp" alt="The workflow map follows pull request 42: a review finds a negative total, an agent fixes it, the fix is checked and tested, a person approves. The deployment fails, and an agent opens a pull request with the fix. Three Slack messages tell the author about it"></a>
-    </td>
-  </tr>
-</table>
+**1. Ask for it in Slack.** An agent settles the details in the thread. You approve, and it becomes a draft pull request.
+
+<a href="https://raw.githubusercontent.com/feritzcan2/mergeyard/development/docs/images/slack.webp"><img src="docs/images/slack.webp" alt="A Slack thread next to the workflow for Slack requests. Mona asks for a discount code, answers a question, asks for a change and approves. The workflow follows each step: understand the request, ask for approval, build it, run the tests. MergeYard opens draft pull request 42 and says that the tests pass" width="100%"></a>
+
+**2. Hear about it in Slack.** Mark the draft as ready, and agents review, fix and test it. You decide. Then MergeYard watches production, and the author gets the news.
+
+<a href="https://raw.githubusercontent.com/feritzcan2/mergeyard/development/docs/images/pull-request.webp"><img src="docs/images/pull-request.webp" alt="Slack messages to the author next to the workflow for the pull request: the review found a problem and the fix is pushed, the pull request is merged, the change is live, a problem was found in production, and the fix is ready as pull request 43" width="100%"></a>
 
 <p align="center"><sub>Staged demos with a real Slack workspace and the real app. The waiting time is cut.</sub></p>
 
