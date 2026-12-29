@@ -145,7 +145,11 @@ pub(crate) async fn work(db: Store) {
             }
             Err(_) => eprintln!("Cannot load the watched branches"),
         }
-        tokio::time::sleep(pause).await;
+        // Whoever stops the server does not wait for the next look.
+        tokio::select! {
+            _ = tokio::time::sleep(pause) => (),
+            _ = crate::supervisor::wait_for_drain() => (),
+        }
     }
     polls.finish().await;
 }

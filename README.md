@@ -108,7 +108,7 @@ Every agent is an ordinary Claude Code or Codex that uses the sign-in on that co
 | --- | --- |
 | **Mac** | Download [`MergeYard.dmg`](https://github.com/feritzcan2/mergeyard/releases/latest) and copy MergeYard to Applications. For Apple Silicon. |
 | **Windows** | Download [`MergeYard-Setup.exe`](https://github.com/feritzcan2/mergeyard/releases/latest/download/MergeYard-Setup.exe) and open it. |
-| **Linux** | Unpack the archive for [x86_64](https://github.com/feritzcan2/mergeyard/releases/latest/download/mergeyard-linux-x86_64.tar.gz) or [ARM](https://github.com/feritzcan2/mergeyard/releases/latest/download/mergeyard-linux-aarch64.tar.gz) and run `./install.sh`. |
+| **Linux** | Run `curl -fsSL https://github.com/feritzcan2/mergeyard/releases/latest/download/install.sh \| bash`. For x86_64 and ARM. |
 
 You need Git and [Claude Code](https://claude.com/claude-code) or [Codex](https://developers.openai.com/codex/cli), signed in. A setup wizard does the rest with you. [Requirements and first steps](docs/install.md)
 
@@ -121,10 +121,10 @@ One server coordinates, and more computers can do the work. They can run differe
 
 | You want to | Do this | Guide |
 | --- | --- | --- |
-| Run a server that is always on | On Linux: `./install.sh --server https://mergeyard.example.com` | [Server](docs/server.md) |
+| Run a server that is always on | On Linux, the line above. It asks what the machine is for | [Server](docs/server.md) |
 | Let a **Mac** do the work | Install the app and run the command from **Computers** in Terminal, with the [full path of the program](docs/computers.md#mac) | [Mac](docs/computers.md#mac) |
 | Let a **Windows** computer do the work | Install the app and run the command from **Computers** in PowerShell | [Windows](docs/computers.md#windows) |
-| Let a **Linux** computer do the work | Run `./install.sh --computer`, then the command from **Computers** | [Linux](docs/computers.md#a-linux-computer-that-only-runs-jobs) |
+| Let a **Linux** computer do the work | Run the line above and choose that it only runs jobs. Then run the command from **Computers** | [Linux](docs/computers.md#a-linux-computer-that-only-runs-jobs) |
 
 ## Documentation
 

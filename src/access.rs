@@ -250,3 +250,20 @@ pub fn filter(user: &Access, snapshot: &mut Value) {
     }
     snapshot["me"] = json!(user);
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn only_a_code_that_a_person_carries_works_for_longer() {
+        let tickets = Tickets::default();
+        for (desktop, minutes) in [(true, 2), (false, 15)] {
+            let code = issue(&tickets, desktop);
+            assert_eq!(code.len(), 32);
+            let left = tickets.lock().unwrap()[&code].expires - Instant::now();
+            let whole = Duration::from_secs(minutes * 60);
+            assert!(left <= whole && left > whole - Duration::from_secs(5));
+        }
+    }
+}

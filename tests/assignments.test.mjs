@@ -126,6 +126,10 @@ test("P06 — pinned helper, immediate idempotent entry, cancellation and standa
   pause = true;
   await post("assignments", { ...a, key: "drain-test" }, 200);
   await wait(() => calls.length === 5);
+  // The installer restarts nothing while a job runs.
+  assert.throws(() => execFileSync(api.binary, ["idle"], api.options), {
+    status: 1,
+  });
   await post("drain", {});
   await post("assignments", { ...a, key: "after-drain" }, 503);
   // The job that is still running needs these to finish.

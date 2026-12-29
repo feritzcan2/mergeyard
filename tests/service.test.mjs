@@ -35,6 +35,10 @@ test("P11 — session requires one-time code and same origin", async (t) => {
       .status,
     403,
   );
+  // The time comes from the server, and it has no work yet.
+  const said = spawnSync(binary, ["pair"], { ...options, encoding: "utf8" });
+  assert.match(said.stdout, /expires in 15 minutes/);
+  assert.equal(spawnSync(binary, ["idle"], options).status, 0);
   const paired = await post("/api/v1/pair", { code });
   assert.equal(paired.status, 200);
   assert.match(paired.headers.get("set-cookie"), /HttpOnly; SameSite=Strict/);

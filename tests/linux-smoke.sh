@@ -16,6 +16,7 @@ trap 'limactl delete --force "$vm" >/dev/null 2>&1 || true' EXIT
 limactl start --name="$vm" --tty=false --cpus=2 --memory=2 --disk=10 \
   --mount-none --containerd=none "$template" >/dev/null 2>&1
 limactl copy "$archive" "$vm:/tmp/mergeyard.tar.gz"
+limactl copy packaging/get-linux.sh "$vm:/tmp/get.sh"
 limactl copy "${CARGO_TARGET_DIR:-target}/debug/mergeyard-linux-$arch.tar.gz" "$vm:/tmp/next.tar.gz"
 inside() { limactl shell --workdir / "$vm" bash -euo pipefail; }
 
@@ -43,6 +44,113 @@ step 'does not guess the role of a machine without a desktop'
 refused env -u DISPLAY -u WAYLAND_DISPLAY ./install.sh 2>/dev/null
 [[ ! -e $my ]]
 
+# Runs a command in a terminal and types each answer once its question is there.
+talk() {
+  local run=$1
+  shift
+  : >~/asked.log
+  while (($#)); do
+    for _ in {1..900}; do grep -qF "$1" ~/asked.log && break; sleep 0.2; done
+    sleep 0.3
+    echo "$2"
+    shift 2
+  done | script -qefc "$run" ~/asked.log >/dev/null
+}
+
+step 'installs with one line, and only what the release names'
+fakes=~/one-line
+mkdir -p $fakes ~/none
+cp /tmp/mergeyard.tar.gz "$fakes/$(basename "$PWD").tar.gz"
+(cd $fakes && sha256sum -- *.tar.gz >SHA256SUMS)
+systemd-run --user --quiet --unit=one-line --working-directory=$fakes \
+  python3 -m http.server 8998 --bind 127.0.0.1
+for _ in {1..50}; do curl -fs http://127.0.0.1:8998/ >/dev/null && break; sleep 0.1; done
+export MERGEYARD_RELEASES=http://127.0.0.1:8998
+size=$(wc -c </tmp/get.sh)
+# Any program that it starts would leave a trace.
+for tool in uname curl mktemp; do
+  printf '#!/bin/sh\necho "$0" >>~/ran\n' >~/none/$tool && chmod +x ~/none/$tool
+done
+for cut in $(seq 200 97 "$size") $(seq $((size - 40)) $((size - 2))); do
+  head -c "$cut" /tmp/get.sh | PATH=~/none:$PATH bash >/dev/null 2>&1 || true
+done
+[[ ! -e ~/ran ]]
+PATH=~/none:$PATH bash </tmp/get.sh >/dev/null 2>&1 || true
+[[ -e ~/ran ]]
+one_line() { cat /tmp/get.sh | bash -s -- "$@"; }
+one_line --help | grep '^Usage: curl .* | bash -s -- ' >/dev/null
+sed -i 's/^......../00000000/' $fakes/SHA256SUMS
+refused one_line --server
+: >$fakes/SHA256SUMS
+refused one_line --server
+refused sudo --preserve-env=MERGEYARD_RELEASES bash /tmp/get.sh --server
+[[ ! -e $my ]]
+refused compgen -G "$HOME/.mergeyard-install.*"
+(cd $fakes && sha256sum -- *.tar.gz >SHA256SUMS)
+
+step 'a server without a screen says how to reach it and names a larger disk'
+# As big as it says only for the file system. A new disk belongs to root.
+sudo truncate -s 100G /disk.img
+sudo mkfs.ext4 -q -E lazy_itable_init=1,lazy_journal_init=1 /disk.img
+sudo mkdir /large && sudo mount -o loop /disk.img /large
+env=~/.config/mergeyard/server.env
+# Nothing of an earlier installation, and nothing else of this test.
+purge() {
+  systemctl --user disable --quiet --now mergeyard
+  rm -rf ~/.local/lib/mergeyard ~/.local/share/mergeyard ~/.config/mergeyard ~/.mergeyard
+  rm -f $my ~/.config/systemd/user/mergeyard*
+}
+SSH_CONNECTION='198.51.100.2 50000 192.0.2.7 2222' one_line --server >~/said
+grep -qxF "     ssh -N -L 8480:127.0.0.1:8480 -p 2222 $USER@192.0.2.7" ~/said
+grep -q '^2. Open http://127.0.0.1:8480 ' ~/said
+grep -q 'expires in 15 minutes' ~/said
+tail -1 ~/said | grep -xE '[0-9a-f]{32}' >/dev/null
+grep -q "^  sudo install -d -m 700 .* /large/mergeyard$" ~/said
+grep -qx 'MERGEYARD_LOCAL=1' $env
+refused grep MERGEYARD_WORK $env
+$my idle
+[[ ! -e /large/mergeyard ]]
+refused compgen -G "$HOME/.mergeyard-install.*"
+# With settings of its own it asks for the same port.
+echo MERGEYARD_PORT=8490 >>$env
+systemctl --user restart mergeyard
+for _ in {1..50}; do $my idle 2>/dev/null && break; sleep 0.1; done
+env -u SSH_CONNECTION $my pair | grep -F "ssh -N -L 8490:127.0.0.1:8490 $USER@SERVER" >/dev/null
+
+step 'asks in a terminal, once'
+purge
+talk 'cat /tmp/get.sh | bash' 'Choose 1, 2 or 3' 1 'Put the jobs into /large/mergeyard?' y 'Set up Docker now' n
+grep -qx MERGEYARD_LOCAL=1 $env && grep -qx MERGEYARD_WORK=/large/mergeyard $env
+[[ $(stat -c '%U %a' /large/mergeyard) == "$USER 700" ]]
+talk ./install.sh
+refused grep -F '[y/N]' ~/asked.log
+grep -q 'already runs with this version and these settings' ~/asked.log
+echo MERGEYARD_PORT=8480 >>$env
+./install.sh | grep 'still runs with the earlier version or settings' >/dev/null
+# Without the disk, its empty folder does not take the jobs.
+systemctl --user stop mergeyard
+sudo umount /large
+systemctl --user start mergeyard
+for _ in {1..50}; do $my idle 2>/dev/null && break; sleep 0.1; done
+$my idle
+refused mkdir /large/mergeyard
+sudo mount -o loop /disk.img /large
+purge
+# Settings that somebody wrote first do not make it an old server.
+mkdir -p ~/.config/mergeyard && echo MERGEYARD_WORK=/large/mergeyard >$env
+talk ./install.sh 'Choose 1, 2 or 3' 2
+grep -qx MERGEYARD_LOCAL=0 $env
+purge
+mkdir -p ~/.config/mergeyard && echo MERGEYARD_WORK=/large/mergeyard >$env
+./install.sh --server >~/said
+grep -qx MERGEYARD_LOCAL=1 $env && grep -qx MERGEYARD_WORK=/large/mergeyard $env
+refused grep /large ~/said
+purge
+sudo umount /large && sudo rm /disk.img
+systemctl --user stop one-line
+rm -r $fakes ~/none ~/ran
+unset MERGEYARD_RELEASES
+
 step 'opens on a desktop and signs in only its own user'
 PATH=~/fake:$PATH DISPLAY=:9 ./install.sh --desktop
 code=$(sed 's/.*#sign-in=//' ~/opened)
@@ -62,7 +170,8 @@ builds=~/.local/lib/mergeyard
 systemctl --user stop mergeyard
 mkdir "$builds/older" && cp "$first" "$builds/older/mergeyard"
 ln -sfn "$builds/older/mergeyard" "$my" && systemctl --user start mergeyard
-./install.sh >/dev/null
+./install.sh >~/said
+grep -q 'still runs with the earlier version' ~/said
 pid=$(systemctl --user show mergeyard -p MainPID --value)
 [[ $(readlink "/proc/$pid/exe") == "$builds/older/mergeyard" && -e $builds/older/mergeyard ]]
 systemctl --user restart mergeyard && ./install.sh >/dev/null
@@ -317,8 +426,36 @@ echo n | script -qec './install.sh --computer' ~/asked.log >/dev/null
 grep -q 'Set up Docker now' ~/asked.log
 refused command -v docker
 ./install.sh --docker >~/docker.log 2>&1 || { tail -20 ~/docker.log; exit 1; }
-grep -qx "  sudo systemctl restart user@$EUID" ~/docker.log
+grep -q "^  sudo systemctl stop user@$EUID; .* start user@$EUID$" ~/docker.log
 docker buildx version >/dev/null
+echo '  · restarts the services for it only without a job, and only after a yes'
+# Runs a command in a terminal and types each answer once its question is there.
+talk() {
+  local run=$1
+  shift
+  : >~/asked.log
+  while (($#)); do
+    for _ in {1..900}; do grep -qF "$1" ~/asked.log && break; sleep 0.2; done
+    sleep 0.3
+    echo "$2"
+    shift 2
+  done | script -qefc "$run" ~/asked.log >/dev/null
+}
+# Nobody can ask the connected computer whether it has jobs.
+talk './install.sh --docker'
+grep -q 'A job may be running' ~/asked.log
+refused grep -F '[y/N]' ~/asked.log
+systemctl --user stop mergeyard-connect
+manager() { systemctl show "user@$EUID" -p MainPID --value; }
+before=$(manager)
+talk './install.sh --docker' 'No job is running. Restart them now' n
+[[ $(manager) == "$before" ]]
+talk './install.sh --docker' 'No job is running. Restart them now' y
+grep -q 'MergeYard can use Docker now' ~/asked.log
+[[ $(manager) != "$before" ]]
+systemctl --user start mergeyard-connect
+systemctl --user is-active --quiet mergeyard mergeyard-connect
+systemd-run --user --quiet --wait --pipe docker version >/dev/null
 VM
 
 echo '· everything is back after a restart of the machine, without a sign-in'
@@ -336,7 +473,7 @@ systemctl --user is-active --quiet mergeyard mergeyard-connect
 systemd-run --user --quiet --wait --pipe docker version >/dev/null
 cd ~/mergeyard-linux-*
 ./install.sh --docker >~/docker.log 2>&1
-if grep 'restart user@' ~/docker.log; then exit 1; fi
+if grep 'stop user@' ~/docker.log; then exit 1; fi
 for _ in {1..100}; do
   if journalctl _SYSTEMD_USER_UNIT=mergeyard-connect.service -b --no-pager 2>/dev/null |
     grep -q 'Ready for work' ||

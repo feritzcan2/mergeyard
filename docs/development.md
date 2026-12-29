@@ -60,7 +60,7 @@ Packages are written to `target/release`, or to `release` in `CARGO_TARGET_DIR`.
 
 `tests/container.test.mjs` runs jobs in real containers, with MergeYard for Linux inside. It needs a running Docker, and on a Mac also `bash packaging/linux.sh aarch64 debug` after each change to `src/computers`. Without them it is skipped. `MERGEYARD_LINUX_PROGRAM` names another program for the containers.
 
-`bash tests/linux-smoke.sh` installs the archive on a clean virtual machine from [Lima](https://lima-vm.io) and tries every role, an update and a restart of the machine.
+`bash tests/linux-smoke.sh` installs the archive on a clean virtual machine from [Lima](https://lima-vm.io) and tries the one-line installer, every role, an update and a restart of the machine.
 
 ## Documentation test
 
@@ -68,7 +68,7 @@ Packages are written to `target/release`, or to `release` in `CARGO_TARGET_DIR`.
 
 ## Pull requests and releases
 
-`.github/workflows/linux.yml` runs the checks and the tests, and builds the Linux packages for x86_64 and ARM for every pull request. A push to `master` does the same and then publishes both as a release, named after the version in `Cargo.toml` and the number of the run. A push to `development` starts nothing.
+`.github/workflows/linux.yml` runs the checks and the tests, and builds the Linux packages for x86_64 and ARM for every pull request. A push to `master` does the same and then publishes both as a release, named after the version in `Cargo.toml` and the number of the run. The release also has `packaging/get-linux.sh` as `install.sh`, which installs the package of that same release. `MERGEYARD_RELEASES` gives it another folder with an archive and its `SHA256SUMS`. A push to `development` starts nothing.
 
 The workflow runs on a self-hosted runner with the label `mergeyard-linux`. The runner needs Rust stable from `rustup` with `rustfmt` and `clippy`, a C compiler, Zig, `cargo-zigbuild`, `gh` and `sqlite3`. The repository is public, so pull requests from outside have to wait for approval before they run there.
 

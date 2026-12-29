@@ -1,6 +1,6 @@
 # Run a server on Linux
 
-A server coordinates the work of a team. It needs a Linux machine with systemd and glibc 2.35 or later, a regular user, a network connection and a small disk. It needs no screen. Unpack the archive as described in the [install page](install.md#linux).
+A server coordinates the work of a team. It needs a Linux machine with systemd and glibc 2.35 or later, a regular user, a network connection and a small disk. It needs no screen. `./install.sh` below stands for the installer from the [install page](install.md#linux), as one line or from the archive.
 
 ## Install
 
@@ -8,7 +8,7 @@ A server coordinates the work of a team. It needs a Linux machine with systemd a
 ./install.sh --server https://mergeyard.example.com
 ```
 
-The service then also runs while nobody is signed in to the machine. If the installer may not allow that itself, it shows the one command that needs `sudo`. At the end it shows a one-time code for the first sign-in. `mergeyard pair` creates another one. It grants administrator access. For everybody else, set up [company sign-in](#company-sign-in), or invite viewers under **Members**.
+The service then also runs while nobody is signed in to the machine. If the installer may not allow that itself, it shows the one command that needs `sudo`. At the end it shows how to open the server, with a one-time code for the first sign-in. The code works for 15 minutes. `mergeyard pair` creates another one. It grants administrator access. For everybody else, set up [company sign-in](#company-sign-in), or invite viewers under **Members**.
 
 ## HTTPS
 
@@ -67,11 +67,49 @@ You can also [connect other computers](computers.md). With more than one, choose
 
 ## Try it without a domain
 
-To try a server without a domain, leave out the address. Run `ssh -N -L 8480:127.0.0.1:8480 user@server` on your computer and open http://127.0.0.1:8480. Other computers cannot be connected this way.
+To try a server without a domain, leave out the address. The installer and `mergeyard pair` then show the command for a tunnel, such as `ssh -N -L 8480:127.0.0.1:8480 user@server`. Run it on your own computer, leave it open and open http://127.0.0.1:8480 there. Other computers cannot be connected this way.
+
+- The command has the address at which the server saw your connection. If that is a private one, use the address, alias or key with which you usually sign in.
+- The port has to be the same at both ends. If your computer already uses 8480, for example for a MergeYard of its own, choose another `MERGEYARD_PORT` for the server.
+
+## Disk space
+
+Jobs keep their files in `~/.mergeyard`. If that disk has less than 50 GB free and a much larger one is mounted, the first installation offers to put them there. To choose a place yourself, create a folder that belongs to the user of MergeYard, and restart the service when no job is running:
+
+```sh
+sudo install -d -m 700 -o "$(id -un)" /data/mergeyard
+echo MERGEYARD_WORK=/data/mergeyard >>~/.config/mergeyard/server.env
+systemctl --user restart mergeyard
+```
+
+On a computer that only runs jobs, use `computer.env` and `mergeyard-connect` instead. Let the system mount the disk at every start. While it is missing, jobs fail because they cannot create their folder. They do not fill the system disk, as long as the empty folder of the mount belongs to root.
+
+### Move Docker to another disk
+
+Docker keeps images and containers on the system disk, in two places: `data-root` of Docker, and `root` of containerd, which holds the images since Docker 29. The installer does not change them. To move both to `/data` while no job is running:
+
+1. Stop Docker and copy what it has:
+
+   ```sh
+   sudo systemctl stop docker.socket docker containerd
+   sudo cp -a /var/lib/docker /data/docker
+   sudo cp -a /var/lib/containerd /data/containerd
+   ```
+
+2. In `/etc/docker/daemon.json`, set `"data-root": "/data/docker"`. A new file is `{ "data-root": "/data/docker" }`.
+3. In `/etc/containerd/config.toml`, set `root = "/data/containerd"` above the first section in brackets.
+4. Let neither of them start without the disk. Run `sudo systemctl edit docker` and `sudo systemctl edit containerd`, and add this to both:
+
+   ```ini
+   [Unit]
+   RequiresMountsFor=/data
+   ```
+
+5. Run `sudo systemctl start containerd docker`. `docker info -f '{{.DockerRootDir}}'` and `sudo containerd config dump | grep ^root` show the new places. Once your images are there, delete `/var/lib/docker` and `/var/lib/containerd`.
 
 ## Settings
 
-The settings are in `~/.config/mergeyard/server.env`: `MERGEYARD_ORIGIN` is the address, `MERGEYARD_LOCAL` is `1` if jobs run on this machine and `0` if not, and `MERGEYARD_PORT` replaces port 8480. They apply after a restart of the service. The data is in `~/.local/share/mergeyard`.
+The settings are in `~/.config/mergeyard/server.env`: `MERGEYARD_ORIGIN` is the address, `MERGEYARD_LOCAL` is `1` if jobs run on this machine and `0` if not, `MERGEYARD_PORT` replaces port 8480, and `MERGEYARD_WORK` is [the folder for the jobs](#disk-space). They apply after a restart of the service. The data is in `~/.local/share/mergeyard`.
 
 ## Update
 

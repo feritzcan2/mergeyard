@@ -199,17 +199,11 @@ docker_waits() {
   manager=$(systemctl show "user@$EUID" -p MainPID --value 2>/dev/null) || true
   ! grep -qE "^Groups:.*[[:space:]]$(gid)([[:space:]]|\$)" "/proc/$manager/status" 2>/dev/null
 }
-# The server knows of all its jobs, here and elsewhere. A connected computer has
-# a folder for each of its own.
+# The server knows of all its jobs, here and elsewhere. A connected computer
+# cannot be asked.
 no_job_runs() {
-  local work job
-  if active mergeyard.service && ! timeout 5 "$bin/mergeyard" idle 2>/dev/null; then return 1; fi
-  if active mergeyard-connect.service; then
-    work=$(value MERGEYARD_WORK computer.env)
-    for job in "${work:-$HOME/.mergeyard}"/work/*/*; do
-      if [[ -e $job && $job != *.old/* ]]; then return 1; fi
-    done
-  fi
+  ! active mergeyard-connect.service &&
+    { ! active mergeyard.service || timeout 5 "$bin/mergeyard" idle 2>/dev/null; }
 }
 # Whether a restart of the user's services takes nothing else with it: neither a
 # desktop nor the terminal that this runs in.
@@ -218,35 +212,39 @@ may_restart() {
     ! grep -q "user@$EUID.service" /proc/self/cgroup
 }
 use_docker() {
-  local answer='' unit were=()
+  local answer='' was='' command
+  # Older versions of systemd fail to start it in the moment after its end.
+  command="sudo systemctl stop user@$EUID; sleep 1; sudo systemctl start user@$EUID"
   docker_waits || return 0
   if may_restart; then
     if no_job_runs; then
       echo 'MergeYard can use Docker once all services of this user have restarted, also those'
-      echo "that do not belong to MergeYard. The command is: sudo systemctl restart user@$EUID"
+      echo "that do not belong to MergeYard. The command is:"
+      echo "  $command"
       read -rp 'No job is running. Restart them now? [y/N] ' answer || answer=''
     else
       echo 'A job may be running, so nothing is restarted now.'
     fi
   fi
   if [[ $answer == [yY]* ]] && sudo -v; then
-    for unit in mergeyard.service mergeyard-connect.service; do
-      if active "$unit"; then were+=("$unit"); fi
-    done
+    if active mergeyard.service; then was=1; fi
     # A stopping server takes no new job, and finishes one that has just begun.
     systemctl --user stop --no-block mergeyard.service 2>/dev/null || true
     for _ in {1..100}; do
       if ! stopping && ! active mergeyard.service && no_job_runs; then
-        sudo systemctl restart "user@$EUID" || echo 'The services were not restarted.' >&2
+        sudo systemctl stop "user@$EUID" || true
+        sleep 1
+        sudo systemctl start "user@$EUID" || true
         manager_ready || fail "The services of this user did not come back. See: systemctl status user@$EUID"
         break
       fi
       sleep 0.2
     done
     if stopping; then
-      echo 'A job has just begun. The server finishes it and then stops.'
-    elif ((${#were[@]})); then
-      systemctl --user start "${were[@]}"
+      echo 'The server still finishes its work and then starts again. Nothing else was restarted.'
+      systemctl --user start --no-block mergeyard.service
+    elif [[ -n $was ]]; then
+      systemctl --user start mergeyard.service
     fi
     if ! docker_waits; then
       echo 'MergeYard can use Docker now.'
@@ -256,21 +254,10 @@ use_docker() {
   echo 'MergeYard can use Docker after a restart of this computer.'
   if ! screen; then
     echo 'Without a restart, run this when no job is running. It restarts all services of this user:'
-    echo "  sudo systemctl restart user@$EUID"
+    echo "  $command"
   fi
 }
 stopping() { [[ $(systemctl --user show mergeyard.service -p ActiveState --value) == deactivating ]]; }
-if [[ -n $docker ]]; then
-  # The lock is not for what this starts.
-  set_up_docker 9>&- || fail 'Nothing of MergeYard was changed.'
-elif terminal && jobs_here && ! docker_works; then
-  echo 'Projects can run their jobs in containers here. That needs Docker, and this user has to be allowed to use it.'
-  echo 'Whoever may use Docker can do on this computer what root can do.'
-  read -rp 'Set up Docker now, with sudo? [y/N] ' answer || answer=''
-  if [[ $answer == [yY]* ]]; then
-    if set_up_docker 9>&-; then docker=1; else echo "MergeYard is installed without it. Try again later with: $again --docker" >&2; fi
-  fi
-fi
 
 # A larger disk for the jobs, if the home folder has little space. Only disks of
 # this machine count, and none that are for something else or can go away.
@@ -312,6 +299,7 @@ offer_disk() {
     disk_hint="$answer
 To put them there, run this before the first job:
   ${make[*]}
+  mkdir -p ~/.config/mergeyard
   echo MERGEYARD_WORK=$place >>~/.config/mergeyard/$file
   systemctl --user try-restart $unit"
     return
@@ -328,7 +316,19 @@ To put them there, run this before the first job:
   echo 'Docker keeps its images on the system disk. To move them as well:'
   echo '  https://github.com/feritzcan2/mergeyard/blob/master/docs/server.md#disk-space'
 }
+if [[ -n $docker ]]; then
+  # The lock is not for what this starts.
+  set_up_docker 9>&- || fail 'Nothing of MergeYard was changed.'
+fi
 offer_disk
+if [[ -z $docker ]] && terminal && jobs_here && ! docker_works; then
+  echo 'Projects can run their jobs in containers here. That needs Docker, and this user has to be allowed to use it.'
+  echo 'Whoever may use Docker can do on this computer what root can do.'
+  read -rp 'Set up Docker now, with sudo? [y/N] ' answer || answer=''
+  if [[ $answer == [yY]* ]]; then
+    if set_up_docker 9>&-; then docker=1; else echo "MergeYard is installed without it. Try again later with: $again --docker" >&2; fi
+  fi
+fi
 
 # Only the setting. The installed version stays, which can be newer than this one.
 if [[ -z $role && -n $updates && -e $bin/mergeyard && -e $units/mergeyard.service ]]; then
