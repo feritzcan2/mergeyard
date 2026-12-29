@@ -250,11 +250,12 @@ test("P03 — mapped DM, a trial that sends nothing, account reuse and lost ackn
   await wait((s) => s.runs[0].state === "Done");
   assert.equal(posts.length, 5);
   assert.equal(posts[4].blocks[0].block_id, posts[3].blocks[0].block_id);
-  await approve("cap");
-  await wait(
-    (s) => s.runs[0].state === "Skipped" && s.runs[0].result.includes("limit"),
-  );
-  assert.equal(posts.length, 5);
+  // Further notifications for the same PR keep being delivered.
+  for (const [sha, count] of [["fourth", 6], ["fifth", 7]]) {
+    await approve(sha);
+    await wait((s) => s.runs[0].step === "dm" && s.runs[0].state === "Done");
+    assert.equal(posts.length, count);
+  }
 });
 
 test("After a merge, a review is posted on the merged pull request and its author gets a message", async (t) => {

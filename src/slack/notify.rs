@@ -409,13 +409,6 @@ pub async fn deliver(
     {
         let mut conn = db.0.lock().unwrap();
         let tx = conn.transaction().map_err(|_| STORAGE)?;
-        if tx.query_row("SELECT count(*) FROM notices n JOIN runs r ON r.id=n.run WHERE r.repo=? AND r.number=? AND r.id<>?",params![job.repo,job.number,job.id],|r|r.get::<_,u32>(0)).map_err(|_|STORAGE)?>=3{
-            if tx.execute("UPDATE runs SET state='Skipped',result='Slack notification limit reached.' WHERE id=? AND state='Reviewing'",[job.id]).map_err(|_|STORAGE)?==1 {
-                crate::workflow::skip(&tx, job).map_err(|_| STORAGE)?;
-            }
-            tx.commit().map_err(|_|STORAGE)?;
-            return Ok(("Skipped".into(),false))
-        }
         if tx.execute("UPDATE runs SET state='Sending',result='Sending Slack notification' WHERE id=?1 AND state='Reviewing' AND EXISTS(SELECT 1 FROM automatic a JOIN policies p ON p.repo=runs.repo WHERE a.run=?1 AND p.enabled AND p.version=a.version) AND (?2 IS NULL OR EXISTS(SELECT 1 FROM contacts WHERE id=?2))",params![job.id,contact]).map_err(|_|STORAGE)?!=1{return Err(LINK)}
         tx.execute(
             "INSERT INTO notices(run,team,member,marker,channel,bot) VALUES(?,?,?,?,?,?) ON CONFLICT(run) DO UPDATE SET missing=0",
