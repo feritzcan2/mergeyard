@@ -33,6 +33,7 @@ pub fn secrets() -> Vec<String> {
         .map(|(key, _)| *key)
         .filter_map(setting)
         .chain(crate::github::secrets())
+        .chain(crate::sso::secrets())
         .filter(|v| !v.is_empty())
         .collect()
 }
@@ -63,6 +64,10 @@ pub async fn change(
         return StatusCode::BAD_REQUEST;
     }
     let db = app.db.0.lock().unwrap();
+    // Somebody may have lost this access since the request came in.
+    if crate::changes::verify_admin(&db, &actor.device).is_err() {
+        return StatusCode::FORBIDDEN;
+    }
     if store(&db, &actor.device, &input.key, input.value.as_deref()).is_err()
         || db
             .execute("INSERT INTO events(run) VALUES(NULL)", [])

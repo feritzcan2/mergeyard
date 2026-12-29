@@ -224,6 +224,9 @@ pub async fn connect(args: &[String]) -> io::Result<()> {
 /// Reaches the server also where it has a certificate of the company's own
 /// authority, which only this computer's system knows.
 pub fn http() -> reqwest::Client {
+    trusting().build().unwrap_or_default()
+}
+pub(crate) fn trusting() -> reqwest::ClientBuilder {
     rustls_native_certs::load_native_certs()
         .certs
         .iter()
@@ -231,8 +234,6 @@ pub fn http() -> reqwest::Client {
         .fold(reqwest::Client::builder(), |client, authority| {
             client.add_root_certificate(authority)
         })
-        .build()
-        .unwrap_or_default()
 }
 /// The innermost error names the cause, for example an unknown certificate.
 fn reason(mut error: &dyn std::error::Error) -> String {

@@ -18,7 +18,7 @@ use std::time::Duration;
 fn read(
     app: &App,
     req: &Request,
-    fetch: impl FnOnce(&rusqlite::Connection, Option<&str>) -> rusqlite::Result<Value>,
+    fetch: impl FnOnce(&rusqlite::Connection, Option<&[String]>) -> rusqlite::Result<Value>,
 ) -> Result<Value, StatusCode> {
     let token = cookie(app, req);
     app.db
@@ -26,13 +26,7 @@ fn read(
             let Some(user) = crate::access::lookup(db, token)? else {
                 return Ok(None);
             };
-            let viewer = if user.admin() {
-                None
-            } else if let Some(repo) = user.repo.as_deref() {
-                Some(repo)
-            } else {
-                return Ok(None);
-            };
+            let viewer = (!user.admin()).then_some(&user.repos[..]);
             let mut data = fetch(db, viewer)?;
             if user.admin()
                 && let Some(server) = data.get_mut("server")

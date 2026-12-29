@@ -194,13 +194,7 @@ pub async fn check(
     {
         let db = app.db.0.lock().unwrap();
         // The check can outlast the session that asked for it.
-        if !db.query_row(
-            "SELECT EXISTS(SELECT 1 FROM devices WHERE device=? AND revoked IS NULL)",
-            [&actor.device],
-            |r| r.get::<_, bool>(0),
-        )? {
-            return Err(Problem::forbidden());
-        }
+        crate::changes::verify_admin(&db, &actor.device)?;
         for (key, value) in &input.values {
             store(&db, &actor.device, key, value.as_deref())
                 .map_err(|_| Problem::upstream("Could not save this connection. Try again."))?;

@@ -96,9 +96,16 @@ pub(super) fn summary(tx: &Transaction<'_>, repo: &str, view: View) -> Result<St
             "No Slack requests.",
         ),
         View::Members => query(
-            "SELECT name||' · '||role||coalesce(' · '||repo,'')||CASE pending WHEN 1 THEN ' · Invited' ELSE '' END
+            "SELECT line FROM (
+                SELECT name||' · '||role||coalesce(' · '||repo,'')||CASE pending WHEN 1 THEN ' · Invited' ELSE '' END AS line
                 FROM devices WHERE (?1 IS NULL OR repo=?1 OR role='admin')
-                AND revoked IS NULL AND expires>unixepoch() ORDER BY name LIMIT 31",
+                AND revoked IS NULL AND expires>unixepoch()
+                AND NOT EXISTS(SELECT 1 FROM person_devices p WHERE p.device=devices.device)
+                UNION ALL
+                SELECT name||' · '||role||coalesce(' · '||(SELECT group_concat(repo,', ') FROM person_projects WHERE person=id),'')
+                FROM people WHERE role='admin' OR (role IS NOT NULL
+                AND (?1 IS NULL OR EXISTS(SELECT 1 FROM person_projects WHERE person=id AND repo=?1)))
+             ) ORDER BY line LIMIT 31",
             "No members in this project.",
         ),
         View::Projects if project.is_none() => query(

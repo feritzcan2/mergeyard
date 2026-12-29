@@ -85,6 +85,9 @@ impl Store {
           CREATE TABLE IF NOT EXISTS problems(repo TEXT,code TEXT,detail TEXT,run INTEGER REFERENCES runs,hits INTEGER NOT NULL DEFAULT 1,PRIMARY KEY(repo,code));
           CREATE TABLE IF NOT EXISTS commands(run INTEGER PRIMARY KEY);
           CREATE TABLE IF NOT EXISTS devices(device TEXT PRIMARY KEY, name TEXT NOT NULL, repo TEXT REFERENCES projects, role TEXT NOT NULL, digest BLOB UNIQUE NOT NULL, pending INTEGER NOT NULL, expires INTEGER NOT NULL, revoked INTEGER);
+          CREATE TABLE IF NOT EXISTS people(id INTEGER PRIMARY KEY,provider TEXT NOT NULL,subject TEXT NOT NULL,name TEXT NOT NULL,account TEXT NOT NULL,role TEXT,UNIQUE(provider,subject));
+          CREATE TABLE IF NOT EXISTS person_projects(person INTEGER NOT NULL REFERENCES people ON DELETE CASCADE,repo TEXT NOT NULL REFERENCES projects,PRIMARY KEY(person,repo));
+          CREATE TABLE IF NOT EXISTS person_devices(device TEXT PRIMARY KEY REFERENCES devices,person INTEGER NOT NULL REFERENCES people ON DELETE CASCADE);
           CREATE TABLE IF NOT EXISTS desktop(id INTEGER PRIMARY KEY CHECK(id=1), device TEXT NOT NULL UNIQUE REFERENCES devices, profile TEXT NOT NULL);
           CREATE TABLE IF NOT EXISTS scopes(repo TEXT REFERENCES projects, revision INTEGER, excluded TEXT NOT NULL, PRIMARY KEY(repo,revision));
           CREATE TABLE IF NOT EXISTS approvals(run INTEGER PRIMARY KEY REFERENCES runs,device TEXT NOT NULL,sha TEXT NOT NULL,answer INTEGER NOT NULL,created INTEGER DEFAULT(unixepoch()));
@@ -390,8 +393,8 @@ impl Store {
         })
     }
     #[cfg(test)]
-    pub(crate) fn snapshot(&self, viewer_repo: Option<&str>) -> Result<serde_json::Value> {
-        self.read(|db| crate::api::view::dashboard(db, viewer_repo, None, crate::api::view::WINDOW))
+    pub(crate) fn snapshot(&self, viewer: Option<&[String]>) -> Result<serde_json::Value> {
+        self.read(|db| crate::api::view::dashboard(db, viewer, None, crate::api::view::WINDOW))
     }
 }
 

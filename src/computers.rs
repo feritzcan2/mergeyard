@@ -28,6 +28,7 @@ pub mod tools;
 pub mod ways;
 pub use access::Pass;
 pub use client::http;
+pub(crate) use client::trusting;
 pub use client::{allow, connect};
 #[cfg(unix)]
 pub use inside::run as run_inside;

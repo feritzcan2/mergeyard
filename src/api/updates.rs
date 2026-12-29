@@ -59,6 +59,7 @@ pub(crate) fn install(db: &Connection) -> Result<()> {
         ("computers", "computers", ""),
         ("problems", "problems", ""),
         ("devices", "devices", ""),
+        ("people", "people person_projects", ""),
         ("connections", "connection_log", ""),
         ("server", "github_sync", ""),
         (
@@ -101,7 +102,7 @@ pub(super) fn since(
     db: &Connection,
     since: i64,
     cursor: i64,
-    viewer: Option<&str>,
+    viewer: Option<&[String]>,
 ) -> Result<Option<Changes>> {
     if since < 0 || since > cursor || cursor - since > 1024 {
         return Ok(None);
@@ -112,13 +113,13 @@ pub(super) fn since(
     // previously visible row, so its membership change still matters.
     let mut stmt = db.prepare(
         "SELECT seq,run,topic,
-         CASE WHEN ?2 IS NULL OR run IS NULL OR topic='prune' OR topic='ordinary-prune:'||?2 THEN 1 ELSE EXISTS(
-            SELECT 1 FROM runs r WHERE r.id=e.run AND r.repo=?2
+         CASE WHEN ?2 IS NULL OR run IS NULL OR topic='prune' OR topic IN (SELECT 'ordinary-prune:'||value FROM json_each(?2)) THEN 1 ELSE EXISTS(
+            SELECT 1 FROM runs r WHERE r.id=e.run AND r.repo IN (SELECT value FROM json_each(?2))
             AND (e.topic='assignment' OR NOT EXISTS(SELECT 1 FROM assignments WHERE run=r.id))
          ) END
          FROM events e WHERE seq>?1 ORDER BY seq",
     )?;
-    let mut rows = stmt.query(rusqlite::params![since, viewer])?;
+    let mut rows = stmt.query(rusqlite::params![since, super::view::scope(viewer)])?;
     let mut last = since;
     while let Some(row) = rows.next()? {
         let seq: i64 = row.get(0)?;

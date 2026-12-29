@@ -24,6 +24,7 @@ pub(super) mod runner;
 pub(super) mod service;
 pub(super) mod skipped;
 pub(super) mod slack;
+pub(super) mod sso;
 pub(super) mod store;
 pub(super) mod supervisor;
 pub(super) mod templates;
@@ -89,6 +90,9 @@ impl App {
     }
 }
 pub(super) fn cookie<'a>(app: &App, req: &'a Request) -> &'a str {
+    named_cookie(req, app.cookie_name())
+}
+pub(super) fn named_cookie<'a>(req: &'a Request, wanted: &str) -> &'a str {
     req.headers()
         .get("cookie")
         .and_then(|v| v.to_str().ok())
@@ -96,7 +100,7 @@ pub(super) fn cookie<'a>(app: &App, req: &'a Request) -> &'a str {
         .split(';')
         .find_map(|pair| {
             let (name, value) = pair.trim().split_once('=')?;
-            (name == app.cookie_name()).then_some(value)
+            (name == wanted).then_some(value)
         })
         .unwrap_or_default()
 }
@@ -105,7 +109,7 @@ async fn gate(State(app): State<App>, mut req: Request, next: Next) -> Response 
     if draining()
         && req.method() != "GET"
         // A job that is still running has to be able to finish its work.
-        && !matches!(path, "/api/v1/pair" | "/api/v1/logout" | "/api/v1/drain" | "/computers/credential" | "/computers/tools")
+        && !matches!(path, "/api/v1/pair" | "/api/v1/sso/start" | "/api/v1/logout" | "/api/v1/drain" | "/computers/credential" | "/computers/tools")
         && !(path.starts_with("/api/v1/runs/") && path.ends_with("/cancel"))
     {
         return StatusCode::SERVICE_UNAVAILABLE.into_response();
@@ -121,8 +125,8 @@ async fn gate(State(app): State<App>, mut req: Request, next: Next) -> Response 
         || ["host", "origin", "x-forwarded-proto"]
             .iter()
             .any(|key| headers.get_all(*key).iter().nth(1).is_some())
-        // GitHub sends the browser back to this one page.
-        || (path != "/github-app/return"
+        // GitHub and the company's sign-in send the browser back to these.
+        || (!(matches!(path, "/github-app/return" | sso::RETURN) && req.method() == "GET")
             && headers
                 .get("sec-fetch-site")
                 .is_some_and(|v| v != "same-origin" && v != "none"))
@@ -134,7 +138,9 @@ async fn gate(State(app): State<App>, mut req: Request, next: Next) -> Response 
     {
         return StatusCode::FORBIDDEN.into_response();
     }
-    if req.uri().path().starts_with("/api/") && req.uri().path() != "/api/v1/pair" {
+    // What somebody needs before they are signed in.
+    let open = matches!(path, "/api/v1/pair" | "/api/v1/sso" | "/api/v1/sso/start");
+    if path.starts_with("/api/") && !open {
         let Some(user) = access::current(&app, cookie(&app, &req)) else {
             return StatusCode::UNAUTHORIZED.into_response();
         };
@@ -526,6 +532,12 @@ where
         .route("/api/v1/projects/feed", post(feeds::change))
         .route("/api/v1/pair", post(login))
         .route("/api/v1/logout", post(logout))
+        .route("/api/v1/sso", get(sso::available))
+        .route("/api/v1/sso/start", post(sso::start))
+        .route("/api/v1/sso/settings", post(sso::change))
+        .route("/api/v1/sso/remove", post(sso::remove))
+        .route("/api/v1/people", post(sso::allow))
+        .route(sso::RETURN, get(sso::finish))
         .route("/api/v1/me", get(access::me))
         .route("/api/v1/devices/invite", post(access::invite))
         .route("/api/v1/devices/{device}/revoke", post(access::revoke))

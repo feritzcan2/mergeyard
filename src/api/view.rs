@@ -31,34 +31,49 @@ fn rows(db: &Connection, sql: &str, args: impl rusqlite::Params) -> Result<Value
     Ok(Value::Array(values))
 }
 
+/// The projects of a viewer, as the queries take them.
+pub(super) fn scope(viewer: Option<&[String]>) -> Option<String> {
+    viewer.map(|repos| json!(repos).to_string())
+}
+
 // Ordinary work has its own window. Each schedule has a separate allowance of
 // recent starts, so a busy schedule cannot evict a PR, issue or Slack request.
 pub(crate) const WINDOW: usize = 200;
 const WIDEST: usize = 1000;
 fn window(
     db: &Connection,
-    viewer: Option<&str>,
+    viewer: Option<&[String]>,
     size: usize,
     before: Option<&updates::Changes>,
 ) -> Result<Vec<i64>> {
     let excluded = before.map_or_else(|| "[]".to_owned(), |c| json!(c.inserted).to_string());
     let filter = if viewer.is_some() {
+        "r.repo IN (SELECT value FROM json_each(?1)) AND NOT EXISTS(SELECT 1 FROM assignments WHERE run=r.id)"
+    } else {
+        "?1 IS NULL"
+    };
+    // Each project has an index of its own from the newest run on.
+    let (only, index) = match viewer {
+        Some(repos) => (repos.iter().map(Some).collect(), "ordinary_repo_runs"),
+        None => (vec![None], "ordinary_runs"),
+    };
+    let own = if viewer.is_some() {
         "r.repo=?1 AND NOT EXISTS(SELECT 1 FROM assignments WHERE run=r.id)"
     } else {
         "?1 IS NULL"
     };
-    let index = if viewer.is_some() {
-        "ordinary_repo_runs"
-    } else {
-        "ordinary_runs"
-    };
-    let mut ordinary = db
-        .prepare(&format!(
-            "SELECT r.id FROM runs r INDEXED BY {index} WHERE r.schedule IS NULL AND {filter}
+    let mut statement = db.prepare(&format!(
+        "SELECT r.id FROM runs r INDEXED BY {index} WHERE r.schedule IS NULL AND {own}
             AND r.id NOT IN (SELECT value FROM json_each(?3)) ORDER BY r.id DESC LIMIT ?2"
-        ))?
-        .query_map(params![viewer, size, excluded], |r| r.get(0))?
-        .collect::<Result<Vec<i64>>>()?;
+    ))?;
+    let mut ordinary = Vec::new();
+    for repo in only {
+        let ids = statement.query_map(params![repo, size, excluded], |r| r.get(0))?;
+        ordinary.extend(ids.collect::<Result<Vec<i64>>>()?);
+    }
+    ordinary.sort_unstable_by(|a, b| b.cmp(a));
+    ordinary.truncate(size);
+    let viewer = scope(viewer);
     if let Some(before) = before {
         ordinary.extend(
             before
@@ -84,8 +99,8 @@ fn window(
          AND ((?1 IS NULL AND r.state IN ('Trial ready','Awaiting approval','Queued','Preparing','Reviewing','Sending')) OR r.schedule IS NOT NULL)"
     ))?.query_map(params![viewer, excluded], |r| r.get::<_, i64>(0))?.collect::<Result<Vec<_>>>()?);
     let projects = db
-        .prepare("SELECT repo FROM projects WHERE (? IS NULL OR repo=?)")?
-        .query_map(params![viewer, viewer], |r| r.get::<_, String>(0))?
+        .prepare("SELECT repo FROM projects WHERE ?1 IS NULL OR repo IN (SELECT value FROM json_each(?1))")?
+        .query_map([&viewer], |r| r.get::<_, String>(0))?
         .collect::<Result<Vec<_>>>()?;
     for repo in projects {
         // One current workflow per project, or its version at the event cursor.
@@ -153,17 +168,21 @@ fn window(
 
 pub(super) fn detail(
     db: &Connection,
-    viewer: Option<&str>,
+    viewer: Option<&[String]>,
     id: i64,
     repo: Option<&str>,
 ) -> Result<Value> {
-    let runs = rows(db, RUNS, params![viewer, json!([id]).to_string(), repo])?;
+    let runs = rows(
+        db,
+        RUNS,
+        params![scope(viewer), json!([id]).to_string(), repo],
+    )?;
     Ok(json!({"runs":runs}))
 }
 
 pub(crate) fn dashboard(
     db: &Connection,
-    viewer: Option<&str>,
+    viewer: Option<&[String]>,
     since: Option<i64>,
     size: usize,
 ) -> Result<Value> {
@@ -188,6 +207,7 @@ pub(crate) fn dashboard(
         }
         if include("connections") {
             result["connections"] = crate::connections::summary();
+            result["sso"] = crate::sso::summary();
             result["githubApp"] = crate::github::app::summary();
             result["githubAccounts"] = crate::github::accounts::summary();
             result["githubAccess"] = crate::github::projects::summary();
@@ -203,6 +223,9 @@ pub(crate) fn dashboard(
         {
             result["server"] = server(db)?;
         }
+        if include("people") {
+            result["people"] = crate::sso::people(db)?;
+        }
         // Expiration can remove a device without any database write.
         if include("devices")
             || db.query_row(
@@ -217,7 +240,7 @@ pub(crate) fn dashboard(
     }
     // Linking a channel gives the workflow its first steps.
     if include("projects") || include("links") {
-        result["projects"] = rows(db, PROJECTS, [viewer])?;
+        result["projects"] = rows(db, PROJECTS, [scope(viewer)])?;
         for project in result["projects"].as_array_mut().unwrap() {
             if let Some(graph) = crate::workflow::requests::shown(db, project)? {
                 project["graph"] = json!(graph);
@@ -241,7 +264,7 @@ pub(crate) fn dashboard(
         [json!(changes.runs).to_string()],
         |r| r.get::<_,bool>(0),
     )?) {
-        result["problems"] = rows(db, PROBLEMS, [viewer])?;
+        result["problems"] = rows(db, PROBLEMS, [scope(viewer)])?;
     }
     let mut changed = changes.runs.clone();
     if since.is_none() || !changed.is_empty() || changes.fields.contains("projects") {
@@ -291,7 +314,11 @@ pub(crate) fn dashboard(
         result["runs"] = rows(
             db,
             RUNS,
-            params![viewer, json!(selected).to_string(), Option::<&str>::None],
+            params![
+                scope(viewer),
+                json!(selected).to_string(),
+                Option::<&str>::None
+            ],
         )?;
     }
     Ok(result)
@@ -386,7 +413,7 @@ const PROJECTS: &str = "SELECT repo,enabled,seeded OR EXISTS(SELECT 1 FROM proje
     (SELECT json_object('state',state,'report',report) FROM outside_work WHERE repo=projects.repo AND run IS NULL AND ?1 IS NULL ORDER BY id DESC LIMIT 1) AS helped,
     (SELECT json_group_array(json_object('name',name,'url',url,'state',state)) FROM (SELECT * FROM project_feeds WHERE repo=projects.repo AND ?1 IS NULL ORDER BY name)) AS feeds
     FROM projects LEFT JOIN policies USING(repo)
-    WHERE ?1 IS NULL OR repo=?1 ORDER BY repo";
+    WHERE ?1 IS NULL OR repo IN (SELECT value FROM json_each(?1)) ORDER BY repo";
 const PROBLEMS: &str = "SELECT p.*,(SELECT kind FROM assignments WHERE run=r.id) AS assignment,
     (SELECT json_remove(snapshot,'$.title','$.body','$.author','$.labels','$.defaultTarget') FROM request_sources WHERE repo=p.repo AND request=coalesce(-r.number,
         CASE WHEN p.code GLOB 'trigger-start-*' THEN CAST(substr(p.code,15) AS INTEGER) END)) AS source,
@@ -394,7 +421,7 @@ const PROBLEMS: &str = "SELECT p.*,(SELECT kind FROM assignments WHERE run=r.id)
     i.type AS stepType,i.push,
     EXISTS(SELECT 1 FROM automatic WHERE run=r.id) AS automatic
     FROM open_problems p LEFT JOIN runs r ON r.id=p.run LEFT JOIN step_info i ON i.run_id=p.run
-    WHERE ?1 IS NULL OR (p.repo=?1 AND (p.run IS NULL OR r.repo=?1) AND p.code NOT GLOB 'advice-*'
+    WHERE ?1 IS NULL OR (p.repo IN (SELECT value FROM json_each(?1)) AND (p.run IS NULL OR r.repo=p.repo) AND p.code NOT GLOB 'advice-*'
         AND NOT EXISTS(SELECT 1 FROM assignments WHERE run=p.run))
     ORDER BY p.standing DESC,p.since DESC,p.code";
 const RUNS: &str = "SELECT id,repo,number,title,sha,state,result,created,updated,
@@ -439,7 +466,7 @@ const RUNS: &str = "SELECT id,repo,number,title,sha,state,result,created,updated
     (SELECT since FROM run_work WHERE run=id) AS workingSince,
     (SELECT computer FROM run_places WHERE run=id AND ?1 IS NULL) AS place
     FROM runs WHERE id IN (SELECT value FROM json_each(?2))
-        AND (?1 IS NULL OR (repo=?1 AND NOT EXISTS(SELECT 1 FROM assignments WHERE run=id)))
+        AND (?1 IS NULL OR (repo IN (SELECT value FROM json_each(?1)) AND NOT EXISTS(SELECT 1 FROM assignments WHERE run=id)))
         AND (?3 IS NULL OR repo=?3)
     ORDER BY id DESC";
 
@@ -490,7 +517,7 @@ fn server(db: &Connection) -> Result<Value> {
 
 fn devices(db: &Connection) -> Result<Value> {
     let mut statement = db.prepare(
-        "SELECT device,name,role,repo,pending FROM devices
+        "SELECT device,name,role,repo,pending,EXISTS(SELECT 1 FROM person_devices p WHERE p.device=devices.device) FROM devices
          WHERE revoked IS NULL AND expires>unixepoch() ORDER BY name",
     )?;
     let devices = statement
@@ -501,6 +528,7 @@ fn devices(db: &Connection) -> Result<Value> {
                 "role": r.get::<_,String>(2)?,
                 "repo": r.get::<_,Option<String>>(3)?,
                 "pending": r.get::<_,bool>(4)?,
+                "person": r.get::<_,bool>(5)?,
             }))
         })?
         .collect::<Result<Vec<Value>>>()?;

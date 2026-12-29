@@ -1,3 +1,9 @@
+import {
+  CompanyButton,
+  CompanySignIn,
+  type Person,
+  type Sso,
+} from "./CompanySignIn";
 import { repairsOf, useReadRepairs } from "./RepairTalk";
 import { looksOf, preparing } from "./LookTalk";
 import type { Labels } from "./steps";
@@ -176,9 +182,17 @@ type Device = {
   name: string;
   role: "admin" | "viewer";
   repo: string | null;
+  /** Someone who signed in with a company account. */
+  person?: boolean;
 };
 export type Snapshot = Intake & {
-  me: Device;
+  me: Pick<Device, "device" | "name" | "role"> & {
+    /** What a viewer may see. */
+    repos: string[];
+  };
+  /** Company sign-in, if it is set up. */
+  sso?: Sso | null;
+  people?: Person[];
   agents?: AgentRow[];
   /** Empty until someone has chosen one. */
   defaultAgent?: DefaultAgent[];
@@ -786,6 +800,12 @@ function Workspace({
               <button className="primary" disabled={busy}>
                 Connect
               </button>
+              <CompanyButton
+                busy={busy}
+                start={() =>
+                  send("sso/start", {}, ({ url }) => location.assign(url))
+                }
+              />
             </>
           ) : (
             <p>Connecting to the local service…</p>
@@ -1879,6 +1899,7 @@ function Workspace({
         )}
         {page === 3 && admin && (
           <>
+            <CompanySignIn snapshot={snapshot} busy={busy} send={send} />
             <article>
               <div>
                 <h3>Invite a viewer</h3>
@@ -1939,30 +1960,32 @@ function Workspace({
                 Refresh
               </button>
             </div>
-            {snapshot.devices?.map((d) => (
-              <article key={d.device}>
-                <div>
-                  <h3>{d.name}</h3>
-                  <small>
-                    {d.repo || "All projects"} · {d.role}
-                    {d.pending ? " · Awaiting connection" : ""}
-                  </small>
-                </div>
-                {d.device === snapshot.me.device ? (
-                  <small>This device</small>
-                ) : (
-                  <button
-                    disabled={busy}
-                    onClick={() => {
-                      if (confirm("Disconnect " + d.name + "?"))
-                        send("devices/" + d.device + "/revoke", {}, () => {});
-                    }}
-                  >
-                    {d.pending ? "Revoke invitation" : "Revoke access"}
-                  </button>
-                )}
-              </article>
-            ))}
+            {snapshot.devices
+              ?.filter((d) => !d.person)
+              .map((d) => (
+                <article key={d.device}>
+                  <div>
+                    <h3>{d.name}</h3>
+                    <small>
+                      {d.repo || "All projects"} · {d.role}
+                      {d.pending ? " · Awaiting connection" : ""}
+                    </small>
+                  </div>
+                  {d.device === snapshot.me.device ? (
+                    <small>This device</small>
+                  ) : (
+                    <button
+                      disabled={busy}
+                      onClick={() => {
+                        if (confirm("Disconnect " + d.name + "?"))
+                          send("devices/" + d.device + "/revoke", {}, () => {});
+                      }}
+                    >
+                      {d.pending ? "Revoke invitation" : "Revoke access"}
+                    </button>
+                  )}
+                </article>
+              ))}
           </>
         )}
       </section>

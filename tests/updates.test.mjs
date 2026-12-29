@@ -317,6 +317,7 @@ test("Updates · sparse collections include deletion, device invitation, setting
     "githubAccess",
     "githubAccounts",
     "githubApp",
+    "sso",
   );
   sql(
     "insert into contacts(account,login,team,member) values(1,'test','t','user');" +

@@ -8,7 +8,7 @@ A server coordinates the work of a team. It needs a Linux machine with systemd a
 ./install.sh --server https://mergeyard.example.com
 ```
 
-The service then also runs while nobody is signed in to the machine. If the installer may not allow that itself, it shows the one command that needs `sudo`. At the end it shows a one-time code for the first sign-in. `mergeyard pair` creates another one. It grants administrator access. Use Members for project viewers.
+The service then also runs while nobody is signed in to the machine. If the installer may not allow that itself, it shows the one command that needs `sudo`. At the end it shows a one-time code for the first sign-in. `mergeyard pair` creates another one. It grants administrator access. For everybody else, set up [company sign-in](#company-sign-in), or invite viewers under **Members**.
 
 ## HTTPS
 
@@ -37,6 +37,27 @@ location / {
 ```
 
 Another proxy has to do the same: keep the host name with its port, set `X-Forwarded-Proto` to `https`, pass on WebSocket connections and not collect responses. Only the address from the installation works then, also on the server itself. A certificate of your company's own authority works if the system of each connected computer trusts it.
+
+## Company sign-in
+
+People can sign in with the account that they have at work. This works with every service that offers OpenID Connect, such as Microsoft Entra ID, Google Workspace, Okta or Keycloak. The server must have an HTTPS address of its own, but it need not be reachable from the internet: the browser has to reach both, and the server has to reach the sign-in service.
+
+1. Open **Members → Company sign-in** and choose **Set up**. Copy the redirect address.
+2. In the sign-in service, register a web application with this redirect address, the authorization code flow and a client secret. It needs the scopes `openid` and `profile` only. In some organizations an administrator has to approve the application.
+3. Enter the issuer address, the client ID and the secret, and choose **Save and check**. In Entra ID the issuer is `https://login.microsoftonline.com/TENANT-ID/v2.0`.
+4. People choose **Sign in with company account** on the first page. Whoever is new sees that they have to wait, and appears under **Members → People**.
+5. Choose **Viewer** with one or more projects, or **Administrator**, and then **Give access**. The person signs in again.
+
+| What happens                                   | What it means for access                                                                                 |
+| ---------------------------------------------- | -------------------------------------------------------------------------------------------------------- |
+| You change the projects of a viewer            | It counts at once                                                                                        |
+| You change a role or choose **Remove**         | The person is signed out at once                                                                         |
+| The account is disabled at the sign-in service | No new sign-in. An open session lasts up to 12 hours, so also choose **Remove** if it has to end at once |
+| You enter another issuer or client ID          | Everyone has to be given access again                                                                    |
+| You enter a new secret                         | Nothing changes for the people. Do this before the old one expires                                       |
+| You choose **Turn off**                        | Everyone who used it is signed out. The same settings bring their access back                            |
+
+MergeYard knows people by the ID that the sign-in service gives them, not by their e-mail address. Names can be alike, so compare the account under the name before you give access. If the service sends no account name, the person sees the same ID there as you do. The client secret is stored in an owner-only file and is not part of backups. `mergeyard pair` always works, also when the sign-in service does not.
 
 ## Where jobs run
 

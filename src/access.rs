@@ -13,7 +13,8 @@ pub struct Access {
     pub device: String,
     pub name: String,
     pub role: String,
-    pub repo: Option<String>,
+    /// What a viewer may see. Empty for an administrator, who sees everything.
+    pub repos: Vec<String>,
 }
 impl Access {
     pub fn admin(&self) -> bool {
@@ -134,19 +135,35 @@ pub(crate) fn lookup(db: &rusqlite::Connection, token: &str) -> rusqlite::Result
     if token.len() != 32 {
         return Ok(None);
     }
-    db.prepare_cached(
-        "SELECT device,name,role,repo FROM devices
+    let found = db
+        .prepare_cached(
+            "SELECT device,name,role FROM devices
          WHERE pending=0 AND digest=? AND revoked IS NULL AND expires>unixepoch()",
-    )?
-    .query_row([digest(token)], |r| {
-        Ok(Access {
-            device: r.get(0)?,
-            name: r.get(1)?,
-            role: r.get(2)?,
-            repo: r.get(3)?,
+        )?
+        .query_row([digest(token)], |r| {
+            Ok(Access {
+                device: r.get(0)?,
+                name: r.get(1)?,
+                role: r.get(2)?,
+                repos: Vec::new(),
+            })
         })
-    })
-    .optional()
+        .optional()?;
+    let Some(mut user) = found else {
+        return Ok(None);
+    };
+    if !user.admin() {
+        // An invitation names one project, a person can have several.
+        user.repos = db
+            .prepare_cached(
+                "SELECT repo FROM devices WHERE device=?1 AND repo IS NOT NULL
+                 UNION SELECT repo FROM person_projects JOIN person_devices USING(person)
+                 WHERE device=?1 ORDER BY repo",
+            )?
+            .query_map([&user.device], |r| r.get(0))?
+            .collect::<rusqlite::Result<_>>()?;
+    }
+    Ok(Some(user))
 }
 pub async fn invite(
     State(app): State<App>,
@@ -200,7 +217,9 @@ pub fn filter(user: &Access, snapshot: &mut Value) {
         for field in ["projects", "runs", "problems"] {
             if let Some(items) = snapshot.get_mut(field).and_then(Value::as_array_mut) {
                 items.retain(|row| {
-                    user.repo.is_some() && row["repo"].as_str() == user.repo.as_deref()
+                    row["repo"]
+                        .as_str()
+                        .is_some_and(|repo| user.repos.iter().any(|r| r == repo))
                 });
                 items.retain(|row| row["assignment"].is_null());
                 if field == "runs" {

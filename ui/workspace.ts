@@ -28,7 +28,11 @@ function merge(base: Snapshot, update: Update): Snapshot | undefined {
 }
 
 function sameAccess(a: Snapshot["me"], b: Snapshot["me"]) {
-  return a.device === b.device && a.role === b.role && a.repo === b.repo;
+  return (
+    a.device === b.device &&
+    a.role === b.role &&
+    a.repos.join() === b.repos.join()
+  );
 }
 
 export function useWorkspace(

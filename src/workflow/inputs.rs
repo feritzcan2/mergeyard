@@ -443,7 +443,7 @@ mod tests {
         assert_eq!(result[0]["data"]["x"], 7);
         assert_eq!(result[0]["answer"], false);
         assert_eq!(db.snapshot(None).unwrap()["runs"][1]["data"]["x"], 7);
-        assert!(db.snapshot(Some("org/a")).unwrap()["runs"][1]["data"].is_null());
+        assert!(db.snapshot(Some(&["org/a".into()])).unwrap()["runs"][1]["data"].is_null());
     }
 
     /// The case of a failed test whose error is in the middle of a long output.

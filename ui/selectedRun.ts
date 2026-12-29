@@ -9,7 +9,7 @@ function visible(run: Run, me: Snapshot["me"], id: number, repo?: string) {
   return (
     run.id === id &&
     (!repo || run.repo === repo) &&
-    (me.role === "admin" || (run.repo === me.repo && !run.assignment))
+    (me.role === "admin" || (me.repos.includes(run.repo) && !run.assignment))
   );
 }
 
