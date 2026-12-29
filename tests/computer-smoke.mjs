@@ -300,23 +300,33 @@ test(
       rmSync(dir, { recursive: true, force: true, maxRetries: 10 });
     });
     const [link] = await connected;
+    // Building the first image can take longer than the connector's silence
+    // timeout. Send pings just as the real server does.
+    const heartbeat = setInterval(() => link.ping(), 10000);
+    link.once("close", () => clearInterval(heartbeat));
     let call = 0;
     const key = "box-1";
     const run = (op, seconds) =>
       new Promise((resolve, reject) => {
         const lines = [];
         const number = ++call;
-        const timer = setTimeout(
-          () => reject(new Error(`No answer to ${op.op}: ${lines.slice(-5)}`)),
-          seconds * 1000,
-        );
+        const timer = setTimeout(failedCall, seconds * 1000);
+        function cleanup() {
+          clearTimeout(timer);
+          link.off("message", receive);
+          link.off("close", failedCall);
+        }
+        function failedCall() {
+          cleanup();
+          reject(new Error(`No answer to ${op.op}: ${lines.slice(-5)}`));
+        }
         function receive(data) {
           const { line, done, failed } = JSON.parse(data);
           if (line) return lines.push(line.text);
-          clearTimeout(timer);
-          link.off("message", receive);
+          cleanup();
           resolve({ lines, reply: done?.reply, reason: failed?.reason });
         }
+        link.once("close", failedCall);
         link.on("message", receive);
         link.send(
           JSON.stringify({ start: { call: number, op: { key, ...op } } }),

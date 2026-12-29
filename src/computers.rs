@@ -228,32 +228,6 @@ fn silence() -> Duration {
     let seconds = shorter.filter(|_| cfg!(debug_assertions));
     Duration::from_secs(seconds.and_then(|v| v.parse().ok()).unwrap_or(75))
 }
-#[cfg(test)]
-mod protocol_tests {
-    use super::Op;
-
-    #[test]
-    fn older_messages_do_not_request_retention() {
-        let open: Op =
-            serde_json::from_str(r#"{"op":"open","key":"one","repo":"org/repo","commit":"abc"}"#)
-                .unwrap();
-        assert!(matches!(
-            open,
-            Op::Open {
-                base_branch: None,
-                ..
-            }
-        ));
-        let close: Op = serde_json::from_str(r#"{"op":"close","key":"one"}"#).unwrap();
-        assert!(matches!(
-            close,
-            Op::Close {
-                completed: false,
-                ..
-            }
-        ));
-    }
-}
 
 /// How much the model thinks. Every program takes the same names.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Deserialize, Serialize)]
@@ -303,3 +277,30 @@ pub(crate) fn endpoint(default: &str) -> String {
 
 /// One line of output, with every character escaped.
 const MAX_MESSAGE: usize = 64 * 1024 * 1024;
+
+#[cfg(test)]
+mod protocol_tests {
+    use super::Op;
+
+    #[test]
+    fn older_messages_do_not_request_retention() {
+        let open: Op =
+            serde_json::from_str(r#"{"op":"open","key":"one","repo":"org/repo","commit":"abc"}"#)
+                .unwrap();
+        assert!(matches!(
+            open,
+            Op::Open {
+                base_branch: None,
+                ..
+            }
+        ));
+        let close: Op = serde_json::from_str(r#"{"op":"close","key":"one"}"#).unwrap();
+        assert!(matches!(
+            close,
+            Op::Close {
+                completed: false,
+                ..
+            }
+        ));
+    }
+}
