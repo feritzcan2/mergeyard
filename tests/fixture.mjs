@@ -100,14 +100,15 @@ export async function server(
     for (let n = 0; n < 100; n++) {
       await delay(50);
       try {
-        const [first, , code] = execFileSync(binary, ["pair"], {
+        const said = execFileSync(binary, ["pair"], {
           ...options,
           stdio: ["ignore", "pipe", "pipe"],
         })
           .toString()
-          .trim()
-          .split("\n");
-        const origin = first.slice(5);
+          .trim();
+        // Without a screen it explains more, in the same order.
+        const origin = said.match(/Open (http\S+)/)[1];
+        const code = said.split("\n").at(-1);
         const post = (path, body, cookie = "", source = origin) =>
           fetch(origin + path, {
             method: "POST",

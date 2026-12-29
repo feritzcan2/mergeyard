@@ -248,10 +248,23 @@ pub fn no_socket(name: &str) -> io::Result<()> {
     }
 }
 
-pub async fn pair(socket: Listener, url: String, issue: impl Fn() -> String) {
+/// What a socket tells whoever asks for a code. The Mac and Windows apps expect
+/// nothing `more` from theirs.
+pub struct Reply {
+    pub code: String,
+    pub more: String,
+}
+/// The server has no work.
+pub const IDLE: &str = "idle";
+
+pub async fn pair(socket: Listener, url: String, issue: impl Fn() -> Reply) {
+    let answer = || {
+        let Reply { code, more } = issue();
+        format!("{url} {code} {BUILD}{more}")
+    };
     #[cfg(unix)]
     while let Ok((mut stream, _)) = socket.0.accept().await {
-        let response = format!("{} {} {BUILD}", url, issue());
+        let response = answer();
         let _ = stream.write_all(response.as_bytes()).await;
     }
     #[cfg(windows)]
@@ -266,7 +279,7 @@ pub async fn pair(socket: Listener, url: String, issue: impl Fn() -> String) {
                     return;
                 }
             };
-            let response = format!("{} {} {BUILD}", url, issue());
+            let response = answer();
             tokio::spawn(async move {
                 let _ = stream.write_all(response.as_bytes()).await;
                 // Closing keeps what the reader has not read yet, unlike a
@@ -277,8 +290,8 @@ pub async fn pair(socket: Listener, url: String, issue: impl Fn() -> String) {
     }
 }
 
-/// What the server answers on its control socket: its address, a code and its
-/// build.
+/// What the server answers on its control socket: its address, a code, its
+/// build, for how many seconds the code works, and whether it has work.
 pub fn read_code(name: &str) -> io::Result<String> {
     use std::io::Read;
     let mut reply = String::new();
@@ -298,13 +311,69 @@ pub fn read_code(name: &str) -> io::Result<String> {
 }
 pub fn print_code() -> io::Result<()> {
     let reply = read_code("control.sock")?;
-    let (url, code) = reply.split_once(' ').ok_or(io::ErrorKind::InvalidData)?;
-    let code = code
-        .split_whitespace()
-        .next()
-        .ok_or(io::ErrorKind::InvalidData)?;
-    println!("Open {url}\nOne-time admin code (expires in 2 minutes)\n{code}");
+    let mut words = reply.split_whitespace();
+    let (Some(url), Some(code)) = (words.next(), words.next()) else {
+        return Err(io::ErrorKind::InvalidData.into());
+    };
+    // A server that still runs with an earlier version does not say it.
+    let seconds = words.nth(1).and_then(|seconds| seconds.parse().ok());
+    let set = |name| env::var(name).ok().filter(|value| !value.is_empty());
+    let ssh = set("SSH_CONNECTION");
+    let screen = set("DISPLAY").or(set("WAYLAND_DISPLAY")).is_some();
+    let away = (cfg!(unix) && ssh.is_some()) || (cfg!(target_os = "linux") && !screen);
+    let tunnel = (away && url.starts_with("http://"))
+        .then(|| tunnel(url, ssh.as_deref().unwrap_or_default(), &user()));
+    println!("{}", instructions(url, code, seconds, tunnel.as_deref()));
     Ok(())
+}
+/// `mergeyard idle`: succeeds only if the server says that it has no work.
+pub fn idle() -> io::Result<()> {
+    match read_code("control.sock")?.split_whitespace().nth(4) {
+        Some(IDLE) => Ok(()),
+        _ => Err(io::Error::other("MergeYard is working.")),
+    }
+}
+/// Not from the environment, which `su` leaves as it was.
+fn user() -> String {
+    let id = std::process::Command::new("id").arg("-un").output();
+    let name = id.map(|out| String::from_utf8_lossy(&out.stdout).trim().to_owned());
+    name.ok()
+        .filter(|name| !name.is_empty())
+        .unwrap_or_else(|| "USER".into())
+}
+/// The command that brings a server without an address of its own to the
+/// computer of the person who is signed in to it. `ssh` is what `sshd` says
+/// about their connection: the address and port of both ends.
+fn tunnel(url: &str, ssh: &str, user: &str) -> String {
+    let port = url.rsplit(':').next().unwrap_or_default();
+    let ends: Vec<_> = ssh.split_whitespace().collect();
+    let (host, other) = match ends[..] {
+        [_, _, host, "22"] => (host, String::new()),
+        [_, _, host, port] => (host, format!("-p {port} ")),
+        _ => ("SERVER", String::new()),
+    };
+    // The server accepts only its own port, so both ends have the same.
+    format!("ssh -N -L {port}:127.0.0.1:{port} {other}{user}@{host}")
+}
+fn instructions(url: &str, code: &str, seconds: Option<u64>, tunnel: Option<&str>) -> String {
+    let until = seconds.map_or(String::new(), |s| {
+        format!(" (expires in {} minutes)", s / 60)
+    });
+    let Some(tunnel) = tunnel else {
+        return format!("Open {url}\nOne-time admin code{until}\n{code}");
+    };
+    format!(
+        "Only this machine itself can open MergeYard. From your own computer, go through SSH:
+
+1. Run this on your own computer and leave it open. It prints nothing while it works:
+     {tunnel}
+   Sign in as you did here: with the same key or alias, and with the address that you used
+   if this one is private.
+2. Open {url} in the browser of your own computer.
+3. Enter this one-time admin code{until}. “mergeyard pair” creates another.
+
+{code}"
+    )
 }
 
 pub async fn listen() -> io::Result<tokio::net::TcpListener> {
@@ -398,6 +467,31 @@ pub fn free_mib() -> Option<u64> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_server_without_a_screen_names_the_way_to_it() {
+        let url = "http://127.0.0.1:9000";
+        assert_eq!(
+            tunnel(url, "198.51.100.2 50000 10.0.0.4 22", "ada"),
+            "ssh -N -L 9000:127.0.0.1:9000 ada@10.0.0.4"
+        );
+        assert_eq!(
+            tunnel(url, "2001:db8::2 50000 2001:db8::4 2222", "ada"),
+            "ssh -N -L 9000:127.0.0.1:9000 -p 2222 ada@2001:db8::4"
+        );
+        // After sudo nobody knows how the person got here.
+        assert_eq!(
+            tunnel(url, "", "ada"),
+            "ssh -N -L 9000:127.0.0.1:9000 ada@SERVER"
+        );
+        let all = instructions(url, "0123", Some(900), Some("ssh there"));
+        let places = ["ssh there", url, "expires in 15 minutes", "0123"].map(|t| all.find(t));
+        assert!(places.iter().all(Option::is_some) && places.is_sorted());
+        assert_eq!(
+            instructions("https://mergeyard.test", "0123", None, None),
+            "Open https://mergeyard.test\nOne-time admin code\n0123"
+        );
+    }
 
     #[test]
     fn private_files_and_folders_are_only_for_this_user() {

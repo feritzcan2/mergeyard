@@ -63,5 +63,12 @@ jobs:
           version=$(awk -F '"' '/^version = /{print $2; exit}' Cargo.toml)
           packages=(mergeyard-linux-x86_64.tar.gz mergeyard-linux-aarch64.tar.gz)
           sha256sum "${packages[@]}" >SHA256SUMS
-          gh release create "v$version-$GITHUB_RUN_NUMBER" --repo "$GITHUB_REPOSITORY" --target "$GITHUB_SHA" \
-            --latest --generate-notes "${packages[@]}" SHA256SUMS
+          tag="v$version-$GITHUB_RUN_NUMBER"
+          # It installs the package of its own release, also when a newer one
+          # comes out in the meantime.
+          sed "s|release=\$latest|release=https://github.com/$GITHUB_REPOSITORY/releases/download/$tag|" \
+            packaging/get-linux.sh >install.sh
+          grep -q "download/$tag" install.sh
+          bash -n install.sh
+          gh release create "$tag" --repo "$GITHUB_REPOSITORY" --target "$GITHUB_SHA" \
+            --latest --generate-notes "${packages[@]}" SHA256SUMS install.sh

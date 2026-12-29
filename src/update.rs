@@ -727,6 +727,10 @@ fn idle(db: &Store, gate: &Gate, build: &str) -> bool {
         && gate.busy == 0
         && still(db)
 }
+/// Whether a job runs or an agent answers, here or on a connected computer.
+pub fn working(db: &Store) -> bool {
+    gate().busy > 0 || !still(db)
+}
 fn still(db: &Store) -> bool {
     db.0.lock()
         .unwrap()

@@ -240,6 +240,8 @@ pub(super) async fn command(args: Vec<std::ffi::OsString>) -> std::io::Result<()
         [cmd] if cmd == "stop" => return platform::stop(),
         [cmd] if cmd == "open" => return service::open(),
         [cmd] if cmd == "pair" => return platform::print_code(),
+        // The Linux installer asks before it restarts anything.
+        [cmd] if cmd == "idle" => return platform::idle(),
         [cmd] if cmd == "diagnose" => return maintenance::diagnose(),
         [cmd, file] if cmd == "backup" || cmd == "restore" => {
             return maintenance::snapshot(std::path::Path::new(file), cmd == "restore");
@@ -292,14 +294,27 @@ where
         let tickets = app.tickets.clone();
         let desktop = platform::socket("desktop.sock")?;
         tokio::spawn(platform::pair(desktop, origin.clone(), move || {
-            issue(&tickets, true)
+            platform::Reply {
+                code: issue(&tickets, true),
+                more: String::new(),
+            }
         }));
     } else {
         platform::no_socket("desktop.sock")?;
     }
     let tickets = app.tickets.clone();
-    tokio::spawn(platform::pair(socket, origin, move || {
-        issue(&tickets, false)
+    let state = app.db.clone();
+    tokio::spawn(platform::pair(socket, origin, move || platform::Reply {
+        code: issue(&tickets, false),
+        more: format!(
+            " {} {}",
+            access::lifetime(false).as_secs(),
+            if update::working(&state) {
+                "working"
+            } else {
+                platform::IDLE
+            }
+        ),
     }));
     platform::listen_for_drain()?;
     workers.restartable("disk", |_| async {

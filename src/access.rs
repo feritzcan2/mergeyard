@@ -39,6 +39,12 @@ impl Ticket {
         true
     }
 }
+/// The desktop's code is used at once, by the browser that opens with it. A
+/// person takes the other one to a computer of their own, and may have to open
+/// a way to the server first.
+pub fn lifetime(desktop: bool) -> Duration {
+    Duration::from_secs(if desktop { 2 * 60 } else { 15 * 60 })
+}
 pub fn issue(set: &Tickets, desktop: bool) -> String {
     let code = uuid::Uuid::new_v4().simple().to_string();
     let mut tickets = set.lock().unwrap();
@@ -46,7 +52,7 @@ pub fn issue(set: &Tickets, desktop: bool) -> String {
     tickets.insert(
         code.clone(),
         Ticket {
-            expires: Instant::now() + Duration::from_secs(120),
+            expires: Instant::now() + lifetime(desktop),
             desktop,
         },
     );
