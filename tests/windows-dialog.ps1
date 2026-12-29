@@ -3,7 +3,8 @@
 param(
     [Parameter(Mandatory)][uint32]$ProcessId,
     [Parameter(Mandatory)][string]$Text,
-    [int]$DelaySeconds = 0
+    [int]$DelaySeconds = 0,
+    [switch]$Close
 )
 $ErrorActionPreference = 'Stop'
 Add-Type @'
@@ -42,17 +43,23 @@ do {
     if ($window -ne [IntPtr]::Zero) {
         Start-Sleep -Seconds $DelaySeconds
         # A queued message alone does not mean the dialog was dismissed.
-        # Click the actual IDOK button and check this process and text again.
+        # Check this process and text again before every attempt.
         for ($attempt = 0; $attempt -lt 10; $attempt++) {
             if ([Dialog]::Find($ProcessId, $Text) -ne $window) {
                 Write-Output "Closed: $Text"
                 exit 0
             }
-            $ok = [Dialog]::GetDlgItem($window, 1)
-            if ($ok -eq [IntPtr]::Zero) { throw "No OK button: $Text" }
-            # BM_CLICK
-            if (-not [Dialog]::PostMessage($ok, 0xF5, [IntPtr]::Zero, [IntPtr]::Zero)) {
-                throw "Cannot click OK: $Text"
+            if ($Close) {
+                # The final information box need not have an IDOK control.
+                $target = $window
+                $message = 0x10 # WM_CLOSE
+            } else {
+                $target = [Dialog]::GetDlgItem($window, 1)
+                if ($target -eq [IntPtr]::Zero) { throw "No OK button: $Text" }
+                $message = 0xF5 # BM_CLICK
+            }
+            if (-not [Dialog]::PostMessage($target, $message, [IntPtr]::Zero, [IntPtr]::Zero)) {
+                throw "Cannot dismiss dialog: $Text"
             }
             Start-Sleep -Milliseconds 500
         }

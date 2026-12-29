@@ -229,7 +229,7 @@ for (const quietly of [true, false])
           timeout: 150000,
         });
         const exited = once(removed, "exit");
-        const accept = async (text, seconds = 0) => {
+        const dialog = async (text, ...options) => {
           const { stdout } = await run(
             "powershell.exe",
             [
@@ -241,17 +241,16 @@ for (const quietly of [true, false])
               String(removed.pid),
               "-Text",
               text,
-              "-DelaySeconds",
-              String(seconds),
+              ...options,
             ],
             { timeout: 60000 },
           );
           t.diagnostic(stdout.trim());
         };
         try {
-          await accept("Remove MergeYard from this computer?");
+          await dialog("Remove MergeYard from this computer?");
           // A person can leave the final message open past the old cleanup delay.
-          await accept("MergeYard is removed.", 5);
+          await dialog("MergeYard is removed.", "-DelaySeconds", "5", "-Close");
           const [code, reason] = await exited;
           assert.equal(code, 0, reason ?? undefined);
         } finally {
