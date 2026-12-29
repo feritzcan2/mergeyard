@@ -54,6 +54,16 @@ Nobody has to ask what happened to a pull request. You choose when it writes and
 
 <br>
 
+## See all the work at once
+
+Dozens of jobs can go on side by side. **Runs** shows which step each pull request is at. What needs your answer stands at the top.
+
+<a href="https://raw.githubusercontent.com/feritzcan2/mergeyard/development/docs/images/runs.webp"><img src="docs/images/runs.webp" alt="The Runs page of MergeYard while dozens of jobs go on: each line shows a pull request or Slack request, its current step, its state and how long the agents worked on it. Pull requests that wait for an approval stand at the top" width="100%"></a>
+
+<p align="center"><sub>The real app with simulated work. The waiting time is cut.</sub></p>
+
+<br>
+
 ## What you get
 
 <table>
