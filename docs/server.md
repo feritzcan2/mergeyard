@@ -1,6 +1,6 @@
 # Run a server on Linux
 
-A server coordinates the work of a team. It needs a Linux machine with systemd and glibc 2.35 or later, a regular user, a network connection and a small disk. It needs no screen. Unpack the archive as described in the [README](../README.md#linux).
+A server coordinates the work of a team. It needs a Linux machine with systemd and glibc 2.35 or later, a regular user, a network connection and a small disk. It needs no screen. Unpack the archive as described in the [install page](install.md#linux).
 
 ## Install
 
