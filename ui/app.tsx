@@ -414,7 +414,8 @@ function Workspace({
   useEffect(() => setCleared(undefined), [current?.id]);
   const followed = useRef(WORKSPACE);
   const [proposal, setProposal] = useState<AssistantPlan>();
-  const [assistantWorks, setAssistantWorks] = useState(false);
+  const [assistantWorks, setAssistantWorks] = useState<"answer" | "repair">();
+  const [halting, setHalting] = useState(false);
   const [readRepairs, readRepair] = useReadRepairs();
   const [runtimePlace, setRuntimePlace] = useState<HTMLElement | null>(null);
   const [compare, setCompare] = useState(false);
@@ -1521,6 +1522,9 @@ function Workspace({
                     : undefined
             }
             suggestion={runtimePlan ? setRuntimePlace : undefined}
+            stop={
+              assistantWorks === "answer" ? () => setHalting(true) : undefined
+            }
             assist={(message) => {
               setAssistantTarget(openProject.repo);
               setDiscuss(true);
@@ -2031,6 +2035,8 @@ function Workspace({
           asking={asking}
           asked={() => setAsking(undefined)}
           works={setAssistantWorks}
+          halting={halting}
+          halted={() => setHalting(false)}
           begins={projects.some(
             (p) => p.repo === assistantRepo && p.introducing,
           )}
@@ -2066,6 +2072,7 @@ function Workspace({
             )
           }
           runtime={runtimePlan ? runtimePlace : undefined}
+          onRuntime={page === 12 && assistantRepo === openProject?.repo}
           helped={
             projects.find((p) => p.repo === assistantRepo)?.helped ?? undefined
           }

@@ -1,6 +1,7 @@
 import { useEffect, useId, useRef, useState } from "react";
 import type { Snapshot } from "./app";
 import { AgentAccount } from "./AgentAccount";
+import { GitHubCliMissing, lacksGitHubCli } from "./GitHubCli";
 import { computerOf, ConnectComputer, isOnline } from "./Computers";
 import { DefaultAgentFields, readModel } from "./DefaultAgent";
 import { GitSource } from "./GitSource";
@@ -309,6 +310,9 @@ export function SetupWizard({
               }
             />
           </form>
+          {ready && project && lacksGitHubCli(computer, project) && (
+            <GitHubCliMissing computer={computer} />
+          )}
         </>
       )}
 

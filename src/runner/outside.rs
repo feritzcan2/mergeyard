@@ -2,7 +2,11 @@
 //! stopped or because none can start. A person
 //! approves each time, for one plan. The project has to allow it before, and
 //! the computer says in which of its ways that is possible.
-use super::{Record, agent::cut, desk::Question};
+use super::{
+    Record,
+    agent::cut,
+    desk::{self, Question},
+};
 use crate::{
     Access, App,
     changes::{self, Problem, verify_admin},
@@ -95,20 +99,10 @@ pub(super) struct Approved<'a> {
     pub plan: &'a str,
     pub device: &'a str,
     /// Assistant proposed it in the conversation. Nothing has to be broken.
-    pub proposed: bool,
+    /// This is what the approval depends on, and it names the computer.
+    pub proposed: Option<&'a [String]>,
 }
-/// Whether nothing else goes on at the project's computer now.
-pub(crate) fn free(db: &Connection, repo: &str) -> changes::Result<()> {
-    if ways::testing(repo) {
-        return Err(Problem::conflict(
-            "The settings of this project are being tested. Approve this once the test has ended.",
-        ));
-    }
-    match ways::computer(db, repo)? {
-        Some(computer) => unused(db, &computer),
-        None => Ok(()),
-    }
-}
+/// Whether nothing else goes on at this computer now.
 fn unused(db: &Connection, computer: &str) -> changes::Result<()> {
     let taken = db.query_row(
         "SELECT EXISTS(SELECT 1 FROM leases WHERE computer=?)",
@@ -120,16 +114,27 @@ fn unused(db: &Connection, computer: &str) -> changes::Result<()> {
             "Other work goes on at this computer. Approve this once it has ended.",
         ));
     }
+    if desk::talking(computer) {
+        return Err(Problem::conflict(
+            "Assistant answers somebody on this computer now. Approve this once it has ended.",
+        ));
+    }
     Ok(())
 }
 /// Starts what somebody approved in the conversation.
-pub(crate) fn begin(store: &Store, repo: &str, plan: &str, device: &str) -> changes::Result<()> {
+pub(crate) fn begin(
+    store: &Store,
+    repo: &str,
+    plan: &str,
+    device: &str,
+    reviewed: &[String],
+) -> changes::Result<()> {
     let approved = Approved {
         job: None,
         repo,
         plan: plan.trim(),
         device,
-        proposed: true,
+        proposed: Some(reviewed),
     };
     start(store, approved)
 }
@@ -143,25 +148,28 @@ pub(super) fn start(store: &Store, approved: Approved<'_>) -> changes::Result<()
         proposed,
     } = approved;
     let (run, ask) = job.unzip();
-    let (cure, way) = {
+    let (cure, found) = {
         let db = store.0.lock().unwrap();
         let cure = match job {
             Some(_) => None,
-            None if proposed => None,
+            None if proposed.is_some() => None,
             None => ways::remedy(&db, repo)?,
         };
         let of = cure.as_ref().and_then(|cure| cure.tested.as_deref());
-        let way = way(&db, repo, of)?;
-        (cure, way)
+        let found = way(&db, repo, of)?;
+        (cure, found)
     };
-    let way = way.ok_or_else(|| {
+    let place = found.ok_or_else(|| {
         Problem::conflict(
             "This project does not allow work outside any more, or its computer cannot do it now.",
         )
     })?;
     let desk = store
-        .outside_desk(repo, way.id)
+        .outside_desk(repo, place.id)
         .map_err(Problem::conflict)?;
+    let tested = cure.as_ref().is_some_and(|cure| cure.tested.is_some());
+    // Before the database, like every test. None starts until the row is there.
+    let quiet = ways::quiet();
     let mut work = WORK.lock().unwrap();
     let (about, row) = {
         let mut db = store.0.lock().unwrap();
@@ -179,7 +187,12 @@ pub(super) fn start(store: &Store, approved: Approved<'_>) -> changes::Result<()
                     ))
                 },
             )?
-        } else if proposed {
+        } else if let Some(reviewed) = proposed {
+            if !reviewed.iter().any(|id| id == desk.computer()) {
+                return Err(Problem::conflict(
+                    "The project moved to another computer. Ask Assistant for a new plan.",
+                ));
+            }
             (desk.computer().to_owned(), String::new(), String::new())
         } else {
             // The person approved what the page showed. It can be old by now.
@@ -195,9 +208,27 @@ pub(super) fn start(store: &Store, approved: Approved<'_>) -> changes::Result<()
                 String::new(),
             )
         };
-        if computer != desk.computer() {
+        // The person approved it for this computer and with this permission.
+        if way(
+            &tx,
+            repo,
+            cure.as_ref().and_then(|cure| cure.tested.as_deref()),
+        )?
+        .is_none()
+        {
+            return Err(Problem::conflict(
+                "This project does not allow work outside any more, or its computer cannot do it now.",
+            ));
+        }
+        let now = ways::computer(&tx, repo)?;
+        if computer != desk.computer() || now.as_ref() != Some(&computer) {
             return Err(Problem::conflict(
                 "The project moved to another computer. Start the step again.",
+            ));
+        }
+        if quiet.tests(&computer) {
+            return Err(Problem::conflict(
+                "Settings are being tested on this computer. Approve this once the test has ended.",
             ));
         }
         unused(&tx, &computer)?;
@@ -212,6 +243,11 @@ pub(super) fn start(store: &Store, approved: Approved<'_>) -> changes::Result<()
             params![repo, run, ask, computer, who, plan],
         )?;
         let row = tx.last_insert_rowid();
+        // The last test says nothing about what comes now, unless this is about
+        // that test.
+        if run.is_none() && !tested {
+            tx.execute("UPDATE project_ways SET tried=NULL WHERE repo=?", [repo])?;
+        }
         tx.execute("INSERT INTO events(run) VALUES(?)", [run])?;
         tx.commit()?;
         (
@@ -219,13 +255,8 @@ pub(super) fn start(store: &Store, approved: Approved<'_>) -> changes::Result<()
             row,
         )
     };
-    let tested = cure.is_some_and(|cure| cure.tested.is_some());
+    drop(quiet);
     if run.is_none() {
-        // The last test says nothing about what comes now, unless this is about
-        // that test.
-        if !tested {
-            ways::moved(store, repo)?;
-        }
         let _ = store.clear_activity(Record::Way(repo));
     }
     let end = End {
@@ -303,7 +334,7 @@ pub async fn remedy(
         repo: &input.repo,
         plan: &input.plan,
         device: &actor.device,
-        proposed: false,
+        proposed: None,
     };
     start(&app.db, approved)?;
     Ok(StatusCode::NO_CONTENT)

@@ -9,6 +9,7 @@ import { addressOf, SourceSettings } from "./GitSource";
 import { Feeds, feedsNeeding } from "./Feeds";
 import {
   choiceOf,
+  hasChoice,
   RunsIn,
   Variables,
   type Assist,
@@ -294,6 +295,7 @@ export function ProjectRuntime({
   assist,
   assistant,
   suggestion,
+  stop,
 }: {
   project: Project;
   snapshot: Snapshot;
@@ -303,9 +305,12 @@ export function ProjectRuntime({
   assist: Assist;
   assistant?: AssistantState;
   suggestion?: (place: HTMLElement | null) => void;
+  /** Ends what Assistant does, where it can be stopped from here. */
+  stop?: () => void;
 }) {
   const computers = snapshot.computers ?? [];
   const at = place(snapshot, p);
+  const chooses = !!at.computer && hasChoice(at.computer, p);
   return (
     <div className="projectSettings">
       {feedsNeeding(p) > 0 && <Feeds project={p} busy={busy} send={send} />}
@@ -331,7 +336,7 @@ export function ProjectRuntime({
             body={(value) => ({ repo: p.repo, computer: value })}
           />
         )}
-        {at.bad && (
+        {at.bad && !chooses && (
           <p className="bad" role="status">
             {!computers.length
               ? "No computer is connected. Work of this project waits until one is there."
@@ -351,11 +356,15 @@ export function ProjectRuntime({
             assist={assist}
             assistant={assistant}
             suggestion={suggestion}
+            stop={stop}
+            showComputers={showComputers}
           />
         )}
-        <button onClick={showComputers}>
-          {computers.length ? "Open Computers" : "Connect computer"}
-        </button>
+        {!chooses && (
+          <button onClick={showComputers}>
+            {computers.length ? "Open Computers" : "Connect computer"}
+          </button>
+        )}
       </Settings>
       {!feedsNeeding(p) && <Feeds project={p} busy={busy} send={send} />}
       <Settings title="Variables">

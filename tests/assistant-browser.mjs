@@ -1893,6 +1893,7 @@ test("a suggestion for how jobs run shows on Runtime and in the sidebar, and wor
     });
     a.computer.try = ({ choice }) => {
       tries.push(choice);
+      if (choice.settings.image === "debian:slow") return new Promise(() => {});
       return works
         ? { code: 0, out: "Fine", agents: [] }
         : { code: 3, out: "There is no such image." };
@@ -1922,6 +1923,13 @@ test("a suggestion for how jobs run shows on Runtime and in the sidebar, and wor
   await badge.waitFor();
   assert.equal(await card.count(), 0);
   await entry.click();
+  // The closed conversation does not show it a second time.
+  await card.getByText("debian:13").waitFor();
+  assert.equal(await panel.locator(".paPlan").count(), 0);
+  if (process.env.SHOTS)
+    await page.screenshot({
+      path: process.env.SHOTS + "/suggestion-closed.png",
+    });
   await card.getByRole("button", { name: "Discard" }).click();
   await card.waitFor({ state: "detached" });
   await badge.waitFor({ state: "detached" });
@@ -1937,9 +1945,8 @@ test("a suggestion for how jobs run shows on Runtime and in the sidebar, and wor
   api.responses.set(failed, { reply: "The image was wrong." });
   await send(ask);
   await card.getByRole("button", { name: "Test and use" }).click();
-  await page.getByText("The test passed. Fine").waitFor();
-  assert.deepEqual(tries, [choice]);
   await panel.getByText("The project builds.").waitFor({ state: "attached" });
+  assert.deepEqual(tries, [choice]);
   assert.equal(await panel.getByText(passed).count(), 1);
   assert.equal(await card.count(), 0);
   assert.equal(await badge.count(), 0);
@@ -1958,4 +1965,40 @@ test("a suggestion for how jobs run shows on Runtime and in the sidebar, and wor
   await page.waitForTimeout(1500);
   assert.equal(await panel.getByText(failed).count(), 1);
   assert.equal(tries.length, 2);
+
+  // The agent offered no answers, and there is still something to press.
+  await panel
+    .getByRole("group", { name: "Suggested answers" })
+    .getByRole("button", { name: "Do what you recommend" })
+    .waitFor();
+
+  // Somebody else's settings take the place of the approved ones. Their test
+  // says nothing about these, so Assistant does not go on.
+  works = true;
+  const third = "Use a third image";
+  suggest(third, {
+    kind: "project",
+    operation: { type: "runsIn", settings: { image: "debian:slow" } },
+  });
+  await send(third);
+  // What is approved is in view without another click.
+  await panel
+    .locator(".paPlan")
+    .getByText("debian:slow")
+    .waitFor({ state: "attached" });
+  assert.equal(
+    await panel.locator(".paPlan details").evaluate((el) => el.open),
+    true,
+  );
+  await card.getByRole("button", { name: "Test and use" }).click();
+  for (let i = 0; tries.length < 3 && i < 100; i++)
+    await page.waitForTimeout(50);
+  await api.call("projects/way", {
+    repo,
+    choice: { way: "box", settings: { image: "debian:own" } },
+  });
+  for (let i = 0; tries.length < 4 && i < 100; i++)
+    await page.waitForTimeout(50);
+  await page.waitForTimeout(1500);
+  assert.equal(await panel.getByText(passed).count(), 1);
 });

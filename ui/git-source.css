@@ -42,17 +42,62 @@
   gap: 8px;
   min-width: 0;
 }
-.gitFolderPath {
+.gitFolderPath,
+.gitWindow {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+}
+.gitWindow {
+  gap: 6px 14px;
+}
+.body .setup .gitQuiet,
+.gitFolderPath button {
+  justify-self: start;
+  min-height: 0;
+  padding: 2px 4px;
+  border: 0;
+  background: none;
+  color: var(--muted);
+  overflow-wrap: anywhere;
+}
+.body .setup .gitQuiet {
+  text-decoration: underline;
+}
+.gitFolderPath button:hover,
+.gitFolderPath [aria-current] {
+  color: var(--text);
+}
+.gitFolderPath button + button::before {
+  margin-right: 6px;
+  color: var(--muted);
+  content: "›";
+}
+.gitFolders input {
+  width: 100%;
+  min-width: 0;
+  margin: 0;
+}
+.gitChosen {
   display: flex;
   align-items: center;
-  gap: 8px;
+  gap: 12px;
+  padding: 10px 12px;
+  border: 1px solid var(--line);
+  border-radius: var(--radius);
 }
-.gitFolderPath code {
+.gitChosen > div {
+  display: grid;
+  flex: 1;
+  gap: 4px;
   min-width: 0;
   overflow-wrap: anywhere;
 }
+.gitChosen code {
+  justify-self: start;
+}
 .gitFolders [role="group"] {
-  height: 232px;
+  height: 300px;
   overflow-y: auto;
   border: 1px solid var(--line);
   border-radius: var(--radius);
@@ -79,6 +124,10 @@
   flex: 1;
   min-width: 0;
   overflow-wrap: anywhere;
+}
+.gitFolders [role="group"] i {
+  color: var(--muted);
+  font-style: normal;
 }
 .gitFolders p,
 .gitFolders p[role="status"] {

@@ -2,7 +2,7 @@
 //! who connected it. The folder keeps jobs apart. It is not a security boundary.
 use super::system::{self, find, shell_values};
 use super::{
-    Line, Op, Place, REFUSED, Reply, TIMEOUT, agents, clone, group,
+    Line, Op, Place, REFUSED, Reply, TIMEOUT, agents, clone, github_cli, group,
     place::Here,
     ways::{Values, Way},
 };
@@ -124,6 +124,9 @@ pub(super) async fn run(here: &Here, op: Op, line: Line<'_>) -> Result<Reply, St
             account,
             ..
         } => agents::sign_in(key, &agent, account, line).await,
+        Op::Install { agent, .. } if agent == github_cli::ID => {
+            github_cli::install(agents::INSTALL_TIME).await
+        }
         Op::Install { agent, .. } => agents::install(&agent).await,
         Op::Answer { key, text } => agents::answer(&key, &text),
     }
@@ -401,6 +404,7 @@ pub(super) struct Found {
     missing: Vec<&'static str>,
     versions: Vec<String>,
     agents: Vec<agents::Installed>,
+    pub github_cli: bool,
 }
 impl Found {
     /// Jobs of this computer can have their agents elsewhere.
@@ -465,6 +469,7 @@ pub(super) async fn look(own: &[(String, String)]) -> Found {
         missing,
         versions: found,
         agents: installed,
+        github_cli: find(&values, github_cli::PROGRAM).is_some(),
     }
 }
 

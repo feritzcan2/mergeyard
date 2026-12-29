@@ -7,6 +7,7 @@ import {
   type OfferedModel,
 } from "./model";
 import { AgentInstall } from "./AgentInstall";
+import { GitHubCliMissing, lacksGitHubCli } from "./GitHubCli";
 import { AgentSignIn } from "./AgentSignIn";
 import { CopyField } from "./CopyField";
 import { addressOf } from "./GitSource";
@@ -64,6 +65,8 @@ export type Way = {
   remedy?: string;
   /** It has the agents itself, whatever is installed on the computer. */
   agents: boolean;
+  /** A job for a project on GitHub does not find GitHub CLI there. */
+  lacksGh?: boolean;
   /** Assistant may work in it for a job that runs in another way. */
   outside?: boolean;
   /** Names the sign that stands for it. */
@@ -426,6 +429,12 @@ export function Computers({ snapshot, busy, send }: Props) {
                   (Object.keys(agentProviders) as AgentProvider[]).map((id) => (
                     <AgentInstall key={id} computer={c} provider={id} />
                   ))}
+                {online &&
+                  snapshot.projects.some(
+                    (p) =>
+                      computerOf(snapshot, p)?.id === c.id &&
+                      lacksGitHubCli(c, p),
+                  ) && <GitHubCliMissing computer={c} />}
                 {projects.length > 0 && (
                   <p>Chosen for {projects.map((p) => p.repo).join(", ")}</p>
                 )}

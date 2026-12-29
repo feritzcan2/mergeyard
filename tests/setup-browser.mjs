@@ -334,6 +334,7 @@ test("Setup — the first visit starts in the wizard and ends with a connected c
 
   // Its page says what is missing there and when it is gone.
   await button("Runtime").click();
+  await page.locator("summary", { hasText: "Settings" }).click();
   await button("Open Computers").click();
   const list = page.getByRole("region", { name: "Computers" });
   await list.getByText(/^Claude Code not installed · Codex /).waitFor();
@@ -354,11 +355,16 @@ test("Setup — the first visit starts in the wizard and ends with a connected c
   program.kill();
   await list.getByText(/^Offline/).waitFor();
   await button("Runtime").click();
-  await page.getByText(/^Work waits until MergeYard runs again/).waitFor();
+  await page
+    .getByText(
+      / is offline\. Work waits until MergeYard runs there again\. Start it on that computer\.$/,
+    )
+    .waitFor();
   program = start("connect");
-  await page.getByText(/^Work waits until/).waitFor({ state: "detached" });
+  await page.getByText(/Work waits until/).waitFor({ state: "detached" });
   assert.equal(api.sql("SELECT slots FROM computers"), "5");
   await button("Runtime").click();
+  await page.locator("summary", { hasText: "Settings" }).click();
   await button("Open Computers").click();
   await page.setViewportSize({ width: 390, height: 820 });
   assert(await list.evaluate((e) => e.scrollWidth <= e.clientWidth));

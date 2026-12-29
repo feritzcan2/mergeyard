@@ -4,9 +4,11 @@ import { createServer } from "node:http";
 import assert from "node:assert/strict";
 import { setTimeout as delay } from "node:timers/promises";
 import { execFileSync, spawn } from "node:child_process";
+import { createHash } from "node:crypto";
 import { once } from "node:events";
 import { delimiter, dirname, join } from "node:path";
 import {
+  chmodSync,
   existsSync,
   mkdirSync,
   mkdtempSync,
@@ -58,7 +60,8 @@ async function setup(t, { plans = {}, fork = false, installer } = {}) {
   const mock = createServer(async (req, res) => {
     const send = (data) => res.end(JSON.stringify(data));
     let raw = "";
-    if (installer && req.url.includes("/install.")) return installer(req, res);
+    if (installer && /\/install\.|^\/cli\/cli\//.test(req.url))
+      return installer(req, res);
     req.setEncoding("utf8");
     for await (const chunk of req) raw += chunk;
     if (req.url.startsWith("/v1/messages") && req.method === "POST") {
@@ -233,14 +236,14 @@ async function setup(t, { plans = {}, fork = false, installer } = {}) {
     version: 0,
     flow: { entry: "fix", steps },
   });
-  const start = (number, step) =>
+  const start = (number, step, version = 1) =>
     post(
       "step-trials",
       {
         key: crypto.randomUUID(),
         repo: "org/repo",
         number,
-        version: 1,
+        version,
         step,
         approve: true,
       },
@@ -561,7 +564,7 @@ for (const failedFirst of [false, true])
     assert.equal(run.state, "Blocked");
     assert.match(
       run.result,
-      /Please run \/login Run claude there and sign in\.$/,
+      /Please run \/login\. Run claude there and sign in\.$/,
     );
   });
 
@@ -743,6 +746,125 @@ chmod +x "$HOME/.local/bin/claude"`;
   await install("codex");
   assert.deepEqual([...new Set(asked)], ["/install.sh", "/codex/install.sh"]);
 });
+
+test(
+  "GitHub CLI is installed from its release, checked and never replaced",
+  {
+    skip:
+      (existsSync("/usr/bin/gh") || existsSync("/bin/gh")) &&
+      "This system has GitHub CLI in a folder that the test needs",
+  },
+  async (t) => {
+    const linux = process.platform === "linux";
+    const system = linux ? "linux" : "macOS";
+    const arch = process.arch === "x64" ? "amd64" : "arm64";
+    const name = `gh_9.8.7_${system}_${arch}`;
+    const archive = name + (linux ? ".tar.gz" : ".zip");
+    const release = mkdtempSync(join(tmpdir(), "mergeyard-release-"));
+    t.after(() => rmSync(release, { recursive: true, force: true }));
+    const pack = (script) => {
+      const bin = join(release, name, "bin");
+      mkdirSync(bin, { recursive: true });
+      writeFileSync(join(bin, "gh"), script);
+      chmodSync(join(bin, "gh"), 0o755);
+      const file = join(release, archive);
+      rmSync(file, { force: true });
+      execFileSync("tar", ["-a", "-cf", file, "-C", release, name]);
+      return readFileSync(file);
+    };
+    let data = pack("#!/bin/sh\necho 'gh version 9.8.7'\n");
+    let sum = "0".repeat(64);
+    let hold = false;
+    const asked = [];
+    const releases = "/cli/cli/releases";
+    const api = await setup(t, {
+      installer: (req, res) => {
+        asked.push(req.url);
+        const file = req.url.replace(releases + "/download/v9.8.7/", "");
+        if (req.url === releases + "/latest")
+          return res
+            .writeHead(302, { location: releases + "/tag/v9.8.7" })
+            .end();
+        if (req.url === releases + "/tag/v9.8.7") return res.end("A page");
+        if (file === "gh_9.8.7_checksums.txt")
+          return res.end(`${"1".repeat(64)}  other.zip\n${sum}  ${archive}\n`);
+        if (file === archive) return hold || res.end(data);
+        res.writeHead(404).end();
+      },
+    });
+    writeFileSync(join(api.home, ".profile"), 'export PATH="/usr/bin:/bin"\n');
+    api.connect(api.origin, await api.invite(), "org/repo");
+    const lacks = (s) => !!JSON.parse(s.computers[0]?.ways ?? "[]")[0]?.lacksGh;
+    await api.wait("no GitHub CLI", (_, s) => lacks(s));
+    const [{ id: computer, ways }] = (await api.snapshot()).computers;
+    // Containers bring it along.
+    assert(!("lacksGh" in JSON.parse(ways)[1]));
+    // A job reads the environment that the next ones share.
+    const look = {
+      id: "look",
+      type: "command",
+      name: "Look",
+      instructions: "gh --version || echo nothing; exit 10",
+    };
+    await api.json("workflows", {
+      repo: "org/repo",
+      version: 1,
+      flow: { entry: "look", steps: [look] },
+    });
+    await api.start(1, "look", 2);
+    assert.match((await api.ended(1)).result, /nothing/);
+
+    const begin = async () =>
+      (await api.json("computers/install", { computer, agent: "gh" }, 200)).id;
+    const install = async () => {
+      const id = await begin();
+      for (let i = 0; i < 600; i++) {
+        const reply = await api.read("computers/sign-in/" + id);
+        if (reply.done) return reply.problem;
+        await delay(50);
+      }
+      assert.fail("The installation does not end");
+    };
+    const bin = join(api.home, ".local/bin");
+    assert.match(await install(), /does not match its published checksum/);
+    assert(!existsSync(join(api.home, ".local")));
+
+    const right = () => createHash("sha256").update(data).digest("hex");
+    // Someone cancels it during the download.
+    hold = true;
+    asked.length = 0;
+    const id = await begin();
+    await api.wait("download", () => asked.some((u) => u.endsWith(archive)));
+    await api.json("computers/sign-in/" + id, {});
+    hold = false;
+    assert(!existsSync(join(api.home, ".local")));
+
+    data = pack("#!/bin/sh\necho 'Wrong system' >&2; exit 1\n");
+    sum = right();
+    assert.match(await install(), /does not start\. Wrong system/);
+    assert.deepEqual(readdirSync(bin), []);
+
+    // One that cannot run is still not ours to replace.
+    data = pack("#!/bin/sh\necho 'gh version 9.8.7'\n");
+    sum = right();
+    writeFileSync(join(bin, "gh"), "mine", { mode: 0o600 });
+    assert.match(await install(), /gh is already there/);
+    assert.equal(readFileSync(join(bin, "gh"), "utf8"), "mine");
+    assert.deepEqual(readdirSync(bin), ["gh"]);
+    rmSync(join(bin, "gh"));
+
+    assert.equal(await install(), null);
+    assert.deepEqual(readdirSync(bin), ["gh"]);
+    assert(!lacks(await api.snapshot()));
+    await api.start(2, "look", 2);
+    assert.match((await api.ended(2)).result, /gh version 9\.8\.7/);
+
+    // Nothing is downloaded where it is installed.
+    asked.length = 0;
+    assert.equal(await install(), null);
+    assert.deepEqual(asked, []);
+  },
+);
 
 test("a new connection forgets where the last one ran its jobs", async (t) => {
   const secret = "computer-can-print-this";

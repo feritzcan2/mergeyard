@@ -54,12 +54,16 @@ function split(address: string) {
 
 type Folder = {
   path: string;
-  parent?: string;
+  /** From the top to this folder. */
+  way: { name: string; path: string }[];
   folders: { name: string; path: string; git: boolean }[];
   git: boolean;
   url?: string;
   problem?: string;
+  /** The computer can open its own window to choose a folder. */
+  window: boolean;
 };
+const isPath = (text: string) => /^([/\\~]|[a-z]:)/i.test(text);
 
 /** Walks through the folders of a computer to a repository that is there. */
 function Folders({
@@ -72,12 +76,19 @@ function Folders({
   choose: (url: string) => void;
   signedOut: () => void;
 }) {
-  const [path, setPath] = useState("");
-  const [at, setAt] = useState<Folder>();
+  // Without a path it is the home folder, where people start to look.
+  const [look, setLook] = useState({ path: "", ask: false });
+  // A home folder can be a repository, but nobody chose it yet.
+  const [at, setAt] = useState<Folder & { chosen: boolean }>();
   const [error, setError] = useState("");
   const [loading, setLoading] = useState(true);
-  const [attempt, setAttempt] = useState(0);
+  /** In this page, although the computer has a window for it. */
+  const [browse, setBrowse] = useState(false);
+  const [inside, setInside] = useState(false);
+  const [text, setText] = useState("");
   const list = useRef<HTMLDivElement>(null);
+  const open = (path: string) => setLook({ path, ask: false });
+  const ask = () => setLook({ path: "", ask: true });
   useEffect(() => {
     const controller = new AbortController();
     setLoading(true);
@@ -89,16 +100,21 @@ function Folders({
           method: "POST",
           credentials: "same-origin",
           headers: { "Content-Type": "application/json" },
-          body: JSON.stringify({ computer, path }),
+          body: JSON.stringify({ computer, ...look }),
           signal: controller.signal,
         });
         if (response.status === 401) return signedOut();
         const body = await response.json();
         if (response.ok) {
-          setAt(body);
           setLoading(false);
+          // The person closed the window.
+          if (!body) return;
+          const chosen = look.ask || !!look.path;
+          setAt({ ...body, chosen });
+          setText("");
+          setInside(false);
           list.current?.scrollTo(0, 0);
-          choose(body.url && !body.problem ? body.url : "");
+          choose(chosen && !body.problem ? (body.url ?? "") : "");
           return;
         }
         problem = body.error || problem;
@@ -108,49 +124,143 @@ function Folders({
       setError(problem);
     })();
     return () => controller.abort();
-  }, [computer, path, attempt]);
+  }, [computer, look]);
+  const window = at?.window && !browse;
+  const failed = error && (
+    <p role="alert">
+      {error}{" "}
+      <button type="button" onClick={() => setLook({ ...look })}>
+        Retry
+      </button>
+    </p>
+  );
+  if (at?.git && at.chosen && !inside)
+    return (
+      <div className="gitFolders" aria-busy={loading}>
+        <div className="gitChosen">
+          <div>
+            <strong>{at.way.at(-1)?.name}</strong>
+            <code>{at.path}</code>
+            <p role="status" className={at.problem ? "bad" : undefined}>
+              {at.problem || "Comes from " + shortAddress(at.url ?? "")}
+            </p>
+          </div>
+          <button
+            type="button"
+            disabled={loading}
+            onClick={() =>
+              window ? ask() : open((at.way.at(-2) ?? at.way[0]).path)
+            }
+          >
+            Change…
+          </button>
+        </div>
+        {!window && at.folders.length > 0 && (
+          <button
+            type="button"
+            className="gitQuiet"
+            onClick={() => {
+              choose("");
+              setInside(true);
+            }}
+          >
+            Look for a repository inside it
+          </button>
+        )}
+        {failed}
+      </div>
+    );
+  if (!at || window)
+    return (
+      <div className="gitFolders" aria-busy={loading}>
+        {at && (
+          <div className="gitWindow">
+            <button type="button" disabled={loading} onClick={ask}>
+              Choose folder…
+            </button>
+            <button
+              type="button"
+              className="gitQuiet"
+              onClick={() => {
+                setBrowse(true);
+                open("");
+              }}
+            >
+              Browse in this page
+            </button>
+          </div>
+        )}
+        {failed || (
+          <p
+            role="status"
+            className={!loading && at?.chosen ? "bad" : undefined}
+          >
+            {!at
+              ? "Loading…"
+              : loading && look.ask
+                ? "Choose the folder in the window that opened."
+                : at.chosen
+                  ? at.path + " is not a Git repository. Choose another folder."
+                  : "Choose the folder of your repository."}
+          </p>
+        )}
+      </div>
+    );
+  const wanted = isPath(text.trim()) ? "" : text.trim().toLowerCase();
+  const shown = at.folders
+    .filter((f) => f.name.toLowerCase().includes(wanted))
+    .sort((a, b) => Number(b.git) - Number(a.git));
   return (
     <div className="gitFolders" aria-busy={loading}>
-      <div className="gitFolderPath">
-        <button
-          type="button"
-          aria-label="Parent folder"
-          disabled={loading || !at?.parent}
-          onClick={() => setPath(at!.parent!)}
-        >
-          ↑
-        </button>
-        <code>{at?.path ?? "Loading…"}</code>
-      </div>
+      <nav className="gitFolderPath" aria-label="Folder">
+        {at.way.map((step, i) => (
+          <button
+            type="button"
+            key={step.path}
+            disabled={loading}
+            aria-current={i === at.way.length - 1 ? "location" : undefined}
+            onClick={() => open(step.path)}
+          >
+            {step.name}
+          </button>
+        ))}
+      </nav>
+      <input
+        type="search"
+        aria-label="Find a folder or enter its path"
+        placeholder="Find a folder or enter its path"
+        value={text}
+        autoComplete="off"
+        autoCapitalize="off"
+        spellCheck={false}
+        onChange={(e) => setText(e.target.value)}
+        onKeyDown={(e) => {
+          if (e.key !== "Enter") return;
+          // The form around it would create the project.
+          e.preventDefault();
+          const path = isPath(text.trim())
+            ? text.trim()
+            : wanted && shown[0]?.path;
+          if (path && !loading) open(path);
+        }}
+      />
       <div ref={list} role="group" aria-label="Folders">
-        {at?.folders.map((f) => (
+        {shown.map((f) => (
           <button
             type="button"
             key={f.path}
             disabled={loading}
-            onClick={() => setPath(f.path)}
+            onClick={() => open(f.path)}
           >
             <span>{f.name}</span>
-            {f.git && <small>Git repository</small>}
+            {f.git ? <small>Git repository</small> : <i aria-hidden>›</i>}
           </button>
         ))}
-        {at && !at.folders.length && <p>No folders here.</p>}
+        {!shown.length && (
+          <p>{wanted ? "No folder has this name." : "No folders here."}</p>
+        )}
       </div>
-      {error ? (
-        <p role="alert">
-          {error}{" "}
-          <button type="button" onClick={() => setAttempt(attempt + 1)}>
-            Retry
-          </button>
-        </p>
-      ) : (
-        <p role="status" className={at?.problem ? "bad" : undefined}>
-          {at?.problem ||
-            (at?.url
-              ? "Comes from " + shortAddress(at.url)
-              : "Open the folder of your repository.")}
-        </p>
-      )}
+      {failed || <p role="status">Choose the folder of your repository.</p>}
     </div>
   );
 }
@@ -300,7 +410,7 @@ export function GitSource({
     if (!address)
       return fail(
         folder
-          ? "Open the folder of a repository that has an origin."
+          ? "Choose the folder of a repository that has an origin."
           : "Enter the address that you use with git clone.",
       );
     if (slug && github && !own) return github(slug);

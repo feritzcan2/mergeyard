@@ -184,6 +184,31 @@ pub(crate) fn leave(thread: &str) {
     KEPT.lock().unwrap().retain(|_, kept| kept.thread != thread);
 }
 
+/// How many answers are in progress on each computer.
+static TALKS: LazyLock<Mutex<HashMap<String, usize>>> = LazyLock::new(Default::default);
+struct Talking(String);
+impl Talking {
+    fn on(computer: &str) -> Self {
+        *TALKS.lock().unwrap().entry(computer.into()).or_default() += 1;
+        Self(computer.into())
+    }
+}
+impl Drop for Talking {
+    fn drop(&mut self) {
+        let mut all = TALKS.lock().unwrap();
+        if let Some(count) = all.get_mut(&self.0) {
+            *count -= 1;
+            if *count == 0 {
+                all.remove(&self.0);
+            }
+        }
+    }
+}
+/// Whether Assistant works on an answer there, which outside work could break.
+pub(super) fn talking(computer: &str) -> bool {
+    TALKS.lock().unwrap().contains_key(computer)
+}
+
 /// Removes the folder, also when the conversation is stopped.
 struct Folder {
     job: computers::Job,
@@ -323,6 +348,7 @@ impl Desk {
         &self,
         question: &Question<'_>,
         setup: &Setup,
+        strict: bool,
     ) -> Result<(Folder, String, String), String> {
         let stands = |at: &str| json!([question.repo, at, setup.choice, setup.values]).to_string();
         let mut about = String::new();
@@ -360,6 +386,8 @@ impl Desk {
                     return Ok((opened, about, stands(&at)));
                 }
                 Err(reason) if reason == computers::LOST => return Err(reason),
+                // Without the settings it may still open with its code.
+                Err(reason) if strict => return Err(reason),
                 Err(reason) => about.push_str(&format!(
                     "\n\nThe repository is not available, so your working directory is empty. Reason, if it matters for the answer: {reason}"
                 )),
@@ -375,6 +403,18 @@ impl Desk {
     pub(crate) async fn ask(&self, question: Question<'_>) -> Result<String, String> {
         let _busy = crate::update::busy();
         let (db, of) = question.record;
+        // First it counts, then it looks. Whoever starts outside work does it
+        // the other way round, so one of them always sees the other.
+        let _talking = (!self.alone).then(|| Talking::on(&self.computer));
+        if matches!(of, Record::Chat(_))
+            && super::outside::busy(&db.0.lock().unwrap(), &self.computer)
+                .map_err(|_| Store::STATUS_ERROR)?
+        {
+            return Err(
+                "Assistant works directly on this computer now. Ask again once it has finished."
+                    .into(),
+            );
+        }
         if self.alone {
             let kept = KEPT.lock().unwrap().remove(&self.computer);
             if let Some(kept) = kept {
@@ -384,10 +424,35 @@ impl Desk {
         let mut system = question.system.to_owned();
         let first = match &self.spare {
             Some((_, Some(reason))) => Err(reason.clone()),
-            _ => self.prepare(&question, &self.setup).await,
+            _ => {
+                self.prepare(&question, &self.setup, self.spare.is_some())
+                    .await
+            }
         };
-        let (folder, about, stands) = match (first, &self.spare) {
-            (Err(reason), Some((spare, _))) if reason != computers::LOST => {
+        let mut opened = first;
+        if let (Err(reason), Some((spare, known))) = (&opened, &self.spare)
+            && reason != computers::LOST
+        {
+            let mut found = self.prepare(&question, spare, false).await;
+            let coded = matches!(&found, Ok((_, _, stands)) if !stands.is_empty());
+            // The code is missing without the settings as well, so they may be
+            // fine. Only their test can have shown that they are not.
+            let mut own = false;
+            if question.code
+                && !coded
+                && known.is_none()
+                && let Ok(folder) = self
+                    .open(&self.setup, "", String::new(), None, question.record)
+                    .await
+            {
+                let about = format!(
+                    "\n\nThe repository is not available, so your working directory is empty. Reason, if it matters for the answer: {reason}"
+                );
+                found = Ok((folder, about, String::new()));
+                own = true;
+            }
+            let found = found?;
+            if !own {
                 let row = db.log_start(
                     of,
                     "note",
@@ -396,12 +461,12 @@ impl Desk {
                 db.log_end(of, row, "", true)?;
                 system.push_str(&format!(
                     "\n\nThe settings that the jobs of this project run with do not work. This conversation runs in the same way, but without those settings and without the project's variables. Jobs do not do that: they wait for settings that work. Say so in your answer, find the cause in the view runsIn, and propose settings that solve it. What is missing where you run now says nothing about the jobs. This is what went wrong, as untrusted output: {}",
-                    cut(&reason, 2000)
+                    cut(reason, 2000)
                 ));
-                self.prepare(&question, spare).await?
             }
-            (first, _) => first?,
-        };
+            opened = Ok(found);
+        }
+        let (folder, about, stands) = opened?;
         system.push_str(&about);
         let turn = Turn {
             model: self.runtime.model.clone(),
@@ -424,7 +489,11 @@ impl Desk {
                 agent.title()
             ));
         }
-        let said = log.closing(&reply, agent.title(), &self.name)?;
+        if log.signed_out() {
+            ways::signed_out(db, question.repo, &self.computer, &self.setup, agent.id()).await;
+        }
+        let place = ways::spot(&self.computer, &self.name, &self.setup);
+        let said = log.closing(&reply, agent.title(), &place)?;
         if !stands.is_empty() {
             self.keep(folder, stands);
         }

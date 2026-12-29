@@ -330,7 +330,7 @@ test("A request keeps what its agent did for every message", async (t) => {
   );
   assert.match(
     JSON.stringify(stopped),
-    /API Error: 401 Sign in with \[redacted\]\./,
+    /API Error: 401\. Sign in with \[redacted\]\./,
   );
   assert.deepEqual(
     (await show(1)).steps.map((s) => s.revision),

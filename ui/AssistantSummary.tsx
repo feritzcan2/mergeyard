@@ -15,7 +15,7 @@ import {
 type Operation =
   | { type: "automation"; watch: boolean }
   | { type: "developers" }
-  | { type: "runsIn" }
+  | { type: "runsIn"; settings?: Record<string, string | null> }
   | { type: "outside"; plan: string }
   | { type: "assignment"; number: number; question: string }
   | { type: "stepTrial"; number: number; step: string }

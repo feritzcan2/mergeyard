@@ -333,13 +333,14 @@ test("P22C · changes in a second window invalidate an older suggestion without 
     operation: { type: "developers", add: ["dev2"] },
   });
   const op = await ask(repo, "max", 200, b.thread);
+  // Only a workflow has steps to revise.
   suggest("revise", revise);
   const error = await call(
     path,
     { message: "revise", thread: b.thread, prior: op.preview.id },
     400,
   );
-  assert.match(error.error, /Only workflow/);
+  assert.match(error.error, /Choose a step in the pending workflow/);
   await apply(op.preview);
   assert.equal((await snapshot()).projects[0].revision, 2);
 });

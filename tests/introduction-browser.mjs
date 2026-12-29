@@ -429,3 +429,68 @@ test("First start — a missing agent is installed and signed in, and then begin
   await page.getByText("Shall I begin with a review?").waitFor();
   await page.getByLabel("Message", { exact: true }).waitFor();
 });
+
+test("First start — GitHub CLI is offered only where jobs of a GitHub project lack it", async (t) => {
+  const api = await open(t);
+  const { page, button, heading, computer } = api;
+  const folder = { id: "folder", name: "Local folder", about: "", fields: [] };
+  const box = { ...folder, id: "container", name: "Container", agents: true };
+  let ways = [{ ...folder, agents: false, lacksGh: true }, box];
+  computer.check = () => ({
+    code: 0,
+    out: "{}",
+    place: { way: "Local folder", folder: "~/work" },
+    agents: [{ id: "claude", version: "1", signedIn: true }],
+    ways,
+  });
+  computer.disconnect();
+  api.responses.set(opening, { reply: "Shall I begin with a review?" });
+  await page.goto(api.origin);
+  await page.getByLabel("Project name").fill("Payments");
+  await page.getByLabel("Git repository").fill(repo);
+  await button("Create project").click();
+  const hint = page.getByRole("group", {
+    name: "GitHub CLI on Desk",
+    exact: true,
+  });
+  await hint.waitFor();
+  // It is optional, so the way on stays the main one.
+  assert(await button("Save agent").isEnabled());
+  assert.equal(await page.locator("button.primary").count(), 1);
+  await page.screenshot({ path: "target/setup-gh.png" });
+
+  // A project that is not on GitHub has no use for it, and neither has one
+  // whose jobs run in containers.
+  const change = async (project) => {
+    await page.unroute("**/api/v1/snapshot");
+    await page.route("**/api/v1/snapshot", async (route) => {
+      const response = await route.fetch();
+      const json = await response.json();
+      Object.assign(json.projects[0], project);
+      await route.fulfill({ response, json });
+    });
+    await page.reload();
+    await heading("Choose the default agent").waitFor();
+  };
+  const source = { url: "https://git.example/a.git", username: null };
+  const choice = JSON.stringify({ way: "container", settings: {} });
+  for (const project of [{ source, computer: "desk" }, { choice }]) {
+    await change(project);
+    assert.equal(await hint.count(), 0);
+  }
+  await change({});
+  await hint.waitFor();
+
+  await button("Save agent").click();
+  await page.getByText("Shall I begin with a review?").waitFor();
+  await page.goto(api.origin + "/#/computers");
+  await page.reload();
+  await hint.waitFor();
+  await page.screenshot({ path: "target/computers-gh.png" });
+  ways = [{ ...folder, agents: false }, box];
+  await hint
+    .getByRole("button", { name: "Install GitHub CLI on Desk" })
+    .click();
+  await hint.waitFor({ state: "detached" });
+  assert(computer.ops.some((o) => o.op === "install" && o.agent === "gh"));
+});

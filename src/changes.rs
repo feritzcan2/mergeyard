@@ -386,6 +386,15 @@ impl Pending {
             _ => None,
         }
     }
+    /// The whole plan for the agent, and whether diagnostics led to it.
+    pub(crate) fn shown(&self) -> (Value, bool) {
+        let items = self.plan.items();
+        let all: Vec<_> = items
+            .map(|item| json!({"change":item.change,"fields":item.impact.fields}))
+            .collect();
+        let diagnostics = self.scope.as_ref().is_some_and(|s| s.read_diagnostics);
+        (json!(all), diagnostics)
+    }
     pub(crate) fn workflow_draft(
         &self,
         scope: &mut Scope,
@@ -582,13 +591,6 @@ pub async fn apply(
             return Err(problem);
         }
         let group = &p.plan.groups[0];
-        if let Some(scope) = &p.scope {
-            for item in &group.items {
-                if let Change::Project { operation, .. } = &item.change {
-                    operation.ready(&db, &scope.repo)?;
-                }
-            }
-        }
         if !request.acknowledge && group.needs_acknowledgement() {
             return Err(Problem::invalid(
                 "Acknowledge the highlighted changes first.",
@@ -616,12 +618,23 @@ pub async fn apply(
         &mut group.items,
         Some(verified),
     )?;
-    if let Some(scope) = &pending.scope {
-        for item in &group.items {
-            if let Change::Project { operation, .. } = &item.change {
-                operation.follow(&app.db, &scope.repo, &actor.device)?;
-            }
-        }
+    let started = pending.scope.as_ref().map_or(Ok(()), |scope| {
+        group.items.iter().try_for_each(|item| match &item.change {
+            Change::Project { operation, .. } => operation.follow(
+                &app.db,
+                &scope.repo,
+                &actor.device,
+                &item.impact.dependencies,
+            ),
+            _ => Ok(()),
+        })
+    });
+    // Nothing began, so the same plan can be approved again.
+    if let Err(problem) = started {
+        pending.plan.groups.push_front(group);
+        let mut previews = app.previews.lock().unwrap();
+        previews.entry(key).or_insert(pending);
+        return Err(problem);
     }
     pending.plan.approved += 1;
     let mut result = json!({});

@@ -133,12 +133,15 @@ test("browser — a project's jobs move into containers on the page alone", asyn
   assert.equal(await save.count(), 0);
 
   await way.getByRole("radio", { name: /^Containers Recommended/ }).check();
-  // Assistant is the first choice as long as nothing was set up.
-  const setup = page.getByRole("radiogroup", { name: "Set up Containers" });
-  const helped = setup.getByLabel("Set up with Assistant");
-  assert(await helped.isChecked());
-  assert.equal(await page.getByLabel("Image").count(), 0);
+  // Assistant is the first choice as long as nothing was set up, and the
+  // fields are one press away.
+  const next = main.locator('[aria-current="step"]');
+  const primary = main.locator("button.primary");
+  const settings = main.locator("summary", { hasText: "Settings" });
+  await next.getByText("Find out what Ledger needs").waitFor();
+  assert.equal(await page.getByLabel("Image").isVisible(), false);
   assert.equal(await save.count(), 0);
+  assert.equal(await primary.count(), 1);
   await shot("assistant");
   let asked;
   const chat = "**/api/v1/projects/org/ledger/assistant";
@@ -167,8 +170,18 @@ test("browser — a project's jobs move into containers on the page alone", asyn
   );
   await page.unroute(chat);
   await page.getByRole("button", { name: "Close assistant" }).click();
-  await setup.getByText("Set up yourself").click();
+  await settings.click();
   await page.getByLabel("Image").fill("example.com/sdk:10");
+  // Closing it loses nothing, and the page says what is left to do.
+  await settings.click();
+  await next.getByText("Your settings are not saved yet.").waitFor();
+  await save.waitFor();
+  assert.equal(await primary.count(), 1);
+  await settings.click();
+  assert.equal(
+    await page.getByLabel("Image").inputValue(),
+    "example.com/sdk:10",
+  );
   await page.getByLabel("Jobs can use Docker").check();
   // This one starts on.
   const tidy = page.getByLabel("Clean up by itself");
@@ -212,7 +225,10 @@ test("browser — a project's jobs move into containers on the page alone", asyn
   await steps.getByText("Get:2 packages").waitFor();
   await shot("testing");
   finish();
-  await page.getByText("The test passed. git version 2.43.0").waitFor();
+  // It passed, but the agent of the project cannot work there yet.
+  await next.getByText("Sign in to Claude Code").waitFor();
+  assert.equal(await main.getByText("Ready.").count(), 0);
+  assert.equal(await primary.count(), 1);
   // It asks before it deletes, and says what the computer did.
   let agree = false;
   page.on("dialog", (d) => (agree ? d.accept() : d.dismiss()));
@@ -226,12 +242,9 @@ test("browser — a project's jobs move into containers on the page alone", asyn
     { repo: "org/ledger", way: "container", field: "keep" },
   ]);
   await shot("cleared");
-  // It is set up now, and Assistant stays within reach.
-  assert(await setup.getByLabel("Set up yourself").isChecked());
-  await setup.getByText("Set up with Assistant").click();
-  await page.getByRole("button", { name: "Let Assistant check it" }).waitFor();
-  await setup.getByText("Set up yourself").click();
   await steps.getByText(/^Running · /).waitFor({ state: "detached" });
+  await steps.locator("summary", { hasText: "Details of the last" }).click();
+  await steps.getByText("git version 2.43.0").waitFor();
   await steps.getByText("Building the image, step 3 of 10").click();
   await steps.getByText("Get:1 packages").waitFor();
   const tried = computer.ops.findLast((o) => o.op === "try");
@@ -246,14 +259,13 @@ test("browser — a project's jobs move into containers on the page alone", asyn
     },
   });
   // The sign-in goes to where the jobs run.
-  await page.getByText("Claude Code is not signed in there.").waitFor();
   await page.getByRole("button", { name: /^Sign in to Claude Code/ }).click();
   await shot("passed");
   // It tries the way again by itself once somebody is signed in.
   computer.try = () => ({
     code: 0,
     out: "Signed in now",
-    agents: [{ id: "claude", version: "2" }],
+    agents: [{ id: "claude", version: "2", signedIn: true }],
   });
   await page.getByRole("button", { name: "Claude subscription" }).click();
   for (let i = 0; !computer.ops.some((o) => o.op === "signIn"); i++) {
@@ -262,12 +274,20 @@ test("browser — a project's jobs move into containers on the page alone", asyn
   }
   const signIn = computer.ops.find((o) => o.op === "signIn");
   assert.equal(signIn.choice.way, "container");
-  await page.getByText("The test passed. Signed in now").waitFor();
+  // Nothing is left to do, and Assistant stays within reach.
+  await main.getByText("Ready.").waitFor();
+  await main.getByRole("button", { name: "Let Assistant check it" }).waitFor();
+  assert.equal(await next.count(), 0);
+  assert.equal(await primary.count(), 0);
+  // It stays as the person left it.
+  await steps.getByText("Signed in now").waitFor();
   await steps.getByText("An agent was signed in.").waitFor();
   assert.equal(await page.getByText("is not signed in").count(), 0);
   await kept.uncheck();
   assert.equal(await clear.count(), 0);
   await kept.check();
+  await settings.click();
+  await shot("ready");
 
   await page.getByLabel("Name of the variable").fill("FEED_TOKEN");
   await page.getByLabel("Value of the variable").fill("very-secret");
@@ -310,10 +330,12 @@ test("browser — a project's jobs move into containers on the page alone", asyn
   const message =
     "The suggested settings failed their test, so the earlier ones stay. There is no such image.";
   const dock = page.getByRole("region", { name: "Assistant for org/ledger" });
-  await dock.getByText(message).waitFor();
-  await shot("suggested");
+  await main.getByText(message).waitFor();
+  // The page says it at its step, so the line below does not repeat it.
   const solve = dock.getByRole("button", { name: "Let Assistant solve it" });
-  await solve.click();
+  assert.equal(await solve.count(), 0);
+  await shot("suggested");
+  await main.getByRole("button", { name: "Let Assistant solve it" }).click();
   await dock.getByText("The name was wrong.").waitFor();
   assert.equal(await solve.count(), 0);
   await shot("solved");
@@ -347,6 +369,7 @@ test("browser — a project's jobs move into containers on the page alone", asyn
   );
   await page.reload();
   const allow = page.getByLabel("Assistant may ask to work outside");
+  await settings.click();
   await page.getByText(remedy).first().waitFor();
   assert(await allow.isChecked());
   await allow.click();
@@ -362,7 +385,7 @@ test("browser — a project's jobs move into containers on the page alone", asyn
     );
   work("running", "");
   await main.getByText("open -a Docker").waitFor();
-  await main.getByRole("button", { name: "Stop Assistant" }).waitFor();
+  await next.getByRole("button", { name: "Stop Assistant" }).waitFor();
   await shot("remedy-running");
   sql("UPDATE outside_work SET state='failed',report='No rights.'");
   await main.getByText("Last time: No rights.").waitFor();
@@ -404,8 +427,7 @@ test("browser — a project's jobs move into containers on the page alone", asyn
   sql(`UPDATE project_ways SET choice=${before},tried=NULL`);
   // It saves by itself, so it stays next to settings that are not saved yet.
   await page.reload();
-  const yourself = main.getByLabel("Set up yourself");
-  if (!(await yourself.isChecked())) await yourself.click();
+  await settings.click();
   const memory = main.getByLabel("Memory in GB");
   await memory.fill("7");
   await main.getByRole("button", { name: "Save and test" }).waitFor();

@@ -6,15 +6,22 @@ import { agentProviders, type AgentProvider } from "./model";
 import { choiceOf, triedOf } from "./RunsIn";
 import "./agent-sign-in.css";
 
+/** The way in which the jobs of a project run on this computer. */
+export function wayOf(
+  computer: Computer,
+  project?: Snapshot["projects"][number],
+) {
+  const ways = waysOf(computer);
+  const chosen = choiceOf(project)?.way;
+  return chosen ? ways?.find((w) => w.id === chosen) : ways?.[0];
+}
 /** Where the jobs of a project find an agent, and what is known about it there. */
 function lookUp(
   computer: Computer,
   provider: AgentProvider,
   project?: Snapshot["projects"][number],
 ) {
-  const ways = waysOf(computer);
-  const chosen = choiceOf(project)?.way;
-  const way = chosen ? ways?.find((w) => w.id === chosen) : ways?.[0];
+  const way = wayOf(computer, project);
   // Such a way has agents and sign-ins of its own. Only a test looks at them.
   const apart = !!way?.agents;
   const there = agentAt(computer, provider);
@@ -44,11 +51,14 @@ export function AgentAccount({
   provider,
   computer,
   project,
+  primary,
 }: {
   provider: AgentProvider;
   /** It is online. */
   computer: Computer;
   project?: Snapshot["projects"][number];
+  /** Nothing else on the page comes before it. */
+  primary?: boolean;
 }) {
   const name = agentProviders[provider];
   const { apart, there, place, found } = lookUp(computer, provider, project);
@@ -92,6 +102,7 @@ export function AgentAccount({
         computer={{ id: computer.id, name: place }}
         provider={provider}
         project={project?.repo}
+        primary={primary}
       />
     </div>
   );

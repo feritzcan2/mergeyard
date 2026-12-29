@@ -78,6 +78,17 @@ pub async fn delete(
         let mut db = app.db.0.lock().unwrap();
         let tx = db.transaction()?;
         verify_admin(&tx, &actor.device)?;
+        // Its row keeps jobs away from the computer until it has ended.
+        let working = tx.query_row(
+            "SELECT EXISTS(SELECT 1 FROM outside_work WHERE repo=? AND state='running')",
+            [repo],
+            |r| r.get::<_, bool>(0),
+        )?;
+        if working {
+            return Err(Problem::conflict(
+                "Assistant works on the computer for this project now. Stop it first, or wait until it has ended.",
+            ));
+        }
         let github = !super::source::known(&tx, repo)?;
         if !delete_in(&tx, repo)? {
             return Err(Problem::conflict("This project was already deleted."));

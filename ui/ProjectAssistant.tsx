@@ -145,7 +145,19 @@ export const setsRuntime = (plan?: AssistantPlan) => has("runsIn", plan);
 
 /** What was approved here and takes a while. Assistant goes on by itself once
  *  it has ended. */
-type Awaited = { what: "test" | "outside"; since?: string | number };
+type Awaited =
+  | { what: "test"; since?: string; settings: Record<string, string | null> }
+  | { what: "outside"; since?: number };
+/** Whether a test tried these settings. A switch that is set to how it starts
+ *  is left out there. */
+const tests = (tried: Tried, settings: Record<string, string | null>) =>
+  !!tried.suggested &&
+  Object.entries(settings).every(([id, value]) => {
+    const now = tried.suggested!.settings[id];
+    return now === undefined
+      ? !value?.trim() || value === "on" || value === "off"
+      : now === value?.replaceAll("\r\n", "\n").trim();
+  });
 const NEXT = {
   passed:
     "The new settings passed their test. Build the project and run its tests with them now, and solve what is still missing.",
@@ -286,7 +298,11 @@ function PlanSummary({
         </ul>
       )}
       {others.length > 0 && (
-        <details className="paDetails" open={whole}>
+        // Nobody approves a script or work on a computer without seeing it.
+        <details
+          className="paDetails"
+          open={whole || has("outside", plan) || setsRuntime(plan)}
+        >
           <summary>Details</summary>
           {others.map((item, index) => (
             <section key={index}>
@@ -362,6 +378,8 @@ export function ProjectAssistant({
   asking,
   asked,
   works,
+  halting,
+  halted,
   close,
   apply,
   content,
@@ -384,6 +402,7 @@ export function ProjectAssistant({
   curable,
   helped,
   runtime,
+  onRuntime,
   name,
   model,
   tried,
@@ -429,6 +448,8 @@ export function ProjectAssistant({
   helped?: string;
   /** The place on the project's Runtime for a plan that is about it. */
   runtime?: Element | null;
+  /** The project's Runtime is open. It says itself how the test went. */
+  onRuntime: boolean;
   /** What people call the project. */
   name: string;
   /** Shows and changes what the messages run with. */
@@ -447,8 +468,12 @@ export function ProjectAssistant({
   asking?: string;
   /** It was sent, or it is in the field. */
   asked: () => void;
-  /** Whether it works now, for the other pages. */
-  works: (now: boolean) => void;
+  /** What it does now, for the other pages. Only an answer can be stopped
+   *  there. */
+  works: (now?: "answer" | "repair") => void;
+  /** Someone stops the answer with a button of the page. */
+  halting: boolean;
+  halted: () => void;
   close: () => void;
   apply: (
     plan: Preview,
@@ -549,9 +574,14 @@ export function ProjectAssistant({
   const hidden = !open && !docked;
   const atWork = pending || repairs.some((r) => r.repairing);
   useEffect(() => {
-    works(atWork);
-    return () => works(false);
-  }, [atWork, works]);
+    works(pending ? "answer" : atWork ? "repair" : undefined);
+    return () => works(undefined);
+  }, [pending, atWork, works]);
+  useEffect(() => {
+    if (!halting) return;
+    halted();
+    if (pending) stop();
+  }, [halting]);
   const asks = repairs.filter((r) => r.ask);
   const looking = looks.some((l) => !l.suggestion);
   const moves = atWork || looking;
@@ -640,6 +670,11 @@ export function ProjectAssistant({
       if (lastHelp.state !== "stopped") message = NEXT.outside;
     } else {
       if (!tried?.id || tried.id === next.since) return;
+      // Somebody tested something else in the meantime.
+      if (!tests(tried, next.settings)) {
+        awaited.current = undefined;
+        return;
+      }
       if (tried.state === "passed") message = NEXT.passed;
       // The plan for the computer comes first. A new test follows it.
       else if (tried.state === "failed" && !curable) message = NEXT.failed;
@@ -936,6 +971,7 @@ export function ProjectAssistant({
       }
       setPlan(undefined);
       setOffers([]);
+      if (newChat) awaited.current = undefined;
       clear();
       if (newChat) {
         setThread(undefined);
@@ -965,8 +1001,13 @@ export function ProjectAssistant({
   }
   function save(current: AssistantPlan) {
     setReviewing(true);
-    const follows: Awaited | undefined = setsRuntime(current)
-      ? { what: "test", since: tried?.id }
+    const settings = approvalOf(current).flatMap(({ change }) =>
+      change.kind === "project" && change.operation.type === "runsIn"
+        ? [change.operation.settings ?? {}]
+        : [],
+    )[0];
+    const follows: Awaited | undefined = settings
+      ? { what: "test", since: tried?.id, settings }
       : has("outside", current)
         ? { what: "outside", since: lastHelp?.id }
         : undefined;
@@ -1032,8 +1073,13 @@ export function ProjectAssistant({
       <Dots />
     </p>
   );
+  // There is always something to press, also when the agent offered nothing.
+  const answers =
+    offers.length > 0 || plan || testing || lastHelp?.state === "running"
+      ? offers
+      : ["Do what you recommend", "Show me what I can choose from"];
   const offered =
-    offers.length > 0 &&
+    answers.length > 0 &&
     !pending &&
     !restoring &&
     lines.at(-1)?.from === "assistant";
@@ -1348,7 +1394,7 @@ export function ProjectAssistant({
             >
               {/* The plan below is complete without them. */}
               {plan && <p className="paNote">You can change it first:</p>}
-              {offers.map((offer) => (
+              {answers.map((offer) => (
                 <button
                   key={offer}
                   disabled={reviewing || unknown}
@@ -1393,20 +1439,21 @@ export function ProjectAssistant({
       {!open &&
         (working ||
           trouble ||
-          test ||
+          (test && !onRuntime) ||
           repairs.length > 0 ||
           looks.length > 0) && (
           <div className="paState">
             <RepairState runs={repairs} show={show} />
             <LookState looks={looks} show={show} />
             {working}
-            {test}
+            {!onRuntime && test}
             {trouble}
           </div>
         )}
       {plan && !pending && !restoring && (
         <>
-          {decide(plan)}
+          {/* The page shows it as well, but the open conversation covers it. */}
+          {(open || !runtime) && decide(plan)}
           {runtime &&
             setsRuntime(plan) &&
             createPortal(decide(plan, true), runtime)}
@@ -1508,7 +1555,7 @@ export function ProjectAssistant({
                   aria-label="Message"
                   disabled={restoring}
                   placeholder={
-                    offered && !plan
+                    offered && !plan && offers.length > 0
                       ? "Write your own answer…"
                       : focus && !("step" in focus)
                         ? words(focus).write

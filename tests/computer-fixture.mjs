@@ -38,6 +38,8 @@ export async function computer(t, api) {
     try: () => ({ code: 0, out: "git version 2", agents: [] }),
     // Its advice after a turn that failed.
     advice: undefined,
+    // Nobody is signed in where its agent runs.
+    signedOut: false,
     // What a script returns, and what the coding agent changed.
     shell: () => ({ code: 0, out: "ok" }),
     // What Claude Code reports while it works, as lines of its output.
@@ -163,6 +165,18 @@ export async function computer(t, api) {
       case "open":
         return (await state.open?.(input, line, stop)) ?? { code: 0, out: "" };
       case "agent": {
+        if (state.signedOut) {
+          const text = "Not logged in · Please run /login";
+          line(
+            JSON.stringify({
+              event: "finished",
+              ok: false,
+              text,
+              signed_out: true,
+            }),
+          );
+          return { code: 0, out: "", advice: state.advice };
+        }
         const text = await claude(input.turn, stop);
         line(JSON.stringify({ event: "finished", ok: true, text }));
         return { code: 0, out: "" };

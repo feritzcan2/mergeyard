@@ -84,7 +84,7 @@ export async function start(t, agent, { path = "", env = {} } = {}) {
       MERGEYARD_FIXTURE_SCAN_SECONDS: "0",
       SHELL: join(bin, "shell"),
       PATH: bin + ":" + path + "/usr/bin:/bin",
-      ...env,
+      ...(typeof env === "function" ? env(dir) : env),
     },
     false,
     true,

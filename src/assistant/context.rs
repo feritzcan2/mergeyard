@@ -520,6 +520,23 @@ impl Turn<'_> {
         if let Some(id) = data.get_mut("lastEdited") {
             scrub(id, TEXT, secrets);
         }
+        // A workflow is there as the draft. Of anything else, the agent sees what
+        // the operator sees, so that it can propose it again with a change.
+        if input.prior.is_some() && draft.is_none() {
+            let key = (self.key.0.clone(), Some(scope.repo.clone()));
+            let shown = self
+                .app
+                .previews
+                .lock()
+                .unwrap()
+                .get(&key)
+                .map(|p| p.shown());
+            if let Some((shown, diagnostics)) = shown {
+                // What came from diagnostics still does in the new plan.
+                read_diagnostics |= diagnostics;
+                data["pendingPlan"] = bounded(shown, 32_000, 8_000, secrets).0;
+            }
+        }
         let block = format!("UNTRUSTED_DATA_JSON\n{data}");
         // The selected step may bring its whole texts along.
         if block.len() > MAX_CONTEXT + STEP {

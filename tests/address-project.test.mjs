@@ -3,6 +3,7 @@
 import assert from "node:assert/strict";
 import { randomUUID } from "node:crypto";
 import { readdirSync } from "node:fs";
+import { request } from "node:http";
 import { join } from "node:path";
 import { test } from "node:test";
 import { setTimeout as delay } from "node:timers/promises";
@@ -34,6 +35,27 @@ test(
       200,
     );
     assert.equal(chosen.url, s.base + PATH);
+    assert.deepEqual(chosen.way.at(-1), { name: "app", path: chosen.path });
+    assert.equal(chosen.way.at(-2).name, "projects");
+
+    // Through a tunnel the window would open where nobody sees it.
+    const ask = { computer: "local", ask: true };
+    const headers = {
+      cookie: s.cookie,
+      "Content-Type": "application/json",
+      Origin: "https://mergeyard.example.com",
+      Host: "mergeyard.example.com",
+    };
+    const away = await new Promise((done, fail) => {
+      const to = { method: "POST", headers };
+      request(s.api.origin + "/api/v1/folders", to, (res) => {
+        res.resume();
+        done(res.statusCode);
+      })
+        .on("error", fail)
+        .end(JSON.stringify(ask));
+    });
+    assert.ok(away >= 400 && away < 500, "status " + away);
 
     const add = { name: "App", address: chosen.url, computer: "local" };
     const refused = await s.post("projects/address", add, 409);

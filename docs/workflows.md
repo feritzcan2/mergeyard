@@ -44,7 +44,7 @@ A project marked **Manual** runs only what you start.
 
 MergeYard can work with a repository on any Git server. It needs no token for that if Git on the computer is already signed in there. Choose one of these in the first step of the setup:
 
-- **Folder on a computer**: open the folder of a repository that you already have. MergeYard reads its `origin` and fetches a fresh copy from there for every job. Your folder stays as it is, and changes that you have not pushed are not included.
+- **Folder on a computer**: choose the folder of a repository that you already have. On the computer that runs MergeYard, **Choose folder…** opens the usual window of the system, on Linux if `zenity` or `kdialog` is installed. Elsewhere, find the folder in the list or enter its path. MergeYard reads its `origin` and fetches a fresh copy from there for every job. Your folder stays as it is, and changes that you have not pushed are not included.
 - **Git address**: enter the `https://` address, or for jobs in a folder also the SSH address, that you use with `git clone`.
 
 MergeYard fetches with the Git sign-in of the computer, or with **Use another username and password**, which also takes an access token.

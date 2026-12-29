@@ -324,6 +324,7 @@ test("Assistant works on the computer once somebody approved its own proposal", 
     return () => new Promise((r) => (finish = r));
   });
   const plan = "Make the boxes safer.";
+  const helpedNow = async () => (await project()).helped;
   const propose = (operation, status) => {
     const message = "outside " + JSON.stringify(operation);
     api.suggest(message, {
@@ -356,15 +357,51 @@ test("Assistant works on the computer once somebody approved its own proposal", 
   await api.call("projects/outside", { repo, allow: true });
 
   const { preview } = await propose({ plan });
+  const [{ name }] = (await api.snapshot()).computers;
   assert.deepEqual(preview.impact.fields, [
+    { label: "Computer", before: null, after: name },
     { label: "Plan", before: null, after: plan },
   ]);
   assert.match(preview.impact.warnings.join(), /can reach their files/);
   assert.equal(turns.length, 0);
   assert.equal((await project()).helped, null);
 
+  // A test on this computer goes first, also one of another project. The plan
+  // stays for a later approval.
+  let end;
+  computer.try = () => new Promise((r) => (end = r));
+  await api.call("projects", { repo: "org/b" });
+  for (const tested of [repo, "org/b"]) {
+    end = undefined;
+    await api.call("projects/way/test", { repo: tested });
+    await until("the test", () => end);
+    assert.match((await api.apply(preview, 409)).error, /being tested/);
+    end({ code: 0, out: "Fine" });
+    await until("its end", async () => {
+      const { projects } = await api.snapshot();
+      return projects.find((p) => p.repo === tested).tried?.includes("passed");
+    });
+  }
+  assert.equal(await helpedNow(), null);
+
   await api.apply(preview);
   await until("the work", () => finish);
+  // Nothing else begins there, and the project stays until it has ended.
+  for (const tested of [repo, "org/b"])
+    assert.match(
+      (await api.call("projects/way/test", { repo: tested }, 400)).error,
+      /works on this computer/,
+    );
+  assert.match(
+    (await api.call("projects/delete", { repo }, 409)).error,
+    /Stop it first/,
+  );
+  const asked = await api.call(
+    "projects/org/b/assistant",
+    { message: "Hello" },
+    502,
+  );
+  assert.match(asked.error, /works directly on this computer/);
   assert.match(JSON.stringify(turns[0].messages), /Make the boxes safer/);
   const { choice, repo: code } = computer.ops.findLast((o) => o.op === "open");
   assert.deepEqual([choice.way, code], ["folder", ""]);
@@ -375,6 +412,34 @@ test("Assistant works on the computer once somebody approved its own proposal", 
   });
   assert.equal(helped.report, "They are safer.");
   assert(helped.id);
+
+  // Approvals and tests at the same moment never stop the server.
+  computer.try = (_, line) => {
+    for (let i = 0; i < 20; i++) line("Step " + i);
+    return { code: 0, out: "Fine" };
+  };
+  for (let i = 0; i < 25; i++) {
+    finish = undefined;
+    const { preview } = await propose({ plan });
+    const post = (path, body) => api.post("/api/v1/" + path, body, api.cookie);
+    const approval = { id: preview.id, repo, acknowledge: true };
+    const [, begun] = await Promise.all([
+      post("projects/way/test", { repo }),
+      post("changes/apply", approval),
+      api.snapshot(),
+    ]);
+    if (begun.status !== 204) assert.match(await begun.text(), /being tested/);
+    else {
+      await until("the work", () => finish);
+      finish(JSON.stringify({ solved: true, report: "Fine." }));
+    }
+    await until("a quiet computer", async () => {
+      const { tried, helped } = await project();
+      return ![tried, helped].some(
+        (s) => s && JSON.parse(s).state === "running",
+      );
+    });
+  }
 });
 
 test("Assistant repairs what failed the test of a suggestion, and the test runs again", async (t) => {

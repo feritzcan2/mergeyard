@@ -33,6 +33,14 @@ pub struct Way {
     /// person approved that.
     #[serde(default)]
     pub outside: bool,
+    /// A job for a project on GitHub does not find GitHub CLI there. It can go
+    /// without, and `Op::Install` brings it.
+    #[serde(
+        default,
+        rename = "lacksGh",
+        skip_serializing_if = "std::ops::Not::not"
+    )]
+    pub lacks_gh: bool,
     /// It can say what goes on around a job, with `Op::Look`.
     #[serde(default)]
     pub looks: bool,

@@ -115,7 +115,7 @@ struct Installer {
     shell: &'static str,
 }
 /// Seconds for the download and the installation.
-const INSTALL_TIME: u64 = 900;
+pub(super) const INSTALL_TIME: u64 = 900;
 /// Installs the program for this computer's user, as the person would do it in
 /// a terminal.
 pub(super) async fn install(agent: &str) -> Result<Reply, String> {

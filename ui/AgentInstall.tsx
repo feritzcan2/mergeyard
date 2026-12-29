@@ -3,20 +3,21 @@ import { request, type State } from "./AgentSignIn";
 import { agentProviders, type AgentProvider } from "./model";
 import "./agent-sign-in.css";
 
-/** Installs an agent's program on a computer. What stands around it changes by
- * itself once the computer says that it has the program. */
+/** Installs an agent's program or GitHub CLI on a computer. What stands around
+ * it changes by itself once the computer says that it has the program. */
 export function AgentInstall({
   computer,
   provider,
 }: {
   computer: { id: string; name: string };
-  provider: AgentProvider;
+  provider: AgentProvider | "gh";
 }) {
   const [id, setId] = useState("");
   const [state, setState] = useState<State>();
   const [starting, setStarting] = useState(false);
   const [error, setError] = useState("");
-  const name = agentProviders[provider];
+  const optional = provider === "gh";
+  const name = optional ? "GitHub CLI" : agentProviders[provider];
 
   useEffect(() => {
     if (!id || state?.done) return;
@@ -69,7 +70,7 @@ export function AgentInstall({
       <div className="signIn">
         <button
           type="button"
-          className="primary"
+          className={optional ? undefined : "primary"}
           disabled={starting}
           aria-label={`Install ${name} on ${computer.name}`}
           onClick={() => void start()}

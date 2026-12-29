@@ -340,7 +340,13 @@ impl Settings {
                 SETUP => found.setup = format!("{}\n", value.trim()),
                 "memory" => found.memory = number(value, "the memory in GB")?,
                 "cpus" => found.cpus = number(value, "the CPUs")?,
-                "docker" => found.docker = Some(value != "off"),
+                "docker" => {
+                    found.docker = match value.as_str() {
+                        "on" => Some(true),
+                        "off" => Some(false),
+                        _ => return Err("Jobs can use Docker is either on or off.".into()),
+                    }
+                }
                 KEEP => found.keep = value == "on",
                 TIDY => found.tidy = value != "off",
                 "keep-branches" => found.branches = branches(value)?,
@@ -361,6 +367,9 @@ impl Settings {
     }
 }
 
+/// What to do when nobody is signed in there.
+const SIGN_IN: &str =
+    "Containers have a sign-in of their own. Sign in under Runtime of this project.";
 /// The script that finishes the image.
 const SETUP: &str = "setup";
 /// The switch for build output that stays.
@@ -490,8 +499,18 @@ async fn image(
                 folder: &folder.0,
             };
             match build.run(true, line).await {
-                // An image can also exist only on this computer.
-                Err(_) if docker.read(&["image", "inspect", base]).await.is_ok() => {
+                // An image can also exist only on this computer. Any other
+                // failure is real, and an old base must not hide it.
+                Err(_)
+                    if docker.read(&["image", "inspect", base]).await.is_ok()
+                        && docker
+                            .read_for(&["pull", "--quiet", base], Duration::from_secs(1800))
+                            .await
+                            .is_err() =>
+                {
+                    line(&format!(
+                        "\t{base} cannot be fetched, so the one on this computer is used"
+                    ))?;
                     build.run(false, line).await
                 }
                 done => done,
@@ -915,7 +934,11 @@ impl Link {
         match self.run(op, &mut line).await {
             Ok(reply) => Ok(Reply {
                 out: clean(reply.out),
-                advice: clean(reply.advice),
+                // The agent speaks of the computer, and this is not it.
+                advice: match reply.advice.as_str() {
+                    "" => String::new(),
+                    _ => SIGN_IN.into(),
+                },
                 remedy: clean(reply.remedy),
                 ..reply
             }),
@@ -985,7 +1008,7 @@ async fn start(
     let docker = Docker::find().await.ok_or(NOT_FOUND)?;
     let system = docker.system().await?;
     let allowed = docker_allowed(here, &system);
-    if settings.docker == Some(true) && !allowed {
+    if settings.docker == Some(true) && !allowed && !repo.is_empty() {
         return Err("The owner of this computer does not allow Docker inside of containers. Turn it off in the project's Runtime, or install Sysbox there.".into());
     }
     // A sign-in or a question without a project needs none.
@@ -1064,6 +1087,9 @@ async fn start(
         };
         run.args([rights, "--env", "MERGEYARD_DOCKER=1"])
             .args(["--mount", &volume(&slot.0, "/var/lib/docker")]);
+    } else {
+        // The image could set it.
+        run.args(["--env", "MERGEYARD_DOCKER="]);
     }
     // Tests replace GitHub and the model with a server on this computer.
     let fixture = crate::review::endpoint("");
@@ -1410,6 +1436,7 @@ mod tests {
             ("keep-folders", "0"),
             ("keep-folders", "many"),
             ("network", "host"),
+            ("docker", "false"),
         ] {
             assert!(read(&[wrong]).is_err(), "{wrong:?}");
         }

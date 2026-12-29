@@ -113,6 +113,11 @@ pub(super) fn agent_folders(values: &[(String, String)]) -> Vec<PathBuf> {
     })
     .collect()
 }
+/// The one of Windows reads a zip. The one of Git Bash does not.
+pub(super) fn tar() -> PathBuf {
+    let system = std::env::var_os("SystemRoot").unwrap_or_else(|| r"C:\Windows".into());
+    Path::new(&system).join(r"System32\tar.exe")
+}
 /// Runs an installer from the web.
 pub(super) fn installer(url: &str, _: &str) -> (&'static str, Vec<String>) {
     let run = format!(

@@ -194,7 +194,7 @@ impl Store {
                 repo: &repo,
                 plan,
                 device,
-                proposed: false,
+                proposed: None,
             };
             outside::start(self, approved)?;
             return Ok(json!({"run":null,"outside":true}));

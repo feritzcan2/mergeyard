@@ -1,14 +1,20 @@
 // Optional browser exercise for projects that are not on GitHub: a folder on
 // the computer, then its sign-in in the settings.
 import assert from "node:assert/strict";
-import { cpSync } from "node:fs";
+import { cpSync, mkdirSync } from "node:fs";
 import { join } from "node:path";
 import test from "node:test";
 import { chromium } from "playwright-core";
 import { SECRET, schedule, start } from "./address-fixture.mjs";
 
 test("a folder on the computer becomes a project with its own sign-in", async (t) => {
-  const s = await start(t, () => ({ say: "Nothing to do." }));
+  const s = await start(t, () => ({ say: "Nothing to do." }), {
+    // The person chooses a folder inside of the repository.
+    env: (dir) => ({
+      MERGEYARD_FIXTURE_WINDOW: join(dir, "projects", "app", "src"),
+    }),
+  });
+  mkdirSync(join(s.dir, "projects", "app", "src"));
   // People find their folders from their home.
   const home = s.api.options.env.HOME;
   cpSync(join(s.dir, "projects"), join(home, "projects"), { recursive: true });
@@ -29,9 +35,27 @@ test("a folder on the computer becomes a project with its own sign-in", async (t
   await page.goto(s.api.origin);
   await page.getByLabel("Project name").fill("Shop");
   await page.getByLabel("Folder on a computer").check();
+  await shot("choose");
+  const comes = page.getByText(/Comes from 127\.0\.0\.1/);
+  await page.getByRole("button", { name: "Choose folder…" }).click();
+  await comes.waitFor();
+  await page
+    .getByText(join(s.dir, "projects", "app"), { exact: true })
+    .waitFor();
+  await shot("window");
+  await page.reload();
+  await page.getByLabel("Project name").fill("Shop");
+  await page.getByLabel("Folder on a computer").check();
+  await page.getByRole("button", { name: "Browse in this page" }).click();
   await page.getByRole("button", { name: /^projects/ }).click();
-  await page.getByRole("button", { name: /^app.*Git repository/ }).click();
-  await page.getByText(/Comes from 127\.0\.0\.1/).waitFor();
+  await page.getByRole("button", { name: /^app.*Git repository/ }).waitFor();
+  await shot("list");
+  const find = page.getByLabel("Find a folder or enter its path");
+  await find.fill("nothing");
+  await page.getByText("No folder has this name.").waitFor();
+  await find.fill(join(home, "projects", "app"));
+  await find.press("Enter");
+  await comes.waitFor();
   await shot("folder");
   await page.getByRole("button", { name: "Create project" }).click();
   await page

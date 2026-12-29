@@ -936,17 +936,22 @@ test("P25A · problem details in history trigger acknowledgement only while that
   assert.match(preview.impact.warnings[0], diagnosticsWarning);
   await api.apply(preview, 400, undefined, false);
   for (let i = 0; i < 6; i++) await api.ask(repo, "question " + i, 200, thread);
-  const blocked = await api.call(
+  // A message about a plan without a workflow replaces it.
+  const { preview: fresh } = await api.call(
     path,
-    { message: "limit", thread, prior: preview.id },
-    400,
+    {
+      message: "limit",
+      thread,
+      prior: preview.id,
+    },
+    200,
   );
-  assert.match(blocked.error, /Only workflow suggestions can be revised/);
-  await api.apply(preview, 400, undefined, false);
-  await api.call("changes/discard", { repo, id: preview.id });
-  const { preview: fresh } = await api.ask(repo, "limit", 200, thread);
-  assert.deepEqual(fresh.impact.warnings, []);
-  await api.apply(fresh, 204, undefined, false);
+  assert.notEqual(fresh.id, preview.id);
+  await api.apply(preview, 409);
+  // It was made from the earlier plan, so the details still count.
+  assert.match(fresh.impact.warnings[0], diagnosticsWarning);
+  await api.apply(fresh, 400, undefined, false);
+  await api.apply(fresh);
 });
 
 test("P25A · mask credential-shaped fields and values, while allowing questions about headers", async (t) => {

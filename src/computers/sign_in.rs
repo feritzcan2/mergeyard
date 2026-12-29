@@ -1,7 +1,7 @@
-//! Installs an agent's program on a computer and signs it in, from MergeYard's
-//! page. The program there does its own sign-in and keeps the result. The browser can be on any
+//! Installs an agent's program or GitHub CLI on a computer, and signs the agent
+//! in, from MergeYard's page. The program there does its own sign-in and keeps the result. The browser can be on any
 //! device, so the computer needs none. Nothing of it is saved here.
-use super::{Op, agents, call, connection, server, ways};
+use super::{Op, agents, call, connection, github_cli, server, ways};
 use crate::{
     App,
     changes::{Problem, Result},
@@ -97,7 +97,9 @@ pub struct Install {
 /// The page follows and cancels it in the same way as a sign-in.
 pub async fn install(State(app): State<App>, Json(input): Json<Install>) -> Result<Json<Value>> {
     let Install { computer, agent } = input;
-    known(&agent)?;
+    if agent != github_cli::ID {
+        known(&agent)?;
+    }
     begin(app, computer, agent.clone(), None, |key| Op::Install {
         key,
         agent,

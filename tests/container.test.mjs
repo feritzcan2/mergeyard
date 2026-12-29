@@ -616,6 +616,8 @@ test(
     await api.choose({
       image: api.image,
       packages: "tree",
+      // With Sysbox it would be on.
+      docker: "off",
       setup: `printf '#!/bin/sh\\necho "made by $0"\\n' > /usr/local/bin/made-here
 chmod +x /usr/local/bin/made-here`,
     });

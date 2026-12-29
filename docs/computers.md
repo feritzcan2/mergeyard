@@ -32,7 +32,7 @@ Only the projects named on the computer can run there, whatever the server asks 
 | Git                                                               | Yes                     | No                      |
 | Claude Code or Codex, [signed in](#install-and-sign-in-the-agent) | Yes                     | No, sign in on the page |
 | What the projects need to build and test                          | Yes                     | In the image            |
-| GitHub CLI `gh`                                                   | Optional                | No                      |
+| GitHub CLI `gh`, for projects on GitHub                           | Optional                | No                      |
 | [Docker](containers.md#install-docker)                            | Only if projects use it | Yes                     |
 
 Git needs no sign-in of its own once [GitHub is connected](github.md). Without a connection, or where it cannot read a repository, Git uses its sign-in on that computer. If a program is missing during a job, Assistant [tries to install it](troubleshooting.md#technical-errors).
@@ -41,13 +41,15 @@ Git needs no sign-in of its own once [GitHub is connected](github.md). Without a
 
 If Claude Code or Codex is missing, choose **Install** in the setup or under **Computers**. MergeYard then runs the official installer of that program on the computer, for the user who connected it. You can also install it there yourself.
 
+If jobs of a project on GitHub run in folders without GitHub CLI, the same places offer to install that too. Agents can go without it, but work with GitHub faster and make fewer mistakes with it. MergeYard downloads the official release, compares it with the published checksums and puts `gh` into `~/.local/bin` of the same user. It never replaces a `gh` that is already there. You do not need `gh auth login`, because [each job brings its own access](#git-and-github-in-a-job).
+
 Run `claude` or `codex login` once on the computer, or choose **Sign in** under **Computers**. You finish it in any browser, so the computer needs none. Every job there uses this sign-in, and MergeYard never reads or copies it.
 
 For Claude Code, choose between a Claude subscription and the Anthropic Console, where your organization pays for what it uses. A personal subscription is meant for one person. If the work serves a team, use an account of your organization and check the provider's current terms.
 
 ## Connect it
 
-1. Open **Computers → Connect computer**. While only one computer is connected, get there with **Open Computers** in a project's **Runtime**.
+1. Open **Computers → Connect computer**.
 2. Choose the projects and create the command. Its code works once and for 15 minutes.
 3. Run the command on the computer:
 

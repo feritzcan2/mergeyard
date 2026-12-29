@@ -91,6 +91,16 @@ pub(super) fn agent_folders(values: &[(String, String)]) -> Vec<PathBuf> {
         .into_iter()
         .collect()
 }
+/// Unpacks what GitHub publishes for this system. On a Mac that is a zip, which
+/// another tar on the PATH may not read.
+pub(super) fn tar() -> PathBuf {
+    let program = if cfg!(target_os = "macos") {
+        "/usr/bin/tar"
+    } else {
+        "tar"
+    };
+    program.into()
+}
 /// Runs an installer from the web. A download that breaks off runs nothing.
 pub(super) fn installer(url: &str, shell: &str) -> (&'static str, Vec<String>) {
     const RUN: &str = r#"if command -v curl >/dev/null; then script=$(curl -fsSL "$1")

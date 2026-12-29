@@ -4,6 +4,7 @@ use super::{
     Reply, access,
     local::{self, command, follow, private},
     place::Here,
+    window,
 };
 use reqwest::Url;
 use serde::{Deserialize, Serialize};
@@ -527,8 +528,8 @@ pub(super) fn unreachable(url: &str, given: bool, said: &str) -> String {
 #[derive(Clone, Debug, Default, Deserialize, Serialize)]
 pub struct Folder {
     pub path: String,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub parent: Option<String>,
+    /// The way to it from the top, with itself at the end.
+    pub way: Vec<Step>,
     pub folders: Vec<Entry>,
     /// Whether it is a repository.
     pub git: bool,
@@ -538,6 +539,14 @@ pub struct Folder {
     /// Why it cannot be a project.
     #[serde(default, skip_serializing_if = "String::is_empty")]
     pub problem: String,
+    /// Whether this computer has a window to choose a folder.
+    #[serde(default)]
+    pub window: bool,
+}
+#[derive(Clone, Debug, Deserialize, Serialize)]
+pub struct Step {
+    pub name: String,
+    pub path: String,
 }
 #[derive(Clone, Debug, Deserialize, Serialize)]
 pub struct Entry {
@@ -548,7 +557,7 @@ pub struct Entry {
 const MOST: usize = 1000;
 
 /// Without a path it is the home folder.
-pub(super) async fn folder(here: &Here, path: &str) -> Result<Reply, String> {
+pub(super) async fn folder(here: &Here, path: &str, ask: bool) -> Result<Reply, String> {
     if here.limits.only_containers {
         return Err(
             "The owner of this computer does not show its files. Enter the address of the repository instead."
@@ -557,6 +566,14 @@ pub(super) async fn folder(here: &Here, path: &str) -> Result<Reply, String> {
     }
     let home = || PathBuf::from(std::env::var_os(super::system::HOME).unwrap_or_default());
     let path = match path.trim() {
+        _ if ask => match window::choose().await? {
+            // People also choose a folder inside of their repository.
+            Some(path) => match path.ancestors().find(|path| is_git(path)) {
+                Some(top) => top.to_path_buf(),
+                None => path,
+            },
+            None => return Ok(Reply::default()),
+        },
         "" | "~" => home(),
         path => match path.strip_prefix("~/") {
             Some(inside) => home().join(inside),
@@ -571,6 +588,7 @@ pub(super) async fn folder(here: &Here, path: &str) -> Result<Reply, String> {
         .await
         .map_err(|_| "Stopped")?
         .map_err(|_| format!("Cannot open {}.", path.display()))?;
+    found.window = window::available().await;
     if found.git {
         match origin(&path).await {
             None => {
@@ -596,8 +614,10 @@ pub(super) async fn folder(here: &Here, path: &str) -> Result<Reply, String> {
         ..Reply::default()
     })
 }
+fn is_git(path: &Path) -> bool {
+    path.join(".git").exists()
+}
 fn list(path: &Path) -> io::Result<Folder> {
-    let is_git = |path: &Path| path.join(".git").exists();
     let mut folders = Vec::new();
     for entry in fs::read_dir(path)?.flatten() {
         let name = entry.file_name().to_string_lossy().into_owned();
@@ -612,9 +632,19 @@ fn list(path: &Path) -> io::Result<Folder> {
     }
     folders.sort_by_key(|entry| entry.name.to_lowercase());
     folders.truncate(MOST);
+    let mut way: Vec<_> = path
+        .ancestors()
+        .map(|at| Step {
+            name: at
+                .file_name()
+                .map_or_else(|| at.display().to_string(), |n| n.to_string_lossy().into()),
+            path: at.display().to_string(),
+        })
+        .collect();
+    way.reverse();
     Ok(Folder {
         path: path.display().to_string(),
-        parent: path.parent().map(|parent| parent.display().to_string()),
+        way,
         folders,
         git: is_git(path),
         ..Folder::default()

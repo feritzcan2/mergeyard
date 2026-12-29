@@ -9,6 +9,7 @@ mod container;
 mod coordination;
 pub use coordination::*;
 mod description;
+mod github_cli;
 #[cfg_attr(unix, path = "computers/group/unix.rs")]
 #[cfg_attr(windows, path = "computers/group/windows.rs")]
 mod group;
@@ -26,6 +27,7 @@ pub mod source;
 pub(crate) mod system;
 pub mod tools;
 pub mod ways;
+mod window;
 pub use access::Pass;
 pub use client::http;
 pub(crate) use client::trusting;
@@ -77,7 +79,7 @@ pub struct Reply {
     /// The answer to `Refs`.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub refs: Option<Box<source::Refs>>,
-    /// The answer to `Folder`.
+    /// The answer to `Folder`. None if the person closed the window.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub folder: Option<Box<source::Folder>>,
 }
@@ -151,7 +153,12 @@ pub enum Op {
     Refs { source: Box<source::Source> },
     /// What is in a folder of this computer, so that a person can choose a
     /// repository that is already there.
-    Folder { path: String },
+    Folder {
+        path: String,
+        /// Lets the person choose it in a window on this computer's screen.
+        #[serde(default)]
+        ask: bool,
+    },
     /// Keeps a text as a file for the agent, outside the source. The reply is
     /// the folder of these files.
     Give {
@@ -205,7 +212,7 @@ pub enum Op {
         choice: Option<ways::Choice>,
     },
     /// Installs an agent's program for this computer's user, with the installer
-    /// of its maker. The exit status says whether it worked.
+    /// of its maker, or GitHub CLI. The exit status says whether it worked.
     Install { key: String, agent: String },
     /// The code that the person got, for the open sign-in with this key.
     Answer { key: String, text: String },

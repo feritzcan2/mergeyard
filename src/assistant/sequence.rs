@@ -117,17 +117,13 @@ pub(super) async fn first(
         )?;
         return Ok(None);
     }
-    if draft.has_prior {
-        if draft.prior.is_none() {
-            return Err(Problem::invalid(
-                "Only workflow suggestions can be revised. Apply or discard the current suggestion before requesting a different change.",
-            ));
-        }
-        if actions.iter().any(|a| !a.workflow_edit()) {
-            return Err(Problem::invalid(
-                "Apply or discard your pending workflow before changing other settings.",
-            ));
-        }
+    let mut draft = draft;
+    // Nothing of another kind of plan is kept. The new one replaces it.
+    draft.has_prior &= draft.prior.is_some();
+    if draft.has_prior && actions.iter().any(|a| !a.workflow_edit()) {
+        return Err(Problem::invalid(
+            "Apply or discard your pending workflow before changing other settings.",
+        ));
     }
     let creating = actions
         .iter()

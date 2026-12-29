@@ -15,7 +15,11 @@ use crate::{
     store::Store,
     workflow::{Flow, StepKind, triggers::Trigger},
 };
-use axum::{Extension, Json, extract::State, http::StatusCode};
+use axum::{
+    Extension, Json,
+    extract::State,
+    http::{HeaderMap, StatusCode, header::HOST},
+};
 use rusqlite::{Connection, OptionalExtension, params};
 use serde::Deserialize;
 use serde_json::{Value, json};
@@ -357,11 +361,22 @@ pub struct Look {
     computer: String,
     #[serde(default)]
     path: String,
+    /// Opens a window for it on the screen of the computer.
+    #[serde(default)]
+    ask: bool,
+}
+/// Whether the person's browser and this server are on one computer, as far as
+/// the address of the page can tell.
+fn here(headers: &HeaderMap) -> bool {
+    let host = headers.get(HOST).and_then(|host| host.to_str().ok());
+    host.and_then(|host| reqwest::Url::parse(&format!("http://{host}")).ok())
+        .is_some_and(|url| matches!(url.host_str(), Some("localhost" | "127.0.0.1" | "[::1]")))
 }
 /// A folder on a computer, to choose a repository that is already there.
 pub async fn folder(
     State(app): State<App>,
     Extension(actor): Extension<Access>,
+    headers: HeaderMap,
     Json(input): Json<Look>,
 ) -> Result<Json<Value>> {
     let name = {
@@ -375,13 +390,27 @@ pub async fn folder(
         .optional()?
         .ok_or_else(|| Problem::invalid("Choose a connected computer."))?
     };
-    let op = Op::Folder { path: input.path };
+    // On another computer the window would open where nobody sees it.
+    let near = input.computer == computers::LOCAL && here(&headers);
+    if input.ask && !near {
+        return Err(Problem::invalid(
+            "The window would open on another computer. Choose the folder in the list.",
+        ));
+    }
+    let op = Op::Folder {
+        path: input.path,
+        ask: input.ask,
+    };
     let setup = ways::Setup::default();
-    let time = Duration::from_secs(30);
+    let time = Duration::from_secs(if input.ask { 960 } else { 30 });
     let reply = computers::ask(&input.computer, &name, &setup, op, time)
         .await
         .map_err(Problem::conflict)?;
-    Ok(Json(json!(reply.folder)))
+    let folder = reply.folder.map(|mut folder| {
+        folder.window &= near;
+        folder
+    });
+    Ok(Json(json!(folder)))
 }
 
 #[cfg(test)]

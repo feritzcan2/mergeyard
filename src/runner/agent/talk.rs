@@ -6,6 +6,7 @@ use crate::{
     computers::{
         Reply, TIMEOUT, Turn,
         agents::{self, Progress},
+        ways,
     },
     runner::Task,
     store::Store,
@@ -98,6 +99,10 @@ impl<'a> Log<'a> {
             Some(_) => Ok(()),
         }
     }
+    /// Whether the agent ended because nobody is signed in.
+    pub fn signed_out(&self) -> bool {
+        self.end.as_ref().is_some_and(|end| end.signed_out)
+    }
     /// The closing message, or why there is none.
     pub fn closing(self, reply: &Reply, agent: &str, computer: &str) -> Result<String, String> {
         let Some(end) = self.end else {
@@ -116,10 +121,13 @@ impl<'a> Log<'a> {
         } else {
             reply.advice.clone()
         };
-        let text = format!(
-            "{agent} could not finish on {computer}. {} {advice}",
-            cut(&end.text, 1000),
-        );
+        let said = cut(&end.text, 1000);
+        let stop = if said.is_empty() || said.ends_with(['.', '!', '?', '…']) {
+            ""
+        } else {
+            "."
+        };
+        let text = format!("{agent} could not finish on {computer}. {said}{stop} {advice}");
         Err(text.trim_end().into())
     }
     /// Whether the time was up before the agent finished.
@@ -244,7 +252,17 @@ impl<'a> Talk<'a> {
         if log.late(&reply) {
             return Err(late.into());
         }
-        log.closing(&reply, agent.title(), &self.task.name)
+        let Task {
+            job,
+            computer,
+            name,
+            setup,
+            ..
+        } = self.task;
+        if log.signed_out() {
+            ways::signed_out(self.db, &job.repo, computer, setup, agent.id()).await;
+        }
+        log.closing(&reply, agent.title(), &ways::spot(computer, name, setup))
     }
 }
 
@@ -297,7 +315,7 @@ mod tests {
             log.closing(reply, "Codex", "Desk")
         };
         let mut reply = Reply::default();
-        let refused = || Some(finished(false, "Invalid key.", true));
+        let refused = || Some(finished(false, "Invalid key", true));
         assert_eq!(
             closing(refused(), &reply).unwrap_err(),
             "Codex could not finish on Desk. Invalid key. Codex is not signed in where this job runs."

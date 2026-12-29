@@ -647,6 +647,7 @@ aside nav .draftDot {
 }
 .assistant .paChanges dd {
   margin: 0;
+  white-space: pre-wrap;
   color: var(--text);
   overflow-wrap: anywhere;
 }

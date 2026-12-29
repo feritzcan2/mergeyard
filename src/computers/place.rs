@@ -215,7 +215,7 @@ pub async fn run(op: Op, line: Line<'_>) -> Result<Reply, String> {
             });
         }
         Op::Refs { source } => return super::source::refs(here, source).await,
-        Op::Folder { path } => return super::source::folder(here, path).await,
+        Op::Folder { path, ask } => return super::source::folder(here, path, *ask).await,
         Op::Open { choice, .. } | Op::Try { choice, .. } | Op::SignIn { choice, .. } => {
             match choice {
                 Some(choice) => choice.way.as_str(),
@@ -224,7 +224,7 @@ pub async fn run(op: Op, line: Line<'_>) -> Result<Reply, String> {
             }
         }
         Op::Clear { way, .. } => way.as_str(),
-        // A container brings its agents along.
+        // A container brings its programs along.
         Op::Install { .. } => local::ID,
         _ if only || container::has(op.key()) => container::ID,
         _ => local::ID,
@@ -260,8 +260,12 @@ async fn check(here: &Here) -> Result<Reply, String> {
     let (found, containers) = tokio::join!(local::look(&[]), containers);
     // The container has its own agents, so none has to be installed here.
     let ready = |way: &Way| way.agents && way.problem.is_empty();
+    let folder = Way {
+        lacks_gh: !found.github_cli,
+        ..local::way()
+    };
     let mut reply = found.reply(ready(&containers));
     reply.place = Some(local::place(here));
-    reply.ways = Some(vec![local::way(), containers]);
+    reply.ways = Some(vec![folder, containers]);
     Ok(reply)
 }

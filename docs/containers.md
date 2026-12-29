@@ -16,9 +16,14 @@ By default a job runs in a folder, with the account of the computer's user. In a
 
 1. [Install Docker](#install-docker) on the computer.
 2. In the project's **Runtime → Computer**, choose **Containers** instead of **Directly on the computer**.
-3. Choose **Set up with Assistant**, which looks at what the project needs and suggests settings. **Set up yourself** shows the fields instead.
-4. Choose **Test and use** for the suggestion, or **Save and test** for your own settings. The first test takes a few minutes because it builds the image. Later jobs start in seconds.
-5. If the test says that nobody is signed in, choose **Sign in**. Containers have their own sign-in, and all containers on the computer share it.
+3. Follow the list below the choice. It shows what is left to do, and the next step has the button for it.
+4. Choose **Start with Assistant**, which looks at what the project needs and suggests settings. To enter them yourself, open **Settings** instead.
+5. Choose **Test and use** for the suggestion, or **Save and test** for your own settings. The first test takes a few minutes because it builds the image. Later jobs start in seconds.
+6. If an agent that the project uses is not signed in, choose **Sign in**. Containers have their own sign-in, and all containers on the computer share it.
+
+When nothing is left to do, the page says **Ready**. **Test again**, **Let Assistant check it** and **Settings** stay there.
+
+While Assistant works, the page shows that with **Stop**, and nothing else can start it.
 
 If Docker is missing or does not run, the page says so and the work waits. A job never falls back to a folder.
 
@@ -110,6 +115,8 @@ The test of the settings only shows that a job starts and finds Git and the agen
 **Let Assistant solve it** next to the failed test reads its steps and suggests other settings. **Test and use** saves them once they pass. Until then, jobs go on with the earlier ones.
 
 This also works when the container does not open at all, for example because of a wrong image name. Secrets, such as the password of a package feed, you always enter yourself.
+
+If the test failed because of a problem of the computer that is gone now, for example because Docker did not run, the page says so. Choose **Test again**.
 
 ## Allow only containers
 

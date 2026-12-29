@@ -21,7 +21,7 @@ use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
 use std::{
     collections::{BTreeMap, HashMap},
-    sync::{LazyLock, Mutex},
+    sync::{LazyLock, Mutex, MutexGuard},
 };
 use tokio::task::AbortHandle;
 
@@ -251,6 +251,7 @@ impl Suggestion {
                     way.name
                 )));
             };
+            let value = value.as_ref().map(|v| v.replace("\r\n", "\n"));
             match value.as_deref().map(str::trim).filter(|v| !v.is_empty()) {
                 Some(value) if field.kind == Kind::Switch && !["on", "off"].contains(&value) => {
                     return Err(Problem::invalid(format!(
@@ -288,7 +289,12 @@ impl Suggestion {
             if shown(old) == shown(new) {
                 continue;
             }
-            let on = field.kind == Kind::Switch && field.is_on(new) && !field.about.is_empty();
+            // What a switch opens and how a script runs decides about it.
+            let on = match field.kind {
+                Kind::Switch => field.is_on(new),
+                Kind::Lines => new.is_some(),
+                Kind::Text => false,
+            } && !field.about.is_empty();
             changes.push(Difference {
                 name: field.name.clone(),
                 before: shown(old),
@@ -369,15 +375,7 @@ pub(crate) struct Cure {
 /// The failed test of a project, if the computer said what would solve it, and
 /// the settings that were only suggested.
 fn curable(db: &Connection, repo: &str) -> rusqlite::Result<Option<(Cure, Option<Choice>)>> {
-    let tried: Option<String> = db
-        .query_row("SELECT tried FROM project_ways WHERE repo=?", [repo], |r| {
-            r.get(0)
-        })
-        .optional()?
-        .flatten();
-    let tried: Value = tried
-        .and_then(|text| serde_json::from_str(&text).ok())
-        .unwrap_or_default();
+    let tried = tried(db, repo)?;
     let (Some("failed"), Some(plan)) = (tried["state"].as_str(), tried["remedy"].as_str()) else {
         return Ok(None);
     };
@@ -595,9 +593,26 @@ pub(crate) fn put(tx: &Connection, repo: &str, name: &str, value: Option<String>
         .map_err(|_| Problem::invalid("Cannot save the value. Check the free disk space."))
 }
 
-/// The tests that run now, one for each project.
-static TESTS: LazyLock<Mutex<HashMap<String, (String, AbortHandle)>>> =
-    LazyLock::new(Default::default);
+struct Running {
+    key: String,
+    computer: String,
+    handle: AbortHandle,
+}
+type Tests = HashMap<String, Running>;
+/// The tests that run now, one for each project. Whoever needs the database as
+/// well locks this first. The other order can stop the server for good.
+static TESTS: LazyLock<Mutex<Tests>> = LazyLock::new(Default::default);
+/// No test starts or ends while this is held. Do not hold the database when
+/// you ask for it.
+pub(crate) struct Quiet(MutexGuard<'static, Tests>);
+pub(crate) fn quiet() -> Quiet {
+    Quiet(TESTS.lock().unwrap())
+}
+impl Quiet {
+    pub(crate) fn tests(&self, computer: &str) -> bool {
+        self.0.values().any(|test| test.computer == computer)
+    }
+}
 /// Whether the settings of this project are being tried now.
 pub(crate) fn testing(repo: &str) -> bool {
     TESTS.lock().unwrap().contains_key(repo)
@@ -608,7 +623,18 @@ pub struct Test {
     repo: String,
 }
 pub async fn test(State(app): State<App>, Json(input): Json<Test>) -> Result<StatusCode> {
-    begin(&app.db, &input.repo, "Somebody started this test.", None).map_err(Problem::invalid)?;
+    // A suggestion that failed only because of the computer gets another chance.
+    let last = tried(&app.db.0.lock().unwrap(), &input.repo)?;
+    let suggested = (last["state"] == "failed" && last["blocked"] == true)
+        .then(|| serde_json::from_value(last["suggested"].clone()).ok())
+        .flatten();
+    begin(
+        &app.db,
+        &input.repo,
+        "Somebody started this test.",
+        suggested,
+    )
+    .map_err(Problem::invalid)?;
     Ok(StatusCode::NO_CONTENT)
 }
 #[derive(Deserialize)]
@@ -718,11 +744,6 @@ fn begin_then(
     if suggested.is_some() {
         setup.choice.clone_from(&suggested);
     }
-    if crate::runner::outside::busy(&store.0.lock().unwrap(), &computer)
-        .map_err(|_| Store::STATUS_ERROR)?
-    {
-        return Err("Assistant works on this computer now. Try again once it has finished.".into());
-    }
     // What the page shows while and after it tries a suggestion.
     let note = move |mut tried: Value| {
         if let Some(choice) = &suggested {
@@ -733,6 +754,13 @@ fn begin_then(
     let key = format!("test-{}", &uuid::Uuid::new_v4().simple().to_string()[..12]);
     // Until the new test is in there, the old one cannot record any more.
     let mut tests = TESTS.lock().unwrap();
+    // Such work starts only while nobody holds the tests, so neither of the two
+    // can begin during the other.
+    if crate::runner::outside::busy(&store.0.lock().unwrap(), &computer)
+        .map_err(|_| Store::STATUS_ERROR)?
+    {
+        return Err("Assistant works on this computer now. Try again once it has finished.".into());
+    }
     store.clear_activity(Record::Way(repo))?;
     Opening::new(store, Record::Way(repo)).note(why)?;
     record(
@@ -741,6 +769,7 @@ fn begin_then(
         note(json!({"state":"running","detail":"Starting"})),
     );
     let (store, name, own) = (store.clone(), repo.to_owned(), key.clone());
+    let at = computer.clone();
     let work = tokio::spawn(async move {
         let op = Op::Try {
             key: key.clone(),
@@ -752,7 +781,7 @@ fn begin_then(
         let mut opening = Opening::new(&store, Record::Way(&name));
         let mut line = |text: &str| {
             let tests = TESTS.lock().unwrap();
-            if tests.get(&name).is_none_or(|(id, _)| *id != key) {
+            if tests.get(&name).is_none_or(|test| test.key != key) {
                 return Err("A newer test replaced this one.".into());
             }
             if opening.line(text)? {
@@ -766,8 +795,11 @@ fn begin_then(
             Ok(())
         };
         let reply = call_with(&computer, connection, &setup, op, &mut line).await;
+        // The page can then say when this problem is gone.
+        let blocked = !matches!(&reply, Ok(reply) if reply.code == 0)
+            && has_problem(&store, &computer, connection, setup.way()).await;
         let mut tests = TESTS.lock().unwrap();
-        if tests.get(&name).is_none_or(|(id, _)| *id != key) {
+        if tests.get(&name).is_none_or(|test| test.key != key) {
             return;
         }
         tests.remove(&name);
@@ -786,6 +818,9 @@ fn begin_then(
         };
         // The page loads the steps of a test that it did not see run.
         tried["id"] = json!(key);
+        if blocked {
+            tried["blocked"] = json!(true);
+        }
         let tried = note(tried);
         let mut saved = false;
         if tried["state"] == "passed" && !tried["suggested"].is_null() {
@@ -802,10 +837,70 @@ fn begin_then(
             then(&store);
         }
     });
-    if let Some((_, old)) = tests.insert(repo.into(), (own, work.abort_handle())) {
-        old.abort();
+    let running = Running {
+        key: own,
+        computer: at,
+        handle: work.abort_handle(),
+    };
+    if let Some(old) = tests.insert(repo.into(), running) {
+        old.handle.abort();
     }
     Ok(())
+}
+/// Whether the computer is gone, or cannot run jobs in this way now.
+async fn has_problem(store: &Store, computer: &str, connection: u64, way: Option<&str>) -> bool {
+    super::server::look(store, computer, connection).await;
+    super::report(computer, |report| {
+        Ok(report.connection == connection
+            && report.way(way).is_none_or(|way| way.problem.is_empty()))
+    })
+    .ok()
+        != Some(true)
+}
+/// What the last test of this project came to. Null without one.
+fn tried(db: &Connection, repo: &str) -> rusqlite::Result<Value> {
+    let tried: Option<String> = db
+        .query_row("SELECT tried FROM project_ways WHERE repo=?", [repo], |r| {
+            r.get(0)
+        })
+        .optional()?
+        .flatten();
+    Ok(tried
+        .and_then(|text| serde_json::from_str(&text).ok())
+        .unwrap_or_default())
+}
+/// An agent found out during its work that nobody is signed in where it runs.
+/// The page then offers the sign-in for that place.
+pub(crate) async fn signed_out(
+    store: &Store,
+    repo: &str,
+    computer: &str,
+    setup: &Setup,
+    agent: &str,
+) {
+    let apart = offered(computer)
+        .iter()
+        .find(|way| setup.way().is_none_or(|id| way.id == id))
+        .is_some_and(|way| way.agents);
+    if !apart {
+        return super::look(store, computer).await;
+    }
+    if repo.is_empty() || testing(repo) {
+        return;
+    }
+    let Ok(mut last) = tried(&store.0.lock().unwrap(), repo) else {
+        return;
+    };
+    if last.is_null() {
+        // Only a test looks there.
+        let _ = begin(store, repo, "An agent was not signed in.", None);
+        return;
+    }
+    let mut agents = last["agents"].as_array().cloned().unwrap_or_default();
+    agents.retain(|found| found["id"] != agent);
+    agents.push(json!({"id":agent,"signedOut":true,"signedIn":false}));
+    last["agents"] = json!(agents);
+    record(store, repo, last);
 }
 fn shorter(agent: &agents::Installed) -> Value {
     json!({"id":agent.id,"signedOut":agent.signed_out,"signedIn":agent.signed_in})
@@ -840,11 +935,23 @@ pub fn place(db: &Connection, computer: &str, name: &str, setup: &Setup) -> Stri
         .find(|way| setup.way().is_none_or(|id| way.id == id));
     way.map_or_else(|| name.into(), |way| format!("{name} · {}", way.name))
 }
+/// The same in the words of a message. It names the way only if agents have a
+/// sign-in of their own there.
+pub(crate) fn spot(computer: &str, name: &str, setup: &Setup) -> String {
+    offered(computer)
+        .iter()
+        .find(|way| setup.way().is_none_or(|id| way.id == id))
+        .filter(|way| way.agents)
+        .map_or_else(
+            || name.into(),
+            |way| format!("{name} ({})", way.name.to_lowercase()),
+        )
+}
 /// What was tried on another computer says nothing about this one.
 pub(crate) fn moved(store: &Store, repo: &str) -> rusqlite::Result<usize> {
     let mut tests = TESTS.lock().unwrap();
-    if let Some((_, old)) = tests.remove(repo) {
-        old.abort();
+    if let Some(old) = tests.remove(repo) {
+        old.handle.abort();
     }
     let db = store.0.lock().unwrap();
     db.execute("UPDATE project_ways SET tried=NULL WHERE repo=?", [repo])

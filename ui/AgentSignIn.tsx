@@ -39,11 +39,14 @@ export function AgentSignIn({
   computer,
   provider,
   project,
+  primary,
 }: {
   computer: { id: string; name: string };
   provider: AgentProvider;
   /** Signs in where the jobs of this project run on the computer. */
   project?: string;
+  /** Nothing else on the page comes before it. */
+  primary?: boolean;
 }) {
   const field = useId();
   const [choosing, setChoosing] = useState(false);
@@ -145,6 +148,7 @@ export function AgentSignIn({
       <div className="signIn">
         <button
           type="button"
+          className={primary ? "primary" : undefined}
           aria-label={`Sign in to ${name} on ${computer.name}`}
           onClick={() => {
             if (provider !== "claude") return void start();

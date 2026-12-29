@@ -11,7 +11,7 @@ use crate::{
     store::{Store, Trial},
     workflow::{self, StepTrial},
 };
-use rusqlite::{Connection, OptionalExtension, Transaction, params};
+use rusqlite::{OptionalExtension, Transaction, params};
 use serde::{Deserialize, Serialize};
 
 /// What a person approves with every start of automation.
@@ -224,22 +224,21 @@ impl Operation {
         }
     }
 
-    /// What begins once the change is saved.
-    pub(crate) fn follow(&self, db: &Store, repo: &str, device: &str) -> Result<()> {
+    /// What begins once the change is saved. `reviewed` is what the approval
+    /// depends on, such as the computer.
+    pub(crate) fn follow(
+        &self,
+        db: &Store,
+        repo: &str,
+        device: &str,
+        reviewed: &[String],
+    ) -> Result<()> {
         match self {
             Self::RunsIn(suggestion) => suggestion.start(db, repo),
-            Self::Outside { plan } => outside::begin(db, repo, plan, device)?,
+            Self::Outside { plan } => outside::begin(db, repo, plan, device, reviewed)?,
             _ => {}
         }
         Ok(())
-    }
-    /// What must be so at the moment of the approval. The plan stays if it is
-    /// not.
-    pub(crate) fn ready(&self, db: &Connection, repo: &str) -> Result<()> {
-        match self {
-            Self::Outside { .. } => outside::free(db, repo),
-            _ => Ok(()),
-        }
     }
 
     /// Returns only an audit target and revision. No question, script or reply
@@ -276,6 +275,18 @@ impl Operation {
                         "Work on the computer itself is not possible here. Either the jobs of this project already run directly on it, or the project's Runtime does not allow it, or the computer is offline.",
                     ));
                 }
+                let (id, name): (String, String) = tx.query_row(
+                    "SELECT id,name FROM computers WHERE id=?",
+                    [crate::computers::ways::computer(tx, repo)?],
+                    |r| Ok((r.get(0)?, r.get(1)?)),
+                )?;
+                // The approval is for this computer and no other.
+                impact.dependencies.push(id);
+                impact.fields.push(Field {
+                    label: "Computer".into(),
+                    before: None,
+                    after: Some(name),
+                });
                 impact.alone("Assistant works directly on the project's computer, once.");
                 impact.warnings.push("It uses the account of that computer's user and can reach their files, keys and sign-ins there. No job starts on the computer until it is done.".into());
                 impact.fields.push(Field {
