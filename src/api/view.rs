@@ -274,7 +274,7 @@ pub(crate) fn dashboard(
         if viewer.is_none() && since.is_some() {
             let mut related = db.prepare(
                 "SELECT r.id FROM runs r JOIN request_sources s ON s.request=-r.number
-                 WHERE r.id IN (SELECT value FROM json_each(?3)) AND s.kind='issue'
+                 WHERE r.id IN (SELECT value FROM json_each(?3)) AND s.kind IN ('issue','jira')
                  AND (?1 OR r.number IN (SELECT number FROM runs WHERE id IN (SELECT value FROM json_each(?2))))")?;
             for id in related.query_map(
                 params![
@@ -415,7 +415,7 @@ const PROJECTS: &str = "SELECT repo,enabled,seeded OR EXISTS(SELECT 1 FROM proje
     FROM projects LEFT JOIN policies USING(repo)
     WHERE ?1 IS NULL OR repo IN (SELECT value FROM json_each(?1)) ORDER BY repo";
 const PROBLEMS: &str = "SELECT p.*,(SELECT kind FROM assignments WHERE run=r.id) AS assignment,
-    (SELECT json_remove(snapshot,'$.title','$.body','$.author','$.labels','$.defaultTarget') FROM request_sources WHERE repo=p.repo AND request=coalesce(-r.number,
+    (SELECT json_remove(snapshot,'$.title','$.body','$.author','$.labels','$.comments','$.components','$.defaultTarget') FROM request_sources WHERE repo=p.repo AND request=coalesce(-r.number,
         CASE WHEN p.code GLOB 'trigger-start-*' THEN CAST(substr(p.code,15) AS INTEGER) END)) AS source,
     r.number,r.title,EXISTS(SELECT 1 FROM resumable_runs WHERE run=r.id) AS resumable,i.label,i.step,i.workflow AS version,
     i.type AS stepType,i.push,
@@ -426,7 +426,7 @@ const PROBLEMS: &str = "SELECT p.*,(SELECT kind FROM assignments WHERE run=r.id)
     ORDER BY p.standing DESC,p.since DESC,p.code";
 const RUNS: &str = "SELECT id,repo,number,title,sha,state,result,created,updated,
     CASE WHEN ?1 IS NULL AND number<0 THEN EXISTS(SELECT 1 FROM restartable_issues WHERE request=-runs.number) END AS canRestart,
-    (SELECT json_remove(snapshot,'$.title','$.body','$.author','$.labels','$.defaultTarget') FROM request_sources WHERE request=-runs.number) AS source,
+    (SELECT json_remove(snapshot,'$.title','$.body','$.author','$.labels','$.comments','$.components','$.defaultTarget') FROM request_sources WHERE request=-runs.number) AS source,
     (SELECT data FROM step_outputs WHERE run=id AND ?1 IS NULL) AS data,
     (SELECT report FROM repairs WHERE run=id AND solved) AS repair,
     ?1 IS NULL AND state IN ('Preparing','Reviewing') AND EXISTS(SELECT 1 FROM agent_activity WHERE run=runs.id AND kind='repair' AND finished IS NULL) OR ?1 IS NULL AND EXISTS(SELECT 1 FROM outside_work WHERE run=runs.id AND state='running') AS repairing,

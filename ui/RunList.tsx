@@ -12,6 +12,7 @@ import {
   outcome,
   subject,
   type ChainRun,
+  issueOf,
 } from "./RunChain";
 import { requestEntry } from "./RequestLane";
 import { PageLink } from "./PageLink";
@@ -274,7 +275,7 @@ export function RunList({
         (latestSource.every
           ? scheduleText(latestSource)
           : work.runs[0].title)) ||
-      (run?.source?.kind === "issue" && run.title) ||
+      (issueOf(run?.source) && run!.title) ||
       (request && plain(request.title, known)) ||
       [...work.runs].reverse().find((r) => r.title)?.title;
     const place = (
@@ -453,7 +454,7 @@ export function RunList({
     // Two answers can wait in parallel branches. One line cannot show both.
     const both = row.waits && row.runs.filter(needsAnswer).length > 1;
     const expanded = several && shown.has(row.key) !== both;
-    const issue = run?.source?.kind === "issue" ? run.source : null;
+    const issue = issueOf(run?.source);
     const style = "row runRow" + (run && current === run.id ? " active" : "");
     const link = {
       href: run ? runHash(run.id) : requestHash(request!.id),
@@ -478,7 +479,7 @@ export function RunList({
           {issue ? (
             <>
               <a target="_blank" rel="noreferrer" href={issue.url}>
-                Issue #{issue.number}
+                {subject(run!.number, issue)}
               </a>{" "}
               · {run?.repo}
             </>

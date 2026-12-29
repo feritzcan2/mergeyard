@@ -15,13 +15,15 @@ export function assistantData(payload) {
   return JSON.parse(block.content.slice(prefix.length));
 }
 
-export async function assistantServer(t, github, fallback, env = {}) {
+/** `early` can answer a request of another service. */
+export async function assistantServer(t, github, fallback, env = {}, early) {
   const requests = [],
     other = [],
     // The open pull requests that the scan of automation finds.
     pulls = [];
   const responses = new Map();
   const provider = createServer(async (req, res) => {
+    if (early?.(req, res)) return;
     if (req.url !== "/v1/messages") {
       // Where the agent's copy of the code starts.
       const start = /^\/repos\/[^/]+\/[^/]+(\/git\/ref\/heads\/main)?$/;

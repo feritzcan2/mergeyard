@@ -19,13 +19,14 @@ WHERE r.state IN ('Blocked','Interrupted') AND p.enabled AND p.version=a.version
 
 -- Keep the snapshot of retired requests.
 -- Only work that actually started owns its occurrence permanently.
-CREATE TRIGGER IF NOT EXISTS release_occurrence AFTER UPDATE OF state ON request_work
+DROP TRIGGER IF EXISTS release_occurrence;
+CREATE TRIGGER release_occurrence AFTER UPDATE OF state ON request_work
 WHEN NEW.state='Ended' AND NOT EXISTS(SELECT 1 FROM runs WHERE number<0 AND number=-NEW.request) BEGIN
   UPDATE trigger_watch SET baseline=(
     SELECT json_group_array(value) FROM json_each(baseline)
     WHERE value<>(SELECT CAST(occurrence AS INTEGER) FROM request_sources WHERE request=NEW.request))
   WHERE baseline IS NOT NULL AND (repo,id) IN
-    (SELECT repo,trigger_id FROM request_sources WHERE request=NEW.request AND kind='issue');
+    (SELECT repo,trigger_id FROM request_sources WHERE request=NEW.request AND kind IN ('issue','jira'));
   UPDATE request_sources SET occurrence='retired:'||NEW.request WHERE request=NEW.request;
 END;
 
@@ -37,7 +38,7 @@ SELECT s.request,s.repo,w.config,r.id AS run,r.state,r.updated FROM request_sour
 JOIN request_work q USING(request) JOIN policies p USING(repo)
 JOIN trigger_watch w ON w.repo=s.repo AND w.id=s.trigger_id
 JOIN runs r ON r.id=(SELECT max(id) FROM runs WHERE repo=s.repo AND number=-s.request)
-WHERE s.kind='issue' AND w.due IS NULL AND p.enabled AND q.state IN ('Started','Ended','Blocked','Skipped')
+WHERE s.kind IN ('issue','jira') AND w.due IS NULL AND p.enabled AND q.state IN ('Started','Ended','Blocked','Skipped')
   AND NOT EXISTS(SELECT 1 FROM runs WHERE repo=s.repo AND number=-s.request AND state NOT IN ('Superseded','Cancelled','Done','Skipped'))
   AND NOT EXISTS(SELECT 1 FROM published WHERE repo=s.repo AND number=-s.request AND (tip IS NOT NULL OR remote IS NOT NULL OR open));
 

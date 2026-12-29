@@ -283,6 +283,11 @@ async fn subject(
             about["body"] = json!(cut(body, 8000));
             about["descriptionFile"] = json!("issue.txt");
         }
+        if let Some(talk) = about["comments"].as_str().filter(|s| s.len() > 8000) {
+            files.0.push(("comments.txt".into(), talk.into()));
+            about["comments"] = json!(cut(talk, 8000));
+            about["commentsFile"] = json!("comments.txt");
+        }
         // People change their mind in a thread. The definition is what counts,
         // so the prompt does not repeat the way to it.
         if let Some(thread) = subject["thread"].as_str() {

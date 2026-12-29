@@ -274,7 +274,7 @@ pub(crate) fn shown(db: &Connection, project: &Value) -> rusqlite::Result<Option
     }
     Ok(Some(json!(Flow::only_requests()).to_string()))
 }
-pub(super) fn latest(db: &Connection, repo: &str) -> rusqlite::Result<Option<(i64, Flow)>> {
+pub(crate) fn latest(db: &Connection, repo: &str) -> rusqlite::Result<Option<(i64, Flow)>> {
     db.query_row(
         "SELECT version,body FROM workflows WHERE repo=? ORDER BY version DESC LIMIT 1",
         [repo],
@@ -710,6 +710,7 @@ fn begin(
         "INSERT INTO starts(run,branch,sha) VALUES(?,?,?)",
         params![run, branch, sha],
     )?;
+    integrations::started(tx, id, run, repo)?;
     bind(tx, run, version, None, step, &flow)
 }
 
@@ -733,9 +734,16 @@ async fn start(db: &Store, id: i64, repo: &str, yes: bool) -> rusqlite::Result<(
                     let issue = source["number"]
                         .as_i64()
                         .map(|n| format!(" for issue #{n}"))
+                        .or_else(|| Some(format!(" for {}", source["key"].as_str()?)))
                         .unwrap_or_default();
                     let why = format!("Could not start {trigger}{issue}. {detail}");
                     tx.execute("INSERT INTO problems(repo,code,detail) VALUES(?,?,?) ON CONFLICT(repo,code) DO UPDATE SET hits=hits+1,detail=excluded.detail",params![repo,format!("trigger-start-{id}"),why])?;
+                    integrations::say(
+                        &tx,
+                        id,
+                        "blocked",
+                        "MergeYard could not start work on this issue. An administrator can see the reason in MergeYard.",
+                    )?;
                 }
                 return tx.commit();
             }
@@ -801,9 +809,13 @@ async fn start(db: &Store, id: i64, repo: &str, yes: bool) -> rusqlite::Result<(
             return settle("Blocked", Some(&detail));
         }
     };
-    if let (Some(t @ Trigger::Issue { .. }), Some(snapshot)) = (&plan.trigger, &data) {
+    let mut fresh = None;
+    if let (Some(t @ (Trigger::Issue { .. } | Trigger::Jira { .. })), Some(snapshot)) =
+        (&plan.trigger, &data)
+    {
         match triggers::current(repo, snapshot, t).await {
-            Ok(Some(_)) => (),
+            // The search leaves out the long texts of an issue in Jira.
+            Ok(Some(now)) => fresh = matches!(t, Trigger::Jira { .. }).then_some(now),
             Ok(None) => {
                 let restarted = db.read(|conn| {
                     conn.query_row(
@@ -822,7 +834,7 @@ async fn start(db: &Store, id: i64, repo: &str, yes: bool) -> rusqlite::Result<(
                 }
                 return settle("Ended", None);
             }
-            Err(why) => return settle("Blocked", Some(why)),
+            Err(why) => return settle("Blocked", Some(&why)),
         }
     }
     let created = || -> rusqlite::Result<Result<(), &'static str>> {
@@ -840,7 +852,20 @@ async fn start(db: &Store, id: i64, repo: &str, yes: bool) -> rusqlite::Result<(
         {
             return Ok(Ok(()));
         }
-        begin(&tx, id, repo, &plan, data.as_ref(), &source)?;
+        if let Some(now) = &fresh {
+            tx.execute(
+                "UPDATE request_sources SET snapshot=? WHERE request=?",
+                params![now.to_string(), id],
+            )?;
+        }
+        begin(
+            &tx,
+            id,
+            repo,
+            &plan,
+            fresh.as_ref().or(data.as_ref()),
+            &source,
+        )?;
         if source.2 {
             crate::publication::default_branch(&tx, repo, &source.0)?;
         }

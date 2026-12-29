@@ -12,6 +12,13 @@ export type RunSource =
       url: string;
     }
   | {
+      kind: "jira";
+      triggerId: string;
+      id: number;
+      key: string;
+      url: string;
+    }
+  | {
       kind: "branch";
       triggerId: string;
       branch: string;
@@ -46,17 +53,22 @@ export type RunLink = {
 export const subject = (number: number, source?: RunSource | null) =>
   source?.kind === "issue"
     ? "Issue #" + source.number
-    : source?.kind === "branch"
-      ? "New commits on " + source.branch
-      : source
-        ? (source.every ? scheduleText(source) + " · " : "Schedule · ") +
-          (source.time ??
-            new Date(source.due * 1000).toISOString().slice(11, 16) + " UTC")
-        : number < 0
-          ? "Slack request #" + -number
-          : number
-            ? "PR #" + number
-            : "";
+    : source?.kind === "jira"
+      ? source.key
+      : source?.kind === "branch"
+        ? "New commits on " + source.branch
+        : source
+          ? (source.every ? scheduleText(source) + " · " : "Schedule · ") +
+            (source.time ??
+              new Date(source.due * 1000).toISOString().slice(11, 16) + " UTC")
+          : number < 0
+            ? "Slack request #" + -number
+            : number
+              ? "PR #" + number
+              : "";
+/** The issue that started the work, on GitHub or in Jira. */
+export const issueOf = (source?: RunSource | null) =>
+  source?.kind === "issue" || source?.kind === "jira" ? source : null;
 export const live = ["Preparing", "Reviewing", "Sending"];
 const held = ["Trial ready", "Awaiting approval", "Waiting", "Uncertain"];
 const bad = ["Blocked", "Failed"];

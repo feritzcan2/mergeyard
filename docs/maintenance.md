@@ -40,11 +40,11 @@ Choose a new file outside the data folder. Existing files are never overwritten.
 
 ## What a backup holds
 
-| In the backup, as plain text                     | Not in the backup                                   |
-| ------------------------------------------------ | --------------------------------------------------- |
-| Project settings and prompts                     | GitHub and Slack credentials, variables of projects |
-| Run output and Slack history                     | Environment settings                                |
-| Assistant conversations, which a restore removes | The folders on connected computers and the programs |
+| In the backup, as plain text                     | Not in the backup                                         |
+| ------------------------------------------------ | --------------------------------------------------------- |
+| Project settings and prompts                     | GitHub, Slack and Jira credentials, variables of projects |
+| Run output and Slack history                     | Environment settings                                      |
+| Assistant conversations, which a restore removes | The folders on connected computers and the programs       |
 
 ## Restore
 
@@ -72,7 +72,7 @@ Before you use the restored server:
 
 1. Make sure that the original one has stopped. Otherwise both do the same work.
 2. Start the engine with `serve` and the same `MERGEYARD_HOME`. Then run it with `pair` in another terminal, with the same value, for a new sign-in code.
-3. Connect GitHub, Slack and the computers again.
+3. Connect GitHub, Slack, Jira and the computers again.
 4. Check on GitHub and in Slack what incomplete runs already did. The restore stops these runs.
 5. Start automation and the Slack channels again. Both are off after a restore, and automation begins with a fresh scan.
 

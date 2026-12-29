@@ -18,6 +18,7 @@ import {
   stateText,
   subject,
   type First,
+  issueOf,
 } from "./RunChain";
 import { Facts, OnGitHub, RunFrame, Started } from "./RunFrame";
 import { TrialReview } from "./TrialReview";
@@ -231,7 +232,7 @@ export function RunPage({
               : "Cancel"}
         </button>
       );
-    if (run.source?.kind === "issue" && run.canRestart)
+    if (issueOf(run.source) && run.canRestart)
       return (
         <button
           disabled={busy}
@@ -274,11 +275,18 @@ export function RunPage({
       {text}
     </OnGitHub>
   );
+  const inJira = (url: string) => (
+    <a href={url} target="_blank" rel="noreferrer">
+      {target}
+    </a>
+  );
   const facts: [string, ReactNode][] = [["Project", run.repo]];
   if (run.number > 0)
     facts.push(["Pull request", link("/pull/" + run.number, target)]);
   else if (run.source?.kind === "issue")
     facts.push(["Trigger", link("/issues/" + run.source.number, target)]);
+  else if (run.source?.kind === "jira")
+    facts.push(["Trigger", inJira(run.source.url)]);
   else if (run.source) facts.push(["Trigger", target]);
   else if (run.number)
     facts.push([
@@ -546,7 +554,9 @@ export function RunPage({
                 ? link("/pull/" + run.number, target)
                 : run.source?.kind === "issue"
                   ? link("/issues/" + run.source.number, target)
-                  : target}
+                  : run.source?.kind === "jira"
+                    ? inJira(run.source.url)
+                    : target}
               {run.title && run.title !== heading && " · " + run.title}
             </span>
             {brief && (brief.startedFrom || brief.branch) && (

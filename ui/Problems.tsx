@@ -4,7 +4,7 @@ import { ago } from "./Agents";
 import { suggests } from "./attention";
 import { PageLink } from "./PageLink";
 import { requestHash, runHash } from "./routes";
-import { subject } from "./RunChain";
+import { issueOf, subject } from "./RunChain";
 import { plain, RequestActions, slackNames, type Intake } from "./Requests";
 import type { Request } from "./RequestLane";
 import { Candidates, type Search } from "./Slack";
@@ -60,6 +60,7 @@ type Props = {
   runtime: (repo: string) => void;
   computers: () => void;
   slack: () => void;
+  jira: () => void;
   developers: () => void;
   health: () => void;
   /** What the Assistant is asked about, and the way to choose it. */
@@ -135,6 +136,7 @@ function Row({
   runtime,
   computers,
   slack,
+  jira,
   developers,
   health,
   chosen,
@@ -152,6 +154,8 @@ function Row({
   function heading() {
     if (p.code === "computer") return "Work waits for a computer";
     if (p.code === "slack-connection") return "Slack is not connected";
+    if (p.code === "jira") return "Jira issues cannot start work";
+    if (p.code === "jira-comments") return "MergeYard cannot comment in Jira";
     if (is("slack-history-"))
       return (
         "Slack messages may be missing in " +
@@ -219,6 +223,8 @@ function Row({
         </>
       );
     }
+    if (p.code === "jira" || p.code === "jira-comments")
+      return button("Open Jira settings", jira);
     if (is("slack-") && !p.request) return button("Open Slack", slack);
     if (p.request)
       return (
@@ -285,10 +291,10 @@ function Row({
     <article className={selected ? "chosen" : undefined}>
       <div>
         <h3>
-          {p.source?.kind === "issue" ? (
+          {issueOf(p.source) ? (
             <>
-              <a href={p.source.url} target="_blank" rel="noreferrer">
-                Issue #{p.source.number}
+              <a href={issueOf(p.source)!.url} target="_blank" rel="noreferrer">
+                {subject(p.number, p.source)}
               </a>
               {page && (
                 <>

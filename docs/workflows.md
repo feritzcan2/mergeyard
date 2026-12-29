@@ -14,7 +14,7 @@ A project is one Git repository: on GitHub, or on [any other Git server](#reposi
 - [Developers](#developers)
 - [Delete a project](#delete-a-project)
 
-More pages: [what starts a workflow and what each step does](steps.md), [Slack](slack.md), [when something goes wrong](troubleshooting.md).
+More pages: [what starts a workflow and what each step does](steps.md), [Slack](slack.md), [Jira](jira.md), [when something goes wrong](troubleshooting.md).
 
 ## Set up a project
 
@@ -53,7 +53,7 @@ Coding steps get the same sign-in, so that the agent can push. This also holds i
 
 MergeYard sees only branches and commits of such a project:
 
-- Work starts from new commits on a branch that you name, from a [schedule](steps.md), with **Run now**, or from a [Slack request](slack.md), not from pull requests, merge requests or issues.
+- Work starts from new commits on a branch that you name, from a [schedule](steps.md), with **Run now**, from a [Slack request](slack.md) or a [Jira issue](jira.md), not from pull requests, merge requests or issues of the Git server.
 - A coding step pushes a new branch, and you open the merge request yourself. Reviews stay in MergeYard.
 - MergeYard looks for new commits about once a minute while the computer is online. Commits that arrive during earlier work start together afterwards. Merging a branch that an agent pushed also counts as new commits. Work that starts while the computer is offline waits for it.
 - The project stays with the computer that you chose, because its sign-in is meant for that one. If you remove that computer, choose another one in **Runtime**.

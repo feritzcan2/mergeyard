@@ -8,11 +8,12 @@
 //! and change becomes a variant of its `Read` and its `Operation`.
 use crate::{
     changes::{Problem, Result},
+    jira,
     review::{Issue, STORAGE},
     slack::{self, brief},
     store::{Job, Store},
     workflow::{
-        Flow, Step, StepKind,
+        Flow, Step, StepKind, progress,
         triggers::{self, Trigger},
     },
 };
@@ -20,14 +21,15 @@ use axum::http::StatusCode;
 use reqwest::Client;
 use rusqlite::{Connection, Transaction, params};
 use serde::{Deserialize, Serialize};
-use serde_json::Value;
+use serde_json::{Value, json};
 
 #[derive(Clone, Copy, PartialEq, Eq)]
 pub(crate) enum Integration {
     Slack,
+    Jira,
 }
 impl Integration {
-    pub(crate) const ALL: [Self; 1] = [Self::Slack];
+    pub(crate) const ALL: [Self; 2] = [Self::Slack, Self::Jira];
 
     pub(crate) fn connected() -> Vec<Self> {
         Self::ALL.into_iter().filter(|i| i.on()).collect()
@@ -37,23 +39,27 @@ impl Integration {
     pub(crate) fn on(self) -> bool {
         match self {
             Self::Slack => slack::tokens().is_some(),
+            Self::Jira => jira::account().is_some(),
         }
     }
     fn name(self) -> &'static str {
         match self {
             Self::Slack => "Slack",
+            Self::Jira => "Jira",
         }
     }
     /// Names its data for Assistant, its trigger, its requests and its recipients.
     pub(crate) fn id(self) -> &'static str {
         match self {
             Self::Slack => "slack",
+            Self::Jira => "jira",
         }
     }
     /// What Assistant has to know to use it.
     fn guide(self) -> &'static str {
         match self {
             Self::Slack => include_str!("slack/assistant.txt"),
+            Self::Jira => include_str!("jira/assistant.txt"),
         }
     }
     /// How Assistant removes the steps that `guide` would explain.
@@ -62,28 +68,41 @@ impl Integration {
             Self::Slack => {
                 r#"removeStep removes a notify step. removeTrigger with the ID of the Slack trigger removes what follows the approval of a Slack request."#
             }
+            Self::Jira => {
+                r#"removeTrigger with the ID of the Jira trigger removes it, together with the steps that nothing else starts."#
+            }
         }
     }
     /// The views that it adds to the tool read.
     pub(crate) fn views(self) -> &'static [&'static str] {
         match self {
             Self::Slack => &["slack", "requests", "request"],
+            Self::Jira => &["jira"],
         }
     }
     /// What Assistant knows about it in a project before it reads anything.
     pub(crate) fn data(self, tx: &Transaction<'_>, repo: &str) -> rusqlite::Result<Value> {
         match self {
             Self::Slack => brief::channels(tx, repo, false),
+            Self::Jira => Ok(json!({"site":jira::account().map(|a| a.site)})),
         }
     }
     /// Its data and its trigger use this name, and so do requests and recipients.
     pub(crate) fn named(id: &str) -> Option<Self> {
         Self::ALL.into_iter().find(|i| i.id() == id)
     }
+    /// Whether people settle a request there before its work starts.
+    pub(crate) fn converses(self) -> bool {
+        match self {
+            Self::Slack => true,
+            Self::Jira => false,
+        }
+    }
     /// Without a review on GitHub, a report goes to the people of the request.
     pub(crate) fn publish(self, tx: &Transaction<'_>, job: &Job) -> rusqlite::Result<()> {
         match self {
             Self::Slack => slack::progress::publish(tx, job),
+            Self::Jira => Ok(()),
         }
     }
     /// The one that a step cannot work without. A message without a recipient
@@ -213,15 +232,28 @@ pub(crate) async fn deliver(
     let recipient = step.recipient.as_ref().map(|Recipient::Slack(r)| r);
     slack::notify::deliver(client, db, job, pr, &step.instructions, recipient).await
 }
-/// Tells the people of a request something in their conversation, if it has one.
+/// The work on a request begins with this run.
+pub(crate) fn started(
+    tx: &Transaction<'_>,
+    request: i64,
+    run: i64,
+    repo: &str,
+) -> rusqlite::Result<()> {
+    match triggers::origin(tx, request)? {
+        Some(Integration::Jira) => jira::comments::started(tx, request, run, repo),
+        // The thread shows it under the approval.
+        Some(Integration::Slack) | None => Ok(()),
+    }
+}
+/// Tells the people of a request something where they asked for it.
 pub(crate) fn say(
     tx: &Transaction<'_>,
     request: i64,
     kind: &str,
     body: &str,
 ) -> rusqlite::Result<()> {
-    match triggers::conversation(tx, request)? {
-        Some(Integration::Slack) => slack::progress::add(tx, request, None, kind, body),
+    match triggers::origin(tx, request)? {
+        Some(from) => progress::add(tx, from, request, None, kind, body),
         None => Ok(()),
     }
 }

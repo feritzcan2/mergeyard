@@ -71,6 +71,7 @@ import {
   type Helper,
   type Search,
 } from "./Slack";
+import { JiraSettings } from "./Jira";
 import { marks, requestLane, requestText, stage } from "./RequestLane";
 import {
   pages as names,
@@ -292,6 +293,7 @@ const paths = [
   "M3 4h18v12H3zM8 20h8M12 16v4",
   "M16 7a4 4 0 1 1-8 0 4 4 0 1 1 8 0M4 21v-2a4 4 0 0 1 4-4h8a4 4 0 0 1 4 4v2",
   "m12 3 8 4.5v9L12 21l-8-4.5v-9zM4 7.5l8 4.5 8-4.5M12 12v9",
+  "M5 4h14v16H5zM9 9l1.5 1.5L13 8M9 15l1.5 1.5L13 14M15.5 10h1M15.5 16h1",
 ];
 function Icon({ n }: { n: number }) {
   return (
@@ -1464,6 +1466,7 @@ function Workspace({
                 runtime={(repo) => go(12, repo)}
                 computers={() => go(10)}
                 slack={() => go(9)}
+                jira={() => go(13)}
                 developers={() => go(11)}
                 health={() => go(8)}
                 chosen={focus?.repo === assistantRepo ? picked : undefined}
@@ -1668,6 +1671,16 @@ function Workspace({
             projects={projects}
             busy={busy}
             send={send}
+            refresh={refresh}
+            signedOut={signOut}
+          />
+        )}
+        {page === 13 && admin && (
+          <JiraSettings
+            connections={snapshot.connections ?? []}
+            checks={snapshot.connectionChecks ?? {}}
+            projects={projects}
+            open={(repo) => go(4, repo)}
             refresh={refresh}
             signedOut={signOut}
           />

@@ -13,7 +13,7 @@ use crate::{
 };
 use axum::{Extension, Json, extract::State, http::StatusCode};
 use futures_util::{StreamExt, stream};
-use reqwest::Client;
+use reqwest::{Client, header::HeaderMap};
 use serde::Deserialize;
 use serde_json::{Value, json};
 use std::{
@@ -122,11 +122,7 @@ struct Look<'a> {
     repo: &'a str,
 }
 impl Look<'_> {
-    async fn get(
-        &self,
-        token: Option<&str>,
-        part: &str,
-    ) -> check::Probe<(u16, Option<String>, Value)> {
+    async fn get(&self, token: Option<&str>, part: &str) -> check::Probe<(u16, HeaderMap, Value)> {
         let url = format!(
             "{}/repos/{}{part}",
             endpoint("https://api.github.com"),
@@ -153,18 +149,20 @@ impl Look<'_> {
             return reads;
         };
         match self.get(Some(write), "").await {
-            Ok((200, scopes, repo)) if repo["permissions"]["push"] == true => match scopes {
-                // Only classic tokens have scopes.
-                Some(scopes) => {
-                    let has = |name: &str| scopes.split(',').any(|s| s.trim() == name);
-                    if has("repo") || has("public_repo") && repo["private"] == false {
-                        Access::Ready
-                    } else {
-                        Access::Refused
+            Ok((200, headers, repo)) if repo["permissions"]["push"] == true => {
+                match check::scopes(&headers) {
+                    // Only classic tokens have scopes.
+                    Some(scopes) => {
+                        let has = |name: &str| scopes.split(',').any(|s| s.trim() == name);
+                        if has("repo") || has("public_repo") && repo["private"] == false {
+                            Access::Ready
+                        } else {
+                            Access::Refused
+                        }
                     }
+                    None => Access::Unconfirmed,
                 }
-                None => Access::Unconfirmed,
-            },
+            }
             Err(Fail::Unavailable(_)) => Access::Unknown,
             _ => Access::Refused,
         }

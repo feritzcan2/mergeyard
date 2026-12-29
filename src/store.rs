@@ -203,6 +203,7 @@ impl Store {
         db.execute_batch(crate::computers::ways::TABLES)?;
         db.execute_batch(crate::feeds::TABLES)?;
         db.execute_batch(crate::workflow::triggers::TABLES)?;
+        db.execute_batch(crate::jira::watch::TABLES)?;
         db.execute_batch(crate::published::TABLES)?;
         db.execute_batch(crate::agents::TABLES)?;
         db.execute_batch(crate::projects::TABLES)?;

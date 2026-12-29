@@ -14,7 +14,7 @@ UPDATE policies SET enabled=0, seeded=0, version=version+1;
 -- Re-enabling a policy recreates the window at that moment.
 DELETE FROM merge_watch;
 DELETE FROM trigger_watch;
-DELETE FROM problems WHERE code='issues' OR code GLOB 'trigger-start-*' OR code GLOB 'schedule-*';
+DELETE FROM problems WHERE code IN ('issues','jira','jira-comments') OR code GLOB 'trigger-start-*' OR code GLOB 'schedule-*';
 UPDATE slack_links SET enabled=0, oldest=unixepoch();
 DELETE FROM responders;
 DELETE FROM slack_status;

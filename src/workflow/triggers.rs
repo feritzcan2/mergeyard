@@ -6,11 +6,11 @@ mod issues;
 mod schedule;
 
 use super::Flow;
-use crate::{changes::Problem, integrations::Integration, store::Store};
+use crate::{changes::Problem, integrations::Integration, jira::watch, store::Store};
 use rusqlite::{Connection, OptionalExtension, Result, Transaction, params};
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
-use std::collections::HashSet;
+use std::collections::{BTreeSet, HashSet};
 
 pub(crate) use branches::work as branches;
 pub(crate) use issues::poll;
@@ -53,6 +53,15 @@ pub(crate) enum Trigger {
     },
     /// A mention in a linked channel. The entry is the define step.
     Slack { id: String, entry: String },
+    /// A label on an open issue in one project of Jira.
+    Jira {
+        id: String,
+        entry: String,
+        project: String,
+        label: String,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        component: Option<String>,
+    },
 }
 
 pub(crate) fn interval_words(minutes: u16) -> String {
@@ -73,7 +82,8 @@ impl Trigger {
             Self::Schedule { id, .. }
             | Self::Issue { id, .. }
             | Self::Branch { id, .. }
-            | Self::Slack { id, .. } => id,
+            | Self::Slack { id, .. }
+            | Self::Jira { id, .. } => id,
         }
     }
     pub(crate) fn entry(&self) -> &str {
@@ -81,7 +91,8 @@ impl Trigger {
             Self::Schedule { entry, .. }
             | Self::Issue { entry, .. }
             | Self::Branch { entry, .. }
-            | Self::Slack { entry, .. } => entry,
+            | Self::Slack { entry, .. }
+            | Self::Jira { entry, .. } => entry,
         }
     }
     pub(crate) fn set_entry(&mut self, step: String) {
@@ -89,20 +100,22 @@ impl Trigger {
             Self::Issue { entry, .. }
             | Self::Schedule { entry, .. }
             | Self::Branch { entry, .. }
-            | Self::Slack { entry, .. } => *entry = step,
+            | Self::Slack { entry, .. }
+            | Self::Jira { entry, .. } => *entry = step,
         }
     }
-    /// The integration whose requests it starts with.
+    /// The integration that its work comes from.
     pub(crate) fn integration(&self) -> Option<Integration> {
         match self {
             Self::Slack { .. } => Some(Integration::Slack),
+            Self::Jira { .. } => Some(Integration::Jira),
             Self::Schedule { .. } | Self::Issue { .. } | Self::Branch { .. } => None,
         }
     }
-    /// Whether MergeYard itself looks for its work. An integration hears about
-    /// its requests.
+    /// Whether MergeYard itself looks for its work. Slack tells it about
+    /// requests.
     pub(crate) fn watched(&self) -> bool {
-        self.integration().is_none()
+        !matches!(self, Self::Slack { .. })
     }
 
     pub(crate) fn same_watch(&self, other: &Self) -> bool {
@@ -111,6 +124,7 @@ impl Trigger {
                 a.to_lowercase() == b.to_lowercase()
             }
             (Self::Branch { branch: a, .. }, Self::Branch { branch: b, .. }) => a == b,
+            (Self::Jira { .. }, Self::Jira { .. }) => self.jira() == other.jira(),
             (Self::Schedule { .. }, Self::Schedule { .. }) => {
                 schedule::timing(self) == schedule::timing(other)
             }
@@ -118,6 +132,22 @@ impl Trigger {
         }
     }
 
+    /// What a Jira trigger looks for. Jira does not tell cases apart.
+    fn jira(&self) -> Option<(&str, String, Option<String>)> {
+        match self {
+            Self::Jira {
+                project,
+                label,
+                component,
+                ..
+            } => Some((
+                project,
+                label.to_lowercase(),
+                component.as_ref().map(|c| c.to_lowercase()),
+            )),
+            _ => None,
+        }
+    }
     /// The one that a branch trigger watches.
     fn branch(&self) -> Option<&str> {
         match self {
@@ -131,8 +161,19 @@ impl Trigger {
             Self::Issue { .. } => "issue",
             Self::Branch { .. } => "branch",
             Self::Slack { .. } => "slack",
+            Self::Jira { .. } => "jira",
         }
     }
+}
+
+/// Why MergeYard cannot look for the work of these triggers.
+fn problem(db: &Connection, repo: &str, code: &str) -> Result<Option<String>> {
+    db.query_row(
+        "SELECT detail FROM problems WHERE repo=? AND code=?",
+        [repo, code],
+        |r| r.get(0),
+    )
+    .optional()
 }
 
 /// Keep changing dates and access separate from the editable graph.
@@ -148,20 +189,18 @@ pub(crate) fn info(db: &Connection, repo: &str, triggers: &[Trigger]) -> Result<
             Trigger::Branch { branch, .. } => list.push(json!({
                 "id":id,
                 "description":format!("When {branch} gets new commits"),
-                "problem":db.query_row(
-                    "SELECT detail FROM problems WHERE repo=? AND code='branches'",
-                    [repo],
-                    |r| r.get::<_, String>(0),
-                ).optional()?,
+                "problem":problem(db, repo, "branches")?,
+            })),
+            Trigger::Jira { project, label, component, .. } => list.push(json!({
+                "id":id,
+                "description":format!(
+                    "When an open Jira issue in {project}{} gets the label {label}. Issues that already have it do not start.",
+                    component.as_ref().map_or(String::new(), |c| format!(" with the component {c}")),
+                ),
+                "problem":problem(db, repo, "jira")?,
             })),
             Trigger::Issue { label, .. } => {
-                let reason = db
-                    .query_row(
-                        "SELECT detail FROM problems WHERE repo=? AND code='issues'",
-                        [repo],
-                        |r| r.get::<_, String>(0),
-                    )
-                    .optional()?;
+                let reason = problem(db, repo, "issues")?;
                 list.push(json!({
                     "id":id,
                     "description":format!("When an issue gets the label {label}. Issues that already have it do not start."),
@@ -244,13 +283,14 @@ impl Flow {
     pub(super) fn validate_triggers(&self) -> std::result::Result<(), Problem> {
         if self.triggers.iter().filter(|t| t.watched()).count() > 8 {
             return Err(Problem::invalid(
-                "Use at most eight schedules, issue triggers and branch triggers in total.",
+                "Use at most eight schedules, issue triggers, branch triggers and Jira triggers in total.",
             ));
         }
         let mut ids = HashSet::new();
         let mut labels = HashSet::new();
         let mut times = HashSet::new();
         let mut branches = HashSet::new();
+        let mut jira = HashSet::new();
         for t in &self.triggers {
             if !super::valid_id(t.id()) || !ids.insert(t.id()) {
                 return Err(Problem::invalid("Give each trigger a unique ID."));
@@ -293,6 +333,34 @@ impl Flow {
                         return Err(Problem::invalid(format!(
                             "Work that new commits on “{branch}” start is about that branch. Remove the other start of its coding steps."
                         )));
+                    }
+                }
+                Trigger::Jira {
+                    project,
+                    label,
+                    component,
+                    ..
+                } => {
+                    if !watch::valid_project(project) {
+                        return Err(Problem::invalid(
+                            "Choose a Jira project by its key, such as APP.",
+                        ));
+                    }
+                    if !watch::valid_label(label) {
+                        return Err(Problem::invalid(
+                            "Choose one Jira label. Jira allows no spaces in it.",
+                        ));
+                    }
+                    if component
+                        .as_ref()
+                        .is_some_and(|c| !watch::valid_component(c))
+                    {
+                        return Err(Problem::invalid("Choose a component of the Jira project."));
+                    }
+                    if !jira.insert(t.jira()) {
+                        return Err(Problem::invalid(
+                            "Two Jira triggers look for the same issues. Remove one of them.",
+                        ));
                     }
                 }
                 Trigger::Schedule { .. } => {
@@ -380,6 +448,9 @@ pub(super) fn sync(tx: &Transaction<'_>, repo: &str, triggers: &[Trigger]) -> Re
             [repo],
         )?;
     }
+    if !triggers.iter().any(|t| matches!(t, Trigger::Jira { .. })) {
+        tx.execute("DELETE FROM problems WHERE repo=? AND code='jira'", [repo])?;
+    }
     let now = jiff::Timestamp::now().as_second();
     for t in triggers {
         if old
@@ -390,7 +461,10 @@ pub(super) fn sync(tx: &Transaction<'_>, repo: &str, triggers: &[Trigger]) -> Re
         }
         let due = match t {
             Trigger::Schedule { .. } => Some(schedule::slots(t, now)?.1),
-            Trigger::Issue { .. } | Trigger::Branch { .. } | Trigger::Slack { .. } => None,
+            Trigger::Issue { .. }
+            | Trigger::Branch { .. }
+            | Trigger::Slack { .. }
+            | Trigger::Jira { .. } => None,
         };
         tx.execute(
             "INSERT OR IGNORE INTO trigger_watch(repo,id,config,due) VALUES(?,?,?,?)",
@@ -483,15 +557,56 @@ fn enqueue(
     Ok(Some(id))
 }
 
-/// The integration in which people talk about a request. A schedule or an
-/// issue has no such conversation.
-pub(crate) fn conversation(db: &Connection, id: i64) -> Result<Option<Integration>> {
+/// Queues what matches a trigger now and did not match before. The first scan
+/// only remembers it. An item that several triggers match belongs to the first.
+pub(crate) fn observe(
+    tx: &Transaction<'_>,
+    repo: &str,
+    found: &[(&Trigger, Vec<(i64, Value)>)],
+) -> Result<()> {
+    let mut claimed = BTreeSet::new();
+    for (t, matches) in found {
+        let previous: Option<String> = tx.query_row(
+            "SELECT baseline FROM trigger_watch WHERE repo=? AND id=?",
+            params![repo, t.id()],
+            |r| r.get(0),
+        )?;
+        let seen: BTreeSet<i64> = previous
+            .as_deref()
+            .map(serde_json::from_str)
+            .transpose()
+            .map_err(|_| rusqlite::Error::InvalidQuery)?
+            .unwrap_or_default();
+        let mut current = BTreeSet::new();
+        for (id, snapshot) in matches {
+            current.insert(*id);
+            if claimed.insert(*id) && previous.is_some() && !seen.contains(id) {
+                enqueue(tx, repo, t, &id.to_string(), snapshot)?;
+            }
+        }
+        if previous.is_none() || current != seen {
+            tx.execute(
+                "UPDATE trigger_watch SET baseline=? WHERE repo=? AND id=?",
+                params![json!(current).to_string(), repo, t.id()],
+            )?;
+        }
+    }
+    Ok(())
+}
+
+/// The integration that a request came from.
+pub(crate) fn origin(db: &Connection, id: i64) -> Result<Option<Integration>> {
     Ok(db
         .query_row("SELECT source FROM requests WHERE id=?", [id], |r| {
             r.get::<_, String>(0)
         })
         .optional()?
         .and_then(|source| Integration::named(&source)))
+}
+/// The integration in which people talk about a request before its work
+/// starts. A schedule or an issue has no such conversation.
+pub(crate) fn conversation(db: &Connection, id: i64) -> Result<Option<Integration>> {
+    Ok(origin(db, id)?.filter(|i| i.converses()))
 }
 
 pub(crate) fn source(db: &Connection, id: i64) -> Result<Option<Value>> {
@@ -505,7 +620,17 @@ pub(crate) fn source(db: &Connection, id: i64) -> Result<Option<Value>> {
     .optional()
 }
 
-pub(super) use issues::current;
+/// The issue behind a start as it stands now. None if it no longer matches.
+pub(super) async fn current(
+    repo: &str,
+    snapshot: &Value,
+    t: &Trigger,
+) -> std::result::Result<Option<Value>, String> {
+    match t {
+        Trigger::Jira { .. } => watch::current(snapshot, t).await,
+        _ => issues::current(repo, snapshot, t).await.map_err(Into::into),
+    }
+}
 
 /// The original work can have finished days ago. A later schedule still
 /// waits for its PR, even if somebody has marked the draft ready for review.
@@ -584,7 +709,7 @@ pub(crate) async fn retry(
             .ok_or_else(|| error("This issue has changed."))?;
         let fresh = current(&repo, &data, &t)
             .await
-            .map_err(error)?
+            .map_err(|why| error(&why))?
             .ok_or_else(|| error("The issue is closed or no longer has the trigger label."))?;
         Some((config, run, fresh))
     } else {

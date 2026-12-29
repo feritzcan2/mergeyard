@@ -1,3 +1,4 @@
+import { jiraText } from "./Jira";
 import { scheduleText } from "./schedules";
 import {
   Fragment,
@@ -21,6 +22,7 @@ import {
   subject,
   type RunLink,
   finding,
+  issueOf,
 } from "./RunChain";
 import {
   answers,
@@ -357,12 +359,11 @@ function Activity({
               return (
                 <Fragment key={r.id}>
                   {i > 0 && ", "}
-                  {r.source?.kind === "issue" || (r.repo && r.number > 0) ? (
+                  {issueOf(r.source) || (r.repo && r.number > 0) ? (
                     <a
                       href={
-                        r.source?.kind === "issue"
-                          ? r.source.url
-                          : "https://github.com/" + r.repo + "/pull/" + r.number
+                        issueOf(r.source)?.url ??
+                        "https://github.com/" + r.repo + "/pull/" + r.number
                       }
                       target="_blank"
                       rel="noreferrer"
@@ -634,9 +635,14 @@ export function WorkflowMap({
     const label = source
       ? source.on === "issue"
         ? "When an issue gets the label " + source.label
-        : source.on === "branch"
-          ? "When " + source.branch + " gets new commits"
-          : (info?.description ?? scheduleText(source))
+        : source.on === "jira"
+          ? "When a Jira issue in " +
+            source.project +
+            " gets the label " +
+            source.label
+          : source.on === "branch"
+            ? "When " + source.branch + " gets new commits"
+            : (info?.description ?? scheduleText(source))
       : subflow
         ? "Subflow map · " + subflow
         : slack
@@ -927,7 +933,7 @@ export function WorkflowMap({
       ? (channels?.requests ?? 0)
       : new Set(rows.map((r) => r.number)).size;
     const unit = source
-      ? source.on === "issue"
+      ? source.on === "issue" || source.on === "jira"
         ? "issue"
         : "run"
       : slack
@@ -965,7 +971,7 @@ export function WorkflowMap({
                   <Icon
                     name={
                       source
-                        ? source.on === "issue"
+                        ? source.on === "issue" || source.on === "jira"
                           ? "issue"
                           : source.on === "branch"
                             ? "merge"
@@ -980,6 +986,8 @@ export function WorkflowMap({
                   {source ? (
                     source.on === "issue" ? (
                       "GitHub issue"
+                    ) : source.on === "jira" ? (
+                      "Jira issue"
                     ) : source.on === "branch" ? (
                       "New commits"
                     ) : (
@@ -997,9 +1005,11 @@ export function WorkflowMap({
                   <p>
                     {source.on === "issue"
                       ? source.label
-                      : source.on === "branch"
-                        ? "on " + source.branch
-                        : scheduleText(source)}
+                      : source.on === "jira"
+                        ? jiraText(source)
+                        : source.on === "branch"
+                          ? "on " + source.branch
+                          : scheduleText(source)}
                   </p>
                 ) : slack ? (
                   (channels?.notes ?? <p>App mentioned in a channel</p>)

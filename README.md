@@ -132,6 +132,7 @@ One server coordinates, and more computers can do the work. They can run differe
 - [Projects and workflows](docs/workflows.md): Assistant, automation, approvals and agents
 - [Starts and steps](docs/steps.md): schedules, issues, code, reviews and tests
 - [Slack](docs/slack.md): messages and requests
+- [Jira](docs/jira.md): work from labeled issues
 - [Connect a computer](docs/computers.md): what jobs can reach, and how they use Git and GitHub
 - [Run jobs in containers](docs/containers.md): keep jobs apart from the computer
 - [When something goes wrong](docs/troubleshooting.md)

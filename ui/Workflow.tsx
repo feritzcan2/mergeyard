@@ -117,6 +117,8 @@ export type Trigger = { id: string; entry: string } & (
   | { on: "issue"; label: string }
   /** New commits, in a project with only a Git address. */
   | { on: "branch"; branch: string }
+  /** A label on an open issue in one project of Jira. */
+  | { on: "jira"; project: string; label: string; component?: string }
   /** A mention in a linked channel. The entry is the define step. */
   | { on: "slack" }
 );
@@ -291,7 +293,7 @@ export function worksOnText(graph: Graph, step: Step, main?: string | null) {
   add("For a Slack request", requestEntry(graph), { slack: true });
   for (const source of watched(graph))
     add(
-      source.on === "issue"
+      source.on === "issue" || source.on === "jira"
         ? "For issues"
         : source.on === "branch"
           ? "For new commits"

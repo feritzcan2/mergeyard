@@ -4,6 +4,7 @@ use crate::{
     integrations::Integration,
     review::{GITHUB, Issue, STORAGE, read},
     store::Job,
+    workflow::progress,
 };
 use reqwest::Client;
 
@@ -251,6 +252,12 @@ pub async fn deliver(
             "{} · Issue #{}\n{}",
             job.repo,
             pr["request"]["number"],
+            text.trim()
+        ),
+        Some(_) if pr["request"]["kind"] == "jira" => format!(
+            "{} · {}\n{}",
+            job.repo,
+            field(&pr["request"], "key"),
             text.trim()
         ),
         Some(_) if recipient.is_some() => format!(
@@ -502,7 +509,14 @@ fn in_thread(
     }
     let mut conn = db.0.lock().unwrap();
     let tx = conn.transaction()?;
-    progress::add(&tx, request, Some(job.id), "notify", &message)?;
+    progress::add(
+        &tx,
+        Integration::Slack,
+        request,
+        Some(job.id),
+        "notify",
+        &message,
+    )?;
     tx.commit()?;
     Ok((
         format!("Queued for the Slack thread of the request.\n{message}"),

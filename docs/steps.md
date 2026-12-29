@@ -18,6 +18,7 @@ What can start a [workflow](workflows.md), and what its steps do.
 | A merge                                              | The merged commit                                                                    |
 | A [schedule](#schedules)                             | The latest commit of one branch                                                      |
 | A [GitHub issue](#github-issues) gets a label        | The latest commit of one branch                                                      |
+| A [Jira issue](jira.md) gets a label                 | The latest commit of one branch                                                      |
 | A [request in Slack](slack.md#requests-in-a-channel) | The latest commit of the default branch, or of the branch that the coding step names |
 
 Pull requests from forks never run. A workflow can have up to eight schedules and issue starts in total.
@@ -47,7 +48,7 @@ Tell Assistant, for example: “Implement issues labeled ready-for-dev”. The l
 > [!WARNING]
 > Add an approval before the first agent if strangers can open issues or a form sets the label.
 
-### What schedule and issue paths can do
+### What schedule, issue and Jira paths can do
 
 They can use every ordinary step. A coding step opens a draft pull request to the starting branch, and reviews can post there. Without a pull request, read the results in **Runs**. They cannot push to an existing pull request, and a Slack message needs a [chosen person or channel](slack.md#messages-to-a-chosen-person-or-channel).
 

@@ -17,7 +17,7 @@ export function Brand() {
 const ofProject = [4, 0, 1, 12, 6];
 const shared = [
   ["Server", [7, 11, 10, 3, 8]],
-  ["Integrations", [5, 9]],
+  ["Integrations", [5, 9, 13]],
 ] as const;
 /** Needs attention is listed only while something waits there, and stands out. */
 const urgent = 1;

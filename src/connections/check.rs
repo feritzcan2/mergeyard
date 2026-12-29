@@ -1,10 +1,10 @@
 // Asks each service about a credential before it replaces the saved one.
 // Every request is read-only and carries nothing but that credential.
 use super::{environment, setting, store, valid};
-use crate::{App, changes::Problem, github::Access, review::endpoint, slack::directory};
+use crate::{App, changes::Problem, github::Access, jira, review::endpoint, slack::directory};
 use axum::{Extension, Json, extract::State};
 use futures_util::{StreamExt, stream};
-use reqwest::{Client, RequestBuilder};
+use reqwest::{Client, RequestBuilder, header::HeaderMap};
 use serde::Deserialize;
 use serde_json::{Value, json};
 use std::{
@@ -19,11 +19,12 @@ const WRITE: &str = "MERGEYARD_GITHUB_WRITE_TOKEN";
 const SLACK_APP: &str = "MERGEYARD_SLACK_APP_TOKEN";
 const SLACK_BOT: &str = "MERGEYARD_SLACK_BOT_TOKEN";
 // Each result belongs to the exact values that were tried.
-const PARTS: [(&str, &str, &[&str]); 4] = [
+const PARTS: [(&str, &str, &[&str]); 5] = [
     ("github", "app", &[APP]),
     ("github", "read", &[READ]),
     ("github", "publish", &[WRITE]),
     ("slack", "slack", &[SLACK_APP, SLACK_BOT]),
+    ("jira", "jira", &[jira::SITE, jira::EMAIL, jira::TOKEN]),
 ];
 
 const NOT_INSTALLED: &str = "Not installed yet";
@@ -168,6 +169,7 @@ pub async fn check(
             ("read", [Some(token)]) => github_read(&client, token).await,
             ("publish", [Some(token)]) => github_publish(&client, token).await,
             ("slack", [Some(app), Some(bot)]) => slack(&client, app, bot).await,
+            ("jira", [Some(site), Some(email), Some(token)]) => jira(site, email, token).await,
             _ => continue,
         };
         results.push((*part, values, answer));
@@ -227,11 +229,11 @@ async fn ask(service: &str, request: RequestBuilder) -> Probe<(u16, Value)> {
     let (status, _, body) = reply(service, request).await?;
     Ok((status, body))
 }
-// The same, with the token permissions that Slack reports in a header.
+// The same, with the headers. Slack and Jira say something there as well.
 pub(crate) async fn reply(
     service: &str,
     request: RequestBuilder,
-) -> Probe<(u16, Option<String>, Value)> {
+) -> Probe<(u16, HeaderMap, Value)> {
     let down = || {
         Fail::Unavailable(format!(
             "Could not reach {service}. Check the network and try again."
@@ -239,15 +241,10 @@ pub(crate) async fn reply(
     };
     let mut res = request.send().await.map_err(|_| down())?;
     let status = res.status().as_u16();
-    let scopes = res
-        .headers()
-        .get("x-oauth-scopes")
-        .and_then(|v| v.to_str().ok())
-        .map(str::to_owned);
+    let headers = res.headers().clone();
     let limited = status == 429
         || (status == 403
-            && res
-                .headers()
+            && headers
                 .get("x-ratelimit-remaining")
                 .is_some_and(|v| v == "0"));
     if limited {
@@ -267,9 +264,14 @@ pub(crate) async fn reply(
     }
     Ok((
         status,
-        scopes,
+        headers,
         serde_json::from_slice(&body).unwrap_or(Value::Null),
     ))
+}
+/// The permissions of a Slack token or a classic token of GitHub.
+pub(crate) fn scopes(headers: &HeaderMap) -> Option<String> {
+    let list = headers.get("x-oauth-scopes")?.to_str().ok()?;
+    Some(list.to_owned())
 }
 // Names come from the service, so keep them short and on one line.
 pub(crate) fn name(value: &Value) -> Option<String> {
@@ -287,6 +289,16 @@ pub(crate) fn github(client: &Client, token: &str, path: &str) -> RequestBuilder
         .get(format!("{}{path}", endpoint("https://api.github.com")))
         .header("user-agent", "MergeYard")
         .bearer_auth(token)
+}
+async fn jira(site: &str, email: &str, token: &str) -> Probe<Passed> {
+    let account = jira::Account::new(site, email, token).ok_or_else(|| {
+        Fail::Rejected(
+            "Enter the address of your Jira Cloud site, such as acme.atlassian.net.".into(),
+        )
+    })?;
+    let site = account.site.clone();
+    let found = jira::Jira::open(account).await?;
+    Ok(connected(format!("Connected to {site} as {}", found.name)))
 }
 async fn github_app(client: &Client, repos: Vec<String>) -> Probe<Passed> {
     crate::github::forget();

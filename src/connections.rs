@@ -6,12 +6,17 @@ use std::env;
 
 pub mod check;
 
-const FIELDS: [(&str, &str); 4] = [
+const FIELDS: [(&str, &str); 7] = [
     ("MERGEYARD_SLACK_APP_TOKEN", "Slack · Socket Mode app token"),
     ("MERGEYARD_SLACK_BOT_TOKEN", "Slack · Bot token"),
     ("MERGEYARD_GITHUB_TOKEN", "GitHub · Read-only token"),
     ("MERGEYARD_GITHUB_WRITE_TOKEN", "GitHub · Publication token"),
+    (crate::jira::SITE, "Jira · Site"),
+    (crate::jira::EMAIL, "Jira · Email address"),
+    (crate::jira::TOKEN, "Jira · API token"),
 ];
+/// Where and as whom MergeYard signs in. Texts may show both.
+const OPEN: [&str; 2] = [crate::jira::SITE, crate::jira::EMAIL];
 fn managed(key: &str) -> bool {
     FIELDS.iter().any(|(name, _)| *name == key)
 }
@@ -31,6 +36,7 @@ pub fn secrets() -> Vec<String> {
     FIELDS
         .iter()
         .map(|(key, _)| *key)
+        .filter(|key| !OPEN.contains(key))
         .filter_map(setting)
         .chain(crate::github::secrets())
         .chain(crate::sso::secrets())

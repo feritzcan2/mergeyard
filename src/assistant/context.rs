@@ -307,6 +307,10 @@ enum Read {
     /// How the jobs of the project run, and what their last test did.
     RunsIn {},
     Slack {},
+    /// The projects of Jira, or the components of the named one.
+    Jira {
+        name: Option<String>,
+    },
     Requests {
         #[serde(default)]
         offset: u16,
@@ -600,6 +604,9 @@ impl Turn<'_> {
                         // Names the channels that can be linked. Without an
                         // answer from Slack, the saved settings are still there.
                         let _ = crate::slack::directory::load(false).await;
+                    }
+                    if call.input["view"] == "jira" {
+                        crate::jira::directory::load(call.input["name"].as_str()).await;
                     }
                     self.checked(scope, input, |tx, _| {
                         let request: Read = match serde_json::from_value(call.input.clone()) {
@@ -1216,6 +1223,7 @@ impl Source<'_, '_> {
                          THEN '[truncated]' ELSE detail END,'run',run,'hits',hits)
                    FROM open_problems WHERE repo=?1 AND NOT dismissed ORDER BY standing DESC,since DESC,code LIMIT 21 OFFSET ?2", *offset),
             Read::RunsIn {} if project => Ok(ways::describe(tx, repo, true)?),
+            Read::Jira { name } if project => Ok(crate::jira::directory::known(name.as_deref())),
             Read::Slack {} if project => Ok(brief::channels(tx, repo, true)?),
             Read::Requests { offset } if project => list(brief::REQUESTS, *offset),
             Read::Request { id } if project => Ok(brief::request(tx, repo, *id)?.unwrap_or_default()),

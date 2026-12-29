@@ -1,10 +1,10 @@
-use super::{Store, Trigger, enqueue};
+use super::{Store, Trigger};
 use crate::{github, publication, review::endpoint, workflow::requests};
 use reqwest::Client;
 use rusqlite::{Result, Transaction, params};
 use serde::Deserialize;
 use serde_json::{Value, json};
-use std::collections::{BTreeMap, BTreeSet};
+use std::collections::BTreeMap;
 
 pub(super) const MISSING: &str = "Give the GitHub App Issues read access in its settings on GitHub, then approve the change on the installation.";
 const ACCESS: &str = "GitHub did not answer or refused the issue request. Check GitHub availability, rate limits and Issues read access for the repository or saved token.";
@@ -114,38 +114,18 @@ pub(crate) async fn current(repo: &str, snapshot: &Value, t: &Trigger) -> Read<O
 }
 
 fn observe(tx: &Transaction<'_>, repo: &str, triggers: &[Trigger], issues: &[Issue]) -> Result<()> {
-    let mut claimed = BTreeSet::new();
-    for t in triggers {
-        let Trigger::Issue { id, label, .. } = t else {
-            continue;
-        };
-        let label = label.to_lowercase();
-        let previous: Option<String> = tx.query_row(
-            "SELECT baseline FROM trigger_watch WHERE repo=? AND id=?",
-            params![repo, id],
-            |r| r.get(0),
-        )?;
-        let seen: BTreeSet<i64> = previous
-            .as_deref()
-            .map(serde_json::from_str)
-            .transpose()
-            .map_err(|_| rusqlite::Error::InvalidQuery)?
-            .unwrap_or_default();
-        let mut current = BTreeSet::new();
-        for issue in issues.iter().filter(|i| i.matches(&label)) {
-            current.insert(issue.id);
-            if claimed.insert(issue.id) && previous.is_some() && !seen.contains(&issue.id) {
-                enqueue(tx, repo, t, &issue.id.to_string(), &issue.snapshot(t))?;
-            }
-        }
-        if previous.is_none() || current != seen {
-            tx.execute(
-                "UPDATE trigger_watch SET baseline=? WHERE repo=? AND id=?",
-                params![json!(current).to_string(), repo, id],
-            )?;
-        }
-    }
-    Ok(())
+    let found: Vec<_> = triggers
+        .iter()
+        .filter_map(|t| {
+            let Trigger::Issue { label, .. } = t else {
+                return None;
+            };
+            let label = label.to_lowercase();
+            let matches = issues.iter().filter(|i| i.matches(&label));
+            Some((t, matches.map(|i| (i.id, i.snapshot(t))).collect()))
+        })
+        .collect();
+    super::observe(tx, repo, &found)
 }
 
 pub(crate) async fn poll(db: &Store, client: &Client, repo: &str, policy: i64) -> Result<()> {

@@ -13,6 +13,7 @@ pub(super) mod developers;
 pub(super) mod feeds;
 pub(super) mod github;
 pub(super) mod integrations;
+pub(super) mod jira;
 pub(super) mod maintenance;
 pub(super) mod platform;
 pub(super) mod problems;
@@ -322,6 +323,8 @@ where
     // writes and reconcile unresolved deliveries on the next pass.
     workers.restartable("slack", slack::work);
     workers.restartable("people", slack::people::work);
+    workers.restartable("jira", jira::watch::work);
+    workers.restartable("jira-comments", jira::comments::work);
     workers.restartable("schedules", workflow::triggers::clock);
     workers.restartable("branches", workflow::triggers::branches);
     workers.restartable("requests", workflow::requests::work);

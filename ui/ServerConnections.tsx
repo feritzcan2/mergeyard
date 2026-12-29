@@ -18,6 +18,8 @@ type Field = {
   guide?: ReactNode;
   source?: string;
   required?: boolean;
+  /** No secret, so people see what they type. */
+  open?: boolean;
 };
 type Removal = { label: string; keys: string[]; impact: string };
 export type Status = { text: string; tone?: "ok" | "warn" };
@@ -27,11 +29,11 @@ export type Check = {
   checked: number;
 };
 export type ConnectionChecks = Partial<
-  Record<"app" | "read" | "publish" | "slack", Check>
+  Record<"app" | "read" | "publish" | "slack" | "jira", Check>
 >;
 type Change = { key: string; value: string | null };
 export type Service = {
-  id: "github" | "slack";
+  id: "github" | "slack" | "jira";
   name: string;
   use?: string;
   note?: ReactNode;
@@ -96,9 +98,9 @@ export function ConnectionRow({
   // Nothing is connected yet, and there is more than one way to do it.
   const ways = service.app === null && !configured;
   const changeable = editable.length > 0 || service.app !== undefined;
-  // Slack answers only for both tokens together.
+  // GitHub has several ways in. The others need all their values together.
   const checkable =
-    service.id === "slack"
+    service.id !== "github"
       ? fields.every((f) => find(f.key)?.configured)
       : !!service.app || fields.some((f) => find(f.key)?.configured);
   const removals = service.removals
@@ -255,7 +257,7 @@ export function ConnectionRow({
                 <input
                   id={input}
                   name={f.key}
-                  type="password"
+                  type={f.open ? "text" : "password"}
                   autoComplete="off"
                   spellCheck={false}
                   autoFocus={

@@ -1,3 +1,4 @@
+import { jiraText } from "./Jira";
 import { scheduleText } from "./schedules";
 import { useMemo } from "react";
 import { Facts, StepDetails } from "./StepDetails";
@@ -78,9 +79,11 @@ export function WorkflowDraft({
             ? "Slack request"
             : t.on === "issue"
               ? "issue labeled " + t.label
-              : t.on === "branch"
-                ? "new commits on " + t.branch
-                : scheduleText(t),
+              : t.on === "jira"
+                ? "Jira issue in " + jiraText(t)
+                : t.on === "branch"
+                  ? "new commits on " + t.branch
+                  : scheduleText(t),
         ),
       ...(flow.merged ?? [])
         .filter((m) => m.entry === step.id)

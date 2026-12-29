@@ -2,7 +2,7 @@
 use super::*;
 use crate::{
     changes::Result,
-    connections::check::{Fail, Probe, name, reply},
+    connections::check::{Fail, Probe, name, reply, scopes},
 };
 use axum::extract::Query;
 use reqwest::Client;
@@ -70,7 +70,8 @@ pub(crate) async fn call(
         .post(format!("{}/api/{method}", endpoint("https://slack.com")))
         .bearer_auth(token)
         .form(params);
-    let (status, scopes, body) = reply("Slack", request).await?;
+    let (status, headers, body) = reply("Slack", request).await?;
+    let scopes = scopes(&headers);
     if status == 200 && body["ok"] == true {
         return Ok((body, scopes));
     }

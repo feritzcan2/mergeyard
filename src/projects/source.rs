@@ -160,7 +160,7 @@ pub(crate) fn fits(db: &Connection, repo: &str, flow: &Flow) -> Result<()> {
             .any(|t| matches!(t, Trigger::Issue { .. }))
     {
         return Err(Problem::invalid(
-            "This project is connected by its Git address, so MergeYard does not see its pull requests or issues. Start its work with new commits on a branch, a schedule or a Slack request.",
+            "This project is connected by its Git address, so MergeYard does not see its pull requests or issues. Start its work with new commits on a branch, a schedule, a Slack request or a Jira issue.",
         ));
     }
     if let Some(step) = flow.steps.iter().find(|s| s.kind == StepKind::Deployment) {
