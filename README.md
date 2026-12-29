@@ -13,35 +13,83 @@
 </p>
 
 <p align="center">
+  <a href="https://github.com/feritzcan2/mergeyard/releases/latest"><img src="https://img.shields.io/github/v/release/feritzcan2/mergeyard?label=release" alt="Latest release"></a>
+  <a href="https://github.com/feritzcan2/mergeyard/actions/workflows/linux.yml"><img src="https://github.com/feritzcan2/mergeyard/actions/workflows/linux.yml/badge.svg?branch=master" alt="State of the Linux build"></a>
+</p>
+
+<p align="center">
   <a href="#install">Install</a> ·
   <a href="#your-first-project">First project</a> ·
   <a href="#documentation">Documentation</a> ·
   <a href="https://github.com/feritzcan2/mergeyard/releases/latest">Latest release</a>
 </p>
 
-![The workflow map in MergeYard while dozens of pull requests move through it: requests from Slack, reviews, fixes, tests and approvals, then the deployments of development and master](docs/images/demo.webp)
+[![The workflow map in MergeYard while dozens of pull requests move through it: requests from Slack, reviews, fixes, tests and approvals, then the deployments of development and master](docs/images/demo.webp)](https://raw.githubusercontent.com/feritzcan2/mergeyard/development/docs/images/demo.webp)
 
-## What it does
+<p align="center"><sub>The real app with simulated pull requests. The waiting time is cut.</sub></p>
 
-Every pull request takes its own way through the workflow, and many of them do so at the same time. Take one that adds a $5 discount code to a coffee shop:
+<br>
 
-1. **Review.** An agent reads the change, starts the shop and orders a $4.60 latte. The total is −$0.44: the shop would pay the customer.
-2. **Fix.** Another agent writes a failing test, corrects the cause and pushes to the pull request. The reviewer checks the fix.
-3. **Test.** Codex builds and tests what Claude Code wrote.
-4. **Decide.** You read the results and approve or decline. The author hears about it on Slack.
-5. **Watch the deployment.** After a merge, the workflow waits until the change is live. If the deployment fails, an agent finds the cause and opens a draft pull request with the fix.
+## Every pull request has an owner
 
-Work can also start in Slack: an agent settles the request with the team, and after an approval another one builds it and opens a draft pull request.
+MergeYard is like a personal assistant for every developer on your team. It takes care of each pull request from the first commit until the change works in production, and tells its author what they need to know. For example:
 
-The recording shows the real app with simulated pull requests, and the waiting time is cut. The steps, their order and who decides are yours to choose.
+<p align="center"><img src="docs/images/messages.svg" alt="Messages that the author of a pull request can get. The review finds a bug: I found a problem and I am fixing it. The fix is checked and tested: Your pull request is ready to merge. The change is live: Your change is live and works. The deployment fails: The deployment failed. A pull request with the fix is ready." width="840"></p>
+
+Nobody has to ask what happened to a pull request. You choose when it writes and what it says.
+
+<br>
+
+## What you get
+
+<table>
+  <tr>
+    <td width="33%" valign="top">
+      <p><a href="#what-you-can-build-with"><img src="docs/images/features/production.svg" width="36" alt="More about: Watches production"></a></p>
+      <p><b>Watches production</b><br>
+      After the merge, an agent checks that the change works live. If it does not, it opens a pull request with the fix and tells the developer.</p>
+    </td>
+    <td width="33%" valign="top">
+      <p><a href="docs/workflows.md#steps-that-write-code"><img src="docs/images/features/fix.svg" width="36" alt="More about: Fixes what the review finds"></a></p>
+      <p><b>Fixes what the review finds</b><br>
+      More than a list of comments: an agent pushes the fix to the pull request, and the reviewer checks it again.</p>
+    </td>
+    <td width="33%" valign="top">
+      <p><a href="docs/workflows.md#review-steps"><img src="docs/images/features/try.svg" width="36" alt="More about: Uses your app, not only the diff"></a></p>
+      <p><b>Uses your app, not only the diff</b><br>
+      An agent can start the app and try the change like a user. That shows problems that a diff hides.</p>
+    </td>
+  </tr>
+  <tr>
+    <td width="33%" valign="top">
+      <p><a href="docs/workflows.md#approvals"><img src="docs/images/features/approval.svg" width="36" alt="More about: Leaves the decision to you"></a></p>
+      <p><b>Leaves the decision to you</b><br>
+      The pull request is reviewed, fixed and tested when you are asked. You only say yes or no.</p>
+    </td>
+    <td width="33%" valign="top">
+      <p><a href="docs/workflows.md#requests-in-a-channel"><img src="docs/images/features/message.svg" width="36" alt="More about: Turns a message into code"></a></p>
+      <p><b>Turns a message into code</b><br>
+      Describe a bug or an idea in your team chat. An agent asks what is unclear. You approve, and it becomes a draft pull request.</p>
+    </td>
+    <td width="33%" valign="top">
+      <p><a href="docs/workflows.md#technical-errors"><img src="docs/images/features/repair.svg" width="36" alt="More about: Gets itself unstuck"></a></p>
+      <p><b>Gets itself unstuck</b><br>
+      A tool is missing or a service is down? Assistant installs or starts it, and the job goes on.</p>
+    </td>
+  </tr>
+</table>
+
+<br>
 
 ## Describe it, don't configure it
 
-> Review every pull request, then build and test it. Fix what you find, check the fix, and tell the author on Slack.
+> Review every pull request. Fix what you find and check the fix.
 
-Assistant looks at your code and draws that sentence as a map. Keep talking to change it. Nothing runs until you save it.
+Assistant looks at your code and draws that sentence as a map. Keep talking and the map grows. Five messages make the workflow from the top of this page. The steps, their order and who decides are yours to choose. Nothing runs until you save it.
 
-![The conversation with Assistant, above it the workflow of six steps that it drew from one sentence](docs/images/describe.png)
+[![A conversation with Assistant in MergeYard: with each of five messages the workflow map grows, from the review of a pull request to the deployment of master and requests from Slack](docs/images/describe.webp)](https://raw.githubusercontent.com/feritzcan2/mergeyard/development/docs/images/describe.webp)
+
+This recording is staged too: the answers are prepared and the waiting time is cut.
 
 ## What you can build with
 
@@ -124,6 +172,14 @@ MergeYard then lives in the notification area and starts when you sign in. Its m
 4. Test the review on an open pull request, which MergeYard then offers. A test publishes nothing.
 5. Under **Integrations → GitHub**, connect a [GitHub App or a token](docs/github.md) that may write, so that agents can push and post reviews.
 6. The first result of each step waits for you under **Needs attention**.
+
+## Good to know
+
+- **Pull requests from forks do not run.** MergeYard refuses them.
+- **Testing a step publishes nothing.** A test on an open pull request leaves GitHub alone and sends no Slack message. It still runs the code on your computer.
+- **First results wait for you.** The first result of every new step needs your answer before the workflow goes on. You can turn that off for each project. What an agent already posted or pushed is not held back.
+
+[More about tests](docs/workflows.md#try-a-step-or-run-the-whole-workflow) and [first results](docs/workflows.md#first-results)
 
 ## Documentation
 
