@@ -52,8 +52,8 @@ MergeYard is used by different companies on repositories of every kind. The serv
 
 Do not add any of these unless the user asked for it or the task is a custom integration:
 
-- a step type for one technology, such as one that runs the tests of one language or queries one monitoring service
-- a connection or credential for a service that only some projects use
+- a step type for one technology outside an integration, such as one that runs the tests of one language or queries one monitoring service
+- a connection or credential outside an integration for a service that only some projects use
 - a setting or environment variable that names one repository, project file or team
 - code that reads the output or file formats of one tool
 
@@ -64,9 +64,20 @@ What is specific to a project belongs to the project:
 - **In its workflow.** A `command` step runs any script and an agent step takes any instructions. Exit status 0 answers Yes and 10 answers No, whatever the script ran.
 - **On the computer that runs the job.** The tools a project needs are installed and signed in there. The agent has that environment and its network, so it can ask any service without MergeYard knowing the service.
 
-A step type is a way to work, not a tool: run an agent, run a command, wait, branch, ask a person, notify. GitHub and Slack are the exception, because work arrives from them and results go back to them.
+A general step type is a way to work, not a tool: run an agent, run a command, wait, branch, ask a person, notify. It works without any integration except where it needs a service to reach people.
 
-Before adding a step type, a connection or a setting, check that a project in any language on any stack would use it. If only some would, it is one of the cases above.
+Before adding a general step type, a connection or a setting outside an integration, check that a project in any language on any stack would use it. If only some would, it is one of the cases above.
+
+### An integration can bring its own steps
+
+An integration connects a service that work comes from or results go to, such as Slack. It can add its own triggers, steps and settings, and its own part of Assistant.
+
+- Everything it adds belongs to it in `src/integrations.rs`. Code elsewhere asks the integration and does not name the service.
+- Its triggers and steps can be added only while it is connected. Only then does Assistant know and suggest them.
+- When it is disconnected, workflows keep the steps they have. The app says why they cannot work, and Assistant can explain and remove them.
+- Add a step only for what a general step cannot do. Another service for messages is a new target of `notify`, not a new step type.
+- A service that only an agent or a script uses is not an integration. The job reaches it from its computer.
+- Agree on a new integration with the user first. It must not assume one company, repository or team.
 
 ## It runs on macOS, Linux and Windows
 

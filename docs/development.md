@@ -62,6 +62,10 @@ Packages are written to `target/release`, or to `release` in `CARGO_TARGET_DIR`.
 
 `bash tests/linux-smoke.sh` installs the archive on a clean virtual machine from [Lima](https://lima-vm.io) and tries every role, an update and a restart of the machine.
 
+## Documentation test
+
+`node --test tests/docs.test.mjs` is part of `pnpm test`. It fails when a link between the pages is broken, or when a name in bold is no longer in the app. Write names of buttons, pages and settings in bold exactly as the app shows them. If a bold name is not one of the app, add it to the list in the test.
+
 ## Pull requests and releases
 
 `.github/workflows/linux.yml` runs the checks and the tests, and builds the Linux package for every pull request. A push to `master` does the same and then publishes the package as a release, named after the version in `Cargo.toml` and the number of the run. A push to `development` starts nothing.
@@ -69,6 +73,8 @@ Packages are written to `target/release`, or to `release` in `CARGO_TARGET_DIR`.
 The workflow runs on a self-hosted runner with the label `mergeyard-linux`. The runner needs Rust stable with `rustfmt` and `clippy`, a C compiler, Zig, `cargo-zigbuild`, `gh` and `sqlite3`. The repository is public, so pull requests from outside have to wait for approval before they run there.
 
 `.github/workflows/mac.yml` then adds `MergeYard.dmg` to that release. It runs on an Apple Silicon Mac with the label `mergeyard-mac`, which needs the Xcode tools, Rust stable with the target `aarch64-unknown-linux-gnu`, Zig, `cargo-zigbuild` and `gh`. Its keychain holds a Developer ID Application certificate and a `notarytool` profile named `mergeyard`. While that Mac is off, the release stays without the app, and GitHub waits up to a day for it. **Run workflow** builds the app without a release. GitHub takes this workflow from the default branch.
+
+`.github/workflows/windows.yml` tests every pull request on a Windows runner of GitHub. After the Linux workflow has published a release, it also adds `MergeYard-Setup.exe`, the ZIP for updates and, last, `MergeYard.windows.json`. That runner cannot run Linux containers, so test those with Docker Desktop on Windows.
 
 ## How the Mac app updates
 

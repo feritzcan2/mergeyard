@@ -55,12 +55,12 @@ MergeYard is like a personal assistant for every developer on your team. It take
       After the merge, an agent checks that the change works live. If it does not, it opens a pull request with the fix and tells the developer.</p>
     </td>
     <td width="33%" valign="top">
-      <p><a href="docs/workflows.md#steps-that-write-code"><img src="docs/images/features/fix.svg" width="36" alt="More about: Fixes what the review finds"></a></p>
+      <p><a href="docs/steps.md#steps-that-write-code"><img src="docs/images/features/fix.svg" width="36" alt="More about: Fixes what the review finds"></a></p>
       <p><b>Fixes what the review finds</b><br>
       More than a list of comments: an agent pushes the fix to the pull request, and the reviewer checks it again.</p>
     </td>
     <td width="33%" valign="top">
-      <p><a href="docs/workflows.md#review-steps"><img src="docs/images/features/try.svg" width="36" alt="More about: Uses your app, not only the diff"></a></p>
+      <p><a href="docs/steps.md#review-steps"><img src="docs/images/features/try.svg" width="36" alt="More about: Uses your app, not only the diff"></a></p>
       <p><b>Uses your app, not only the diff</b><br>
       An agent can start the app and try the change like a user. That shows problems that a diff hides.</p>
     </td>
@@ -72,12 +72,12 @@ MergeYard is like a personal assistant for every developer on your team. It take
       The pull request is reviewed, fixed and tested when you are asked. You only say yes or no.</p>
     </td>
     <td width="33%" valign="top">
-      <p><a href="docs/workflows.md#requests-in-a-channel"><img src="docs/images/features/message.svg" width="36" alt="More about: Turns a message into code"></a></p>
+      <p><a href="docs/slack.md#requests-in-a-channel"><img src="docs/images/features/message.svg" width="36" alt="More about: Turns a message into code"></a></p>
       <p><b>Turns a message into code</b><br>
       Describe a bug or an idea in your team chat. An agent asks what is unclear. You approve, and it becomes a draft pull request.</p>
     </td>
     <td width="33%" valign="top">
-      <p><a href="docs/workflows.md#technical-errors"><img src="docs/images/features/repair.svg" width="36" alt="More about: Gets itself unstuck"></a></p>
+      <p><a href="docs/troubleshooting.md#technical-errors"><img src="docs/images/features/repair.svg" width="36" alt="More about: Gets itself unstuck"></a></p>
       <p><b>Gets itself unstuck</b><br>
       A tool is missing or a service is down? Assistant installs or starts it, and the job goes on.</p>
     </td>
@@ -113,13 +113,17 @@ Every agent is an ordinary Claude Code or Codex that uses the sign-in on that co
 You need Git and [Claude Code](https://claude.com/claude-code) or [Codex](https://developers.openai.com/codex/cli), signed in. A setup wizard does the rest with you. [Requirements, first steps and servers for a team](docs/install.md)
 
 > [!WARNING]
-> **Agents have full access.** They run without permission prompts, with the files and the network of the account they run in. Use [containers](docs/computers.md#run-jobs-in-containers) or a separate machine where that is too much. [What an agent can reach](docs/computers.md#agents-have-full-access)
+> **Agents have full access.** They run without permission prompts, with the files and the network of the account they run in. Use [containers](docs/containers.md) or a separate machine where that is too much. [What an agent can reach](docs/computers.md#agents-have-full-access)
 
 ## Documentation
 
 - [Install](docs/install.md): requirements, each system, and your first project
-- [Projects and workflows](docs/workflows.md): agents, steps, automation, approvals and Slack
+- [Projects and workflows](docs/workflows.md): Assistant, automation, approvals and agents
+- [Starts and steps](docs/steps.md): schedules, issues, code, reviews and tests
+- [Slack](docs/slack.md): messages and requests
 - [Connect a computer](docs/computers.md): what jobs can reach, and how they use Git and GitHub
+- [Run jobs in containers](docs/containers.md): keep jobs apart from the computer
+- [When something goes wrong](docs/troubleshooting.md)
 - [Connect GitHub](docs/github.md): the GitHub App and several accounts
 - [Run a server on Linux](docs/server.md): HTTPS, settings and updates
 - [Back up and restore](docs/maintenance.md)

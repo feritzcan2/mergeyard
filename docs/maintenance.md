@@ -2,14 +2,21 @@
 
 MergeYard keeps its data in one folder:
 
-| System | Data                                      | Program                                                       |
-| ------ | ----------------------------------------- | ------------------------------------------------------------- |
-| Mac    | `~/Library/Application Support/MergeYard` | `/Applications/MergeYard.app/Contents/MacOS/mergeyard-engine` |
-| Linux  | `~/.local/share/mergeyard`                | `~/.local/bin/mergeyard`                                      |
+| System  | Data                                      | Program                                                       |
+| ------- | ----------------------------------------- | ------------------------------------------------------------- |
+| Mac     | `~/Library/Application Support/MergeYard` | `/Applications/MergeYard.app/Contents/MacOS/mergeyard-engine` |
+| Linux   | `~/.local/share/mergeyard`                | `~/.local/bin/mergeyard`                                      |
+| Windows | `%LOCALAPPDATA%\MergeYard`                | `%LOCALAPPDATA%\Programs\MergeYard\mergeyard.exe`             |
+
+If the installation sets `MERGEYARD_HOME`, its data is there instead. Set it to the same value in the terminal before you run the commands below.
 
 ## Back up
 
-Use the engine from the same release as the installation. On a Mac, set `engine` below to the program from the table. Use the service's data directory. If the installation sets `MERGEYARD_HOME`, set it to the same value in the terminal. First use **Stop after active jobs** in Health and wait for the service to exit. Maintenance takes the same exclusive lock as the service.
+1. Stop MergeYard. Choose **Stop after active jobs** in Health, or on Windows **Quit MergeYard** in the menu of the notification area. Both let running jobs finish.
+2. Run the commands for your system. They fail with “MergeYard is already running” until it has ended.
+3. Keep the backup private, and keep its checksum somewhere else.
+
+On Linux and on a Mac, where `engine` is the program from the table:
 
 ```sh
 engine="$HOME/.local/bin/mergeyard"
@@ -19,13 +26,31 @@ backup="$HOME/mergeyard-$(date -u +%Y%m%dT%H%M%SZ).backup"
 if command -v shasum >/dev/null; then shasum -a 256 "$backup"; else sha256sum "$backup"; fi
 ```
 
+On Windows, in PowerShell:
+
+```powershell
+$engine = "$env:LOCALAPPDATA\Programs\MergeYard\mergeyard.exe"
+$backup = "$HOME\mergeyard-$(Get-Date -Format yyyyMMddTHHmmss).backup"
+& $engine diagnose
+& $engine backup $backup
+Get-FileHash $backup
+```
+
+Choose a new file outside the data folder. Existing files are never overwritten.
+
 ## What a backup holds
 
-Record the digest independently and verify it before restoring a trusted backup. Keep the backup private. It contains project settings, prompts, run output and Slack history in plain text. It also contains Assistant conversations, which a restore removes. The database copy includes committed changes in the write-ahead log. It excludes connection files, environment settings, the folders on connected computers and runtime binaries. Choose a new file outside the installation directory. Existing files are never overwritten.
+| In the backup, as plain text                     | Not in the backup                                   |
+| ------------------------------------------------ | --------------------------------------------------- |
+| Project settings and prompts                     | GitHub and Slack credentials, variables of projects |
+| Run output and Slack history                     | Environment settings                                |
+| Assistant conversations, which a restore removes | The folders on connected computers and the programs |
 
 ## Restore
 
-To verify recovery in a different, empty directory, keep the same shell and use a separate path. After an interrupted restore, inspect any partial staging files and retry in a fresh directory. Opening a database after a crash may create SQLite shared-memory files beside it.
+A restore needs an empty folder. Check the checksum of the backup first. Then use the same terminal, or set `engine` and `backup` again.
+
+On Linux and on a Mac:
 
 ```sh
 recovery="$(mktemp -d "$HOME/mergeyard-recovery.XXXXXX")" &&
@@ -33,4 +58,22 @@ recovery="$(mktemp -d "$HOME/mergeyard-recovery.XXXXXX")" &&
   MERGEYARD_HOME="$recovery" "$engine" diagnose
 ```
 
-Use `MERGEYARD_HOME="$recovery"` when starting the restored engine and pairing. A restored instance needs fresh pairing, connected computers and connection settings. Automation and Slack channels start disabled. Starting automation again starts a fresh scan. Review changes made during the outage separately. Incomplete runs are stopped. Review uncertain effects against GitHub or Slack before resuming automation. Ensure the original installation has stopped publishing for those projects. Keep the original data directory until recovery is verified.
+On Windows, in PowerShell:
+
+```powershell
+$env:MERGEYARD_HOME = "$HOME\mergeyard-recovery"
+& $engine restore $backup
+& $engine diagnose
+```
+
+If a restore was interrupted, start again with a new folder.
+
+Before you use the restored server:
+
+1. Make sure that the original one has stopped. Otherwise both do the same work.
+2. Start the engine with `serve` and the same `MERGEYARD_HOME`. Then run it with `pair` in another terminal, with the same value, for a new sign-in code.
+3. Connect GitHub, Slack and the computers again.
+4. Check on GitHub and in Slack what incomplete runs already did. The restore stops these runs.
+5. Start automation and the Slack channels again. Both are off after a restore, and automation begins with a fresh scan.
+
+Keep the original data folder until everything works.
