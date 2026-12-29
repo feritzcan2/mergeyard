@@ -51,8 +51,8 @@ Nobody has to ask what happened to a pull request. You choose when it writes and
     </td>
     <td width="50%" valign="top">
       <p><b>2. It takes care of the pull request</b><br>
-      Mark the draft as ready, and agents review, fix and test it. You decide. Then MergeYard watches the deployment.</p>
-      <a href="https://raw.githubusercontent.com/feritzcan2/mergeyard/development/docs/images/pull-request.webp"><img src="docs/images/pull-request.webp" alt="The workflow map follows pull request 42: a review finds a negative total, an agent fixes it, the fix is checked and tested, a person approves. The deployment fails, and an agent opens a pull request with the fix"></a>
+      Mark the draft as ready, and agents review, fix and test it, then watch the deployment. You decide, and the author gets the news in Slack.</p>
+      <a href="https://raw.githubusercontent.com/feritzcan2/mergeyard/development/docs/images/pull-request.webp"><img src="docs/images/pull-request.webp" alt="The workflow map follows pull request 42: a review finds a negative total, an agent fixes it, the fix is checked and tested, a person approves. The deployment fails, and an agent opens a pull request with the fix. Three Slack messages tell the author about it"></a>
     </td>
   </tr>
 </table>
