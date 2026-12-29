@@ -56,7 +56,7 @@ fn lock() -> io::Result<fs::File> {
             return io::Error::other(if cfg!(windows) {
                 concat!(
                     "This computer is already connected. To connect it to another server, ",
-                    "first choose Disconnect in the MergeYard menu in the notification area."
+                    "first turn off “Keep this computer connected to its server” in the MergeYard menu in the notification area."
                 )
             } else {
                 concat!(
@@ -160,7 +160,7 @@ pub async fn connect(args: &[String]) -> io::Result<()> {
             println!(
                 "{}",
                 if cfg!(windows) {
-                    "MergeYard now works in the background, also after a restart.\nDisconnect: choose Disconnect in the MergeYard menu in the notification area."
+                    "MergeYard now works in the background, also after a restart.\nDisconnect: turn off “Keep this computer connected to its server” in the MergeYard menu in the notification area."
                 } else {
                     "MergeYard now works in the background, also after a restart.\nStatus: systemctl --user status mergeyard-connect\nDisconnect: systemctl --user disable --now mergeyard-connect"
                 }

@@ -3,6 +3,7 @@
 //! when that is wanted, and shows the page in a window of its own.
 #![cfg_attr(not(debug_assertions), windows_subsystem = "windows")]
 mod common;
+mod connector;
 use common::*;
 use std::{
     env, fs, io,
@@ -26,10 +27,7 @@ use windows_sys::Win32::{
     Storage::FileSystem::ReadFile,
     System::{
         Pipes::{ConnectNamedPipe, CreateNamedPipeW, DisconnectNamedPipe},
-        Threading::{
-            GetExitCodeProcess, OpenProcess, PROCESS_QUERY_LIMITED_INFORMATION,
-            PROCESS_SYNCHRONIZE, PROCESS_TERMINATE, TerminateProcess, WaitForSingleObject,
-        },
+        Threading::{OpenProcess, PROCESS_SYNCHRONIZE, WaitForSingleObject},
     },
 };
 
@@ -344,29 +342,6 @@ fn build_window(app: &AppHandle, found: io::Result<(Url, String, String)>) -> ta
     Ok(())
 }
 
-fn alive(pid: u32) -> bool {
-    // SAFETY: the handle is closed, and the exit code is a live u32.
-    unsafe {
-        let process = OpenProcess(PROCESS_QUERY_LIMITED_INFORMATION, 0, pid);
-        if process.is_null() {
-            return false;
-        }
-        let mut code = 0;
-        let done = GetExitCodeProcess(process, &mut code);
-        CloseHandle(process);
-        done != 0 && code == 259
-    }
-}
-fn kill(pid: u32) {
-    // SAFETY: the handle is closed after use.
-    unsafe {
-        let process = OpenProcess(PROCESS_TERMINATE, 0, pid);
-        if !process.is_null() {
-            TerminateProcess(process, 1);
-            CloseHandle(process);
-        }
-    }
-}
 fn wait_for(pid: u32, time: Duration) {
     // SAFETY: the handle is closed after use.
     unsafe {
@@ -383,25 +358,13 @@ fn wait_for(pid: u32, time: Duration) {
 fn connector_wanted() -> bool {
     data_home().join("connect").exists()
 }
-/// A connector that an earlier app started. It finishes its jobs first.
-fn earlier_connector() -> Option<u32> {
-    let pid = fs::read_to_string(data_home().join("connector.pid")).ok()?;
-    let pid = pid.trim().parse().ok()?;
-    let ours = CONNECTOR
-        .lock()
-        .ok()
-        .and_then(|c| c.as_ref().map(Child::id))
-        == Some(pid);
-    (!ours && alive(pid)).then_some(pid)
-}
 fn stop_connector() {
-    if let Some(mut child) = CONNECTOR.lock().unwrap_or_else(|e| e.into_inner()).take() {
+    let mut slot = CONNECTOR.lock().unwrap_or_else(|e| e.into_inner());
+    if let Some(mut child) = slot.take() {
         let _ = child.kill();
         let _ = child.wait();
     }
-    if let Some(pid) = earlier_connector() {
-        kill(pid);
-    }
+    connector::stop(&data_home().join("connector.pid"));
     let _ = fs::remove_file(data_home().join("connector.pid"));
 }
 fn supervise_connector(app: AppHandle, item: CheckMenuItem<tauri::Wry>) {
@@ -448,7 +411,12 @@ fn supervise_connector(app: AppHandle, item: CheckMenuItem<tauri::Wry>) {
             }
             continue;
         }
-        if !wanted || Instant::now() < retry_at || earlier_connector().is_some() {
+        if !wanted {
+            drop(slot);
+            stop_connector();
+            continue;
+        }
+        if Instant::now() < retry_at || connector::running(&data_home().join("connector.pid")) {
             continue;
         }
         let spawned = (|| {
@@ -465,7 +433,9 @@ fn supervise_connector(app: AppHandle, item: CheckMenuItem<tauri::Wry>) {
         })();
         match spawned {
             Ok(child) => {
-                let _ = fs::write(data_home().join("connector.pid"), child.id().to_string());
+                if let Err(e) = connector::save(&data_home().join("connector.pid"), &child) {
+                    eprintln!("Cannot record the connector: {e}");
+                }
                 *slot = Some(child);
                 started = Instant::now();
             }
@@ -619,17 +589,9 @@ fn uninstall(quietly: bool) {
     delete_value(RUN, "MergeYard");
     delete_key(UNINSTALL);
     let _ = fs::remove_file(shortcut());
-    if let Ok(folder) = own_folder() {
-        let _ = user_path(&folder, false);
-        // Only a folder that holds MergeYard and nothing else of note.
-        if folder.join(ENGINE).is_file() && folder.ends_with(r"Programs\MergeYard") {
-            let mut command = quiet("cmd.exe");
-            command.raw_arg(format!(
-                "/d /c \"ping -n 4 127.0.0.1 >nul & rmdir /s /q \"{}\"\"",
-                folder.display()
-            ));
-            let _ = command.spawn();
-        }
+    let folder = own_folder().ok();
+    if let Some(folder) = &folder {
+        let _ = user_path(folder, false);
     }
     if !quietly {
         message(
@@ -639,6 +601,19 @@ fn uninstall(quietly: bool) {
             ),
             false,
         );
+    }
+    // The modal message must close before the delayed removal starts: this
+    // executable cannot be deleted while the uninstaller is still running.
+    if let Some(folder) = folder {
+        // Only a folder that holds MergeYard and nothing else of note.
+        if folder.join(ENGINE).is_file() && folder.ends_with(r"Programs\MergeYard") {
+            let mut command = quiet("cmd.exe");
+            command.raw_arg(format!(
+                "/d /c \"ping -n 4 127.0.0.1 >nul & rmdir /s /q \"{}\"\"",
+                folder.display()
+            ));
+            let _ = command.spawn();
+        }
     }
 }
 
