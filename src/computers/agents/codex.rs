@@ -618,14 +618,16 @@ pub(super) async fn look_shared(
     let (mut config, mut list, mut account) = (None, None, None);
     let mut line = |line: &str| {
         let mut answer = serde_json::from_str::<Value>(line).unwrap_or_default();
-        if borrowed.is_some() && answer["method"].is_null() {
+        if let Some(borrowed) = borrowed
+            && answer["method"].is_null()
+        {
             if answer.get("error").is_some() {
                 sender.take();
                 return Ok(());
             }
             if let Some(sender) = &sender {
                 if answer["id"] == START {
-                    let _ = sender.send(bytes(&json!({"id":BORROW,"method":"account/login/start","params":borrowed.unwrap().login()})));
+                    let _ = sender.send(bytes(&json!({"id":BORROW,"method":"account/login/start","params":borrowed.login()})));
                 } else if answer["id"] == BORROW {
                     for message in &requests {
                         let _ = sender.send(bytes(message));
