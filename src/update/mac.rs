@@ -1,7 +1,7 @@
 //! The Mac uses the Linux update journal, with a retained engine in place of
 //! systemd. The installed window is only replaced after the engine commits.
 use super::*;
-use std::os::unix::process::CommandExt;
+use std::os::unix::{fs::DirBuilderExt, process::CommandExt};
 
 const MANIFEST: &str = "MergeYard.mac.json";
 const BUNDLE: &str = "MergeYard.app";

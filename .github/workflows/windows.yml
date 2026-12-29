@@ -61,18 +61,18 @@ jobs:
             --pattern mergeyard-linux-x86_64.tar.gz --dir target/linux
           tar -xzf target/linux/mergeyard-linux-x86_64.tar.gz -C target/linux
           echo "TAG=$tag" >>"$GITHUB_ENV"
-          echo "LINUX=$PWD/target/linux/mergeyard-linux-x86_64/mergeyard" >>"$GITHUB_ENV"
       - name: Build the package
         shell: pwsh
         run: |
           $options = @{ Profile = 'release' }
           if ($env:TAG) {
-            $options.Linux = $env:LINUX
+            $options.Linux = Join-Path $env:GITHUB_WORKSPACE 'target/linux/mergeyard-linux-x86_64/mergeyard'
+            "PACKAGE_LINUX=$($options.Linux)" >> $env:GITHUB_ENV
             $options.Url = "https://github.com/$env:GITHUB_REPOSITORY/releases/download/$env:TAG/MergeYard-windows-x86_64.zip"
           }
           ./packaging/windows.ps1 @options
       - run: node tests/computer-smoke.mjs target/release/mergeyard.exe
-      - run: node tests/windows-install.mjs target/release/windows
+      - run: node tests/windows-install.mjs target/release/windows $env:PACKAGE_LINUX
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
           name: MergeYard-windows

@@ -2,6 +2,7 @@
 // again: node tests/windows-install.mjs FOLDER, with MergeYard-Setup.exe in it.
 import assert from "node:assert/strict";
 import { execFileSync, spawnSync } from "node:child_process";
+import { createHash } from "node:crypto";
 import {
   existsSync,
   mkdtempSync,
@@ -15,6 +16,30 @@ import { test } from "node:test";
 import { setTimeout as delay } from "node:timers/promises";
 
 const folder = resolve(process.argv[2]);
+const linux = process.argv[3];
+const digest = (file) =>
+  createHash("sha256").update(readFileSync(file)).digest("hex");
+
+test("the installer and update ZIP match their published checksums", () => {
+  const zip = "MergeYard-windows-x86_64.zip";
+  const manifest = JSON.parse(
+    readFileSync(join(folder, "MergeYard.windows.json")),
+  );
+  for (const name of ["MergeYard-Setup.exe", zip]) {
+    const hash = digest(join(folder, name));
+    const sum = readFileSync(join(folder, name + ".sha256"), "utf8").trim();
+    assert.equal(sum, `${hash}  ${name}`);
+    if (name === zip) assert.equal(manifest.sha256, hash);
+  }
+  assert.equal(manifest.arch, "x86_64");
+  if (process.env.TAG && process.env.GITHUB_REPOSITORY) {
+    assert.equal(
+      manifest.url,
+      `https://github.com/${process.env.GITHUB_REPOSITORY}/releases/download/${process.env.TAG}/${zip}`,
+    );
+  }
+});
+
 const RUN = "HKCU\\Software\\Microsoft\\Windows\\CurrentVersion\\Run";
 const UNINSTALL =
   "HKCU\\Software\\Microsoft\\Windows\\CurrentVersion\\Uninstall\\MergeYard";
@@ -88,6 +113,12 @@ test(
       "mergeyard-linux-x86_64",
     ]) {
       assert(existsSync(join(programs, file)), file);
+    }
+    if (linux) {
+      assert.equal(
+        digest(join(programs, "mergeyard-linux-x86_64")),
+        digest(linux),
+      );
     }
     assert.match(
       registry(RUN, "MergeYard"),

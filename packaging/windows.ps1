@@ -28,8 +28,11 @@ if (-not $env:MERGEYARD_BUILD) {
 $build = $env:MERGEYARD_BUILD
 # One program without the runtime of Visual C++, which a fresh Windows lacks.
 $env:RUSTFLAGS = '-C target-feature=+crt-static'
-$target = if ($env:CARGO_TARGET_DIR) { $env:CARGO_TARGET_DIR } else { Join-Path $PWD 'target' }
-$flags = @('--locked')
+# The engine and the desktop have separate Cargo manifests. Both must write
+# to the same absolute directory, including when tar runs from the stage.
+$target = if ($env:CARGO_TARGET_DIR) { $env:CARGO_TARGET_DIR } else { 'target' }
+$target = $ExecutionContext.SessionState.Path.GetUnresolvedProviderPathFromPSPath($target)
+$flags = @('--locked', '--target-dir', $target)
 if ($Profile -eq 'release') { $flags += '--release' }
 
 Run pnpm @('ui')
