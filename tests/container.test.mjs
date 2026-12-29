@@ -522,7 +522,7 @@ sleep 2; ls ~/.mergeyard/work | grep -c running`,
   assert.equal(files().length, 2);
 
   // A month later these files go, unless the project keeps them.
-  const notes = join(api.home, ".mergeyard", `containers-${api.owner}.json`);
+  const notes = join(api.dir, "mergeyard", `containers-${api.owner}.json`);
   const later = async () => {
     await api.wait("no container", () => !api.mine.containers().length);
     const start = await api.crash();

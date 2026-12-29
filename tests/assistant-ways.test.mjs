@@ -23,6 +23,7 @@ const ways = [
     fields: [
       field("tools", "Tools"),
       field("deep", "Deep", "switch", "This opens the box."),
+      { ...field("tidy", "Tidy", "switch", "Old boxes go."), on: true },
     ],
   },
   {
@@ -85,6 +86,7 @@ test("Assistant's settings count only after they passed", async (t) => {
     [{ way: "cloud" }, /The cloud is closed/],
     [{ settings: { tools: "x" } }, /Folder has no setting tools/],
     [{ way: "box", settings: { deep: "yes" } }, /"on" or null/],
+    [{ way: "box", settings: { tidy: "on" } }, /"off" or null/],
   ])
     assert.match((await propose(operation, 400)).error, reason);
 
@@ -152,6 +154,12 @@ test("Assistant's settings count only after they passed", async (t) => {
     way: "box",
     settings: { tools: "good", deep: "on" },
   });
+  // This switch is on without a value.
+  const off = await propose({ settings: { tidy: "off" } });
+  assert.deepEqual(off.preview.impact.fields, [
+    { label: "Tidy", before: "On", after: "Off" },
+  ]);
+  assert.doesNotMatch(off.preview.impact.warnings.join("\n"), /Old boxes/);
 });
 
 test("a person's own settings win over a suggestion that is still tested", async (t) => {
