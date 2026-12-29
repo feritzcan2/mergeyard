@@ -71,8 +71,12 @@ jobs:
             $options.Url = "https://github.com/$env:GITHUB_REPOSITORY/releases/download/$env:TAG/MergeYard-windows-x86_64.zip"
           }
           ./packaging/windows.ps1 @options
+      # The tests invoke powershell.exe. Inheriting PowerShell 7's module path
+      # prevents Windows PowerShell from loading its own Get-Acl command.
       - run: node tests/computer-smoke.mjs target/release/mergeyard.exe
+        shell: powershell
       - run: node tests/windows-install.mjs target/release/windows $env:PACKAGE_LINUX
+        shell: powershell
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
           name: MergeYard-windows
