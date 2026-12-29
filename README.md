@@ -19,6 +19,7 @@
 </p>
 
 <p align="center">
+  <a href="https://yard.termloop.ai">Website</a> ·
   <a href="#install">Install</a> ·
   <a href="#documentation">Documentation</a> ·
   <a href="https://github.com/feritzcan2/mergeyard/releases/latest">Latest release</a>

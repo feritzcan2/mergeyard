@@ -76,7 +76,7 @@ pnpm install --ignore-workspace --frozen-lockfile
 SITE_URL=https://yard.termloop.ai pnpm build
 ```
 
-The result in `site/dist` is static. Nothing publishes it automatically. A new guide has to be added to a group in `site/build.mjs`.
+The result in `site/dist` is static. `npx wrangler deploy` in `site` publishes it to Cloudflare, with a sign-in that may write Workers. Nothing publishes it automatically, so build it from committed guides. A new guide has to be added to a group in `site/build.mjs`.
 
 ## Pull requests and releases
 
