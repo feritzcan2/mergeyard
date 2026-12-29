@@ -1,0 +1,106 @@
+# Run jobs in containers
+
+By default a job runs in a folder, with the account of the computer's user. In a container it does not see that computer's files, its Git sign-in or its Docker. The agent inside is the same, without permission prompts and with an open network.
+
+- [Set it up](#set-it-up)
+- [Install Docker](#install-docker)
+- [Settings](#settings)
+- [Docker inside a job](#docker-inside-a-job)
+- [Keep build output between jobs](#keep-build-output-between-jobs)
+- [Settings that do not work](#settings-that-do-not-work)
+- [Allow only containers](#allow-only-containers)
+- [What stays on the computer](#what-stays-on-the-computer)
+
+## Set it up
+
+1. [Install Docker](#install-docker) on the computer.
+2. In the project's **Runtime → Computer**, choose **Containers** instead of **Directly on the computer**.
+3. Choose **Set up with Assistant**, which looks at what the project needs and suggests settings. **Set up yourself** shows the fields instead.
+4. Choose **Test and use** for the suggestion, or **Save and test** for your own settings. The first test takes a few minutes because it builds the image. Later jobs start in seconds.
+5. If the test says that nobody is signed in, choose **Sign in**. Containers have their own sign-in, and all containers on the computer share it.
+
+If Docker is missing or does not run, the page says so and the work waits. A job never falls back to a folder.
+
+## Install Docker
+
+| System  | What to install                                                                                                               |
+| ------- | ----------------------------------------------------------------------------------------------------------------------------- |
+| Linux   | Docker Engine with Buildx. `./install.sh --docker` sets it up, see below                                                      |
+| Mac     | Docker Desktop and the MergeYard app                                                                                          |
+| Windows | [Docker Desktop](https://docs.docker.com/desktop/setup/install/windows-install/) with Linux containers, and the MergeYard app |
+
+### Docker on Linux
+
+`./install.sh` asks on a new computer whether to set Docker up. To do it later, add the option:
+
+```sh
+./install.sh --computer --docker
+```
+
+It uses `sudo` to run [Docker's own script](https://docs.docker.com/engine/install/ubuntu/#install-using-the-convenience-script) and adds the user of MergeYard to the group `docker`. A Docker that is already there stays as it is. If the script does not know your Linux, install Docker and Buildx from its packages and run the command again.
+
+The group counts after a restart of the computer. The installer also names a command that does without one.
+
+> [!WARNING]
+> Whoever is in the group `docker` can do on the computer what root can do. Use such a computer for jobs only.
+
+## Settings
+
+| Setting                            | Meaning                                                                                                                                                           |
+| ---------------------------------- | ----------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| **Image**                          | An image with the project's tools, based on Debian 12, Ubuntu 22.04 or later. Empty means a plain Ubuntu. A private registry needs `docker login` on the computer |
+| **Extra packages**                 | Debian or Ubuntu packages that the image lacks, for example `python3 jq`. `name=version` asks for one version                                                     |
+| **Memory** and **CPUs**            | The most that one job can use                                                                                                                                     |
+| **Jobs can use Docker**            | Gives each job [a Docker of its own](#docker-inside-a-job)                                                                                                        |
+| **Keep build output between jobs** | [Reuses build output](#keep-build-output-between-jobs)                                                                                                            |
+
+MergeYard adds Git, `gh`, Claude Code, Codex and Docker to the image and renews them once a week.
+
+The page of a run shows its CPU, memory and the containers it started, for administrators.
+
+## Docker inside a job
+
+Turn on **Jobs can use Docker** if jobs start containers themselves, for example databases for tests. Each job gets its own Docker, so two jobs can use the same port, and what they leave behind goes away with them.
+
+> [!WARNING]
+> The container of the job is then privileged. Harmful code in it could take over the computer. On a Mac, it could take over Docker and the folders that Docker can open.
+
+On Linux, install [Sysbox](https://github.com/nestybox/sysbox) to avoid this. MergeYard uses it by itself, and the containers are then not privileged.
+
+## Keep build output between jobs
+
+This is off by default. When it is on, a job that ends with Yes or No leaves its build output to the next job of the same base branch. The container and the Git repository are still new.
+
+> [!WARNING]
+> Output of one pull request reaches the next. Do not use this where strangers can open pull requests.
+
+- **Folders for each base branch** is how many jobs can use kept output at the same time. Further jobs start fresh. Each folder needs its own disk space.
+- **Base branches** limits it to pull requests into certain branches, such as `main, release/*`.
+- **Delete kept files** removes what is kept on this computer.
+- After a technical error or a cancellation the output is discarded. Repositories with submodules always start fresh.
+
+## Settings that do not work
+
+**Let Assistant solve it** next to the failed test reads its steps and suggests other settings. **Test and use** saves them once they pass. Until then, jobs go on with the earlier ones.
+
+This also works when the container does not open at all, for example because of a wrong image name. Secrets, such as the password of a package feed, you always enter yourself.
+
+## Allow only containers
+
+The owner of a computer can rule out folders. Choose **Only containers** under **Computers → Connect computer**, or add the option to the command:
+
+```sh
+mergeyard connect --only-containers https://mergeyard.example.com CODE owner/repo
+```
+
+The server cannot change this later. Privileged containers are refused too, unless you add `--allow-docker`.
+
+## What stays on the computer
+
+Docker volumes keep the copy of the repository, the caches of build tools and the images that jobs pulled. This command lists them:
+
+```sh
+docker volume ls --filter label=mergeyard.owner
+```
+
+If you remove one while no job runs, the next job fills it again. The volume that ends in `sign-in` holds the sign-in of the agents.
