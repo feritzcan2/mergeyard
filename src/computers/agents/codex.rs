@@ -39,6 +39,7 @@ const START: u64 = 1;
 const OPEN: u64 = 2;
 const WORK: u64 = 3;
 const ACCOUNT: u64 = 4;
+const BORROW: u64 = 5;
 
 fn hello() -> [Value; 2] {
     [
@@ -51,6 +52,7 @@ fn hello() -> [Value; 2] {
 
 /// One turn: what to answer to the program, and what its messages mean.
 struct Talk {
+    login: Option<Value>,
     /// Opens the conversation, once the program is ready.
     open: Value,
     /// Begins the turn, once the conversation is open.
@@ -112,6 +114,9 @@ impl Talk {
                     let text = error["message"].as_str().unwrap_or("It refused the work.");
                     self.finish(false, text, false, &mut step);
                 } else if *id == START {
+                    step.send
+                        .push(self.login.take().unwrap_or_else(|| self.open.take()));
+                } else if *id == BORROW {
                     step.send.push(self.open.take());
                 } else if *id == OPEN {
                     let thread = message["result"]["thread"]["id"].as_str();
@@ -319,6 +324,7 @@ pub(super) async fn run(
     watch: Watch<'_>,
 ) -> Result<Reply, String> {
     let mut run = local::command(PROGRAM, job).await;
+    let borrowed = super::borrow::for_run(ID, &run).await?;
     // Personal hooks and plugins could wait for a person.
     run.args(["app-server", "--disable", "hooks", "--disable", "plugins"])
         .env("MERGEYARD_JOB", job);
@@ -365,6 +371,9 @@ pub(super) async fn run(
         "thread/start"
     };
     let mut talk = Talk {
+        login: borrowed.as_ref().map(
+            |account| json!({"id":BORROW,"method":"account/login/start","params":account.login()}),
+        ),
         open: json!({"id":OPEN,"method":method,"params":open}),
         work: json!({"id":WORK,"method":"turn/start","params":work}),
         thread: None,
@@ -376,14 +385,43 @@ pub(super) async fn run(
         done: false,
     };
     let (sender, input) = mpsc::unbounded_channel();
-    for message in hello() {
+    let mut greeting = hello();
+    if borrowed.is_some() {
+        greeting[0]["params"]["capabilities"]["experimentalApi"] = json!(true);
+    }
+    for message in greeting {
         let _ = sender.send(bytes(&message));
     }
     // Closing its input ends the program.
     let mut sender = Some(sender);
     let finished = Arc::new(Notify::new());
     let ending = finished.clone();
+    let mut refreshes = tokio::task::JoinSet::new();
     let mut line = |line: &str| {
+        while refreshes.try_join_next().is_some() {}
+        if let Some(account) = &borrowed
+            && let Ok(message) = serde_json::from_str::<Value>(line)
+            && message["method"] == "account/chatgptAuthTokens/refresh"
+            && let Some(id) = message.get("id")
+            && let Some(sender) = sender.as_ref().cloned()
+        {
+            let id = id.clone();
+            let expected = account.id().unwrap_or_default().to_owned();
+            let previous = message["params"]["previousAccountId"]
+                .as_str()
+                .map(str::to_owned);
+            refreshes.spawn(async move {
+                let result = if previous.as_deref().is_some_and(|p| p != expected) {
+                    Err("The requested Codex account changed.".into())
+                } else { super::borrow::request(ID, Some(&expected), true).await };
+                let response = match result {
+                    Ok(Some(account)) if account.id() == Some(expected.as_str()) => json!({"id":id,"result":account.refreshed()}),
+                    _ => json!({"id":id,"error":{"code":-32000,"message":"Cannot refresh the computer's Codex account. Check its sign-in."}}),
+                };
+                let _ = sender.send(bytes(&response));
+            });
+            return Ok(());
+        }
         let step = talk.message(line);
         if step.save {
             keep(job, &talk.threads)?;
@@ -450,6 +488,40 @@ fn offered(config: &Value, list: &Value) -> Vec<Model> {
     }
     models
 }
+/// A bounded request for credential import. No program output is returned on
+/// failure: it could contain either the supplied or a newly refreshed token.
+pub(super) async fn request(mut run: Command, method: &str, params: Value) -> Result<Value, ()> {
+    run.args(["app-server", "--disable", "hooks", "--disable", "plugins"]);
+    let (sender, input) = mpsc::unbounded_channel();
+    let request = json!({"id":ACCOUNT,"method":method,"params":params});
+    for message in hello().iter().chain([&request]) {
+        let _ = sender.send(bytes(message));
+    }
+    let mut sender = Some(sender);
+    let mut result = None;
+    let mut line = |text: &str| {
+        if let Ok(mut message) = serde_json::from_str::<Value>(text)
+            && message["method"].is_null()
+            && message["id"] == ACCOUNT
+        {
+            result = Some(if message.get("error").is_some() {
+                Err(())
+            } else {
+                Ok(message["result"].take())
+            });
+            sender.take();
+        }
+        Ok(())
+    };
+    let done = local::feed(run, input, 60, &mut line)
+        .await
+        .map_err(|_| ())?;
+    if done.code != 0 {
+        return Err(());
+    }
+    result.unwrap_or(Err(()))
+}
+
 /// Codex shows a code for its page and hears itself when it was entered.
 pub(super) async fn sign_in(mut run: Command, show: Show<'_>) -> Result<Reply, String> {
     run.args(["app-server", "--disable", "hooks", "--disable", "plugins"]);
@@ -517,19 +589,50 @@ fn has_sign_in(account: &Value) -> Option<bool> {
     (account["requiresOpenaiAuth"] == true).then_some(false)
 }
 /// Whether somebody is signed in, and the models.
-pub(super) async fn look(mut run: Command) -> (Option<bool>, Vec<Model>) {
+pub(super) async fn look(run: Command) -> (Option<bool>, Vec<Model>) {
+    look_shared(run, None).await
+}
+pub(super) async fn look_shared(
+    mut run: Command,
+    borrowed: Option<&super::borrow::Account>,
+) -> (Option<bool>, Vec<Model>) {
     run.args(["app-server", "--disable", "hooks", "--disable", "plugins"]);
     let (sender, input) = mpsc::unbounded_channel();
     let config = json!({"id":OPEN,"method":"config/read","params":{}});
     let list = json!({"id":WORK,"method":"model/list","params":{}});
     let account = json!({"id":ACCOUNT,"method":"account/read","params":{}});
-    for message in hello().iter().chain([&config, &list, &account]) {
-        let _ = sender.send(bytes(message));
+    let requests = [config, list, account];
+    let mut greeting = hello();
+    if borrowed.is_some() {
+        greeting[0]["params"]["capabilities"]["experimentalApi"] = json!(true);
+    }
+    for message in greeting {
+        let _ = sender.send(bytes(&message));
+    }
+    if borrowed.is_none() {
+        for message in &requests {
+            let _ = sender.send(bytes(message));
+        }
     }
     let mut sender = Some(sender);
     let (mut config, mut list, mut account) = (None, None, None);
     let mut line = |line: &str| {
         let mut answer = serde_json::from_str::<Value>(line).unwrap_or_default();
+        if borrowed.is_some() && answer["method"].is_null() {
+            if answer.get("error").is_some() {
+                sender.take();
+                return Ok(());
+            }
+            if let Some(sender) = &sender {
+                if answer["id"] == START {
+                    let _ = sender.send(bytes(&json!({"id":BORROW,"method":"account/login/start","params":borrowed.unwrap().login()})));
+                } else if answer["id"] == BORROW {
+                    for message in &requests {
+                        let _ = sender.send(bytes(message));
+                    }
+                }
+            }
+        }
         if answer["method"].is_null() {
             let result = answer["result"].take();
             match answer["id"].as_u64() {
@@ -550,6 +653,98 @@ pub(super) async fn look(mut run: Command) -> (Option<bool>, Vec<Model>) {
         has_sign_in(&account.unwrap_or_default()),
         offered(&config["config"], &list.unwrap_or_default()),
     )
+}
+
+/// Ask the native provider, including its keyring and normal refresh machinery.
+pub(super) async fn lend(
+    expected: Option<&str>,
+    refresh: bool,
+    last_refresh: &mut Option<(String, std::time::Instant)>,
+) -> Result<Option<super::borrow::Account>, String> {
+    let Some(run) = local::program(PROGRAM).await else {
+        return Ok(None);
+    };
+    let current = request(
+        super::borrow::command(&run),
+        "getAuthStatus",
+        json!({"includeToken":true,"refreshToken":false}),
+    )
+    .await
+    .map_err(|_| "Cannot read Codex's computer account.")?;
+    if current["authMethod"] != "chatgpt" {
+        return Ok(None);
+    }
+    let (account, expires) = access_account(&current)?;
+    if expected.is_some_and(|id| account.id() != Some(id)) {
+        return Err("The computer's Codex account changed. Start a new run to use it.".into());
+    }
+    let now = std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .unwrap_or_default()
+        .as_secs();
+    // Callbacks from parallel containers often refer to the same rejected
+    // token. Reuse a recent rotation after re-reading the native account.
+    let recent = last_refresh.as_ref().is_some_and(|(id, when)| {
+        account.id() == Some(id.as_str()) && when.elapsed() < Duration::from_secs(60)
+    });
+    if (!refresh || recent) && expires > now + 60 {
+        return Ok(Some(account));
+    }
+    let changed = request(
+        run,
+        "getAuthStatus",
+        json!({"includeToken":true,"refreshToken":true}),
+    )
+    .await
+    .map_err(|_| "Cannot refresh Codex's computer account. Sign in there again.")?;
+    let next = refreshed_account(&changed, &account, now)?;
+    *last_refresh = Some((
+        next.id().unwrap_or_default().into(),
+        std::time::Instant::now(),
+    ));
+    Ok(Some(next))
+}
+fn refreshed_account(
+    result: &Value,
+    previous: &super::borrow::Account,
+    now: u64,
+) -> Result<super::borrow::Account, String> {
+    let (next, expires) = access_account(result)?;
+    if next.id() != previous.id() || expires <= now + 60 {
+        return Err("Codex did not return a current token for the same computer account.".into());
+    }
+    if next.secret() == previous.secret() {
+        return Err("Cannot refresh Codex's computer account. Sign in there again.".into());
+    }
+    Ok(next)
+}
+fn access_account(result: &Value) -> Result<(super::borrow::Account, u64), String> {
+    use base64::Engine;
+    let error = "Codex did not return a usable subscription access token.";
+    let token = result["authToken"]
+        .as_str()
+        .filter(|v| !v.is_empty())
+        .ok_or(error)?;
+    let payload = token.split('.').nth(1).ok_or(error)?;
+    let bytes = base64::engine::general_purpose::URL_SAFE_NO_PAD
+        .decode(payload)
+        .map_err(|_| error)?;
+    // Metadata only; authentication remains the provider's responsibility.
+    let claims: Value = serde_json::from_slice(&bytes).map_err(|_| error)?;
+    let auth = &claims["https://api.openai.com/auth"];
+    let id = auth["chatgpt_account_id"]
+        .as_str()
+        .filter(|v| !v.is_empty())
+        .ok_or(error)?;
+    let expires = claims["exp"].as_u64().ok_or(error)?;
+    Ok((
+        super::borrow::Account::Codex {
+            token: token.into(),
+            account: id.into(),
+            plan: auth["chatgpt_plan_type"].as_str().map(Into::into),
+        },
+        expires,
+    ))
 }
 
 pub(super) async fn forget(job: &Path) {
@@ -608,6 +803,7 @@ mod tests {
 
     fn talk() -> Talk {
         Talk {
+            login: None,
             open: json!({"id":OPEN,"method":"thread/start","params":{}}),
             work: json!({"id":WORK,"method":"turn/start","params":{}}),
             thread: None,
@@ -636,6 +832,44 @@ mod tests {
     }
     fn total(input: u64, cached: u64, output: u64) -> Value {
         json!({"total":{"inputTokens":input,"cachedInputTokens":cached,"outputTokens":output}})
+    }
+
+    #[test]
+    fn external_login_finishes_before_opening_a_conversation() {
+        let mut talk = talk();
+        talk.login = Some(json!({"id":BORROW,"method":"account/login/start","params":{}}));
+        let ready = talk.message(&json!({"id":START,"result":{}}).to_string());
+        assert_eq!(ready.send[0]["method"], "account/login/start");
+        assert!(!talk.open.is_null());
+        let signed = talk.message(&json!({"id":BORROW,"result":{}}).to_string());
+        assert_eq!(signed.send.len(), 1);
+        assert!(talk.open.is_null());
+    }
+
+    #[test]
+    fn access_metadata_requires_subscription_identity_and_expiry() {
+        use base64::Engine;
+        let result = |claims: Value| {
+            json!({"authToken":format!("header.{}.signature",
+            base64::engine::general_purpose::URL_SAFE_NO_PAD.encode(claims.to_string()))})
+        };
+        let claims = json!({"exp":42,"https://api.openai.com/auth":{"chatgpt_account_id":"account","chatgpt_plan_type":"plus"}});
+        let (account, expires) = access_account(&result(claims.clone())).unwrap();
+        assert_eq!(account.id(), Some("account"));
+        assert_eq!(expires, 42);
+        assert!(refreshed_account(&result(claims.clone()), &account, 0).is_err());
+        let current =
+            json!({"exp":1000,"https://api.openai.com/auth":{"chatgpt_account_id":"account"}});
+        let (unchanged, _) = access_account(&result(current.clone())).unwrap();
+        assert!(refreshed_account(&result(current.clone()), &unchanged, 0).is_err());
+        let mut rotated = current;
+        rotated["exp"] = json!(2000);
+        assert!(refreshed_account(&result(rotated), &unchanged, 0).is_ok());
+        let mut missing = claims;
+        missing.as_object_mut().unwrap().remove("exp");
+        assert!(access_account(&result(missing)).is_err());
+        assert!(access_account(&result(json!({"exp":42}))).is_err());
+        assert!(access_account(&json!({"authToken":"bad"})).is_err());
     }
 
     #[test]

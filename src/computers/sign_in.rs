@@ -57,6 +57,7 @@ pub struct Start {
     computer: String,
     agent: String,
     account: Option<agents::Account>,
+    credential: Option<agents::Credential>,
     /// Signs in where the jobs of this project run, which can be apart from
     /// the computer itself.
     project: Option<String>,
@@ -72,20 +73,38 @@ pub async fn start(State(app): State<App>, Json(input): Json<Start>) -> Result<J
         computer,
         agent,
         account,
+        credential,
         project,
     } = input;
     known(&agent)?;
-    if (agent == crate::agents::Provider::Claude.id()) != account.is_some() {
+    if let Some(credential) = &credential {
+        if account.is_some() || !credential.valid_size() {
+            return Err(Problem::invalid(
+                "Choose either browser sign-in or a credential of at most 64 KB.",
+            ));
+        }
+    } else if (agent == crate::agents::Provider::Claude.id()) != account.is_some() {
         return Err(Problem::invalid(
             "Choose a subscription or the Anthropic Console for Claude Code.",
         ));
     }
     let choice = project.as_ref().and_then(|repo| ways::of(&app.db, repo));
-    begin(app, computer, agent.clone(), project, |key| Op::SignIn {
-        key,
-        agent,
-        account,
-        choice,
+    begin(app, computer, agent.clone(), project, |key| {
+        if let Some(credential) = credential {
+            Op::Import {
+                key,
+                agent,
+                credential,
+                choice,
+            }
+        } else {
+            Op::SignIn {
+                key,
+                agent,
+                account,
+                choice,
+            }
+        }
     })
 }
 #[derive(Deserialize)]

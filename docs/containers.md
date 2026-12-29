@@ -19,7 +19,13 @@ By default a job runs in a folder, with the account of the computer's user. In a
 3. Follow the list below the choice. It shows what is left to do, and the next step has the button for it.
 4. Choose **Start with Assistant**, which looks at what the project needs and suggests settings. To enter them yourself, open **Settings** instead.
 5. Choose **Test and use** for the suggestion, or **Save and test** for your own settings. The first test takes a few minutes because it builds the image. Later jobs start in seconds.
-6. If an agent that the project uses is not signed in, choose **Sign in**. Containers have their own sign-in, and all containers on the computer share it.
+6. If Claude or Codex is already signed in on the computer, MergeYard uses that subscription for managed agent steps automatically. The page says **Uses this computer’s account**. If it cannot use that account, choose **Sign in**. All containers on the computer share this separate sign-in. You can finish browser sign-in, import a Claude subscription token, or import a Codex ChatGPT `auth.json`. See [the sign-in options](computers.md#install-and-sign-in-the-agent).
+
+Automatic sharing passes only the current access token through the computer's existing connection to its container. The server does not receive it, and the computer's home and credential files are not mounted. Codex asks the native Codex program for refreshes, including when that program uses the system keyring; its refresh token stays on the computer. Claude uses an imported setup token or the current access token from its native credential store (Keychain on macOS, with a file fallback). If an ordinary Claude access token expires, use Claude on the computer to refresh it, or import a setup token for longer unattended runs. A long-running Claude turn can fail if its token expires; it is not replayed automatically.
+
+An existing container sign-in or a project's explicit credential or different configuration folder takes precedence, even if expired. Automatic sharing applies to agents started by MergeYard. A command step that starts its own Claude or Codex process needs a separate container sign-in or imported credential. Sharing also works with **Only containers**; that choice restricts where work runs, while the connected user's agent subscription is still available to the jobs.
+
+Imported credentials stay on the existing sign-in volume, including Codex's refreshed credentials. Removing or rebuilding a job container does not remove them. Importing in Runtime does not change the host computer's Claude or Codex login. This works with Linux Docker and with Docker Desktop's Linux containers on macOS and Windows. All containers on a computer share the Codex login; do not copy it to other computers that will also use it.
 
 When nothing is left to do, the page says **Ready**. **Test again**, **Let Assistant check it** and **Settings** stay there.
 

@@ -369,7 +369,7 @@ impl Settings {
 
 /// What to do when nobody is signed in there.
 const SIGN_IN: &str =
-    "Containers have a sign-in of their own. Sign in under Runtime of this project.";
+    "Check the computer’s agent account, or sign in separately under Runtime of this project.";
 /// The script that finishes the image.
 const SETUP: &str = "setup";
 /// The switch for build output that stays.
@@ -843,7 +843,7 @@ struct Link {
     seen: Mutex<look::Seen>,
     /// This computer's own sign-in, in each form. The server does not know it,
     /// so it cannot take it out of what the job prints.
-    hide: Mutex<Vec<String>>,
+    hide: Arc<Mutex<Vec<String>>>,
 }
 static LINKS: LazyLock<Mutex<HashMap<String, Arc<Link>>>> = LazyLock::new(Default::default);
 pub(super) fn has(key: &str) -> bool {
@@ -928,8 +928,7 @@ impl Link {
         serde_json::to_string(&look).map_err(|e| e.to_string())
     }
     async fn call(&self, op: Op, line: Line<'_>) -> Result<Reply, String> {
-        let hide = self.hide.lock().unwrap().clone();
-        let clean = |text: String| super::source::hidden(text, &hide);
+        let clean = |text: String| super::source::hidden(text, &self.hide.lock().unwrap());
         let mut line = |text: &str| line(&clean(text.to_owned()));
         match self.run(op, &mut line).await {
             Ok(reply) => Ok(Reply {
@@ -1141,12 +1140,13 @@ async fn start(
         seen: Default::default(),
         hide: Default::default(),
     });
+    let hide = link.hide.clone();
     let ended = link.container.ended.clone();
     let server = here.server.clone();
     tokio::spawn(async move {
         // The link goes away before the container does. Only then this ends.
         let down = down.downgrade();
-        let reason = read(&mut child, &calls, down, started, server).await;
+        let reason = read(&mut child, &calls, down, started, server, hide).await;
         let mut calls = calls.lock().unwrap();
         calls.end = Some(reason);
         calls.open.clear();
@@ -1166,6 +1166,7 @@ async fn read(
     down: mpsc::WeakUnboundedSender<Down>,
     started: oneshot::Sender<()>,
     server: String,
+    hide: Arc<Mutex<Vec<String>>>,
 ) -> String {
     let mut out = BufReader::new(child.stdout.take().unwrap());
     let errors = tokio::spawn(local::tail(child.stderr.take().unwrap()));
@@ -1193,6 +1194,33 @@ async fn read(
                 if let Some(inbox) = calls.lock().unwrap().open.get(call) {
                     let _ = inbox.send(event);
                 }
+            }
+            Ok(Up::Account {
+                id,
+                agent,
+                expected,
+                refresh,
+            }) => {
+                let (down, hide) = (down.clone(), hide.clone());
+                asks.spawn(async move {
+                    let account = tokio::time::timeout(
+                        Duration::from_secs(25),
+                        super::agents::borrow::host(&agent, expected.as_deref(), refresh),
+                    )
+                    .await
+                    .unwrap_or_else(|_| {
+                        Err("The computer could not read its agent account in time.".into())
+                    });
+                    if let Ok(Some(account)) = &account {
+                        let mut hide = hide.lock().unwrap();
+                        if !hide.iter().any(|token| token == account.secret()) {
+                            hide.push(account.secret().to_owned());
+                        }
+                    }
+                    if let Some(down) = down.upgrade() {
+                        let _ = down.send(Down::Account { id, account });
+                    }
+                });
             }
             Ok(Up::Ask {
                 id,
@@ -1304,7 +1332,7 @@ pub(super) async fn run(here: &Here, op: Op, line: Line<'_>) -> Result<Reply, St
                 Err(reason) => return Ok(refused(reason)),
             };
             if let Some(login) = source.as_ref().and_then(|s| s.login.as_ref()) {
-                *link.hide.lock().unwrap() = login.forms();
+                link.hide.lock().unwrap().extend(login.forms());
             }
             keep(&key, &link);
             if !commit.is_empty() {
@@ -1330,7 +1358,7 @@ pub(super) async fn run(here: &Here, op: Op, line: Line<'_>) -> Result<Reply, St
             line("Looking at the tools")?;
             link.call(op, line).await
         }
-        Op::SignIn { choice, .. } => {
+        Op::SignIn { choice, .. } | Op::Import { choice, .. } => {
             // Only the volume of the sign-in matters here.
             let link = match start(here, &key, "", choice.as_ref(), None, false, line).await {
                 Ok(link) => link,

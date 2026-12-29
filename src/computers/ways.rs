@@ -903,7 +903,14 @@ pub(crate) async fn signed_out(
     record(store, repo, last);
 }
 fn shorter(agent: &agents::Installed) -> Value {
-    json!({"id":agent.id,"signedOut":agent.signed_out,"signedIn":agent.signed_in})
+    let mut result = json!({"id":agent.id,"signedOut":agent.signed_out,"signedIn":agent.signed_in});
+    if agent.computer_account {
+        result["computerAccount"] = json!(true);
+    }
+    if !agent.account_problem.is_empty() {
+        result["accountProblem"] = json!(agent.account_problem);
+    }
+    result
 }
 fn record(store: &Store, repo: &str, tried: Value) {
     let db = store.0.lock().unwrap();

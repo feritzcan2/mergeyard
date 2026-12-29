@@ -1,8 +1,12 @@
 //! The coding agents that a computer can run. Each one has a file here that
 //! starts its program, says in common events what it does, and removes what it
 //! leaves behind. Nothing outside knows the output of any of them.
+pub(super) mod borrow;
 mod claude;
 mod codex;
+mod imports;
+pub use imports::Credential;
+pub(super) use imports::{import, overlay};
 
 use super::Op;
 use super::{Line, Reply, TIMEOUT, Turn, local, place::Here};
@@ -70,6 +74,11 @@ pub struct Installed {
     /// neither, nobody knows.
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub signed_in: bool,
+    /// The agent uses the account of the computer that started this job.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub computer_account: bool,
+    #[serde(default, skip_serializing_if = "String::is_empty")]
+    pub account_problem: String,
     /// Empty where the program does not list them.
     #[serde(default)]
     pub models: Vec<Model>,
@@ -87,18 +96,48 @@ pub struct Model {
 /// Asks the program about its sign-in and its models. That uses no model.
 /// `run` is the program without arguments.
 pub(super) async fn look(agent: &str, version: String, run: Command) -> Installed {
+    let shared_run = borrow::command(&run);
     let (signed_in, models) = match agent {
         claude::ID => (claude::has_sign_in(run).await, Vec::new()),
         codex::ID => codex::look(run).await,
         _ => Default::default(),
     };
-    Installed {
+    let mut installed = Installed {
         id: agent.into(),
         version,
         signed_out: signed_in == Some(false),
         signed_in: signed_in == Some(true),
         models,
+        ..Installed::default()
+    };
+    if signed_in == Some(false) && borrow::eligible(agent, &shared_run) {
+        match borrow::request(agent, None, false).await {
+            Ok(Some(account)) => {
+                let accepted = match &account {
+                    borrow::Account::Claude { token } if agent == claude::ID => {
+                        let mut run = shared_run;
+                        run.env("CLAUDE_CODE_OAUTH_TOKEN", token);
+                        claude::has_sign_in(run).await
+                    }
+                    borrow::Account::Codex { .. } if agent == codex::ID => {
+                        let (signed, models) = codex::look_shared(shared_run, Some(&account)).await;
+                        installed.models = models;
+                        signed
+                    }
+                    _ => Some(false),
+                };
+                installed.computer_account = accepted == Some(true);
+                installed.signed_in = installed.computer_account;
+                installed.signed_out = !installed.signed_in;
+                if !installed.signed_in {
+                    installed.account_problem = "The agent could not use this computer's account. Update the agent in the container or sign in separately.".into();
+                }
+            }
+            Err(reason) => installed.account_problem = reason,
+            Ok(None) => (),
+        }
     }
+    installed
 }
 
 /// The ID of each agent and its program.
@@ -200,6 +239,7 @@ pub(super) async fn sign_in(
     let run = local::program(program)
         .await
         .ok_or_else(|| format!("Cannot find {program}. Install it on this computer."))?;
+    let token_file = (agent == claude::ID).then(|| imports::claude_file(&run));
     let mut ask = |ask: Ask| line(&serde_json::json!(ask).to_string());
     let mut reply = match agent {
         codex::ID => codex::sign_in(run, &mut ask).await?,
@@ -211,6 +251,11 @@ pub(super) async fn sign_in(
             claude::sign_in(run, account, input, &mut ask).await?
         }
     };
+    if reply.code == 0
+        && let Some(file) = token_file
+    {
+        imports::forget_token(&file)?;
+    }
     if reply.code == TIMEOUT {
         reply.out = "Nobody finished the sign-in in time. Start it again.".into();
     } else if reply.code != 0 && reply.out.trim().is_empty() {

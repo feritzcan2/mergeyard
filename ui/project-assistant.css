@@ -621,6 +621,15 @@ aside nav .draftDot {
   align-items: center;
   gap: 8px;
 }
+/* Only once it does. */
+.assistant .paLong {
+  animation: paLong 0s 30s backwards;
+}
+@keyframes paLong {
+  from {
+    visibility: hidden;
+  }
+}
 @media (prefers-reduced-motion: no-preference) {
   .assistant .paToggle.paAtWork {
     animation: paWorks 1.8s ease-in-out infinite;

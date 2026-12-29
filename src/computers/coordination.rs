@@ -391,6 +391,8 @@ pub(super) async fn call_with(
                         version: clean(&a.version),
                         signed_out: a.signed_out,
                         signed_in: a.signed_in,
+                        computer_account: a.computer_account,
+                        account_problem: clean(&a.account_problem),
                         models: a.models,
                     })
                     .collect()

@@ -211,6 +211,14 @@ pub enum Op {
         #[serde(default, skip_serializing_if = "Option::is_none")]
         choice: Option<ways::Choice>,
     },
+    /// Imports a subscription sign-in on the computer, never on the server.
+    Import {
+        key: String,
+        agent: String,
+        credential: agents::Credential,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        choice: Option<ways::Choice>,
+    },
     /// Installs an agent's program for this computer's user, with the installer
     /// of its maker, or GitHub CLI. The exit status says whether it worked.
     Install { key: String, agent: String },
@@ -233,6 +241,7 @@ impl Op {
             | Self::Clear { key, .. }
             | Self::Close { key, .. }
             | Self::SignIn { key, .. }
+            | Self::Import { key, .. }
             | Self::Install { key, .. }
             | Self::Answer { key, .. } => key,
         }

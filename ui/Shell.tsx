@@ -1,4 +1,5 @@
 import { useEffect, useRef, useState, type ReactNode } from "react";
+import { Dots } from "./Dots";
 import "./update.css";
 
 export function Brand() {
@@ -19,7 +20,7 @@ const shared = [
   ["Server", [7, 11, 10, 3, 8]],
   ["Integrations", [5, 9, 13]],
 ] as const;
-/** Needs attention is listed only while something waits there, and stands out. */
+/** Needs attention is listed only while something waits there. */
 const urgent = 1;
 
 /**
@@ -37,6 +38,7 @@ export function Sidebar({
   needs = {},
   work = [],
   draft = false,
+  assistant,
   switcher,
   connected,
   build,
@@ -56,6 +58,8 @@ export function Sidebar({
   /** What goes on in Runs, as in 2 active and 3 queued. */
   work?: [count: number, word: string][];
   draft?: boolean;
+  /** Shows the conversation, while Assistant works. */
+  assistant?: () => void;
   switcher?: ReactNode;
   connected: boolean;
   /** The server's version, and the one that it installs next. */
@@ -143,6 +147,20 @@ export function Sidebar({
           {ofProject
             .filter((n) => shows(n) && (n !== urgent || counts[n]))
             .map(item)}
+          {assistant && (
+            <button
+              className="navAssistant"
+              title="Show the conversation"
+              onClick={() => {
+                show(false);
+                assistant();
+              }}
+            >
+              <Dots />
+              Assistant
+              <span className="navWork">Working</span>
+            </button>
+          )}
         </nav>
       </div>
       {shared.map(

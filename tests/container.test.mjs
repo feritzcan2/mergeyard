@@ -9,6 +9,7 @@ import {
   chmodSync,
   existsSync,
   mkdtempSync,
+  mkdirSync,
   readFileSync,
   readdirSync,
   rmSync,
@@ -20,6 +21,7 @@ import { homedir, tmpdir } from "node:os";
 import { join, resolve } from "node:path";
 import { setTimeout as delay } from "node:timers/promises";
 import { agents, claude } from "./agent-fixture.mjs";
+import { borrowedProgram, subscriptionProgram } from "./import-fixture.mjs";
 import { PATH, schedule, SECRET, start } from "./address-fixture.mjs";
 
 const run = (...args) =>
@@ -68,7 +70,17 @@ const docker = skip
 const options = { skip, timeout: 280000 };
 
 /** A computer that runs jobs in containers, and without `only` also in folders. */
-async function containers(t, { only = true, limits = [], wrap, ...more } = {}) {
+async function containers(
+  t,
+  {
+    only = true,
+    limits = [],
+    wrap,
+    imports = false,
+    borrow = false,
+    ...more
+  } = {},
+) {
   const dir = mkdtempSync(join(tmpdir(), "mergeyard-image-"));
   t.after(() => rmSync(dir, { recursive: true }));
   const host = run(
@@ -83,8 +95,16 @@ async function containers(t, { only = true, limits = [], wrap, ...more } = {}) {
       options: [...(only ? ["--only-containers"] : []), ...limits],
       env: (bin) => ({
         ...(wrap?.(bin) && {}),
+        ...(borrow &&
+          (() => {
+            for (const id of ["claude", "codex"]) {
+              writeFileSync(join(bin, id), borrowedProgram(id, true));
+              chmodSync(join(bin, id), 0o755);
+            }
+            return {};
+          })()),
         PATH:
-          (only ? "" : bin + ":") +
+          (only && !borrow ? "" : bin + ":") +
           docker.trim().replace(/\/docker$/, "") +
           ":/usr/bin:/bin",
         DOCKER_HOST: process.env.DOCKER_HOST ?? host,
@@ -120,8 +140,22 @@ async function containers(t, { only = true, limits = [], wrap, ...more } = {}) {
   // recipe does not install the real ones. It is the same in every test, so
   // Docker builds most of it only once.
   const image = "mergeyard-test:" + owner;
-  writeFileSync(join(dir, "claude"), claude("/usr/local/bin/node"));
-  writeFileSync(join(dir, "codex"), "#!/bin/sh\nexit 1\n");
+  writeFileSync(
+    join(dir, "claude"),
+    borrow
+      ? borrowedProgram("claude")
+      : imports
+        ? subscriptionProgram("claude")
+        : claude("/usr/local/bin/node"),
+  );
+  writeFileSync(
+    join(dir, "codex"),
+    borrow
+      ? borrowedProgram("codex")
+      : imports
+        ? subscriptionProgram("codex")
+        : "#!/bin/sh\nexit 1\n",
+  );
   for (const name of ["claude", "codex"]) chmodSync(join(dir, name), 0o755);
   writeFileSync(
     join(dir, "Dockerfile"),
@@ -161,11 +195,11 @@ async function containers(t, { only = true, limits = [], wrap, ...more } = {}) {
     );
   return Object.assign(api, { owner, mine, image, project, choose, tested });
 }
-async function workflow(api, steps) {
+async function workflow(api, steps, provider = "claude") {
   await api.json("agents", {
     version: 0,
     name: "Developer",
-    agent: { model: "default", expertise: "Engineer" },
+    agent: { provider, model: "default", expertise: "Engineer" },
   });
   const actor = (await api.get("snapshot")).agents[0].id;
   // Steps can be tried alone or run in this order as a workflow.
@@ -1099,5 +1133,237 @@ echo reused`,
     await api.ended(14);
     await idle();
     assert.equal(await clear(), "There are no kept files.");
+  },
+);
+
+test(
+  "subscription imports survive containers and are shared between projects without changing host logins",
+  options,
+  async (t) => {
+    const api = await containers(t, {
+      imports: true,
+      agent: () => ({ say: "Done" }),
+    });
+    for (const [dir, file] of [
+      [".claude", "mergeyard-token"],
+      [".codex", "auth.json"],
+    ]) {
+      mkdirSync(join(api.home, dir), { recursive: true });
+      writeFileSync(join(api.home, dir, file), "host-unchanged");
+    }
+    const settings = { image: api.image, docker: "off" };
+    assert.equal((await api.choose(settings)).state, "passed");
+    const [{ id: computer }] = (await api.get("snapshot")).computers;
+    const put = async (agent, credential) => {
+      const { id } = await api.json(
+        "computers/sign-in",
+        {
+          computer,
+          agent,
+          credential,
+          project: "org/repo",
+        },
+        200,
+      );
+      const done = await api.wait("import", async () => {
+        const state = await api.get("computers/sign-in/" + id);
+        return state.done && state;
+      });
+      assert.equal(done.problem, null);
+      await api.tested();
+      await api.wait("no container", () => !api.mine.containers().length);
+    };
+    await put("claude", "container-subscription");
+    await put(
+      "codex",
+      JSON.stringify({
+        auth_mode: "chatgpt",
+        OPENAI_API_KEY: null,
+        tokens: {
+          id_token: "identity",
+          access_token: "access",
+          refresh_token: "original",
+        },
+        last_refresh: "2020-01-01T00:00:00Z",
+      }),
+    );
+    const script = `set -eu
+[ "$CLAUDE_CODE_OAUTH_TOKEN" = container-subscription ]
+[ "$(stat -c '%u:%a' /sign-in/claude/mergeyard-token)" = '10001:600' ]
+[ "$(stat -c '%u:%a' /sign-in/codex/auth.json)" = '10001:600' ]
+node -e 'const a=require("/sign-in/codex/auth.json"); if(a.tokens.refresh_token !== "container-refreshed") process.exit(1)'
+echo 'Both subscription sign-ins survived'
+`;
+    await workflow(api, [command("credentials", script)]);
+    api.github.open("feature");
+    await trial(api, "credentials");
+    const first = await api.ended(1);
+    passed(first);
+    assert.match(first.result, /Both subscription sign-ins survived/);
+    await api.wait("no container", () => !api.mine.containers().length);
+    await trial(api, "credentials");
+    passed(await api.ended(2));
+    await api.wait("no container", () => !api.mine.containers().length);
+
+    // A second project's trial has a different home volume, but the same login.
+    execFileSync(api.binary, ["allow", "org/second"], {
+      env: { HOME: api.home, PATH: "/usr/bin:/bin" },
+    });
+    await api.json("projects/setup", { name: "Second", repo: "org/second" });
+    await api.json("projects/computer", { repo: "org/second", computer });
+    await api.json("projects/way", {
+      repo: "org/second",
+      choice: { way: "container", settings },
+    });
+    const second = await api.wait("second project's agents", async () => {
+      const project = (await api.get("snapshot")).projects.find(
+        (p) => p.repo === "org/second",
+      );
+      const tried = JSON.parse(project.tried ?? "{}");
+      return tried.state && tried.state !== "running" && tried;
+    });
+    assert.equal(second.state, "passed", second.detail);
+    assert(second.agents.find((a) => a.id === "claude").signedIn);
+    assert(second.agents.find((a) => a.id === "codex").signedIn);
+    await api.wait("no container", () => !api.mine.containers().length);
+    assert.equal(
+      readFileSync(join(api.home, ".claude/mergeyard-token"), "utf8"),
+      "host-unchanged",
+    );
+    assert.equal(
+      readFileSync(join(api.home, ".codex/auth.json"), "utf8"),
+      "host-unchanged",
+    );
+  },
+);
+
+test(
+  "containers borrow the computer subscription without copying refresh tokens",
+  options,
+  async (t) => {
+    const api = await containers(t, {
+      borrow: true,
+      agent: () => ({ say: "Done" }),
+    });
+    mkdirSync(join(api.home, ".claude"), { recursive: true });
+    writeFileSync(
+      join(api.home, ".claude/mergeyard-token"),
+      "borrowed-claude-secret",
+    );
+    const settings = { image: api.image, docker: "off" };
+    const tried = await api.choose(settings);
+    assert.equal(tried.state, "passed", tried.detail);
+    for (const id of ["claude", "codex"]) {
+      const agent = tried.agents.find((a) => a.id === id);
+      assert.equal(agent?.signedIn, true, JSON.stringify(tried));
+      assert.equal(agent?.computerAccount, true, JSON.stringify(tried));
+    }
+    await workflow(
+      api,
+      [
+        {
+          id: "borrow",
+          name: "Borrow",
+          type: "write",
+          instructions: "Use the computer account",
+        },
+      ],
+      "codex",
+    );
+    api.github.open("feature");
+    await trial(api, "borrow");
+    const done = await api.ended(1);
+    passed(done);
+    assert.match(done.result, /Borrowed and refreshed/);
+    assert.doesNotMatch(
+      JSON.stringify(done) + api.db("select title,body from agent_activity"),
+      /borrowed-secret|borrowed-claude-secret/,
+    );
+    assert.equal(readFileSync(join(api.home, "borrow-revision"), "utf8"), "1");
+    await api.wait("no container", () => !api.mine.containers().length);
+    assert.equal(
+      readFileSync(join(api.home, ".claude/mergeyard-token"), "utf8"),
+      "borrowed-claude-secret",
+    );
+    const conversation = await api.json(
+      "projects/org/repo/assistant",
+      { message: "Use the computer's Claude account" },
+      200,
+    );
+    assert.match(conversation.reply, /Borrowed Claude/);
+    assert.doesNotMatch(conversation.reply, /borrowed-claude-secret/);
+    const signIn = api.mine.volumes().find((name) => name.endsWith("sign-in"));
+    assert(signIn);
+    assert.equal(
+      run(
+        "run",
+        "--rm",
+        "-v",
+        signIn + ":/sign-in",
+        "--entrypoint",
+        "sh",
+        api.image,
+        "-c",
+        "find /sign-in -name auth.json -o -name mergeyard-token -o -name .credentials.json",
+      ),
+      "",
+    );
+    run(
+      "run",
+      "--rm",
+      "--user",
+      "10001",
+      "-v",
+      signIn + ":/sign-in",
+      "--entrypoint",
+      "sh",
+      api.image,
+      "-c",
+      "printf expired > /sign-in/claude/mergeyard-token; printf expired > /sign-in/codex/auth.json",
+    );
+    const explicit = await api.choose(settings);
+    for (const id of ["claude", "codex"]) {
+      const agent = explicit.agents.find((a) => a.id === id);
+      assert.equal(agent?.signedOut, true, JSON.stringify(explicit));
+      assert(!agent?.computerAccount, JSON.stringify(explicit));
+    }
+  },
+);
+
+test(
+  "cancelling a container leaves the computer's native refresh running",
+  options,
+  async (t) => {
+    const api = await containers(t, {
+      borrow: true,
+      agent: () => ({ say: "Done" }),
+    });
+    const tried = await api.choose({ image: api.image, docker: "off" });
+    assert.equal(tried.state, "passed", tried.detail);
+    writeFileSync(join(api.home, "borrow-delay"), "");
+    await workflow(
+      api,
+      [
+        {
+          id: "borrow",
+          name: "Borrow",
+          type: "write",
+          instructions: "Refresh then wait",
+        },
+      ],
+      "codex",
+    );
+    api.github.open("feature");
+    await trial(api, "borrow");
+    await api.wait("native refresh began", () =>
+      existsSync(join(api.home, "borrow-started")),
+    );
+    assert(!existsSync(join(api.home, "borrow-revision")));
+    await api.json("runs/1/cancel");
+    await api.wait("no container", () => !api.mine.containers().length);
+    await api.wait("native refresh persisted after cancellation", () =>
+      existsSync(join(api.home, "borrow-revision")),
+    );
+    assert.equal(readFileSync(join(api.home, "borrow-revision"), "utf8"), "1");
   },
 );

@@ -97,6 +97,8 @@ type Reported = {
   signedOut?: boolean;
   /** The program says that somebody is. Earlier programs say neither. */
   signedIn?: boolean;
+  computerAccount?: boolean;
+  accountProblem?: string;
   models?: OfferedModel[];
 };
 const reported = (c: Computer): Reported[] | undefined =>
@@ -415,14 +417,19 @@ export function Computers({ snapshot, busy, send }: Props) {
                 {!!c.info && !missing(c) && <p>{c.info}</p>}
                 <AgentsThere computer={c} />
                 {online &&
-                  (agentsOf(c) ?? [])
-                    .filter((id) => signedOut(c, id))
-                    .map((id) => (
-                      <div key={id} className="signInRow">
-                        <p>{agentProviders[id]} is not signed in.</p>
-                        <AgentSignIn computer={c} provider={id} />
-                      </div>
-                    ))}
+                  (agentsOf(c) ?? []).map((id) => (
+                    <div key={id} className="signInRow">
+                      <p>
+                        {agentProviders[id]}
+                        {signedOut(c, id) ? " is not signed in." : " sign-in"}
+                      </p>
+                      <AgentSignIn
+                        computer={c}
+                        provider={id}
+                        change={!signedOut(c, id)}
+                      />
+                    </div>
+                  ))}
                 {/* One agent is enough. */}
                 {online &&
                   agentsOf(c)?.length === 0 &&

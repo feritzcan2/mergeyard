@@ -564,7 +564,7 @@ for (const failedFirst of [false, true])
     assert.equal(run.state, "Blocked");
     assert.match(
       run.result,
-      /Please run \/login\. Run claude there and sign in\.$/,
+      /Please run \/login\. Sign in to Claude Code under Computers, or replace its imported subscription token there\.$/,
     );
   });
 
@@ -582,8 +582,16 @@ test("an agent's program is signed in from the page, without a browser there", a
     `#!/bin/sh
 case "$1 $2" in
   --version*) echo "9.9 (Test)" ;;
-  "auth status") [ -f "$HOME/claude" ] && echo '{"loggedIn":true}' || { echo '{"loggedIn":false}'; exit 1; } ;;
+  "auth status") { [ -n "$CLAUDE_CODE_OAUTH_TOKEN" ] || [ -f "$HOME/claude" ]; } && printf '{\\n"loggedIn":true,\\n"authMethod":"oauth_token"\\n}\\n' || { echo '{"loggedIn":false}'; exit 1; } ;;
+  "--print --output-format")
+    cat >/dev/null
+    case "$CLAUDE_CODE_OAUTH_TOKEN" in
+      sentinel-good) echo '{"type":"result","subtype":"success","is_error":false}' ;;
+      sentinel-slow) touch "$HOME/checking-token"; sleep 300 ;;
+      *) echo "private: $CLAUDE_CODE_OAUTH_TOKEN" >&2; echo '{"type":"result","subtype":"success","is_error":true,"result":"Not logged in · Please run /login"}' ;;
+    esac ;;
   "auth login")
+    [ -z "$CLAUDE_CODE_OAUTH_TOKEN" ] || exit 99
     echo $$ > "$HOME/pid"
     echo "$3" > "$HOME/account"
     echo "If the browser didn't open, visit: https://example.com/claude?state=1"
@@ -598,8 +606,9 @@ esac
   writeFileSync(
     join(tools, "codex"),
     `#!${process.execPath}
-const { existsSync, writeFileSync } = require("node:fs");
+const { existsSync, writeFileSync, readFileSync } = require("node:fs");
 const file = process.env.HOME + "/codex";
+const authFile = (process.env.CODEX_HOME || process.env.HOME + "/.codex") + "/auth.json";
 if (process.argv[2] === "--version") {
   console.log("codex 9.9");
   process.exit();
@@ -607,8 +616,24 @@ if (process.argv[2] === "--version") {
 const say = (value) => console.log(JSON.stringify(value));
 require("node:readline").createInterface({ input: process.stdin }).on("line", (line) => {
   const { id, method, params } = JSON.parse(line);
-  if (method === "account/read")
-    return say({ id, result: { account: existsSync(file) ? { type: "chatgpt" } : null, requiresOpenaiAuth: true } });
+  if (method === "config/read") return say({ id, result: { config: {
+    cli_auth_credentials_store: existsSync(file + "-store") ? readFileSync(file + "-store", "utf8") : "file"
+  } } });
+  if (method === "account/read") {
+    if (params.refreshToken) {
+      const auth = JSON.parse(readFileSync(authFile, "utf8"));
+      if (auth.tokens.access_token === "sentinel-bad-access")
+        return say({ id, error: { message: auth.tokens.access_token } });
+      if (auth.tokens.access_token === "sentinel-slow-access") {
+        writeFileSync(file + "-checking", "");
+        return;
+      }
+      auth.tokens.refresh_token += "-renewed";
+      auth.last_refresh = new Date().toISOString();
+      writeFileSync(authFile, JSON.stringify(auth));
+    }
+    return say({ id, result: { account: existsSync(file) || existsSync(authFile) ? { type: "chatgpt" } : null, requiresOpenaiAuth: true } });
+  }
   if (method !== "account/login/start") return id && say({ id, result: {} });
   if (params.type !== "chatgptDeviceCode") return say({ id, error: { message: "no" } });
   say({ id, result: { type: params.type, loginId: "1", verificationUrl: "https://example.com/codex", userCode: "ABCD-1234" } });
@@ -628,8 +653,10 @@ require("node:readline").createInterface({ input: process.stdin }).on("line", (l
   await api.wait("both signed out", (_, s) => String(out(s)) === "true,true");
   const [{ id: computer }] = (await api.snapshot()).computers;
   const path = "computers/sign-in";
-  const start = async (agent, account) =>
-    path + "/" + (await api.json(path, { computer, agent, account }, 200)).id;
+  const start = async (agent, account, credential) =>
+    path +
+    "/" +
+    (await api.json(path, { computer, agent, account, credential }, 200)).id;
   const state = async (open, ready) => {
     for (let i = 0; i < 300; i++) {
       const reply = await api.read(open);
@@ -643,14 +670,94 @@ require("node:readline").createInterface({ input: process.stdin }).on("line", (l
   // The kind of account is always a choice.
   await api.json(path, { computer, agent: "claude" }, 400);
 
-  // A wrong code ends it and says why.
-  let open = await start("claude", "subscription");
+  // Import checks the token before changing anything and never exposes it.
+  await api.json(
+    path,
+    {
+      computer,
+      agent: "claude",
+      account: "subscription",
+      credential: "sentinel-good",
+    },
+    400,
+  );
+  await api.json(
+    path,
+    { computer, agent: "claude", credential: "x".repeat(65537) },
+    400,
+  );
+  const imported = join(api.home, ".claude", "mergeyard-token");
+  let open = await start("claude", undefined, "sentinel-\ngood");
+  let checked = await state(open, (s) => s.done);
+  assert.equal(checked.problem, null);
+  assert.equal(readFileSync(imported, "utf8"), "sentinel-good");
+  assert.equal(checked.url, null);
+  assert.deepEqual(out(await api.snapshot()), [false, true]);
+  await api.json("workflows", {
+    repo: "org/repo",
+    version: 1,
+    flow: {
+      entry: "token",
+      steps: [
+        {
+          id: "token",
+          name: "Use imported login",
+          type: "command",
+          instructions:
+            '[ -n "$CLAUDE_CODE_OAUTH_TOKEN" ] && [ "$CLAUDE_CODE_OAUTH_TOKEN" = "$(cat "$HOME/.claude/mergeyard-token")" ] && echo "The job received its subscription"',
+        },
+      ],
+    },
+  });
+  await api.start(23, "token", 2);
+  assert.match(
+    (await api.ended(23)).result,
+    /The job received its subscription/,
+  );
+  open = await start("claude", undefined, "sentinel-invalid");
+  checked = await state(open, (s) => s.done);
+  assert.match(checked.problem, /refused/);
+  assert(!JSON.stringify(checked).includes("sentinel-"));
+  assert.equal(readFileSync(imported, "utf8"), "sentinel-good");
+  writeFileSync(
+    join(api.home, ".profile"),
+    `export PATH="${tools}:/usr/bin:/bin"\nexport ANTHROPIC_API_KEY=sentinel-api\n`,
+  );
+  open = await start("claude", undefined, "sentinel-good");
+  checked = await state(open, (s) => s.done);
+  assert.match(checked.problem, /ANTHROPIC_API_KEY/);
+  assert(!checked.problem.includes("sentinel-api"));
+  writeFileSync(
+    join(api.home, ".profile"),
+    `export PATH="${tools}:/usr/bin:/bin"\n`,
+  );
+  open = await start("claude", undefined, "sentinel-slow");
+  for (let i = 0; !existsSync(join(api.home, "checking-token")); i++) {
+    assert(i < 200);
+    await delay(25);
+  }
+  await api.json(open, {});
+  for (
+    let i = 0;
+    readdirSync(join(api.home, ".claude")).some((p) =>
+      p.startsWith(".mergeyard-import-"),
+    );
+    i++
+  ) {
+    assert(i < 200);
+    await delay(25);
+  }
+  assert.equal(readFileSync(imported, "utf8"), "sentinel-good");
+
+  // A wrong code ends it and says why, without discarding the imported token.
+  open = await start("claude", "subscription");
   let now = await state(open, (s) => s.url);
   assert.equal(now.url, "https://example.com/claude?state=1");
   assert.equal(now.code, null);
   await api.json(open, { code: "wrong" });
   now = await state(open, (s) => s.done);
   assert.match(now.problem, /wrong code/);
+  assert.equal(readFileSync(imported, "utf8"), "sentinel-good");
   await api.json(open, { code: "right#code" }, 409);
   const account = () => readFileSync(join(api.home, "account"), "utf8").trim();
   assert.equal(account(), "--claudeai");
@@ -676,6 +783,62 @@ require("node:readline").createInterface({ input: process.stdin }).on("line", (l
   now = await state(open, (s) => s.done);
   assert.equal(now.problem, null);
   assert.deepEqual(out(await api.snapshot()), [false, true]);
+
+  assert(!existsSync(imported));
+  // Codex installs the refreshed credential, not the now-spent original.
+  const credential = (access = "sentinel-access") =>
+    JSON.stringify({
+      auth_mode: "chatgpt",
+      OPENAI_API_KEY: null,
+      tokens: {
+        id_token: "sentinel-identity",
+        access_token: access,
+        refresh_token: "sentinel-refresh",
+      },
+      last_refresh: "2020-01-01T00:00:00Z",
+    });
+  const codexAuth = join(api.home, ".codex", "auth.json");
+  open = await start("codex", undefined, credential());
+  checked = await state(open, (s) => s.done);
+  assert.equal(checked.problem, null);
+  const saved = readFileSync(codexAuth, "utf8");
+  assert.equal(
+    JSON.parse(saved).tokens.refresh_token,
+    "sentinel-refresh-renewed",
+  );
+  assert.deepEqual(out(await api.snapshot()), [false, false]);
+  for (const store of ["keyring", "auto", "ephemeral"]) {
+    writeFileSync(join(api.home, "codex-store"), store);
+    open = await start("codex", undefined, credential());
+    checked = await state(open, (s) => s.done);
+    assert.match(checked.problem, /requires cli_auth_credentials_store/);
+    assert.equal(readFileSync(codexAuth, "utf8"), saved);
+  }
+  rmSync(join(api.home, "codex-store"));
+  open = await start("codex", undefined, credential("sentinel-bad-access"));
+  checked = await state(open, (s) => s.done);
+  assert.match(checked.problem, /could not refresh/);
+  assert(!checked.problem.includes("sentinel-"));
+  assert.equal(readFileSync(codexAuth, "utf8"), saved);
+  open = await start("codex", undefined, credential("sentinel-slow-access"));
+  for (let i = 0; !existsSync(join(api.home, "codex-checking")); i++) {
+    assert(i < 200);
+    await delay(25);
+  }
+  await api.json(open, {});
+  for (
+    let i = 0;
+    readdirSync(join(api.home, ".codex")).some((p) =>
+      p.startsWith(".mergeyard-import-"),
+    );
+    i++
+  ) {
+    assert(i < 200);
+    await delay(25);
+  }
+  assert.equal(readFileSync(codexAuth, "utf8"), saved);
+  assert(!JSON.stringify(await api.snapshot()).includes("sentinel-"));
+  assert(!api.db(".dump").includes("sentinel-"));
 
   // Codex hears itself that its code was entered.
   open = await start("codex");

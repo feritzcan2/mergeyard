@@ -139,6 +139,13 @@ test("browser — the Runtime page stops Assistant and starts it only once", asy
   await button("Start with Assistant").click();
   await page.getByRole("button", { name: "Close assistant" }).click();
   await now.getByText("Assistant is working").waitFor();
+  await now.getByText("This can take a while.").waitFor();
+  // The sidebar says so on every page, and leads to the conversation.
+  const entry = page
+    .getByRole("navigation", { name: "Project" })
+    .getByRole("button", { name: /^Assistant\s*Working/ });
+  await entry.click();
+  await page.getByRole("button", { name: "Close assistant" }).click();
   await now.getByText("Find out what Ledger needs").waitFor();
   await button("Show conversation").waitFor();
   assert.equal(await button("Start with Assistant").count(), 0);
@@ -320,4 +327,53 @@ test("browser — only a step that runs an agent needs its sign-in", async (t) =
   steps("define", "command");
   await page.reload();
   await now.getByText("Sign in to Claude Code").waitFor();
+});
+
+test("browser — an already signed-in container can import a replacement login", async (t) => {
+  const { computer, main, page } = await open(t, {
+    choice: inBox({ image: "debian:13" }),
+    tried: passed(),
+  });
+  await main.locator("summary", { hasText: "Settings" }).click();
+  await main
+    .getByRole("button", {
+      name: "Change sign-in for Claude Code on Desk (container)",
+    })
+    .click();
+  await page.getByRole("button", { name: "Use a setup token" }).click();
+  await page
+    .getByLabel("Subscription token", { exact: true })
+    .fill("runtime-test-token");
+  await page
+    .getByRole("button", { name: "Import sign-in", exact: true })
+    .click();
+  for (let i = 0; !computer.ops.some((o) => o.op === "import"); i++) {
+    assert(i < 100, "No import");
+    await page.waitForTimeout(50);
+  }
+  const operation = computer.ops.find((o) => o.op === "import");
+  assert.equal(operation.choice?.way, "box");
+  assert.equal(operation.credential, "runtime-test-token");
+});
+
+test("browser — a borrowed computer account is ready without another sign-in", async (t) => {
+  const { main, computer } = await open(t, {
+    choice: inBox(),
+    tried: passed({
+      agents: [claude({ signedIn: true, computerAccount: true })],
+    }),
+  });
+  await main.getByText("Ready.").waitFor();
+  assert.equal(
+    await main.getByRole("button", { name: /^Sign in to Claude/ }).count(),
+    0,
+  );
+  assert.equal(computer.ops.filter((op) => op.op === "signIn").length, 0);
+  await main.locator("summary", { hasText: "Settings" }).click();
+  await main
+    .getByText("Claude Code uses this computer’s account.", { exact: true })
+    .waitFor();
+  await main
+    .getByRole("button", { name: /^Change sign-in for Claude/ })
+    .waitFor();
 });

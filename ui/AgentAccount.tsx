@@ -86,9 +86,20 @@ export function AgentAccount({
     );
   if (found?.signedIn)
     return (
-      <p className="agentAccount ok" role="status">
-        {name} is signed in on {place}.
-      </p>
+      <div>
+        <p className="agentAccount ok" role="status">
+          {found.computerAccount
+            ? `${name} uses this computer's account in ${place}.`
+            : `${name} is signed in on ${place}.`}
+        </p>
+        <AgentSignIn
+          key={provider + computer.id}
+          computer={{ id: computer.id, name: place }}
+          provider={provider}
+          project={project?.repo}
+          change
+        />
+      </div>
     );
   return (
     <div>
@@ -97,6 +108,9 @@ export function AgentAccount({
           ? `${name} is not signed in on ${place}, so its work fails there.`
           : `MergeYard does not know yet whether ${name} is signed in on ${place}.`}
       </p>
+      {found?.accountProblem && (
+        <p className="agentAccount warn">{found.accountProblem}</p>
+      )}
       <AgentSignIn
         key={provider + computer.id}
         computer={{ id: computer.id, name: place }}

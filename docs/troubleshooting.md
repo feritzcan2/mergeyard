@@ -7,7 +7,8 @@ Look at **Needs attention** first. It says what stopped and what to do.
 | **Technical error**                   | Read what Assistant found, solve it, then choose **Retry** on the run page. [More](#technical-errors) |
 | Work waits for a computer             | See whether it is online under **Computers**. [More](computers.md#offline-restarted-or-removed)       |
 | An agent is not installed             | Choose **Install** where the page offers it. [More](computers.md#install-and-sign-in-the-agent)       |
-| An agent is not signed in             | Choose **Sign in** where the page offers it. [More](computers.md#install-and-sign-in-the-agent)       |
+| An agent is not signed in             | Choose **Sign in**, or **Change sign-in** to replace an imported token or login. [More](computers.md#install-and-sign-in-the-agent)       |
+| Codex refuses an imported login       | Create a fresh, dedicated ChatGPT login. The destination must use file credential storage; otherwise choose browser sign-in. [More](computers.md#codex-chatgpt-sign-in) |
 | The settings of the containers fail   | Choose **Let Assistant solve it**. [More](containers.md#settings-that-do-not-work)                    |
 | An open pull request does not run     | Look under **Skipped** in **Runs** and choose **Start workflow**. [More](workflows.md#automation)     |
 | An agent cannot push or post a review | Check the project's account under **Integrations → GitHub**. [More](github.md)                        |
@@ -42,3 +43,9 @@ When a step worked for ten minutes or longer, Assistant looks at the run afterwa
 - **Prepare this change** asks Assistant for the change. You check and save it like any other. Nothing changes by itself.
 - **Dismiss** removes the suggestion.
 - **Look again** or **Look at this run** on the page of a long run starts another look. By itself, Assistant looks at a step again only when a run takes at least twice as long as the one it looked at.
+
+### The container cannot use the computer's agent account
+
+Use **Runtime → Test again** to read the account error. Update Codex inside the container if it cannot accept an external ChatGPT access token. A custom provider, project credential or existing container account takes precedence over automatic sharing. If that existing account expired, replace it with **Change sign-in**.
+
+For Claude, an expired ordinary access token must first be refreshed by using Claude on the computer. A setup token is the alternative for unattended runs. If macOS refuses Keychain access, allow the connected computer process to read Claude's credential, or use a separate container sign-in.

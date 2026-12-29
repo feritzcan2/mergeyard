@@ -1229,9 +1229,16 @@ function Workspace({
           icon={(i) => <Icon n={i >= 3 ? i + 3 : i} />}
           counts={{
             1: needed,
+            8:
+              admin &&
+              snapshot.server?.free != null &&
+              snapshot.server.free < 10 * 1024
+                ? 1
+                : 0,
             12: admin ? feedsNeeding(openProject) || (runtimeWaits ? 1 : 0) : 0,
           }}
           needs={{
+            8: "Low disk",
             12: feedsNeeding(openProject) ? "Needs token" : "Suggestion",
           }}
           work={[
@@ -1247,6 +1254,7 @@ function Workspace({
             [list.filter((r) => r.state === "Queued").length, "queued"],
           ]}
           draft={!!draft}
+          assistant={assistantWorks ? () => setDiscuss(true) : undefined}
           switcher={
             projects.length > 0 && (
               <ProjectSwitcher

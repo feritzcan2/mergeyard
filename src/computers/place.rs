@@ -216,13 +216,14 @@ pub async fn run(op: Op, line: Line<'_>) -> Result<Reply, String> {
         }
         Op::Refs { source } => return super::source::refs(here, source).await,
         Op::Folder { path, ask } => return super::source::folder(here, path, *ask).await,
-        Op::Open { choice, .. } | Op::Try { choice, .. } | Op::SignIn { choice, .. } => {
-            match choice {
-                Some(choice) => choice.way.as_str(),
-                None if only => container::ID,
-                None => local::ID,
-            }
-        }
+        Op::Open { choice, .. }
+        | Op::Try { choice, .. }
+        | Op::SignIn { choice, .. }
+        | Op::Import { choice, .. } => match choice {
+            Some(choice) => choice.way.as_str(),
+            None if only => container::ID,
+            None => local::ID,
+        },
         Op::Clear { way, .. } => way.as_str(),
         // A container brings its programs along.
         Op::Install { .. } => local::ID,

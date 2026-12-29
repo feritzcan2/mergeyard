@@ -34,13 +34,27 @@ use tokio::{
 #[serde(rename_all = "camelCase")]
 pub(super) enum Down {
     Order(Order),
-    Answer { id: u64, status: u16, body: String },
+    Account {
+        id: u64,
+        account: Result<Option<super::agents::borrow::Account>, String>,
+    },
+    Answer {
+        id: u64,
+        status: u16,
+        body: String,
+    },
 }
 /// Out of the container.
 #[derive(Debug, Deserialize, Serialize)]
 #[serde(rename_all = "camelCase")]
 pub(super) enum Up {
     Ready,
+    Account {
+        id: u64,
+        agent: String,
+        expected: Option<String>,
+        refresh: bool,
+    },
     Event(Event),
     /// A request to the server. The server may not be reachable from here, and
     /// it only answers under its own name.
@@ -96,6 +110,7 @@ async fn relay(State(relay): State<Arc<Relay>>, request: Request) -> Response {
 
 pub async fn run() -> io::Result<()> {
     let (up, mut queue) = mpsc::unbounded_channel::<Up>();
+    super::agents::borrow::connect(up.clone());
     let asks = Arc::new(Relay {
         up: up.clone(),
         next: AtomicU64::new(1),
@@ -126,6 +141,7 @@ pub async fn run() -> io::Result<()> {
         while jobs.try_join_next().is_some() {}
         calls.retain(|_, call| !call.is_finished());
         match serde_json::from_str(&line)? {
+            Down::Account { id, account } => super::agents::borrow::answer(id, account),
             Down::Answer { id, status, body } => {
                 if let Some(waiting) = asks.waiting.lock().unwrap().remove(&id) {
                     let _ = waiting.send((status, body));

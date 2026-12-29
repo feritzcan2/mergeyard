@@ -1106,6 +1106,7 @@ export function ProjectAssistant({
     <p className="paNote paWorking" role="status">
       Working…
       <Dots />
+      <span className="paLong">This can take a while.</span>
     </p>
   );
   // There is always something to press, also when the agent offered nothing.

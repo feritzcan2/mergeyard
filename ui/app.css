@@ -388,52 +388,9 @@ aside button.active svg,
 aside button[aria-current="page"] svg {
   color: var(--accent);
 }
-/* Needs attention, which is listed only while something waits there */
-aside nav button.urgent {
-  position: relative;
-  margin: 2px 0 3px;
-  background: color-mix(in srgb, var(--warn) 18%, transparent);
-  box-shadow: inset 0 0 0 1px color-mix(in srgb, var(--warn) 55%, transparent);
-  color: #ffd9a3;
-  font-weight: 600;
-}
-aside nav button.urgent:is(:hover, .active) {
-  background: color-mix(in srgb, var(--warn) 30%, transparent);
-}
+/* Needs attention is a row like the others. Its icon has the colour of its count. */
 aside nav button.urgent svg {
   color: var(--warn);
-}
-aside nav button.urgent::after {
-  content: "";
-  position: absolute;
-  inset: 0;
-  border-radius: inherit;
-  box-shadow:
-    0 0 12px 1px color-mix(in srgb, var(--warn) 65%, transparent),
-    inset 0 0 10px color-mix(in srgb, var(--warn) 35%, transparent);
-  pointer-events: none;
-  animation: urgentGlow 2s ease-in-out infinite alternate;
-}
-aside :is(.urgent, .asideMenu) em {
-  min-width: 18px;
-  padding: 0 5px;
-  border-radius: 9px;
-  background: var(--warn);
-  color: #1b1408;
-  font-size: 11px;
-  font-weight: 700;
-  line-height: 18px;
-  text-align: center;
-}
-@keyframes urgentGlow {
-  from {
-    opacity: 0.25;
-  }
-}
-@media (prefers-reduced-motion: reduce) {
-  aside nav button.urgent::after {
-    animation: none;
-  }
 }
 /* What goes on in Runs. A narrow sidebar has no room for the words of both. */
 .navWork {
@@ -446,6 +403,14 @@ aside :is(.urgent, .asideMenu) em {
   font-variant-numeric: tabular-nums;
   white-space: nowrap;
   color: var(--muted);
+}
+/* As wide as the icons above it. */
+.navAssistant .paDots {
+  gap: 2px;
+}
+.navAssistant .paDots b {
+  width: 4px;
+  height: 4px;
 }
 .navWork > span + span::before {
   content: " · ";

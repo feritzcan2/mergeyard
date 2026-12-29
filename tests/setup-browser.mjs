@@ -8,6 +8,7 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { chromium } from "playwright-core";
 import { setupServer } from "./setup-fixture.mjs";
+import { computer } from "./computer-fixture.mjs";
 
 const binary = join(
   process.env.CARGO_TARGET_DIR || "target",
@@ -197,7 +198,11 @@ test("Setup — the first visit starts in the wizard and ends with a connected c
   const path = "**/api/v1/computers/sign-in";
   const sent = [];
   let state = { url: null, code: null, done: false, problem: null };
-  await page.route(path, (r) => r.fulfill({ json: { id: "one" } }));
+  const imports = [];
+  await page.route(path, (r) => {
+    imports.push(r.request().postDataJSON());
+    return r.fulfill({ json: { id: "one" } });
+  });
   await page.route(path + "/one", (r) => {
     if (r.request().method() === "GET") return r.fulfill({ json: state });
     sent.push(r.request().postDataJSON());
@@ -207,6 +212,54 @@ test("Setup — the first visit starts in the wizard and ends with a connected c
   const signing = page.getByRole("group", { name: /^Sign-in to Codex on / });
   const link = signing.getByLabel("Open this sign-in page in any browser");
   await signIn.click();
+  await button("Import auth.json").click();
+  const imported = page.getByRole("group", {
+    name: "Import sign-in for Codex",
+  });
+  const auth = '{"tokens":{"access_token":"browser-test-secret"}}';
+  await imported.getByLabel("Choose auth.json").setInputFiles({
+    name: "auth.json",
+    mimeType: "application/json",
+    buffer: Buffer.from(auth),
+  });
+  await page.waitForFunction(() =>
+    [...document.querySelectorAll("textarea")].some((el) =>
+      el.value.includes("browser-test-secret"),
+    ),
+  );
+  assert.equal(
+    await imported
+      .getByLabel("Or paste the contents of auth.json")
+      .inputValue(),
+    auth,
+  );
+  await page.setViewportSize({ width: 390, height: 820 });
+  assert(await imported.evaluate((e) => e.scrollWidth <= e.clientWidth));
+  await page.screenshot({ path: "target/sign-in-import-390.png" });
+  await button("Import sign-in").click();
+  await signing.getByText(/^Checking the sign-in/).waitFor();
+  assert.equal(imports.at(-1).credential, auth);
+  assert.equal(
+    await page
+      .locator("textarea")
+      .filter({ hasText: "browser-test-secret" })
+      .count(),
+    0,
+  );
+  state = { ...state, done: true, problem: "Test import refused." };
+  await page.getByText("Test import refused.").waitFor();
+  await signIn.click();
+  await button("Import auth.json").click();
+  assert.equal(
+    await imported
+      .getByLabel("Or paste the contents of auth.json")
+      .inputValue(),
+    "",
+  );
+  await button("Back").click();
+  state = { url: null, code: null, done: false, problem: null };
+  await page.setViewportSize({ width: 1280, height: 860 });
+  await button("Sign in with a browser").click();
   await signing.getByText(/^Opening the sign-in/).waitFor();
   state = { ...state, url: "https://example.com/device", code: "ABCD-1234" };
   await signing.getByText("ABCD-1234", { exact: true }).waitFor();
@@ -239,6 +292,7 @@ test("Setup — the first visit starts in the wizard and ends with a connected c
   await page.screenshot({ path: "target/sign-in-device.png" });
   await signing.getByRole("button", { name: "Cancel sign-in" }).click();
   await signIn.click();
+  await button("Sign in with a browser").click();
   state = { ...state, code: null };
   const paste = signing.getByLabel("Paste the code that it shows");
   await paste.fill("one#two");
@@ -265,6 +319,22 @@ test("Setup — the first visit starts in the wizard and ends with a connected c
     .getByRole("button", { name: /^Sign in to Claude Code on / })
     .click();
   await page.screenshot({ path: "target/sign-in-account.png" });
+  await button("Use a setup token").click();
+  const token = page.getByLabel("Subscription token", { exact: true });
+  await token.fill("browser-claude-secret");
+  assert.equal(await token.getAttribute("type"), "password");
+  state = { url: null, code: null, done: false, problem: null };
+  await token.press("Enter");
+  await page.getByText(/^Checking the sign-in on/).waitFor();
+  assert.equal(imports.at(-1).credential, "browser-claude-secret");
+  state = { ...state, done: true, problem: "Token test refused." };
+  await page.getByText("Token test refused.").waitFor();
+  await page
+    .getByRole("button", { name: /^Sign in to Claude Code on / })
+    .click();
+  await button("Use a setup token").click();
+  assert.equal(await token.inputValue(), "");
+  await button("Back").click();
   const asked = page.waitForRequest((r) => r.url().endsWith("/sign-in"));
   await button("Anthropic Console").click();
   assert.equal((await asked).postDataJSON().account, "console");
@@ -443,4 +513,63 @@ test("Setup — later projects use the same wizard, and it can be left", async (
     await button("Create project").click();
   });
   assert.equal(api.sql("SELECT count(*) FROM projects"), "3");
+});
+
+test("Setup — switching signed-in providers discards the previous credential", async (t) => {
+  const { api, page, button, heading } = await open(t);
+  const host = await computer(t, api);
+  host.check = () => ({
+    code: 0,
+    out: "{}",
+    agents: [
+      { id: "claude", version: "2", signedIn: true },
+      { id: "codex", version: "1", signedIn: true },
+    ],
+  });
+  host.disconnect();
+  const post = async (path, body) => {
+    const result = await page.evaluate(
+      async ({ path, body }) => {
+        const response = await fetch("/api/v1/" + path, {
+          method: "POST",
+          headers: { "content-type": "application/json" },
+          body: JSON.stringify(body),
+        });
+        return { status: response.status, text: await response.text() };
+      },
+      { path, body },
+    );
+    assert(result.status < 300, JSON.stringify(result));
+  };
+  await post("projects/setup", { name: "Payments", repo: "acme/payments" });
+  await post("projects/computer", { repo: "acme/payments", computer: "desk" });
+  await page.goto(api.origin + "/#/setup?project=acme%2Fpayments");
+  await page.reload();
+  await heading("Choose the default agent").waitFor();
+  await page
+    .getByRole("button", { name: /^Change sign-in for Claude Code on / })
+    .click();
+  await button("Use a setup token").click();
+  await page
+    .getByLabel("Subscription token", { exact: true })
+    .fill("provider-switch-secret");
+  await page.locator("select[name=provider]").selectOption("codex");
+  await page
+    .getByRole("button", { name: /^Change sign-in for Codex on / })
+    .click();
+  await button("Import auth.json").click();
+  assert.equal(
+    await page
+      .getByLabel("Or paste the contents of auth.json", { exact: true })
+      .inputValue(),
+    "",
+  );
+  assert.equal(
+    await page.getByLabel("Subscription token", { exact: true }).count(),
+    0,
+  );
+  assert.equal(
+    host.ops.filter((op) => op.op === "import" || op.op === "signIn").length,
+    0,
+  );
 });

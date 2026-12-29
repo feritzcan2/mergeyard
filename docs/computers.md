@@ -43,7 +43,48 @@ If Claude Code or Codex is missing, choose **Install** in the setup or under **C
 
 If jobs of a project on GitHub run in folders without GitHub CLI, the same places offer to install that too. Agents can go without it, but work with GitHub faster and make fewer mistakes with it. MergeYard downloads the official release, compares it with the published checksums and puts `gh` into `~/.local/bin` of the same user. It never replaces a `gh` that is already there. You do not need `gh auth login`, because [each job brings its own access](#git-and-github-in-a-job).
 
-Run `claude` or `codex login` once on the computer, or choose **Sign in** under **Computers**. You finish it in any browser, so the computer needs none. Every job there uses this sign-in, and MergeYard never reads or copies it.
+Run `claude` or `codex login` once on the computer, or choose **Sign in** under **Computers**. You finish it in any browser, so the computer needs none. Every job there uses this sign-in. Managed Claude and Codex agent steps in containers can also use this computer account automatically; see [container account sharing](containers.md#set-it-up). **Change sign-in** lets you replace it later.
+
+You can also import a subscription sign-in. These options work on macOS, Linux and Windows, and inside a project's container. The server relays the credential to the chosen computer without saving it in its database. The computer checks it before replacing the earlier sign-in. To import into containers, open the project's **Runtime** and use the sign-in offered there.
+
+### Claude subscription token
+
+Choose **Use a setup token**. Run `claude setup-token` on a computer where you can finish the browser sign-in, then paste the token. This uses your Claude subscription, not API billing. Checking it makes one small model request.
+
+MergeYard saves the token privately as `mergeyard-token` in Claude's configuration folder and passes it as `CLAUDE_CODE_OAUTH_TOKEN` to job programs. A command step that calls Claude uses it too. Project variables take precedence. Because the token is in the environment, scripts that print their environment can include it in their output. A computer-level API key or cloud-provider setting must be removed before importing a subscription token; MergeYard does not change those settings for you.
+
+The token lasts up to one year. Replace it when Claude refuses it. Setup tokens do not provide Claude's Remote Control or claude.ai connectors. Choosing browser sign-in again removes the imported token only after that sign-in succeeds. See [Claude's token documentation](https://code.claude.com/docs/en/authentication#generate-a-long-lived-token).
+
+### Codex ChatGPT sign-in
+
+Choose **Import auth.json**, then select or paste the file. The destination must use `cli_auth_credentials_store = "file"` in Codex's `config.toml`. With keyring, auto or ephemeral storage, use browser sign-in instead, or change that setting yourself. MergeYard does not overwrite your Codex settings.
+
+Create a dedicated ChatGPT login for the destination rather than copying the login you still use on your laptop. Codex rotates its credentials: continuing to use both copies can sign one out. For example, in Bash:
+
+```bash
+codex_import_dir=$(mktemp -d)
+CODEX_HOME="$codex_import_dir" codex -c 'cli_auth_credentials_store="file"' login
+# Import auth.json from the directory printed below, then remove that directory.
+printf '%s\n' "$codex_import_dir"
+```
+
+In PowerShell, give just this Codex process its own folder:
+
+```powershell
+$codexImportDir = Join-Path ([System.IO.Path]::GetTempPath()) ([guid]::NewGuid().ToString())
+New-Item -ItemType Directory $codexImportDir | Out-Null
+$previousCodexHome = $env:CODEX_HOME
+try {
+    $env:CODEX_HOME = $codexImportDir
+    codex -c 'cli_auth_credentials_store="file"' login
+} finally {
+    $env:CODEX_HOME = $previousCodexHome
+}
+# Import auth.json from this directory, then remove the directory.
+$codexImportDir
+```
+
+MergeYard refreshes the supplied login in a temporary private folder first, then installs the refreshed `auth.json`. This replaces the Codex login at the destination. Codex owns subsequent refreshes; MergeYard keeps no original copy to restore over them. A failed import keeps the destination's earlier login. If a checked import cannot be saved, generate a fresh login before retrying, because its original refresh token may already have been used. See [Codex authentication](https://learn.chatgpt.com/docs/auth).
 
 For Claude Code, choose between a Claude subscription and the Anthropic Console, where your organization pays for what it uses. A personal subscription is meant for one person. If the work serves a team, use an account of your organization and check the provider's current terms.
 

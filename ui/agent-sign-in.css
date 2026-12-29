@@ -5,6 +5,15 @@
   gap: 8px;
   margin: 8px 0;
   font-size: 13px;
+  min-width: 0;
+  max-width: 100%;
+}
+.signIn > input,
+.signIn > textarea {
+  width: 100%;
+  max-width: 480px;
+  min-width: 0;
+  box-sizing: border-box;
 }
 .signIn p,
 .signIn ol {

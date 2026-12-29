@@ -38,7 +38,13 @@ export type Tried = {
   remedy?: string;
   /** The computer had a problem with this way when the test ended. */
   blocked?: boolean;
-  agents?: { id: AgentProvider; signedOut: boolean; signedIn?: boolean }[];
+  agents?: {
+    id: AgentProvider;
+    signedOut: boolean;
+    signedIn?: boolean;
+    computerAccount?: boolean;
+    accountProblem?: string;
+  }[];
 };
 
 export const triedOf = (p?: Project): Tried | undefined =>
@@ -213,7 +219,7 @@ export function RunsIn({
       <p role="status">
         {assistant === "working" ? (
           <>
-            Assistant is working <Dots />
+            Assistant is working <Dots /> This can take a while.
           </>
         ) : (
           "Assistant has a suggestion for you."
@@ -274,7 +280,10 @@ export function RunsIn({
         return done ? "The test passed" : "Test the settings";
     }
     const name = agentProviders[id];
-    if (done) return `${name} is signed in`;
+    if (done)
+      return tried?.agents?.find((a) => a.id === id)?.computerAccount
+        ? `${name} uses this computer’s account`
+        : `${name} is signed in`;
     return missing(id) ? `Install ${name}` : `Sign in to ${name}`;
   }
   /** What to do about the step that is next. */
@@ -424,6 +433,12 @@ export function RunsIn({
       (apart
         ? tried?.agents?.some((a) => a.id === id && a.signedOut)
         : agentAt(computer, id)?.signedOut),
+  );
+  const signed = (Object.keys(agentProviders) as AgentProvider[]).filter(
+    (id) =>
+      apart
+        ? tried?.agents?.some((a) => a.id === id && a.signedIn)
+        : agentAt(computer, id)?.signedIn,
   );
   // A person can also decide to go without any setting.
   const undecided = steps.some(
@@ -623,7 +638,28 @@ export function RunsIn({
                 {agentProviders[id]} is not signed in there. This project does
                 not use it.
               </p>
+              {tried?.agents?.find((a) => a.id === id)?.accountProblem && (
+                <p>{tried.agents.find((a) => a.id === id)?.accountProblem}</p>
+              )}
               <AgentSignIn computer={place} provider={id} project={p.repo} />
+            </div>
+          ))}
+        {!changed &&
+          online &&
+          signed.map((id) => (
+            <div className="signInRow" key={id}>
+              <p>
+                {agentProviders[id]}
+                {tried?.agents?.find((a) => a.id === id)?.computerAccount
+                  ? " uses this computer’s account."
+                  : " is signed in there."}
+              </p>
+              <AgentSignIn
+                computer={place}
+                provider={id}
+                project={p.repo}
+                change
+              />
             </div>
           ))}
         {!(current === "computer" && online && way) && (

@@ -26,7 +26,8 @@ pub(super) const INSTALLER: Installer = Installer {
     path: "/install",
     shell: "bash",
 };
-pub(super) const SIGN_IN: &str = "Run claude there and sign in.";
+pub(super) const SIGN_IN: &str =
+    "Sign in to Claude Code under Computers, or replace its imported subscription token there.";
 
 /// Reads the output of one turn.
 #[derive(Default)]
@@ -203,7 +204,7 @@ pub(super) async fn sign_in(
     local::feed(run, input, PATIENCE, &mut line).await
 }
 /// Whether the last report says that nobody is signed in.
-fn signed_out(result: &Value) -> bool {
+pub(super) fn signed_out(result: &Value) -> bool {
     (result["is_error"] != false || result["subtype"] != "success")
         && (matches!(result["api_error_status"].as_u64(), Some(401 | 403))
             || result["result"]
@@ -250,6 +251,9 @@ async fn start(here: &Here, job: &Path, turn: Turn, line: Line<'_>) -> Result<Re
     let system = job.join("instructions");
     fs::write(&system, &turn.system).map_err(|_| "Cannot write the instructions")?;
     let mut run = local::command(PROGRAM, job).await;
+    if let Some(account) = super::borrow::for_run(ID, &run).await? {
+        run.env("CLAUDE_CODE_OAUTH_TOKEN", account.secret());
+    }
     run.args([
         "--print",
         "--verbose",
@@ -314,10 +318,131 @@ pub(super) async fn history(job: &Path) -> Option<PathBuf> {
     Some(home.join("projects").join(name))
 }
 
+/// Return only the currently usable access token. The native CLI retains its
+/// refresh token; this code never writes to its credential store.
+pub(super) async fn lend() -> Result<Option<super::borrow::Account>, String> {
+    let Some(mut run) = local::program(PROGRAM).await else {
+        return Ok(None);
+    };
+    let values = super::imports::overlay(&super::imports::values(&run), &[]);
+    for (key, value) in &values {
+        run.env(key, value);
+    }
+    let mut status = super::borrow::command(&run);
+    status.args(["auth", "status", "--json"]).kill_on_drop(true);
+    let output = tokio::time::timeout(Duration::from_secs(15), status.output())
+        .await
+        .map_err(|_| "Claude did not report its computer account in time.")?
+        .map_err(|_| "Cannot check Claude's computer account.")?;
+    let report: Value = serde_json::from_slice(&output.stdout).unwrap_or_default();
+    if report["loggedIn"] != true {
+        return Ok(None);
+    }
+    if !matches!(
+        report["authMethod"].as_str(),
+        Some("oauth_token" | "claude.ai")
+    ) {
+        return Ok(None);
+    }
+    if let Some(token) = value(&values, "CLAUDE_CODE_OAUTH_TOKEN").filter(|v| !v.is_empty()) {
+        return Ok(Some(super::borrow::Account::Claude {
+            token: token.into(),
+        }));
+    }
+    let folder = super::imports::folder(&values, "CLAUDE_CONFIG_DIR", ".claude");
+    let mut credentials = None;
+    #[cfg(target_os = "macos")]
+    {
+        let mut service = "Claude Code-credentials".to_owned();
+        if let Some(dir) = value(&values, "CLAUDE_CONFIG_DIR") {
+            use unicode_normalization::UnicodeNormalization;
+            let normalized: String = dir.nfc().collect();
+            let hash = ring::digest::digest(&ring::digest::SHA256, normalized.as_bytes());
+            service.push('-');
+            for byte in &hash.as_ref()[..4] {
+                service.push_str(&format!("{byte:02x}"));
+            }
+        }
+        for account in [Some("claude-code-user"), value(&values, "USER")]
+            .into_iter()
+            .flatten()
+        {
+            let mut read = Command::new("/usr/bin/security");
+            read.args(["find-generic-password", "-s", &service, "-a", account, "-w"])
+                .stdin(Stdio::null())
+                .kill_on_drop(true);
+            let out = tokio::time::timeout(Duration::from_secs(5), read.output())
+                .await
+                .map_err(
+                    |_| "Claude's Keychain lookup timed out. Use a separate container sign-in.",
+                )?
+                .map_err(|_| "Cannot open Claude's Keychain credential.")?;
+            if out.status.success() {
+                credentials = Some(
+                    serde_json::from_slice::<Value>(&out.stdout)
+                        .map_err(|_| "Cannot read Claude's Keychain credential.")?,
+                );
+                break;
+            }
+            // security exits 44 for errSecItemNotFound. A denied or locked
+            // item must not silently select an old credential elsewhere.
+            if out.status.code() != Some(44) {
+                return Err("Keychain refused access to Claude's account. Allow access on the computer or sign in separately in the container.".into());
+            }
+        }
+    }
+    if credentials.is_none() {
+        credentials = fs::read(folder.join(".credentials.json"))
+            .ok()
+            .and_then(|bytes| serde_json::from_slice::<Value>(&bytes).ok());
+    }
+    let Some(credentials) = credentials else {
+        return Err("Cannot read Claude's computer account. Import a setup token or sign in inside the container.".into());
+    };
+    let now = std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .unwrap_or_default()
+        .as_millis() as u64;
+    access_account(&credentials, now).map(Some)
+}
+fn access_account(credentials: &Value, now: u64) -> Result<super::borrow::Account, String> {
+    let oauth = &credentials["claudeAiOauth"];
+    if oauth["expiresAt"]
+        .as_u64()
+        .is_none_or(|expires| expires <= now + 60_000)
+    {
+        return Err("Claude's computer access token expired. Use Claude on the computer to refresh it, or import a setup token for containers.".into());
+    }
+    let token = oauth["accessToken"]
+        .as_str()
+        .filter(|v| !v.is_empty())
+        .ok_or("Claude's computer account has no access token.")?;
+    Ok(super::borrow::Account::Claude {
+        token: token.into(),
+    })
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
     use serde_json::json;
+
+    #[test]
+    fn lending_never_returns_an_expired_or_missing_access_token() {
+        let credentials = |expires| {
+            json!({"claudeAiOauth":{
+            "accessToken":"access-only", "refreshToken":"never-export", "expiresAt":expires}})
+        };
+        assert_eq!(
+            access_account(&credentials(70_001), 10_000)
+                .unwrap()
+                .secret(),
+            "access-only"
+        );
+        assert!(access_account(&credentials(70_000), 10_000).is_err());
+        assert!(access_account(&credentials(0), 10_000).is_err());
+        assert!(access_account(&json!({"claudeAiOauth":{"expiresAt":70_001}}), 10_000).is_err());
+    }
 
     #[test]
     fn counts_every_model_without_cache_reads() {

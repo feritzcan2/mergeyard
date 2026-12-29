@@ -124,6 +124,9 @@ pub(super) async fn run(here: &Here, op: Op, line: Line<'_>) -> Result<Reply, St
             account,
             ..
         } => agents::sign_in(key, &agent, account, line).await,
+        Op::Import {
+            agent, credential, ..
+        } => agents::import(&agent, credential).await,
         Op::Install { agent, .. } if agent == github_cli::ID => {
             github_cli::install(agents::INSTALL_TIME).await
         }
@@ -319,6 +322,7 @@ pub(super) async fn plain(program: &str, job: &Path) -> Command {
 async fn resolve(program: &str, job: &Path) -> (Environment, Option<PathBuf>) {
     let (mut values, mut file) = environment_with(program).await;
     let own = own(job);
+    values = agents::overlay(&values, &own).into();
     if !own.is_empty() {
         values = joined(&values, &own).into();
         file = find(&values, program).or(file);
@@ -434,7 +438,7 @@ pub(super) async fn look(own: &[(String, String)]) -> Found {
     let mut missing = Vec::new();
     let mut found = Vec::new();
     let mut installed = Vec::new();
-    let values = joined(&terminal().await, own);
+    let values = joined(&agents::overlay(&terminal().await, own), own);
     if find(&values, "bash").is_none() {
         missing.push(system::BASH);
     }
