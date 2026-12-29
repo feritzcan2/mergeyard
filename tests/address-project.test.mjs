@@ -1,0 +1,182 @@
+// A project whose repository is on a private Git server, from the first look at
+// a folder to the branch that an agent pushed. Only the agent is a stand-in.
+import assert from "node:assert/strict";
+import { randomUUID } from "node:crypto";
+import { readdirSync } from "node:fs";
+import { join } from "node:path";
+import { test } from "node:test";
+import { PATH, schedule, SECRET, start } from "./address-fixture.mjs";
+
+test(
+  "a folder becomes a project, and an agent pushes a branch without any pull request",
+  { timeout: 90000 },
+  async (t) => {
+    const s = await start(t, ({ system, out }) => {
+      if (out !== undefined) return { say: "Raised the price. " + out };
+      const branch = /HEAD:refs\/heads\/(\S+)/.exec(system)?.[1];
+      return {
+        run: `if grep -q 1 price.txt; then echo 2 > price.txt; else echo new > note.txt; fi; git add -A; git commit -qm "Work"; git push -q origin HEAD:refs/heads/${branch}; echo code $?`,
+      };
+    });
+    const list = await s.post(
+      "folders",
+      { computer: "local", path: join(s.dir, "projects") },
+      200,
+    );
+    assert.deepEqual(
+      list.folders.map((f) => [f.name, f.git]),
+      [["app", true]],
+    );
+    const chosen = await s.post(
+      "folders",
+      { computer: "local", path: list.folders[0].path },
+      200,
+    );
+    assert.equal(chosen.url, s.base + PATH);
+
+    const add = { name: "App", address: chosen.url, computer: "local" };
+    const refused = await s.post("projects/address", add, 409);
+    assert.match(refused.error, /Sign in to it once with Git/);
+    const wrong = { username: "ana", secret: "not-the-word" };
+    const { error } = await s.post(
+      "projects/address",
+      { ...add, login: wrong },
+      409,
+    );
+    assert.match(error, /with the sign-in that it was given/);
+    assert.doesNotMatch(error, /not-the-word/);
+    assert.deepEqual((await s.snapshot()).projects, []);
+    const login = { username: "ana", secret: SECRET };
+    const { repo } = await s.post(
+      "projects/address",
+      { ...add, login, lend: true },
+      200,
+    );
+    await s.post("projects/address", { ...add, login }, 409);
+    const [project] = (await s.snapshot()).projects;
+    assert.equal(project.name, "App");
+    assert.equal(project.branch, "main");
+    assert.deepEqual(project.source, {
+      url: chosen.url,
+      username: "ana",
+      lend: true,
+    });
+    assert.doesNotMatch(JSON.stringify(await s.snapshot()), new RegExp(SECRET));
+
+    const flow = {
+      entry: "",
+      merged: [],
+      triggers: [schedule],
+      steps: s.steps,
+    };
+    const pulls = await s.post(
+      "workflows",
+      { repo, version: 0, flow: { ...flow, entry: "code" } },
+      400,
+    );
+    assert.match(pulls.error, /does not see its pull requests/);
+    await s.post("workflows", { repo, version: 0, flow });
+    await s.post("projects/first-results", { repo, always: true });
+    await s.post("schedules/daily/run", {
+      repo,
+      version: 1,
+      key: randomUUID(),
+    });
+    const runs = await s.wait(
+      "work",
+      ({ runs }) =>
+        runs.length === 3 &&
+        runs.every((r) => ["Done", "Blocked"].includes(r.state)) &&
+        runs,
+    );
+    assert.deepEqual(
+      runs.map((r) => [r.step, r.state, r.answer]).sort(),
+      [
+        ["code", "Done", 1],
+        ["polish", "Done", 1],
+        ["test", "Done", 1],
+      ],
+      JSON.stringify(runs),
+    );
+    const branch = runs.find((r) => r.step === "code").branch;
+    assert.match(branch, /^mergeyard\//);
+    assert.equal(s.inRemote("show", branch + ":price.txt"), "2");
+    // Nobody told Git on this computer who they are.
+    assert.equal(s.inRemote("log", "-1", "--format=%an", branch), "MergeYard");
+    assert.equal(s.inRemote("show", "main:price.txt"), "1");
+    // The second coding step went on with the branch of the first.
+    assert.equal(s.inRemote("show", branch + ":note.txt"), "new");
+    assert.equal(
+      s.inRemote("branch", "--format=%(refname:short)").split("\n").length,
+      2,
+    );
+    assert.match(s.turns[0].system, /do not open a pull request/);
+    assert.doesNotMatch(
+      s.turns[0].system,
+      /gh"|GH_TOKEN|open one draft pull request/,
+    );
+    // Neither the code nor its sign-in has anything to do with GitHub.
+    assert.deepEqual(
+      s.strangers.filter((url) => url.includes("/repos/")),
+      [],
+    );
+
+    // Another sign-in has to work before it counts.
+    await s.post("projects/source", { repo, login: wrong, lend: true }, 409);
+    assert.equal((await s.snapshot()).projects[0].source.username, "ana");
+    await s.post("projects/source", { repo, lend: false });
+    const secrets = () =>
+      readdirSync(s.api.options.env.MERGEYARD_HOME).filter((f) =>
+        f.startsWith("SOURCE_"),
+      );
+    assert.equal(secrets().length, 1);
+    await s.post("projects/delete", { repo });
+    assert.deepEqual(secrets(), []);
+  },
+);
+
+test(
+  "an agent without a lent sign-in cannot push, and the run says why",
+  { timeout: 90000 },
+  async (t) => {
+    const s = await start(t, ({ system, prompt, out }) => {
+      if (out !== undefined || /looked at the repository/.test(prompt))
+        return { say: "The Git server refused the push." };
+      const branch = /HEAD:refs\/heads\/(\S+)/.exec(system)?.[1];
+      return {
+        run: `echo 2 > price.txt; git commit -qam x; git push -q origin HEAD:refs/heads/${branch}; echo code $?`,
+      };
+    });
+    const login = { username: "ana", secret: SECRET };
+    const { repo } = await s.post(
+      "projects/address",
+      { name: "App", address: s.base + PATH, computer: "local", login },
+      200,
+    );
+    await s.post("workflows", {
+      repo,
+      version: 0,
+      flow: {
+        entry: "",
+        merged: [],
+        triggers: [schedule],
+        steps: [{ ...s.steps[0], yes: null }],
+      },
+    });
+    await s.post("projects/first-results", { repo, always: true });
+    await s.post("schedules/daily/run", {
+      repo,
+      version: 1,
+      key: randomUUID(),
+    });
+    const run = await s.wait("work", ({ runs }) =>
+      runs.find((r) => ["Done", "Blocked"].includes(r.state)),
+    );
+    assert.equal(run.answer, 0);
+    assert.match(run.result, /Nothing was published/);
+    assert.ok(
+      s.turns.some((turn) => /lend its agents a sign-in/.test(turn.prompt)),
+    );
+    assert.equal(s.inRemote("branch", "--format=%(refname:short)"), "main");
+  },
+);

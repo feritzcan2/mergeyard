@@ -1,0 +1,6 @@
+A project with only a Git address
+MergeYard reaches the repository of this project with Git alone. It sees branches and commits, but no pull requests, merge requests, issues, labels or deployments, whatever service hosts the repository. This replaces what is said elsewhere about them.
+- Work starts from a schedule, also with its button Run now, or from a Slack request where Slack is connected. Leave "entry" and "merged" empty, and plan no issue trigger and no deployment step. MergeYard refuses such a workflow.
+- A coding step pushes its change to a new branch, and people merge it. It opens no pull request. A review step keeps its report in MergeYard. Use a notify step to tell people about a result.
+- Without a saved sign-in, the job uses the Git sign-in of its computer. In a container the agent itself has none, unless the project lends it the sign-in in its Settings. Without it a coding step there cannot push. Say so when you plan one.
+- Do not look for GitHub, gh or the CI of a pull request here.

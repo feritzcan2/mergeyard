@@ -1,0 +1,119 @@
+/* A project by a folder or a Git address */
+.gitWays {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 6px 18px;
+  margin: 0;
+  padding: 0;
+  border: 0;
+}
+.gitWays legend {
+  padding: 0 0 6px;
+  font-weight: 550;
+}
+.gitWays label,
+.body .setup form:not(.connForm) > label.check {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  font-weight: 400;
+}
+.body .setup form:not(.connForm) > label.check input {
+  width: auto;
+}
+.setup form > p {
+  margin: 0;
+  font-size: 12px;
+}
+.setupName {
+  display: grid;
+  gap: 5px;
+  margin-bottom: 16px;
+}
+.setupName input {
+  width: 100%;
+  margin: 0;
+}
+.body .setup .gitWays {
+  margin-bottom: 16px;
+}
+.gitFolders {
+  display: grid;
+  gap: 8px;
+  min-width: 0;
+}
+.gitFolderPath {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+}
+.gitFolderPath code {
+  min-width: 0;
+  overflow-wrap: anywhere;
+}
+.gitFolders [role="group"] {
+  height: 232px;
+  overflow-y: auto;
+  border: 1px solid var(--line);
+  border-radius: var(--radius);
+}
+.gitFolders [role="group"] > button {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  width: 100%;
+  min-height: 32px;
+  padding: 5px 10px;
+  border: 0;
+  border-radius: 0;
+  background: none;
+  text-align: left;
+}
+.gitFolders [role="group"] > button + button {
+  border-top: 1px solid var(--line);
+}
+.gitFolders [role="group"] > button:hover {
+  background: var(--hover);
+}
+.gitFolders [role="group"] span {
+  flex: 1;
+  min-width: 0;
+  overflow-wrap: anywhere;
+}
+.gitFolders p,
+.gitFolders p[role="status"] {
+  margin: 0;
+  color: var(--muted);
+  font-size: 12px;
+}
+.gitFolders p[role="status"].bad {
+  color: var(--warn);
+}
+.gitFolders [role="group"] p {
+  padding: 8px 10px;
+}
+.gitSignIn {
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(200px, 1fr));
+  gap: 12px;
+}
+.gitSignIn label {
+  display: grid;
+  gap: 5px;
+}
+.gitSignIn input {
+  width: 100%;
+  min-width: 0;
+  margin: 0;
+}
+.settings .gitSignIn,
+.settings .gitSignInButtons {
+  margin-left: 122px;
+}
+.gitSignInButtons {
+  display: flex;
+  gap: 8px;
+}
+.gitAddress {
+  overflow-wrap: anywhere;
+}
