@@ -1,0 +1,54 @@
+<main id="main">
+<section class="night">
+<div class="pitch">
+<h1>Pull requests come here to die. This one ships them.</h1>
+<p>MergeYard is self-hosted AI code review that does the rest of the work too. Agents review, fix and test each pull request, then ask you. They are ordinary Claude Code or Codex, on computers you control.</p>
+<p class="actions"><a class="button" href="#install">Install MergeYard</a><a href="{{repository}}">View the source</a></p>
+</div>
+<svg class="yard" viewBox="0 0 1440 300" preserveAspectRatio="xMaxYMax slice" aria-hidden="true">
+<path d="M0 170C240 90 480 110 760 140S1220 90 1440 130V300H0Z" fill="#1B2046"/>
+<g fill="#303A74"><path d="M150 150V96a22 22 0 0 1 44 0v54ZM1290 130V72a24 24 0 0 1 48 0v58Z"/><path d="M248 70h12v22h20v12h-20v40h-12v-40h-20V92h20ZM1210 62h12v20h20v12h-20v40h-12V94h-20V82h20Z"/></g>
+<g transform="translate(990 18)"><path d="M-12 206V84a72 72 0 0 1 144 0v122Z" fill="#A8A08C"/><path d="M0 206V84a72 72 0 0 1 144 0v122Z" fill="#E9E4D6"/><path d="M-22 200h178v18H-22Z" fill="#D5CFBD"/>
+<g fill="none" stroke="#6A3FD0" stroke-width="10" stroke-linecap="round"><path d="M50 72v68M50 78c0 30 22 28 48 28"/><g fill="#E9E4D6"><circle cx="50" cy="66" r="10"/><circle cx="50" cy="144" r="10"/><circle cx="102" cy="106" r="10"/></g></g></g>
+<path d="M0 236C300 206 620 212 900 222S1300 214 1440 222V300H0Z" fill="#1D5A44"/>
+</svg>
+</section>
+
+<section class="show">
+<figure><picture><source media="(prefers-reduced-motion: reduce)" srcset="/images/stills/demo.webp"><img src="/images/demo.webp" width="1400" height="786" alt="The workflow map in MergeYard while pull requests move through reviews, fixes, tests, approvals and deployments"></picture>
+<figcaption>The real app with simulated pull requests. The waiting time is cut.</figcaption></figure>
+</section>
+
+<section class="story">
+<h2>From a message to production</h2>
+<div class="scene"><div><h3>Ask for it in Slack</h3><p>An agent settles the details in the thread. You approve, and it becomes a draft pull request. Mark it as ready, and agents review, fix and test it. You decide what gets merged.</p></div>
+<picture><source media="(prefers-reduced-motion: reduce)" srcset="/images/stills/slack-to-production.webp"><img loading="lazy" src="/images/slack-to-production.webp" width="1200" height="675" alt="A Slack request becomes a pull request that is reviewed, tested, approved, merged and live"></picture></div>
+<div class="scene"><div><h3>Know when production breaks</h3><p>After the deployment, an agent checks that the change works live. If it does not, it opens a pull request with the fix and tells the author in Slack.</p></div>
+<picture><source media="(prefers-reduced-motion: reduce)" srcset="/images/stills/slack-news.webp"><img loading="lazy" src="/images/slack-news.webp" width="1200" height="675" alt="Slack messages tell the author about a fix, the merge, a problem in production and the next fix"></picture></div>
+<div class="scene"><div><h3>Describe the workflow you want</h3><p>“Review every pull request. Fix what you find and check the fix.” Assistant looks at your code and draws that as a map. Keep talking and the map grows. Nothing runs until you save it.</p></div>
+<picture><source media="(prefers-reduced-motion: reduce)" srcset="/images/stills/describe.webp"><img loading="lazy" src="/images/describe.webp" width="1500" height="887" alt="A conversation with Assistant in which the workflow map grows with each message"></picture></div>
+<p class="staged">These demos are staged with the real app. The waiting time is cut.</p>
+</section>
+
+<section class="answers">
+<h2>What to know before you try it</h2>
+<dl>
+<dt>Where does my code go?</dt><dd>It stays on your computers, except for what goes to the provider of the agent you choose, as when you use Claude Code or Codex yourself.</dd>
+<dt>What can an agent reach?</dt><dd>Everything that the account it runs in can reach. Agents work without permission prompts. Use <a href="/docs/containers">containers</a> or a separate machine where that is too much. <a href="/docs/computers#agents-have-full-access">Read what this means</a></dd>
+<dt>Does it only comment?</dt><dd>No. An agent pushes the fix to the pull request, and the reviewer checks it again. An agent can also start your app and try the change like a user.</dd>
+<dt>Who merges?</dt><dd>You choose who decides at each step. The pull request is reviewed, fixed and tested when you are asked.</dd>
+<dt>Does it need GitHub?</dt><dd>Pull request workflows do. A project can also be on <a href="/docs/workflows#repositories-that-are-not-on-github">another Git server</a>, where MergeYard works with branches and commits.</dd>
+</dl>
+</section>
+
+<section class="install" id="install">
+<h2>Install</h2>
+<p>You need Git and a signed-in Claude Code or Codex. A setup wizard does the rest with you.</p>
+<div class="systems">
+<div><h3>Mac</h3><p><a href="{{repository}}/releases/latest">Download MergeYard.dmg</a></p><p>For Apple Silicon.</p></div>
+<div><h3>Windows</h3><p><a href="{{repository}}/releases/latest/download/MergeYard-Setup.exe">Download MergeYard-Setup.exe</a></p><p>For x64 Windows 10 and 11.</p></div>
+<div class="linux"><h3>Linux</h3><pre tabindex="0"><code>curl -fsSL {{repository}}/releases/latest/download/install.sh | bash</code></pre><p>For x86_64 and ARM.</p></div>
+</div>
+<p><a href="/docs/install">Requirements and first steps</a></p>
+</section>
+</main>

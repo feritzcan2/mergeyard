@@ -1,0 +1,32 @@
+lockfileVersion: '9.0'
+
+settings:
+  autoInstallPeers: true
+  excludeLinksFromLockfile: false
+
+importers:
+
+  .:
+    devDependencies:
+      '@fontsource-variable/space-grotesk':
+        specifier: 6.0.1
+        version: 6.0.1
+      marked:
+        specifier: 18.4.5
+        version: 18.4.5
+
+packages:
+
+  '@fontsource-variable/space-grotesk@6.0.1':
+    resolution: {integrity: sha512-Ao3YgLXRRPgzwOa57VNGdGcLIoc/bIf8AGRt70Tz3+YoWTKUZAY1540aO3QkX5L5Yj345ze+1vh4AkQS8LimxA==}
+
+  marked@18.4.5:
+    resolution: {integrity: sha512-iabnNqolmUQPpe52I8bWvcPRrqf7Ytl5pxF1Yq3X0A1/+qiCQG0Oj4Pj63WwLuryY0E/Uc6hr852m0VfmKfjlA==}
+    engines: {node: '>= 20'}
+    hasBin: true
+
+snapshots:
+
+  '@fontsource-variable/space-grotesk@6.0.1': {}
+
+  marked@18.4.5: {}

@@ -1,0 +1,14 @@
+{
+  "name": "mergeyard-site",
+  "private": true,
+  "license": "Apache-2.0",
+  "type": "module",
+  "packageManager": "pnpm@10.14.0",
+  "scripts": {
+    "build": "node build.mjs"
+  },
+  "devDependencies": {
+    "@fontsource-variable/space-grotesk": "6.0.1",
+    "marked": "18.4.5"
+  }
+}

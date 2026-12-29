@@ -66,6 +66,18 @@ Packages are written to `target/release`, or to `release` in `CARGO_TARGET_DIR`.
 
 `node --test tests/docs.test.mjs` is part of `pnpm test`. It fails when a link between the pages is broken, or when a name in bold is no longer in the app. Write names of buttons, pages and settings in bold exactly as the app shows them. If a bold name is not one of the app, add it to the list in the test.
 
+## Website
+
+`site/` builds the public website from its own pages and the guides in `docs/`. It has its own dependencies.
+
+```sh
+cd site
+pnpm install --ignore-workspace --frozen-lockfile
+SITE_URL=https://yard.termloop.ai pnpm build
+```
+
+The result in `site/dist` is static. Nothing publishes it automatically. A new guide has to be added to a group in `site/build.mjs`.
+
 ## Pull requests and releases
 
 `.github/workflows/linux.yml` runs the checks and the tests, and builds the Linux packages for x86_64 and ARM for every pull request. A push to `master` does the same and then publishes both as a release, named after the version in `Cargo.toml` and the number of the run. The release also has `packaging/get-linux.sh` as `install.sh`, which installs the package of that same release. `MERGEYARD_RELEASES` gives it another folder with an archive and its `SHA256SUMS`. A push to `development` starts nothing.
