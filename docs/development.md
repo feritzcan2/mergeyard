@@ -68,9 +68,9 @@ Packages are written to `target/release`, or to `release` in `CARGO_TARGET_DIR`.
 
 ## Pull requests and releases
 
-`.github/workflows/linux.yml` runs the checks and the tests, and builds the Linux package for every pull request. A push to `master` does the same and then publishes the package as a release, named after the version in `Cargo.toml` and the number of the run. A push to `development` starts nothing.
+`.github/workflows/linux.yml` runs the checks and the tests, and builds the Linux packages for x86_64 and ARM for every pull request. A push to `master` does the same and then publishes both as a release, named after the version in `Cargo.toml` and the number of the run. A push to `development` starts nothing.
 
-The workflow runs on a self-hosted runner with the label `mergeyard-linux`. The runner needs Rust stable with `rustfmt` and `clippy`, a C compiler, Zig, `cargo-zigbuild`, `gh` and `sqlite3`. The repository is public, so pull requests from outside have to wait for approval before they run there.
+The workflow runs on a self-hosted runner with the label `mergeyard-linux`. The runner needs Rust stable from `rustup` with `rustfmt` and `clippy`, a C compiler, Zig, `cargo-zigbuild`, `gh` and `sqlite3`. The repository is public, so pull requests from outside have to wait for approval before they run there.
 
 `.github/workflows/mac.yml` then adds `MergeYard.dmg` to that release. It runs on an Apple Silicon Mac with the label `mergeyard-mac`, which needs the Xcode tools, Rust stable with the target `aarch64-unknown-linux-gnu`, Zig, `cargo-zigbuild` and `gh`. Its keychain holds a Developer ID Application certificate and a `notarytool` profile named `mergeyard`. While that Mac is off, the release stays without the app, and GitHub waits up to a day for it. **Run workflow** builds the app without a release. GitHub takes this workflow from the default branch.
 

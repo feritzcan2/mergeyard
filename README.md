@@ -108,7 +108,7 @@ Every agent is an ordinary Claude Code or Codex that uses the sign-in on that co
 | --- | --- |
 | **Mac** | Download [`MergeYard.dmg`](https://github.com/feritzcan2/mergeyard/releases/latest) and copy MergeYard to Applications. For Apple Silicon. |
 | **Windows** | Download [`MergeYard-Setup.exe`](https://github.com/feritzcan2/mergeyard/releases/latest/download/MergeYard-Setup.exe) and open it. |
-| **Linux** | Unpack [the archive](https://github.com/feritzcan2/mergeyard/releases/latest/download/mergeyard-linux-x86_64.tar.gz) and run `./install.sh`. |
+| **Linux** | Unpack the archive for [x86_64](https://github.com/feritzcan2/mergeyard/releases/latest/download/mergeyard-linux-x86_64.tar.gz) or [ARM](https://github.com/feritzcan2/mergeyard/releases/latest/download/mergeyard-linux-aarch64.tar.gz) and run `./install.sh`. |
 
 You need Git and [Claude Code](https://claude.com/claude-code) or [Codex](https://developers.openai.com/codex/cli), signed in. A setup wizard does the rest with you. [Requirements and first steps](docs/install.md)
 

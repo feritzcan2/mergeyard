@@ -14,12 +14,12 @@ Jobs run on this Mac, also while the window is closed. The app [updates itself](
 ## Linux
 
 ```sh
-curl -fsSL https://github.com/feritzcan2/mergeyard/releases/latest/download/mergeyard-linux-x86_64.tar.gz | tar -xz
-cd mergeyard-linux-x86_64
+curl -fsSL "https://github.com/feritzcan2/mergeyard/releases/latest/download/mergeyard-linux-$(uname -m).tar.gz" | tar -xz
+cd "mergeyard-linux-$(uname -m)"
 ./install.sh
 ```
 
-Run it as a regular user, without `sudo`. It needs an x86_64 processor, systemd and glibc 2.35 or later, as in Ubuntu 22.04, Debian 12 and Fedora 36. For ARM, [build the package](development.md#packages) on such a machine.
+Run it as a regular user, without `sudo`. It needs an x86_64 or 64-bit ARM processor, systemd and glibc 2.35 or later, as in Ubuntu 22.04, Debian 12 and Fedora 36.
 
 MergeYard is then in the applications menu and opens in your browser. So does `mergeyard open`. `./install.sh` also offers to set up Docker for containers, and only that part uses `sudo`. To update, run `./install.sh` from a new archive. It keeps your data and never interrupts work.
 
