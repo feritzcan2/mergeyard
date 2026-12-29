@@ -7,3 +7,4 @@ dist/
 macos/gen/
 windows/gen/
 .claude/
+.termloop-runtime/

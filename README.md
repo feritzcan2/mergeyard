@@ -46,22 +46,12 @@ MergeYard is like a personal assistant for every developer on your team. It take
 
 <br>
 
-## See all the work at once
-
-Dozens of jobs can go on side by side. **Runs** shows which step each pull request is at. What needs your answer stands at the top.
-
-<a href="https://raw.githubusercontent.com/feritzcan2/mergeyard/development/docs/images/runs.webp"><img src="docs/images/runs.webp" alt="The Runs page of MergeYard while dozens of jobs go on: each line shows a pull request or Slack request, its current step, its state and how long the agents worked on it. Pull requests that wait for an approval stand at the top" width="100%"></a>
-
-<p align="center"><sub>The real app with simulated work. The waiting time is cut.</sub></p>
-
-<br>
-
 ## What you get
 
 <table>
   <tr>
     <td width="33%" valign="top">
-      <p><a href="#what-you-can-build-with"><img src="docs/images/features/production.svg" width="36" alt="More about: Watches production"></a></p>
+      <p><a href="docs/workflows.md"><img src="docs/images/features/production.svg" width="36" alt="More about: Watches production"></a></p>
       <p><b>Watches production</b><br>
       After the merge, an agent checks that the change works live. If it does not, it opens a pull request with the fix and tells the developer.</p>
     </td>
@@ -107,37 +97,9 @@ Assistant looks at your code and draws that sentence as a map. Keep talking and 
 
 This recording is staged too: the answers are prepared and the waiting time is cut.
 
-## What you can build with
-
-**Five ways to start:** a pull request, a merge, a label on a GitHub issue, a schedule or a request in Slack.
-
-| Step                     | What it does                                                         |
-| ------------------------ | -------------------------------------------------------------------- |
-| **Review**               | An agent reads, runs and judges the code. It can post a review.      |
-| **Write code**           | An agent pushes to the pull request or opens a draft of its own.     |
-| **Run command**          | Your script decides: exit status 0 is Yes, 10 is No.                 |
-| **Branch**               | Goes on by changed files, labels, earlier results and more.          |
-| **Run in parallel**      | Several reviews at once, joined again afterwards.                    |
-| **Ask for approval**     | Waits for a person.                                                  |
-| **Wait**                 | Continues after some minutes.                                        |
-| **Wait for deployment**  | Continues when GitHub reports the deployment as done.                |
-| **Send Slack message**   | Tells the author, a person or a channel.                             |
-| **Define request**       | Turns a request from Slack into a clear task.                        |
-
-MergeYard does not need to know your language or tools. An agent works with whatever the computer has, and a command can be any script. [More about workflows](docs/workflows.md)
-
 ## Where it runs
 
-```mermaid
-flowchart LR
-  G[GitHub] <--> S
-  K[Slack] <--> S
-  S["<b>MergeYard server</b><br>keeps the queue, decides the next step"]
-  S <--> A["<b>Your computer</b><br>agents and commands in a folder"]
-  S <--> B["<b>Another computer</b><br>each job in its own container"]
-```
-
-The server coordinates, and computers that you control do the work. They connect to the server by themselves and need no open port. To begin, one machine can be both.
+On computers that you control. A server coordinates, and the computers connect to it by themselves and need no open port. To begin, one machine can be both.
 
 Every agent is an ordinary Claude Code or Codex that uses the sign-in on that computer. Your code goes to the provider of the agent that you choose, as it does when you use that agent yourself.
 
