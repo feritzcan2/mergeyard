@@ -124,12 +124,21 @@ fn program(arch: &str) -> Result<PathBuf, String> {
         // It stays readable after an update has replaced the file.
         return Ok("/proc/self/exe".into());
     }
+    // In the Mac app it is with the resources, on Windows next to this one.
+    let name = if cfg!(windows) {
+        format!("mergeyard-linux-{arch}")
+    } else {
+        format!("../Resources/mergeyard-linux-{arch}")
+    };
     env::current_exe()
         .and_then(|exe| exe.canonicalize())
         .ok()
         .and_then(|exe| {
-            let name = format!("Resources/mergeyard-linux-{arch}");
-            Some(exe.parent()?.parent()?.join(name))
+            let folder = exe.parent()?;
+            match name.strip_prefix("../") {
+                Some(name) => Some(folder.parent()?.join(name)),
+                None => Some(folder.join(&name)),
+            }
         })
         .filter(|file| file.is_file())
         .ok_or_else(|| format!("This build of MergeYard has no program for containers on {arch}."))
@@ -483,12 +492,25 @@ struct Build<'a> {
 impl Build<'_> {
     async fn run(&self, pull: bool, line: Line<'_>) -> Result<(), String> {
         let docker = self.docker.command();
-        let mut command = Command::new("/bin/sh");
+        // Docker tells about the build on stderr. A shell puts both together.
+        #[cfg(unix)]
+        let (mut command, program) = (
+            Command::new("/bin/sh"),
+            docker.get_program().to_string_lossy().into_owned(),
+        );
+        #[cfg(windows)]
+        let (mut command, program) = {
+            let (bash, _) = local::tool("bash")
+                .await
+                .ok_or_else(|| format!("Install {} on this computer.", super::system::BASH))?;
+            let program = super::system::shell_path(Path::new(docker.get_program()));
+            (Command::new(bash), program)
+        };
         command
             .env_clear()
             .envs(docker.get_envs().filter_map(|(k, v)| Some((k, v?))))
             .args(["-c", r#"exec "$0" "$@" 2>&1"#])
-            .arg(docker.get_program())
+            .arg(program)
             .args(["build", "--progress", "plain", "--tag", self.tag]);
         if pull {
             command.arg("--pull");
@@ -971,9 +993,12 @@ async fn start(
     run.args([&image, "/usr/local/bin/mergeyard", "job"])
         .stdin(Stdio::piped())
         .stdout(Stdio::piped())
-        .stderr(Stdio::piped())
-        // Ctrl-C in a terminal goes to this program, which removes it.
-        .process_group(0);
+        .stderr(Stdio::piped());
+    // Ctrl-C in a terminal goes to this program, which removes it.
+    #[cfg(unix)]
+    run.process_group(0);
+    #[cfg(windows)]
+    run.creation_flags(0x0800_0200);
     let mut child = run
         .spawn()
         .map_err(|e| format!("Cannot start Docker: {e}"))?;
@@ -1041,7 +1066,7 @@ async fn read(
     let mut line = Vec::new();
     loop {
         line.clear();
-        let most = super::server::MAX_MESSAGE as u64;
+        let most = super::MAX_MESSAGE as u64;
         let read = (&mut out).take(most).read_until(b'\n', &mut line).await;
         if !matches!(read, Ok(1..)) || !line.ends_with(b"\n") {
             break;

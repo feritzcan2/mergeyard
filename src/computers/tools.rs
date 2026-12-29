@@ -62,15 +62,6 @@ impl Drop for Tools {
     }
 }
 
-/// The configuration file of Claude Code for these tools.
-pub(super) fn config(server: &str, token: &str) -> Value {
-    json!({"mcpServers":{"mergeyard":{
-        "type":"http",
-        "url":format!("{server}/computers/tools"),
-        "headers":{"Authorization":format!("Bearer {token}"),"Origin":server},
-    }}})
-}
-
 pub async fn serve(headers: HeaderMap, Json(message): Json<Value>) -> Response {
     let token = headers
         .get("authorization")

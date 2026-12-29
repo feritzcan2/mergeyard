@@ -26,9 +26,7 @@ use tokio::{
     time::{Instant, timeout, timeout_at},
 };
 
-/// One line of output, with every character escaped.
-pub(super) const MAX_MESSAGE: usize = 64 * 1024 * 1024;
-
+use super::MAX_MESSAGE;
 fn secret() -> String {
     uuid::Uuid::new_v4().simple().to_string()
 }

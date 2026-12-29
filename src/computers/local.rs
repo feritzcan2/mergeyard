@@ -1,5 +1,6 @@
 //! Runs a job in its own folder on this computer, with the rights of the user
 //! who connected it. The folder keeps jobs apart. It is not a security boundary.
+use super::system::{self, find, shell_values};
 use super::{
     Line, Op, Place, REFUSED, Reply, TIMEOUT, agents, clone, group,
     place::Here,
@@ -8,7 +9,6 @@ use super::{
 use std::{
     env, fs,
     io::{self, Write},
-    os::unix::fs::{DirBuilderExt, OpenOptionsExt, PermissionsExt},
     path::{Path, PathBuf},
     process::Stdio,
     sync::Arc,
@@ -30,13 +30,7 @@ fn folder(here: &Here, key: &str) -> Result<PathBuf, String> {
     }
     Ok(here.jobs.join(key))
 }
-pub(super) fn private(path: &Path) -> io::Result<()> {
-    fs::DirBuilder::new()
-        .recursive(true)
-        .mode(0o700)
-        .create(path)
-}
-
+pub(super) use super::system::private;
 pub(super) async fn run(here: &Here, op: Op, line: Line<'_>) -> Result<Reply, String> {
     match op {
         Op::Check => Ok(look(&[]).await.reply(false)),
@@ -70,7 +64,7 @@ pub(super) async fn run(here: &Here, op: Op, line: Line<'_>) -> Result<Reply, St
                         Err(e) => return Err(e.to_string()),
                     }
                     fs::remove_dir(job.join("source")).map_err(|e| e.to_string())?;
-                    std::os::unix::fs::symlink(kept.join("source"), job.join("source"))
+                    system::symlink(kept.join("source"), job.join("source"))
                         .map_err(|e| e.to_string())?;
                     agents::forget(&job, agents::history(&job).await).await;
                 }
@@ -129,6 +123,8 @@ fn create(job: &Path, values: &Values) -> Result<(), String> {
     if job.exists() {
         return Err("The job folder already exists.".into());
     }
+    // Every program of the job starts there.
+    system::working_folder(&job.join("source"))?;
     let made = ["source", "tmp"]
         .iter()
         .try_for_each(|name| private(&job.join(name)));
@@ -136,12 +132,7 @@ fn create(job: &Path, values: &Values) -> Result<(), String> {
         if values.is_empty() {
             return Ok(());
         }
-        fs::OpenOptions::new()
-            .create_new(true)
-            .write(true)
-            .mode(0o600)
-            .open(job.join(VALUES_FILE))?
-            .write_all(&serde_json::to_vec(values)?)
+        system::secret(&job.join(VALUES_FILE))?.write_all(&serde_json::to_vec(values)?)
     });
     saved.map_err(|_| "Cannot create the job folder. Check the free disk space.".into())
 }
@@ -155,7 +146,10 @@ fn own(job: &Path) -> Vec<(String, String)> {
 /// Later values replace earlier ones.
 fn joined(values: &[(String, String)], own: &[(String, String)]) -> Vec<(String, String)> {
     let mut all = values.to_vec();
-    all.retain(|(name, _)| !own.iter().any(|(other, _)| other == name));
+    all.retain(|(name, _)| {
+        !own.iter()
+            .any(|(other, _)| system::matches_key(other, name))
+    });
     all.extend_from_slice(own);
     all
 }
@@ -204,11 +198,7 @@ pub(super) fn remove(job: &Path) -> Result<(), String> {
             Err(e) if e.kind() == io::ErrorKind::NotFound => return Ok(()),
             // Tools such as Go make their caches read-only.
             Err(_) => {
-                let _ = std::process::Command::new("chmod")
-                    .args(["-R", "u+rwX"])
-                    .arg(job)
-                    .stderr(Stdio::null())
-                    .status();
+                system::writable(job);
             }
         }
         std::thread::sleep(Duration::from_millis(200));
@@ -261,82 +251,43 @@ async fn terminal() -> Vec<(String, String)> {
     keep_out(&mut values);
     values
 }
-/// Runs it without the terminal that MergeYard may have been started from. An
-/// interactive shell takes hold of its terminal, and the system stops it there
-/// for good if it is in the background.
-fn without_terminal(command: &mut Command) {
-    // SAFETY: setsid is a plain system call, which is allowed after a fork.
-    unsafe {
-        command.pre_exec(|| Ok(rustix::process::setsid().map(drop)?));
-    }
-}
-async fn shell_values() -> Option<Vec<(String, String)>> {
-    const MARK: &str = "__mergeyard_environment__";
-    let shell = env::var("SHELL").unwrap_or_else(|_| "/bin/sh".into());
-    let mut command = Command::new(shell);
-    command
-        .args(["-lic", &format!("printf %s {MARK}; /usr/bin/env -0")])
-        .stdin(Stdio::null())
-        .stderr(Stdio::null())
-        .kill_on_drop(true);
-    without_terminal(&mut command);
-    let found = tokio::time::timeout(Duration::from_secs(15), command.output()).await;
-    let text = match found {
-        Ok(Ok(out)) => String::from_utf8_lossy(&out.stdout).into_owned(),
-        _ => String::new(),
-    };
-    let mut values: Vec<_> = text
-        .split_once(MARK)
-        .map(|(_, rest)| rest)
-        .unwrap_or_default()
-        .split('\0')
-        .filter_map(|pair| pair.split_once('='))
-        .map(|(k, v)| (k.to_owned(), v.to_owned()))
-        .collect();
-    if values.is_empty() {
-        return None;
-    }
-    keep_out(&mut values);
-    Some(values)
-}
 /// The server's own settings stay out of a job.
-fn keep_out(values: &mut Vec<(String, String)>) {
+pub(super) fn keep_out(values: &mut Vec<(String, String)>) {
     values.retain(|(key, _)| {
-        !key.starts_with("MERGEYARD_")
-            && !matches!(key.as_str(), "CLAUDECODE" | "PWD" | "OLDPWD" | "SHLVL")
+        !key.get(.."MERGEYARD_".len())
+            .is_some_and(|prefix| system::matches_key(prefix, "MERGEYARD_"))
+            && !["CLAUDECODE", "PWD", "OLDPWD", "SHLVL"]
+                .iter()
+                .any(|name| system::matches_key(key, name))
     });
 }
 /// The search uses the user's PATH, not the one of this process.
 pub(super) async fn installed(program: &str) -> Option<PathBuf> {
     find(&environment().await, program)
 }
-fn find(values: &[(String, String)], program: &str) -> Option<PathBuf> {
-    env::split_paths(search(values))
-        .map(|dir| dir.join(program))
-        .find(|file| {
-            file.metadata()
-                .is_ok_and(|m| m.is_file() && m.permissions().mode() & 0o111 != 0)
-        })
-}
-fn search(values: &[(String, String)]) -> &str {
+pub(super) fn search(values: &[(String, String)]) -> &str {
     values
         .iter()
-        .find(|(key, _)| key == "PATH")
+        .find(|(key, _)| system::matches_key(key, "PATH"))
         .map(|(_, value)| value.as_str())
-        .unwrap_or("/usr/local/bin:/usr/bin:/bin")
+        .unwrap_or(system::DEFAULT_PATH)
 }
 /// A program with the environment of this computer's user.
 pub(super) async fn plain(program: &str, job: &Path) -> Command {
-    start(program, job).await.0
+    let (values, file) = resolve(program, job).await;
+    start(file.unwrap_or_else(|| program.into()), job, &values)
 }
-async fn start(program: &str, job: &Path) -> (Command, Environment) {
+async fn resolve(program: &str, job: &Path) -> (Environment, Option<PathBuf>) {
     let (mut values, mut file) = environment_with(program).await;
     let own = own(job);
     if !own.is_empty() {
         values = joined(&values, &own).into();
         file = find(&values, program).or(file);
     }
-    let mut command = Command::new(file.unwrap_or_else(|| program.into()));
+    (values, file)
+}
+fn start(file: PathBuf, job: &Path, values: &Environment) -> Command {
+    let mut command = Command::new(file);
     command
         .env_clear()
         .envs(values.iter().map(|(k, v)| (k, v)))
@@ -348,22 +299,26 @@ async fn start(program: &str, job: &Path) -> (Command, Environment) {
         .current_dir(job.join("source"));
     // Without any address Git refuses to commit, and a new server has none. The
     // user's own Git settings come first, and so does the job's account.
-    if !values.iter().any(|(key, _)| key == "EMAIL") {
+    if !values
+        .iter()
+        .any(|(key, _)| system::matches_key(key, "EMAIL"))
+    {
         command.env("EMAIL", "mergeyard@localhost");
     }
-    (command, values)
+    command
 }
 
 /// The same with the job's access to GitHub.
 pub(super) async fn command(program: &str, job: &Path) -> Command {
-    let (mut command, values) = start(program, job).await;
+    let (values, file) = resolve(program, job).await;
+    let mut command = start(file.unwrap_or_else(|| program.into()), job, &values);
     super::access::apply(&mut command, job, &values, search(&values)).await;
     command
 }
 
 /// As a person writes it, without the name of their home folder.
 fn short(path: &Path) -> String {
-    match env::var_os("HOME").map(|home| path.strip_prefix(home)) {
+    match env::var_os(system::HOME).map(|home| path.strip_prefix(home)) {
         Some(Ok(inside)) => Path::new("~").join(inside),
         _ => path.to_owned(),
     }
@@ -441,7 +396,7 @@ pub(super) async fn look(own: &[(String, String)]) -> Found {
     let mut installed = Vec::new();
     let values = joined(&terminal().await, own);
     if find(&values, "bash").is_none() {
-        missing.push("bash");
+        missing.push(system::BASH);
     }
     let programs = agents::PROGRAMS.map(|(id, program)| (Some(id), program));
     for (agent, program) in [(None, "git")].into_iter().chain(programs) {
@@ -658,16 +613,25 @@ async fn run_with(
 async fn shell(job: &Path, script: &str, seconds: u64, line: Line<'_>) -> Result<Reply, String> {
     let file = job.join("step.sh");
     fs::write(&file, script).map_err(|_| "Cannot write the script")?;
-    let mut run = command("bash", job).await;
+    let (values, bash) = resolve("bash", job).await;
+    let bash = bash.ok_or_else(|| format!("Install {} on this computer.", system::BASH))?;
+    let mut run = start(bash, job, &values);
+    super::access::apply(&mut run, job, &values, search(&values)).await;
     // One stream keeps errors next to the output they belong to.
-    run.args(["-c", r#"exec 2>&1; exec bash -eo pipefail "$0" </dev/null"#])
-        .arg(&file);
+    run.args([
+        "-c",
+        r#"exec 2>&1; exec "$BASH" -eo pipefail "$0" </dev/null"#,
+    ])
+    .arg(system::shell_path(&file));
     follow(run, b"", seconds, line).await
 }
 
-#[cfg(test)]
+#[cfg(all(test, unix))]
 mod tests {
-    use super::{feed, give, without_terminal};
+    use super::{
+        feed, give,
+        system::{self, without_terminal},
+    };
     use std::time::Duration;
     use tokio::{process::Command, sync::mpsc};
 
@@ -781,7 +745,7 @@ mod tests {
         let job = folder(&here, "one").unwrap();
         private(&job).unwrap();
         private(&source).unwrap();
-        std::os::unix::fs::symlink(&source, job.join("source")).unwrap();
+        system::symlink(&source, job.join("source")).unwrap();
         fs::write(source.join("file"), "source").unwrap();
         for args in [&["init", "-q", "--template="][..], &["add", "file"][..]] {
             assert!(

@@ -3,15 +3,11 @@
 use super::{Line, Op, Place, Reply, container, group, local, ways::Way};
 use serde::{Deserialize, Serialize};
 use std::{
-    env, fs,
-    future::poll_fn,
-    io,
+    env, fs, io,
     path::{Path, PathBuf},
     sync::OnceLock,
-    task::Poll,
     time::Duration,
 };
-use tokio::signal::unix::{SignalKind, signal};
 
 /// What the ways to run a job share on this computer.
 pub(super) struct Here {
@@ -52,7 +48,7 @@ fn base() -> PathBuf {
     env::var_os("MERGEYARD_WORK")
         .map(PathBuf::from)
         .unwrap_or_else(|| {
-            PathBuf::from(env::var_os("HOME").unwrap_or_default()).join(".mergeyard")
+            PathBuf::from(env::var_os(super::system::HOME).unwrap_or_default()).join(".mergeyard")
         })
 }
 
@@ -61,8 +57,12 @@ fn base() -> PathBuf {
 /// removes what a stopped program left behind.
 pub fn prepare(owner: &Path, server: &str, limits: Limits) -> io::Result<()> {
     let here = HERE.get_or_init(|| {
-        let digest = crate::access::digest(&owner.to_string_lossy());
-        let name: String = digest[..4].iter().map(|b| format!("{b:02x}")).collect();
+        let digest =
+            ring::digest::digest(&ring::digest::SHA256, owner.to_string_lossy().as_bytes());
+        let name: String = digest.as_ref()[..4]
+            .iter()
+            .map(|b| format!("{b:02x}"))
+            .collect();
         let base = base();
         Here {
             jobs: base.join("work").join(&name),
@@ -76,23 +76,9 @@ pub fn prepare(owner: &Path, server: &str, limits: Limits) -> io::Result<()> {
     super::access::remember();
     let _ = fs::remove_dir_all(&here.jobs);
     let _ = fs::remove_dir_all(here.old());
-    let mut signals = Vec::new();
-    for kind in [
-        SignalKind::interrupt(),
-        SignalKind::terminate(),
-        SignalKind::hangup(),
-    ] {
-        signals.push(signal(kind)?);
-    }
+    let stopping = super::system::on_stop()?;
     tokio::spawn(async move {
-        poll_fn(|cx| {
-            if signals.iter_mut().any(|s| s.poll_recv(cx).is_ready()) {
-                Poll::Ready(())
-            } else {
-                Poll::Pending
-            }
-        })
-        .await;
+        stopping.await;
         std::thread::scope(|scope| {
             scope.spawn(container::stop);
             group::stop();
@@ -101,6 +87,12 @@ pub fn prepare(owner: &Path, server: &str, limits: Limits) -> io::Result<()> {
         std::process::exit(143);
     });
     Ok(())
+}
+
+/// Whether no job has a folder here.
+pub fn idle() -> bool {
+    HERE.get()
+        .is_none_or(|here| fs::read_dir(&here.jobs).map_or(true, |mut jobs| jobs.next().is_none()))
 }
 
 /// Removes what is left of the jobs of a connection that has ended.

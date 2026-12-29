@@ -72,7 +72,7 @@ async fn relay(State(relay): State<Arc<Relay>>, request: Request) -> Response {
     let Some(key) = key.map(str::to_owned) else {
         return StatusCode::UNAUTHORIZED.into_response();
     };
-    let body = to_bytes(body, super::server::MAX_MESSAGE / 4).await;
+    let body = to_bytes(body, super::MAX_MESSAGE / 4).await;
     let Some(body) = body.ok().and_then(|b| String::from_utf8(b.into()).ok()) else {
         return StatusCode::BAD_REQUEST.into_response();
     };
@@ -175,7 +175,7 @@ pub async fn run() -> io::Result<()> {
 /// Its address has to work in the container as well.
 #[cfg(debug_assertions)]
 async fn fixture() -> io::Result<()> {
-    let address = crate::review::endpoint("");
+    let address = crate::computers::endpoint("");
     let Some(port) = address
         .rsplit(':')
         .next()

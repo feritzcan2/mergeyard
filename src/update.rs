@@ -1,4 +1,4 @@
-//! Automatic updates of a Linux server. The page shows a new release at once.
+//! Automatic updates of a server on Linux, a Mac or Windows. The page shows a new release at once.
 //! It is installed at the first moment without work.
 //!
 //! The new program first proves on a copy of the database that it works. Then
@@ -14,13 +14,14 @@ use crate::{maintenance, platform, platform::BUILD, service, store::Store};
 use axum::{extract::State, http::StatusCode};
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
-#[cfg(not(target_os = "macos"))]
+#[cfg(target_os = "linux")]
 use std::os::unix::fs::PermissionsExt;
+#[cfg(unix)]
+use std::os::unix::fs::{OpenOptionsExt, symlink};
 use std::{
     env,
     fs::{self, File},
     io::{self, Write},
-    os::unix::fs::{DirBuilderExt, OpenOptionsExt, symlink},
     path::{Path, PathBuf},
     process::Stdio,
     sync::Mutex,
@@ -30,6 +31,8 @@ use tokio::{io::AsyncWriteExt, process::Command, time::sleep};
 
 #[cfg(target_os = "macos")]
 pub mod mac;
+#[cfg(windows)]
+pub mod windows;
 
 const UNITS: [&str; 2] = [service::SERVER, service::COMPUTER];
 const RELEASES: &str = "https://github.com/feritzcan2/mergeyard/releases/latest/download";
@@ -39,7 +42,7 @@ const QUIET: Duration = Duration::from_secs(5 * 60);
 /// Long enough to convert a large database. Then it counts as failed.
 const START: Duration = Duration::from_secs(15 * 60);
 /// Tells systemd to start the service again. The unit names it as well.
-#[cfg(not(target_os = "macos"))]
+#[cfg(target_os = "linux")]
 pub const RESTART: u8 = 75;
 
 /// The switch is prepared.
@@ -67,7 +70,7 @@ struct Release {
 impl Release {
     /// It also changes the services themselves, which only the installer does.
     fn manual(&self) -> bool {
-        if cfg!(target_os = "macos") {
+        if cfg!(any(target_os = "macos", windows)) {
             return false;
         }
         self.units != UNITS.map(|unit| service::unit(unit).map(|file| digest(&file)))
@@ -158,6 +161,10 @@ pub fn status() -> Option<Value> {
     if found.is_none() {
         return mac::notice();
     }
+    #[cfg(windows)]
+    if found.is_none() {
+        return windows::notice();
+    }
     let found = found?;
     let state = if BROKEN.lock().unwrap().as_ref() == Some(&found.build) {
         "failed"
@@ -211,25 +218,29 @@ struct Paths {
 }
 impl Paths {
     fn new() -> io::Result<Self> {
-        let home = PathBuf::from(env::var_os("HOME").ok_or(io::ErrorKind::NotFound)?);
+        let data = platform::home();
+        // The Mac and Windows apps keep their programs with the data.
+        let (builds, link) = if cfg!(target_os = "linux") {
+            let home = PathBuf::from(env::var_os("HOME").ok_or(io::ErrorKind::NotFound)?);
+            (
+                home.join(".local/lib/mergeyard"),
+                home.join(".local/bin/mergeyard"),
+            )
+        } else {
+            (data.join("runtime"), data.join("runtime").join("current"))
+        };
         Ok(Self {
-            state: platform::home().join("update"),
-            database: platform::home().join("mergeyard.db"),
-            builds: if cfg!(target_os = "macos") {
-                platform::home().join("runtime")
-            } else {
-                home.join(".local/lib/mergeyard")
-            },
-            link: if cfg!(target_os = "macos") {
-                platform::home().join("runtime/current")
-            } else {
-                home.join(".local/bin/mergeyard")
-            },
+            state: data.join("update"),
+            database: data.join("mergeyard.db"),
+            builds,
+            link,
         })
     }
     fn program(&self, build: &str) -> PathBuf {
         self.builds.join(build).join(if cfg!(target_os = "macos") {
             "MacOS/mergeyard-engine"
+        } else if cfg!(windows) {
+            "mergeyard.exe"
         } else {
             "mergeyard"
         })
@@ -267,12 +278,11 @@ impl Paths {
     }
     /// Installing by hand and updating exclude each other.
     fn lock(&self, wait: bool) -> io::Result<File> {
-        let lock = fs::OpenOptions::new()
-            .create(true)
-            .truncate(false)
-            .write(true)
-            .mode(0o600)
-            .open(self.builds.join("install.lock"))?;
+        let mut options = fs::OpenOptions::new();
+        options.create(true).truncate(false).write(true);
+        #[cfg(unix)]
+        options.mode(0o600);
+        let lock = options.open(self.builds.join("install.lock"))?;
         if wait {
             lock.lock()?;
         } else {
@@ -286,18 +296,21 @@ impl Paths {
         let Some(running) = mac::running() else {
             return;
         };
-        #[cfg(not(target_os = "macos"))]
+        #[cfg(target_os = "linux")]
         let running = fs::read_dir("/proc").into_iter().flatten().flatten();
-        #[cfg(not(target_os = "macos"))]
+        #[cfg(target_os = "linux")]
         let running: Vec<_> = running
             .filter_map(|p| fs::read_link(p.path().join("exe")).ok())
             .collect();
+        // Windows refuses to remove a program that runs.
+        #[cfg(windows)]
+        let running: Vec<PathBuf> = Vec::new();
         // Someone installs right now, and that cleans up as well.
         let Ok(_install) = self.lock(false) else {
             return;
         };
         // Someone has installed another version that waits for a restart.
-        if !fs::read_link(&self.link).is_ok_and(|to| to == self.program(BUILD)) {
+        if !target(&self.link).is_ok_and(|to| to == self.program(BUILD)) {
             return;
         }
         for folder in fs::read_dir(&self.builds).into_iter().flatten().flatten() {
@@ -310,10 +323,14 @@ impl Paths {
                 {
                     let _ = fs::remove_dir_all(folder.path());
                 }
-                #[cfg(not(target_os = "macos"))]
+                #[cfg(target_os = "linux")]
                 {
                     let _ = fs::remove_file(program);
                     let _ = fs::remove_dir(folder.path());
+                }
+                #[cfg(windows)]
+                if fs::remove_file(program).is_ok() {
+                    let _ = fs::remove_dir_all(folder.path());
                 }
             }
         }
@@ -354,9 +371,9 @@ impl Paths {
             ));
         }
         let earlier = self.program(&switch.from);
-        if fs::read_link(self.way_back()).is_ok_and(|to| to == earlier) && earlier.is_file() {
+        if target(&self.way_back()).is_ok_and(|to| to == earlier) && earlier.is_file() {
             fs::rename(self.way_back(), &self.link)?;
-        } else if fs::read_link(&self.link)? != earlier || !earlier.is_file() {
+        } else if target(&self.link)? != earlier || !earlier.is_file() {
             point(&self.link, &earlier)?;
         }
         settle(self.link.parent().ok_or(io::ErrorKind::NotFound)?)?;
@@ -370,18 +387,37 @@ impl Paths {
         let _ = fs::remove_file(self.way_back());
     }
 }
-/// Makes the names in a folder survive a loss of power.
-fn settle(folder: &Path) -> io::Result<()> {
-    File::open(folder)?.sync_all()
-}
+use platform::settle;
+/// Only administrators can make symbolic links on Windows, so a link there is
+/// a file that names the program.
 fn point(link: &Path, program: &Path) -> io::Result<()> {
     if !program.is_file() {
         return Err(io::Error::other(format!("{} is gone", program.display())));
     }
     let next = link.with_extension(uuid::Uuid::new_v4().simple().to_string());
+    #[cfg(unix)]
     symlink(program, &next)?;
+    #[cfg(windows)]
+    write(&next, program.as_os_str().as_encoded_bytes())?;
     fs::rename(&next, link)?;
     settle(link.parent().ok_or(io::ErrorKind::NotFound)?)
+}
+/// The program that a link names.
+fn target(link: &Path) -> io::Result<PathBuf> {
+    #[cfg(unix)]
+    return fs::read_link(link);
+    #[cfg(windows)]
+    {
+        let named = String::from_utf8(fs::read(link)?).map_err(io::Error::other)?;
+        Ok(PathBuf::from(named))
+    }
+}
+/// The program that a link leads to, with every link resolved.
+fn resolve(link: &Path) -> io::Result<PathBuf> {
+    #[cfg(unix)]
+    return fs::canonicalize(link);
+    #[cfg(windows)]
+    fs::canonicalize(target(link)?)
 }
 fn hex(data: &[u8]) -> String {
     data.iter().map(|byte| format!("{byte:02x}")).collect()
@@ -413,7 +449,7 @@ pub fn recover() -> io::Result<()> {
         return Ok(());
     };
     if state == SWITCHING {
-        let link = fs::read_link(&paths.link)?;
+        let link = target(&paths.link)?;
         settle(paths.link.parent().ok_or(io::ErrorKind::NotFound)?)?;
         if link == paths.program(&switch.to) {
             return paths.step(SWITCHING, STARTED);
@@ -450,7 +486,7 @@ pub fn rehearse() -> io::Result<()> {
 pub fn check_start() -> io::Result<()> {
     let paths = Paths::new()?;
     let Some((state, switch)) = paths.pending()? else {
-        #[cfg(target_os = "macos")]
+        #[cfg(any(target_os = "macos", windows))]
         if env::var_os("MERGEYARD_UPDATE_ATTEMPT").is_some() {
             return Err(io::Error::other("This update attempt has already ended."));
         }
@@ -458,14 +494,16 @@ pub fn check_start() -> io::Result<()> {
     };
     let ready = paths.keeper().is_file() && paths.database.try_exists()?;
     if state != STARTED || switch.to != BUILD || !ready {
-        #[cfg(target_os = "macos")]
+        #[cfg(any(target_os = "macos", windows))]
         let message = "An update has not ended. Reopen the MergeYard app to recover.";
-        #[cfg(not(target_os = "macos"))]
+        #[cfg(target_os = "linux")]
         let message = "An update has not ended. Start MergeYard with its service: systemctl --user start mergeyard";
         return Err(io::Error::other(message));
     }
     #[cfg(target_os = "macos")]
     mac::guard_start()?;
+    #[cfg(windows)]
+    windows::guard_start()?;
     std::thread::spawn(move || {
         std::thread::sleep(START);
         if !matches!(paths.record(STARTED), Ok(None)) {
@@ -486,6 +524,8 @@ pub fn accept() -> io::Result<()> {
     }
     #[cfg(target_os = "macos")]
     mac::parent_alive()?;
+    #[cfg(windows)]
+    windows::parent_alive()?;
     paths.step(STARTED, LAST)?;
     paths.done();
     println!("Updated from {} to {BUILD}.", switch.from);
@@ -511,7 +551,11 @@ fn wanted() -> bool {
     {
         mac::wanted()
     }
-    #[cfg(not(target_os = "macos"))]
+    #[cfg(windows)]
+    {
+        windows::wanted()
+    }
+    #[cfg(target_os = "linux")]
     {
         let Some(home) = env::var_os("HOME") else {
             return false;
@@ -530,15 +574,15 @@ fn wanted() -> bool {
 fn ours(paths: &Paths) -> bool {
     let current = env::current_exe().and_then(fs::canonicalize).ok();
     current.is_some()
-        && current == fs::canonicalize(&paths.link).ok()
+        && current == resolve(&paths.link).ok()
         && current == fs::canonicalize(paths.program(BUILD)).ok()
-        && if cfg!(target_os = "macos") {
+        && if cfg!(any(target_os = "macos", windows)) {
             true
         } else {
             service::main_process(service::SERVER) == Some(std::process::id())
         }
 }
-#[cfg(not(target_os = "macos"))]
+#[cfg(target_os = "linux")]
 async fn get(client: &reqwest::Client, name: &str) -> Result<Vec<u8>, String> {
     let from = env::var("MERGEYARD_RELEASES").unwrap_or_else(|_| RELEASES.into());
     let url = format!("{}/{name}", from.trim_end_matches('/'));
@@ -551,7 +595,7 @@ async fn get(client: &reqwest::Client, name: &str) -> Result<Vec<u8>, String> {
         .map_err(|e| e.to_string())?;
     Ok(reply.bytes().await.map_err(|e| e.to_string())?.to_vec())
 }
-#[cfg(any(test, not(target_os = "macos")))]
+#[cfg(any(test, target_os = "linux"))]
 fn listed(sums: &str, name: &str) -> Option<String> {
     sums.lines().find_map(|line| {
         let (digest, file) = line.split_once(char::is_whitespace)?;
@@ -564,7 +608,11 @@ async fn look(paths: &Paths, client: &reqwest::Client) -> Result<Option<Release>
     {
         mac::look(paths, client).await
     }
-    #[cfg(not(target_os = "macos"))]
+    #[cfg(windows)]
+    {
+        windows::look(paths, client).await
+    }
+    #[cfg(target_os = "linux")]
     {
         let name = format!("mergeyard-linux-{}", env::consts::ARCH);
         let archive = format!("{name}.tar.gz");
@@ -600,7 +648,7 @@ async fn look(paths: &Paths, client: &reqwest::Client) -> Result<Option<Release>
         Ok(Some(release))
     }
 }
-#[cfg(not(target_os = "macos"))]
+#[cfg(target_os = "linux")]
 async fn unpack(
     paths: &Paths,
     package: &Path,
@@ -647,16 +695,18 @@ async fn unpack(
     })
 }
 fn write(file: &Path, data: &[u8]) -> io::Result<()> {
-    let mut out = fs::OpenOptions::new()
-        .create(true)
-        .truncate(true)
-        .write(true)
-        .mode(0o600)
-        .open(file)?;
+    let mut options = fs::OpenOptions::new();
+    options.create(true).truncate(true).write(true);
+    #[cfg(unix)]
+    options.mode(0o600);
+    let mut out = options.open(file)?;
     out.write_all(data)?;
     out.sync_all()
 }
 async fn answer(command: &mut Command, seconds: u64) -> io::Result<String> {
+    // No console window opens for it.
+    #[cfg(windows)]
+    command.creation_flags(windows::NO_WINDOW);
     let run = command.kill_on_drop(true).stdin(Stdio::null()).output();
     let done = tokio::time::timeout(Duration::from_secs(seconds), run)
         .await
@@ -693,14 +743,13 @@ pub async fn work(db: Store) {
         Ok(paths) if ours(&paths) => paths,
         _ => return crate::supervisor::wait_for_drain().await,
     };
-    let _ = fs::DirBuilder::new()
-        .recursive(true)
-        .mode(0o700)
-        .create(&paths.state);
+    let _ = fs::create_dir_all(&paths.state);
     let _ = settle(&platform::home());
     *BROKEN.lock().unwrap() = paths.record(FAILED).ok().flatten().map(|s| s.to);
     #[cfg(target_os = "macos")]
     mac::install_bundle(&paths, &db).await;
+    #[cfg(windows)]
+    windows::install_app(&paths, &db).await;
     tokio::select! {
         _ = watch(&db, &paths) => (),
         _ = install(&db, &paths) => (),
@@ -711,7 +760,9 @@ async fn watch(db: &Store, paths: &Paths) {
     let client = crate::computers::http();
     #[cfg(target_os = "macos")]
     let interval = mac::poll_interval();
-    #[cfg(not(target_os = "macos"))]
+    #[cfg(windows)]
+    let interval = windows::poll_interval();
+    #[cfg(target_os = "linux")]
     let interval = EVERY;
     let mut every = tokio::time::interval(interval);
     every.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Delay);
@@ -719,6 +770,8 @@ async fn watch(db: &Store, paths: &Paths) {
         every.tick().await;
         #[cfg(target_os = "macos")]
         mac::maintain(paths, db);
+        #[cfg(windows)]
+        windows::maintain(paths, db);
         let found = if wanted() {
             match look(paths, &client).await {
                 Ok(release) => release.filter(|r| newer(&r.build)),
@@ -820,9 +873,7 @@ async fn rehearsal(db: &Store, paths: &Paths, release: &Release) -> Result<bool,
         eprintln!("The update waits for {room} MB of free space.");
         return Ok(false);
     }
-    let copied = fs::DirBuilder::new()
-        .mode(0o700)
-        .create(&copy)
+    let copied = platform::private_folder(&copy)
         .and_then(|()| maintenance::duplicate(db, &copy.join("mergeyard.db")));
     if let Err(e) = copied {
         eprintln!("Could not copy the database for the update. {e}");
@@ -1007,7 +1058,7 @@ mod tests {
             fs::rename(home.join("away"), paths.program("old")).unwrap();
             paths.go_back(&switch).unwrap();
             assert_eq!(project(), "a/old");
-            assert_eq!(fs::read(&paths.link).unwrap(), b"old");
+            assert_eq!(fs::read(target(&paths.link).unwrap()).unwrap(), b"old");
             assert!(paths.record(RETURNING).unwrap().is_none());
         }
         // It keeps what someone else has just installed.

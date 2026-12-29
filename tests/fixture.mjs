@@ -26,6 +26,19 @@ function withoutBuiltInAgents(home) {
   ]);
   chmodSync(file, 0o600);
 }
+const windows = process.platform === "win32";
+/// The server only uses a folder that nobody else can open. On Windows a new
+/// folder takes over the permissions of the one it is in.
+export function onlyMine(dir) {
+  if (windows) {
+    execFileSync("icacls", [
+      dir,
+      "/inheritance:r",
+      "/grant:r",
+      `${process.env.USERNAME}:(OI)(CI)F`,
+    ]);
+  }
+}
 
 export async function server(
   t,
@@ -39,10 +52,13 @@ export async function server(
     "debug",
     "mergeyard",
   );
+  onlyMine(dir);
   const options = {
     env: {
+      ...(windows ? process.env : {}),
       HOME: dir,
-      PATH: "/usr/bin:/bin",
+      ...(windows ? { USERPROFILE: dir } : {}),
+      PATH: windows ? process.env.PATH : "/usr/bin:/bin",
       MERGEYARD_HOME: dir,
       MERGEYARD_LOCAL: "0",
       // The server of a test never reaches the real GitHub or Slack. A test

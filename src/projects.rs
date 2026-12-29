@@ -21,18 +21,7 @@ pub struct Project {
     pub(crate) revision: i64,
 }
 
-pub fn valid_repo(repo: &str) -> bool {
-    !repo.is_empty()
-        && repo.len() <= 150
-        && repo.split('/').count() == 2
-        && repo.split('/').all(|s| {
-            !s.is_empty()
-                && s != "."
-                && s != ".."
-                && s.bytes()
-                    .all(|c| c.is_ascii_alphanumeric() || b"._-".contains(&c))
-        })
-}
+pub use crate::computers::valid_repo;
 
 impl Store {
     fn save_project(&self, p: &Project) -> rusqlite::Result<bool> {
