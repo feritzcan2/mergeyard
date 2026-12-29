@@ -8,8 +8,9 @@
 <h3 align="center">Pull requests come here to die. This one ships them.</h3>
 
 <p align="center">
+  <b>Self-hosted AI code review and pull request automation.</b><br>
   AI agents review, fix and test your pull requests, then ask you.<br>
-  Self-hosted, on computers you control, with Claude Code and Codex.
+  On computers you control, with Claude Code and Codex.
 </p>
 
 <p align="center">
@@ -140,3 +141,11 @@ One server coordinates, and more computers can do the work. They can run differe
 - [Run a server on Linux](docs/server.md): HTTPS, settings and updates
 - [Back up and restore](docs/maintenance.md)
 - [Build and test](docs/development.md): the Mac app, the Windows app and the Linux package from source
+
+## Contributing
+
+Questions, bug reports and pull requests are welcome. [How to contribute](CONTRIBUTING.md) · [Report a vulnerability](SECURITY.md)
+
+## License
+
+MergeYard is open source under the [Apache License 2.0](LICENSE).
