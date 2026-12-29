@@ -3,7 +3,12 @@
 #![cfg_attr(not(debug_assertions), windows_subsystem = "windows")]
 mod common;
 use common::*;
-use std::{env, fs, io, os::windows::process::CommandExt, path::Path, process::Command};
+use std::{
+    env, fs, io,
+    os::windows::process::CommandExt,
+    path::Path,
+    process::{Command, Stdio},
+};
 
 static PAYLOAD: &[u8] = include_bytes!(concat!(env!("OUT_DIR"), "/payload.zip"));
 
@@ -103,7 +108,13 @@ fn install(quiet: bool) -> io::Result<()> {
         if quiet {
             command.arg("--background");
         }
-        command.spawn()?;
+        // The tray app outlives setup. A caller capturing the installer's
+        // output must get EOF as soon as the installer exits.
+        command
+            .stdin(Stdio::null())
+            .stdout(Stdio::null())
+            .stderr(Stdio::null())
+            .spawn()?;
     }
     Ok(())
 }

@@ -16,6 +16,7 @@ public static class Dialog {
     [DllImport("user32.dll")] public static extern bool EnumChildWindows(IntPtr parent, Visit visit, IntPtr data);
     [DllImport("user32.dll")] public static extern uint GetWindowThreadProcessId(IntPtr window, out uint pid);
     [DllImport("user32.dll", CharSet = CharSet.Unicode)] public static extern int GetWindowText(IntPtr window, StringBuilder text, int length);
+    [DllImport("user32.dll")] public static extern IntPtr GetDlgItem(IntPtr window, int id);
     [DllImport("user32.dll")] public static extern bool PostMessage(IntPtr window, uint message, IntPtr wparam, IntPtr lparam);
     public static IntPtr Find(uint pid, string text) {
         IntPtr found = IntPtr.Zero;
@@ -40,10 +41,22 @@ do {
     $window = [Dialog]::Find($ProcessId, $Text)
     if ($window -ne [IntPtr]::Zero) {
         Start-Sleep -Seconds $DelaySeconds
-        # WM_COMMAND, IDOK, as if the person clicked OK.
-        if (-not [Dialog]::PostMessage($window, 0x111, [IntPtr]1, [IntPtr]::Zero)) {
-            throw 'Cannot accept the uninstaller dialog.'
+        # A queued message alone does not mean the dialog was dismissed.
+        # Click the actual IDOK button and check this process and text again.
+        for ($attempt = 0; $attempt -lt 10; $attempt++) {
+            if ([Dialog]::Find($ProcessId, $Text) -ne $window) {
+                Write-Output "Closed: $Text"
+                exit 0
+            }
+            $ok = [Dialog]::GetDlgItem($window, 1)
+            if ($ok -eq [IntPtr]::Zero) { throw "No OK button: $Text" }
+            # BM_CLICK
+            if (-not [Dialog]::PostMessage($ok, 0xF5, [IntPtr]::Zero, [IntPtr]::Zero)) {
+                throw "Cannot click OK: $Text"
+            }
+            Start-Sleep -Milliseconds 500
         }
+        if ([Dialog]::Find($ProcessId, $Text) -eq $window) { throw "Dialog stayed open: $Text" }
         exit 0
     }
     Start-Sleep -Milliseconds 100

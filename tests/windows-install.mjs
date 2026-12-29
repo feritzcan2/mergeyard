@@ -123,6 +123,7 @@ for (const quietly of [true, false])
           timeout: 120000,
         },
       );
+      assert.ifError(setup.error);
       assert.equal(setup.status, 0, setup.stderr);
       for (const file of [
         "mergeyard-app.exe",
@@ -222,12 +223,12 @@ for (const quietly of [true, false])
         assert.equal(removed.status, 0);
       } else {
         const removed = spawn(app, ["--uninstall"], { env, stdio: "ignore" });
-        t.after(() => removed.kill());
         const accept = (text, seconds = 0) =>
           execFileSync(
             "powershell.exe",
             [
               "-NoProfile",
+              "-NonInteractive",
               "-File",
               resolve("tests/windows-dialog.ps1"),
               "-ProcessId",
@@ -237,13 +238,21 @@ for (const quietly of [true, false])
               "-DelaySeconds",
               String(seconds),
             ],
-            { timeout: 60000 },
+            { timeout: 60000, stdio: "inherit" },
           );
-        accept("Remove MergeYard from this computer?");
-        // A person can leave the final message open past the old cleanup delay.
-        accept("MergeYard is removed.", 5);
-        await until("the uninstaller exits", () => removed.exitCode !== null);
-        assert.equal(removed.exitCode, 0);
+        try {
+          accept("Remove MergeYard from this computer?");
+          // A person can leave the final message open past the old cleanup delay.
+          accept("MergeYard is removed.", 5);
+          await until(
+            "the uninstaller exits",
+            () => removed.exitCode !== null || removed.signalCode !== null,
+          );
+          assert.equal(removed.exitCode, 0, removed.signalCode ?? undefined);
+        } finally {
+          if (removed.exitCode === null && removed.signalCode === null)
+            removed.kill();
+        }
       }
       await delay(200);
       assert.equal(
