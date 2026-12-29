@@ -8,10 +8,10 @@ import "./workflow.css";
 import { outcome, subject } from "./RunChain";
 import { WorkflowMap, type MapRun, byHand, pending } from "./WorkflowMap";
 import {
-  answers,
   codeText,
   kinds,
   startOn,
+  ruleText,
   worksOn,
   type Labels,
 } from "./steps";
@@ -115,6 +115,8 @@ export type Trigger = { id: string; entry: string } & (
       days?: string[];
     }
   | { on: "issue"; label: string }
+  /** New commits, in a project with only a Git address. */
+  | { on: "branch"; branch: string }
   /** A mention in a linked channel. The entry is the define step. */
   | { on: "slack" }
 );
@@ -236,7 +238,9 @@ function branches(
   if (step.startFrom && step.startFrom !== "@target")
     return [["", step.startFrom]];
   const lanes: [string, string][] = [];
-  if (sources.length)
+  const watch = sources.flatMap((s) => (s.on === "branch" ? [s.branch] : []));
+  if (watch.length) lanes.push(["For new commits", watch.join(" or ")]);
+  if (sources.length > watch.length)
     lanes.push([
       "For issues or schedules",
       main || "the repository's default branch",
@@ -276,7 +280,7 @@ export function worksOnText(graph: Graph, step: Step, main?: string | null) {
   const add = (
     label: string,
     entry: string | undefined,
-    trigger: { branch?: string; slack?: boolean; source?: Trigger },
+    trigger: { branch?: string; slack?: boolean; source?: Watched },
   ) => {
     const code = worksOn(graph.steps, entry, step, trigger, main);
     if (code) lanes.push([label, codeText(code)]);
@@ -286,9 +290,17 @@ export function worksOnText(graph: Graph, step: Step, main?: string | null) {
     add("After a merge", m.entry, { branch: m.branch });
   add("For a Slack request", requestEntry(graph), { slack: true });
   for (const source of watched(graph))
-    add(source.on === "issue" ? "For issues" : "On schedule", source.entry, {
-      source,
-    });
+    add(
+      source.on === "issue"
+        ? "For issues"
+        : source.on === "branch"
+          ? "For new commits"
+          : "On schedule",
+      source.entry,
+      {
+        source,
+      },
+    );
   return said(lanes);
 }
 /** Where a coding agent's commits go. Work returns to the branch it began on. */
@@ -309,42 +321,7 @@ export function pushesTo(
 export function rulesText(step: Step, steps: Step[]) {
   if (!step.condition) return "";
   const { mode, rules } = step.condition;
-  const labels = {
-    base: "Target branch",
-    head: "Source branch",
-    author: "Author",
-    title: "PR title",
-    label: "Any label",
-    path: "Any changed path",
-  };
-  const operators = {
-    equals: "equals",
-    contains: "contains",
-    startsWith: "starts with",
-    endsWith: "ends with",
-    gt: "is greater than",
-    gte: "is at least",
-    lt: "is less than",
-    lte: "is at most",
-  };
-  const rows = rules.map((r, i) => {
-    const from = steps.find((s) => s.id === r.step);
-    const source = from?.name ?? r.step;
-    const subject =
-      r.field === "outcome"
-        ? "Result of " + source
-        : r.field === "output"
-          ? source + " → " + r.key
-          : labels[r.field];
-    const clause =
-      r.field === "outcome" && from
-        ? subject +
-          " is “" +
-          answers(from)[r.value === "yes" ? "yes" : "no"] +
-          "”"
-        : subject + " " + operators[r.op] + " " + JSON.stringify(r.value);
-    return i + 1 + ". " + (r.negate ? "Exclude if " + clause : clause);
-  });
+  const rows = rules.map((r, i) => i + 1 + ". " + ruleText(r, steps));
   return [
     mode === "all" ? "Match all" : "Match any",
     ...rows,
@@ -559,6 +536,7 @@ export function Workflow({
             key={JSON.stringify([step, actor?.version])}
             step={step}
             repo={p.repo}
+            start={previewOf(serves(graph, step.id))}
           />
         )}
       </div>
@@ -756,7 +734,22 @@ function CheckGitHub({ repo }: { repo: string }) {
   );
 }
 
-function PromptPreview({ step, repo }: { step: Step; repo: string }) {
+/** The one kind of start that a preview shows. */
+function previewOf({ pulls, requests, sources }: Serves) {
+  if (pulls) return {};
+  if (requests) return { request: true as const };
+  return sources?.length ? { source: sources[0].on } : {};
+}
+function PromptPreview({
+  step,
+  repo,
+  start,
+}: {
+  step: Step;
+  repo: string;
+  /** What starts the work, where that is not a pull request. */
+  start: { source?: string; request?: true };
+}) {
   const [preview, set] = useState<{
     system: string;
     model: string;
@@ -769,7 +762,7 @@ function PromptPreview({ step, repo }: { step: Step; repo: string }) {
       const response = await fetch("/api/v1/workflows/preview", {
         method: "POST",
         headers: { "Content-Type": "application/json" },
-        body: JSON.stringify({ repo, step }),
+        body: JSON.stringify({ repo, step, ...start }),
       });
       if (!response.ok) throw Error();
       set(await response.json());

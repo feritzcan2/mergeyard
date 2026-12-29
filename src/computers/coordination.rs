@@ -1,5 +1,7 @@
 //! The server's view of connected computers and their running jobs.
-use super::{Event, Line, Op, Order, Pass, Place, Reply, access, agents, place, server, ways};
+use super::{
+    Event, Line, Op, Order, Pass, Place, Reply, access, agents, place, server, source::Login, ways,
+};
 use std::{
     collections::{HashMap, HashSet},
     sync::{
@@ -68,6 +70,10 @@ pub fn connected() -> Vec<String> {
         ids.push(LOCAL.into());
     }
     ids
+}
+/// Whether it is connected and has said what it can do.
+pub(crate) fn answers(computer: &str) -> bool {
+    report(computer, |_| Ok(())).is_ok()
 }
 pub fn online(computer: &str) -> bool {
     connection(computer).is_some()
@@ -349,6 +355,13 @@ pub(super) async fn call_with(
     if let Op::Agent { turn, .. } | Op::Claude { turn, .. } = &op {
         saved.push(turn.tools.clone());
     }
+    // A short one is hidden as well, unless it could be a part of any word.
+    let source = match &op {
+        Op::Refs { source } => Some(&**source),
+        _ => own.source.as_ref(),
+    };
+    let given = source.and_then(|s| s.login.as_ref());
+    let given = given.map(Login::forms).unwrap_or_default();
     let clean = |text: &str| {
         // The job can get another token while it runs.
         let mut text = text.to_owned();
@@ -358,7 +371,7 @@ pub(super) async fn call_with(
                 text = text.replace(&secret, "[redacted]");
             }
         }
-        text
+        super::source::hidden(text, &given)
     };
     let mut line = |text: &str| line(&clean(text));
     match send(computer, connection, op, &mut line).await {

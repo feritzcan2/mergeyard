@@ -53,10 +53,22 @@ The group counts after a restart of the computer. The installer also names a com
 | **Memory** and **CPUs**            | The most that one job can use                                                                                                                                     |
 | **Jobs can use Docker**            | Gives each job [a Docker of its own](#docker-inside-a-job)                                                                                                        |
 | **Keep build output between jobs** | [Reuses build output](#keep-build-output-between-jobs)                                                                                                            |
+| **Clean up by itself**             | [Deletes what no job uses any more](#what-stays-on-the-computer). On by default                                                                                   |
 
 MergeYard adds Git, `gh`, Claude Code, Codex and Docker to the image and renews them once a week.
 
 The page of a run shows its CPU, memory and the containers it started, for administrators.
+
+### A Git server with a certificate of your company
+
+A container knows only the public certificate authorities. If your Git server has a certificate of your own company, choose an **Image** that has the company's root certificate:
+
+```dockerfile
+FROM debian:12
+RUN apt-get update && apt-get install -y ca-certificates
+COPY --chmod=644 company.crt /usr/local/share/ca-certificates/company.crt
+RUN update-ca-certificates
+```
 
 ## Docker inside a job
 
@@ -103,4 +115,11 @@ Docker volumes keep the copy of the repository, the caches of build tools and th
 docker volume ls --filter label=mergeyard.owner
 ```
 
-If you remove one while no job runs, the next job fills it again. The volume that ends in `sign-in` holds the sign-in of the agents.
+Once a day, MergeYard deletes from Docker:
+
+- images of projects, kept build output and the files of the [Docker inside a job](#docker-inside-a-job), after no job has used them for 30 days
+- the files of the Docker inside a job, once they have more than 20 GB and no job uses them
+
+Later jobs download or build again what they need. The caches of build tools and the sign-in of the agents stay. MergeYard never touches containers, images or volumes of other programs, and it leaves Docker's build cache alone, because that is shared. To keep everything of a project, turn off **Clean up by itself** in its **Runtime**.
+
+If you remove a volume while no job runs, the next job fills it again. The volume that ends in `sign-in` holds the sign-in of the agents.

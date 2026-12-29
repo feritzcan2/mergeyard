@@ -73,7 +73,7 @@ export function SetupWizard({
 
   const project = projects.find((p) => p.repo === saved);
   const computers = snapshot.computers ?? [];
-  const computer = computerOf(snapshot, project?.computer);
+  const computer = computerOf(snapshot, project);
   const ready = !!computer && isOnline(snapshot, computer.id);
   // Every project shares the default agent, so only the first setup asks.
   const agent = snapshot.defaultAgent?.[0];

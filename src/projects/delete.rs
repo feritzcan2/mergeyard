@@ -78,11 +78,14 @@ pub async fn delete(
         let mut db = app.db.0.lock().unwrap();
         let tx = db.transaction()?;
         verify_admin(&tx, &actor.device)?;
+        let github = !super::source::known(&tx, repo)?;
         if !delete_in(&tx, repo)? {
             return Err(Problem::conflict("This project was already deleted."));
         }
         // Last, because a file does not come back with the transaction.
-        accounts::release(&tx, &actor.device, repo)?;
+        if github {
+            accounts::release(&tx, &actor.device, repo)?;
+        }
         tx.commit()?;
         crate::computers::ways::forget(repo);
         super::source::forget(repo);

@@ -476,7 +476,7 @@ async fn lines(
             }
             if part.ends_with(b"\n") {
                 if !skip {
-                    line(String::from_utf8_lossy(&kept).trim_end())?;
+                    line(String::from_utf8_lossy(&kept).trim_end_matches(['\r', '\n']))?;
                 }
                 kept.clear();
                 skip = false;
@@ -484,7 +484,7 @@ async fn lines(
         }
         if len == 0 {
             if !kept.is_empty() && !skip {
-                line(String::from_utf8_lossy(&kept).trim_end())?;
+                line(String::from_utf8_lossy(&kept).trim_end_matches(['\r', '\n']))?;
             }
             return Ok(());
         }

@@ -9,6 +9,7 @@ import {
   chmodSync,
   existsSync,
   mkdtempSync,
+  readFileSync,
   readdirSync,
   rmSync,
   statSync,
@@ -158,7 +159,7 @@ async function containers(t, { only = true, limits = [], wrap, ...more } = {}) {
       },
       240,
     );
-  return Object.assign(api, { mine, image, project, choose, tested });
+  return Object.assign(api, { owner, mine, image, project, choose, tested });
 }
 async function workflow(api, steps) {
   await api.json("agents", {
@@ -353,6 +354,7 @@ test(
         return {
           run: `whoami; echo 2 > price.txt; git commit -qam Work
 grep -rl ${SECRET} /home/mergeyard 2>/dev/null
+printf 'url=%s\\n\\n' "$(git remote get-url origin)" | git credential fill 2>/dev/null
 git push -q origin HEAD:refs/heads/${branch}; echo code $?`,
         };
       },
@@ -436,7 +438,14 @@ git push -q origin HEAD:refs/heads/${branch}; echo code $?`,
       "Ana ana@example.org",
     );
     assert.equal(s.inRemote("show", "main:price.txt"), "1");
-    assert.doesNotMatch(JSON.stringify(await s.snapshot()), new RegExp(SECRET));
+    // The agent printed it. No other job of the project can read it, and what
+    // the server keeps does not contain it.
+    const second = seen.find((out) => /code 0/.test(out));
+    assert.match(second, new RegExp("password=" + SECRET));
+    assert.doesNotMatch(second, /\/login/);
+    const kept = s.sql(".dump");
+    assert.match(kept, /password=\[redacted\]/);
+    assert.doesNotMatch(kept, new RegExp(SECRET));
   },
 );
 
@@ -509,8 +518,42 @@ sleep 2; ls ~/.mergeyard/work | grep -c running`,
     "connection",
     async () => (await api.get("snapshot")).server.online.length,
   );
-  const files = api.mine.volumes().filter((v) => /-docker-/.test(v));
-  assert.equal(files.length, 2);
+  const files = () => api.mine.volumes().filter((v) => /-docker-/.test(v));
+  assert.equal(files().length, 2);
+
+  // A month later these files go, unless the project keeps them.
+  const notes = join(api.home, ".mergeyard", `containers-${api.owner}.json`);
+  const later = async () => {
+    await api.wait("no container", () => !api.mine.containers().length);
+    const start = await api.crash();
+    const all = JSON.parse(readFileSync(notes, "utf8"));
+    for (const name in all.used) all.used[name] -= 31 * 24 * 3600;
+    writeFileSync(notes, JSON.stringify({ ...all, looked: 0 }));
+    start();
+    await api.wait(
+      "cleaning up",
+      () => JSON.parse(readFileSync(notes, "utf8")).looked,
+    );
+    await api.wait(
+      "connection",
+      async () => (await api.get("snapshot")).server.online.length,
+    );
+  };
+  const settings = { image: api.image, docker: "on" };
+  const off = await api.choose({ ...settings, "clean-up": "off" });
+  assert.equal(off.state, "passed", off.detail);
+  await later();
+  await delay(2000);
+  assert.equal(files().length, 2);
+  assert.equal(api.mine.images().length, 1);
+  assert.equal((await api.choose(settings)).state, "passed");
+  await later();
+  await api.wait("no files of Docker", () => !files().length);
+  await api.wait("no image", () => !api.mine.images().length);
+  assert(api.mine.volumes().some((v) => v.endsWith("-home")));
+  assert(api.mine.volumes().some((v) => v.endsWith("-sign-in")));
+  // The next job makes everything anew.
+  assert.equal((await api.choose(settings)).state, "passed");
 });
 
 test(

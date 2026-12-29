@@ -18,6 +18,40 @@ export const shortAddress = (url: string) =>
 export const addressOf = (p: { repo: string; source?: Source | null }) =>
   p.source ? shortAddress(p.source.url) : p.repo;
 
+const web = (address: string) => {
+  try {
+    const url = new URL(address);
+    return url.host && url.pathname.length > 1 ? url : undefined;
+  } catch {}
+};
+/** The server of an address, or nothing if it is not complete. */
+const hostOf = (address: string) =>
+  web(address)?.host ??
+  /^[\w.-]+@([\w.-]+):[^/\s]\S*$/.exec(address)?.[1] ??
+  "";
+/** An address that a computer can be connected with. It is a part of a command,
+ * so it has no password and nothing that a shell reads. */
+function connectable(address: string) {
+  const url = web(address);
+  if (!url) return /^[\w.-]+@[\w.-]+:[\w./~+-]+$/.test(address) ? address : "";
+  if (url.protocol !== "https:" && url.protocol !== "ssh:") return "";
+  url.password = url.search = url.hash = "";
+  if (url.protocol === "https:") url.username = "";
+  return /^[\w@:/.~+%-]+$/.test(url.href) ? url.href : "";
+}
+/** Takes a sign-in out of an address that was pasted with it. */
+function split(address: string) {
+  const url = web(address);
+  if (url?.protocol !== "https:" || !url.password) return;
+  try {
+    const [username, secret] = [url.username, url.password].map(
+      decodeURIComponent,
+    );
+    url.username = url.password = "";
+    return { address: url.href, username, secret };
+  } catch {}
+}
+
 type Folder = {
   path: string;
   parent?: string;
@@ -208,6 +242,29 @@ export function GitSource({
   const [lend, setLend] = useState(true);
   const address = folder ? found : typed.trim();
   const slug = repositorySlug(address);
+  // A computer that goes offline must not hand the form to another one.
+  useEffect(() => {
+    if (computer) setChosen(computer.id);
+  }, [computer?.id]);
+  // A password is for one server and is sent through one computer.
+  const place = computer?.id + " " + hostOf(address);
+  const pasted = useRef("");
+  useEffect(() => {
+    if (pasted.current !== hostOf(address)) setSecret("");
+    pasted.current = "";
+  }, [place]);
+  function type(text: string) {
+    fail("");
+    const parts = split(text.trim());
+    setTyped(parts?.address ?? text);
+    if (!parts) return;
+    if (hostOf(parts.address) !== hostOf(address))
+      pasted.current = hostOf(parts.address);
+    setOwn(true);
+    setUsername(parts.username);
+    setSecret(parts.secret);
+  }
+  const reachable = (github && slug) || connectable(typed.trim());
   if (!computer)
     return (
       <>
@@ -215,7 +272,27 @@ export function GitSource({
           MergeYard reaches this repository from one of your computers. Connect
           one first.
         </p>
-        <ConnectComputer snapshot={snapshot} busy={busy} send={send} />
+        <label>
+          Git address
+          <input
+            value={typed}
+            maxLength={1000}
+            autoComplete="off"
+            autoCapitalize="off"
+            spellCheck={false}
+            placeholder="https://gitlab.example.com/team/project.git"
+            onChange={(e) => type(e.target.value)}
+          />
+        </label>
+        {reachable && (
+          <ConnectComputer
+            key={typed}
+            snapshot={snapshot}
+            busy={busy}
+            send={send}
+            repo={reachable}
+          />
+        )}
       </>
     );
   function add() {
@@ -293,10 +370,7 @@ export function GitSource({
             spellCheck={false}
             aria-describedby={help}
             placeholder="https://gitlab.example.com/team/project.git"
-            onChange={(e) => {
-              fail("");
-              setTyped(e.target.value);
-            }}
+            onChange={(e) => type(e.target.value)}
           />
         </label>
       )}
@@ -344,11 +418,14 @@ export function GitSource({
 /** The address of a project and how its computer signs in there. */
 export function SourceSettings({
   repo,
+  computer,
   source,
   busy,
   send,
 }: {
   repo: string;
+  /** Where it runs now. A sign-in is meant for this one. */
+  computer?: string;
   source: Source;
   busy: boolean;
   send: Send;
@@ -361,7 +438,7 @@ export function SourceSettings({
   const change = (body: object) =>
     save(
       "projects/source",
-      { repo, lend: source.lend, ...body },
+      { repo, lend: source.lend, ...(computer && { computer }), ...body },
       () => {
         edit(false);
         setSecret("");

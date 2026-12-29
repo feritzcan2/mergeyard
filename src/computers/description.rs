@@ -58,12 +58,23 @@ pub struct Field {
     /// `Op::Clear`. Without one there is no button.
     #[serde(default, skip_serializing_if = "String::is_empty")]
     pub clear: String,
+    /// This switch is on until somebody turns it off.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub on: bool,
+}
+impl Field {
+    /// The only value that a switch can have. Without it, the switch is as it
+    /// starts.
+    pub fn switched(&self) -> &'static str {
+        if self.on { "off" } else { "on" }
+    }
 }
 #[derive(Clone, Copy, Debug, Deserialize, PartialEq, Serialize)]
 #[serde(rename_all = "camelCase")]
 pub enum Kind {
     Text,
-    /// The value is `on`, or missing.
+    /// The value is `on`, or missing. For one that starts on it is `off`, or
+    /// missing.
     Switch,
 }
 #[derive(Clone, Debug, Default, Deserialize, PartialEq, Serialize)]

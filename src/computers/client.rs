@@ -129,11 +129,14 @@ pub async fn connect(args: &[String]) -> io::Result<()> {
     let limits = Limits {
         only_containers: has("--only-containers"),
         docker: has("--allow-docker"),
+        folders: has("--show-folders"),
     };
     // Before pairing, which uses up the code.
-    let known = ["--only-containers", "--allow-docker"];
+    let known = ["--only-containers", "--allow-docker", "--show-folders"];
     let usable = options.iter().all(|o| known.contains(&o.as_str()))
-        && (options.is_empty() || (limits.only_containers && !args.is_empty()));
+        && (options.is_empty() || !args.is_empty())
+        && (!limits.docker || limits.only_containers)
+        && !(limits.folders && limits.only_containers);
     let connection = match args {
         [] => match saved() {
             Ok(connection) => connection,
@@ -149,7 +152,7 @@ pub async fn connect(args: &[String]) -> io::Result<()> {
         }
         _ => {
             return Err(io::Error::other(
-                "Usage: mergeyard connect [--only-containers [--allow-docker]] SERVER CODE OWNER/REPO...",
+                "Usage: mergeyard connect [--show-folders | --only-containers [--allow-docker]] SERVER CODE OWNER/REPO...",
             ));
         }
     };
@@ -393,6 +396,11 @@ fn replaced() -> bool {
 }
 async fn work(call: u64, op: Op, events: mpsc::UnboundedSender<Event>) {
     // Every job starts with its source, so this one place covers all of them.
+    if matches!(op, Op::Folder { .. }) && !saved().is_ok_and(|c| c.limits.folders) {
+        let reason = "The owner of this computer does not show its folders. Enter the address of the repository instead, or connect the computer again with “--show-folders”.".into();
+        let _ = events.send(Event::Failed { call, reason });
+        return;
+    }
     let wanted = match &op {
         Op::Open {
             source: Some(source),

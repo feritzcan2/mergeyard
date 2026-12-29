@@ -81,7 +81,8 @@ pub(crate) struct Found {
     /// The newest commit of the job, from this or an earlier attempt.
     pub tip: Option<String>,
     pub pull: Option<i64>,
-    /// Somebody else pushed after the job or instead of it.
+    /// Somebody else pushed after the job or instead of it. Outside of GitHub
+    /// also if the job did not push all of its work.
     pub newer: bool,
     files: Vec<String>,
 }
@@ -399,13 +400,10 @@ pub(crate) async fn look(db: &Store, client: &Client, run: i64) -> Result<Found,
         eprintln!("Cannot read what run {run} pushed: {reason}");
         ADDRESS
     })? {
-        let head = refs.branches.get(&row.branch);
         let known = row.tip.is_some();
+        let head = refs.branches.get(&row.branch);
         return Ok(Found {
-            tip: head
-                .filter(|head| known || **head != row.start)
-                .cloned()
-                .or(row.tip),
+            tip: head.filter(|head| known || **head != row.start).cloned(),
             ..Default::default()
         });
     }
@@ -492,7 +490,20 @@ pub(crate) async fn reconcile(db: &Store, client: &Client, repo: &str) -> Result
     Ok(())
 }
 pub(crate) async fn finish(db: &Store, client: &Client, run: i64) -> Result<(), Issue> {
-    let found = look(db, client, run).await?;
+    // Without the job nobody can tell whose commit is on a branch outside of
+    // GitHub. The next attempt finds it there and decides.
+    let address = db.read(|conn| {
+        conn.query_row(
+            "SELECT EXISTS(SELECT 1 FROM runs JOIN project_sources USING(repo) WHERE id=?)",
+            [run],
+            |r| r.get::<_, bool>(0),
+        )
+    });
+    let found = if address.map_err(|_| STORAGE)? {
+        Found::default()
+    } else {
+        look(db, client, run).await?
+    };
     db.settle(run, &found).map_err(|_| STORAGE)
 }
 

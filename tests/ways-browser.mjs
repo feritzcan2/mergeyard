@@ -59,6 +59,14 @@ const ways = [
         kind: "switch",
         example: "",
       },
+      {
+        id: "clean-up",
+        name: "Clean up by itself",
+        about: "What no job uses any more goes.",
+        kind: "switch",
+        example: "",
+        on: true,
+      },
     ],
   },
 ];
@@ -162,6 +170,10 @@ test("browser — a project's jobs move into containers on the page alone", asyn
   await setup.getByText("Set up yourself").click();
   await page.getByLabel("Image").fill("example.com/sdk:10");
   await page.getByLabel("Jobs can use Docker").check();
+  // This one starts on.
+  const tidy = page.getByLabel("Clean up by itself");
+  assert(await tidy.isChecked());
+  await tidy.uncheck();
   // What belongs to a switch shows with it and keeps its text.
   const kept = page.getByLabel("Keep build output");
   const branches = page.getByLabel("Base branches");
@@ -227,6 +239,7 @@ test("browser — a project's jobs move into containers on the page alone", asyn
     way: "container",
     settings: {
       image: "example.com/sdk:10",
+      "clean-up": "off",
       docker: "on",
       keep: "on",
       branches: "main, release/*",

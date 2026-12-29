@@ -168,6 +168,14 @@ async fn fetch(
         given = false;
         fetched = git_as(job, given, &refs).await?;
     }
+    // The last known code is not for somebody who may not read it any more.
+    if fetched.code != 0 && github.is_none() {
+        return Err(super::source::unreachable(
+            url,
+            super::source::signed_in(job),
+            &fetched.out,
+        ));
+    }
     // A merged or replaced commit is no longer on a branch.
     if fetched.code == 0 && user_git(job, &known).await?.code != 0 {
         let args = ["--git-dir", cache, "fetch", "-q", "--no-tags", url, commit];
@@ -178,13 +186,7 @@ async fn fetch(
             let place = github.map_or("The repository", |_| "GitHub");
             return Err(format!("{place} no longer has commit {commit}."));
         }
-        let Some(repo) = github else {
-            return Err(super::source::unreachable(
-                url,
-                super::source::signed_in(job),
-                &fetched.out,
-            ));
-        };
+        let repo = github.unwrap_or(url);
         return Err(format!(
             "Git on this computer cannot read {repo}. Give MergeYard access under Integrations → GitHub, run “gh auth login” there with an account that has access, or check its network. {}",
             fetched.out.trim()

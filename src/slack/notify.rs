@@ -241,6 +241,12 @@ pub async fn deliver(
             field(&pr["request"], "time"),
             text.trim()
         ),
+        Some(_) if pr["request"]["kind"] == "branch" => format!(
+            "{} · New commits on {}\n{}",
+            job.repo,
+            field(&pr["request"], "branch"),
+            text.trim()
+        ),
         Some(_) if pr["request"]["kind"] == "issue" => format!(
             "{} · Issue #{}\n{}",
             job.repo,

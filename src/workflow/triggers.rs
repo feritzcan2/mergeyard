@@ -1,6 +1,7 @@
 //! Schedules, labeled issues and requests from an integration start work
 //! without a pull request.
 //! Watching and accepting the work happen together. Pinning the branch can wait.
+mod branches;
 mod issues;
 mod schedule;
 
@@ -11,6 +12,7 @@ use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
 use std::collections::HashSet;
 
+pub(crate) use branches::work as branches;
 pub(crate) use issues::poll;
 pub(crate) use schedule::{clock, run_now};
 
@@ -43,6 +45,12 @@ pub(crate) enum Trigger {
         entry: String,
         label: String,
     },
+    /// New commits on a branch, in a project with only a Git address.
+    Branch {
+        id: String,
+        entry: String,
+        branch: String,
+    },
     /// A mention in a linked channel. The entry is the define step.
     Slack { id: String, entry: String },
 }
@@ -62,13 +70,17 @@ pub(crate) fn interval_words(minutes: u16) -> String {
 impl Trigger {
     pub(crate) fn id(&self) -> &str {
         match self {
-            Self::Schedule { id, .. } | Self::Issue { id, .. } | Self::Slack { id, .. } => id,
+            Self::Schedule { id, .. }
+            | Self::Issue { id, .. }
+            | Self::Branch { id, .. }
+            | Self::Slack { id, .. } => id,
         }
     }
     pub(crate) fn entry(&self) -> &str {
         match self {
             Self::Schedule { entry, .. }
             | Self::Issue { entry, .. }
+            | Self::Branch { entry, .. }
             | Self::Slack { entry, .. } => entry,
         }
     }
@@ -76,6 +88,7 @@ impl Trigger {
         match self {
             Self::Issue { entry, .. }
             | Self::Schedule { entry, .. }
+            | Self::Branch { entry, .. }
             | Self::Slack { entry, .. } => *entry = step,
         }
     }
@@ -83,7 +96,7 @@ impl Trigger {
     pub(crate) fn integration(&self) -> Option<Integration> {
         match self {
             Self::Slack { .. } => Some(Integration::Slack),
-            Self::Schedule { .. } | Self::Issue { .. } => None,
+            Self::Schedule { .. } | Self::Issue { .. } | Self::Branch { .. } => None,
         }
     }
     /// Whether MergeYard itself looks for its work. An integration hears about
@@ -97,6 +110,7 @@ impl Trigger {
             (Self::Issue { label: a, .. }, Self::Issue { label: b, .. }) => {
                 a.to_lowercase() == b.to_lowercase()
             }
+            (Self::Branch { branch: a, .. }, Self::Branch { branch: b, .. }) => a == b,
             (Self::Schedule { .. }, Self::Schedule { .. }) => {
                 schedule::timing(self) == schedule::timing(other)
             }
@@ -104,10 +118,18 @@ impl Trigger {
         }
     }
 
+    /// The one that a branch trigger watches.
+    fn branch(&self) -> Option<&str> {
+        match self {
+            Self::Branch { branch, .. } => Some(branch),
+            _ => None,
+        }
+    }
     pub(crate) fn kind(&self) -> &'static str {
         match self {
             Self::Schedule { .. } => "schedule",
             Self::Issue { .. } => "issue",
+            Self::Branch { .. } => "branch",
             Self::Slack { .. } => "slack",
         }
     }
@@ -122,6 +144,15 @@ pub(crate) fn info(db: &Connection, repo: &str, triggers: &[Trigger]) -> Result<
             Trigger::Slack { .. } => list.push(json!({
                 "id":id,
                 "description":"When someone mentions the app in a linked Slack channel",
+            })),
+            Trigger::Branch { branch, .. } => list.push(json!({
+                "id":id,
+                "description":format!("When {branch} gets new commits"),
+                "problem":db.query_row(
+                    "SELECT detail FROM problems WHERE repo=? AND code='branches'",
+                    [repo],
+                    |r| r.get::<_, String>(0),
+                ).optional()?,
             })),
             Trigger::Issue { label, .. } => {
                 let reason = db
@@ -213,12 +244,13 @@ impl Flow {
     pub(super) fn validate_triggers(&self) -> std::result::Result<(), Problem> {
         if self.triggers.iter().filter(|t| t.watched()).count() > 8 {
             return Err(Problem::invalid(
-                "Use at most eight schedules and issue triggers in total.",
+                "Use at most eight schedules, issue triggers and branch triggers in total.",
             ));
         }
         let mut ids = HashSet::new();
         let mut labels = HashSet::new();
         let mut times = HashSet::new();
+        let mut branches = HashSet::new();
         for t in &self.triggers {
             if !super::valid_id(t.id()) || !ids.insert(t.id()) {
                 return Err(Problem::invalid("Give each trigger a unique ID."));
@@ -240,6 +272,27 @@ impl Flow {
                         return Err(Problem::invalid(
                             "Choose one distinct label for each issue trigger.",
                         ));
+                    }
+                }
+                Trigger::Branch { branch, entry, .. } => {
+                    if branch.is_empty()
+                        || branch == super::TARGET
+                        || !super::valid_start(branch)
+                        || !branches.insert(branch)
+                    {
+                        return Err(Problem::invalid(
+                            "Choose one distinct branch for each branch trigger.",
+                        ));
+                    }
+                    if self.looks_at_files_first(entry) {
+                        return Err(Problem::invalid(format!(
+                            "A rule about changed files sees only what a coding step changed, and not the new commits on “{branch}”. Let an agent step look at them instead. It gets the commit before them and the newest one."
+                        )));
+                    }
+                    if self.starts_elsewhere(entry, branch) {
+                        return Err(Problem::invalid(format!(
+                            "Work that new commits on “{branch}” start is about that branch. Remove the other start of its coding steps."
+                        )));
                     }
                 }
                 Trigger::Schedule { .. } => {
@@ -278,6 +331,10 @@ pub(super) fn sync(tx: &Transaction<'_>, repo: &str, triggers: &[Trigger]) -> Re
         if next.is_some() && next == previous.as_ref() {
             continue;
         }
+        let uncovered = match previous {
+            Some(t @ Trigger::Branch { .. }) => stuck(tx, repo, t, true)?,
+            _ => None,
+        };
         let key = params![repo, id];
         tx.execute(
             "DELETE FROM problems WHERE repo=?1 AND code IN (
@@ -296,6 +353,13 @@ pub(super) fn sync(tx: &Transaction<'_>, repo: &str, triggers: &[Trigger]) -> Re
         if let Some(t) = next
             && previous.as_ref().is_some_and(|p| p.same_watch(t))
         {
+            // Nobody has worked on what the ended starts were for.
+            if let Some(before) = uncovered {
+                tx.execute(
+                    "UPDATE trigger_watch SET baseline=? WHERE repo=? AND id=?",
+                    params![before, repo, id],
+                )?;
+            }
             tx.execute(
                 "UPDATE trigger_watch SET config=? WHERE repo=? AND id=?",
                 params![json!(t).to_string(), repo, t.id()],
@@ -310,6 +374,12 @@ pub(super) fn sync(tx: &Transaction<'_>, repo: &str, triggers: &[Trigger]) -> Re
             [repo],
         )?;
     }
+    if !triggers.iter().any(|t| matches!(t, Trigger::Branch { .. })) {
+        tx.execute(
+            "DELETE FROM problems WHERE repo=? AND code='branches'",
+            [repo],
+        )?;
+    }
     let now = jiff::Timestamp::now().as_second();
     for t in triggers {
         if old
@@ -320,13 +390,63 @@ pub(super) fn sync(tx: &Transaction<'_>, repo: &str, triggers: &[Trigger]) -> Re
         }
         let due = match t {
             Trigger::Schedule { .. } => Some(schedule::slots(t, now)?.1),
-            Trigger::Issue { .. } | Trigger::Slack { .. } => None,
+            Trigger::Issue { .. } | Trigger::Branch { .. } | Trigger::Slack { .. } => None,
         };
         tx.execute(
             "INSERT OR IGNORE INTO trigger_watch(repo,id,config,due) VALUES(?,?,?,?)",
             params![repo, t.id(), json!(t).to_string(), due],
         )?;
     }
+    Ok(())
+}
+
+/// Started outlives the work. Look at every branch, including a decision
+/// still waiting for a person and any publication with an uncertain outcome.
+/// Starts for another branch under the same ID are not its business.
+fn busy(db: &Connection, repo: &str, t: &Trigger) -> Result<bool> {
+    db.query_row(
+        "SELECT EXISTS(SELECT 1 FROM request_sources s JOIN request_work w USING(request)
+         WHERE s.repo=? AND trigger_id=? AND kind=? AND json_extract(snapshot,'$.branch') IS ? AND (w.state='Pending' OR
+         EXISTS(SELECT 1 FROM runs WHERE repo=s.repo AND number=-s.request
+            AND state NOT IN ('Done','Cancelled','Skipped','Superseded','Blocked','Interrupted'))))",
+        params![repo, t.id(), t.kind(), t.branch()],
+        |r| r.get(0),
+    )
+}
+/// The commit before the oldest start that got stuck, or that only waits.
+fn stuck(db: &Connection, repo: &str, t: &Trigger, waiting: bool) -> Result<Option<String>> {
+    db.query_row(
+        "SELECT json_extract(snapshot,'$.before') FROM request_sources s JOIN request_work w USING(request)
+         WHERE s.repo=?1 AND trigger_id=?2 AND kind=?3 AND json_extract(snapshot,'$.branch') IS ?4
+         AND (w.state='Blocked' OR ?5 AND w.state='Pending' OR EXISTS(SELECT 1 FROM runs
+            WHERE repo=s.repo AND number=-s.request AND state IN ('Blocked','Interrupted')))
+         ORDER BY s.request LIMIT 1",
+        params![repo, t.id(), t.kind(), t.branch(), waiting],
+        |r| r.get(0),
+    )
+    .optional()
+    .map(Option::flatten)
+}
+/// A new start replaces an earlier one of the same trigger that got stuck.
+fn replace_stuck(tx: &Connection, repo: &str, t: &Trigger) -> Result<()> {
+    let key = params![repo, t.id(), t.kind(), t.branch()];
+    tx.execute(
+        "DELETE FROM problems WHERE repo=?1 AND code IN (
+        SELECT 'trigger-start-'||request FROM request_sources JOIN request_work USING(request)
+        WHERE repo=?1 AND trigger_id=?2 AND kind=?3 AND json_extract(snapshot,'$.branch') IS ?4 AND state='Blocked')",
+        key,
+    )?;
+    tx.execute(
+        "UPDATE request_work SET state='Ended' WHERE state='Blocked' AND request IN (
+        SELECT request FROM request_sources WHERE repo=? AND trigger_id=? AND kind=? AND json_extract(snapshot,'$.branch') IS ?)",
+        key,
+    )?;
+    tx.execute(
+        "UPDATE runs SET state='Superseded',updated=unixepoch() WHERE repo=?1
+        AND state IN ('Blocked','Interrupted') AND number IN (
+        SELECT -request FROM request_sources WHERE repo=?1 AND trigger_id=?2 AND kind=?3 AND json_extract(snapshot,'$.branch') IS ?4)",
+        key,
+    )?;
     Ok(())
 }
 

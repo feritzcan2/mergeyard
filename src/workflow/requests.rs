@@ -171,7 +171,7 @@ impl Flow {
         for step in self.steps.iter().filter(|s| path.contains(s.id.as_str())) {
             if !thread && step.kind == StepKind::Notify && step.recipient.is_none() {
                 return Err(Problem::invalid(format!(
-                    "“{}” needs a recipient on an issue or schedule path. Choose one Slack person or #channel.",
+                    "“{}” needs a recipient on a path that a schedule, an issue or a branch starts. Choose one Slack person or #channel.",
                     step.name
                 )));
             }
@@ -194,6 +194,10 @@ impl Flow {
             }
         }
         Ok(())
+    }
+    /// Whether a coding step on this path names another branch.
+    pub(super) fn starts_elsewhere(&self, entry: &str, branch: &str) -> bool {
+        self.request_branch(entry).is_some_and(|b| b != branch)
     }
     /// Whether a run of this step can belong to a Slack request.
     pub(crate) fn serves_requests(&self, id: &str) -> bool {
@@ -544,6 +548,23 @@ pub(crate) async fn commit(
         .await
         .map(|(branch, sha, _)| (branch, sha))
 }
+/// Asks a project's own Git server again before the work stops. Reading from
+/// GitHub has its own way to do that.
+async fn patient(
+    db: &Store,
+    repo: &str,
+    branch: Option<String>,
+) -> Result<(String, String, bool), String> {
+    let known = db.read(|conn| crate::projects::source::known(conn, repo));
+    for wait in [2, 10] {
+        let found = pin(db, repo, branch.clone()).await;
+        if found.is_ok() || !matches!(known, Ok(true)) || crate::draining() {
+            return found;
+        }
+        tokio::time::sleep(Duration::from_secs(wait)).await;
+    }
+    pin(db, repo, branch).await
+}
 async fn pin(
     db: &Store,
     repo: &str,
@@ -755,7 +776,22 @@ async fn start(db: &Store, id: i64, repo: &str, yes: bool) -> rusqlite::Result<(
             Err(why) => return settle("Blocked", Some(why)),
         }
     }
-    let source = match pin(db, repo, plan.branch.clone()).await {
+    // New commits are the subject themselves, also when more follow.
+    let pinned = match (&plan.trigger, &data) {
+        (Some(Trigger::Branch { branch, .. }), Some(data)) => data["sha"]
+            .as_str()
+            .map(|sha| (branch.clone(), sha.to_owned(), false)),
+        _ => None,
+    };
+    let found = match pinned {
+        Some(source) => Ok(source),
+        None => patient(db, repo, plan.branch.clone()).await,
+    };
+    // The computer went away meanwhile, so this waits for it like any other.
+    if found.is_err() && db.read(|conn| crate::projects::source::away(conn, repo))? {
+        return Ok(());
+    }
+    let source = match found {
         Ok(source) => source,
         Err(reason) => {
             if data.is_some() {
@@ -818,24 +854,43 @@ async fn start(db: &Store, id: i64, repo: &str, yes: bool) -> rusqlite::Result<(
     }
 }
 
+/// The next request of each project. It waits while the computer that has to
+/// say where the branches are is away.
+fn pending(db: &Connection) -> rusqlite::Result<Vec<(i64, String, bool)>> {
+    let all = db
+        .prepare_cached(
+            "SELECT min(q.id),q.repo,w.answer FROM request_work w JOIN requests q ON q.id=w.request
+             WHERE w.state='Pending' GROUP BY q.repo ORDER BY 1",
+        )?
+        .query_map([], |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?)))?
+        .collect::<rusqlite::Result<Vec<(i64, String, bool)>>>()?;
+    let mut ready = Vec::new();
+    for next in all {
+        if !crate::projects::source::away(db, &next.1)? {
+            ready.push(next);
+        }
+    }
+    Ok(ready)
+}
 pub(crate) async fn work(db: Store) {
+    let mut starts = super::per_project::PerProject::default();
     while !crate::draining() {
-        let next = db.0.lock().unwrap().query_row(
-            "SELECT q.id,q.repo,w.answer FROM request_work w JOIN requests q ON q.id=w.request WHERE w.state='Pending' ORDER BY q.id LIMIT 1",
-            [],
-            |r| Ok((r.get::<_, i64>(0)?, r.get::<_, String>(1)?, r.get::<_, bool>(2)?)),
-        ).optional();
-        match next {
-            Ok(Some((id, repo, yes))) => {
-                if start(&db, id, &repo, yes).await.is_err() {
-                    eprintln!("Cannot start work on a request")
+        match db.read(pending) {
+            Ok(next) => {
+                for (id, repo, yes) in next {
+                    let (db, of) = (db.clone(), repo.clone());
+                    starts.start(&repo, async move {
+                        if start(&db, id, &of, yes).await.is_err() {
+                            eprintln!("Cannot start work on a request")
+                        }
+                    });
                 }
             }
-            Ok(None) => {}
             Err(_) => eprintln!("Cannot load pending requests"),
         }
         tokio::time::sleep(Duration::from_millis(500)).await;
     }
+    starts.finish().await;
 }
 
 /// An approver answered a later approval in the request's thread.
@@ -876,6 +931,31 @@ mod tests {
 
     fn flow(value: Value) -> Flow {
         serde_json::from_value(value).unwrap()
+    }
+    #[test]
+    fn a_start_waits_for_the_computer_that_reaches_the_repository() {
+        let store = Store::init(Connection::open_in_memory().unwrap()).unwrap();
+        let db = store.0.lock().unwrap();
+        db.execute_batch(
+            "INSERT INTO computers(id,name,digest,pending,expires) VALUES('desk','Desk',x'01',0,0);
+             INSERT INTO projects(repo) VALUES('app-1'),('org/a');
+             INSERT INTO project_sources(repo,url) VALUES('app-1','https://git.example.com/a');
+             INSERT INTO project_computers(repo,computer) VALUES('app-1','desk');
+             INSERT INTO requests(id,repo,source) VALUES(1,'app-1','schedule'),(2,'org/a','schedule');
+             INSERT INTO request_work(request,answer,state) VALUES(1,1,'Pending'),(2,1,'Pending');",
+        )
+        .unwrap();
+        let repos = |db: &Connection| -> Vec<String> {
+            pending(db)
+                .unwrap()
+                .into_iter()
+                .map(|(_, repo, _)| repo)
+                .collect()
+        };
+        assert_eq!(repos(&db), ["org/a"]);
+        // Without a computer it goes on, to say that one has to be chosen.
+        db.execute("DELETE FROM project_computers", []).unwrap();
+        assert_eq!(repos(&db), ["app-1", "org/a"]);
     }
     fn reason(result: Result<(), Problem>) -> String {
         result.err().map(|p| p.to_string()).unwrap_or_default()

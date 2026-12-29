@@ -8,6 +8,7 @@ import {
 } from "./model";
 import { AgentSignIn } from "./AgentSignIn";
 import { CopyField } from "./CopyField";
+import { addressOf } from "./GitSource";
 import "./rows.css";
 import "./computers.css";
 
@@ -77,6 +78,8 @@ export type Way = {
     when?: string;
     /** The label of a button that deletes what this switch keeps. */
     clear?: string;
+    /** This switch is on until somebody turns it off. */
+    on?: boolean;
   }[];
 };
 /** The first one is the usual one. */
@@ -167,10 +170,14 @@ export function AgentMissing({
   );
 }
 /** Where the jobs of a project run. A single computer needs no choice. */
-export function computerOf(snapshot: Snapshot, chosen?: string | null) {
+export function computerOf(
+  snapshot: Snapshot,
+  project?: { computer?: string | null; source?: unknown } | null,
+) {
   const all = snapshot.computers ?? [];
-  if (chosen) return all.find((c) => c.id === chosen);
-  return all.length === 1 ? all[0] : undefined;
+  if (project?.computer) return all.find((c) => c.id === project.computer);
+  // A sign-in that was entered for one computer is not for another.
+  return all.length === 1 && !project?.source ? all[0] : undefined;
 }
 
 /** Creates a single-use code and shows the command for the new computer. */
@@ -181,12 +188,19 @@ export function ConnectComputer({
   repo,
   close,
 }: Props & {
-  /** Fixed in the setup of a project. Otherwise there is a choice. */
+  /** Fixed in the setup of a project, or the address of a new one. Otherwise
+   * there is a choice. */
   repo?: string;
   close?: () => void;
 }) {
   const id = useId();
   const all = snapshot.projects.map((p) => p.repo);
+  // One that is not on GitHub is known there by its address.
+  const place = (repo: string) => {
+    const address =
+      snapshot.projects.find((p) => p.repo === repo)?.source?.url ?? repo;
+    return /^[\w@:/.+~-]+$/.test(address) ? address : "'" + address + "'";
+  };
   const [chosen, choose] = useState(repo ? [repo] : all);
   const [containers, setContainers] = useState(false);
   const [docker, setDocker] = useState(false);
@@ -206,7 +220,7 @@ export function ConnectComputer({
     ...limits,
     location.origin,
     code,
-    ...chosen,
+    ...chosen.map(place),
   ].join(" ");
   return (
     <div className="connect">
@@ -263,7 +277,7 @@ export function ConnectComputer({
                   )
                 }
               />
-              {p}
+              {addressOf(snapshot.projects.find((x) => x.repo === p)!)}
             </label>
           ))}
           {!all.length && <p>Add a project first.</p>}

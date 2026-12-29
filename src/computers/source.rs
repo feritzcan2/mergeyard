@@ -34,6 +34,28 @@ impl Login {
         };
         plain(&self.username) && plain(&self.secret)
     }
+    /// How the secret can stand in what a program prints.
+    pub fn forms(&self) -> Vec<String> {
+        use base64::{Engine as _, engine::general_purpose::STANDARD};
+        let json = serde_json::to_string(&self.secret).unwrap_or_default();
+        let address: String = self
+            .secret
+            .bytes()
+            .map(|b| match b {
+                b if b.is_ascii_alphanumeric() || b"-._~".contains(&b) => char::from(b).to_string(),
+                b => format!("%{b:02X}"),
+            })
+            .collect();
+        let mut forms = vec![
+            STANDARD.encode(format!("{}:{}", self.username, self.secret)),
+            json[1..json.len().max(2) - 1].to_owned(),
+            address,
+            self.secret.clone(),
+        ];
+        forms.sort_by_key(|form| std::cmp::Reverse(form.len()));
+        forms.dedup();
+        forms
+    }
 }
 
 #[derive(Clone, Debug, Deserialize, Serialize, PartialEq)]
@@ -141,6 +163,37 @@ impl Source {
         self.url.starts_with("https://") || self.url.starts_with("http://")
     }
 }
+/// Without the sign-in, whose forms these are.
+pub(super) fn hidden(text: String, forms: &[String]) -> String {
+    // An event keeps its shape, whatever word the sign-in is.
+    if text.starts_with('{')
+        && let Ok(mut event) = serde_json::from_str::<serde_json::Value>(&text)
+    {
+        fn walk(value: &mut serde_json::Value, forms: &[String]) {
+            use serde_json::Value;
+            match value {
+                Value::String(text) => *text = replaced(std::mem::take(text), forms),
+                Value::Array(all) => all.iter_mut().for_each(|v| walk(v, forms)),
+                Value::Object(all) => all
+                    .iter_mut()
+                    .filter(|(key, _)| !["event", "type", "id"].contains(&key.as_str()))
+                    .for_each(|(_, v)| walk(v, forms)),
+                _ => {}
+            }
+        }
+        walk(&mut event, forms);
+        return event.to_string();
+    }
+    replaced(text, forms)
+}
+fn replaced(mut text: String, forms: &[String]) -> String {
+    for form in forms.iter().filter(|form| form.len() >= 4) {
+        if text.contains(form.as_str()) {
+            text = text.replace(form.as_str(), "[redacted]");
+        }
+    }
+    text
+}
 /// The text behind the %XX of an address.
 fn decoded(text: &str) -> Option<String> {
     let mut out = Vec::new();
@@ -181,18 +234,22 @@ pub fn valid_key(key: &str) -> bool {
 const ADDRESS_FILE: &str = "address";
 const LOGIN_FILE: &str = "login";
 
-/// Next to the source, never inside it. Git reads the sign-in from there.
+/// Next to the source, never inside it. Git reads the sign-in from there. In a
+/// container it is not in the job's folder, which other containers of the
+/// project share.
 fn keep(job: &Path, source: &Source) -> io::Result<()> {
     let Some(login) = &source.login else {
         return Ok(());
     };
-    super::system::secret(&job.join(LOGIN_FILE))?.write_all(
+    let place = super::place::own(job);
+    private(&place)?;
+    super::system::secret(&place.join(LOGIN_FILE))?.write_all(
         format!("username={}\npassword={}\n", login.username, login.secret).as_bytes(),
     )?;
-    fs::write(job.join(ADDRESS_FILE), &source.url)
+    fs::write(place.join(ADDRESS_FILE), &source.url)
 }
 fn forget(job: &Path) -> Result<(), String> {
-    match fs::remove_file(job.join(LOGIN_FILE)) {
+    match fs::remove_file(super::place::own(job).join(LOGIN_FILE)) {
         Err(e) if e.kind() != io::ErrorKind::NotFound => {
             Err("Cannot remove the sign-in from the job folder.".into())
         }
@@ -263,21 +320,30 @@ pub(super) async fn author() -> Option<(String, String)> {
 }
 /// Gives Git the saved sign-in, for the project's own address only.
 pub(super) fn apply(command: &mut Command, job: &Path, values: &[(String, String)]) {
-    let file = job.join(LOGIN_FILE);
-    let Ok(url) = fs::read_to_string(job.join(ADDRESS_FILE)) else {
+    let place = super::place::own(job);
+    let file = place.join(LOGIN_FILE);
+    let Ok(url) = fs::read_to_string(place.join(ADDRESS_FILE)) else {
         return;
     };
     if !file.exists() {
         return;
     }
+    // Some servers send Git from one form of the address to the other.
+    let short = url.strip_suffix(".git").unwrap_or(&url);
+    // Git also uses these settings for addresses below this one, which can be
+    // other repositories. Only the large files of this one are there as well.
+    let path = Url::parse(short)
+        .ok()
+        .and_then(|url| decoded(url.path().trim_start_matches('/')))
+        .unwrap_or_default();
+    let path = path.replace('\'', r"'\''");
     let helper = format!(
-        r#"!f() {{ test "$1" != get || cat {}; }}; f"#,
+        r#"!f() {{ test "$1" = get || return 0; p=; while IFS= read -r l && test -n "$l"; do case "$l" in path=*) p="${{l#path=}}";; esac; done; case "$p" in '{path}'|'{path}.git'|'{path}.git/info/lfs'|'{path}.git/info/lfs/'*|'{path}/info/lfs'|'{path}/info/lfs/'*) cat {};; esac; }}; f"#,
         access::quoted(&file)
     );
     let mut settings = Vec::new();
-    // Some servers send Git from one form of the address to the other.
-    let short = url.strip_suffix(".git").unwrap_or(&url);
     for address in [format!("{short}.git"), short.to_owned()] {
+        settings.push((format!("credential.{address}.useHttpPath"), "true".into()));
         let name = format!("credential.{address}.helper");
         settings.push((name.clone(), String::new()));
         settings.push((name, helper.clone()));
@@ -300,13 +366,7 @@ pub(super) async fn saved_login(source: &Source) -> Option<Login> {
         .args(["credential", "fill"])
         .current_dir(std::env::temp_dir());
     quiet(&mut run);
-    let port = url.port().map(|p| format!(":{p}")).unwrap_or_default();
-    let ask = format!(
-        "protocol={}\nhost={}{port}\npath={}\n\n",
-        url.scheme(),
-        url.host_str()?,
-        url.path().trim_start_matches('/')
-    );
+    let ask = format!("url={url}\n\n");
     let (mut username, mut secret) = (String::new(), String::new());
     let done = follow(run, ask.as_bytes(), 30, &mut |line| {
         if let Some(value) = line.strip_prefix("username=") {
@@ -336,7 +396,16 @@ pub struct Refs {
     pub default: Option<String>,
     pub branches: BTreeMap<String, String>,
 }
+/// Anything else could be a command where a script names a commit.
+fn commit(text: &str) -> bool {
+    text.len() == 40 && text.bytes().all(|b| b.is_ascii_hexdigit())
+}
 impl Refs {
+    /// What a computer sent, without what cannot be a branch with its commit.
+    pub fn checked(mut self) -> Self {
+        self.branches.retain(|_, tip| commit(tip));
+        self
+    }
     fn read(&mut self, line: &str) {
         let Some((left, right)) = line.split_once('\t') else {
             return;
@@ -345,7 +414,9 @@ impl Refs {
             if right == "HEAD" {
                 self.default = Some(name.into());
             }
-        } else if let Some(name) = right.strip_prefix("refs/heads/") {
+        } else if let Some(name) = right.strip_prefix("refs/heads/")
+            && commit(left)
+        {
             self.branches.insert(name.into(), left.into());
         }
     }
@@ -355,23 +426,59 @@ pub(super) async fn refs(here: &Here, source: &Source) -> Result<Reply, String> 
     source.check()?;
     let job = here.jobs.join(uuid::Uuid::new_v4().simple().to_string());
     let failed = |_| "Cannot create a folder. Check the free disk space.";
+    // The server can stop asking at any time.
+    let _gone = Gone(job.clone());
     private(&job.join("source")).map_err(failed)?;
     private(&job.join("tmp")).map_err(failed)?;
-    let asked = ask(here, &job, source).await;
-    let _ = tokio::task::spawn_blocking(move || local::remove(&job)).await;
-    asked
+    ask(here, &job, source).await
+}
+struct Gone(PathBuf);
+impl Drop for Gone {
+    fn drop(&mut self) {
+        // The sign-in first, whatever else is still in use.
+        let _ = forget(&self.0);
+        let job = std::mem::take(&mut self.0);
+        std::thread::spawn(move || {
+            // Git can still write for a moment after it was stopped.
+            for _ in 0..5 {
+                if local::remove(&job).is_ok() {
+                    return;
+                }
+                std::thread::sleep(std::time::Duration::from_millis(250));
+            }
+            eprintln!("Cannot remove {}", job.display());
+        });
+    }
 }
 async fn ask(here: &Here, job: &Path, source: &Source) -> Result<Reply, String> {
     keep(job, source).map_err(|_| "Cannot create a folder. Check the free disk space.")?;
-    let mut run = command("git", job).await;
-    quiet(&mut run);
-    if here.limits.only_containers && source.login.is_none() {
-        // The owner keeps this computer's own sign-in out of the work.
-        run.args(["-c", "credential.helper="]);
+    let mut run = if here.limits.only_containers {
         if !source.web() {
             return Err(SSH.into());
         }
-    }
+        // The owner keeps this computer's own sign-in and settings out of the
+        // work. Rules there could also turn the address into SSH.
+        let (git, values) = local::tool("git").await.ok_or("Git is not installed.")?;
+        let values: Vec<_> = values
+            .iter()
+            .filter(|(key, _)| !key.to_ascii_uppercase().starts_with("GIT_"))
+            .cloned()
+            .collect();
+        let mut run = Command::new(git);
+        run.env_clear()
+            .envs(values.iter().map(|(k, v)| (k, v)))
+            .env("GIT_CONFIG_NOSYSTEM", "1")
+            .env("GIT_CONFIG_GLOBAL", "/dev/null")
+            .env("GIT_ALLOW_PROTOCOL", "https:http")
+            .env("HOME", job.join("tmp"))
+            .env(super::system::HOME, job.join("tmp"))
+            .current_dir(job.join("source"));
+        apply(&mut run, job, &values);
+        run
+    } else {
+        command("git", job).await
+    };
+    quiet(&mut run);
     run.args([
         "ls-remote",
         "--symref",
@@ -400,10 +507,12 @@ async fn ask(here: &Here, job: &Path, source: &Source) -> Result<Reply, String> 
 }
 pub(super) const SSH: &str = "A container cannot use the SSH keys of this computer. Use the https:// address of this repository.";
 pub(super) fn signed_in(job: &Path) -> bool {
-    job.join(LOGIN_FILE).exists()
+    super::place::own(job).join(LOGIN_FILE).exists()
 }
 pub(super) fn unreachable(url: &str, given: bool, said: &str) -> String {
-    let what = if given {
+    let what = if said.contains("certificate") {
+        "because it does not trust the certificate of that server. If it is one of your company, add the company's root certificate to the settings of Git there. A container needs it in its image."
+    } else if given {
         "with the sign-in that it was given. Check the user name, the password or access token, and what it may read."
     } else {
         "yet. Sign in to it once with Git there, or save a user name and a password or access token for this project. Also check its network."
@@ -532,6 +641,40 @@ async fn origin(path: &Path) -> Option<String> {
 mod tests {
     use super::*;
 
+    const ONE: &str = "1111111111111111111111111111111111111111";
+    const TWO: &str = "2222222222222222222222222222222222222222";
+
+    #[test]
+    fn a_printed_secret_is_known_in_each_form() {
+        let login = Login {
+            username: "ana".into(),
+            secret: "p\"ss wörd".into(),
+        };
+        let forms = login.forms();
+        for form in ["p\"ss wörd", "p\\\"ss wörd", "p%22ss%20w%C3%B6rd"] {
+            assert!(forms.iter().any(|f| f == form), "{form}");
+        }
+        assert_eq!(forms.len(), 4);
+    }
+    #[test]
+    fn a_sign_in_disappears_from_an_event_but_not_its_shape() {
+        let login = Login {
+            username: "ana".into(),
+            secret: "text".into(),
+        };
+        let event = r#"{"event":"text","text":"the text is \"text\""}"#;
+        let clean: serde_json::Value =
+            serde_json::from_str(&hidden(event.into(), &login.forms())).unwrap();
+        assert_eq!(clean["event"], "text");
+        assert_eq!(clean["text"], "the [redacted] is \"[redacted]\"");
+        assert_eq!(hidden("a text".into(), &login.forms()), "a [redacted]");
+    }
+    #[test]
+    fn a_certificate_that_is_unknown_is_not_a_wrong_password() {
+        let said = "server certificate verification failed. CAfile: none";
+        let reason = unreachable("https://git.example.com/a", true, said);
+        assert!(reason.contains("root certificate") && !reason.contains("password"));
+    }
     #[test]
     fn an_address_loses_its_sign_in() {
         let read = |text: &str| Source::parse(text).unwrap();
@@ -583,13 +726,14 @@ mod tests {
         for line in [
             "ref: refs/heads/main\tHEAD",
             "1111\tHEAD",
-            "1111\trefs/heads/main",
-            "2222\trefs/heads/feature/a",
+            "1111\trefs/heads/short",
+            &format!("{ONE}\trefs/heads/main"),
+            &format!("{TWO}\trefs/heads/feature/a"),
         ] {
             refs.read(line);
         }
         assert_eq!(refs.default.as_deref(), Some("main"));
         assert_eq!(refs.branches.len(), 2);
-        assert_eq!(refs.branches["feature/a"], "2222");
+        assert_eq!(refs.branches["feature/a"], TWO);
     }
 }

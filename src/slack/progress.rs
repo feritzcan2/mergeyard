@@ -67,6 +67,8 @@ struct Event {
     label: String,
     result: String,
     pull: Option<i64>,
+    branch: Option<String>,
+    target: Option<String>,
 }
 impl Event {
     fn text(&self) -> String {
@@ -80,6 +82,11 @@ impl Event {
                 "Draft PR #{0} is open for review.\nhttps://github.com/{repo}/pull/{0}",
                 self.pull.unwrap_or_default()
             ),
+            "branch" => format!(
+                "The change is on the branch {} and can be merged into {}.",
+                self.branch.as_deref().unwrap_or_default(),
+                self.target.as_deref().unwrap_or("its starting branch")
+            ),
             "stopped" => "The work on this request was stopped. An administrator can start it again in MergeYard.".into(),
             "end" => format!("The work on this request is complete. Last step: “{label}”."),
             _ => format!("The work on this request ended at “{label}” with the result No. Details are in MergeYard."),
@@ -89,12 +96,13 @@ impl Event {
 /// Everything that happened to the runs of requests and has no message yet.
 fn events(db: &rusqlite::Connection) -> Db<Vec<Event>> {
     db.prepare_cached(
-        "SELECT * FROM (SELECT r.id,r.repo,-r.number,i.label,coalesce(r.result,''),p.remote,CASE
+        "SELECT * FROM (SELECT r.id,r.repo,-r.number,i.label,coalesce(r.result,''),p.remote,p.branch,p.target,CASE
            WHEN r.state='Awaiting approval' AND i.type='approval' THEN 'approval'
            WHEN r.state='Trial ready' THEN 'trial'
            WHEN r.state IN ('Blocked','Interrupted') THEN 'problem'
            WHEN r.state='Skipped' THEN 'skipped'
            WHEN r.state='Done' AND p.remote IS NOT NULL AND NOT EXISTS(SELECT 1 FROM request_notes WHERE request=-r.number AND kind='pull') THEN 'pull'
+           WHEN r.state='Done' AND p.tip IS NOT NULL AND r.repo IN (SELECT repo FROM project_sources) AND NOT EXISTS(SELECT 1 FROM request_notes WHERE request=-r.number AND kind='branch') THEN 'branch'
            WHEN r.state IN ('Superseded','Cancelled') AND r.id=(SELECT max(id) FROM runs WHERE number=r.number) THEN 'stopped'
            WHEN r.state='Done' AND i.type<>'notify' AND b.answer IS NOT NULL
              AND NOT EXISTS(SELECT 1 FROM bindings WHERE parent=r.id)
@@ -115,7 +123,9 @@ fn events(db: &rusqlite::Connection) -> Db<Vec<Event>> {
             label: r.get(3)?,
             result: r.get(4)?,
             pull: r.get(5)?,
-            kind: r.get(6)?,
+            branch: r.get(6)?,
+            target: r.get(7)?,
+            kind: r.get(8)?,
         })
     })?
     .collect()
@@ -128,6 +138,16 @@ fn record(db: &Store) -> Db<()> {
     let tx = conn.transaction()?;
     // The state can move on between both reads. Only the second one counts.
     for event in events(&tx)? {
+        // Two steps can have pushed since the last look. One message is enough.
+        if matches!(event.kind.as_str(), "pull" | "branch")
+            && tx.query_row(
+                "SELECT EXISTS(SELECT 1 FROM request_notes WHERE request=? AND kind=?)",
+                params![event.request, event.kind],
+                |r| r.get(0),
+            )?
+        {
+            continue;
+        }
         add(
             &tx,
             event.request,

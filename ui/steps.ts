@@ -1,3 +1,4 @@
+import type { Watched } from "./Workflow";
 import type { Step } from "./Workflow";
 
 type Kind = Step["type"];
@@ -28,13 +29,18 @@ export function startOn(
     branch,
     slack,
     source,
-  }: { branch?: string; slack?: boolean; source?: unknown },
+  }: {
+    branch?: string;
+    slack?: boolean;
+    source?: Watched;
+  },
   /** The repository's default branch, once GitHub named it. */
   main?: string | null,
 ) {
   if (step.startFrom && step.startFrom !== "@target") return step.startFrom;
   // A merge leaves the work on the branch that was merged into.
   if (branch) return branch;
+  if (source?.on === "branch") return source.branch;
   if (slack || source) return main || "the default branch";
   return step.startFrom ? "the PR's target branch" : "the PR's own branch";
 }
@@ -50,7 +56,7 @@ export function worksOn(
   steps: Step[],
   entry: string | undefined,
   step: Step,
-  trigger: { branch?: string; slack?: boolean; source?: unknown },
+  trigger: { branch?: string; slack?: boolean; source?: Watched },
   main?: string | null,
 ): Code | undefined {
   const byId = new Map(steps.map((s) => [s.id, s]));
@@ -192,3 +198,58 @@ export const answerOf = (
   run: { stepType?: string | null; labels?: Labels | null },
   yes: unknown,
 ) => answers({ type: run.stepType, labels: run.labels })[yes ? "yes" : "no"];
+
+const ruleFields = {
+  base: "Target branch",
+  head: "Source branch",
+  author: "Author",
+  title: "PR title",
+  label: "Any label",
+  path: "Any changed path",
+};
+const ruleOperators = {
+  equals: "equals",
+  contains: "contains",
+  startsWith: "starts with",
+  endsWith: "ends with",
+  gt: "is greater than",
+  gte: "is at least",
+  lt: "is less than",
+  lte: "is at most",
+};
+type Rule = NonNullable<Step["condition"]>["rules"][number];
+/** One rule of a condition in words. */
+export function ruleText(r: Rule, steps: Step[]) {
+  const from = steps.find((s) => s.id === r.step);
+  const source = from?.name ?? r.step;
+  const clause =
+    r.field === "outcome" && from
+      ? "Result of " +
+        source +
+        " is “" +
+        answers(from)[r.value === "yes" ? "yes" : "no"] +
+        "”"
+      : (r.field === "outcome"
+          ? "Result of " + source
+          : r.field === "output"
+            ? source + " → " + r.key
+            : ruleFields[r.field]) +
+        " " +
+        ruleOperators[r.op] +
+        " " +
+        JSON.stringify(r.value);
+  return r.negate ? "Exclude if " + clause : clause;
+}
+/** A condition on its card: its only rule, or the rules about branches. */
+export function conditionText(
+  { mode, rules }: NonNullable<Step["condition"]>,
+  steps: Step[],
+) {
+  if (rules.length === 1) return ruleText(rules[0], steps);
+  return [
+    (mode === "all" ? "All of " : "Any of ") + rules.length + " rules",
+    ...rules
+      .filter((r) => r.field === "base" || r.field === "head")
+      .map((r) => ruleText(r, steps)),
+  ].join(" · ");
+}

@@ -317,6 +317,7 @@ where
     workers.restartable("slack", slack::work);
     workers.restartable("people", slack::people::work);
     workers.restartable("schedules", workflow::triggers::clock);
+    workers.restartable("branches", workflow::triggers::branches);
     workers.restartable("requests", workflow::requests::work);
     workers.restartable("publication", publication::work);
     for slot in 1..=3 {

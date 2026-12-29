@@ -96,7 +96,8 @@ impl Store {
             .prepare(
                 "SELECT id,name FROM computers WHERE pending=0 AND revoked IS NULL
                  AND (?1='' OR id=coalesce((SELECT computer FROM project_computers WHERE repo=?1),
-                    (SELECT max(id) FROM computers WHERE pending=0 AND revoked IS NULL HAVING count(*)=1)))
+                    (SELECT max(id) FROM computers WHERE pending=0 AND revoked IS NULL HAVING count(*)=1
+                        AND NOT EXISTS(SELECT 1 FROM project_sources WHERE repo=?1))))
                  ORDER BY name,id",
             )
             .and_then(|mut rows| {

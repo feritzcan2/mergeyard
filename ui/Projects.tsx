@@ -47,7 +47,7 @@ function alwaysApproved(p: Project): { id: string; name: string }[] {
 
 /** The computer of a project, and why its jobs cannot run there now. */
 function place(snapshot: Snapshot, p?: Project) {
-  const computer = computerOf(snapshot, p?.computer);
+  const computer = computerOf(snapshot, p);
   if (!computer)
     return {
       text: snapshot.computers?.length ? "Not chosen" : "Not connected",
@@ -439,7 +439,9 @@ export function ProjectDetail({
     <>
       {p.source ? (
         <SourceSettings
+          key={computerOf(snapshot, p)?.id}
           repo={p.repo}
+          computer={computerOf(snapshot, p)?.id}
           source={p.source}
           busy={busy}
           send={send}

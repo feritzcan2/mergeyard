@@ -5,6 +5,7 @@ pub(crate) mod library;
 pub(crate) mod manual;
 pub(crate) mod outputs;
 mod parallel;
+mod per_project;
 pub(crate) mod prompt;
 pub(crate) mod requests;
 pub(crate) mod subflows;
@@ -223,6 +224,21 @@ impl Flow {
             }
         }
         seen
+    }
+    /// Whether a rule about changed files comes before any coding step.
+    fn looks_at_files_first(&self, entry: &str) -> bool {
+        let mut pending = vec![entry];
+        let mut seen = HashSet::new();
+        while let Some(step) = pending.pop().and_then(|id| self.find(id)) {
+            if !seen.insert(step.id.as_str()) || step.kind == StepKind::Write {
+                continue;
+            }
+            if step.condition.as_ref().is_some_and(|c| c.has_paths()) {
+                return true;
+            }
+            pending.extend(step.routes());
+        }
+        false
     }
     fn entries(&self) -> impl Iterator<Item = &str> {
         std::iter::once(self.entry.as_str())

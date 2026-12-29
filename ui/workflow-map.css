@@ -577,6 +577,11 @@
   text-overflow: ellipsis;
   white-space: nowrap;
 }
+/* The name of a branch is often at the end, so it must not be cut off. */
+.wfMap .line-does.rules {
+  overflow-wrap: anywhere;
+  white-space: normal;
+}
 .wfMap .line-does.code {
   font-family: ui-monospace, monospace;
   font-size: 12px;

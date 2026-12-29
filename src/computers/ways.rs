@@ -241,8 +241,9 @@ impl Suggestion {
                 )));
             };
             match value.as_deref().map(str::trim).filter(|v| !v.is_empty()) {
-                Some(value) if field.kind == Kind::Switch && value != "on" => {
-                    return Err(Problem::invalid(format!("{id} is \"on\" or null.")));
+                Some(value) if field.kind == Kind::Switch && value != field.switched() => {
+                    let value = field.switched();
+                    return Err(Problem::invalid(format!("{id} is \"{value}\" or null.")));
                 }
                 Some(value) => choice.settings.insert(id.clone(), value.into()),
                 None => choice.settings.remove(id),
@@ -266,11 +267,17 @@ impl Suggestion {
                 continue;
             }
             let shown = |value: Option<&String>| match (field.kind, value) {
-                (Kind::Switch, value) => if value.is_some() { "On" } else { "Off" }.to_owned(),
+                (Kind::Switch, value) => if value.is_some() != field.on {
+                    "On"
+                } else {
+                    "Off"
+                }
+                .to_owned(),
                 (_, Some(value)) => value.clone(),
                 (_, None) => "Not set".into(),
             };
-            let on = field.kind == Kind::Switch && new.is_some() && !field.about.is_empty();
+            let on =
+                field.kind == Kind::Switch && new.is_some() != field.on && !field.about.is_empty();
             changes.push(Difference {
                 name: field.name.clone(),
                 before: shown(old),
@@ -629,12 +636,14 @@ pub async fn steps(
     .map(|rows| Json(json!(rows)))
     .map_err(|_| StatusCode::INTERNAL_SERVER_ERROR)
 }
-/// The computer that runs the jobs of a project, if there is one.
+/// The computer that runs the jobs of a project, if there is one. The only one
+/// needs no choice, except where a sign-in was entered for another.
 pub(crate) fn computer(db: &Connection, repo: &str) -> rusqlite::Result<Option<String>> {
     db.query_row(
         "SELECT id FROM computers WHERE pending=0 AND revoked IS NULL
-         AND id=coalesce((SELECT computer FROM project_computers WHERE repo=?),
-            (SELECT max(id) FROM computers WHERE pending=0 AND revoked IS NULL HAVING count(*)=1))",
+         AND id=coalesce((SELECT computer FROM project_computers WHERE repo=?1),
+            (SELECT max(id) FROM computers WHERE pending=0 AND revoked IS NULL HAVING count(*)=1
+                AND NOT EXISTS(SELECT 1 FROM project_sources WHERE repo=?1)))",
         [repo],
         |r| r.get(0),
     )

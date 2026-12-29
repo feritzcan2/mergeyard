@@ -167,6 +167,9 @@ export async function computer(t, api) {
         line(JSON.stringify({ event: "finished", ok: true, text }));
         return { code: 0, out: "" };
       }
+      // The branches of a repository that is not on GitHub.
+      case "refs":
+        return { code: 0, out: "", refs: state.refs };
       case "clear":
         return { code: 0, out: "Deleted 2 folders." };
       case "look":

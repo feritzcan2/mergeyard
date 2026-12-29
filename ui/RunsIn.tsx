@@ -4,7 +4,7 @@ import { Steps, useEntries } from "./Activity";
 import type { Snapshot } from "./app";
 import { Dots } from "./Dots";
 import { AgentSignIn } from "./AgentSignIn";
-import { isOnline, waysOf, type Computer } from "./Computers";
+import { isOnline, waysOf, type Computer, type Way } from "./Computers";
 import { Field } from "./Field";
 import { OutsideHelp, testPlan } from "./OutsideHelp";
 import { agentProviders, type AgentProvider } from "./model";
@@ -42,6 +42,12 @@ const same = (a: Choice, b: Choice) =>
   a.way === b.way &&
   JSON.stringify(Object.entries(a.settings).sort()) ===
     JSON.stringify(Object.entries(b.settings).sort());
+
+/** Only a switch that is not as it starts has a value. */
+const isOn = (way: Way | undefined, id: string, choice: Choice) =>
+  way?.fields.find((f) => f.id === id)?.on
+    ? choice.settings[id] !== "off"
+    : choice.settings[id] === "on";
 
 /** How the jobs of a project run on its computer. The computer says which ways
  *  it has and what there is to choose. */
@@ -113,7 +119,7 @@ export function RunsIn({
   const offers = !!way?.fields.length;
   const helped = offers && (helper ?? !ready);
   const fields = (helped ? [] : (way?.fields ?? [])).filter(
-    (f) => !f.when || shown.settings[f.when] === "on",
+    (f) => !f.when || isOn(way, f.when, shown),
   );
   const suggested = !!tried?.suggested;
   const curable = !!testPlan(p, computer);
@@ -215,7 +221,7 @@ export function RunsIn({
               Assistant looks at the project and finds out what its build and
               tests need. Then it suggests{" "}
               {way.fields
-                .filter((f) => !f.when)
+                .filter((f) => !f.when && !f.on)
                 .map((f) => f.name)
                 .join(", ")}
               . You approve the suggestion, and MergeYard tests it before any
@@ -267,16 +273,21 @@ export function RunsIn({
                 <input
                   type="checkbox"
                   disabled={busy}
-                  checked={shown.settings[f.id] === "on"}
-                  onChange={(e) => set(f.id, e.target.checked ? "on" : "")}
+                  checked={isOn(way, f.id, shown)}
+                  onChange={(e) =>
+                    set(
+                      f.id,
+                      e.target.checked === !!f.on ? "" : f.on ? "off" : "on",
+                    )
+                  }
                 />
                 {f.name}
               </label>
               {f.about && <p>{f.about}</p>}
               {f.clear &&
                 ready &&
-                chosen.settings[f.id] === "on" &&
-                shown.settings[f.id] === "on" && (
+                isOn(way, f.id, chosen) &&
+                isOn(way, f.id, shown) && (
                   <Clear
                     label={f.clear}
                     question={`${f.clear}? This is for ${p.repo} on ${computer.name}.`}

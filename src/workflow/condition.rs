@@ -207,6 +207,9 @@ impl Flow {
 }
 
 impl Condition {
+    pub(super) fn has_paths(&self) -> bool {
+        self.rules.iter().any(|r| r.field == Field::Path)
+    }
     pub(crate) fn sources_mut(&mut self) -> impl Iterator<Item = &mut String> {
         self.rules.iter_mut().filter_map(|r| r.step.as_mut())
     }
@@ -227,7 +230,7 @@ impl Condition {
                 .iter()
                 .filter_map(|p| p.as_str().map(str::to_owned))
                 .collect()
-        } else if self.rules.iter().any(|r| r.field == Field::Path) {
+        } else if self.has_paths() {
             let expected = pr["changed_files"].as_u64().ok_or(INCOMPLETE)?;
             if expected > 3000 {
                 return Err((

@@ -880,8 +880,7 @@ function Workspace({
     !assistantWorks &&
     setsRuntime(proposal);
   const runtimeWaits =
-    runtimePlan ||
-    !!testPlan(openProject, computerOf(snapshot, openProject?.computer));
+    runtimePlan || !!testPlan(openProject, computerOf(snapshot, openProject));
   function leaveSetup() {
     enter(true);
     setDiscuss(false);
@@ -1868,7 +1867,7 @@ function Workspace({
                     connected: snapshot.slack?.[0]?.state === "Connected",
                     ready: isOnline(
                       snapshot,
-                      computerOf(snapshot, workflowProject.computer)?.id ?? "",
+                      computerOf(snapshot, workflowProject)?.id ?? "",
                     ),
                     open: () => go(0, workflowProject.repo, { slack: true }),
                     settings: () => go(9),
@@ -2034,7 +2033,7 @@ function Workspace({
           runtime={runtimePlan ? runtimePlace : undefined}
           curable={(() => {
             const p = projects.find((p) => p.repo === assistantRepo);
-            return !!testPlan(p, computerOf(snapshot, p?.computer));
+            return !!testPlan(p, computerOf(snapshot, p));
           })()}
           outside={(() => {
             const p = projects.find((p) => p.repo === assistantRepo);
@@ -2043,7 +2042,7 @@ function Workspace({
                 <OutsideHelp
                   key={p.repo}
                   project={p}
-                  computer={computerOf(snapshot, p.computer)}
+                  computer={computerOf(snapshot, p)}
                   busy={busy}
                   send={send}
                 />
@@ -2053,7 +2052,7 @@ function Workspace({
           help={assistantHelp(
             computerOf(
               snapshot,
-              projects.find((p) => p.repo === assistantRepo)?.computer,
+              projects.find((p) => p.repo === assistantRepo),
             ),
             providerOf(
               snapshot.assistantAgent?.[0] ?? snapshot.defaultAgent?.[0],

@@ -78,7 +78,9 @@ export function WorkflowDraft({
             ? "Slack request"
             : t.on === "issue"
               ? "issue labeled " + t.label
-              : scheduleText(t),
+              : t.on === "branch"
+                ? "new commits on " + t.branch
+                : scheduleText(t),
         ),
       ...(flow.merged ?? [])
         .filter((m) => m.entry === step.id)

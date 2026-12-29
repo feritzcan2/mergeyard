@@ -241,7 +241,7 @@ function PlanSummary({
           ))}
           {!onMap &&
             workflow!.impact.warnings
-              .filter((w) => /^Remove (schedule|issue) trigger/.test(w))
+              .filter((w) => /^Remove (schedule|issue|branch) trigger/.test(w))
               .map((w) => <p key={w}>{w}</p>)}
           {onMap ? (
             <WorkflowNotes

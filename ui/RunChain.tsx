@@ -12,6 +12,13 @@ export type RunSource =
       url: string;
     }
   | {
+      kind: "branch";
+      triggerId: string;
+      branch: string;
+      before: string;
+      sha: string;
+    }
+  | {
       kind: "schedule";
       triggerId: string;
       due: number;
@@ -39,15 +46,17 @@ export type RunLink = {
 export const subject = (number: number, source?: RunSource | null) =>
   source?.kind === "issue"
     ? "Issue #" + source.number
-    : source
-      ? (source.every ? scheduleText(source) + " · " : "Schedule · ") +
-        (source.time ??
-          new Date(source.due * 1000).toISOString().slice(11, 16) + " UTC")
-      : number < 0
-        ? "Slack request #" + -number
-        : number
-          ? "PR #" + number
-          : "";
+    : source?.kind === "branch"
+      ? "New commits on " + source.branch
+      : source
+        ? (source.every ? scheduleText(source) + " · " : "Schedule · ") +
+          (source.time ??
+            new Date(source.due * 1000).toISOString().slice(11, 16) + " UTC")
+        : number < 0
+          ? "Slack request #" + -number
+          : number
+            ? "PR #" + number
+            : "";
 export const live = ["Preparing", "Reviewing", "Sending"];
 const held = ["Trial ready", "Awaiting approval", "Waiting", "Uncertain"];
 const bad = ["Blocked", "Failed"];

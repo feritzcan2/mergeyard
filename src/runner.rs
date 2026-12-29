@@ -305,7 +305,8 @@ impl Store {
                 "SELECT r.id,r.repo,r.number,r.result,c.id,c.name,c.slots FROM runs r JOIN commands ON run=r.id
                  LEFT JOIN computers c ON c.id=coalesce(
                     (SELECT computer FROM project_computers WHERE repo=r.repo),
-                    (SELECT max(id) FROM computers WHERE pending=0 AND revoked IS NULL HAVING count(*)=1))
+                    (SELECT max(id) FROM computers WHERE pending=0 AND revoked IS NULL HAVING count(*)=1
+                        AND NOT EXISTS(SELECT 1 FROM project_sources WHERE repo=r.repo)))
                    AND c.pending=0 AND c.revoked IS NULL
                  WHERE r.state='Queued' ORDER BY r.id",
             )?

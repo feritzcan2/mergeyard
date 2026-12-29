@@ -50,12 +50,17 @@ pub(crate) fn of(db: &Connection, repo: &str) -> rusqlite::Result<Option<Source>
             Ok(Source {
                 url: r.get(0)?,
                 // One that is lost stays empty, and no job starts with it.
-                login: username.map(|username| Login {
-                    username,
-                    secret: platform::saved_value(&file(repo))
-                        .ok()
-                        .flatten()
-                        .unwrap_or_default(),
+                login: username.map(|username| {
+                    let saved = platform::saved_value(&file(repo)).ok().flatten();
+                    let saved = saved.and_then(|text| serde_json::from_str::<Login>(&text).ok());
+                    // During a change the file can be newer than this row. Two
+                    // sign-ins must not become one.
+                    saved
+                        .filter(|login| login.username == username)
+                        .unwrap_or(Login {
+                            username,
+                            secret: String::new(),
+                        })
                 }),
                 lend: r.get(2)?,
                 author: None,
@@ -113,9 +118,14 @@ async fn ask(
     };
     let reply = computers::ask(&computer, &name, &setup, op, Duration::from_secs(90)).await?;
     match reply.refs {
-        Some(refs) if reply.code == 0 => Ok(*refs),
+        Some(refs) if reply.code == 0 => Ok(refs.checked()),
         _ => Err(reply.out),
     }
+}
+/// Whether its computer is away. Work that needs the branches can wait for it.
+pub(crate) fn away(db: &Connection, repo: &str) -> rusqlite::Result<bool> {
+    Ok(known(db, repo)?
+        && ways::computer(db, repo)?.is_some_and(|computer| !computers::answers(&computer)))
 }
 /// The branches now. None for a project on GitHub.
 pub(crate) async fn refs(store: &Store, repo: &str) -> std::result::Result<Option<Refs>, String> {
@@ -131,6 +141,15 @@ pub(crate) async fn refs(store: &Store, repo: &str) -> std::result::Result<Optio
 /// What needs more than Git.
 pub(crate) fn fits(db: &Connection, repo: &str, flow: &Flow) -> Result<()> {
     if !known(db, repo)? {
+        if flow
+            .triggers
+            .iter()
+            .any(|t| matches!(t, Trigger::Branch { .. }))
+        {
+            return Err(Problem::invalid(
+                "A branch trigger is for a project with only a Git address. On GitHub, start with opened pull requests or with a merge into the branch.",
+            ));
+        }
         return Ok(());
     }
     if !flow.entry.is_empty()
@@ -141,7 +160,7 @@ pub(crate) fn fits(db: &Connection, repo: &str, flow: &Flow) -> Result<()> {
             .any(|t| matches!(t, Trigger::Issue { .. }))
     {
         return Err(Problem::invalid(
-            "This project is connected by its Git address, so MergeYard does not see its pull requests or issues. Start its work with a schedule or a Slack request.",
+            "This project is connected by its Git address, so MergeYard does not see its pull requests or issues. Start its work with new commits on a branch, a schedule or a Slack request.",
         ));
     }
     if let Some(step) = flow.steps.iter().find(|s| s.kind == StepKind::Deployment) {
@@ -168,10 +187,29 @@ impl SignIn {
         }
     }
 }
+/// Last, because a file does not come back with a transaction.
+fn commit(
+    tx: rusqlite::Transaction<'_>,
+    repo: &str,
+    before: Option<&Login>,
+    login: Option<&Login>,
+) -> Result<()> {
+    if before == login {
+        return Ok(tx.commit()?);
+    }
+    let keep = |login: Option<&Login>| {
+        let text = login.map(serde_json::to_string).transpose()?;
+        platform::save_private(&file(repo), text.as_deref())
+    };
+    let done = keep(login)
+        .map_err(|_| Problem::conflict("Cannot save the sign-in. Check the free disk space."))
+        .and_then(|()| Ok(tx.commit()?));
+    if done.is_err() && keep(before).is_err() {
+        eprintln!("Cannot restore the sign-in of {repo}");
+    }
+    done
+}
 fn save(db: &Connection, repo: &str, source: &Source) -> Result<()> {
-    let secret = source.login.as_ref().map(|login| login.secret.as_str());
-    platform::save_private(&file(repo), secret)
-        .map_err(|_| Problem::conflict("Cannot save the sign-in. Check the free disk space."))?;
     db.execute(
         "INSERT INTO project_sources(repo,url,username,lend) VALUES(?,?,?,?)
          ON CONFLICT(repo) DO UPDATE SET username=excluded.username,lend=excluded.lend",
@@ -251,10 +289,7 @@ pub async fn add(
     }
     save(&tx, &repo, &source)?;
     tx.execute("INSERT INTO events(run) VALUES(NULL)", [])?;
-    if let Err(e) = tx.commit() {
-        forget(&repo);
-        return Err(e.into());
-    }
+    commit(tx, &repo, None, source.login.as_ref())?;
     Ok(Json(json!({ "repo": repo })))
 }
 
@@ -268,6 +303,8 @@ pub struct Change {
     #[serde(default)]
     remove: bool,
     lend: bool,
+    /// The one that the person saw. The sign-in is not for any other.
+    computer: Option<String>,
 }
 /// Another sign-in counts once the computer could read the repository with it.
 pub async fn change(
@@ -283,6 +320,11 @@ pub async fn change(
         Ok((source, ways::computer(db, repo)?))
     };
     let (before, computer) = read(&app.db.0.lock().unwrap())?;
+    if input.computer.is_some() && input.computer != computer {
+        return Err(Problem::conflict(
+            "This project now runs on another computer. Check it and enter your change again.",
+        ));
+    }
     let mut source = before.clone();
     source.lend = input.lend;
     if input.remove {
@@ -292,20 +334,20 @@ pub async fn change(
     }
     source.check().map_err(Problem::invalid)?;
     if source.login != before.login {
-        ask(&app.db, computer, source.clone())
+        ask(&app.db, computer.clone(), source.clone())
             .await
             .map_err(Problem::conflict)?;
     }
     let mut db = app.db.0.lock().unwrap();
     let tx = db.transaction()?;
-    if read(&tx)?.0 != before {
+    if read(&tx)? != (before.clone(), computer) {
         return Err(Problem::conflict(
             "Someone changed this setting meanwhile. Check it and enter your change again.",
         ));
     }
     save(&tx, repo, &source)?;
     tx.execute("INSERT INTO events(run) VALUES(NULL)", [])?;
-    tx.commit()?;
+    commit(tx, repo, before.login.as_ref(), source.login.as_ref())?;
     Ok(StatusCode::NO_CONTENT)
 }
 

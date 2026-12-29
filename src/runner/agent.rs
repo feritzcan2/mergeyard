@@ -381,12 +381,22 @@ fn duty(
     Ok(duty)
 }
 
-/// The files of a change. Only the job has the code.
-async fn changed(task: &Task, base: &str, tip: &str) -> Result<Vec<String>, String> {
+/// What the job itself says about the commit on its branch.
+enum Pushed {
+    /// It is the commit that the job ended with. These files changed.
+    All(Vec<String>),
+    /// The job has newer commits.
+    Part,
+    /// The job does not build on it, so somebody else pushed it.
+    Other,
+}
+async fn pushed(task: &Task, base: &str, tip: &str) -> Result<Pushed, String> {
     let mut files = Vec::new();
     let op = Op::Shell {
         key: task.key.clone(),
-        script: format!("git -c core.quotePath=false diff --name-only {base} {tip} 2>/dev/null"),
+        script: format!(
+            "git merge-base --is-ancestor {tip} HEAD 2>/dev/null || exit 3; test \"$(git rev-parse HEAD)\" = {tip} || exit 4; git -c core.quotePath=false diff --name-only {base} {tip}"
+        ),
         seconds: 60,
     };
     let done = task
@@ -395,8 +405,16 @@ async fn changed(task: &Task, base: &str, tip: &str) -> Result<Vec<String>, Stri
             Ok(())
         })
         .await?;
-    // Somebody else can have pushed there. The commit counts all the same.
-    Ok(if done.code == 0 { files } else { Vec::new() })
+    match done.code {
+        0 => Ok(Pushed::All(files)),
+        3 => Ok(Pushed::Other),
+        4 => Ok(Pushed::Part),
+        // A rule about the changed files must not see an empty list instead.
+        _ => Err(format!(
+            "Cannot tell which files changed. {}",
+            done.out.trim()
+        )),
+    }
 }
 
 /// Checks on GitHub what a coding step published. What is missing is for the
@@ -416,8 +434,22 @@ async fn delivered(
             );
             return Ok((found, Some(missing)));
         };
-        found.changed(changed(task, &base, &tip).await?);
-        return Ok((found, None));
+        let missing = match pushed(task, &base, &tip).await? {
+            Pushed::All(files) => {
+                found.changed(files);
+                return Ok((found, None));
+            }
+            Pushed::Part => format!(
+                "The branch {branch} is at {tip}, but you have checked out a newer commit. Push all of your work there."
+            ),
+            Pushed::Other => format!(
+                "The newest commit on the branch {branch} is {tip}, which is not part of what you have checked out. Somebody else or an earlier attempt may have pushed it. Get it, make your work fit to it without losing either, and push the result there. Finish with that commit checked out."
+            ),
+        };
+        // Later steps must not go on with it.
+        found.tip = None;
+        found.newer = true;
+        return Ok((found, Some(missing)));
     }
     if found.newer {
         // The newer commit has its own workflow. This also ends the run.
@@ -539,6 +571,9 @@ pub(super) async fn work(
             continue;
         }
         db.settle(id, &found).map_err(|_| Store::STATUS_ERROR)?;
+        if let Some(missing) = missing.as_ref().filter(|_| found.newer) {
+            return Err(format!("{summary}\n\n{missing}"));
+        }
         let Some(tip) = &found.tip else {
             return Ok((format!("{summary}\n\nNothing was published. {used}"), false).into());
         };

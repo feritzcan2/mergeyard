@@ -24,7 +24,7 @@ const program = resolve(
 );
 const SECRET = "pa:ss wörd-1";
 
-async function start(t) {
+async function start(t, options = []) {
   const dir = mkdtempSync(join(tmpdir(), "mergeyard-address-"));
   const env = {
     ...process.env,
@@ -68,10 +68,14 @@ async function start(t) {
   const connected = once(peers, "connection", {
     signal: AbortSignal.timeout(15000),
   });
-  const child = spawn(program, ["connect", base, "test-code", url], {
-    env,
-    stdio: ["ignore", "ignore", "inherit"],
-  });
+  const child = spawn(
+    program,
+    ["connect", ...options, base, "test-code", url],
+    {
+      env,
+      stdio: ["ignore", "ignore", "inherit"],
+    },
+  );
   t.after(async () => {
     if (child.exitCode === null) {
       const exited = once(child, "exit");
@@ -161,13 +165,16 @@ test(
     const pushed = await s.shell("two", push);
     assert.equal(pushed.reply?.code, 0, JSON.stringify(pushed));
     assert.equal(s.git("-C", s.bare, "show", "result:more.txt"), "more");
-    // Another repository of the same server never gets it.
-    const other = await s.shell(
-      "two",
-      `printf 'url=${s.base}/group/other.git\\n\\n' | git -c credential.useHttpPath=true credential fill`,
-    );
-    assert.notEqual(other.reply?.code, 0);
-    assert.doesNotMatch(other.lines.join("\n"), /wörd/);
+    // Another repository of the same server never gets it, not even one below.
+    const fill = (url) =>
+      s.shell("two", `printf 'url=${url}\\n\\n' | git credential fill`);
+    for (const path of ["other.git", "sub/app.git/more.git", "sub/app/more"]) {
+      const other = await fill(`${s.base}/group/${path}`);
+      assert.notEqual(other.reply?.code, 0, path);
+      assert.doesNotMatch(other.lines.join("\n"), /wörd/);
+    }
+    for (const url of [s.url, s.url + "/info/lfs"])
+      assert.equal((await fill(url)).reply?.code, 0, url);
     assert.equal((await s.run({ op: "close", key: "two" })).reply?.code, 0);
     assert.equal(existsSync(join(jobs, owner, "two")), false);
   },
@@ -209,15 +216,16 @@ test(
       url: s.url,
       login: { username: "ana", secret: "wrong-one" },
     };
-    const failed = await s.run({
-      ...s.open,
-      repo: "git-2",
-      key: "two",
-      source: wrong,
-    });
-    assert.equal(failed.reply?.code, 3);
+    // Also where the code is still there from before.
+    for (const [repo, key] of [
+      ["git-2", "two"],
+      ["git-1", "three"],
+    ]) {
+      const failed = await s.run({ ...s.open, repo, key, source: wrong });
+      assert.equal(failed.reply?.code, 3, repo);
+      assert.doesNotMatch(failed.reply.out, /wrong-one/);
+    }
     assert.ok(!s.asked.includes(`ana:${SECRET}`));
-    assert.doesNotMatch(failed.reply.out, /wrong-one/);
   },
 );
 
@@ -225,7 +233,12 @@ test(
   "only an allowed address opens, and a folder says where it comes from",
   { timeout: 60000 },
   async (t) => {
-    const s = await start(t);
+    const closed = await start(t);
+    assert.match(
+      (await closed.run({ op: "folder", path: closed.dir })).reason,
+      /does not show its folders/,
+    );
+    const s = await start(t, ["--show-folders"]);
     const url = `${s.base}/group/other.git`;
     for (const op of [
       { op: "refs", source: { url } },

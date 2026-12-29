@@ -657,6 +657,79 @@ test("The agent opens a draft PR for a request on the starting branch, and the t
   await call("slack/requests/1/retry", { revision: 1 }, 409);
 });
 
+test("A request changes a repository that has only a Git address", async (t) => {
+  const f = await linked(t);
+  const { mock, api, call, until, approve, posted, sql } = f;
+  const actor = await addAgent(api, f.cookie);
+  sql(
+    `INSERT INTO project_sources(repo,url) VALUES('${repo}','https://git.example.com/a');
+     INSERT OR REPLACE INTO project_computers(repo,computer) VALUES('${repo}','desk')`,
+  );
+  api.computer.refs = { default: "main", branches: { main: commit } };
+  api.computer.check = () => ({
+    code: 0,
+    out: "{}",
+    agents: [{ id: "claude", version: "1" }],
+    ways: [
+      { id: "folder", name: "Folder", about: "", agents: true, fields: [] },
+    ],
+    sources: true,
+  });
+  api.computer.disconnect();
+  await until((s) => s.computers.some((c) => c.ways?.includes("folder")));
+  // GitHub knows nothing about it.
+  const asked = [];
+  mock.other = (req, res) => {
+    if (!req.url.startsWith("/repos/")) return false;
+    asked.push(req.url);
+    res.writeHead(404).end("{}");
+    return true;
+  };
+  const flow = {
+    entry: "",
+    triggers: [{ on: "slack", id: "slack", entry: "define" }],
+    steps: [
+      { id: "define", name: "Define", type: "define", yes: "ok" },
+      {
+        id: "ok",
+        name: "Approve",
+        type: "approval",
+        instructions: "Build it?",
+        yes: "code",
+      },
+      {
+        id: "code",
+        name: "Write",
+        type: "write",
+        actor,
+        instructions: "Build it",
+      },
+    ],
+  };
+  await call("workflows", { repo, version: 0, flow });
+  await f.automation(true);
+  const define = mock.answer;
+  let branch;
+  mock.answer = (p) => {
+    branch = p.system.match(/HEAD:refs\/heads\/(\S+)/)?.[1];
+    if (!branch) return define;
+    api.computer.refs.branches[branch] = "d".repeat(40);
+    return "Pushed";
+  };
+  asked.length = 0;
+  await approve("100.001");
+  await until((s) => s.runs[0]?.state === "Trial ready");
+  await f.accept();
+  await posted(
+    `The change is on the branch ${branch} and can be merged into main.`,
+  );
+  await posted("The work on this request is complete.");
+  assert.equal(sql("SELECT branch||sha FROM starts"), "main" + commit);
+  assert.deepEqual(asked, []);
+  // It is delivered, so the request cannot build it a second time.
+  await call("slack/requests/1/retry", { revision: 1 }, 409);
+});
+
 test("An agent formats its reply with blocks, and Slack's refusal costs only the format", async (t) => {
   const f = await linked(t);
   const { mock, until } = f;

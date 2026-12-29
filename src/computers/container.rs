@@ -33,6 +33,9 @@ use tokio::{
     task::JoinSet,
 };
 
+mod tidy;
+pub(super) use tidy::daily;
+
 pub(super) const ID: &str = "container";
 /// For a project that did not name one.
 const IMAGE: &str = "ubuntu:24.04";
@@ -75,9 +78,12 @@ impl Docker {
     }
     /// What it prints, or why it failed.
     async fn read(&self, args: &[&str]) -> Result<String, String> {
+        self.read_for(args, Duration::from_secs(60)).await
+    }
+    async fn read_for(&self, args: &[&str], most: Duration) -> Result<String, String> {
         let mut command = Command::from(self.command());
         command.args(args).kill_on_drop(true);
-        let done = tokio::time::timeout(Duration::from_secs(60), command.output()).await;
+        let done = tokio::time::timeout(most, command.output()).await;
         let out = done
             .map_err(|_| "Docker does not answer.".to_owned())?
             .map_err(|e| format!("Cannot start Docker: {e}"))?;
@@ -180,6 +186,7 @@ pub(super) async fn offer(here: &Here) -> Way {
         example: example.into(),
         when: String::new(),
         clear: String::new(),
+        on: false,
     };
     let mut way = way();
     way.fields = vec![
@@ -235,6 +242,16 @@ pub(super) async fn offer(here: &Here) -> Way {
                 "1",
             )
         },
+        Field {
+            on: true,
+            ..field(
+                TIDY,
+                "Clean up by itself",
+                "Once a day, MergeYard deletes what no job of this project has used for 30 days: its image, kept build output, and the files of the Docker that jobs have. Those of Docker also go once they have more than 20 GB. Later jobs download or build again what they need. Sign-ins and the caches of build tools stay.",
+                Kind::Switch,
+                "",
+            )
+        },
     ];
     match system {
         Err(reason) => {
@@ -277,12 +294,15 @@ struct Settings {
     branches: Vec<String>,
     /// How many sources stay for each base branch.
     folders: usize,
+    /// What no job uses any more goes by itself.
+    tidy: bool,
 }
 impl Settings {
     fn read(choice: Option<&Choice>) -> Result<Self, String> {
         let mut found = Self {
             image: IMAGE.into(),
             folders: 1,
+            tidy: true,
             ..Self::default()
         };
         let number = |value: &str, what: &str| {
@@ -309,6 +329,7 @@ impl Settings {
                 "cpus" => found.cpus = number(value, "the CPUs")?,
                 "docker" => found.docker = value == "on",
                 KEEP => found.keep = value == "on",
+                TIDY => found.tidy = value != "off",
                 "keep-branches" => found.branches = branches(value)?,
                 "keep-folders" => {
                     let most = value.trim().parse().ok();
@@ -329,6 +350,8 @@ impl Settings {
 
 /// The switch for build output that stays.
 const KEEP: &str = "keep";
+/// The switch for `tidy.rs`. It is on unless a person turns it off.
+const TIDY: &str = "clean-up";
 fn branches(value: &str) -> Result<Vec<String>, String> {
     let names = value.split([' ', ',']).filter(|name| !name.is_empty());
     let never = |c: char| c.is_control() || "~^:?[\\".contains(c);
@@ -419,6 +442,7 @@ async fn image(
         here.name,
         hex(&hash.finish().as_ref()[..6])
     );
+    tidy::used(here, &[&tag])?;
     let label = r#"{{index .Config.Labels "mergeyard.week"}}"#;
     let built = docker
         .read(&["image", "inspect", "--format", label, &tag])
@@ -769,6 +793,9 @@ struct Link {
     container: Container,
     image: String,
     seen: Mutex<look::Seen>,
+    /// This computer's own sign-in, in each form. The server does not know it,
+    /// so it cannot take it out of what the job prints.
+    hide: Mutex<Vec<String>>,
 }
 static LINKS: LazyLock<Mutex<HashMap<String, Arc<Link>>>> = LazyLock::new(Default::default);
 pub(super) fn has(key: &str) -> bool {
@@ -842,7 +869,8 @@ impl Link {
             live: false,
         });
         if let Some(inner) = inner {
-            seen.containers(&inner);
+            let hide = self.hide.lock().unwrap().clone();
+            seen.containers(&super::source::hidden(inner, &hide));
         }
         let look = look::Look {
             title: "Container",
@@ -852,6 +880,20 @@ impl Link {
         serde_json::to_string(&look).map_err(|e| e.to_string())
     }
     async fn call(&self, op: Op, line: Line<'_>) -> Result<Reply, String> {
+        let hide = self.hide.lock().unwrap().clone();
+        let clean = |text: String| super::source::hidden(text, &hide);
+        let mut line = |text: &str| line(&clean(text.to_owned()));
+        match self.run(op, &mut line).await {
+            Ok(reply) => Ok(Reply {
+                out: clean(reply.out),
+                advice: clean(reply.advice),
+                remedy: clean(reply.remedy),
+                ..reply
+            }),
+            Err(reason) => Err(clean(reason)),
+        }
+    }
+    async fn run(&self, op: Op, line: Line<'_>) -> Result<Reply, String> {
         let id = self.next.fetch_add(1, Ordering::Relaxed);
         let (events, mut inbox) = mpsc::unbounded_channel();
         {
@@ -923,6 +965,9 @@ async fn start(
 
     let ours = format!("mergeyard-{}", here.name);
     let project = project(here, repo);
+    if !repo.is_empty() {
+        tidy::chosen(here, &project, settings.tidy, &image)?;
+    }
     if opening && !settings.keep && !repo.is_empty() {
         let _ = clear_kept(here, &docker, repo).await;
     }
@@ -952,6 +997,9 @@ async fn start(
         ended: Default::default(),
         source,
     };
+    let slots = [&container.slot, &container.source];
+    let slots: Vec<_> = slots.into_iter().flatten().map(|s| s.0.as_str()).collect();
+    tidy::used(here, &slots)?;
     let mut run = Command::from(docker.command());
     let volume = |name: &str, path: &str| {
         let label = format!("volume-label=mergeyard.owner={}", here.name);
@@ -1035,6 +1083,7 @@ async fn start(
         container,
         image: settings.image,
         seen: Default::default(),
+        hide: Default::default(),
     });
     let ended = link.container.ended.clone();
     let server = here.server.clone();
@@ -1181,6 +1230,7 @@ pub(super) async fn run(here: &Here, op: Op, line: Line<'_>) -> Result<Reply, St
             choice,
             commit,
             base_branch,
+            source,
             ..
         } => {
             let link = match start(
@@ -1197,6 +1247,9 @@ pub(super) async fn run(here: &Here, op: Op, line: Line<'_>) -> Result<Reply, St
                 Ok(link) => link,
                 Err(reason) => return Ok(refused(reason)),
             };
+            if let Some(login) = source.as_ref().and_then(|s| s.login.as_ref()) {
+                *link.hide.lock().unwrap() = login.forms();
+            }
             keep(&key, &link);
             if !commit.is_empty() {
                 line("Getting the code")?;
@@ -1296,6 +1349,7 @@ mod tests {
             ("keep", "on"),
             ("keep-branches", " main, release/*  "),
             ("keep-folders", " 3 "),
+            ("clean-up", "off"),
         ];
         let expected = Settings {
             image: "mcr.example.com/dotnet/sdk:10.0-noble".into(),
@@ -1306,7 +1360,9 @@ mod tests {
             keep: true,
             branches: vec!["main".into(), "release/*".into()],
             folders: 3,
+            tidy: false,
         };
+        assert!(read(&[]).unwrap().tidy);
         assert_eq!(read(&all).unwrap(), expected);
         for wrong in [
             ("image", "--privileged"),

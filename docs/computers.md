@@ -61,7 +61,7 @@ The computer opens the connection itself and needs no open port. The server must
 | Windows                                        | The app keeps the connection, also after a restart                              |
 | Mac, or the program without the app or service | It works while the window is open. `mergeyard connect` alone continues it later |
 
-`mergeyard allow owner/other` on the computer adds a project. With several computers, choose one in the settings of each project.
+`mergeyard allow owner/other` on the computer adds a project. To let the server's administrators find a repository by its folder there, connect with `mergeyard connect --show-folders …`. They then see the names of all folders that the user can open. Without it they enter the address of the repository. With several computers, choose one in the settings of each project.
 
 ## Mac
 

@@ -1,4 +1,4 @@
-use super::{Store, Trigger, decode, enqueue};
+use super::{Store, Trigger, busy, decode, enqueue, replace_stuck};
 use crate::{
     Access, App,
     changes::{self, Problem},
@@ -182,22 +182,10 @@ fn start(tx: &rusqlite::Connection, now: i64, repo: &str, id: &str, config: &str
         "UPDATE trigger_watch SET due=? WHERE repo=? AND id=?",
         params![next, repo, t.id()],
     )?;
-    if !busy(tx, repo, id)? {
+    if !busy(tx, repo, &t)? {
         queue(tx, repo, &t, last, &format!("{id}:{last}"))?;
     }
     Ok(())
-}
-
-// Started outlives the work. Look at every branch, including a decision
-// still waiting for a person and any publication with an uncertain outcome.
-fn busy(db: &Connection, repo: &str, id: &str) -> Result<bool> {
-    db.query_row(
-        "SELECT EXISTS(SELECT 1 FROM request_sources s JOIN request_work w USING(request)
-         WHERE s.repo=? AND trigger_id=? AND kind='schedule' AND (w.state='Pending' OR
-         EXISTS(SELECT 1 FROM runs WHERE repo=s.repo AND number=-s.request
-            AND state NOT IN ('Done','Cancelled','Skipped','Superseded','Blocked','Interrupted'))))",
-        params![repo,id], |r| r.get(0),
-    )
 }
 
 fn queue(tx: &Connection, repo: &str, t: &Trigger, at: i64, occurrence: &str) -> Result<bool> {
@@ -225,24 +213,7 @@ fn queue(tx: &Connection, repo: &str, t: &Trigger, at: i64, occurrence: &str) ->
     if enqueue(tx, repo, t, occurrence, &snapshot)?.is_none() {
         return Ok(false);
     }
-    let key = params![repo, id];
-    tx.execute(
-        "DELETE FROM problems WHERE repo=?1 AND code IN (
-        SELECT 'trigger-start-'||request FROM request_sources JOIN request_work USING(request)
-        WHERE repo=?1 AND trigger_id=?2 AND kind='schedule' AND state='Blocked')",
-        key,
-    )?;
-    tx.execute(
-        "UPDATE request_work SET state='Ended' WHERE state='Blocked' AND request IN (
-        SELECT request FROM request_sources WHERE repo=? AND trigger_id=? AND kind='schedule')",
-        key,
-    )?;
-    tx.execute(
-        "UPDATE runs SET state='Superseded',updated=unixepoch() WHERE repo=?1
-        AND state IN ('Blocked','Interrupted') AND number IN (
-        SELECT -request FROM request_sources WHERE repo=?1 AND trigger_id=?2 AND kind='schedule')",
-        key,
-    )?;
+    replace_stuck(tx, repo, t)?;
     Ok(true)
 }
 
@@ -276,7 +247,7 @@ pub(crate) async fn run_now(
             .into_iter()
             .find(|t| matches!(t, Trigger::Schedule { .. }) && t.id() == id)
             .ok_or_else(changed)?;
-        if busy(db, repo, &id)? {
+        if busy(db, repo, &schedule)? {
             return Err(Problem::conflict(
                 "This schedule already has unfinished work. Check Runs before starting it again.",
             ));

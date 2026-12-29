@@ -140,6 +140,27 @@ export async function start(t, agent, { path = "", env = {} } = {}) {
     wait,
     inRemote,
     steps,
+    /** A person's commit. */
+    commit: (name, text, branch = "main") => {
+      git("-C", folder, "fetch", "-q", bare, branch);
+      git("-C", folder, "checkout", "-q", "--detach", "FETCH_HEAD");
+      writeFileSync(join(folder, name), text);
+      git("-C", folder, "add", ".");
+      git("-C", folder, "commit", "-qm", "Change " + name);
+      git("-C", folder, "push", "-q", bare, "HEAD:refs/heads/" + branch);
+      return git("-C", folder, "rev-parse", "HEAD");
+    },
+    sql: (query) =>
+      execFileSync(
+        "sqlite3",
+        [
+          "-cmd",
+          ".timeout 3000",
+          api.options.env.MERGEYARD_HOME + "/mergeyard.db",
+          query,
+        ],
+        { encoding: "utf8" },
+      ).trim(),
   };
 }
 export const schedule = {

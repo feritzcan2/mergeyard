@@ -34,6 +34,10 @@ pub struct Limits {
     /// above a job has them anyway.
     #[serde(default)]
     pub docker: bool,
+    /// The server's administrators can look through the names of its folders to
+    /// find a repository.
+    #[serde(default)]
+    pub folders: bool,
 }
 impl Here {
     /// What is left of the jobs of earlier connections.
@@ -42,6 +46,15 @@ impl Here {
     }
 }
 static HERE: OnceLock<Here> = OnceLock::new();
+/// Of this container alone, unlike the home folder, which outlives it.
+static ALONE: OnceLock<PathBuf> = OnceLock::new();
+/// Where a job keeps what other jobs of its project must not read.
+pub(super) fn own(job: &Path) -> PathBuf {
+    match (ALONE.get(), job.file_name()) {
+        (Some(alone), Some(name)) => alone.join(name),
+        _ => job.to_owned(),
+    }
+}
 
 /// Not under Application Support: many build tools break on a space in a path.
 fn base() -> PathBuf {
@@ -77,6 +90,7 @@ pub fn prepare(owner: &Path, server: &str, limits: Limits) -> io::Result<()> {
     let _ = fs::remove_dir_all(&here.jobs);
     let _ = fs::remove_dir_all(here.old());
     let stopping = super::system::on_stop()?;
+    tokio::spawn(container::daily(here));
     tokio::spawn(async move {
         stopping.await;
         std::thread::scope(|scope| {
@@ -175,6 +189,7 @@ pub(super) fn inside(server: &str) -> io::Result<&'static Here> {
             drop(lock);
         }
     });
+    let _ = ALONE.set(env::temp_dir().join(format!("mergeyard-{name}")));
     super::access::remember();
     Ok(HERE.get_or_init(|| Here {
         base,

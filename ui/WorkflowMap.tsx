@@ -25,6 +25,7 @@ import {
 import {
   answers,
   codeText,
+  conditionText,
   github,
   groups,
   kinds,
@@ -115,13 +116,8 @@ export function Icon({ name }: { name: keyof typeof paths }) {
 }
 
 /** What this step will do, in the author's own words. */
-function subjectOf(s: Step) {
-  if (s.condition) {
-    const { mode, rules } = s.condition;
-    return rules.length === 1
-      ? "1 rule"
-      : (mode === "all" ? "All of " : "Any of ") + rules.length + " rules";
-  }
+function subjectOf(s: Step, steps: Step[]) {
+  if (s.condition) return conditionText(s.condition, steps);
   return ["command", "approval", "deployment", "notify"].includes(s.type)
     ? s.instructions?.trim()
     : "";
@@ -129,6 +125,7 @@ function subjectOf(s: Step) {
 
 function Owner({
   step: s,
+  steps,
   who,
   into,
   code,
@@ -137,6 +134,7 @@ function Owner({
   sign,
 }: {
   step: Step;
+  steps: Step[];
   who?: string;
   into?: string;
   /** The branch that the agent works on. */
@@ -158,7 +156,7 @@ function Owner({
   const name =
     kind === "wait" ? kinds.wait + " " + s.delayMinutes + " min" : kinds[kind];
   const by = who || (ai ? s.identity?.name || "No agent" : "");
-  const does = subjectOf(s);
+  const does = subjectOf(s, steps);
   return (
     <>
       <span className="line-who">
@@ -201,7 +199,10 @@ function Owner({
       </span>
       {does && (
         <span
-          className={"line-does" + (kind === "command" ? " code" : "")}
+          className={
+            "line-does" +
+            (kind === "command" ? " code" : s.condition ? " rules" : "")
+          }
           title={does}
         >
           {does}
@@ -633,7 +634,9 @@ export function WorkflowMap({
     const label = source
       ? source.on === "issue"
         ? "When an issue gets the label " + source.label
-        : (info?.description ?? scheduleText(source))
+        : source.on === "branch"
+          ? "When " + source.branch + " gets new commits"
+          : (info?.description ?? scheduleText(source))
       : subflow
         ? "Subflow map · " + subflow
         : slack
@@ -813,6 +816,7 @@ export function WorkflowMap({
                 )}
                 <Owner
                   step={s}
+                  steps={graph.steps}
                   who={settled?.who}
                   finder={slack ? undefined : finder}
                   place={place}
@@ -963,7 +967,9 @@ export function WorkflowMap({
                       source
                         ? source.on === "issue"
                           ? "issue"
-                          : "wait"
+                          : source.on === "branch"
+                            ? "merge"
+                            : "wait"
                         : slack
                           ? "slack"
                           : branch
@@ -974,6 +980,8 @@ export function WorkflowMap({
                   {source ? (
                     source.on === "issue" ? (
                       "GitHub issue"
+                    ) : source.on === "branch" ? (
+                      "New commits"
                     ) : (
                       "Schedule"
                     )
@@ -989,7 +997,9 @@ export function WorkflowMap({
                   <p>
                     {source.on === "issue"
                       ? source.label
-                      : scheduleText(source)}
+                      : source.on === "branch"
+                        ? "on " + source.branch
+                        : scheduleText(source)}
                   </p>
                 ) : slack ? (
                   (channels?.notes ?? <p>App mentioned in a channel</p>)
@@ -997,7 +1007,7 @@ export function WorkflowMap({
                   !branch && <p>or updated</p>
                 )}
                 {slack && held && <p className="line-issue">{held}</p>}
-                {source?.on === "issue" && info?.problem && (
+                {source && source.on !== "schedule" && info?.problem && (
                   <p className="line-issue">{info.problem}</p>
                 )}
                 <p

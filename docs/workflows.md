@@ -53,8 +53,10 @@ Coding steps get the same sign-in, so that the agent can push. This also holds i
 
 MergeYard sees only branches and commits of such a project:
 
-- Work starts from a [schedule](steps.md), with **Run now**, or from a [Slack request](slack.md), not from pull requests, merge requests or issues.
+- Work starts from new commits on a branch that you name, from a [schedule](steps.md), with **Run now**, or from a [Slack request](slack.md), not from pull requests, merge requests or issues.
 - A coding step pushes a new branch, and you open the merge request yourself. Reviews stay in MergeYard.
+- MergeYard looks for new commits about once a minute while the computer is online. Commits that arrive during earlier work start together afterwards. Merging a branch that an agent pushed also counts as new commits. Work that starts while the computer is offline waits for it.
+- The project stays with the computer that you chose, because its sign-in is meant for that one. If you remove that computer, choose another one in **Runtime**.
 - Deployment steps are not available. Use a command step instead.
 
 A folder that comes from GitHub becomes a normal GitHub project if GitHub is connected.
