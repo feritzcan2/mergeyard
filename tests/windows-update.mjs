@@ -89,8 +89,10 @@ test(
 
     const setup = spawnSync(join(folder, "A-Setup.exe"), ["--quiet"], {
       env,
+      stdio: "ignore",
       timeout: 120000,
     });
+    assert.ifError(setup.error);
     assert.equal(setup.status, 0);
     const first = await until("the first server", serving, 120);
     assert.notEqual(first, build("b"));

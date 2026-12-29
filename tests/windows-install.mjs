@@ -1,7 +1,8 @@
 // Installs the Windows package for this user, as a person would, and removes it
 // again: node tests/windows-install.mjs FOLDER, with MergeYard-Setup.exe in it.
 import assert from "node:assert/strict";
-import { execFileSync, spawn, spawnSync } from "node:child_process";
+import { execFile, execFileSync, spawn, spawnSync } from "node:child_process";
+import { once } from "node:events";
 import { createHash } from "node:crypto";
 import {
   closeSync,
@@ -18,7 +19,9 @@ import { tmpdir } from "node:os";
 import { join, resolve } from "node:path";
 import { test } from "node:test";
 import { setTimeout as delay } from "node:timers/promises";
+import { promisify } from "node:util";
 
+const run = promisify(execFile);
 const folder = resolve(process.argv[2]);
 const linux = process.argv[3];
 const digest = (file) =>
@@ -114,17 +117,15 @@ for (const quietly of [true, false])
         rmSync(root, { recursive: true, force: true });
       });
 
-      const setup = spawnSync(
-        join(folder, "MergeYard-Setup.exe"),
-        ["--quiet"],
-        {
-          env,
-          encoding: "utf8",
-          timeout: 120000,
-        },
-      );
-      assert.ifError(setup.error);
-      assert.equal(setup.status, 0, setup.stderr);
+      // The tray process lives beyond setup. Wait for the installer's exit,
+      // without creating pipes that can stay open in a descendant.
+      const setup = spawn(join(folder, "MergeYard-Setup.exe"), ["--quiet"], {
+        env,
+        stdio: "ignore",
+        timeout: 120000,
+      });
+      const [status, signal] = await once(setup, "exit");
+      assert.equal(status, 0, signal ?? undefined);
       for (const file of [
         "mergeyard-app.exe",
         "mergeyard.exe",
@@ -222,9 +223,14 @@ for (const quietly of [true, false])
         });
         assert.equal(removed.status, 0);
       } else {
-        const removed = spawn(app, ["--uninstall"], { env, stdio: "ignore" });
-        const accept = (text, seconds = 0) =>
-          execFileSync(
+        const removed = spawn(app, ["--uninstall"], {
+          env,
+          stdio: "ignore",
+          timeout: 150000,
+        });
+        const exited = once(removed, "exit");
+        const accept = async (text, seconds = 0) => {
+          const { stdout } = await run(
             "powershell.exe",
             [
               "-NoProfile",
@@ -238,17 +244,16 @@ for (const quietly of [true, false])
               "-DelaySeconds",
               String(seconds),
             ],
-            { timeout: 60000, stdio: "inherit" },
+            { timeout: 60000 },
           );
+          t.diagnostic(stdout.trim());
+        };
         try {
-          accept("Remove MergeYard from this computer?");
+          await accept("Remove MergeYard from this computer?");
           // A person can leave the final message open past the old cleanup delay.
-          accept("MergeYard is removed.", 5);
-          await until(
-            "the uninstaller exits",
-            () => removed.exitCode !== null || removed.signalCode !== null,
-          );
-          assert.equal(removed.exitCode, 0, removed.signalCode ?? undefined);
+          await accept("MergeYard is removed.", 5);
+          const [code, reason] = await exited;
+          assert.equal(code, 0, reason ?? undefined);
         } finally {
           if (removed.exitCode === null && removed.signalCode === null)
             removed.kill();
