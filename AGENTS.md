@@ -4,7 +4,7 @@ MergeYard runs workflows for pull requests, merged commits and Slack requests. C
 
 The model has four parts:
 
-- **A server coordinates.** It watches GitHub and Slack, keeps the queue and decides which step runs next. It never works on the code itself and hands every job to a computer. The Mac app counts its own Mac as one.
+- **A server coordinates.** It watches GitHub and Slack, keeps the queue and decides which step runs next. It never works on the code itself and hands every job to a computer. On macOS and Windows, a personal server offers its own computer for jobs by default.
 - **Computers the customer controls do the work.** Each one opens its own connection to the server and needs no open port.
 - **The agent works freely there.** MergeYard puts no limits inside it. How far it can reach depends only on where it runs: a person's account, a dedicated account, a container or a virtual machine.
 - **Git and GitHub belong to the agent.** It commits, pushes, opens pull requests and comments by itself. The server does not collect, check or rewrite what the agent made.
@@ -68,15 +68,17 @@ A step type is a way to work, not a tool: run an agent, run a command, wait, bra
 
 Before adding a step type, a connection or a setting, check that a project in any language on any stack would use it. If only some would, it is one of the cases above.
 
-## It runs on macOS and on Linux
+## It runs on macOS, Linux and Windows
 
-The server and the connected computers run on both. Many servers are Linux machines without a desktop.
+The server and connected computers run on all three platforms. Many Linux servers have no desktop.
 
-- Everything in the engine and the page works on both. What only one of them has, such as the menu bar of the Mac app, stays in that platform's own code, and the rest works without it.
-- Do not assume a desktop, a browser on the same machine, Homebrew paths or macOS commands. Shell scripts work with the GNU and the BSD tools.
-- A Linux server updates itself from every release. The new version opens the database of the earlier one, and changes to it only add. A change to `packaging/mergeyard.service` or `packaging/mergeyard-connect.service` stops automatic updates until somebody runs `install.sh`, so make one only if it is needed.
+- Keep the engine and the page usable on all three. Keep the Mac menu bar, the Windows notification area and Linux systemd integration in their own platform code. Use explicit platform checks such as `cfg(target_os = "linux")` for Linux-specific code.
+- Do not assume a desktop, a local browser, Unix paths, Homebrew or macOS commands. Unix scripts work with both GNU and BSD tools. Workflow commands use Bash on all three platforms. On Windows, use Bash from Git for Windows and test paths with spaces and non-ASCII characters.
+- The Windows app installs and runs under the signed-in user's account. Container jobs on Windows use Docker Desktop with Linux containers and the Linux program bundled in the Windows release.
+- Linux servers and the Mac and Windows apps update automatically. Each new version must open the previous database. Keep schema changes additive so that rollback works. Changing `packaging/mergeyard.service` or `packaging/mergeyard-connect.service` stops Linux automatic updates until somebody runs `install.sh`, so do it only when needed.
 - After a change to `packaging/`, `src/update.rs`, `src/service.rs` or `src/platform.rs`, run `bash tests/linux-smoke.sh`.
-- A push to `master` publishes a release, and servers install it by themselves. Push there only when the user asks.
+- See the [development guide](docs/development.md) for Mac and Windows packaging and update tests. The hosted Windows runner cannot run Linux containers. Test that path with Docker Desktop on Windows.
+- A push to `master` starts a release. Linux publishes it first. The Mac and Windows workflows then run in parallel and add their packages and update manifests to the same release. Push there only when the user asks.
 
 ## Everything is written in English
 
