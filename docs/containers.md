@@ -108,7 +108,7 @@ This is off by default. When it is on, a job that ends with Yes or No leaves its
 
 ## Assistant goes on after the test
 
-The test of the settings only shows that a job starts and finds Git and the agents. If you approved a suggestion of Assistant and the page stays open, Assistant then builds the project and runs its tests with the new settings. If something is still missing, it suggests the next change.
+The test of the settings only shows that a job starts and finds Git and the agents. If you approved a suggestion of Assistant, it then builds the project and runs its tests with the new settings. If something is still missing, it suggests the next change.
 
 ## Settings that do not work
 

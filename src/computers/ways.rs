@@ -858,7 +858,7 @@ async fn has_problem(store: &Store, computer: &str, connection: u64, way: Option
         != Some(true)
 }
 /// What the last test of this project came to. Null without one.
-fn tried(db: &Connection, repo: &str) -> rusqlite::Result<Value> {
+pub(crate) fn tried(db: &Connection, repo: &str) -> rusqlite::Result<Value> {
     let tried: Option<String> = db
         .query_row("SELECT tried FROM project_ways WHERE repo=?", [repo], |r| {
             r.get(0)

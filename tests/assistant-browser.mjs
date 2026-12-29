@@ -633,6 +633,58 @@ test("P24C · closing or double-clicking does not stop a request, and Stop retur
   stopped.release();
 });
 
+test("an answer goes on while the page is loaded again", async (t) => {
+  const repo = "org/payments";
+  const { btn, page, panel, responses } = await start(
+    t,
+    "projects/org%2Fpayments/workflow",
+    (api) => api.call("projects", { repo }),
+  );
+  const field = panel.getByLabel("Message", { exact: true });
+  const ask = async (message, reply) => {
+    let release;
+    const started = new Promise((seen) =>
+      responses.set(message, () => {
+        seen();
+        return new Promise((resolve) => {
+          release = () => resolve(reply);
+        });
+      }),
+    );
+    await field.fill(message);
+    await field.press("Enter");
+    await started;
+    await page.reload();
+    await btn("Conversation").click();
+    await panel.getByText(message, { exact: true }).waitFor();
+    await btn("Stop").waitFor();
+    return release;
+  };
+  const finish = await ask("Set it up", {
+    reply: "It is set up.",
+  });
+  finish();
+  await panel.getByText("It is set up.").waitFor();
+  await btn("Send").waitFor();
+  assert.equal(await panel.getByText("Set it up", { exact: true }).count(), 1);
+
+  // It can be stopped there as well, and the message comes back.
+  const late = await ask("Take your time", { reply: "Too late" });
+  await btn("Stop").click();
+  await panel.getByText("Stopped.", { exact: true }).waitFor();
+  assert.equal(await field.inputValue(), "Take your time");
+  late();
+
+  // What went wrong meanwhile is there, too.
+  const wrong = await ask("Break", 503);
+  await page.goto("about:blank");
+  wrong();
+  await delay(1000);
+  await page.goBack();
+  await panel.getByRole("alert").first().waitFor({ state: "attached" });
+  assert.equal(await field.inputValue(), "Break");
+});
+
 test("New chat stops a running answer, and Assistant has a model of its own", async (t) => {
   const repo = "org/payments";
   const { btn, page, panel, send, responses, snapshot } = await start(

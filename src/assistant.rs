@@ -4,9 +4,12 @@ pub(crate) mod advice;
 mod chat;
 mod context;
 mod intent;
+mod next;
 mod sequence;
 pub(crate) mod workspace;
 pub(crate) use context::mask;
+pub(crate) use next::go_on;
+pub use next::respond;
 pub(crate) use sequence::following;
 pub(crate) use workspace::WORKSPACE;
 pub(crate) mod project;
@@ -95,6 +98,12 @@ pub struct Conversation {
     expires: Instant,
     latest: String,
     client_turn: Option<String>,
+    /// The message that the agent answers now.
+    working: Option<String>,
+    /// The last message, if it got no answer, and why.
+    failed: Option<Value>,
+    /// The agent goes on by itself once what this names has ended.
+    awaits: Option<String>,
     history: context::History,
     /// Short answers that the agent offers to its last question.
     offers: Vec<String>,
@@ -106,6 +115,9 @@ impl Conversation {
             expires,
             latest: String::new(),
             client_turn: None,
+            working: None,
+            failed: None,
+            awaits: None,
             history: Default::default(),
             offers: vec![],
         }
@@ -357,6 +369,7 @@ fn current(app: &App, device: String, repo: String, stop: Option<Stop>) -> Resul
     {
         thread.latest.clear();
         thread.client_turn = None;
+        thread.working = None;
     }
     let preview = drafts
         .get(&(device, Some(repo)))
@@ -364,6 +377,15 @@ fn current(app: &App, device: String, repo: String, stop: Option<Stop>) -> Resul
         .map(changes::Pending::response);
     response["thread"] = json!(thread.thread);
     response["preview"] = json!(preview);
+    if let Some(message) = &thread.working {
+        response["working"] = json!({"turn":thread.client_turn,"message":message});
+    }
+    if let Some(failed) = &thread.failed {
+        response["failed"] = failed.clone();
+    }
+    if thread.awaits.is_some() {
+        response["awaits"] = json!(true);
+    }
     if !thread.offers.is_empty() {
         response["offers"] = json!(thread.offers);
     }
@@ -453,13 +475,13 @@ impl Rehearsal<'_> {
     }
 }
 
-pub async fn respond(
-    State(app): State<App>,
-    Extension(actor): Extension<Access>,
-    Path(route): Path<workspace::Route>,
-    Json(mut input): Json<Message>,
+async fn answer(
+    app: &App,
+    actor: Access,
+    repo: String,
+    mut input: Message,
+    ticket: &str,
 ) -> Result<Json<Value>> {
-    let repo = route.scope()?;
     if input.start
         && (!input.message.is_empty()
             || input.focus.is_some()
@@ -536,7 +558,6 @@ pub async fn respond(
         input.message = OPENING.trim_end().to_owned();
     }
     let key = (actor.device.clone(), repo.clone());
-    let ticket = uuid::Uuid::new_v4().to_string();
     let prior = {
         if input.prior.is_some() && input.thread.is_none() {
             return Err(Problem::conflict(
@@ -596,8 +617,11 @@ pub async fn respond(
             None
         };
         thread.expires = now + SESSION_DURATION;
-        thread.latest = ticket.clone();
-        thread.client_turn.clone_from(&input.turn);
+        thread.latest = ticket.into();
+        // Whoever opens the page later can stop it as well.
+        thread.client_turn = Some(input.turn.clone().unwrap_or_else(|| ticket.into()));
+        thread.working = Some(said.clone());
+        thread.failed = None;
         // A conversational acknowledgement can never authorize a change.
         if confirm {
             let current = pending.get(&k).filter(|p| p.current(&scope, now));
@@ -627,16 +651,16 @@ pub async fn respond(
         draft
     };
     let turn = context::Turn {
-        app: &app,
+        app,
         key: &key,
-        ticket: &ticket,
+        ticket,
     };
     let draft = match scope.draft.as_ref().and_then(changes::Plan::workflow) {
         Some(Change::Workflow { flow, .. }) => Some(flow),
         _ => prior.as_ref().map(|(flow, _)| flow),
     };
     let rehearsal = Rehearsal {
-        app: &app,
+        app,
         actor: &actor,
         scope: &scope,
         input: &input,
@@ -676,7 +700,7 @@ pub async fn respond(
     if let Some(change) = suggestion {
         turn.check_prior(&scope, input.prior.as_deref())?;
         // The answer stays, also when its suggestion was overtaken just now.
-        match changes::prepare(&app, &actor, Some(scope), change, input.prior.as_deref()) {
+        match changes::prepare(app, &actor, Some(scope), change, input.prior.as_deref()) {
             Ok(preview) => response["preview"] = preview.0,
             Err(problem) => reply = format!("{reply}\n\n{problem}"),
         }

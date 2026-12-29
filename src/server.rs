@@ -287,6 +287,7 @@ where
         conversations: assistant::Conversations::new(db.clone()),
         db,
     };
+    let conversations = app.conversations.clone();
     // Only the people at this computer use it. A server for a team has an
     // address of its own.
     let personal = local == app.origin;
@@ -569,6 +570,7 @@ where
     axum::serve(listener, router)
         .with_graceful_shutdown(workers.monitor())
         .await?;
+    conversations.finish().await;
     if update::finish(&last) {
         #[cfg(target_os = "macos")]
         {

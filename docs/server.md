@@ -105,7 +105,18 @@ Docker keeps images and containers on the system disk, in two places: `data-root
    RequiresMountsFor=/data
    ```
 
-5. Run `sudo systemctl start containerd docker`. `docker info -f '{{.DockerRootDir}}'` and `sudo containerd config dump | grep ^root` show the new places. Once your images are there, delete `/var/lib/docker` and `/var/lib/containerd`.
+5. [Sysbox](containers.md#docker-inside-a-job) keeps what containers store in their own Docker in `/var/lib/sysbox`. Jobs of MergeYard do not use that, but other containers do. If it is installed, run `sudo systemctl edit sysbox-mgr`, add this and run `sudo systemctl restart sysbox`:
+
+   ```ini
+   [Unit]
+   RequiresMountsFor=/data
+
+   [Service]
+   ExecStart=
+   ExecStart=/usr/bin/sysbox-mgr --data-root /data/sysbox
+   ```
+
+6. Run `sudo systemctl start containerd docker`. `docker info -f '{{.DockerRootDir}}'` and `sudo containerd config dump | grep ^root` show the new places. Once your images are there, delete `/var/lib/docker` and `/var/lib/containerd`.
 
 ## Settings
 

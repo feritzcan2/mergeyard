@@ -78,6 +78,36 @@ async function setup(t, fallback) {
   return { api, computer, choice, project, propose, tried, until };
 }
 
+test("Assistant goes on after the test of its settings without a page", async (t) => {
+  const { api, computer, propose, tried, until } = await setup(t);
+  const heard = (text) =>
+    until(
+      "the message",
+      () =>
+        api.sql(
+          `SELECT count(*) FROM assistant_messages WHERE message LIKE '${text}%'`,
+        ) === "1",
+    );
+  let finish;
+  computer.try = async () => {
+    await new Promise((r) => (finish = r));
+    return { code: 0, out: "All there" };
+  };
+  const good = { way: "box", settings: { tools: "good" } };
+  await api.apply((await propose(good)).preview);
+  await tried("running");
+  while (!finish) await delay(20);
+  assert.equal(api.sql("SELECT count(*) FROM assistant_messages"), "1");
+  finish();
+  await heard("The new settings passed their test.");
+  computer.try = () => ({ code: 3, out: "The tools are missing." });
+  await api.apply((await propose({ settings: { tools: "bad" } })).preview);
+  await heard("The suggested settings for how jobs run failed their test.");
+  // Once for each approval. The second one began a new conversation.
+  await delay(1200);
+  assert.equal(api.sql("SELECT count(*) FROM assistant_messages"), "2");
+});
+
 test("Assistant's settings count only after they passed", async (t) => {
   const { api, computer, choice, propose, tried } = await setup(t);
   for (const [operation, reason] of [

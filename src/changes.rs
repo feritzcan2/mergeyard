@@ -386,6 +386,10 @@ impl Pending {
             _ => None,
         }
     }
+    /// Whether somebody can still decide about it.
+    pub(crate) fn waits(&self) -> bool {
+        self.expires > Instant::now()
+    }
     /// The whole plan for the agent, and whether diagnostics led to it.
     pub(crate) fn shown(&self) -> (Value, bool) {
         let items = self.plan.items();
@@ -635,6 +639,14 @@ pub async fn apply(
         let mut previews = app.previews.lock().unwrap();
         previews.entry(key).or_insert(pending);
         return Err(problem);
+    }
+    if let Some(scope) = &pending.scope {
+        assistant::go_on(
+            &app,
+            &actor,
+            scope,
+            group.items.iter().map(|item| &item.change),
+        );
     }
     pending.plan.approved += 1;
     let mut result = json!({});

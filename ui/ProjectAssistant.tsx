@@ -74,6 +74,12 @@ export type AssistantResult = {
   history?: { message: string; reply: string }[];
   /** Short answers to the agent's last question. */
   offers?: string[];
+  /** The message that Assistant answers now. */
+  working?: { turn: string; message: string };
+  /** The last message, if it got no answer. */
+  failed?: { message: string; error: string };
+  /** Assistant goes on by itself once what was approved has ended. */
+  awaits?: boolean;
 };
 type Line = { from: "you" | "assistant" | "note"; text: string };
 
@@ -143,29 +149,9 @@ const has = (type: string, plan?: AssistantPlan) =>
 /** Whether it changes how the jobs of the project run. */
 export const setsRuntime = (plan?: AssistantPlan) => has("runsIn", plan);
 
-/** What was approved here and takes a while. Assistant goes on by itself once
- *  it has ended. */
-type Awaited =
-  | { what: "test"; since?: string; settings: Record<string, string | null> }
-  | { what: "outside"; since?: number };
-/** Whether a test tried these settings. A switch that is set to how it starts
- *  is left out there. */
-const tests = (tried: Tried, settings: Record<string, string | null>) =>
-  !!tried.suggested &&
-  Object.entries(settings).every(([id, value]) => {
-    const now = tried.suggested!.settings[id];
-    return now === undefined
-      ? !value?.trim() || value === "on" || value === "off"
-      : now === value?.replaceAll("\r\n", "\n").trim();
-  });
-const NEXT = {
-  passed:
-    "The new settings passed their test. Build the project and run its tests with them now, and solve what is still missing.",
-  failed:
-    "The suggested settings for how jobs run failed their test. Find the cause and solve it.",
-  outside:
-    "The approved work on the computer has ended. Check what came of it and go on.",
-};
+/** What to say about a failed test, also when Assistant does so by itself. */
+const FAILED =
+  "The suggested settings for how jobs run failed their test. Find the cause and solve it.";
 
 type Content = (item: ChangeDetail, together: ChangeDetail[]) => ReactNode;
 
@@ -548,7 +534,10 @@ export function ProjectAssistant({
   const spoken = lines.some((line) => line.from !== "note");
   // The first conversation waits until the agent can work, and then begins.
   const blocked = alone && begins && !!help && !spoken && !pending && !plan;
-  const awaited = useRef<Awaited | undefined>(undefined);
+  // The answer in progress has no open request of this page.
+  const [following, setFollowing] = useState(false);
+  const [awaits, setAwaits] = useState(false);
+  const received = useRef<(saved: Partial<AssistantResult>) => void>(() => {});
   const lastHelp: { id: number; state: string } | undefined = helped
     ? JSON.parse(helped)
     : undefined;
@@ -657,32 +646,32 @@ export function ProjectAssistant({
       if (!plan) void send("", true);
     }
   }, [begins, open, restoring, unknown, blocked]);
-  // Nobody has to say that Assistant should go on after an approval. Another
-  // plan that waits for a decision comes first.
+  // The server goes on without this page. What it does for a message that was
+  // sent before the page opened, or after an approval, arrives here.
   useEffect(() => {
-    const next = awaited.current;
-    if (!next || pending || plan || restoring || reviewing || unknown) return;
-    let message = "";
-    if (next.what === "outside") {
-      if (!lastHelp || lastHelp.id === next.since) return;
-      if (lastHelp.state === "running") return;
-      // Whoever stopped it decides what comes next.
-      if (lastHelp.state !== "stopped") message = NEXT.outside;
-    } else {
-      if (!tried?.id || tried.id === next.since) return;
-      // Somebody tested something else in the meantime.
-      if (!tests(tried, next.settings)) {
-        awaited.current = undefined;
-        return;
+    if (!following && !awaits) return;
+    let stop = false;
+    const look = async () => {
+      if (stop) return;
+      // This page asks something itself, and hears of it by itself.
+      if (!request.current) {
+        const res = await fetch(endpoint, { cache: "no-store" }).catch(
+          () => undefined,
+        );
+        const saved: Partial<AssistantResult> | undefined = res?.ok
+          ? await res.json().catch(() => undefined)
+          : undefined;
+        if (stop) return;
+        if (res?.status === 401) return expired();
+        if (saved && !request.current) received.current(saved);
       }
-      if (tried.state === "passed") message = NEXT.passed;
-      // The plan for the computer comes first. A new test follows it.
-      else if (tried.state === "failed" && !curable) message = NEXT.failed;
-      else return;
-    }
-    awaited.current = undefined;
-    if (message) void send(message, false, true);
-  }, [tried, helped, curable, pending, plan, restoring, reviewing, unknown]);
+      setTimeout(look, 1000);
+    };
+    void look();
+    return () => {
+      stop = true;
+    };
+  }, [following, awaits]);
   useEffect(() => {
     if (!asking || restoring) return;
     asked();
@@ -695,11 +684,8 @@ export function ProjectAssistant({
     void recover();
     return () => {
       mounted.current = false;
+      // The server goes on with the answer.
       request.current?.abort();
-      if (turn.current)
-        void fetch(endpoint + "/stop", post({ turn: turn.current })).catch(
-          () => {},
-        );
     };
   }, []);
   useEffect(() => {
@@ -777,6 +763,14 @@ export function ProjectAssistant({
       } else {
         setPlan(undefined);
       }
+      setAwaits(!!saved.awaits);
+      if (stopped) return;
+      if (saved.working) attach(saved.working);
+      else if (saved.failed) {
+        message.current = saved.failed.message;
+        returnMessage();
+        setError(saved.failed.error);
+      }
     } catch {
       if (!controller.signal.aborted && mounted.current) {
         if (stopped) returnMessage();
@@ -792,13 +786,59 @@ export function ProjectAssistant({
       }
     }
   }
+  /** Shows an answer in progress that this page did not ask for. */
+  function attach(working: { turn: string; message: string }) {
+    turn.current = working.turn;
+    message.current = working.message;
+    setSettled(tried?.id);
+    if (working.message)
+      setLines((all) => [...all, { from: "you", text: working.message }]);
+    else setOpening(true);
+    setPending(true);
+    setFollowing(true);
+  }
+  /** What the server says about an answer that this page has no request for. */
+  function receive(saved: Partial<AssistantResult>) {
+    setAwaits(!!saved.awaits);
+    if (saved.working) {
+      if (saved.working.turn !== turn.current) attach(saved.working);
+      return;
+    }
+    const last = saved.history?.at(-1);
+    if (!following) {
+      // It can begin and end between two looks.
+      if (saved.thread !== thread || saved.awaits) return;
+      const known = lines.filter((line) => line.from === "assistant").at(-1);
+      if (!last || known?.text === last.reply) return;
+      setLines((all) => [...all, { from: "you", text: last.message }]);
+    }
+    setFollowing(false);
+    setPending(false);
+    setOpening(false);
+    turn.current = undefined;
+    setThread(saved.thread);
+    if (following && (saved.failed || last?.message !== message.current)) {
+      if (message.current) setLines((all) => all.slice(0, -1));
+      returnMessage();
+      setError(
+        saved.failed?.error ?? "The answer did not arrive. Send it again.",
+      );
+      return;
+    }
+    if (last)
+      setLines((all) => [...all, { from: "assistant", text: last.reply }]);
+    setOffers(saved.offers ?? []);
+    if (saved.preview?.repo === repo)
+      setPlan({ ...saved.preview, runs: preparedRuns(saved.preview.id) });
+  }
+  // It looks at the page as it is now, not as it was when the wait began.
+  received.current = receive;
   // The server does not keep the message of a stopped request.
   function returnMessage() {
     setText((draft) => draft || message.current);
   }
-  /** Sends a message, or lets the agent begin without one. A quiet one does not
-   *  open the conversation over the page. */
-  async function send(sending = text.trim(), begin = false, quiet = false) {
+  /** Sends a message, or lets the agent begin without one. */
+  async function send(sending = text.trim(), begin = false) {
     if (!sending !== begin || restoring || unknown || pending || reviewing)
       return;
     request.current?.abort();
@@ -813,11 +853,12 @@ export function ProjectAssistant({
     setSettled(tried?.id);
     if (!begin) {
       setLines((all) => [...all, { from: "you", text: sending }]);
-      if (!quiet) show();
+      show();
     }
     turn.current = crypto.randomUUID();
     let conflict = false;
     let failure = "";
+    let lost = false;
     let result: AssistantResult | undefined;
     try {
       const res = await fetch(endpoint, {
@@ -869,7 +910,7 @@ export function ProjectAssistant({
         failure = "The assistant sent an unreadable answer. Try again.";
       else result = data as AssistantResult;
     } catch {
-      failure = "Could not reach the server. Try again.";
+      lost = true;
     }
     if (
       controller.signal.aborted ||
@@ -878,6 +919,8 @@ export function ProjectAssistant({
     )
       return;
     request.current = undefined;
+    // Only the connection ended. The server may still have the message.
+    if (lost) return setFollowing(true);
     setPending(false);
     setOpening(false);
     turn.current = undefined;
@@ -907,13 +950,14 @@ export function ProjectAssistant({
         if (!closed.current && !draft && workflowDraft(next)) showDraft(false);
       } else setError("A suggestion for another project was ignored.");
     }
-    if (!quiet) field.current?.focus();
+    field.current?.focus();
   }
   function stop() {
     request.current?.abort();
     request.current = undefined;
     setPending(false);
     setOpening(false);
+    setFollowing(false);
     const stopped = turn.current;
     turn.current = undefined;
     void recover(stopped);
@@ -935,6 +979,7 @@ export function ProjectAssistant({
     request.current = controller;
     setPending(false);
     setOpening(false);
+    setFollowing(false);
     restore(true);
     setError("");
     try {
@@ -971,7 +1016,7 @@ export function ProjectAssistant({
       }
       setPlan(undefined);
       setOffers([]);
-      if (newChat) awaited.current = undefined;
+      if (newChat) setAwaits(false);
       clear();
       if (newChat) {
         setThread(undefined);
@@ -1001,21 +1046,11 @@ export function ProjectAssistant({
   }
   function save(current: AssistantPlan) {
     setReviewing(true);
-    const settings = approvalOf(current).flatMap(({ change }) =>
-      change.kind === "project" && change.operation.type === "runsIn"
-        ? [change.operation.settings ?? {}]
-        : [],
-    )[0];
-    const follows: Awaited | undefined = settings
-      ? { what: "test", since: tried?.id, settings }
-      : has("outside", current)
-        ? { what: "outside", since: lastHelp?.id }
-        : undefined;
     apply(
       current,
       (status) => {
         if (!mounted.current) return;
-        if (follows) awaited.current = follows;
+        if (setsRuntime(current) || has("outside", current)) setAwaits(true);
         applied();
         setReviewing(false);
         setOffers([]);
@@ -1101,7 +1136,7 @@ export function ProjectAssistant({
         ) : (
           <button
             disabled={reviewing || unknown}
-            onClick={() => void send(NEXT.failed)}
+            onClick={() => void send(FAILED)}
           >
             Let Assistant solve it
           </button>

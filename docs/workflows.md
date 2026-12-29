@@ -70,6 +70,8 @@ A folder that comes from GitHub becomes a normal GitHub project if GitHub is con
 
 A chat message never saves anything. What starts, stops or removes something has a button of its own, such as **Start task**, **Cancel run** or **Remove agent**.
 
+Assistant works on the server. You can reload or close the page meanwhile, and find the answer, or what it does now, when you come back. **Stop** ends it.
+
 The same line is on every other page. On the page of a run, **Discuss this run** lets you ask why it failed or took long. Assistant can read what the agent did there and repeat a command on the same commit.
 
 Good to know:

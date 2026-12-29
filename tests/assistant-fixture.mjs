@@ -49,8 +49,8 @@ export async function assistantServer(t, github, fallback, env = {}, early) {
     requests.push(payload);
     const message = payload.messages[0].content;
     const response = responses.get(message) ?? (await fallback?.(payload));
-    if (response === 503) return res.writeHead(503).end();
     const data = typeof response === "function" ? await response() : response;
+    if (data === 503) return res.writeHead(503).end();
     const text =
       typeof data === "string"
         ? data
