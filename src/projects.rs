@@ -11,6 +11,7 @@ use serde_json::{Value, json};
 use std::collections::HashSet;
 
 pub mod delete;
+pub mod source;
 
 #[derive(Deserialize)]
 pub struct Project {
@@ -22,6 +23,11 @@ pub struct Project {
 }
 
 pub use crate::computers::valid_repo;
+/// How a project is named in addresses and tables: by its repository on
+/// GitHub, or by a key of its own.
+pub(crate) fn valid_project(repo: &str) -> bool {
+    valid_repo(repo) || crate::computers::source::valid_key(repo)
+}
 
 impl Store {
     fn save_project(&self, p: &Project) -> rusqlite::Result<bool> {
@@ -112,6 +118,34 @@ pub async fn leave(
     Ok(StatusCode::NO_CONTENT)
 }
 
+fn name(text: &str) -> crate::changes::Result<&str> {
+    let name = text.trim();
+    if name.is_empty() || name.chars().count() > 80 || name.chars().any(char::is_control) {
+        return Err(Problem::invalid(
+            "Enter a project name of up to 80 characters.",
+        ));
+    }
+    Ok(name)
+}
+fn create(tx: &rusqlite::Transaction<'_>, repo: &str, name: &str) -> crate::changes::Result<()> {
+    let project = Project {
+        repo: repo.into(),
+        excluded: Vec::new(),
+        revision: 0,
+    };
+    if !Store::save_project_in(tx, &project)? {
+        return Err(Problem::conflict(
+            "This repository already has a project. Choose it at the top of the menu.",
+        ));
+    }
+    tx.execute(
+        "INSERT INTO project_names(repo,name) VALUES(?,?)",
+        params![repo, name],
+    )?;
+    tx.execute("INSERT INTO introductions(repo) VALUES(?)", [repo])?;
+    Ok(())
+}
+
 /// A new project from the setup wizard.
 #[derive(Deserialize)]
 #[serde(deny_unknown_fields)]
@@ -137,21 +171,7 @@ impl Store {
         if known.as_deref() == Some(input.name.trim()) {
             return Ok(());
         }
-        let project = Project {
-            repo: input.repo.clone(),
-            excluded: Vec::new(),
-            revision: 0,
-        };
-        if !Self::save_project_in(&tx, &project)? {
-            return Err(Problem::conflict(
-                "This repository already has a project. Choose it at the top of the menu.",
-            ));
-        }
-        tx.execute(
-            "INSERT INTO project_names(repo,name) VALUES(?,?)",
-            params![input.repo, input.name.trim()],
-        )?;
-        tx.execute("INSERT INTO introductions(repo) VALUES(?)", [&input.repo])?;
+        create(&tx, &input.repo, input.name.trim())?;
         tx.commit()?;
         Ok(())
     }
@@ -161,12 +181,7 @@ pub async fn setup(
     Extension(actor): Extension<crate::Access>,
     Json(input): Json<Setup>,
 ) -> crate::changes::Result<StatusCode> {
-    let name = input.name.trim();
-    if name.is_empty() || name.chars().count() > 80 || name.chars().any(char::is_control) {
-        return Err(Problem::invalid(
-            "Enter a project name of up to 80 characters.",
-        ));
-    }
+    name(&input.name)?;
     if !valid_repo(&input.repo) {
         return Err(Problem::invalid("Choose a GitHub repository."));
     }
@@ -261,7 +276,8 @@ pub async fn repositories() -> crate::changes::Result<Json<Value>> {
 
 impl Project {
     pub(crate) fn valid(&self) -> bool {
-        valid_repo(&self.repo)
+        valid_project(&self.repo)
+            && (self.revision > 0 || valid_repo(&self.repo))
             && (0..i64::MAX).contains(&self.revision)
             && self.excluded.len() <= 500
             && self.excluded.iter().all(|name| {

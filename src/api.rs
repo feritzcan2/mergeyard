@@ -103,7 +103,7 @@ pub async fn run(
     if id <= 0
         || q.repo
             .as_deref()
-            .is_some_and(|s| !crate::projects::valid_repo(s))
+            .is_some_and(|s| !crate::projects::valid_project(s))
     {
         return Err(StatusCode::NOT_FOUND);
     }

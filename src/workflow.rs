@@ -641,6 +641,7 @@ pub(crate) fn save_in(
         *flow = flow.clone().with_requests();
     }
     flow.validate()?;
+    crate::projects::source::fits(tx, repo, flow)?;
     outputs::check_names(&flow.steps)?;
     let starts = starts_automation(tx, repo, version)?;
     let n = tx.execute(

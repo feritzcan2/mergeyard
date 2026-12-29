@@ -539,6 +539,12 @@ impl Turn<'_> {
         let mut tools = Tools::open(schema);
         let mut system = INSTRUCTIONS.trim_end().to_owned()
             + &integrations::instructions(&on, draft.or(saved.as_ref()));
+        if scope.repo != WORKSPACE
+            && crate::projects::source::known(&self.app.db.0.lock().unwrap(), &scope.repo)?
+        {
+            system.push_str("\n\n");
+            system.push_str(crate::projects::source::GUIDE.trim_end());
+        }
         if rehearsal.introducing {
             system.push_str("\n\n");
             system.push_str(INTRODUCTION.trim_end());
@@ -638,7 +644,9 @@ impl Turn<'_> {
                 }
                 "propose" => {
                     let actions = call.input["actions"].clone();
-                    let wrong = crate::workflow::requests::wrong_start(&scope.repo, &actions).await;
+                    let wrong =
+                        crate::workflow::requests::wrong_start(&self.app.db, &scope.repo, &actions)
+                            .await;
                     match (answer(String::new(), &actions), wrong) {
                         (Err(reason), _) | (Ok(_), Some(reason)) => Ok(Err(reason)),
                         (Ok(_), _) if partial_workflow && replaces(&actions) => {

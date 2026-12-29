@@ -273,7 +273,7 @@ pub async fn check(State(app): State<App>, Json(input): Json<Check>) -> Result<S
     Ok(StatusCode::NO_CONTENT)
 }
 fn known(db: &rusqlite::Connection) -> rusqlite::Result<Vec<String>> {
-    db.prepare("SELECT repo FROM projects ORDER BY repo")?
+    db.prepare("SELECT repo FROM projects WHERE repo NOT IN(SELECT repo FROM project_sources) ORDER BY repo")?
         .query_map([], |r| r.get(0))?
         .collect()
 }

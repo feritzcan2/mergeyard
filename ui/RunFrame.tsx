@@ -23,7 +23,8 @@ export function Started({ created }: { created: number }) {
   );
 }
 
-/** A link to a page of the repository on GitHub. */
+/** A link to a page of the repository on GitHub. Other projects have a key
+ *  without an owner, and nothing to link to. */
 export function OnGitHub({
   repo,
   to,
@@ -33,6 +34,7 @@ export function OnGitHub({
   to: string;
   children: ReactNode;
 }) {
+  if (!repo.includes("/")) return children;
   return (
     <a
       href={"https://github.com/" + repo + to}

@@ -28,6 +28,7 @@ impl Route {
                     Err(Problem::invalid("Choose a project."))
                 }
             }
+            (Some(key), None) if crate::computers::source::valid_key(&key) => Ok(key),
             _ => Err(Problem::invalid("Choose a project.")),
         }
     }

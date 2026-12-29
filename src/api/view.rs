@@ -362,7 +362,8 @@ const ADMIN: &[(&str, &str)] = &[
     ),
 ];
 
-const PROJECTS: &str = "SELECT repo,enabled,seeded,error,
+const PROJECTS: &str = "SELECT repo,enabled,seeded OR EXISTS(SELECT 1 FROM project_sources s WHERE s.repo=projects.repo) AS seeded,error,
+    (SELECT json_object('url',url,'username',username,'lend',json(iif(lend,'true','false'))) FROM project_sources s WHERE s.repo=projects.repo AND ?1 IS NULL) AS source,
     EXISTS(SELECT 1 FROM always_accept a WHERE a.repo=projects.repo) AS alwaysAccept,
     (SELECT json_group_array(a.step) FROM always_approve a WHERE a.repo=projects.repo AND EXISTS(
         SELECT 1 FROM workflows w JOIN json_each(w.body,'$.steps') s WHERE w.repo=a.repo

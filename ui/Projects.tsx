@@ -5,6 +5,7 @@ import { computerOf, isOnline, waysOf } from "./Computers";
 import { Field, Settings } from "./Field";
 import { ProjectAccount, texts, useProjectChecks } from "./ProjectAccount";
 import { waitsFor } from "./attention";
+import { addressOf, SourceSettings } from "./GitSource";
 import { Feeds, feedsNeeding } from "./Feeds";
 import {
   choiceOf,
@@ -29,7 +30,7 @@ function watching(p: Project) {
   if (startsWithWorkflow(p)) return "Starts with the first workflow";
   if (!p.enabled) return "Manual tests only";
   if (!p.seeded) return "Recording existing pull requests…";
-  return "Runs on new commits";
+  return p.source ? "Automation is on" : "Runs on new commits";
 }
 
 /** The approval steps that go on without asking anyone. */
@@ -93,6 +94,7 @@ export function glance(snapshot: Snapshot, p: Project) {
   return {
     repo: p.repo,
     name: p.name,
+    address: addressOf(p),
     waiting: waits(snapshot, p.repo) + feedsNeeding(p),
     error: p.error,
     manual: !p.enabled && !startsWithWorkflow(p),
@@ -252,10 +254,10 @@ function DeleteProject({
     <Settings title="Delete project">
       <div className="autoReview" role="group" aria-label="Confirm deletion">
         <p>
-          Delete {p.name ? `${p.name} (${p.repo})` : p.repo}? Its work stops.
-          Its workflow, settings, runs, Slack requests and channel links are
-          deleted, and people who were invited to it lose access. This cannot be
-          undone.
+          Delete {p.name ? `${p.name} (${addressOf(p)})` : p.repo}? Its work
+          stops. Its workflow, settings, runs, Slack requests and channel links
+          are deleted, and people who were invited to it lose access. This
+          cannot be undone.
         </p>
         <p>
           The repository, its pull requests and the messages in Slack stay as
@@ -385,7 +387,7 @@ export function ProjectDetail({
   const [started, saveStart] = useSaving(send);
   const [account, saveAccount] = useSaving(send);
   const github = snapshot.githubAccess?.projects[p.repo];
-  useProjectChecks(snapshot, [p.repo]);
+  useProjectChecks(snapshot, p.source ? [] : [p.repo]);
   const automation = (
     <Automation
       key={[p.repo, p.workflow, p.enabled].join(":")}
@@ -430,25 +432,34 @@ export function ProjectDetail({
           </div>
         </div>
       ))}
-      <SkippedAuthors project={p} busy={busy} send={send} />
+      {!p.source && <SkippedAuthors project={p} busy={busy} send={send} />}
     </Automation>
   );
   const general = (
     <>
-      <Settings title="GitHub">
-        <div className="field">
-          <span>Works as</span>
-          <div>
-            <ProjectAccount
-              repo={p.repo}
-              snapshot={snapshot}
-              busy={busy}
-              send={saveAccount}
-            />
-            <SaveState saved={account} />
+      {p.source ? (
+        <SourceSettings
+          repo={p.repo}
+          source={p.source}
+          busy={busy}
+          send={send}
+        />
+      ) : (
+        <Settings title="GitHub">
+          <div className="field">
+            <span>Works as</span>
+            <div>
+              <ProjectAccount
+                repo={p.repo}
+                snapshot={snapshot}
+                busy={busy}
+                send={saveAccount}
+              />
+              <SaveState saved={account} />
+            </div>
           </div>
-        </div>
-      </Settings>
+        </Settings>
+      )}
       <DeleteProject project={p} busy={busy} send={send} />
     </>
   );
@@ -456,7 +467,7 @@ export function ProjectDetail({
     <div className="projectSettings">
       <div className="projectBar">
         <h3>{p.name || p.repo}</h3>
-        {p.name && <span>{p.repo}</span>}
+        {p.name && <span>{addressOf(p)}</span>}
         <span className={p.error ? "bad" : undefined}>
           {p.error || watching(p)}
         </span>

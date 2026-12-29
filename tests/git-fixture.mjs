@@ -62,3 +62,26 @@ export function gitHttp(repo, pushes = []) {
     return true;
   };
 }
+
+/** The same at another address, for one person with a password. Answers false
+ * for everything else. `asked` gets each "name:password". */
+export function privateGit(repo, path, right, asked = []) {
+  const backend = gitHttp(repo);
+  const permissions = { contents: "write" };
+  const tokens = new Map([["right", { permissions }]]);
+  return (req, res) => {
+    if (!req.url.startsWith(path + "/")) return false;
+    const given = Buffer.from(
+      (req.headers.authorization ?? "").replace("Basic ", ""),
+      "base64",
+    ).toString();
+    asked.push(given);
+    const token = given === right ? "right" : "wrong";
+    const authorization =
+      "Basic " + Buffer.from("x:" + token).toString("base64");
+    const headers = { ...req.headers, authorization };
+    Object.defineProperty(req, "headers", { value: headers });
+    req.url = "/org/repo.git" + req.url.slice(path.length);
+    return backend(req, res, { tokens });
+  };
+}

@@ -404,7 +404,7 @@ pub async fn work(store: Store) {
             .0
             .lock()
             .unwrap()
-            .prepare_cached("SELECT repo FROM projects WHERE EXISTS(SELECT 1 FROM computers WHERE pending=0 AND revoked IS NULL)")
+            .prepare_cached("SELECT repo FROM projects WHERE EXISTS(SELECT 1 FROM computers WHERE pending=0 AND revoked IS NULL) AND repo NOT IN(SELECT repo FROM project_sources)")
             .and_then(|mut all| {
                 all.query_map([], |r| r.get(0))?
                     .collect::<rusqlite::Result<Vec<String>>>()

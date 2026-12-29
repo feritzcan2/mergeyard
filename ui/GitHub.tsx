@@ -144,7 +144,7 @@ export function GitHub(props: Props) {
             ...githubService(
               connections,
               snapshot.connectionChecks ?? {},
-              snapshot.projects,
+              snapshot.projects.filter((p) => !p.source),
               app,
             ),
             use: "Agents commit, push and review as the account you connect. You can add more later.",
@@ -180,7 +180,8 @@ function Identities({
   const [checking, setChecking] = useState(false);
   const [error, setError] = useState("");
   const [moved, setMoved] = useState<string[]>([]);
-  const { githubAccounts: accounts, githubAccess: access, projects } = snapshot;
+  const { githubAccounts: accounts, githubAccess: access } = snapshot;
+  const projects = snapshot.projects.filter((p) => !p.source);
   const app = snapshot.githubApp ?? null;
   const connections = snapshot.connections ?? [];
   const checks = snapshot.connectionChecks ?? {};

@@ -275,7 +275,8 @@ pub async fn deliver(
             )
         })
         .map_err(|_| STORAGE)?;
-    if !trial && !Integration::Slack.on() {
+    // Sending needs only this token. The other one brings events.
+    if !trial && setting("MERGEYARD_SLACK_BOT_TOKEN").is_none() {
         return Err(crate::integrations::wait(db, job, Integration::Slack));
     }
     if let Some(request) = job.request()

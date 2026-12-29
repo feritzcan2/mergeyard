@@ -320,7 +320,7 @@ test("Updates · sparse collections include deletion, device invitation, setting
   );
   sql(
     "insert into contacts(account,login,team,member) values(1,'test','t','user');" +
-      "insert into requests(id,repo,team,channel,thread) values(1,'org/a','t','c','th');" +
+      "insert into requests(id,repo,source,team,channel,thread) values(1,'org/a','slack','t','c','th');" +
       "insert into request_messages(request,body) values(1,'note')",
   );
   assert.equal(

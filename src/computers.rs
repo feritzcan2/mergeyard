@@ -20,6 +20,7 @@ mod look;
 mod place;
 mod server;
 pub mod sign_in;
+pub mod source;
 #[cfg_attr(unix, path = "computers/system/unix.rs")]
 #[cfg_attr(windows, path = "computers/system/windows.rs")]
 pub(crate) mod system;
@@ -68,6 +69,16 @@ pub struct Reply {
     /// program leaves them out. It only has the usual one.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub ways: Option<Vec<ways::Way>>,
+    /// Whether it can get code from any address, in the answer to `Check`. An
+    /// earlier program would look for the project on GitHub.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub sources: bool,
+    /// The answer to `Refs`.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub refs: Option<Box<source::Refs>>,
+    /// The answer to `Folder`.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub folder: Option<Box<source::Folder>>,
 }
 /// How and where a computer runs its jobs, in its own words. The server only
 /// keeps and shows them.
@@ -111,6 +122,10 @@ pub enum Op {
         /// Without it Git uses the sign-in of the computer's user.
         #[serde(default, skip_serializing_if = "Option::is_none")]
         pass: Option<Box<Pass>>,
+        /// Where the code comes from, if the project is not one on GitHub.
+        /// `repo` then only names it in folders.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        source: Option<Box<source::Source>>,
         /// The way that the project chose. Without it the computer uses its
         /// first one.
         #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -123,11 +138,19 @@ pub enum Op {
     Try {
         key: String,
         repo: String,
+        /// The address that its owner has to allow, instead of `repo`.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        address: Option<String>,
         #[serde(default, skip_serializing_if = "Option::is_none")]
         choice: Option<ways::Choice>,
         #[serde(default, skip_serializing_if = "ways::Values::is_empty")]
         values: ways::Values,
     },
+    /// The branches of a repository. It needs no job.
+    Refs { source: Box<source::Source> },
+    /// What is in a folder of this computer, so that a person can choose a
+    /// repository that is already there.
+    Folder { path: String },
     /// Keeps a text as a file for the agent, outside the source. The reply is
     /// the folder of these files.
     Give {
@@ -187,7 +210,7 @@ impl Op {
     /// The job or the sign-in that it belongs to.
     fn key(&self) -> &str {
         match self {
-            Self::Check => "",
+            Self::Check | Self::Refs { .. } | Self::Folder { .. } => "",
             Self::Open { key, .. }
             | Self::Try { key, .. }
             | Self::Give { key, .. }
@@ -208,7 +231,7 @@ impl Op {
 #[derive(Debug, Deserialize, Serialize)]
 #[serde(rename_all = "camelCase")]
 enum Order {
-    Start { call: u64, op: Op },
+    Start { call: u64, op: Box<Op> },
     Stop { call: u64 },
 }
 /// Computer to server.

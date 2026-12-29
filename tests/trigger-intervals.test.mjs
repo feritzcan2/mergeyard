@@ -31,8 +31,8 @@ const message = (recipient = person, extra = {}) => ({
   recipient,
   ...extra,
 });
-async function setup(t) {
-  const f = await workspace(t);
+async function setup(t, saved) {
+  const f = await workspace(t, {}, saved);
   f.mock.files = { "export.js": "old" };
   const state = {
     directory: "normal",
@@ -195,7 +195,8 @@ for (const recipient of [person, channel])
   });
 
 test("a message waits while Slack is disconnected and goes out once after that", async (t) => {
-  const f = await setup(t);
+  const token = { key: "MERGEYARD_SLACK_BOT_TOKEN" };
+  const f = await setup(t, { ...token, value: "xoxb-good" });
   await f.save([interval], [message()]);
   await f.automatic();
   f.start();
@@ -203,7 +204,6 @@ test("a message waits while Slack is disconnected and goes out once after that",
   await f.finish();
   assert.equal(f.mock.posted.length, 1);
 
-  const token = { key: "MERGEYARD_SLACK_BOT_TOKEN" };
   await f.call("connections", { ...token, value: null });
   await f.now();
   const waiting = (await f.until((s) => s.runs[0]?.state === "Waiting"))

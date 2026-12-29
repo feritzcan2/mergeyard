@@ -2,7 +2,7 @@
 //! its own words, and the page shows them as they are. The server keeps what a
 //! person chose and sends it along with each job. It does not know what a way
 //! means.
-use super::{Op, agents, call_with, connection};
+use super::{Op, agents, call_with, connection, source::Source};
 use crate::{
     App,
     access::digest,
@@ -38,8 +38,25 @@ pub use super::description::*;
 pub struct Setup {
     pub choice: Option<Choice>,
     pub values: Values,
+    /// Where the code is, if not on GitHub.
+    pub source: Option<Source>,
 }
 impl Setup {
+    /// What must not show up in anything that a job says.
+    pub fn secrets(&self) -> Vec<String> {
+        let mut all = self.values.shown();
+        let login = self.source.as_ref().and_then(|s| s.login.as_ref());
+        all.extend(login.map(|login| login.secret.clone()));
+        all
+    }
+    /// For one job. Only one that may publish gets a sign-in that is lent.
+    pub(crate) fn lending(&self, publishes: bool) -> Self {
+        let mut setup = self.clone();
+        if let Some(source) = &mut setup.source {
+            source.lend &= publishes;
+        }
+        setup
+    }
     /// The same way without what this project set. None if it set nothing.
     pub fn plain(&self) -> Option<Self> {
         let set = self.choice.as_ref().is_some_and(|c| !c.settings.is_empty());
@@ -48,18 +65,25 @@ impl Setup {
                 way: choice.way.clone(),
                 ..Choice::default()
             }),
+            source: self.source.clone(),
             ..Self::default()
         })
     }
     /// Nothing that only a current program understands.
     pub fn usual(&self) -> bool {
-        self.choice.is_none() && self.values.is_empty()
+        self.choice.is_none() && self.values.is_empty() && self.source.is_none()
     }
     pub fn way(&self) -> Option<&str> {
         self.choice.as_ref().map(|choice| choice.way.as_str())
     }
     /// A value that is lost is empty, and nobody can save an empty one.
     pub fn check(&self) -> std::result::Result<(), String> {
+        let login = self.source.as_ref().and_then(|s| s.login.as_ref());
+        if login.is_some_and(|login| login.secret.is_empty()) {
+            return Err(
+                "The saved sign-in of the repository cannot be read. Enter it again in the project's Settings.".into(),
+            );
+        }
         match self.values.0.iter().find(|(_, value)| value.is_empty()) {
             None => Ok(()),
             Some((name, _)) => Err(format!(
@@ -115,6 +139,7 @@ pub(crate) fn setup(db: &Connection, repo: &str) -> rusqlite::Result<Setup> {
     Ok(Setup {
         choice: chosen(db, repo)?,
         values,
+        source: crate::projects::source::of(db, repo)?,
     })
 }
 /// The secret file goes with its project.
@@ -579,7 +604,7 @@ pub async fn clear(State(app): State<App>, Json(input): Json<Clear>) -> Result<J
     };
     let time = std::time::Duration::from_secs(120);
     let mut quiet = |_: &str| Ok(());
-    let own = Values::default();
+    let own = Setup::default();
     let work = call_with(&computer, connection, &own, op, &mut quiet);
     let reply = tokio::time::timeout(time, work)
         .await
@@ -605,7 +630,7 @@ pub async fn steps(
     .map_err(|_| StatusCode::INTERNAL_SERVER_ERROR)
 }
 /// The computer that runs the jobs of a project, if there is one.
-fn computer(db: &Connection, repo: &str) -> rusqlite::Result<Option<String>> {
+pub(crate) fn computer(db: &Connection, repo: &str) -> rusqlite::Result<Option<String>> {
     db.query_row(
         "SELECT id FROM computers WHERE pending=0 AND revoked IS NULL
          AND id=coalesce((SELECT computer FROM project_computers WHERE repo=?),
@@ -677,7 +702,8 @@ fn begin_then(
         let op = Op::Try {
             key: key.clone(),
             repo: name.clone(),
-            choice: setup.choice,
+            address: setup.source.as_ref().map(|source| source.url.clone()),
+            choice: setup.choice.clone(),
             values: setup.values.clone(),
         };
         let mut opening = Opening::new(&store, Record::Way(&name));
@@ -696,7 +722,7 @@ fn begin_then(
             }
             Ok(())
         };
-        let reply = call_with(&computer, connection, &setup.values, op, &mut line).await;
+        let reply = call_with(&computer, connection, &setup, op, &mut line).await;
         let mut tests = TESTS.lock().unwrap();
         if tests.get(&name).is_none_or(|(id, _)| *id != key) {
             return;

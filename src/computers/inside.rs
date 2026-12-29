@@ -144,7 +144,7 @@ pub async fn run() -> io::Result<()> {
                         up.send(Up::Event(Event::Line { call, text }))
                             .map_err(|_| super::LOST.to_owned())
                     };
-                    let done = AssertUnwindSafe(local::run(here, op, &mut line))
+                    let done = AssertUnwindSafe(local::run(here, *op, &mut line))
                         .catch_unwind()
                         .await
                         .unwrap_or_else(|_| {

@@ -2,10 +2,10 @@
 //! A coding step publishes its own work, and a review step its own review.
 use super::{Outcome, Source, Task, github_client, repair, revision};
 use crate::{
-    computers::Reply,
+    computers::{Op, Reply},
     github::{Access, Pull},
     published::{self, Duty, Found},
-    store::{Job, Store},
+    store::Store,
     workflow::{
         Step, StepKind,
         inputs::{Evidence, Files},
@@ -381,15 +381,44 @@ fn duty(
     Ok(duty)
 }
 
+/// The files of a change. Only the job has the code.
+async fn changed(task: &Task, base: &str, tip: &str) -> Result<Vec<String>, String> {
+    let mut files = Vec::new();
+    let op = Op::Shell {
+        key: task.key.clone(),
+        script: format!("git -c core.quotePath=false diff --name-only {base} {tip} 2>/dev/null"),
+        seconds: 60,
+    };
+    let done = task
+        .call(op, &mut |line| {
+            files.push(line.to_owned());
+            Ok(())
+        })
+        .await?;
+    // Somebody else can have pushed there. The commit counts all the same.
+    Ok(if done.code == 0 { files } else { Vec::new() })
+}
+
 /// Checks on GitHub what a coding step published. What is missing is for the
 /// agent, which can still make up for it.
 async fn delivered(
     db: &Store,
     client: &reqwest::Client,
-    job: &Job,
+    task: &Task,
     duty: &Duty,
 ) -> Result<(Found, Option<String>), String> {
-    let found = published::look(db, client, job.id).await.map_err(|e| e.1)?;
+    let job = &task.job;
+    let mut found = published::look(db, client, job.id).await.map_err(|e| e.1)?;
+    if let Duty::Deliver { branch, .. } = duty {
+        let Some((base, tip)) = published::range(db, job.id, &found) else {
+            let missing = format!(
+                "There is no new commit of yours on the branch {branch}. If your work changed something, commit it and push it there. If the Git server refuses that, say so: the project can lend its agents a sign-in that may push, in its Settings."
+            );
+            return Ok((found, Some(missing)));
+        };
+        found.changed(changed(task, &base, &tip).await?);
+        return Ok((found, None));
+    }
     if found.newer {
         // The newer commit has its own workflow. This also ends the run.
         revision(db, job).await?;
@@ -494,18 +523,18 @@ pub(super) async fn work(
         let used = format!("Commands: {}. Model tokens: {}.", talk.commands, talk.used);
         if duty == Duty::Nothing {
             let report = format!(
-                "{summary}\n\nThis was a dry run without write access to GitHub. Nothing was published. {used}"
+                "{summary}\n\nThis was a dry run without write access. Nothing was published. {used}"
             );
             return Ok((report, false).into());
         }
-        db.progress(id, "Checking the pushed commit on GitHub")?;
-        let (found, missing) = delivered(db, &client, &task.job, &duty).await?;
+        db.progress(id, "Checking the pushed commit")?;
+        let (found, missing) = delivered(db, &client, task, &duty).await?;
         if let Some(missing) = &missing
             && attempt < DELIVERIES
         {
             attempt += 1;
             prompt = format!(
-                "The application looked at GitHub. {missing} Follow the part about publishing in your instructions. If nothing had to change, do nothing more. Then finish with a complete summary."
+                "The application looked at the repository. {missing} Follow the part about publishing in your instructions. If nothing had to change, do nothing more. Then finish with a complete summary."
             );
             continue;
         }
@@ -521,6 +550,7 @@ pub(super) async fn work(
                 published::arrived(&client, &task.job, tip).await;
                 (branch, String::new())
             }
+            (Duty::Deliver { branch, .. }, _) => (branch, String::new()),
             (Duty::Open { branch, .. }, Some(pull)) => (branch, format!(" Pull request #{pull}.")),
             _ => return Err(Store::STATUS_ERROR.into()),
         };

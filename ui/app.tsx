@@ -17,6 +17,7 @@ import "./alone.css";
 import { RequestPage } from "./RequestPage";
 import { triedOf } from "./RunsIn";
 import { RunPage } from "./RunPage";
+import { OnlyGit } from "./GitSource";
 import { SetupWizard } from "./SetupWizard";
 import {
   computerOf,
@@ -255,6 +256,8 @@ export type Snapshot = Intake & {
     feeds?: string;
     /** The repository's default branch, once GitHub named it. */
     branch?: string | null;
+    /** Missing for a repository on GitHub. */
+    source?: import("./GitSource").Source | null;
   }[];
   problems: Problem[];
 };
@@ -795,6 +798,10 @@ function Workspace({
       </section>
     );
   const { runs, projects, problems } = snapshot;
+  // Those whose pull requests an agent can look at.
+  const reviewed = projects.filter((p) =>
+    filter ? p.repo === filter && !p.source : !p.source,
+  );
   const admin = snapshot.me.role === "admin";
   function showFlow(project: string, replace = false) {
     if (late.current) return;
@@ -1316,12 +1323,12 @@ function Workspace({
             }
             title={settingUp ? "Project setup" : titles[page]}
           >
-            {page === 0 && admin && projects.length > 0 && !settingUp && (
+            {page === 0 && admin && reviewed.length > 0 && !settingUp && (
               <>
                 <button
                   title="Ask a question about a pull request. Nothing is published."
                   onClick={() => {
-                    start(filter || projects[0].repo);
+                    start(filter || reviewed[0].repo);
                     setTask({});
                   }}
                 >
@@ -1375,7 +1382,7 @@ function Workspace({
                   icon={<Icon n={0} />}
                   title={filter ? "No runs for " + filter : "No runs yet"}
                 >
-                  {admin
+                  {admin && reviewed.length > 0
                     ? "Test a review of a pull request. Nothing is posted to GitHub."
                     : "Runs will appear here when the team starts work."}
                 </Empty>
@@ -1610,16 +1617,18 @@ function Workspace({
             </article>
             <article>
               <div>
-                {projects.map((p) => (
-                  <p key={p.repo}>
-                    {p.repo} · Last GitHub sync{" "}
-                    {snapshot.server!.sync[p.repo]
-                      ? new Date(
-                          snapshot.server!.sync[p.repo] * 1000,
-                        ).toLocaleString()
-                      : "not recorded"}
-                  </p>
-                ))}
+                {projects
+                  .filter((p) => !p.source)
+                  .map((p) => (
+                    <p key={p.repo}>
+                      {p.repo} · Last GitHub sync{" "}
+                      {snapshot.server!.sync[p.repo]
+                        ? new Date(
+                            snapshot.server!.sync[p.repo] * 1000,
+                          ).toLocaleString()
+                        : "not recorded"}
+                    </p>
+                  ))}
                 <h3>Connections</h3>
                 <p>Slack · {snapshot.slack?.[0]?.state || "Not connected"}</p>
                 <small>
@@ -1718,34 +1727,47 @@ function Workspace({
                   </div>
                 )}
                 {(!workflowProject || !compare) && (
-                  <WorkflowDraft
-                    flow={draft.flow}
-                    triggerInfo={workflowItem(proposal)?.impact.triggerInfo}
-                    version={draft.version}
-                    changes={workflowItem(proposal)?.impact.projects[0]?.steps}
-                    saved={workflowProject?.graph}
-                    repo={proposal?.target ?? assistantRepo}
-                    place={runsOn(snapshot, proposal?.target ?? assistantRepo)}
-                    sign={signOf(snapshot, proposal?.target ?? assistantRepo)}
-                    branch={
-                      snapshot.projects.find(
+                  <OnlyGit
+                    value={
+                      !!projects.find(
                         (p) => p.repo === (proposal?.target ?? assistantRepo),
-                      )?.branch
+                      )?.source
                     }
-                    finder={finderOf(snapshot.helpers, snapshot.agents)?.name}
-                    picked={(step, trigger) =>
-                      pickStep(draft.version, step, trigger)
-                    }
-                    discuss={(step, name, trigger) =>
-                      setFocus({
-                        repo: assistantRepo,
-                        step,
-                        name,
-                        version: draft.version,
-                        trigger,
-                      })
-                    }
-                  />
+                  >
+                    <WorkflowDraft
+                      flow={draft.flow}
+                      triggerInfo={workflowItem(proposal)?.impact.triggerInfo}
+                      version={draft.version}
+                      changes={
+                        workflowItem(proposal)?.impact.projects[0]?.steps
+                      }
+                      saved={workflowProject?.graph}
+                      repo={proposal?.target ?? assistantRepo}
+                      place={runsOn(
+                        snapshot,
+                        proposal?.target ?? assistantRepo,
+                      )}
+                      sign={signOf(snapshot, proposal?.target ?? assistantRepo)}
+                      branch={
+                        snapshot.projects.find(
+                          (p) => p.repo === (proposal?.target ?? assistantRepo),
+                        )?.branch
+                      }
+                      finder={finderOf(snapshot.helpers, snapshot.agents)?.name}
+                      picked={(step, trigger) =>
+                        pickStep(draft.version, step, trigger)
+                      }
+                      discuss={(step, name, trigger) =>
+                        setFocus({
+                          repo: assistantRepo,
+                          step,
+                          name,
+                          version: draft.version,
+                          trigger,
+                        })
+                      }
+                    />
+                  </OnlyGit>
                 )}
               </>
             )}
@@ -2126,9 +2148,11 @@ function Workspace({
                     disabled={!!task.step}
                     onChange={(e) => chooseRepo(e.target.value)}
                   >
-                    {projects.map((p) => (
-                      <option key={p.repo}>{p.repo}</option>
-                    ))}
+                    {projects
+                      .filter((p) => !p.source || p.repo === repo)
+                      .map((p) => (
+                        <option key={p.repo}>{p.repo}</option>
+                      ))}
                   </select>
                 </label>
               </>
@@ -2160,9 +2184,11 @@ function Workspace({
                   onChange={(e) => chooseRepo(e.target.value)}
                 >
                   <option value="">Choose a project</option>
-                  {projects.map((p) => (
-                    <option key={p.repo}>{p.repo}</option>
-                  ))}
+                  {projects
+                    .filter((p) => !p.source)
+                    .map((p) => (
+                      <option key={p.repo}>{p.repo}</option>
+                    ))}
                 </select>
               </label>
             )}

@@ -250,7 +250,7 @@ impl Desk {
         branch: Option<String>,
         (db, of): (&Store, Record<'_>),
     ) -> Result<Folder, String> {
-        let (pass, grant) = if repo.is_empty() {
+        let (pass, grant) = if repo.is_empty() || setup.source.is_some() {
             (None, None)
         } else {
             computers::access::grant(repo, crate::github::Access::Read)
@@ -263,7 +263,7 @@ impl Desk {
             job: computers::Job::new(
                 &self.computer,
                 format!("chat-{}", &uuid::Uuid::new_v4().simple().to_string()[..12]),
-                setup.clone(),
+                setup.lending(false),
             )
             .await?,
         };
@@ -329,7 +329,7 @@ impl Desk {
             // The first sign of work, long before the agent reports any.
             let title = format!("Get the latest code on {}", self.name);
             let row = db.log_start(of, "tool", &title)?;
-            let opened = match crate::workflow::requests::commit(question.repo, None).await {
+            let opened = match crate::workflow::requests::commit(db, question.repo, None).await {
                 Ok((branch, commit)) => {
                     let at = format!("{branch} at {commit}");
                     match self.again(&stands(&at)).await {

@@ -145,7 +145,7 @@ pub(super) async fn apply(
 ) {
     let file = job.join(FILE);
     let Some(kept) = Kept::read(&file) else {
-        return;
+        return super::source::apply(command, job, values);
     };
     let Ok(helper) = helper() else { return };
     let Kept { repo, pass, .. } = kept.renew(&file).await;
@@ -177,6 +177,24 @@ pub(super) async fn apply(
             settings.push((name.into(), "false".into()));
         }
     }
+    configure(command, values, &settings);
+    let mut paths = vec![job.join("bin")];
+    paths.extend(env::split_paths(path));
+    if let Ok(paths) = env::join_paths(paths) {
+        command.env("PATH", paths);
+    }
+    command
+        .env("GH_TOKEN", &pass.token)
+        .env("GITHUB_TOKEN", &pass.token)
+        .env("MERGEYARD_GITHUB", &file)
+        .env("CLAUDE_ENV_FILE", job.join("github.sh"));
+}
+/// Git settings for one program, after those of the job's own values.
+pub(super) fn configure(
+    command: &mut Command,
+    values: &[(String, String)],
+    settings: &[(String, String)],
+) {
     let first = values
         .iter()
         .find(|(key, _)| super::system::matches_key(key, "GIT_CONFIG_COUNT"))
@@ -187,17 +205,7 @@ pub(super) async fn apply(
             .env(format!("GIT_CONFIG_KEY_{}", first + n), key)
             .env(format!("GIT_CONFIG_VALUE_{}", first + n), value);
     }
-    let mut paths = vec![job.join("bin")];
-    paths.extend(env::split_paths(path));
-    if let Ok(paths) = env::join_paths(paths) {
-        command.env("PATH", paths);
-    }
-    command
-        .env("GIT_CONFIG_COUNT", (first + settings.len()).to_string())
-        .env("GH_TOKEN", &pass.token)
-        .env("GITHUB_TOKEN", &pass.token)
-        .env("MERGEYARD_GITHUB", &file)
-        .env("CLAUDE_ENV_FILE", job.join("github.sh"));
+    command.env("GIT_CONFIG_COUNT", (first + settings.len()).to_string());
 }
 
 /// Codex starts a new shell for each command and has no script of its own for

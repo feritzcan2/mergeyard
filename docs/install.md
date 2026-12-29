@@ -35,7 +35,7 @@ For a server that is always on, or more computers that do the work, see [the tab
 
 ## Your first project
 
-1. The setup wizard asks for a name, a GitHub repository, a computer and the model of the agents.
+1. The setup wizard asks for a name, a repository on GitHub or [another Git server](workflows.md#repositories-that-are-not-on-github), a computer and the model of the agents.
 2. The agent looks at the code and the open pull requests. Then it asks a question or two and draws a workflow with you.
 3. Choose **Save workflow** when the map fits. The rest of the app opens, and automation starts with this first workflow. In the project's **Settings → Automation**, turn **Workflow** off if you want to try the workflow before it reacts to every commit.
 4. Test the review on an open pull request, which MergeYard then offers. A test publishes nothing.

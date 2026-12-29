@@ -924,7 +924,7 @@ test("Workflow map · separate triggers, live attempts and assistant-only change
   );
   assert.match(
     await opened.getByText("Posts nothing").getAttribute("title"),
-    /^The agent is told not to write to GitHub/,
+    /^The agent is told to publish nothing/,
   );
   // The explanation comes soon after the pointer rests on the chip. The
   // browser's own slow one stays away while it shows.

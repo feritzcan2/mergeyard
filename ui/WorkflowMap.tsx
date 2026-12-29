@@ -1,6 +1,7 @@
 import { scheduleText } from "./schedules";
 import {
   Fragment,
+  useContext,
   useEffect,
   useId,
   useLayoutEffect,
@@ -10,6 +11,7 @@ import {
   type PointerEvent,
   type ReactNode,
 } from "react";
+import { OnlyGit } from "./GitSource";
 import type { Graph, Step } from "./Workflow";
 import { requestEntry, settledAt, watched, type Lane } from "./RequestLane";
 import {
@@ -145,7 +147,7 @@ function Owner({
   sign?: string;
 }) {
   const kind = s.type;
-  const hub = github(s, into);
+  const hub = github(s, into, useContext(OnlyGit));
   const ai = kind === "read" || kind === "write";
   const icon =
     groups[kind] === "agent"

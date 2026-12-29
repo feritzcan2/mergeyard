@@ -90,7 +90,9 @@ pub async fn create(
 
 impl Assignment {
     pub(crate) fn valid(&self) -> bool {
-        crate::projects::valid_repo(&self.repo)
+        crate::projects::valid_project(&self.repo)
+            // Only GitHub has pull requests here.
+            && (self.number == 0 || crate::projects::valid_repo(&self.repo))
             && (8..=128).contains(&self.key.len())
             && !self.question.trim().is_empty()
             && self.question.len() <= 4000

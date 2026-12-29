@@ -105,10 +105,20 @@ export function github(
   step: Pick<Step, "type" | "publish" | "pushToBranch">,
   /** The branch that a draft pull request goes into, where the map tells it. */
   into?: string,
+  /** The project has only a Git address, so there are no pull requests. */
+  onlyGit = false,
 ): { label: string; into?: string; about: string; writes: boolean } | null {
   // A trial has read-only access, like a job without write access.
   const without =
     " A test of the step and a job without write access to the repository get a dry run instead.";
+  if (step.type === "write" && onlyGit)
+    return {
+      label: "New branch",
+      about:
+        "The agent is told to commit and push to a new branch, for people to merge. It opens no pull request." +
+        without,
+      writes: true,
+    };
   if (step.type === "write")
     return step.pushToBranch
       ? {
@@ -132,7 +142,7 @@ export function github(
           writes: true,
         };
   if (step.type !== "read") return null;
-  return step.publish
+  return step.publish && !onlyGit
     ? {
         label: "Posts review",
         about:
@@ -142,7 +152,7 @@ export function github(
     : {
         label: "Posts nothing",
         about:
-          "The agent is told not to write to GitHub. MergeYard keeps its result.",
+          "The agent is told to publish nothing. MergeYard keeps its result.",
         writes: false,
       };
 }

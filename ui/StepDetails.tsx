@@ -1,4 +1,5 @@
-import { useEffect, useRef, useState, type ReactNode } from "react";
+import { OnlyGit } from "./GitSource";
+import { useContext, useEffect, useRef, useState, type ReactNode } from "react";
 import { Markdown } from "./Markdown";
 import { describeAgentModel, modelName, usedModel } from "./model";
 import type { AgentModel } from "./model";
@@ -61,7 +62,9 @@ export function StepDetails({
   const worksOn =
     (step.type === "read" || step.type === "define") &&
     worksOnText(graph, step, branch);
-  const pushes = step.type === "write" && pushesTo(step, reach, branch);
+  const onlyGit = useContext(OnlyGit);
+  const pushes =
+    step.type === "write" && pushesTo(step, reach, branch, onlyGit);
   const passes = answers(step).yes + " when";
   const text = step.instructions?.trim();
   const outputs = Object.entries(step.outputs ?? {});

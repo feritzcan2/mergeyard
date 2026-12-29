@@ -107,11 +107,6 @@ test("Assistant hears nothing of Slack until both of its tokens are saved", asyn
       await refuse({ kind: "subflow", ...shared }),
       /“Tell” needs Slack/,
     );
-    const { id, ...fields } = tell;
-    assert.match(
-      await refuse({ kind: "savedStep", mode: "create", name: "Tell", fields }),
-      /“Tell” needs Slack/,
-    );
     assert.match(await refuse(link), /Slack is not connected\. Connect it/);
   }
 

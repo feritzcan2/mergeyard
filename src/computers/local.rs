@@ -45,6 +45,7 @@ pub(super) async fn run(here: &Here, op: Op, line: Line<'_>) -> Result<Reply, St
             commit,
             branch,
             pass,
+            source,
             values,
             ..
         } => {
@@ -68,7 +69,16 @@ pub(super) async fn run(here: &Here, op: Op, line: Line<'_>) -> Result<Reply, St
                         .map_err(|e| e.to_string())?;
                     agents::forget(&job, agents::history(&job).await).await;
                 }
-                open(here, &job, &repo, &commit, branch.as_deref(), pass).await
+                match source {
+                    _ if commit.is_empty() => Ok(()),
+                    Some(source) => {
+                        let copies = here.base.join("repos");
+                        let branch = branch.as_deref();
+                        super::source::checkout(&copies, &job, &repo, &source, &commit, branch)
+                            .await
+                    }
+                    None => open(here, &job, &repo, &commit, branch.as_deref(), pass).await,
+                }
             };
             match opened.await {
                 Ok(()) => Ok(Reply::default()),
@@ -90,6 +100,7 @@ pub(super) async fn run(here: &Here, op: Op, line: Line<'_>) -> Result<Reply, St
         }
         Op::Claude { key, turn } => agents::raw(here, &folder(here, &key)?, turn, line).await,
         Op::Look { .. } | Op::Clear { .. } => Ok(Reply::default()),
+        Op::Refs { .. } | Op::Folder { .. } => Err("This is not the work of a job.".into()),
         // All jobs here share the environment of the user.
         Op::Refresh { .. } => {
             refresh().await;
@@ -154,7 +165,7 @@ fn joined(values: &[(String, String)], own: &[(String, String)]) -> Vec<(String,
     all
 }
 
-/// Without a project the folder is empty.
+/// The code of a project on GitHub.
 async fn open(
     here: &Here,
     job: &Path,
@@ -164,9 +175,6 @@ async fn open(
     pass: Option<Box<super::Pass>>,
 ) -> Result<(), String> {
     let failed = |_| "Cannot create the job folder. Check the free disk space.".to_owned();
-    if commit.is_empty() {
-        return Ok(());
-    }
     if let Some(pass) = pass {
         super::access::keep(job, repo, *pass, &here.server)
             .await

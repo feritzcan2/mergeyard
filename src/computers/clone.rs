@@ -79,14 +79,62 @@ pub(super) async fn checkout(
     commit: &str,
     branch: Option<&str>,
 ) -> Result<(), String> {
-    if !crate::computers::valid_repo(repo)
-        || commit.len() != 40
-        || !commit.bytes().all(|b| b.is_ascii_hexdigit())
-    {
+    if !crate::computers::valid_repo(repo) {
+        return Err("Invalid source".into());
+    }
+    let url = format!("https://github.com/{repo}.git");
+    let from = Place {
+        name: &repo.to_lowercase(),
+        url: &url,
+        given: access::given(job),
+        github: Some(repo),
+    };
+    fetch(copies, job, from, commit, branch).await
+}
+/// The same from any address. Git has no other access than the one it was given.
+pub(super) async fn from_address(
+    copies: &Path,
+    job: &Path,
+    key: &str,
+    url: &str,
+    commit: &str,
+    branch: Option<&str>,
+) -> Result<(), String> {
+    if !super::source::valid_key(key) {
+        return Err("Invalid source".into());
+    }
+    let from = Place {
+        name: key,
+        url,
+        given: true,
+        github: None,
+    };
+    fetch(copies, job, from, commit, branch).await
+}
+struct Place<'a> {
+    /// Of the copy on this computer.
+    name: &'a str,
+    url: &'a str,
+    given: bool,
+    github: Option<&'a str>,
+}
+async fn fetch(
+    copies: &Path,
+    job: &Path,
+    from: Place<'_>,
+    commit: &str,
+    branch: Option<&str>,
+) -> Result<(), String> {
+    let Place {
+        name,
+        url,
+        mut given,
+        github,
+    } = from;
+    if commit.len() != 40 || !commit.bytes().all(|b| b.is_ascii_hexdigit()) {
         return Err("Invalid source".into());
     }
     let failed = |_| "Cannot create the project's copy. Check the free disk space.".to_owned();
-    let name = repo.to_lowercase();
     let cache = copies.join(format!("{name}.git"));
     private(&cache).map_err(failed)?;
     let lock = fs::File::create(cache.with_extension("lock")).map_err(failed)?;
@@ -96,7 +144,6 @@ pub(super) async fn checkout(
         .map_err(|_| "Stopped")?
         .map_err(failed)?;
     let cache = cache.to_str().ok_or("Invalid work folder")?;
-    let url = format!("https://github.com/{repo}.git");
     let done = user_git(job, &["init", "-q", "--bare", "--template=", cache]).await?;
     if done.code != 0 {
         return Err(format!("Git failed. {}", done.out.trim()));
@@ -111,26 +158,33 @@ pub(super) async fn checkout(
         "-q",
         "--prune",
         "--no-tags",
-        &url,
+        url,
         "+refs/heads/*:refs/heads/*",
         "+refs/tags/*:refs/tags/*",
     ];
-    let mut given = access::given(job);
     let mut fetched = git_as(job, given, &refs).await?;
     // The person's own access may reach what the job's does not.
-    if fetched.code != 0 && given {
+    if fetched.code != 0 && given && github.is_some() {
         given = false;
         fetched = git_as(job, given, &refs).await?;
     }
     // A merged or replaced commit is no longer on a branch.
     if fetched.code == 0 && user_git(job, &known).await?.code != 0 {
-        let args = ["--git-dir", cache, "fetch", "-q", "--no-tags", &url, commit];
+        let args = ["--git-dir", cache, "fetch", "-q", "--no-tags", url, commit];
         git_as(job, given, &args).await?;
     }
     if user_git(job, &known).await?.code != 0 {
         if fetched.code == 0 {
-            return Err(format!("GitHub no longer has commit {commit}."));
+            let place = github.map_or("The repository", |_| "GitHub");
+            return Err(format!("{place} no longer has commit {commit}."));
         }
+        let Some(repo) = github else {
+            return Err(super::source::unreachable(
+                url,
+                super::source::signed_in(job),
+                &fetched.out,
+            ));
+        };
         return Err(format!(
             "Git on this computer cannot read {repo}. Give MergeYard access under Integrations → GitHub, run “gh auth login” there with an account that has access, or check its network. {}",
             fetched.out.trim()
@@ -139,7 +193,7 @@ pub(super) async fn checkout(
     // A clone takes over the branch that HEAD names. Without an answer the last
     // known one stays, and also where the branch is newer than the fetch.
     if fetched.code == 0
-        && let Some(name) = default_branch(job, given, &url).await
+        && let Some(name) = default_branch(job, given, url).await
     {
         let here = ["--git-dir", cache, "show-ref", "--verify", "-q", &name];
         if user_git(job, &here).await?.code == 0 {
@@ -147,7 +201,7 @@ pub(super) async fn checkout(
             user_git(job, &args).await?;
         }
     }
-    prepare(job, cache, &url, commit, branch).await
+    prepare(job, cache, url, commit, branch).await
 }
 
 /// The old index tells Git which paths to remove, even if they are now ignored.

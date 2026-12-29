@@ -9,6 +9,7 @@ type Project = {
   workflow: number;
   enabled: number | null;
   graph: string | null;
+  source?: unknown;
 };
 
 type Props = {
@@ -60,6 +61,9 @@ export function Automation({
   const [error, fail] = useState("");
   const on = (mode ?? saved) === "on";
   const starts = triggers(p.graph);
+  const writes = p.source
+    ? "Coding agents push new branches by themselves and messages are sent."
+    : "Coding agents push and open draft PRs by themselves, reviews are posted on pull requests and Slack messages are sent.";
   function select(next?: string) {
     fail("");
     choose(next === saved ? undefined : next);
@@ -108,19 +112,16 @@ export function Automation({
             </p>
           ) : !p.workflow ? (
             <p>
-              Automation will start with the first workflow of {p.repo}. Coding
-              agents then push and open draft PRs by themselves, reviews are
-              posted on pull requests and Slack messages are sent.
+              Automation will start with the first workflow of {p.repo}.{" "}
+              {writes}
             </p>
           ) : (
             <>
               <p>
                 Start v{p.workflow} on its configured triggers. Its agents and
-                commands run on the project’s computer. Coding agents push and
-                open draft PRs by themselves, reviews are posted on pull
-                requests and Slack messages are sent. Each push can start
-                repository CI with access to secrets. Stop automation for this
-                repository in other installations first.
+                commands run on the project’s computer. {writes} Each push can
+                start repository CI with access to secrets. Stop automation for
+                this repository in other installations first.
               </p>
               {starts.pulls && (
                 <p>

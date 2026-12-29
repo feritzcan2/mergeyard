@@ -367,6 +367,7 @@ export async function agents(
 	name = Owner
 	email = owner@example.invalid
 [credential]
+	helper =
 	helper = "!echo username=owner; echo password=owner-token; :"
 [url "${own}/"]
 	insteadOf = https://github.com/

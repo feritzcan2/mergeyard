@@ -862,7 +862,10 @@ impl Link {
             calls.open.insert(id, events);
         }
         let call = Call { link: self, id };
-        let _ = self.down.send(Down::Order(Order::Start { call: id, op }));
+        let _ = self.down.send(Down::Order(Order::Start {
+            call: id,
+            op: op.into(),
+        }));
         let result = loop {
             match inbox.recv().await {
                 Some(Event::Line { text, .. }) => line(&text)?,
@@ -1156,6 +1159,22 @@ pub(super) async fn run(here: &Here, op: Op, line: Line<'_>) -> Result<Reply, St
         out: reason,
         ..Reply::default()
     };
+    let mut op = op;
+    if let Op::Open {
+        source: Some(source),
+        ..
+    } = &mut op
+    {
+        if !source.web() {
+            return Ok(refused(super::source::SSH.into()));
+        }
+        // The container has no sign-in of its own. An owner who allows only
+        // containers keeps the one of this computer out of them.
+        if source.login.is_none() && !here.limits.only_containers {
+            source.login = super::source::saved_login(source).await;
+        }
+        source.author = super::source::author().await;
+    }
     match &op {
         Op::Open {
             repo,

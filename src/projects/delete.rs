@@ -85,6 +85,7 @@ pub async fn delete(
         accounts::release(&tx, &actor.device, repo)?;
         tx.commit()?;
         crate::computers::ways::forget(repo);
+        super::source::forget(repo);
         Ok(())
     })?;
     let mut previews = app.previews.lock().unwrap();

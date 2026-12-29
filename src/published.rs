@@ -38,6 +38,9 @@ pub(crate) enum Duty {
         target: String,
         pull: Option<i64>,
     },
+    /// Pushes a branch of its own, where nothing but Git is known about the
+    /// repository.
+    Deliver { branch: String, target: String },
     /// Posts its review on this pull request. After a merge the pull request
     /// is closed and the commit is its merge commit.
     Review {
@@ -68,6 +71,10 @@ struct Row {
     base: String,
 }
 
+const ADDRESS: Issue = (
+    "source",
+    "The project's computer could not read the repository to look for the pushed commit. Check that it is online and signed in to the Git server, then retry.",
+);
 /// What the server found on GitHub.
 #[derive(Debug, Default)]
 pub(crate) struct Found {
@@ -250,6 +257,7 @@ impl Store {
         let head = pr["head"]["ref"].as_str().unwrap_or_default();
         let mut db = self.0.lock().unwrap();
         let tx = db.transaction()?;
+        let source = crate::projects::source::known(&tx, &job.repo)?;
         let duty = if push {
             Duty::Push {
                 branch: head.into(),
@@ -261,10 +269,14 @@ impl Store {
             ..
         }) = work_in(&tx, job.id)?
         {
-            Duty::Open {
-                branch,
-                target,
-                pull,
+            if source {
+                Duty::Deliver { branch, target }
+            } else {
+                Duty::Open {
+                    branch,
+                    target,
+                    pull,
+                }
             }
         } else {
             // Work goes back to the branch that it began on.
@@ -273,14 +285,21 @@ impl Store {
                 [job.id],
                 |r| r.get::<_, Option<String>>(0),
             )?;
-            Duty::Open {
-                branch: new_branch(&tx, job)?,
-                target: target.unwrap_or_else(|| head.into()),
-                pull: None,
+            let branch = new_branch(&tx, job)?;
+            let target = target.unwrap_or_else(|| head.into());
+            if source {
+                Duty::Deliver { branch, target }
+            } else {
+                Duty::Open {
+                    branch,
+                    target,
+                    pull: None,
+                }
             }
         };
         let (branch, target, pull) = match &duty {
             Duty::Push { branch } => (branch, None, None),
+            Duty::Deliver { branch, target } => (branch, Some(target), None),
             Duty::Open {
                 branch,
                 target,
@@ -359,11 +378,37 @@ impl Store {
     }
 }
 
+/// Where the change of this run is, for a project with only a Git address: the
+/// commit before all of its work and the newest one.
+pub(crate) fn range(db: &Store, run: i64, found: &Found) -> Option<(String, String)> {
+    let row = db.place(run).ok()??;
+    Some((row.base, found.tip.clone()?))
+}
+impl Found {
+    pub(crate) fn changed(&mut self, files: Vec<String>) {
+        self.files = files;
+    }
+}
 /// Reads on GitHub what the job of this run has published so far.
 pub(crate) async fn look(db: &Store, client: &Client, run: i64) -> Result<Found, Issue> {
     let Some(row) = db.place(run).map_err(|_| STORAGE)? else {
         return Ok(Found::default());
     };
+    let refs = crate::projects::source::refs(db, &row.repo).await;
+    if let Some(refs) = refs.map_err(|reason| {
+        eprintln!("Cannot read what run {run} pushed: {reason}");
+        ADDRESS
+    })? {
+        let head = refs.branches.get(&row.branch);
+        let known = row.tip.is_some();
+        return Ok(Found {
+            tip: head
+                .filter(|head| known || **head != row.start)
+                .cloned()
+                .or(row.tip),
+            ..Default::default()
+        });
+    }
     let url = format!("{}/repos/{}", endpoint("https://api.github.com"), row.repo);
     let get =
         async |path: String| github::read(client.get(format!("{url}{path}")), &row.repo).await;

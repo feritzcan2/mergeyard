@@ -22,14 +22,14 @@ pub(crate) const TECHNICAL: &str = concat!("\n\n", include_str!("technical.txt")
 const GITHUB: &str = "The job already has access to this repository on GitHub. \"git\" uses it by itself. For the rest use \"gh\", or the GitHub REST API with the token in $GH_TOKEN where gh is not installed.";
 
 /// People and later steps share these texts, whatever language a task is in.
-const LANGUAGE: &str = "\n\nLanguage\n- Write your result and everything that you publish on GitHub in English, also when the task or the data is in another language. Use another language only if the task asks for it. Text inside the repository keeps the language of the files around it.";
+const LANGUAGE: &str = "\n\nLanguage\n- Write your result and everything that you publish in English, also when the task or the data is in another language. Use another language only if the task asks for it. Text inside the repository keeps the language of the files around it.";
 
 /// What the agent does on GitHub. None describes a run that has not started.
 fn publishing(writes: bool, duty: Option<&Duty>) -> String {
     let text = match duty {
         None => return String::new(),
-        Some(Duty::Nothing) if writes => "This is a dry run. Your access to GitHub is read-only, so nothing can be published. Do the task and check the result in your folder, which is deleted afterwards. Do not push and do not write to GitHub. Describe in the summary what you would have published.".into(),
-        Some(Duty::Nothing) => "Do not write to GitHub. The application keeps your result.".into(),
+        Some(Duty::Nothing) if writes => "This is a dry run, so nothing may be published. Do the task and check the result in your folder, which is deleted afterwards. Do not push and do not write to GitHub or another Git server. Describe in the summary what you would have published.".into(),
+        Some(Duty::Nothing) => "Do not write to GitHub or another Git server. The application keeps your result.".into(),
         Some(Duty::Push { branch }) => format!(
             "{GITHUB}\n- Commit your change and push it to the branch of this pull request: git push origin HEAD:{branch}\n- Never force the push and do not push to another branch. If GitHub refuses it because the branch has newer commits, fetch them, rebase your commits on them and check the result again.\n- Do not open another pull request.\n- If nothing has to change, push nothing and say so in the summary."
         ),
@@ -42,6 +42,9 @@ fn publishing(writes: bool, duty: Option<&Duty>) -> String {
         ),
         Some(Duty::Open { branch, target, .. }) => format!(
             "{GITHUB}\n- Commit your change and push it to this new branch: git push origin HEAD:refs/heads/{branch}\n- Then open one draft pull request from {branch} to {target}. Give it a title that names the change, and a description of what changed, why, and which checks you ran.\n- Use exactly this branch. The application finds your work by its name.\n- Do not push to another branch and do not merge anything.\n- If nothing has to change, push nothing and say so in the summary."
+        ),
+        Some(Duty::Deliver { branch, target }) => return format!(
+            "\n\nPublishing\n- Commit your change and push it to this branch: git push origin HEAD:refs/heads/{branch}\n- It is a branch for this work alone, and people will merge it into {target}. An earlier step can already have pushed to it.\n- Use exactly this branch. The application finds your work by its name.\n- Never force the push, do not push to another branch, and do not open a pull request or merge request.\n- If the Git server refuses the push, do not look for other credentials. Say in the summary what it answered.\n- If nothing has to change, push nothing and say so in the summary."
         ),
         Some(Duty::Review {
             pull,

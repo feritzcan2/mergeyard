@@ -11,7 +11,7 @@ MergeYard can send messages from a workflow, and people can ask for work in a ch
 
 Open **Integrations → Slack**. It creates the Slack app with its permissions, then links channels by name. Use a separate Slack app for each installation of MergeYard.
 
-Assistant can plan Slack steps only while Slack is connected. If you disconnect it, steps that exist stay in the workflow.
+Assistant can plan Slack steps only while Slack is connected. If you disconnect it, steps that exist stay in the workflow. A message that needs Slack then waits, and MergeYard sends it once Slack is connected again.
 
 ## Messages to the author of a pull request
 

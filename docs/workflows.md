@@ -1,8 +1,9 @@
 # Projects and workflows
 
-A project is one GitHub repository. Its workflow is a map of steps. Each step ends with **Yes** or **No**, and each answer leads to the next step or to the end.
+A project is one Git repository: on GitHub, or on [any other Git server](#repositories-that-are-not-on-github), such as GitLab or Azure DevOps. Its workflow is a map of steps. Each step ends with **Yes** or **No**, and each answer leads to the next step or to the end.
 
 - [Set up a project](#set-up-a-project)
+- [Repositories that are not on GitHub](#repositories-that-are-not-on-github)
 - [Design a workflow with Assistant](#design-a-workflow-with-assistant)
 - [Try a step or run the whole workflow](#try-a-step-or-run-the-whole-workflow)
 - [Automation](#automation)
@@ -19,7 +20,7 @@ More pages: [what starts a workflow and what each step does](steps.md), [Slack](
 
 The setup wizard opens by itself while there is no project. For another one, choose **Add project…** in the list of projects at the top of the menu.
 
-1. **Project**: enter a name and choose a repository. [Connect GitHub](github.md) here to choose from your own. Without a connection, enter a public repository.
+1. **Project**: enter a name and choose a repository. [Connect GitHub](github.md) here to choose from your own. Without a connection, enter a public repository, or choose **Folder on a computer** or **Git address**.
 2. **Computer**: connect the computer that runs the work, or do it later.
 3. **Agent**: choose the model and reasoning of the default agent. Later projects do not ask again.
 4. The agent looks at the code, its checks and the open pull requests. Answer its questions, and it draws a workflow.
@@ -38,6 +39,29 @@ If the agent cannot work, **Continue without the agent** opens the app, where yo
 | **Server** and **Integrations** | What all projects share                                                                       |
 
 A project marked **Manual** runs only what you start.
+
+## Repositories that are not on GitHub
+
+MergeYard can work with a repository on any Git server. It needs no token for that if Git on the computer is already signed in there. Choose one of these in the first step of the setup:
+
+- **Folder on a computer**: open the folder of a repository that you already have. MergeYard reads its `origin` and fetches a fresh copy from there for every job. Your folder stays as it is, and changes that you have not pushed are not included.
+- **Git address**: enter the `https://` address, or for jobs in a folder also the SSH address, that you use with `git clone`.
+
+| Sign-in                                                      | Used for                                                            |
+| ------------------------------------------------------------ | ------------------------------------------------------------------- |
+| The computer's own, saved by Git                             | Fetching. Agents in a folder on that computer can also push with it |
+| **Use another username and password**, or an access token    | Fetching only                                                       |
+| Either, with **Let agents push with this sign-in** turned on | Also in the jobs of coding steps, where the agent can read it       |
+
+A container never gets the computer's own sign-in unless you turn on **Let agents push with this sign-in**. Without it, a coding step in a container cannot push. A container also cannot use SSH addresses. Change all of this later in the project's **Settings → General**. If the computer was connected with a list of repositories, allow the address there first with `mergeyard allow ADDRESS`.
+
+MergeYard sees only branches and commits of such a project:
+
+- Work starts from a [schedule](steps.md), with **Run now**, or from a [Slack request](slack.md), not from pull requests, merge requests or issues.
+- A coding step pushes a new branch, and you open the merge request yourself. Reviews stay in MergeYard.
+- Deployment steps are not available. Use a command step instead.
+
+A folder that comes from GitHub becomes a normal GitHub project if GitHub is connected.
 
 ## Design a workflow with Assistant
 

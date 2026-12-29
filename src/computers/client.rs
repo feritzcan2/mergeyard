@@ -90,19 +90,30 @@ fn saved() -> io::Result<Connection> {
     })?;
     Ok(serde_json::from_slice(&data)?)
 }
+/// A repository on GitHub by its name, or any other one by its address.
+fn project(text: &str) -> Option<String> {
+    if crate::computers::valid_repo(text) {
+        return Some(text.into());
+    }
+    let source = super::source::Source::parse(text).ok()?;
+    source.login.is_none().then_some(source.url)
+}
+/// GitHub does not tell upper case from lower case. Other servers can.
+fn same(a: &str, b: &str) -> bool {
+    a == b || crate::computers::valid_repo(a) && a.eq_ignore_ascii_case(b)
+}
 /// Lets the server run more projects here.
 pub fn allow(projects: &[String]) -> io::Result<()> {
-    if projects.is_empty() || !projects.iter().all(|p| crate::computers::valid_repo(p)) {
-        return Err(io::Error::other("Usage: mergeyard allow OWNER/REPO..."));
-    }
+    let projects: Option<Vec<_>> = projects.iter().map(|p| project(p)).collect();
+    let Some(projects) = projects.filter(|all| !all.is_empty()) else {
+        return Err(io::Error::other(
+            "Usage: mergeyard allow OWNER/REPO... or the address of a repository without a password",
+        ));
+    };
     let mut connection = saved()?;
     for project in projects {
-        if !connection
-            .projects
-            .iter()
-            .any(|p| p.eq_ignore_ascii_case(project))
-        {
-            connection.projects.push(project.clone());
+        if !connection.projects.iter().any(|p| same(p, &project)) {
+            connection.projects.push(project);
         }
     }
     save(&connection)?;
@@ -129,11 +140,10 @@ pub async fn connect(args: &[String]) -> io::Result<()> {
             Err(e) => give_up(&e.to_string()),
         },
         [server, code, projects @ ..]
-            if usable
-                && !projects.is_empty()
-                && projects.iter().all(|p| crate::computers::valid_repo(p)) =>
+            if usable && !projects.is_empty() && projects.iter().all(|p| project(p).is_some()) =>
         {
-            let connection = pair(server, code, projects, limits).await?;
+            let projects: Vec<_> = projects.iter().filter_map(|p| project(p)).collect();
+            let connection = pair(server, code, &projects, limits).await?;
             save(&connection)?;
             connection
         }
@@ -325,7 +335,7 @@ async fn session(connection: &Connection, jobs: &mut tokio::task::JoinSet<()>) -
                     Message::Text(text) => match serde_json::from_str(&text) {
                         Ok(Order::Start { call, op }) => {
                             let failed = events.clone();
-                            let work = AssertUnwindSafe(work(call, op, events.clone()));
+                            let work = AssertUnwindSafe(work(call, *op, events.clone()));
                             let task = async move {
                                 if work.catch_unwind().await.is_err() {
                                     let reason = "The work stopped unexpectedly on this computer.".into();
@@ -383,10 +393,22 @@ fn replaced() -> bool {
 }
 async fn work(call: u64, op: Op, events: mpsc::UnboundedSender<Event>) {
     // Every job starts with its source, so this one place covers all of them.
-    if let Op::Open { repo, .. } | Op::Try { repo, .. } = &op {
+    let wanted = match &op {
+        Op::Open {
+            source: Some(source),
+            ..
+        }
+        | Op::Refs { source } => Some(&source.url),
+        Op::Try {
+            address: Some(address),
+            ..
+        } => Some(address),
+        Op::Open { repo, .. } | Op::Try { repo, .. } => Some(repo),
+        _ => None,
+    };
+    if let Some(repo) = wanted {
         // Read again for each job, so a project can be added at any time.
-        let allowed =
-            saved().is_ok_and(|c| c.projects.iter().any(|p| p.eq_ignore_ascii_case(repo)));
+        let allowed = saved().is_ok_and(|c| c.projects.iter().any(|p| same(p, repo)));
         if !repo.is_empty() && !allowed {
             let reason = format!(
                 "The owner of this computer did not allow {repo}. Run “mergeyard allow {repo}” there."
@@ -396,6 +418,7 @@ async fn work(call: u64, op: Op, events: mpsc::UnboundedSender<Event>) {
         }
         match &op {
             Op::Try { .. } => println!("Testing how {repo} runs"),
+            Op::Refs { .. } => {}
             _ if repo.is_empty() => println!("Answering a question"),
             _ => println!("Working on {repo}"),
         }

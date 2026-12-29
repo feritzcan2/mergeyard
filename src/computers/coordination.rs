@@ -85,6 +85,7 @@ pub(super) struct Report {
     pub(super) agents: Option<Vec<agents::Installed>>,
     /// None from an earlier program.
     pub(super) ways: Option<Vec<ways::Way>>,
+    pub(super) sources: bool,
 }
 impl Report {
     /// The way of a project, or the first one if it did not choose.
@@ -173,7 +174,7 @@ pub(super) fn route(computer: &str, way: Option<&str>, agent: &str) -> Result<Ro
 fn offers(computer: &str, setup: &ways::Setup) -> Result<(), Lack> {
     setup.check().map_err(Lack::Other)?;
     let found = report(computer, |report| {
-        if report.ways.is_none() {
+        if report.ways.is_none() || setup.source.is_some() && !report.sources {
             return Err(Lack::Older);
         }
         let way = report.way(setup.way()).ok_or(Lack::Way)?;
@@ -275,15 +276,39 @@ impl Job {
             branch,
             base_branch,
             pass: pass.map(Box::new),
+            source: self.setup.source.clone().map(Box::new),
             choice: self.setup.choice.clone(),
             values: self.setup.values.clone(),
         };
         self.call(op, line).await
     }
     pub async fn call(&self, op: Op, line: Line<'_>) -> Result<Reply, String> {
-        let own = &self.setup.values;
-        call_with(&self.computer, self.connection, own, op, line).await
+        call_with(&self.computer, self.connection, &self.setup, op, line).await
     }
+}
+
+/// One operation without a job, on a computer that a person chose.
+pub(crate) async fn ask(
+    computer: &str,
+    name: &str,
+    setup: &ways::Setup,
+    op: Op,
+    time: Duration,
+) -> Result<Reply, String> {
+    let connection =
+        connection(computer).ok_or_else(|| format!("{name} is offline. Start MergeYard there."))?;
+    let able = report(computer, |report| {
+        report.sources.then_some(()).ok_or(Lack::Older)
+    });
+    able.map_err(|lack| match lack {
+        Lack::Unknown => format!("{name} has just connected. Try again in a moment."),
+        _ => format!("MergeYard on {name} is too old for this. Update it there."),
+    })?;
+    let mut quiet = |_: &str| Ok(());
+    let work = call_with(computer, connection, setup, op, &mut quiet);
+    tokio::time::timeout(time, work)
+        .await
+        .map_err(|_| format!("{name} did not answer in time."))?
 }
 
 /// Ends the work on the computer when the caller goes away.
@@ -314,13 +339,13 @@ pub(super) async fn call(
 pub(super) async fn call_with(
     computer: &str,
     connection: u64,
-    own: &ways::Values,
+    own: &ways::Setup,
     op: Op,
     line: Line<'_>,
 ) -> Result<Reply, String> {
     let _busy = (!matches!(op, Op::Check)).then(crate::update::busy);
     let mut saved = crate::connections::secrets();
-    saved.extend(own.shown());
+    saved.extend(own.secrets());
     if let Op::Agent { turn, .. } | Op::Claude { turn, .. } = &op {
         saved.push(turn.tools.clone());
     }
@@ -358,6 +383,9 @@ pub(super) async fn call_with(
                     .collect()
             }),
             ways: reply.ways,
+            sources: reply.sources,
+            refs: reply.refs,
+            folder: reply.folder,
         }),
         Err(reason) => Err(clean(&reason)),
     }
@@ -380,7 +408,10 @@ async fn send(computer: &str, wanted: u64, op: Op, line: Line<'_>) -> Result<Rep
             .ok_or(LOST)?;
         peer.calls.insert(id, events);
         peer.orders
-            .send(Order::Start { call: id, op })
+            .send(Order::Start {
+                call: id,
+                op: op.into(),
+            })
             .map_err(|_| LOST)?;
     }
     let call = Call { computer, id };

@@ -219,7 +219,7 @@ test("an agent that forgot its pull request is reminded once", async (t) => {
     agent: (turn) => {
       const { branch, target } = place(turn);
       if (turn.out !== undefined) return { say: "Done" };
-      if (!turn.prompt.includes("looked at GitHub"))
+      if (!turn.prompt.includes("looked at the repository"))
         return {
           run: `echo 1 > price.txt; git commit -qam x; git push -q origin HEAD:refs/heads/${branch}`,
         };

@@ -3,6 +3,7 @@ import type { Snapshot } from "./app";
 import { AgentAccount } from "./AgentAccount";
 import { computerOf, ConnectComputer, isOnline } from "./Computers";
 import { DefaultAgentFields, readModel } from "./DefaultAgent";
+import { GitSource } from "./GitSource";
 import { repositorySlug } from "./repository";
 import { githubService } from "./GitHub";
 import { ConnectionRow } from "./ServerConnections";
@@ -25,6 +26,12 @@ type Send = (
 // The conversation about the workflow follows on a page of its own.
 const steps = ["Project", "Computer", "Agent", "Workflow"];
 const GITHUB = "MERGEYARD_GITHUB_TOKEN";
+type Way = "github" | "folder" | "address";
+const ways: [Way, string][] = [
+  ["github", "GitHub"],
+  ["folder", "Folder on a computer"],
+  ["address", "Git address"],
+];
 /** Adds a project: its name and repository, the computer it runs on, then its
  *  agent. The agent goes on from there. */
 export function SetupWizard({
@@ -57,6 +64,7 @@ export function SetupWizard({
   const has = (key: string) =>
     connections.some((c) => c.key === key && c.configured);
   const [name, setName] = useState("");
+  const [way, setWay] = useState<Way>("github");
   const [repo, setRepo] = useState("");
   const [listed, setListed] = useState<Repository[]>([]);
   const [error, setError] = useState("");
@@ -83,9 +91,10 @@ export function SetupWizard({
   const installed = snapshot.connectionChecks?.app?.state === "ok";
 
   const added = !!snapshot.githubAccounts?.length;
+  const connected = has(GITHUB) || !!snapshot.githubApp || added;
 
-  function chooseProject() {
-    const slug = repositorySlug(repo);
+  function chooseProject(from = repo) {
+    const slug = repositorySlug(from);
     if (!name.trim()) return setError("Enter a project name.");
     if (!slug)
       return setError(
@@ -136,43 +145,78 @@ export function SetupWizard({
             {projects.length ? "Add a project" : "Set up your first project"}
           </h1>
           <p>Name the project and choose the repository its agents work on.</p>
-          <form
-            id={id}
-            noValidate
-            onSubmit={(e) => {
-              e.preventDefault();
-              chooseProject();
-            }}
-          >
-            <label>
-              Project name
-              <input
-                autoFocus
-                value={name}
-                maxLength={80}
-                autoComplete="off"
-                placeholder="Payments"
-                onChange={(e) => {
-                  setError("");
-                  setName(e.target.value);
-                }}
-              />
-            </label>
-            <Repositories
-              value={repo}
-              choose={(next) => {
+          <label className="setupName">
+            Project name
+            <input
+              autoFocus
+              form={id}
+              value={name}
+              maxLength={80}
+              autoComplete="off"
+              placeholder="Payments"
+              onChange={(e) => {
                 setError("");
-                setRepo(next);
+                setName(e.target.value);
               }}
-              taken={projects.map((p) => p.repo.toLowerCase())}
-              connected={has(GITHUB) || !!snapshot.githubApp || added}
-              list={listed}
-              setList={setListed}
-              checked={snapshot.connectionChecks?.app?.checked}
+            />
+          </label>
+          <fieldset className="gitWays">
+            <legend>Repository</legend>
+            {ways.map(([value, text]) => (
+              <label key={value}>
+                <input
+                  type="radio"
+                  name="way"
+                  checked={way === value}
+                  onChange={() => {
+                    setError("");
+                    setWay(value);
+                  }}
+                />
+                {text}
+              </label>
+            ))}
+          </fieldset>
+          {way !== "github" && (
+            <GitSource
+              key={way}
+              form={id}
+              folder={way === "folder"}
+              name={name}
+              snapshot={snapshot}
+              busy={busy}
+              send={send}
+              github={connected ? chooseProject : undefined}
+              created={created}
+              fail={setError}
               signedOut={signedOut}
             />
-          </form>
-          {!has(GITHUB) && !installed && !added && service}
+          )}
+          {way === "github" && (
+            <form
+              id={id}
+              noValidate
+              onSubmit={(e) => {
+                e.preventDefault();
+                chooseProject();
+              }}
+            >
+              <Repositories
+                value={repo}
+                choose={(next) => {
+                  setError("");
+                  setRepo(next);
+                }}
+                taken={projects.map((p) => p.repo.toLowerCase())}
+                connected={connected}
+                list={listed}
+                setList={setListed}
+                checked={snapshot.connectionChecks?.app?.checked}
+                signedOut={signedOut}
+              />
+            </form>
+          )}
+          {way === "github" && !has(GITHUB) && !installed && !added && service}
         </>
       )}
 
@@ -282,7 +326,11 @@ export function SetupWizard({
         )}
         {(step === 0 || step === 2) && (
           <button className="primary" form={id} disabled={busy}>
-            {step === 0 ? "Create project" : "Save agent"}
+            {step === 0 && busy
+              ? "Checking…"
+              : step === 0
+                ? "Create project"
+                : "Save agent"}
           </button>
         )}
       </div>

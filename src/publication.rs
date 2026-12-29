@@ -118,7 +118,8 @@ impl Store {
         let db = self.0.lock().unwrap();
         db.prepare(
             "SELECT repo,version FROM policies
-             WHERE enabled AND EXISTS(SELECT 1 FROM workflows WHERE repo=policies.repo) ORDER BY repo",
+             WHERE enabled AND EXISTS(SELECT 1 FROM workflows WHERE repo=policies.repo)
+             AND repo NOT IN(SELECT repo FROM project_sources) ORDER BY repo",
         )?
         .query_map([], |r| {
             Ok(Project {

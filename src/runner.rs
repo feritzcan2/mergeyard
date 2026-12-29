@@ -91,8 +91,13 @@ impl Task {
     /// Returns what the job may really do on GitHub, and the address of the
     /// commits that it makes to publish.
     async fn open(&self, db: &Store, source: &Source) -> Result<(Access, String), String> {
-        let grant = computers::access::grant(&self.job.repo, self.access).await?;
+        // Git decides about the access to any other address.
+        let grant = match self.setup.source {
+            Some(_) => None,
+            None => computers::access::grant(&self.job.repo, self.access).await?,
+        };
         let (pass, granted) = match grant {
+            _ if self.setup.source.is_some() => (None, (self.access, String::new())),
             Some((pass, grant)) => {
                 let granted = (grant.access(), pass.email().to_owned());
                 self.grants.lock().unwrap().push(grant);
@@ -101,8 +106,8 @@ impl Task {
             None => (None, (Access::Read, String::new())),
         };
         // Everything after this happens on the same connection.
-        let place =
-            computers::Job::new(&self.computer, self.key.clone(), self.setup.clone()).await?;
+        let setup = self.setup.lending(self.access == Access::Publish);
+        let place = computers::Job::new(&self.computer, self.key.clone(), setup).await?;
         let _ = self.place.set(place);
         let (repo, commit) = (self.job.repo.clone(), source.commit.clone());
         let mut opening = Opening::new(db, Record::Run(self.job.id));
@@ -641,9 +646,7 @@ impl Store {
 async fn source(db: &Store, task: &Task) -> Result<(Source, Value), String> {
     let job = &task.job;
     if task.asked && task.job.number == 0 {
-        let (branch, sha) = crate::workflow::requests::commit(&job.repo, None)
-            .await
-            .map_err(|_| "Cannot read the default branch. Check the GitHub connection.")?;
+        let (branch, sha) = crate::workflow::requests::commit(db, &job.repo, None).await?;
         let source = Source {
             base_branch: None,
             commit: sha.clone(),

@@ -15,6 +15,7 @@ import {
   worksOn,
   type Labels,
 } from "./steps";
+import { OnlyGit } from "./GitSource";
 import { canTry, WorkflowTrial } from "./WorkflowTrial";
 import { WorkflowTemplates, type Library } from "./WorkflowTemplates";
 export type Profile = {
@@ -141,6 +142,7 @@ type Props = {
     triggerInfo?: TriggerInfo[];
     /** The repository's default branch, once GitHub named it. */
     branch?: string | null;
+    source?: unknown;
   };
   runs: MapRun[];
   select: (id: number) => void;
@@ -294,9 +296,11 @@ export function pushesTo(
   step: Step,
   reach: Serves = { pulls: true, requests: false },
   main?: string | null,
+  onlyGit = false,
 ) {
   if (step.pushToBranch && !reach.requests) return "The PR's own branch";
   const lanes = branches(step, reach, main);
+  if (onlyGit) return "A new branch, for people to merge";
   return (
     "A new branch, with a draft PR into " +
     (lanes.length === 1 ? lanes[0][1] : "the branch that it started from")
@@ -429,7 +433,9 @@ export function Workflow({
           "Works on its own copy of the code on the project’s computer. It can run any command there and use the network.",
           !requests && step.pushToBranch
             ? "Commits and pushes to the pull request’s own branch by itself. One pull request receives at most 3 fixes."
-            : "Commits, pushes a branch and opens a draft PR by itself. Later coding steps go on with the same PR.",
+            : p.source
+              ? "Commits and pushes a new branch by itself. Later coding steps go on with the same branch."
+              : "Commits, pushes a branch and opens a draft PR by itself. Later coding steps go on with the same PR.",
           "A test of this step is a dry run, and nothing reaches GitHub. The rules of the repository, such as branch protection, apply to the agent.",
         ];
       case "command":
@@ -583,7 +589,7 @@ export function Workflow({
                   : "Automation on"}
           </small>
         </div>
-        {!!p.enabled && <CheckGitHub key={p.repo} repo={p.repo} />}
+        {!!p.enabled && !p.source && <CheckGitHub key={p.repo} repo={p.repo} />}
         {p.workflow > 0 && pulls && (
           <WorkflowTrial
             key={p.workflow}
@@ -637,42 +643,46 @@ export function Workflow({
         </div>
       )}
       {graph.steps.length > 0 && (
-        <WorkflowMap
-          place={place}
-          sign={sign}
-          graph={graph}
-          triggerInfo={p.triggerInfo}
-          scheduleAction={(id) => (
-            <>
-              <button
-                disabled={busy || !p.enabled}
-                onClick={(event) => {
-                  if (event.detail > 1) return;
-                  if (
-                    confirm(
-                      "Start a real run now? Agents can push a branch and open a draft PR. The next planned start is skipped if this work is still going or its PR is open.",
+        <OnlyGit value={!!p.source}>
+          <WorkflowMap
+            place={place}
+            sign={sign}
+            graph={graph}
+            triggerInfo={p.triggerInfo}
+            scheduleAction={(id) => (
+              <>
+                <button
+                  disabled={busy || !p.enabled}
+                  onClick={(event) => {
+                    if (event.detail > 1) return;
+                    if (
+                      confirm(
+                        p.source
+                          ? "Start a real run now? Agents can push a branch. The next planned start is skipped if this work is still going."
+                          : "Start a real run now? Agents can push a branch and open a draft PR. The next planned start is skipped if this work is still going or its PR is open.",
+                      )
                     )
-                  )
-                    runNow(id);
-                }}
-              >
-                Run now
-              </button>
-              {!p.enabled && <p>Start automation first.</p>}
-            </>
-          )}
-          version={p.workflow}
-          runs={runs}
-          denied={denied}
-          detail={detail}
-          picked={picked}
-          selectRun={select}
-          lane={lane}
-          held={follows && !p.enabled ? "Automation is off" : ""}
-          finder={finder}
-          branch={p.branch}
-          spotlight={sample ? sample.id : undefined}
-        />
+                      runNow(id);
+                  }}
+                >
+                  Run now
+                </button>
+                {!p.enabled && <p>Start automation first.</p>}
+              </>
+            )}
+            version={p.workflow}
+            runs={runs}
+            denied={denied}
+            detail={detail}
+            picked={picked}
+            selectRun={select}
+            lane={lane}
+            held={follows && !p.enabled ? "Automation is off" : ""}
+            finder={finder}
+            branch={p.branch}
+            spotlight={sample ? sample.id : undefined}
+          />
+        </OnlyGit>
       )}
       {!p.workflow && (
         <div className="wfBlank">

@@ -527,24 +527,38 @@ fn check(
 enum Missing {
     Client,
     Repository,
-    Branch { name: String, default: String },
+    /// In the words of the computer that asked.
+    Source(String),
+    Branch {
+        name: String,
+        default: String,
+    },
 }
 /// The branch to start from and its present commit.
-pub(crate) async fn commit(repo: &str, branch: Option<String>) -> Result<(String, String), String> {
-    pin(repo, branch)
+pub(crate) async fn commit(
+    db: &Store,
+    repo: &str,
+    branch: Option<String>,
+) -> Result<(String, String), String> {
+    pin(db, repo, branch)
         .await
         .map(|(branch, sha, _)| (branch, sha))
 }
-async fn pin(repo: &str, branch: Option<String>) -> Result<(String, String, bool), String> {
-    find(repo, branch).await.map_err(|missing| match missing {
+async fn pin(
+    db: &Store,
+    repo: &str,
+    branch: Option<String>,
+) -> Result<(String, String, bool), String> {
+    find(db, repo, branch).await.map_err(|missing| match missing {
         Missing::Client => "MergeYard cannot start a GitHub client. Restart it.".into(),
         Missing::Repository => format!("MergeYard cannot read {repo} on GitHub. Give it access to this repository under Integrations → GitHub."),
-        Missing::Branch { name, default } => format!("GitHub did not show the branch “{name}”. The default branch is “{default}”. Ask Assistant to change where the work starts."),
+        Missing::Source(reason) => reason,
+        Missing::Branch { name, default } => format!("The repository did not show the branch “{name}”. The default branch is “{default}”. Ask Assistant to change where the work starts."),
     })
 }
 /// Tells Assistant about a start that does not exist, before anyone approves
 /// it. Without an answer from GitHub nothing is known to be wrong.
-pub(crate) async fn wrong_start(repo: &str, plan: &Value) -> Option<String> {
+pub(crate) async fn wrong_start(db: &Store, repo: &str, plan: &Value) -> Option<String> {
     fn named<'a>(value: &'a Value, found: &mut BTreeSet<&'a str>) {
         match value {
             Value::Object(fields) => {
@@ -565,7 +579,8 @@ pub(crate) async fn wrong_start(repo: &str, plan: &Value) -> Option<String> {
         if name.is_empty() || name == super::TARGET {
             continue;
         }
-        if let Err(Missing::Branch { name, default }) = find(repo, Some(name.to_owned())).await {
+        if let Err(Missing::Branch { name, default }) = find(db, repo, Some(name.to_owned())).await
+        {
             return Some(format!(
                 "{repo} has no branch “{name}”. Its default branch is “{default}”. Omit startFrom to start there. Ask the operator only if they clearly named a branch."
             ));
@@ -573,7 +588,25 @@ pub(crate) async fn wrong_start(repo: &str, plan: &Value) -> Option<String> {
     }
     None
 }
-async fn find(repo: &str, branch: Option<String>) -> Result<(String, String, bool), Missing> {
+async fn find(
+    db: &Store,
+    repo: &str,
+    branch: Option<String>,
+) -> Result<(String, String, bool), Missing> {
+    if let Some(refs) = crate::projects::source::refs(db, repo)
+        .await
+        .map_err(Missing::Source)?
+    {
+        let default = refs.default.unwrap_or_default();
+        let branch = branch.unwrap_or_else(|| default.clone());
+        return match refs.branches.get(&branch) {
+            Some(sha) => Ok((branch.clone(), sha.clone(), branch == default)),
+            None => Err(Missing::Branch {
+                name: branch,
+                default,
+            }),
+        };
+    }
     let client = reqwest::Client::builder()
         .user_agent("MergeYard")
         .redirect(reqwest::redirect::Policy::none())
@@ -722,7 +755,7 @@ async fn start(db: &Store, id: i64, repo: &str, yes: bool) -> rusqlite::Result<(
             Err(why) => return settle("Blocked", Some(why)),
         }
     }
-    let source = match pin(repo, plan.branch.clone()).await {
+    let source = match pin(db, repo, plan.branch.clone()).await {
         Ok(source) => source,
         Err(reason) => {
             if data.is_some() {

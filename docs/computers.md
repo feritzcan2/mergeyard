@@ -130,6 +130,8 @@ Agents commit, push, open pull requests and post reviews themselves. The server 
 | Review step that posts its review, in a workflow run                                  | Read code, write to pull requests     |
 | Everything else, such as commands, tests of a step, Assistant and Slack conversations | Read                                  |
 
+A repository that is not on GitHub has [a sign-in of its own](workflows.md#repositories-that-are-not-on-github).
+
 For people who write scripts for jobs:
 
 - The credential is in `GH_TOKEN` and `GITHUB_TOKEN`. Git and `gh` ask for a fresh one when they need it. A program that read the variable itself keeps the token it started with, which lasts an hour with the GitHub App.

@@ -203,6 +203,7 @@ impl Store {
         db.execute_batch(crate::published::TABLES)?;
         db.execute_batch(crate::agents::TABLES)?;
         db.execute_batch(crate::projects::TABLES)?;
+        db.execute_batch(crate::projects::source::TABLES)?;
         crate::agents::supply(&db, &crate::integrations::Integration::connected())?;
         crate::agents::settle(&db)?;
         db.execute_batch(crate::slack::people::TABLES)?;

@@ -31,6 +31,8 @@ type Listed = {
   repo: string;
   /** Its chosen name. Others go by their repository. */
   name?: string | null;
+  /** Where its repository is. */
+  address: string;
   /** How much of it waits for this person. */
   waiting: number;
   /** Why its pull requests cannot be watched now. */
@@ -115,7 +117,7 @@ export function ProjectSwitcher({
         aria-checked={repo === value}
         aria-label={repo || "All projects"}
         aria-description={notes.join(". ") || undefined}
-        title={[repo, ...notes].join("\n") || undefined}
+        title={[p?.address, ...notes].join("\n") || undefined}
         onClick={() => {
           close();
           choose(repo);
@@ -124,7 +126,7 @@ export function ProjectSwitcher({
         <Avatar name={p && title(p)} />
         <span className="projectCopy">
           <span>{p ? title(p) : "All projects"}</span>
-          {p && <small>{p.name ? repo : owner(repo)}</small>}
+          {p && <small>{p.name ? p.address : owner(repo)}</small>}
         </span>
         {p?.error ? (
           <small className="bad">Error</small>

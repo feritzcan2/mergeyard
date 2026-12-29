@@ -193,7 +193,14 @@ pub async fn run(op: Op, line: Line<'_>) -> Result<Reply, String> {
     let here = HERE.get().ok_or("This computer is not ready for jobs")?;
     let only = here.limits.only_containers;
     let way = match &op {
-        Op::Check => return check(here).await,
+        Op::Check => {
+            return check(here).await.map(|reply| Reply {
+                sources: true,
+                ..reply
+            });
+        }
+        Op::Refs { source } => return super::source::refs(here, source).await,
+        Op::Folder { path } => return super::source::folder(here, path).await,
         Op::Open { choice, .. } | Op::Try { choice, .. } | Op::SignIn { choice, .. } => {
             match choice {
                 Some(choice) => choice.way.as_str(),

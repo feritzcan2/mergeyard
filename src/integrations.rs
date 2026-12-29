@@ -164,7 +164,7 @@ pub(crate) fn check(flow: &Flow, before: Option<&Flow>) -> Result<()> {
     }
     Ok(())
 }
-pub(crate) fn check_step(step: &Step, before: Option<&Step>) -> Result<()> {
+fn check_step(step: &Step, before: Option<&Step>) -> Result<()> {
     let kept = before.is_some_and(|s| {
         s.kind == step.kind && (step.recipient.is_none() || s.recipient == step.recipient)
     });

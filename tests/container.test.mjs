@@ -19,6 +19,7 @@ import { homedir, tmpdir } from "node:os";
 import { join, resolve } from "node:path";
 import { setTimeout as delay } from "node:timers/promises";
 import { agents, claude } from "./agent-fixture.mjs";
+import { PATH, schedule, SECRET, start } from "./address-fixture.mjs";
 
 const run = (...args) =>
   execFileSync("docker", args, {
@@ -317,6 +318,125 @@ test(
       "the end of the container",
       () => !api.mine.containers().length,
     );
+  },
+);
+
+test(
+  "a repository on another Git server lends its sign-in only when allowed",
+  options,
+  async (t) => {
+    const host = run(
+      "context",
+      "inspect",
+      "--format",
+      "{{.Endpoints.docker.Host}}",
+    );
+    const image = "mergeyard-test:address-" + process.pid;
+    const dir = mkdtempSync(join(tmpdir(), "mergeyard-image-"));
+    t.after(() => rmSync(dir, { recursive: true }));
+    writeFileSync(join(dir, "claude"), claude("/usr/local/bin/node"));
+    writeFileSync(join(dir, "codex"), "#!/bin/sh\nexit 1\n");
+    for (const name of ["claude", "codex"]) chmodSync(join(dir, name), 0o755);
+    writeFileSync(
+      join(dir, "Dockerfile"),
+      "FROM node:22-bookworm-slim\nCOPY claude codex /usr/local/bin/\n",
+    );
+    run("build", "-q", "-t", image, dir);
+    const seen = [];
+    const s = await start(
+      t,
+      ({ system, prompt, out }) => {
+        if (out !== undefined) seen.push(out);
+        if (out !== undefined || /looked at the repository/.test(prompt))
+          return { say: "Tried it." };
+        const branch = /HEAD:refs\/heads\/(\S+)/.exec(system)?.[1];
+        return {
+          run: `whoami; echo 2 > price.txt; git commit -qam Work
+grep -rl ${SECRET} /home/mergeyard 2>/dev/null
+git push -q origin HEAD:refs/heads/${branch}; echo code $?`,
+        };
+      },
+      {
+        path: docker
+          .trim()
+          .replace(/docker$/, ":")
+          .replace("/:", ":"),
+        env: {
+          DOCKER_HOST: process.env.DOCKER_HOST ?? host,
+          DOCKER_CONFIG:
+            process.env.DOCKER_CONFIG ?? join(homedir(), ".docker"),
+          ...(program && { MERGEYARD_LINUX_PROGRAM: program }),
+        },
+      },
+    );
+    // The person is signed in to that server on this computer.
+    writeFileSync(
+      join(s.api.options.env.HOME, ".gitconfig"),
+      `[credential]\n\thelper =\n\thelper = "!echo username=ana; echo password=${SECRET}; :"\n[user]\n\tname = Ana\n\temail = ana@example.org\n`,
+    );
+    const { repo } = await s.post(
+      "projects/address",
+      { name: "App", address: s.base + PATH, computer: "local" },
+      200,
+    );
+    const owner = createHash("sha256")
+      .update(s.api.options.env.MERGEYARD_HOME)
+      .digest("hex")
+      .slice(0, 8);
+    t.after(() => {
+      const mine = ["--filter", "label=mergeyard.owner=" + owner];
+      const left = lines(run("ps", "-aq", ...mine));
+      if (left.length) run("rm", "-f", "-v", ...left);
+      const volumes = lines(run("volume", "ls", "-q", ...mine));
+      if (volumes.length) run("volume", "rm", "-f", ...volumes);
+      const images = [...new Set(lines(run("image", "ls", "-q", ...mine)))];
+      if (images.length) run("image", "rm", "-f", ...images);
+      run("image", "rm", "-f", image);
+    });
+    await s.post("projects/way", {
+      repo,
+      choice: { way: "container", settings: { image } },
+    });
+    for (let i = 0; ; i++) {
+      const { tried } = (await s.snapshot()).projects[0];
+      const now = typeof tried === "string" ? JSON.parse(tried) : tried;
+      if (now?.state === "passed") break;
+      assert(now?.state !== "failed" && i < 900, JSON.stringify(now));
+      await delay(200);
+    }
+    const step = { ...s.steps[0], yes: null };
+    await s.post("workflows", {
+      repo,
+      version: 0,
+      flow: { entry: "", merged: [], triggers: [schedule], steps: [step] },
+    });
+    await s.post("projects/first-results", { repo, always: true });
+    const work = async (count) => {
+      await s.post("schedules/daily/run", {
+        repo,
+        version: 1,
+        key: crypto.randomUUID(),
+      });
+      return s.wait("work", ({ runs }) => {
+        const ended = runs.filter((r) => ["Done", "Blocked"].includes(r.state));
+        return ended.length === count && ended.sort((a, b) => b.id - a.id)[0];
+      });
+    };
+    const refused = await work(1);
+    assert.equal(refused.answer, 0, refused.result);
+    assert.match(seen[0], /^mergeyard\n/);
+    assert.doesNotMatch(seen[0], /code 0|\/login/);
+
+    await s.post("projects/source", { repo, lend: true });
+    const pushed = await work(2);
+    assert.equal(pushed.answer, 1, pushed.result + seen.join("\n--\n"));
+    assert.equal(s.inRemote("show", pushed.branch + ":price.txt"), "2");
+    assert.equal(
+      s.inRemote("log", "-1", "--format=%an %ae", pushed.branch),
+      "Ana ana@example.org",
+    );
+    assert.equal(s.inRemote("show", "main:price.txt"), "1");
+    assert.doesNotMatch(JSON.stringify(await s.snapshot()), new RegExp(SECRET));
   },
 );
 

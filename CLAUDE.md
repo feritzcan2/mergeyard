@@ -29,7 +29,7 @@ What `src/computers/local.rs` keeps out of a job for other reasons stays as it i
 Safety comes from two other places:
 
 - **Where the agent runs.** A user account, a container, a virtual machine or a pod is the boundary. It surrounds the agent and never sits inside it.
-- **The access the agent is given.** The server hands each job a GitHub credential for its one repository: a token of the server's GitHub App that lasts an hour, or the saved token where the App is not installed. A job that must not publish gets a token that can only read. Beyond that, the repository's own rules apply, such as branch protection and required reviews. MergeYard adds no checks of its own on top.
+- **The access the agent is given.** The server hands each job a GitHub credential for its one repository: a token of the server's GitHub App that lasts an hour, or the saved token where the App is not installed. A job that must not publish gets a token that can only read. For a project with only a Git address, a sign-in fetches the code and is then removed. Only a job that may publish keeps it, and only if a person allowed that for the project. Beyond that, the repository's own rules apply, such as branch protection and required reviews. MergeYard adds no checks of its own on top.
 
 ## A job must be able to run in more than one way
 
@@ -45,6 +45,13 @@ A job runs in a folder on a connected computer, with the rights of the user who 
 - A computer says in its own words how and where it runs jobs, which ways it has and what there is to choose about each (`Place` and `ways` in the reply to `Op::Check`). The server and the page show that, keep what a person chose for a project and send it along with `Op::Open`. They do not know the names of the ways or the meaning of a setting (`src/computers/ways.rs`).
 - A job never falls back to another way than the one its project chose. The work waits and says why.
 - A container never gets the Docker of the computer. A job that needs Docker has one of its own inside its container.
+
+## A project is on GitHub or has only a Git address
+
+- A project on GitHub is named `owner/repo`. Any other one has a key without a slash and a row in `project_sources` (`src/projects/source.rs`).
+- Of a project with only an address, MergeYard knows branches and commits, and nothing that belongs to a service. The server never reads them itself: it asks the project's computer (`Op::Refs`), because only that may reach the Git server.
+- Check for such a project before a call to GitHub. Do not guess a service from the address.
+- `src/computers/source.rs` fetches with the sign-in that the project chose. It never falls back to another one, and gives it to Git for that one address only.
 
 ## Nothing is built for one project
 

@@ -260,8 +260,9 @@ export const change = (type, operation) => ({
 });
 export const channel = (operation) => change("slackChannel", operation);
 
-/** A project in a connected workspace. Channels are linked by the test. */
-export async function workspace(t, env = {}) {
+/** A project in a connected workspace. Channels are linked by the test. A
+ *  `saved` connection can be removed, unlike one of the environment. */
+export async function workspace(t, env = {}, saved) {
   const mock = await slack(t);
   const api = await server(t, {
     MERGEYARD_FIXTURE_URL: mock.url,
@@ -269,6 +270,7 @@ export async function workspace(t, env = {}) {
     MERGEYARD_SLACK_APP_TOKEN: "xapp-1-A1-x",
     MERGEYARD_GITHUB_TOKEN: "github-token",
     ...env,
+    ...(saved && { [saved.key]: "" }),
   });
   const cookie = (await api.post("/api/v1/pair", { code: api.code })).headers
     .get("set-cookie")
@@ -312,6 +314,7 @@ export async function workspace(t, env = {}) {
       JSON.stringify([last.requests, last.problems, last.slack, last.links]),
     );
   };
+  if (saved) await call("connections", saved);
   await until((s) => s.slack[0]?.state === "Connected");
   // One message to Assistant. The model answers with these actions.
   let thread;

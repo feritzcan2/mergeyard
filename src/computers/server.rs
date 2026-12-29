@@ -239,6 +239,7 @@ fn record(db: &Store, id: &str, connection: u64, reply: Reply) {
         connection,
         agents,
         ways,
+        sources: reply.sources,
     };
     REPORTS.lock().unwrap().insert(id.into(), report);
     let changed = db.execute(

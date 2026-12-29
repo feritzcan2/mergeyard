@@ -395,6 +395,9 @@ where
         .route("/api/v1/workflows/preview", post(workflow::prompt::preview))
         .route("/api/v1/projects", post(projects::save))
         .route("/api/v1/projects/setup", post(projects::setup))
+        .route("/api/v1/projects/address", post(projects::source::add))
+        .route("/api/v1/projects/source", post(projects::source::change))
+        .route("/api/v1/folders", post(projects::source::folder))
         .route("/api/v1/projects/delete", post(projects::delete::delete))
         .route("/api/v1/projects/leave-introduction", post(projects::leave))
         .route("/api/v1/repositories", get(projects::repositories))
@@ -414,6 +417,19 @@ where
         )
         .route(
             "/api/v1/projects/{owner}/{project}/assistant/activity",
+            get(assistant::activity),
+        )
+        // A project that is not on GitHub has a key without an owner.
+        .route(
+            "/api/v1/projects/{owner}/assistant",
+            get(assistant::pending).post(assistant::respond),
+        )
+        .route(
+            "/api/v1/projects/{owner}/assistant/stop",
+            post(assistant::stop),
+        )
+        .route(
+            "/api/v1/projects/{owner}/assistant/activity",
             get(assistant::activity),
         )
         .route("/api/v1/problems/dismiss", post(problems::dismiss))

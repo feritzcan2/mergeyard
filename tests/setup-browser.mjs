@@ -60,7 +60,8 @@ test("Setup — the first visit starts in the wizard and ends with a connected c
   const search = page.getByLabel("Git repository");
   await page.getByRole("radio", { name: /acme\/payments/ }).waitFor();
   await search.fill("PAY");
-  assert.equal(await page.getByRole("radio").count(), 1);
+  const listed = page.getByRole("radiogroup", { name: "Your repositories" });
+  assert.equal(await listed.getByRole("radio").count(), 1);
   await page.getByRole("radio", { name: /acme\/payments/ }).check();
   assert.equal(await search.inputValue(), "acme/payments");
   assert.equal(await page.getByLabel("Project name").inputValue(), "Payments");
