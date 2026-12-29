@@ -201,7 +201,7 @@ pub(super) fn start(store: &Store, approved: Approved<'_>) -> changes::Result<()
         row,
     };
     let _ = store.log_start(end.of(), "repair", plan);
-    let (store, device) = (store.clone(), device.to_owned());
+    let store = store.clone();
     let task = tokio::spawn(async move {
         let said = desk
             .ask(Question {
@@ -237,7 +237,7 @@ pub(super) fn start(store: &Store, approved: Approved<'_>) -> changes::Result<()
             .record(&store, state, report)
             .and_then(|()| match (job, outcome) {
                 (Some((run, ask)), Ok(repair)) if repair.solved => {
-                    store.solved_outside(run, ask, &repair.report, &device)
+                    store.solved_outside(run, ask, &repair.report)
                 }
                 (Some((run, ask)), Ok(repair)) => store.unsolved_outside(run, ask, repair),
                 _ => Ok(()),
@@ -326,17 +326,11 @@ impl End {
     }
 }
 impl Store {
-    fn solved_outside(
-        &self,
-        run: i64,
-        ask: i64,
-        report: &str,
-        device: &str,
-    ) -> changes::Result<()> {
+    fn solved_outside(&self, run: i64, ask: i64, report: &str) -> changes::Result<()> {
         let mut db = self.0.lock().unwrap();
         let tx = db.transaction()?;
         let said = format!("Approved the work outside. Its report: {report}");
-        Self::go_on(&tx, run, ask, &said, device)?;
+        Self::go_on(&tx, run, ask, &said)?;
         tx.commit()?;
         Ok(())
     }

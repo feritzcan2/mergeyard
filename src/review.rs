@@ -67,7 +67,6 @@ pub(crate) async fn request_json(
 async fn review(client: &Client, db: &Store, job: &Job) -> Result<Decision, Issue> {
     let pull = crate::github::Pull::new(client, &job.repo, job.number);
     let step = db.step(job.id).map_err(|_| STORAGE)?;
-    let manual = crate::workflow::manual::check_worker(db, job.id)?;
     let check_step = step
         .as_ref()
         .filter(|s| s.kind == crate::workflow::StepKind::Deployment);
@@ -83,12 +82,6 @@ async fn review(client: &Client, db: &Store, job: &Job) -> Result<Decision, Issu
     let pr = fetch(check_step.is_some() || timer).await?;
     let branch = db.merged_branch(job.id).map_err(|_| STORAGE)?;
     let target = |pr: &Value| {
-        if manual
-            && request.is_none()
-            && !crate::workflow::manual::eligible(pr, &job.repo, job.number)
-        {
-            return None;
-        }
         crate::checks::target(pr, branch.as_deref()).map(|(h, b)| (h.to_string(), b.to_string()))
     };
     let stale = ("stale", "Review target changed.");
@@ -142,16 +135,9 @@ async fn review(client: &Client, db: &Store, job: &Job) -> Result<Decision, Issu
     if let Some(s) = &step
         && s.kind == crate::workflow::StepKind::Notify
     {
-        return crate::slack::notify::deliver(
-            client,
-            db,
-            job,
-            &pr,
-            &s.instructions,
-            s.recipient.as_ref(),
-        )
-        .await
-        .map(Into::into);
+        return crate::integrations::deliver(client, db, job, &pr, s)
+            .await
+            .map(Into::into);
     }
     if let Some(s) = check_step {
         let config = s.check.as_ref().ok_or(STORAGE)?;
@@ -192,7 +178,7 @@ async fn claimed<T>(db: &Store, job: &Job, task: impl Future<Output = T>) -> T {
                     )),
                 );
                 if let Ok(db) = db.0.lock() {
-                    let _ = crate::slack::notify::uncertain(&db, Some(job.id));
+                    let _ = crate::integrations::uncertain(&db, Some(job.id));
                 }
             }
             std::panic::resume_unwind(panic);
@@ -207,7 +193,7 @@ async fn process(client: &Client, db: &Store, job: &Job) {
             Ok(()) => return,
             Err(_) => {
                 // Dropping an in-flight notification leaves delivery unknown.
-                let _ = crate::slack::notify::uncertain(&db.0.lock().unwrap(), Some(job.id));
+                let _ = crate::integrations::uncertain(&db.0.lock().unwrap(), Some(job.id));
                 Err(("storage", Store::STATUS_ERROR))
             }
         },

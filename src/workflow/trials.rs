@@ -27,24 +27,10 @@ pub(crate) fn digest(s: &Step, flow: &Flow) -> String {
         identity.name.clear();
         identity.version = 0;
     }
-    // The definition says this as well. It stays here so that results accepted
-    // by earlier versions keep their digest.
-    let publishing = matches!(s.kind, StepKind::Notify | StepKind::Write) || s.publish;
     let prompt =
         matches!(s.kind, StepKind::Read | StepKind::Write).then(|| super::prompt::version(s));
-    // Keep existing proofs for steps whose input contract did not change.
-    let mut definition = json!(definition);
-    // Steps had these fields when the first proofs were made.
-    let fields = definition.as_object_mut().unwrap();
-    let kind = fields.remove("type").unwrap();
-    fields.insert("agent".into(), kind);
-    fields.insert("project".into(), json!(""));
-    fields.insert("path".into(), json!(""));
-    let mut settings = json!([definition, null, publishing, prompt]);
-    // A step for Slack requests reads a definition instead of a pull request.
-    if prompt.is_some() && flow.serves_requests(&s.id) {
-        settings.as_array_mut().unwrap().push(json!("request"));
-    }
+    let mut settings = json!([definition, prompt]);
+    // The kind of trigger decides what an agent reads instead of a pull request.
     if prompt.is_some() {
         let kinds: std::collections::BTreeSet<_> = flow
             .triggers
@@ -74,11 +60,7 @@ pub(crate) fn requires_trial(step: &Step, reviewed: bool, thread: bool) -> bool 
         StepKind::Read | StepKind::Condition | StepKind::Deployment => !reviewed,
         StepKind::Write | StepKind::Command | StepKind::Notify => true,
         // Human decisions already have a gate. Timers and forks have no decision.
-        StepKind::Approval
-        | StepKind::Wait
-        | StepKind::Parallel
-        | StepKind::Define
-        | StepKind::Proposal => false,
+        StepKind::Approval | StepKind::Wait | StepKind::Parallel | StepKind::Define => false,
     }
 }
 
@@ -119,7 +101,7 @@ fn always(tx: &Transaction<'_>, repo: &str, device: &str) -> Result<bool> {
 pub(super) fn register(tx: &Transaction<'_>, id: i64, step: &Step, flow: &Flow) -> Result<()> {
     let Some((repo, reviewed, thread)) = tx
         .query_row(
-            "SELECT r.repo,v.version IS NOT NULL,a.publish AND r.number<0 AND NOT EXISTS(SELECT 1 FROM request_sources WHERE request=-r.number) FROM runs r
+            "SELECT r.repo,v.version IS NOT NULL,a.publish AND r.number<0 AND EXISTS(SELECT 1 FROM requests WHERE id=-r.number AND source='slack') FROM runs r
              JOIN automatic a ON a.run=r.id JOIN bindings b ON b.run=r.id
              LEFT JOIN reviewed_flows v ON v.repo=r.repo AND v.version=b.workflow
              WHERE r.id=?",
@@ -151,9 +133,9 @@ pub(super) fn register(tx: &Transaction<'_>, id: i64, step: &Step, flow: &Flow) 
 pub(crate) fn release(tx: &Transaction<'_>, job: &Job, answer: bool) -> Result<()> {
     super::advance(tx, job, answer)?;
     if let Some(id) = job.request()
-        && super::triggers::is_slack(tx, id)?
+        && let Some(integration) = super::triggers::conversation(tx, id)?
     {
-        return crate::slack::progress::publish(tx, job);
+        return integration.publish(tx, job);
     }
     Ok(())
 }

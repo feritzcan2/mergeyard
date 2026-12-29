@@ -138,7 +138,7 @@ test("Workflow · inspecting a draft step makes room by closing the mobile conve
   const repo = await makeWorkflowExample(api);
   const flow = {
     entry: "review",
-    merged: { entry: "deployed", branch: "development" },
+    merged: [{ entry: "deployed", branch: "development" }],
     steps: [
       {
         id: "review",

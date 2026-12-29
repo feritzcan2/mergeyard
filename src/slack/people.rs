@@ -23,7 +23,7 @@ use std::{
 /// `run` is the message that needed the person first, NULL for a link that
 /// somebody made by hand and once that run is deleted. Only a link by hand has
 /// no `proof`. A refused account is not found again.
-const TABLES: &str = "CREATE TABLE IF NOT EXISTS contacts(
+pub(crate) const TABLES: &str = "CREATE TABLE IF NOT EXISTS contacts(
         id INTEGER PRIMARY KEY AUTOINCREMENT,account INTEGER UNIQUE NOT NULL,login TEXT UNIQUE NOT NULL,
         team TEXT NOT NULL,member TEXT NOT NULL,run INTEGER,proof TEXT,reason TEXT);
     CREATE TABLE IF NOT EXISTS refused_contacts(account INTEGER,team TEXT,member TEXT,PRIMARY KEY(account,team,member));
@@ -38,31 +38,6 @@ const ABSENT: i64 = 1800;
 const PAUSE: Duration = Duration::from_secs(5);
 /// Somebody who was not found may join Slack later.
 const AGAIN: i64 = 7 * 86400;
-
-pub(crate) fn install(db: &Connection) -> Db<()> {
-    // Earlier versions linked a person once for each project, by hand.
-    let old = db.query_row(
-        "SELECT EXISTS(SELECT 1 FROM pragma_table_info('contacts') WHERE name='repo')",
-        [],
-        |r| r.get::<_, bool>(0),
-    )?;
-    let tx = db.unchecked_transaction()?;
-    if old {
-        tx.execute_batch("ALTER TABLE contacts RENAME TO project_contacts")?;
-    }
-    tx.execute_batch(TABLES)?;
-    if old {
-        // The newest link wins. An ID is never given out twice.
-        tx.execute_batch(
-            "INSERT OR IGNORE INTO contacts(id,account,login,team,member)
-                SELECT id,account,login,team,member FROM project_contacts ORDER BY id DESC;
-             DELETE FROM sqlite_sequence WHERE name='contacts';
-             INSERT INTO sqlite_sequence SELECT 'contacts',seq FROM sqlite_sequence WHERE name='project_contacts';
-             DROP TABLE project_contacts;",
-        )?;
-    }
-    tx.commit()
-}
 
 pub(super) struct Linked {
     pub id: i64,
@@ -190,7 +165,7 @@ pub(super) fn open(db: &Connection) -> Db<Vec<Value>> {
         .collect()
 }
 /// The messages that wait for a person look again.
-fn wake(tx: &Transaction<'_>) -> Db<()> {
+pub(crate) fn wake(tx: &Connection) -> Db<()> {
     tx.execute(
         "UPDATE checks SET due=unixepoch() WHERE run IN
          (SELECT id FROM runs JOIN step_info ON run_id=id WHERE state='Waiting' AND type='notify')",

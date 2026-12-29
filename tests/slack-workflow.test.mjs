@@ -89,7 +89,7 @@ test("The Slack path is part of the workflow, and Assistant edits it with the sa
   assert.equal(row(await snap()).workflow, 0);
   await ask("What happens here?", []);
   const map = JSON.stringify(f.data());
-  assert.match(map, /"slack":"define"/);
+  assert.match(map, /"entry":"define","id":"slack","on":"slack"/);
   assert.match(map, /"type":"define"/);
 
   // Without steps behind it, an approval ends the request as before.
@@ -220,12 +220,52 @@ test("The Slack path is part of the workflow, and Assistant edits it with the sa
     ),
   );
   now = await graph();
-  assert.deepEqual([now.entry, now.slack], ["review", "define"]);
+  assert.deepEqual(
+    [now.entry, now.triggers],
+    ["review", [{ on: "slack", id: "slack", entry: "define" }]],
+  );
 
   // The question of the approval is asked in Slack with the next definition.
   await f.say("200.001", "Export credit notes");
   const asked = await f.posted("Build this now?");
   assert.match(JSON.stringify(asked.blocks), /Export ＠team invoices as CSV/);
+});
+
+test("Linking a channel adds its trigger and steps to a saved workflow once", async (t) => {
+  const f = await workspace(t);
+  const { call, snap } = f;
+  const confirm = { id: "define", name: "Confirm", type: "approval" };
+  confirm.instructions = "Go on?";
+  const flow = { entry: "define", steps: [confirm] };
+  await call("workflows", { repo, version: 0, flow });
+  const project = async () =>
+    (await snap()).projects.find((p) => p.repo === repo);
+  const plan = await f.propose(channel(people));
+  assert.match(
+    JSON.stringify(plan.impact),
+    /gets a Slack trigger with two steps, Define and Approve/,
+  );
+  await f.apply(plan);
+  const linked = await project();
+  assert.equal(linked.workflow, 2);
+  const graph = JSON.parse(linked.graph);
+  assert.equal(graph.entry, "define");
+  assert.deepEqual(graph.triggers, [
+    { on: "slack", id: "slack", entry: "define-2" },
+  ]);
+  assert.deepEqual(names(graph), ["Confirm", "Define", "Approve"]);
+
+  // The steps are ordinary ones now, with or without the channel.
+  await f.apply(await f.propose(channel({ ...people, reply: false })));
+  await f.apply(
+    await f.propose({
+      kind: "project",
+      operation: { type: "removeSlackChannel", channel: "billing" },
+    }),
+  );
+  assert.equal((await project()).workflow, 2);
+  await f.apply(await f.propose({ kind: "removeTrigger", id: "slack" }));
+  assert.deepEqual(names(JSON.parse((await project()).graph)), ["Confirm"]);
 });
 
 const review = (p) => JSON.parse(p.messages[0].content);
@@ -334,7 +374,7 @@ test("Steps after an approved request run for it, and its thread shows every tur
   const step = (id, name, type, more) => ({ id, name, type, ...more });
   const flow = {
     entry: "",
-    slack: "define",
+    triggers: [{ on: "slack", id: "slack", entry: "define" }],
     steps: [
       step("define", "Define", "define", { yes: "ok" }),
       step("ok", "Approve", "approval", {
@@ -485,7 +525,7 @@ test("A request says which repository MergeYard cannot read, and starts once it 
   const actor = await addAgent(api, f.cookie);
   const flow = {
     entry: "",
-    slack: "define",
+    triggers: [{ on: "slack", id: "slack", entry: "define" }],
     steps: [
       { id: "define", name: "Define", type: "define", yes: "ok" },
       {
@@ -550,7 +590,7 @@ test("The agent opens a draft PR for a request on the starting branch, and the t
   const actor = await addAgent(api, f.cookie);
   const flow = {
     entry: "",
-    slack: "define",
+    triggers: [{ on: "slack", id: "slack", entry: "define" }],
     steps: [
       { id: "define", name: "Define", type: "define", yes: "ok" },
       {

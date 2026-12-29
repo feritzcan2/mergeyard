@@ -29,7 +29,12 @@ test("interval lane, recipient and grouped schedule history on wide and narrow s
         name: "Say hello",
         type: "notify",
         instructions: "Hello!",
-        recipient: { team: "T1", id: "U1", name: "Ada Lovelace" },
+        recipient: {
+          integration: "slack",
+          team: "T1",
+          id: "U1",
+          name: "Ada Lovelace",
+        },
       },
     ],
   };
@@ -38,7 +43,7 @@ test("interval lane, recipient and grouped schedule history on wide and narrow s
     INSERT INTO trigger_watch(repo,id,config,due) VALUES('${repo}','hello','${JSON.stringify(trigger)}',unixepoch()+600);
     INSERT INTO runs(repo,number,request,state,title) VALUES('${repo}',42,'pull','Done','A pull request still visible');
     WITH RECURSIVE seq(id) AS (SELECT 1 UNION ALL SELECT id+1 FROM seq WHERE id<300)
-    INSERT INTO requests(id,repo,author) SELECT id,'${repo}','' FROM seq;
+    INSERT INTO requests(id,repo,source,author) SELECT id,'${repo}','schedule','' FROM seq;
     INSERT INTO request_sources(request,repo,trigger_id,kind,occurrence,snapshot)
       SELECT id,repo,'hello','schedule',id,json_object('kind','schedule','triggerId','hello','due',unixepoch()+id,'every',10,'days',json('["mon","fri"]'),'zone','Europe/Berlin','time','12:00 CET') FROM requests;
     INSERT INTO runs(repo,number,request,state,title,result) SELECT repo,-id,'schedule-'||id,CASE WHEN id=1 THEN 'Awaiting approval' ELSE 'Done' END,'Scheduled work','Hello delivered' FROM requests;

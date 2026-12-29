@@ -14,9 +14,7 @@ use serde::{Deserialize, Serialize};
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Deserialize, Serialize)]
 #[serde(rename_all = "lowercase")]
 pub enum Provider {
-    // Agents of an earlier version called the model from the server.
     #[default]
-    #[serde(alias = "server")]
     Claude,
     Codex,
 }
@@ -90,8 +88,6 @@ pub(crate) fn supply(db: &rusqlite::Connection, on: &[Integration]) -> rusqlite:
             model: "default".into(),
             effort: None,
             expertise: new.expertise.into(),
-            _paths: Default::default(),
-            _full: Default::default(),
         };
         let body = serde_json::to_string(&agent).unwrap();
         if new.integration.is_some_and(|i| !on.contains(&i)) {
@@ -386,11 +382,6 @@ pub struct Agent {
     pub effort: Option<Effort>,
     pub expertise: String,
     // What an agent may change on GitHub depends on its step and the project.
-    // Agents of earlier versions still name directories here.
-    #[serde(default, rename = "draftPaths", skip_serializing)]
-    _paths: serde::de::IgnoredAny,
-    #[serde(default, rename = "fullRepository", skip_serializing)]
-    _full: serde::de::IgnoredAny,
 }
 
 // It becomes a program argument, so it never starts with a dash.
@@ -654,11 +645,11 @@ mod tests {
             .unwrap();
         assert_eq!(used(None), ("opus".into(), Some(Effort::High)));
         // Agents saved before the effort existed follow it too.
-        let old = r#"{"model":"default","expertise":"x","draftPaths":[]}"#;
+        let old = r#"{"model":"default","expertise":"x"}"#;
         assert_eq!(used(Some(old)), ("opus".into(), Some(Effort::High)));
-        let model = r#"{"model":"fable","expertise":"x","draftPaths":[]}"#;
+        let model = r#"{"model":"fable","expertise":"x"}"#;
         assert_eq!(used(Some(model)), ("fable".into(), Some(Effort::High)));
-        let effort = r#"{"model":"default","effort":"low","expertise":"x","draftPaths":[]}"#;
+        let effort = r#"{"model":"default","effort":"low","expertise":"x"}"#;
         assert_eq!(used(Some(effort)), ("opus".into(), Some(Effort::Low)));
         // Another program knows neither the model nor its effort. A computer
         // tells its own ones.

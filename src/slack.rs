@@ -145,6 +145,7 @@ pub async fn link(State(app): State<App>, Json(data): Json<Link>) -> changes::Re
     if !configure(&tx, &data)? {
         return Err(Problem::conflict(TAKEN));
     }
+    crate::workflow::requests::connect(&tx, &data.repo)?;
     directory::remember(&tx, &names)?;
     tx.execute("INSERT INTO events(run) VALUES(NULL)", [])?;
     tx.commit()?;
@@ -306,7 +307,7 @@ fn ingest(db: &Store, team: &str, bot: &str, payload: &Value) -> Db<()> {
         {
             return Ok(());
         }
-        tx.execute("INSERT INTO requests(repo,team,channel,thread,author,prompt,state) VALUES(?,?,?,?,?,?,'Received')",params![repo,team,channel,thread,user,prompt])?;
+        tx.execute("INSERT INTO requests(repo,source,team,channel,thread,author,prompt,state) VALUES(?,'slack',?,?,?,?,?,'Received')",params![repo,team,channel,thread,user,prompt])?;
         tx.last_insert_rowid()
     };
     if tx.execute("INSERT OR IGNORE INTO request_messages(request,team,event,ts,author,body) VALUES(?,?,?,?,?,?)",params![request,team,id,ts,user,text])?==0{return Ok(())}

@@ -26,7 +26,7 @@ pub(crate) fn add(
 ) -> Db<()> {
     tx.execute(
         "INSERT OR IGNORE INTO request_notes(request,run,kind,body,marker)
-         SELECT ?1,?2,?3,?4,?5 WHERE NOT EXISTS(SELECT 1 FROM request_sources WHERE request=?1)",
+         SELECT ?1,?2,?3,?4,?5 WHERE EXISTS(SELECT 1 FROM requests WHERE id=?1 AND source='slack')",
         params![
             request,
             run,
@@ -103,7 +103,7 @@ fn events(db: &rusqlite::Connection) -> Db<Vec<Event>> {
            END AS kind
          FROM runs r JOIN bindings b ON b.run=r.id JOIN step_info i ON i.run_id=r.id
            LEFT JOIN published p ON p.run=r.id
-         WHERE r.number<0 AND NOT EXISTS(SELECT 1 FROM request_sources WHERE request=-r.number) AND r.updated>unixepoch()-172800) AS e
+         WHERE r.number<0 AND EXISTS(SELECT 1 FROM requests WHERE id=-r.number AND source='slack') AND r.updated>unixepoch()-172800) AS e
          WHERE kind IS NOT NULL AND NOT EXISTS(SELECT 1 FROM request_notes n WHERE n.run=e.id AND n.kind=e.kind)
          ORDER BY id LIMIT 20",
     )?

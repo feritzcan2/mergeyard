@@ -527,7 +527,7 @@ test("Run now starts once on the saved schedule without moving its next start", 
   // A previous start failed before it could create a run.
   await call("runs/" + sql("SELECT max(id) FROM runs") + "/cancel", {});
   sql(`BEGIN;
-    INSERT INTO requests(repo) VALUES('${repo}');
+    INSERT INTO requests(repo,source) VALUES('${repo}','schedule');
     INSERT INTO request_sources SELECT last_insert_rowid(),repo,trigger_id,kind,'night:1',snapshot FROM request_sources WHERE request=1;
     INSERT INTO request_work VALUES(3,1,'Blocked');
     INSERT INTO problems(repo,code,detail) VALUES('${repo}','trigger-start-3','GitHub unavailable');

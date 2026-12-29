@@ -39,9 +39,8 @@ impl Step {
             if saving && origin.version != version {
                 return Ok(false);
             }
-            let mut source: Step =
+            let source: Step =
                 serde_json::from_str(&body).map_err(|_| rusqlite::Error::InvalidQuery)?;
-            source.modernize();
             if self.kind != source.kind {
                 return Ok(false);
             }
@@ -88,6 +87,19 @@ impl Step {
         }
         Ok(true)
     }
+}
+
+/// The shared step with this name as it is saved now.
+pub(crate) fn saved(tx: &Transaction<'_>, name: &str) -> crate::changes::Result<Option<Step>> {
+    let body = tx
+        .query_row(
+            "SELECT body FROM profiles WHERE name=? AND body IS NOT NULL",
+            [name],
+            |r| r.get::<_, String>(0),
+        )
+        .optional()?;
+    // An unreadable one can be replaced.
+    Ok(body.and_then(|body| serde_json::from_str(&body).ok()))
 }
 
 // A failed resolution rolls back all earlier workflow versions and the edit.

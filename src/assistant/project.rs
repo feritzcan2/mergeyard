@@ -421,7 +421,6 @@ impl Operation {
                         } else {
                             "resume"
                         },
-                        "",
                     )?
                 };
                 if !changed {

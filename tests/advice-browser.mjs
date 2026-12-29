@@ -33,7 +33,7 @@ test("browser — a suggestion after a long run becomes a change to check", asyn
       VALUES(2,'${repo}',7,'r2','${"a".repeat(40)}','Round prices','Done','Passed',unixepoch());
     INSERT INTO bindings(run,workflow,step,answer) VALUES(2,1,'unit',1);
     INSERT INTO run_work(run,worked) VALUES(2,1500);
-    INSERT OR REPLACE INTO advice(run,step,digest,state,text) VALUES(2,'unit','','Looked','${detail}');
+    INSERT OR REPLACE INTO advice(run,step,state,text) VALUES(2,'unit','Looked','${detail}');
     INSERT OR REPLACE INTO problems(repo,code,detail,run) VALUES('${repo}','advice-unit','${detail}',2);
     COMMIT;`);
   api.suggest("Prepare the change that you suggested for run #2.", {
@@ -215,7 +215,7 @@ test("browser — a run without a look shows the open suggestion of the earlier 
     INSERT INTO bindings(run,workflow,step,answer) VALUES(${id},1,'unit',1);
     INSERT INTO run_work(run,worked) VALUES(${id},${worked});`;
   api.sql(`BEGIN;${run(2, 1500)}
-    INSERT OR REPLACE INTO advice(run,step,digest,state,text) VALUES(2,'unit','','Looked','${detail}');
+    INSERT OR REPLACE INTO advice(run,step,state,text) VALUES(2,'unit','Looked','${detail}');
     INSERT OR REPLACE INTO problems(repo,code,detail,run) VALUES('${repo}','advice-unit','${detail}',2);
     INSERT INTO dismissed_problems SELECT repo,code,since FROM open_problems WHERE code='advice-unit';
     ${run(3, 1600)}

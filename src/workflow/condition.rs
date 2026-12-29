@@ -79,7 +79,7 @@ impl Rule {
                 let Some(source) = self.step.as_deref().and_then(|id| flow.find(id)) else {
                     return false;
                 };
-                if flow.settled_in_slack(&source.id) {
+                if flow.settled_in_conversation(&source.id) {
                     return false;
                 }
                 if source.id == current.id || flow.bypasses(&source.id, &current.id) {

@@ -186,7 +186,6 @@ test("P01/P02 — user-defined routes, pinned run and explicit answers", async (
     (s) => s.runs[0].step === "start" && s.runs[0].state === "Blocked",
   );
   assert.equal(s.runs[0].state, "Blocked");
-  assert.equal(s.runs[0].setup, 0);
   assert.equal(s.runs.length, 6);
   const approval = {
     id: "confirm",

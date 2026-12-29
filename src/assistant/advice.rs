@@ -33,10 +33,10 @@ const TEXT: usize = 4000;
 /// A step gets one look by itself, another one if a run takes much longer than
 /// the one that was looked at, and one whenever a person asks. A look that a
 /// restart ended is made again. The text is NULL without a suggestion.
-/// `digest` is of earlier versions. `advice_ways` has how the jobs of the
-/// project ran, for a suggestion that is about that.
-pub(crate) const TABLES: &str = "CREATE TABLE IF NOT EXISTS advice(run INTEGER PRIMARY KEY REFERENCES runs,step TEXT NOT NULL,digest TEXT NOT NULL,state TEXT NOT NULL,text TEXT,at INTEGER NOT NULL DEFAULT(unixepoch()));
-     CREATE INDEX IF NOT EXISTS advice_step ON advice(step,digest);
+/// `advice_ways` has how the jobs of the project ran, for a suggestion that is
+/// about that.
+pub(crate) const TABLES: &str = "CREATE TABLE IF NOT EXISTS advice(run INTEGER PRIMARY KEY REFERENCES runs,step TEXT NOT NULL,state TEXT NOT NULL,text TEXT,at INTEGER NOT NULL DEFAULT(unixepoch()));
+     CREATE INDEX IF NOT EXISTS advice_step ON advice(step);
      CREATE TABLE IF NOT EXISTS advice_ways(run INTEGER PRIMARY KEY REFERENCES runs,choice TEXT NOT NULL);
      UPDATE advice SET state='Asked' WHERE state='Looking';";
 
@@ -96,7 +96,7 @@ impl Store {
                 .map(|(run, before, _)| (run, before / 60));
             let state = if known { "Skipped" } else { "Looking" };
             db.execute(
-                "INSERT INTO advice(run,step,digest,state) VALUES(?,?,'',?)
+                "INSERT INTO advice(run,step,state) VALUES(?,?,?)
                  ON CONFLICT(run) DO UPDATE SET state=excluded.state",
                 params![look.run, look.step, state],
             )?;
@@ -177,7 +177,7 @@ pub async fn ask(
     app.db.assistant_desk(&repo).map_err(Problem::conflict)?;
     let db = app.db.0.lock().unwrap();
     db.execute(
-        "INSERT INTO advice(run,step,digest,state) SELECT run,step,'','Asked' FROM bindings WHERE run=?
+        "INSERT INTO advice(run,step,state) SELECT run,step,'Asked' FROM bindings WHERE run=?
          ON CONFLICT(run) DO UPDATE SET state='Asked' WHERE state<>'Looking'",
         [run],
     )?;
@@ -375,7 +375,7 @@ mod tests {
         assert!(next(&db).is_none());
         // A person can have any run looked at.
         let ask = |run: i64| {
-            let sql = "INSERT INTO advice(run,step,digest,state) VALUES(?,'a','','Asked') ON CONFLICT(run) DO UPDATE SET state='Asked'";
+            let sql = "INSERT INTO advice(run,step,state) VALUES(?,'a','Asked') ON CONFLICT(run) DO UPDATE SET state='Asked'";
             db.0.lock().unwrap().execute(sql, [run]).unwrap();
         };
         for id in [1, 2, 4] {

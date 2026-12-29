@@ -1,7 +1,7 @@
 import { useState } from "react";
 import { AgentEditor, agentNamed, config, type AgentProps } from "./Agents";
 import { describeAgentModel } from "./model";
-import { settledAt } from "./RequestLane";
+import { requestEntry, settledAt } from "./RequestLane";
 import {
   copyStep,
   stepTemplate,
@@ -63,7 +63,7 @@ function build(
   const before = graph.steps.map((s) =>
     settledAt(graph, s.id) === "gate" ? { ...s, yes: entry } : s,
   );
-  return { entry: "", slack: graph.slack, steps: [...before, ...steps] };
+  return { entry: "", triggers: graph.triggers, steps: [...before, ...steps] };
 }
 
 /** Starting points for a project that has no workflow yet. */
@@ -86,7 +86,7 @@ export function WorkflowTemplates({ project, graph, agents, library }: Props) {
         <summary>Or start from a template</summary>
         <ul role="list">
           {templates.workflows
-            .filter((t) => t.trigger !== "slack" || graph.slack)
+            .filter((t) => t.trigger !== "slack" || requestEntry(graph))
             .map((t) => (
               <li key={t.name}>
                 <button onClick={() => pick(t)}>

@@ -13,6 +13,7 @@ import {
   subject,
   type ChainRun,
 } from "./RunChain";
+import { requestEntry } from "./RequestLane";
 import { PageLink } from "./PageLink";
 import { requestHash, runHash } from "./routes";
 import "./run-list.css";
@@ -23,10 +24,7 @@ export type ListRun = ChainRun & {
   created: number;
   updated?: number;
   assignment: string | null;
-  setup: number | null;
   automatic: number;
-  manualChain?: number | null;
-  manualOwner?: boolean;
   worked?: number | null;
   workingSince?: number | null;
 };
@@ -103,7 +101,7 @@ function gather(runs: ListRun[], requests: Request[]) {
         ? ["schedule", run.repo, run.source.triggerId].join(" ")
         : run.number < 0
           ? "request " + -run.number
-          : run.number && run.step && (run.automatic || run.manualChain)
+          : run.number && run.step && run.automatic
             ? [run.repo, run.number, run.merged].join(" ")
             : "run " + run.id;
     const work = found.get(key);
@@ -167,15 +165,9 @@ const stepName = (r: ListRun) =>
   r.assignment ||
   r.label ||
   (r.source?.kind === "schedule" && "Schedule") ||
-  (r.setup === null ? "PR review" : r.setup ? "Setup" : "Unit tests");
+  "PR review";
 const kindOf = (r: ListRun) =>
-  r.assignment
-    ? "Question"
-    : r.automatic || r.source
-      ? "Auto"
-      : r.setup !== null && !r.step
-        ? "Command"
-        : "Test";
+  r.assignment ? "Question" : r.automatic || r.source ? "Auto" : "Test";
 
 function Time({ seconds }: { seconds: number }) {
   const at = new Date(seconds * 1000);
@@ -244,7 +236,7 @@ export function RunList({
               p.repo + "\n" + p.workflow + "\n" + s.id,
               s.identity.name,
             );
-          if (s?.id === graph.slack) names.set(p.repo, s.name);
+          if (s?.id === requestEntry(graph)) names.set(p.repo, s.name);
         }
       } catch {}
     }
@@ -277,7 +269,6 @@ export function RunList({
     const number = run ? run.number : -request!.id;
     const latestSource = work.runs[0]?.source;
     // Schedules keep the newest date and cadence even when an older start waits.
-    // Earlier versions gave a later step its own name as the title.
     const title =
       (latestSource?.kind === "schedule" &&
         (latestSource.every
@@ -285,9 +276,7 @@ export function RunList({
           : work.runs[0].title)) ||
       (run?.source?.kind === "issue" && run.title) ||
       (request && plain(request.title, known)) ||
-      [...work.runs].reverse().find((r) => r.title && r.title !== r.label)
-        ?.title ||
-      run?.title;
+      [...work.runs].reverse().find((r) => r.title)?.title;
     const place = (
       run?.source?.kind === "schedule"
         ? [repo]

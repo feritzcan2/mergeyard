@@ -74,31 +74,11 @@ fn credential_name(name: &str) -> bool {
 }
 
 // Check only declarations being written. Links have already been resolved from
-// their own definitions. Older versions must still decode, run and redact.
-pub(super) fn check_names(
-    steps: &[Step],
-    previous: impl FnOnce() -> rusqlite::Result<Option<Vec<Step>>>,
-) -> changes::Result<()> {
-    let mut reserved = Vec::new();
-    for step in steps {
-        if step.has_origin() || step.subflow.is_some() {
-            continue;
-        }
-        for (name, kind) in &step.outputs {
-            if credential_name(name) {
-                reserved.push((step, name, kind));
-            }
-        }
-    }
-    if reserved.is_empty() {
-        return Ok(());
-    }
-    let previous = previous()?.unwrap_or_default();
-    for (step, name, kind) in reserved {
-        if !previous
-            .iter()
-            .any(|old| old.id == step.id && old.outputs.get(name) == Some(kind))
-        {
+// their own definitions.
+pub(super) fn check_names(steps: &[Step]) -> changes::Result<()> {
+    let own = |s: &&Step| !s.has_origin() && s.subflow.is_none();
+    for step in steps.iter().filter(own) {
+        if let Some(name) = step.outputs.keys().find(|name| credential_name(name)) {
             return Err(changes::Problem::invalid(format!(
                 "Output “{name}” in “{}” uses a reserved credential name. Text under this name is always redacted. Rename the field to describe a non-sensitive result.",
                 step.name
@@ -416,7 +396,7 @@ mod tests {
     }
 
     #[test]
-    fn new_names_follow_the_exact_masking_rule_and_old_fields_keep_their_types() {
+    fn names_follow_the_exact_masking_rule() {
         for name in [
             "authorization",
             "Pass_Word",
@@ -428,19 +408,15 @@ mod tests {
             "PrivateKey",
             "shared_access_signature",
         ] {
-            let old = step(json!({name: "string"}));
-            let steps = std::slice::from_ref(&old);
-            assert!(check_names(steps, || Ok(None)).is_err(), "{name}");
-            assert!(check_names(steps, || Ok(Some(vec![old.clone()]))).is_ok());
+            let named = step(json!({name: "string"}));
+            assert!(check_names(std::slice::from_ref(&named)).is_err(), "{name}");
             let mut data = Data::from([(name.to_owned(), json!("hidden"))]);
-            assert!(validate(&old.outputs, &mut data, &[]));
+            assert!(validate(&named.outputs, &mut data, &[]));
             assert_eq!(data[name], "[redacted]");
-            let changed = step(json!({name: "number"}));
-            assert!(check_names(&[changed], || Ok(Some(vec![old]))).is_err());
         }
         let safe =
             step(json!({"tokenCount":"number","has_secret":"boolean","passwordPolicy":"string"}));
-        assert!(check_names(&[safe], || panic!("ordinary names need no database lookup")).is_ok());
+        assert!(check_names(&[safe]).is_ok());
     }
 
     #[test]

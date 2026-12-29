@@ -193,7 +193,7 @@ test("P24B · ordinary cycles and missing decisions are rejected, and a review m
     graph([{ ...a, yes: "policy" }, publish, { ...gate, retry }]),
     {
       entry: "a",
-      merged: { branch: "main", entry: "gate" },
+      merged: [{ branch: "main", entry: "gate" }],
       steps: [
         a,
         { ...gate, retry: { target: "later", limit: 2 } },

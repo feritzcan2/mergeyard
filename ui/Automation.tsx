@@ -1,5 +1,5 @@
 import { useState, type ReactNode } from "react";
-import { settledAt } from "./RequestLane";
+import { requestEntry, settledAt } from "./RequestLane";
 import type { Graph } from "./Workflow";
 import { Settings } from "./Field";
 import { SaveState, type Saved, type Send } from "./saving";
@@ -34,7 +34,7 @@ export const startsWithWorkflow = (p: {
 function triggers(raw: string | null) {
   try {
     const graph = JSON.parse(raw ?? "") as Graph;
-    const define = graph.steps.find((s) => s.id === graph.slack);
+    const define = graph.steps.find((s) => s.id === requestEntry(graph));
     const next = graph.steps.find((s) => s.id === define?.yes);
     const gate = next && settledAt(graph, next.id) === "gate";
     return {

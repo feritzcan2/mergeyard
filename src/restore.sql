@@ -1,36 +1,14 @@
 -- Only the new, unpublished copy is opened for recovery. Keep the trail of
 -- previous results and remote identifiers. Never resume from stale evidence.
 -- Work in the old installation ended with its last recorded event. Close it
--- first: the statements below record events and stop runs. Older backups do
--- not have this table.
-CREATE TABLE IF NOT EXISTS run_work(run INTEGER PRIMARY KEY,worked INTEGER NOT NULL DEFAULT 0,since INTEGER);
+-- first: the statements below record events and stop runs.
 UPDATE run_work SET worked=worked+max(0,coalesce((SELECT created FROM events ORDER BY seq DESC LIMIT 1),since)-since),since=NULL WHERE since IS NOT NULL;
-DROP TRIGGER IF EXISTS revoke_local_watch;
-DROP TRIGGER IF EXISTS stop_local_watch;
-DROP TABLE IF EXISTS local_watches;
 -- Conversations belong to a device and to a sign-in of the old installation.
 DROP TRIGGER IF EXISTS forget_chats;
 DROP TABLE IF EXISTS assistant_messages;
 DROP TABLE IF EXISTS assistant_chats;
-DROP TABLE IF EXISTS slack_agents;
 DROP TABLE IF EXISTS slack_code;
 DROP TABLE IF EXISTS desktop;
--- A manual PR trial is scoped to the initiating device and account selection.
-DROP TRIGGER IF EXISTS cancel_manual_chains;
-CREATE TABLE IF NOT EXISTS manual_chains(run INTEGER PRIMARY KEY);
-UPDATE runs SET state='Superseded',updated=unixepoch(),
-    result='Workflow trial not restored. Start a new trial on this device.'
-    WHERE id IN (SELECT run FROM manual_chains)
-      AND state IN ('Queued','Preparing','Reviewing','Awaiting approval','Interrupted','Blocked');
-DROP TABLE manual_chains;
--- Older backups have no subscription records. Retire manual requests
--- before removing account bindings so no retry could use the server API.
-CREATE TABLE IF NOT EXISTS personal_runs(run INTEGER PRIMARY KEY);
-UPDATE runs SET state='Superseded',updated=unixepoch(),
-    result=coalesce(result||char(10),'')||'Personal account not restored. Start a new request on this Mac.'
-    WHERE id IN (SELECT run FROM personal_runs) AND state IN ('Blocked','Interrupted','Preparing','Reviewing','Queued');
-DELETE FROM problems WHERE code IN ('subscription-claude','subscription-codex');
-DROP TABLE personal_runs;
 UPDATE devices SET revoked=unixepoch() WHERE revoked IS NULL;
 UPDATE policies SET enabled=0, seeded=0, version=version+1;
 -- Re-enabling a policy recreates the window at that moment.
@@ -46,8 +24,7 @@ DROP TABLE IF EXISTS searches;
 DROP TABLE IF EXISTS skipped_pulls;
 UPDATE replies SET refresh=-1;
 UPDATE requests SET state='Uncertain' WHERE state IN ('Sending','Resend');
--- Older backups have no work of Slack requests. Nothing continues by itself.
-CREATE TABLE IF NOT EXISTS request_work(request INTEGER PRIMARY KEY REFERENCES requests,answer INTEGER NOT NULL,state TEXT NOT NULL);
+-- Nothing continues by itself.
 UPDATE request_work SET state='Ended' WHERE state IN ('Pending','Blocked') AND request IN (SELECT request FROM request_sources);
 UPDATE request_work SET state='Blocked' WHERE state='Pending';
 DROP TABLE IF EXISTS request_notes;
@@ -67,5 +44,7 @@ DROP TABLE IF EXISTS always_accept;
 DROP TABLE IF EXISTS always_approve;
 UPDATE runs SET state='Superseded', updated=unixepoch(),
     result=coalesce(result || char(10), '') || 'Stopped during database restore. Check the original installation before starting a new run.'
-    WHERE state IN ('Queued','Preparing','Reviewing','Waiting','Trial ready','Awaiting approval','Publishing');
+    WHERE state IN ('Queued','Preparing','Reviewing','Waiting','Trial ready','Awaiting approval');
+-- Their automation belongs to the old installation, so nothing can resume them.
+UPDATE runs SET state='Superseded' WHERE state IN ('Blocked','Interrupted') AND id IN (SELECT run FROM automatic);
 INSERT INTO events(run) VALUES(NULL);

@@ -72,7 +72,7 @@ const history =
 
 function scheduleRuns(count) {
   return `WITH RECURSIVE n(i) AS (VALUES(1) UNION ALL SELECT i+1 FROM n WHERE i<${count})
-    INSERT INTO requests(id,repo) SELECT i,'org/a' FROM n;
+    INSERT INTO requests(id,repo,source) SELECT i,'org/a','schedule' FROM n;
     INSERT INTO request_sources SELECT id,repo,'often','schedule',id,json_object('kind','schedule','triggerId','often','every',10) FROM requests;
     INSERT INTO runs(repo,number,request,state) SELECT repo,-id,'start-'||id,'Done' FROM requests;
     INSERT INTO runs(repo,number,request,state) SELECT repo,-id,'step-'||id,'Done' FROM requests;`;
@@ -234,8 +234,7 @@ test("Updates · viewer cannot inspect assignments, another project, credentials
       "insert into bindings values(209,1,null,'ask',null);" +
       "update runs set result='private-approval' where id=209;" +
       "insert into first_trials(run,repo,digest) values(209,'org/a','private-secret');" +
-      'insert into step_outputs values(209,\'{"note":"private-output"}\');' +
-      "insert into manual_chains select 209,209,device,'base','private-accounts' from devices where role='admin' limit 1; commit;",
+      'insert into step_outputs values(209,\'{"note":"private-output"}\'); commit;',
   );
   const patch = await updates(initial.cursor, viewer);
   const current = await get("snapshot", viewer);
@@ -248,14 +247,7 @@ test("Updates · viewer cannot inspect assignments, another project, credentials
   const row = await get("runs/209?project=org%2Fa", viewer);
   assert.deepEqual(row, patch.runs[0]);
   assert.equal(row.result, null);
-  for (const key of [
-    "trialKey",
-    "canPublish",
-    "manualChain",
-    "manualOwner",
-    "provider",
-    "data",
-  ])
+  for (const key of ["trialKey", "canPublish", "provider", "data"])
     assert.equal(key in row, false);
   assert.doesNotMatch(
     JSON.stringify({ patch, current, row }),
@@ -269,7 +261,6 @@ test("Updates · viewer cannot inspect assignments, another project, credentials
     "runIds",
     "runs",
   ]);
-  assert.equal((await get("runs/209")).manualOwner, true);
   await get("runs/210", viewer, 404);
   await get("runs/211", viewer, 404);
   await get("runs/211?repo=org%2Fa", viewer, 404);

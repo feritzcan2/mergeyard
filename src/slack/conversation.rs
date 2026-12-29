@@ -13,7 +13,7 @@ pub async fn show(
     app.db
         .read(|db| {
             let found = db
-                .query_row("SELECT prompt FROM requests WHERE id=? AND id NOT IN (SELECT request FROM request_sources)", [id], |r| {
+                .query_row("SELECT prompt FROM requests WHERE id=? AND source='slack'", [id], |r| {
                     r.get::<_, String>(0)
                 })
                 .optional()?;

@@ -70,7 +70,7 @@ test("P24A · multiple edits on one draft, branch, convergence, new entry, no pa
   });
   const { preview: second } = await next(first.preview, title);
   assert.equal(second.change.flow.steps.length, 5);
-  assert.equal(second.change.flow.merged.branch, "staging");
+  assert.equal(second.change.flow.merged[0].branch, "staging");
   const pick = (p, id) => p.change.flow.steps.find((s) => s.id === id);
   assert.equal(pick(second, "a").yes, "end");
   assert.equal(pick(second, "b").yes, "end");

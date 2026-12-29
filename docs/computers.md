@@ -6,6 +6,7 @@ A server runs jobs itself unless it was installed with `--no-local`. More comput
 - [What it needs](#what-it-needs)
 - [Sign in the agent](#sign-in-the-agent)
 - [Connect it](#connect-it)
+- [Mac](#mac)
 - [Windows](#windows)
 - [A Linux computer that only runs jobs](#a-linux-computer-that-only-runs-jobs)
 - [Offline, restarted or removed](#offline-restarted-or-removed)
@@ -61,6 +62,18 @@ The computer opens the connection itself and needs no open port. The server must
 | Mac, or the program without the app or service | It works while the window is open. `mergeyard connect` alone continues it later |
 
 `mergeyard allow owner/other` on the computer adds a project. With several computers, choose one in the settings of each project.
+
+## Mac
+
+1. Install [the app](install.md#mac) on an Apple Silicon Mac. It runs jobs for its own MergeYard.
+2. Install Git and the agent, and [sign in to the agent](#sign-in-the-agent).
+3. To let the Mac work for another server, run the [command from **Computers**](#connect-it) in Terminal. The app does not add `mergeyard` to the PATH, so use its full path instead:
+
+```sh
+/Applications/MergeYard.app/Contents/MacOS/mergeyard-engine connect https://mergeyard.example.com CODE owner/repo
+```
+
+The Mac works for that server while the Terminal window is open. The same program with `connect` alone continues the connection later.
 
 ## Windows
 

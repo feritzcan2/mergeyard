@@ -1,6 +1,7 @@
 // Only administrator-authored text can reach the PR author's linked account.
 use super::*;
 use crate::{
+    integrations::Integration,
     review::{GITHUB, Issue, STORAGE, read},
     store::Job,
 };
@@ -265,24 +266,27 @@ pub async fn deliver(
             true,
         ));
     }
+    let trial = db
+        .read(|conn| {
+            conn.query_row(
+                "SELECT EXISTS(SELECT 1 FROM first_trials WHERE run=? AND accepted IS NULL)",
+                [job.id],
+                |r| r.get::<_, bool>(0),
+            )
+        })
+        .map_err(|_| STORAGE)?;
+    if !trial && !Integration::Slack.on() {
+        return Err(crate::integrations::wait(db, job, Integration::Slack));
+    }
     if let Some(request) = job.request()
         && recipient.is_none()
     {
-        return in_thread(db, job, request, message).map_err(|_| STORAGE);
+        return in_thread(db, job, request, message, trial).map_err(|_| STORAGE);
     }
     let (contact, team, member, proof) = if let Some(recipient) = recipient {
         if !recipient.valid() {
             return Err(ACCOUNT);
         }
-        let trial = db
-            .read(|conn| {
-                conn.query_row(
-                    "SELECT EXISTS(SELECT 1 FROM first_trials WHERE run=? AND accepted IS NULL)",
-                    [job.id],
-                    |r| r.get::<_, bool>(0),
-                )
-            })
-            .map_err(|_| STORAGE)?;
         if trial {
             return Ok((
                 format!(
@@ -475,23 +479,26 @@ pub async fn deliver(
     Ok(("Slack delivery recorded".into(), true))
 }
 /// The people of a Slack request read its thread, so the message goes there.
-fn in_thread(db: &Store, job: &Job, request: i64, message: String) -> Db<(String, bool)> {
-    let mut conn = db.0.lock().unwrap();
-    let tx = conn.transaction()?;
-    if tx.query_row(
-        "SELECT EXISTS(SELECT 1 FROM first_trials WHERE run=? AND accepted IS NULL)",
-        [job.id],
-        |r| r.get::<_, bool>(0),
-    )? {
+/// Another worker sends it.
+fn in_thread(
+    db: &Store,
+    job: &Job,
+    request: i64,
+    message: String,
+    trial: bool,
+) -> Db<(String, bool)> {
+    if trial {
         return Ok((
             format!("Message to the Slack thread of the request. No message sent.\n{message}"),
             true,
         ));
     }
+    let mut conn = db.0.lock().unwrap();
+    let tx = conn.transaction()?;
     progress::add(&tx, request, Some(job.id), "notify", &message)?;
     tx.commit()?;
     Ok((
-        format!("Sent to the Slack thread of the request.\n{message}"),
+        format!("Queued for the Slack thread of the request.\n{message}"),
         true,
     ))
 }

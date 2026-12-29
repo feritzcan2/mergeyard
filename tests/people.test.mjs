@@ -321,33 +321,3 @@ test("People — connecting Slack brings the agent, and disconnecting takes it a
   assert.equal(await connect(null, null), false);
   assert.equal(await connect("xoxb-good", "xapp-1-A1-x"), true);
 });
-
-test("People — links of earlier versions count for every project", async (t) => {
-  const api = await server(t);
-  const sql = (q) =>
-    execFileSync("sqlite3", [
-      "-cmd",
-      ".timeout 3000",
-      api.options.env.MERGEYARD_HOME + "/mergeyard.db",
-      q,
-    ])
-      .toString()
-      .trim();
-  sql(`DROP TABLE contacts;
-    INSERT INTO projects(repo) VALUES('org/a'),('org/b');
-    CREATE TABLE contacts(id INTEGER PRIMARY KEY AUTOINCREMENT,repo TEXT NOT NULL REFERENCES projects,account INTEGER NOT NULL,login TEXT NOT NULL,team TEXT NOT NULL,member TEXT NOT NULL,UNIQUE(repo,account),UNIQUE(repo,login),UNIQUE(repo,team,member));
-    INSERT INTO contacts(repo,account,login,team,member) VALUES
-      ('org/a',7,'octo','T1','U1'),('org/a',8,'mona','T1','U2'),
-      ('org/b',7,'octo','T1','U3'),('org/b',9,'left','T1','U4');
-    DELETE FROM contacts WHERE login='left';`);
-  await api.restart();
-  const all = "SELECT id,account,login,member,run FROM contacts ORDER BY id";
-  assert.equal(sql(all), "2|8|mona|U2|\n3|7|octo|U3|");
-  // An ID is never used again, so an earlier approval cannot fit a new link.
-  sql(
-    "INSERT INTO contacts(account,login,team,member) VALUES(10,'new','T1','U5')",
-  );
-  assert.equal(sql("SELECT max(id) FROM contacts"), "5");
-  await api.restart();
-  assert.equal(sql("SELECT count(*) FROM contacts"), "3");
-});

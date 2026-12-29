@@ -11,8 +11,18 @@ const interval = {
   zone: "Europe/Berlin",
   entry: "tell",
 };
-const person = { team: "T10001", id: "U10001", name: "Ada Lovelace" };
-const channel = { team: "T10001", id: "C10001", name: "#billing" };
+const person = {
+  integration: "slack",
+  team: "T10001",
+  id: "U10001",
+  name: "Ada Lovelace",
+};
+const channel = {
+  integration: "slack",
+  team: "T10001",
+  id: "C10001",
+  name: "#billing",
+};
 const message = (recipient = person, extra = {}) => ({
   id: "tell",
   name: "Hello",
@@ -183,6 +193,33 @@ for (const recipient of [person, channel])
     );
     assert.equal(f.state.joins, recipient === channel ? 1 : 0);
   });
+
+test("a message waits while Slack is disconnected and goes out once after that", async (t) => {
+  const f = await setup(t);
+  await f.save([interval], [message()]);
+  await f.automatic();
+  f.start();
+  await f.until((s) => s.runs[0]?.state === "Trial ready");
+  await f.finish();
+  assert.equal(f.mock.posted.length, 1);
+
+  const token = { key: "MERGEYARD_SLACK_BOT_TOKEN" };
+  await f.call("connections", { ...token, value: null });
+  await f.now();
+  const waiting = (await f.until((s) => s.runs[0]?.state === "Waiting"))
+    .runs[0];
+  assert.match(waiting.result, /Waits for Slack, which is not connected/);
+  // Looking again changes nothing.
+  f.api.sql("UPDATE checks SET due=1");
+  await f.until(() => f.api.sql("SELECT due>1 FROM checks") === "1");
+  assert.equal((await f.snap()).runs[0].state, "Waiting");
+  assert.equal(f.mock.posted.length, 1);
+
+  await f.call("connections", { ...token, value: "xoxb-good" });
+  const done = (await f.until((s) => s.runs[0]?.state === "Done")).runs[0];
+  assert.equal(done.id, waiting.id);
+  assert.equal(f.mock.posted.length, 2);
+});
 
 test("issue path delivers an administrator message", async (t) => {
   const f = await setup(t);
@@ -511,7 +548,7 @@ test("frequent schedule history cannot evict other work and retains attention", 
   sql(`BEGIN;
     INSERT INTO runs(repo,number,request,state,title) VALUES('${repo}',42,'pull','Done','Pull request');
     WITH RECURSIVE seq(id) AS (SELECT 1 UNION ALL SELECT id+1 FROM seq WHERE id<300)
-    INSERT INTO requests(id,repo,author) SELECT id,'${repo}','' FROM seq;
+    INSERT INTO requests(id,repo,source,author) SELECT id,'${repo}','schedule','' FROM seq;
     INSERT INTO request_sources(request,repo,trigger_id,kind,occurrence,snapshot)
       SELECT id,repo,'often','schedule',id,json_object('kind','schedule','triggerId','often','due',id,'every',5,'time','12:00 UTC') FROM requests;
     INSERT INTO runs(repo,number,request,state,title) SELECT repo,-id,'schedule-'||id,CASE WHEN id=1 THEN 'Uncertain' ELSE 'Done' END,'Scheduled work' FROM requests;

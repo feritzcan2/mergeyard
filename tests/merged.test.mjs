@@ -111,7 +111,7 @@ test("P05 — merge commit, deployments, durable wait and operator branches", as
   const check = { interval: 5, timeout: 30 };
   const flow = {
     entry: "",
-    merged: { entry: "deploy", branch: "staging" },
+    merged: [{ entry: "deploy", branch: "staging" }],
     steps: [
       {
         id: "deploy",
@@ -151,7 +151,7 @@ test("P05 — merge commit, deployments, durable wait and operator branches", as
     {
       repo,
       version: 0,
-      flow: { ...flow, merged: { ...flow.merged, entry: "unknown" } },
+      flow: { ...flow, merged: [{ ...flow.merged[0], entry: "unknown" }] },
     },
     400,
   );

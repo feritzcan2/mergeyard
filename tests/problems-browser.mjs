@@ -40,7 +40,7 @@ test("browser — Needs attention says what stopped, why and what to do", async 
       ('org/shop','unlinked-octo','No message sent. It is not certain who octo is in Slack.',5);
     INSERT INTO slack_names(id,name) VALUES('U2','Ada'),('U3','Alan');
     INSERT INTO searches(account,login,run,state,candidates) VALUES(1,'octo',5,'Unsure','[{"member":"U2","reason":"Same name"},{"member":"U3","reason":"Same team"}]');
-    INSERT INTO requests(id,repo,team,channel,thread,author,state,revision) VALUES(5,'org/shop','T1','C1','1700000000.1','U1','Blocked',1);
+    INSERT INTO requests(id,repo,source,team,channel,thread,author,state,revision) VALUES(5,'org/shop','slack','T1','C1','1700000000.1','U1','Blocked',1);
     INSERT INTO request_messages(request,team,event,ts,author,body) VALUES(5,'T1','e','1700000000.1','U1','<@UBOT01> Send the monthly report');
     INSERT INTO problems(repo,code,detail) VALUES
       ('org/shop','slack-request-5','API Error: 401 Sign in again.'),
@@ -147,7 +147,7 @@ test("browser — Needs attention says what stopped, why and what to do", async 
   await row("Other work").waitFor({ state: "detached" });
   // A blocked schedule has a request ID, but no Slack conversation.
   sql(`BEGIN;
-    INSERT INTO requests(id,repo) VALUES(6,'org/other');
+    INSERT INTO requests(id,repo,source) VALUES(6,'org/other','schedule');
     INSERT INTO request_sources VALUES(6,'org/other','night','schedule','night:1','{"kind":"schedule","triggerId":"night","due":1}');
     INSERT INTO request_work VALUES(6,1,'Blocked');
     INSERT INTO problems(repo,code,detail) VALUES('org/other','trigger-start-6','Could not start night.');

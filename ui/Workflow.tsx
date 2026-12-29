@@ -2,17 +2,11 @@ import { config, type AgentRow } from "./Agents";
 import { startsWithWorkflow } from "./Automation";
 import { describeAgentModel, type AgentModel } from "./model";
 import { useEffect, useMemo, useRef, useState, type ReactNode } from "react";
-import { settledAt, type Lane } from "./RequestLane";
+import { settledAt, type Lane, requestEntry, watched } from "./RequestLane";
 import { StepDetails } from "./StepDetails";
 import "./workflow.css";
 import { outcome, subject } from "./RunChain";
-import {
-  WorkflowMap,
-  mergeTriggers,
-  type MapRun,
-  byHand,
-  pending,
-} from "./WorkflowMap";
+import { WorkflowMap, type MapRun, byHand, pending } from "./WorkflowMap";
 import {
   answers,
   codeText,
@@ -78,7 +72,12 @@ export type Step = {
       step?: string;
     }[];
   };
-  recipient?: { team: string; id: string; name: string };
+  recipient?: {
+    integration: "slack";
+    team: string;
+    id: string;
+    name: string;
+  };
   delayMinutes?: number;
   check?: {
     interval: number;
@@ -115,13 +114,15 @@ export type Trigger = { id: string; entry: string } & (
       days?: string[];
     }
   | { on: "issue"; label: string }
+  /** A mention in a linked channel. The entry is the define step. */
+  | { on: "slack" }
 );
+/** The triggers whose work the server looks for itself. */
+export type Watched = Exclude<Trigger, { on: "slack" }>;
 export type Graph = {
   triggers?: Trigger[];
-  merged?: MergeTrigger | MergeTrigger[];
+  merged?: MergeTrigger[];
   entry: string;
-  /** The define step where Slack requests begin. */
-  slack?: string;
   steps: Step[];
 };
 type Props = {
@@ -187,12 +188,12 @@ export function serves(graph: Graph, id: string): Serves {
     }
     return seen.has(id);
   }
-  const sources = graph.triggers?.filter((t) => reaches([t.entry])) ?? [];
-  const requests = reaches([graph.slack]);
+  const sources = watched(graph).filter((t) => reaches([t.entry]));
+  const requests = reaches([requestEntry(graph)]);
   const opened = reaches([graph.entry]);
   const merged = [
     ...new Set(
-      mergeTriggers(graph)
+      (graph.merged ?? [])
         .filter((m) => reaches([m.entry]))
         .map((m) => m.branch),
     ),
@@ -279,10 +280,10 @@ export function worksOnText(graph: Graph, step: Step, main?: string | null) {
     if (code) lanes.push([label, codeText(code)]);
   };
   add("", graph.entry, {});
-  for (const m of mergeTriggers(graph))
+  for (const m of graph.merged ?? [])
     add("After a merge", m.entry, { branch: m.branch });
-  add("For a Slack request", graph.slack, { slack: true });
-  for (const source of graph.triggers ?? [])
+  add("For a Slack request", requestEntry(graph), { slack: true });
+  for (const source of watched(graph))
     add(source.on === "issue" ? "For issues" : "On schedule", source.entry, {
       source,
     });
@@ -557,7 +558,7 @@ export function Workflow({
       </div>
     );
   }
-  const pulls = !!graph.entry || mergeTriggers(graph).length > 0;
+  const pulls = !!graph.entry || !!graph.merged?.length;
   const sample =
     fresh &&
     graph.steps.find(
@@ -565,7 +566,7 @@ export function Workflow({
     );
   const tested = sample ? byHand(runs, p.workflow, sample.id) : undefined;
   const gate = graph.steps.find((s) => settledAt(graph, s.id) === "gate");
-  const define = graph.steps.find((s) => s.id === graph.slack);
+  const define = graph.steps.find((s) => s.id === requestEntry(graph));
   const follows = gate ? gate.yes || gate.no : define?.yes;
   return (
     <section className="wf">
@@ -677,7 +678,7 @@ export function Workflow({
         <div className="wfBlank">
           <h3>No workflow yet</h3>
           <p>
-            {graph.slack
+            {requestEntry(graph)
               ? "An approved request ends here. Tell the Assistant which steps should follow it, or what to check on pull requests."
               : "Tell the Assistant when this project’s workflow should start and what it should check."}{" "}
             You review every change before it is saved.

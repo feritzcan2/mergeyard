@@ -349,7 +349,7 @@ test("P25B · reject credential names on new workflows, saved steps and subflows
   });
 });
 
-test("P25B · archived output names still redact on a pinned trial and linked definitions can be reused", async (t) => {
+test("P25B · a credential name in a saved workflow is redacted and never decides a route", async (t) => {
   const repo = "org/legacy";
   const pr = {
     number: 7,
@@ -394,13 +394,9 @@ test("P25B · archived output names still redact on a pinned trial and linked de
     flow: graph([start, summary, route], "start"),
   });
 
-  // Simulate records persisted before credential names were reserved.
+  // Saving refuses such a name, so it is written past that check.
   api.sql(`
     UPDATE workflows SET body=replace(body, '"tag"', '"token"');
-    INSERT INTO profiles SELECT 'Legacy',1,json_object(
-      'id','profile','name','Legacy','type','read','actor',id,
-      'outputs',json('{"token":"string"}')) FROM agents;
-    INSERT INTO subflows SELECT 'Legacy checks',1,body FROM workflows;
   `);
   const original = api.sql("SELECT body FROM workflows WHERE version=1");
   const { id } = await api.call(
@@ -408,48 +404,6 @@ test("P25B · archived output names still redact on a pinned trial and linked de
     { repo, version: 1, number: 7, key: crypto.randomUUID() },
     200,
   );
-  const flow = JSON.parse(original);
-  flow.steps[0].instructions = "Updated gate";
-  await api.call("workflows", { repo, version: 1, flow });
-  flow.steps[1].outputs.secret = "string";
-  assert.match(
-    (await api.call("workflows", { repo, version: 2, flow }, 400)).error,
-    /secret.*reserved credential/,
-  );
-  const linked = read(actor, "imported", {
-    origin: { name: "Legacy", version: 1, linked: true },
-  });
-  await api.call("workflows", {
-    repo,
-    version: 2,
-    flow: graph([linked], "imported"),
-  });
-  assert.deepEqual(
-    JSON.parse((await api.snapshot()).projects[0].graph).steps[0].outputs,
-    { token: "string" },
-  );
-  api.suggest("Change saved instructions", {
-    kind: "savedStep",
-    mode: "update",
-    name: "Legacy",
-    fields: { instructions: "Review the changes." },
-  });
-  await api.apply((await api.ask(repo, "Change saved instructions")).preview);
-  const update = {
-    kind: "subflow",
-    mode: "update",
-    name: "Legacy checks",
-    flow: graph([read(actor, "summary", { outputs: { token: "string" } })]),
-  };
-  api.suggest("Simplify legacy checks", update);
-  await api.apply((await api.ask(repo, "Simplify legacy checks")).preview);
-  update.flow.steps[0].outputs.token = "boolean";
-  api.suggest("Change the type", update);
-  assert.match(
-    (await api.ask(repo, "Change the type", 400)).error,
-    /token.*reserved credential/,
-  );
-
   await api.call("runs/" + id + "/answer", { sha: commit("abc"), yes: true });
   const summarized = await until(async () => {
     const [run] = (await api.snapshot()).runs;

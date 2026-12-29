@@ -3,7 +3,6 @@ pub(crate) mod condition;
 pub(crate) mod inputs;
 pub(crate) mod library;
 pub(crate) mod manual;
-pub(crate) mod merge_triggers;
 pub(crate) mod outputs;
 mod parallel;
 pub(crate) mod prompt;
@@ -33,8 +32,6 @@ pub enum StepKind {
     Command,
     Approval,
     Wait,
-    /// Workflows of earlier versions publish with it. `modernize` drops it.
-    Proposal,
     /// The channel agent and the people in Slack settle what to do.
     Define,
 }
@@ -57,7 +54,7 @@ pub struct Step {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub condition: Option<condition::Condition>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub recipient: Option<crate::slack::notify::Recipient>,
+    pub recipient: Option<crate::integrations::Recipient>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub(crate) subflow: Option<subflows::Link>,
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
@@ -90,9 +87,6 @@ pub struct Step {
     pub instructions: String,
     #[serde(default, skip_serializing_if = "String::is_empty")]
     pub criteria: String,
-    /// The one file that a step of an earlier version could change.
-    #[serde(default, skip_serializing_if = "String::is_empty")]
-    path: String,
     #[serde(default)]
     pub publish: bool,
     #[serde(default)]
@@ -162,17 +156,9 @@ pub struct Merge {
 #[derive(Clone, Deserialize, Serialize)]
 #[serde(deny_unknown_fields)]
 pub struct Flow {
-    #[serde(
-        default,
-        with = "merge_triggers",
-        skip_serializing_if = "Vec::is_empty"
-    )]
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub(crate) merged: Vec<Merge>,
     pub(crate) entry: String,
-    /// The define step where a Slack request begins. Empty means that
-    /// linked channels only define and approve requests.
-    #[serde(default, skip_serializing_if = "String::is_empty")]
-    pub(crate) slack: String,
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub(crate) triggers: Vec<triggers::Trigger>,
     pub(crate) steps: Vec<Step>,
@@ -239,8 +225,7 @@ impl Flow {
         seen
     }
     fn entries(&self) -> impl Iterator<Item = &str> {
-        [self.entry.as_str(), self.slack.as_str()]
-            .into_iter()
+        std::iter::once(self.entry.as_str())
             .filter(|id| !id.is_empty())
             .chain(self.merged.iter().map(|m| m.entry.as_str()))
             .chain(self.triggers.iter().map(triggers::Trigger::entry))
@@ -349,7 +334,6 @@ impl Flow {
                     || (s.time_limit.is_none() && s.token_limit.is_none() && s.start.is_empty()))
                 && (s.start.is_empty() || valid_start(&s.start))
                 && (!s.push || (s.kind == StepKind::Write && s.start.is_empty()))
-                && s.path.is_empty()
                 && s.time_limit.is_none_or(|n| (5..=720).contains(&n))
                 && s.token_limit
                     .is_none_or(|n| (50_000..=100_000_000).contains(&n))
@@ -406,14 +390,10 @@ impl Flow {
                     StepKind::Write => !s.publish && !s.instructions.trim().is_empty(),
                     StepKind::Read => true,
                     StepKind::Command => {
-                        if s.instructions.trim() == "@check" {
-                            return Err(Problem::invalid(format!("“{}”: {NO_CHECK}", s.name)));
-                        }
                         !s.publish
                             && !s.instructions.trim().is_empty()
                             && !s.instructions.contains('\0')
                     }
-                    StepKind::Proposal => false,
                     StepKind::Approval => !s.publish && !s.instructions.trim().is_empty(),
                 };
             if !valid {
@@ -422,8 +402,6 @@ impl Flow {
                         "Check the rules in “{}”. Use 1–16 rules and only results available on every incoming path.",
                         s.name
                     )
-                } else if s.kind == StepKind::Proposal {
-                    format!("A coding step publishes its own work. Remove “{}”.", s.name)
                 } else if s.push && !s.start.is_empty() {
                     format!(
                         "“{}” starts from another branch, so it cannot push to the pull request. Let it open a draft PR instead.",
@@ -443,7 +421,7 @@ impl Flow {
             .steps
             .iter()
             .flat_map(|s| s.inputs.iter().map(move |id| (s, id)))
-            .find(|(_, id)| self.settled_in_slack(id))
+            .find(|(_, id)| self.settled_in_conversation(id))
         {
             return Err(Problem::invalid(format!(
                 "“{}” receives the definition of its Slack request anyway. Remove “{}” from its previous results.",
@@ -464,7 +442,7 @@ impl Flow {
             .any(|s| s.recipient.is_some() && s.kind != StepKind::Notify)
         {
             return Err(Problem::invalid(
-                "Only a Slack message step can have a recipient.",
+                "Only a message step can have a recipient.",
             ));
         }
         self.validate_triggers()?;
@@ -537,47 +515,6 @@ impl Flow {
         Ok(())
     }
 }
-impl Flow {
-    /// In earlier versions a coding step handed in its files, and a separate
-    /// step at the end pushed them or opened a draft PR. Now the coding step
-    /// does both itself, so that last step is not needed.
-    pub(crate) fn modernize(&mut self) {
-        let old: Vec<(String, bool)> = self
-            .steps
-            .iter()
-            .filter(|s| s.kind == StepKind::Proposal)
-            .map(|s| (s.id.clone(), s.push))
-            .collect();
-        if old.iter().any(|(_, push)| *push) {
-            let pushes: Vec<_> = self
-                .steps
-                .iter()
-                .map(|s| {
-                    let after = self.reachable(s.routes(), None);
-                    s.kind == StepKind::Write
-                        && old
-                            .iter()
-                            .any(|(id, push)| *push && after.contains(id.as_str()))
-                })
-                .collect();
-            for (step, push) in self.steps.iter_mut().zip(pushes) {
-                step.push |= push;
-            }
-        }
-        self.steps.retain(|s| s.kind != StepKind::Proposal);
-        for step in &mut self.steps {
-            for route in [&mut step.yes, &mut step.no] {
-                if route
-                    .as_ref()
-                    .is_some_and(|to| old.iter().any(|(id, _)| id == to))
-                {
-                    *route = None;
-                }
-            }
-            step.modernize();
-        }
-    }
-}
 /// The longest task of an agent or question to a person, in characters.
 pub(crate) const INSTRUCTIONS: usize = 16_000;
 /// The longest success criteria of an agent's step, in characters.
@@ -616,13 +553,6 @@ impl Step {
         }
         Ok(())
     }
-    pub(crate) fn modernize(&mut self) {
-        if self.kind == StepKind::Write && !self.path.is_empty() {
-            self.instructions
-                .push_str(&format!("\n\nChange only the file {}.", self.path));
-        }
-        self.path.clear();
-    }
     fn ordinary_routes(&self) -> impl Iterator<Item = &str> {
         self.yes
             .iter()
@@ -638,7 +568,6 @@ impl Step {
 }
 /// The pull request's target branch, whatever its name is.
 pub(crate) const TARGET: &str = "@target";
-pub(crate) const NO_CHECK: &str = "MergeYard keeps no project check any more. Write the test command into this step, or remove the step. Agents test their own changes.";
 fn valid_start(s: &str) -> bool {
     s == TARGET
         || (s.len() <= 200
@@ -702,23 +631,17 @@ pub(crate) fn save_in(
     version: i64,
     flow: &mut Flow,
 ) -> changes::Result<usize> {
-    flow.modernize();
     subflows::verify(tx, flow)?;
     for s in &mut flow.steps {
         if !s.resolve(tx, true)? || !s.has_required_actor() {
             return Ok(0);
         }
     }
-    flow.drop_plain_requests();
+    if requests::linked(tx, repo)? {
+        *flow = flow.clone().with_requests();
+    }
     flow.validate()?;
-    outputs::check_names(&flow.steps, || {
-        tx.query_row(
-            "SELECT body FROM workflows WHERE repo=? AND version=?",
-            (repo, version),
-            |r| Ok(decode(r.get(0)?)?.steps),
-        )
-        .optional()
-    })?;
+    outputs::check_names(&flow.steps)?;
     let starts = starts_automation(tx, repo, version)?;
     let n = tx.execute(
         "INSERT INTO workflows(repo,version,body)
@@ -751,16 +674,8 @@ impl Store {
     }
 }
 pub(crate) fn decode(body: String) -> rusqlite::Result<Flow> {
-    let mut flow: Flow = serde_json::from_str(&body).map_err(|_| rusqlite::Error::InvalidQuery)?;
-    flow.modernize();
-    Ok(flow)
+    serde_json::from_str(&body).map_err(|_| rusqlite::Error::InvalidQuery)
 }
-/// Whether a saved graph still has what `modernize` replaces.
-pub(crate) fn outdated(body: &str) -> bool {
-    body.contains(r#""type":"proposal""#)
-        || body.replace(r#""path":"""#, "").contains(r#""path":""#)
-}
-
 // The parent, policy and graph are pinned before dispatch. Only the selected
 // agent adapter decides which queue the run enters.
 fn bind(
@@ -827,7 +742,7 @@ fn bind(
         step.kind,
         StepKind::Command | StepKind::Write | StepKind::Read
     ) {
-        tx.execute("INSERT INTO commands(run,setup) VALUES(?,0)", [id])?;
+        tx.execute("INSERT INTO commands(run) VALUES(?)", [id])?;
     }
     Ok(())
 }
@@ -838,8 +753,7 @@ fn approve_always(tx: &Transaction<'_>, id: i64, step: &Step) -> rusqlite::Resul
         "INSERT INTO approvals(run,device,sha,answer)
          SELECT r.id,'always:'||a.device,r.sha,1 FROM runs r JOIN always_approve a ON a.repo=r.repo
          WHERE r.id=? AND a.step=? AND a.question=? AND r.sha IS NOT NULL
-           AND (EXISTS(SELECT 1 FROM automatic WHERE run=r.id)
-                OR EXISTS(SELECT 1 FROM manual_chains WHERE run=r.id))",
+           AND EXISTS(SELECT 1 FROM automatic WHERE run=r.id)",
         params![id, step.id, step.instructions],
     )? == 0
     {
@@ -947,9 +861,8 @@ fn follow(tx: &Transaction<'_>, job: &Job, answer: Option<bool>) -> rusqlite::Re
             "SELECT b.workflow,w.body,b.step FROM bindings b JOIN runs r ON r.id=b.run
          JOIN workflows w ON w.repo=r.repo AND w.version=b.workflow
          WHERE b.run=? AND b.answer IS NULL
-           AND (EXISTS(SELECT 1 FROM automatic a JOIN policies p ON p.repo=r.repo
-                       WHERE a.run=b.run AND p.enabled AND p.version=a.version)
-                OR EXISTS(SELECT 1 FROM manual_chains WHERE run=b.run))",
+           AND EXISTS(SELECT 1 FROM automatic a JOIN policies p ON p.repo=r.repo
+                      WHERE a.run=b.run AND p.enabled AND p.version=a.version)",
             [job.id],
             |r| Ok((r.get::<_, i64>(0)?, r.get(1)?, r.get::<_, String>(2)?)),
         )
@@ -1023,7 +936,6 @@ fn enqueue(
     tx.execute("INSERT INTO runs(repo,number,request,sha,title,state) SELECT repo,number,?,sha,title,'Queued' FROM runs WHERE id=?",
         params![uuid::Uuid::new_v4().to_string(),parent])?;
     let child = tx.last_insert_rowid();
-    manual::inherit(tx, parent, child)?;
     tx.execute("INSERT INTO automatic SELECT ?,base,version,run NOT IN (SELECT run FROM merged) FROM automatic WHERE run=?",params![child,parent])?;
     tx.execute(
         "INSERT INTO run_scope SELECT ?,revision,author FROM run_scope WHERE run=?",
@@ -1082,20 +994,18 @@ async fn record_answer(
     input: Answer,
     grant: Option<trials::Grant>,
 ) -> rusqlite::Result<StatusCode> {
-    let trial = grant.is_some();
-    let state = if trial {
+    let state = if grant.is_some() {
         "Trial ready"
     } else {
         "Awaiting approval"
     };
-    let Some((job, base, manual)) =
+    let Some((job, base)) =
         db.0.lock()
             .unwrap()
             .query_row(
-                "SELECT repo,number,coalesce(a.base,m.base),m.run IS NOT NULL FROM runs
-         LEFT JOIN automatic a ON a.run=id LEFT JOIN manual_chains m ON m.run=id
-         WHERE id=? AND sha=? AND state=? AND (a.run IS NOT NULL OR (?=0 AND m.device=?))",
-                params![id, input.sha, state, trial, device],
+                "SELECT repo,number,a.base FROM runs JOIN automatic a ON a.run=id
+         WHERE id=? AND sha=? AND state=?",
+                params![id, input.sha, state],
                 |r| {
                     Ok((
                         Job {
@@ -1104,7 +1014,6 @@ async fn record_answer(
                             number: r.get(1)?,
                         },
                         r.get::<_, String>(2)?,
-                        r.get::<_, bool>(3)?,
                     ))
                 },
             )
@@ -1123,7 +1032,6 @@ async fn record_answer(
     let mut conn = db.0.lock().unwrap();
     let tx = conn.transaction()?;
     if (branch.is_none() && (pr["state"] != "open" || pr["draft"] != false))
-        || (manual && !manual::eligible(&pr, &job.repo, job.number))
         || crate::checks::target(&pr, branch.as_deref())
             != Some((input.sha.as_str(), base.as_str()))
         || !pr["head"]["repo"]["full_name"]
@@ -1136,9 +1044,8 @@ async fn record_answer(
     }
     if tx.execute("UPDATE runs SET state='Done',updated=unixepoch() WHERE id=?1 AND state=?2
         AND EXISTS(SELECT 1 FROM devices WHERE device=?3 AND role='admin' AND pending=0 AND revoked IS NULL AND expires>unixepoch())
-        AND (EXISTS(SELECT 1 FROM automatic a JOIN policies p ON p.repo=runs.repo WHERE a.run=runs.id AND p.enabled AND p.version=a.version)
-             OR (?4=0 AND EXISTS(SELECT 1 FROM manual_chains WHERE run=?1 AND device=?3)))",
-        params![id,state,device,trial])?!=1{return Ok(StatusCode::CONFLICT)}
+        AND EXISTS(SELECT 1 FROM automatic a JOIN policies p ON p.repo=runs.repo WHERE a.run=runs.id AND p.enabled AND p.version=a.version)",
+        params![id,state,device])?!=1{return Ok(StatusCode::CONFLICT)}
     if let Some(grant) = grant {
         let promoted = trials::promote(&tx, &job, device, &pr, grant)?;
         tx.commit()?;
@@ -1232,7 +1139,7 @@ impl Store {
             params![t.repo, t.number, t.key, step.name],
         )? == 0
         {
-            let old=tx.query_row("SELECT id FROM runs JOIN bindings ON run=id WHERE request=? AND repo=? AND number=? AND workflow=? AND step=? AND id NOT IN(SELECT run FROM automatic UNION ALL SELECT run FROM manual_chains)",params![t.key,t.repo,t.number,data.version,step.id],|r|r.get(0)).optional()?;
+            let old=tx.query_row("SELECT id FROM runs JOIN bindings ON run=id WHERE request=? AND repo=? AND number=? AND workflow=? AND step=? AND id NOT IN(SELECT run FROM automatic)",params![t.key,t.repo,t.number,data.version,step.id],|r|r.get(0)).optional()?;
             return Ok(old);
         }
         let id = tx.last_insert_rowid();
@@ -1291,7 +1198,6 @@ impl ProfileEdit {
                     "Check the saved step name, type, agent and instructions.",
                 ));
             }
-            s.modernize();
             s.inputs.clear();
             s.push = false;
             s.origin = None;
@@ -1308,7 +1214,6 @@ impl ProfileEdit {
                 steps: vec![s],
                 merged: vec![],
                 triggers: vec![],
-                slack: String::new(),
             };
             if !flow.valid() {
                 return Err(Problem::invalid(
@@ -1332,18 +1237,7 @@ impl ProfileEdit {
             .as_ref()
             .map(|s| serde_json::to_string(s).unwrap());
         if let Some(step) = &self.step {
-            outputs::check_names(std::slice::from_ref(step), || {
-                tx.query_row(
-                    "SELECT body FROM profiles WHERE name=? AND version=? AND body IS NOT NULL",
-                    (&self.name, self.version),
-                    |r| {
-                        let old = serde_json::from_str(&r.get::<_, String>(0)?)
-                            .map_err(|_| rusqlite::Error::InvalidQuery)?;
-                        Ok(vec![old])
-                    },
-                )
-                .optional()
-            })?;
+            outputs::check_names(std::slice::from_ref(step))?;
             if let Some(id) = &step.actor {
                 let Some(version) = tx
                     .query_row("SELECT version FROM agents WHERE id=?", [id], |r| {
@@ -1390,31 +1284,6 @@ mod tests {
             .validate()
             .err()
             .map_or(String::new(), |p| p.to_string())
-    }
-
-    #[test]
-    fn a_workflow_that_published_with_its_last_step_goes_on_without_it() {
-        let old = |push: bool| {
-            json!([
-                {"id":"review","name":"Review","type":"read","actor":"a","yes":null,"no":"fix"},
-                {"id":"fix","name":"Fix","type":"write","actor":"a","path":"src/a.rs","instructions":"Fix it","yes":"test","no":null},
-                {"id":"test","name":"Test","type":"command","instructions":"test","yes":"publish","no":null,"retry":{"target":"fix","limit":1}},
-                {"id":"publish","name":"Publish","type":"proposal","pushToBranch":push,"yes":null,"no":null}])
-        };
-        for push in [true, false] {
-            let flow = flow(old(push));
-            assert!(flow.valid());
-            assert_eq!(flow.steps.len(), 3);
-            assert_eq!(flow.steps[1].push, push);
-            assert!(
-                flow.steps[1]
-                    .instructions
-                    .ends_with("Change only the file src/a.rs.")
-            );
-            assert!(flow.steps[2].yes.is_none());
-            let saved = json!(flow).to_string();
-            assert!(!outdated(&saved) && outdated(&old(push).to_string()));
-        }
     }
 
     #[test]

@@ -4,8 +4,8 @@ import { Markdown } from "./Markdown";
 import { executions, outcome } from "./RunChain";
 
 /** Whether a run prints an output instead of writing a report. */
-export const prints = (run: Pick<Run, "setup" | "stepType">) =>
-  run.setup !== null || run.stepType === "command";
+export const prints = (run: Pick<Run, "stepType">) =>
+  run.stepType === "command";
 
 /** The nearest results before a run. After parallel branches there is one for
  *  each of them. `missing` receives a run that the list does not hold. */

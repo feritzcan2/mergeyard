@@ -12,6 +12,7 @@ import { MutedSteps, Problems, type Problem } from "./Problems";
 import { NotifyButton, suggests, useAttention, waitsFor } from "./attention";
 import { RunList, type Skipped } from "./RunList";
 import { live, subject } from "./RunChain";
+import { requestEntry } from "./RequestLane";
 import "./alone.css";
 import { RequestPage } from "./RequestPage";
 import { triedOf } from "./RunsIn";
@@ -99,8 +100,6 @@ export type BoundStep = {
 };
 export type Run = BoundStep & {
   canRestart?: number | null;
-  manualChain?: number | null;
-  manualOwner?: boolean;
   branchRoot?: string | null;
   joinedFork?: number | null;
   data?: Record<string, string | boolean | number> | null;
@@ -115,7 +114,6 @@ export type Run = BoundStep & {
   canPublish: number | null;
   parent: number | null;
   scope: number | null;
-  setup: number | null;
   automatic: number;
   /** What a coding step published: its draft PR, its branch and its commit. */
   pull: number | null;
@@ -1032,7 +1030,7 @@ function Workspace({
         projects.find((p) => p.repo === repo)?.graph ?? "{}",
       );
       const step = graph.steps?.find(
-        (s: { id?: string }) => s?.id === graph.slack,
+        (s: { id?: string }) => s?.id === requestEntry(graph),
       );
       if (step?.name) return String(step.name);
     } catch {}

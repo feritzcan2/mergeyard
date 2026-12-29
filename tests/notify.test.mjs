@@ -251,7 +251,10 @@ test("P03 — mapped DM, a trial that sends nothing, account reuse and lost ackn
   assert.equal(posts.length, 5);
   assert.equal(posts[4].blocks[0].block_id, posts[3].blocks[0].block_id);
   // Further notifications for the same PR keep being delivered.
-  for (const [sha, count] of [["fourth", 6], ["fifth", 7]]) {
+  for (const [sha, count] of [
+    ["fourth", 6],
+    ["fifth", 7],
+  ]) {
     await approve(sha);
     await wait((s) => s.runs[0].step === "dm" && s.runs[0].state === "Done");
     assert.equal(posts.length, count);
@@ -370,7 +373,7 @@ test("After a merge, a review is posted on the merged pull request and its autho
   await post("workflows", {
     repo,
     version: 0,
-    flow: { entry: "", merged: { branch: "main", entry: "check" }, steps },
+    flow: { entry: "", merged: [{ branch: "main", entry: "check" }], steps },
   });
   await post("policy", { repo, watch: true });
   const done = await wait(

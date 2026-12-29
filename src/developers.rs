@@ -11,20 +11,10 @@ use serde::Deserialize;
 use serde_json::Value;
 
 /// `chosen_developers` has a row while only chosen developers count.
-const TABLES: &str = "CREATE TABLE IF NOT EXISTS developers(
+pub(crate) const TABLES: &str = "CREATE TABLE IF NOT EXISTS developers(
         account INTEGER PRIMARY KEY,login TEXT UNIQUE COLLATE NOCASE NOT NULL,bot INTEGER NOT NULL DEFAULT 0,
         enabled INTEGER NOT NULL DEFAULT 0,opened INTEGER);
     CREATE TABLE IF NOT EXISTS chosen_developers(id INTEGER PRIMARY KEY CHECK(id=1));";
-
-/// Comes after the tables of `slack::people`. Whoever was linked before this
-/// list existed is on it too.
-pub(crate) fn install(db: &Connection) -> Result<()> {
-    db.execute_batch(TABLES)?;
-    db.execute_batch(
-        "INSERT OR IGNORE INTO developers(account,login) SELECT account,login FROM contacts;
-         INSERT OR IGNORE INTO developers(account,login) SELECT account,login FROM searches;",
-    )
-}
 
 /// GitHub gives a login that was given up to somebody else.
 fn free(tx: &Transaction<'_>, account: i64, login: &str) -> Result<()> {

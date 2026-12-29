@@ -746,7 +746,7 @@ pub fn workflow_change(
             after: Some("On".into()),
         });
         // The same words as for a start that is asked for.
-        impact.warnings.push(if flow.triggers.is_empty() {
+        impact.warnings.push(if !flow.triggers.iter().any(|t| t.watched()) {
             "Automation starts with this first workflow. New commits and merges run it. The first scan skips existing PR heads."
         } else {
             "Automation starts with this first workflow. Schedules start from now. The first scan skips existing matches."
@@ -797,21 +797,10 @@ pub fn workflow_change(
             "This workflow already has those settings.",
         ));
     }
-    // Every linked channel starts with the same two steps. They are not
-    // saved while nothing follows them, so compare both sides with them.
-    let slack = |f: &Flow| !f.slack.is_empty();
+    let slack = |f: &Flow| f.request_entry().is_some();
     let linked = workflow::requests::linked(tx, repo)?;
-    let filled = slack(flow) || old.as_ref().is_some_and(slack);
-    let old = old.map(|f| if filled { f.with_requests() } else { f });
-    let shown = if filled {
-        flow.clone().with_requests()
-    } else {
-        flow.clone()
-    };
-    let saved = flow;
-    let flow = &shown;
     // The first saved workflow already finds the steps of the channels.
-    let plain = (old.is_none() && filled && linked).then(Flow::only_requests);
+    let plain = (old.is_none() && linked).then(Flow::only_requests);
     let previous = (old.as_ref().or(plain.as_ref()))
         .map(|f| f.steps.as_slice())
         .unwrap_or_default();
@@ -895,7 +884,7 @@ pub fn workflow_change(
                 if let Some(recipient) = &s.recipient {
                     warn(&format!(
                         "Sends the administrator’s message to {} in Slack.",
-                        recipient.name
+                        recipient.name()
                     ));
                 } else {
                     if reviews {
@@ -1017,11 +1006,15 @@ pub fn workflow_change(
                 .any(|next| next.id() == t.id() && next.kind() == t.kind())
             {
                 impact.note("Removes an existing workflow trigger.");
-                impact.warnings.push(format!(
-                    "Remove {} trigger “{}” and retire its pending starts.",
-                    t.kind(),
-                    t.id()
-                ));
+                impact.warnings.push(if t.watched() {
+                    format!(
+                        "Remove {} trigger “{}” and retire its pending starts.",
+                        t.kind(),
+                        t.id()
+                    )
+                } else {
+                    "Remove the Slack trigger. Slack requests start nothing any more.".into()
+                });
             }
         }
         if json!(old.merged) != json!(flow.merged) {
@@ -1077,7 +1070,7 @@ pub fn workflow_change(
         .extend(flow.new_approval_warnings(old.as_ref()));
     impact
         .dependencies
-        .push(changes::fingerprint(&json!(saved).to_string()));
+        .push(changes::fingerprint(&json!(flow).to_string()));
     impact.project(tx, project)
 }
 

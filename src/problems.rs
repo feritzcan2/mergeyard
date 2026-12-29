@@ -4,29 +4,9 @@ use crate::App;
 use axum::{Json, extract::State, http::StatusCode};
 use rusqlite::{Connection, Result, params};
 
-/// Automatic work from before the automation of its project changed. Nothing
-/// can continue it.
-const OUTDATED: &str =
-    "SELECT r.id FROM runs r JOIN automatic a ON a.run=r.id JOIN policies p ON p.repo=r.repo
-    WHERE r.state IN ('Blocked','Interrupted') AND p.version<>a.version";
-
 pub(crate) fn install(db: &Connection) -> Result<()> {
     let tx = db.unchecked_transaction()?;
     tx.execute_batch(include_str!("problems.sql"))?;
-    // Earlier versions left such runs open. An update of MergeYard is no news
-    // for a Slack thread, so the message about the end counts as handled.
-    tx.execute(
-        &format!(
-            "INSERT OR IGNORE INTO request_notes(request,run,kind,body,marker,delivery)
-             SELECT -number,max(id),'stopped','','mergeyard-'||lower(hex(randomblob(16))),'Dropped' FROM runs
-             WHERE number<0 AND -number NOT IN (SELECT request FROM request_sources) AND number IN (SELECT number FROM runs WHERE id IN ({OUTDATED})) GROUP BY number"
-        ),
-        [],
-    )?;
-    tx.execute(
-        &format!("UPDATE runs SET state='Superseded' WHERE id IN ({OUTDATED})"),
-        [],
-    )?;
     tx.commit()
 }
 
@@ -182,7 +162,7 @@ mod tests {
     #[test]
     fn a_request_whose_runs_ended_can_be_started_again_while_automation_is_on() {
         let db = store(
-            &("INSERT INTO requests(id,repo,team,channel,thread,author,state,revision) VALUES(7,'org/a','T','C','50.1','U','Defined',1);
+            &("INSERT INTO requests(id,repo,source,team,channel,thread,author,state,revision) VALUES(7,'org/a','slack','T','C','50.1','U','Defined',1);
                INSERT INTO request_work(request,answer,state) VALUES(7,1,'Started');"
                 .to_owned()
                 + &run(1, -7, "Done")
@@ -198,31 +178,5 @@ mod tests {
             "UPDATE policies SET enabled=1; UPDATE runs SET state='Cancelled' WHERE id=2",
         );
         assert!(open(&db).is_empty());
-    }
-
-    #[test]
-    fn an_update_ends_work_that_an_earlier_automation_left_behind() {
-        let db = store(
-            &(run(1, -7, "Interrupted")
-                + &run(2, 2, "Blocked")
-                + "INSERT INTO requests(id,repo,team,channel,thread,state) VALUES(7,'org/a','T','C','50.1','Defined');
-                   UPDATE policies SET version=3;"),
-        );
-        let conn = db.0.lock().unwrap();
-        super::install(&conn).unwrap();
-        super::install(&conn).unwrap();
-        let ended: i64 = conn
-            .query_row(
-                "SELECT count(*) FROM runs WHERE state='Superseded'",
-                [],
-                |r| r.get(0),
-            )
-            .unwrap();
-        let note: String = conn
-            .query_row("SELECT run||kind||delivery FROM request_notes", [], |r| {
-                r.get(0)
-            })
-            .unwrap();
-        assert_eq!((ended, note.as_str()), (2, "1stoppedDropped"));
     }
 }

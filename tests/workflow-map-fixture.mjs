@@ -25,7 +25,7 @@ export async function makeWorkflowExample(api) {
     kind: "workflow",
     flow: {
       entry: "review",
-      merged: { entry: "deployed", branch: "development" },
+      merged: [{ entry: "deployed", branch: "development" }],
       steps: [
         {
           id: "review",

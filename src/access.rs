@@ -105,13 +105,8 @@ pub fn exchange(
             tx.execute("INSERT INTO devices(device,name,role,digest,pending,expires) VALUES(?,?,'admin',?,0,unixepoch()+43200)",params![device,name,digest(&token)])?;
             if ticket.desktop {
                 // Only an expired, unrevoked native session can renew this
-                // profile. Preserve ownership of its personal jobs, never a
-                // token, a pending approval or a console administrator's job.
-                let profile = if let Some((old, profile, false)) = prior {
-                    tx.execute(
-                        "UPDATE manual_chains SET device=? WHERE device=?",
-                        params![device, old],
-                    )?;
+                // profile, never a token.
+                let profile = if let Some((_, profile, false)) = prior {
                     profile
                 } else {
                     uuid::Uuid::new_v4().to_string()
@@ -192,22 +187,8 @@ pub async fn me(State(app): State<App>, req: Request) -> Result<Json<Access>, St
         .map(Json)
         .ok_or(StatusCode::UNAUTHORIZED)
 }
-pub fn filter(
-    db: &rusqlite::Connection,
-    user: &Access,
-    snapshot: &mut Value,
-) -> rusqlite::Result<()> {
-    if user.admin() {
-        if let Some(runs) = snapshot.get_mut("runs").and_then(Value::as_array_mut) {
-            let mut owns = db.prepare("SELECT device=? FROM manual_chains WHERE run=?")?;
-            for run in runs {
-                if let Some(root) = run["manualChain"].as_i64() {
-                    run["manualOwner"] =
-                        json!(owns.query_row(params![user.device, root], |r| r.get::<_, bool>(0))?);
-                }
-            }
-        }
-    } else {
+pub fn filter(user: &Access, snapshot: &mut Value) {
+    if !user.admin() {
         // Preserve omissions in an incremental response. runIds is derived from
         // the same repository/assignment predicate as the rows themselves.
         snapshot.as_object_mut().unwrap().retain(|key, _| {
@@ -227,7 +208,6 @@ pub fn filter(
                         let fields = row.as_object_mut().unwrap();
                         fields.remove("trialKey");
                         fields.remove("data");
-                        fields.remove("manualChain");
                         fields.remove("canPublish");
                         if matches!(row["stepType"].as_str(), Some("notify" | "approval")) {
                             row["result"] = Value::Null;
@@ -244,5 +224,4 @@ pub fn filter(
         }
     }
     snapshot["me"] = json!(user);
-    Ok(())
 }

@@ -155,7 +155,10 @@ test("Templates — start an agent, a saved step and a workflow, edit them and s
   );
   const gate = chat.steps.find((s) => s.type === "approval");
   assert.equal(gate.yes, "build");
-  assert.equal(chat.steps.find((s) => s.id === chat.slack).yes, gate.id);
+  assert.equal(
+    chat.steps.find((s) => s.id === chat.triggers[0].entry).yes,
+    gate.id,
+  );
   assert.deepEqual(state.runs, []);
 
   for (const [on, name] of [

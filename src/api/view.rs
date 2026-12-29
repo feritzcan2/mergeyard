@@ -235,7 +235,7 @@ pub(crate) fn dashboard(
             }
         }
     }
-    // Problem cards include step, setup and delivery fields from the run.
+    // Problem cards include step and delivery fields from the run.
     if include("problems") || (!changes.runs.is_empty() && db.query_row(
         "SELECT EXISTS(SELECT 1 FROM problems WHERE run IN (SELECT value FROM json_each(?)))",
         [json!(changes.runs).to_string()],
@@ -353,7 +353,7 @@ const ADMIN: &[(&str, &str)] = &[
             (SELECT sum(took) FROM (SELECT max(coalesce(finished,created))-min(created) AS took FROM request_steps
                 WHERE request=r.id AND NOT (r.state='Received' AND revision=r.revision) GROUP BY revision)) AS worked,
             CASE WHEN r.state='Received' THEN (SELECT touched FROM request_activity WHERE request=r.id) END AS workingSince
-         FROM requests r WHERE r.team IS NOT NULL AND r.id NOT IN (SELECT request FROM request_sources) ORDER BY id DESC LIMIT 100",
+         FROM requests r WHERE r.source='slack' ORDER BY id DESC LIMIT 100",
     ),
     (
         "computers",
@@ -390,8 +390,7 @@ const PROBLEMS: &str = "SELECT p.*,(SELECT kind FROM assignments WHERE run=r.id)
     (SELECT json_remove(snapshot,'$.title','$.body','$.author','$.labels','$.defaultTarget') FROM request_sources WHERE repo=p.repo AND request=coalesce(-r.number,
         CASE WHEN p.code GLOB 'trigger-start-*' THEN CAST(substr(p.code,15) AS INTEGER) END)) AS source,
     r.number,r.title,EXISTS(SELECT 1 FROM resumable_runs WHERE run=r.id) AS resumable,i.label,i.step,i.workflow AS version,
-    i.type AS stepType,i.push,CASE WHEN EXISTS(SELECT 1 FROM asks WHERE run=r.id)
-        OR (SELECT type FROM step_info WHERE run_id=r.id) <>'command' THEN NULL ELSE (SELECT setup FROM commands WHERE run=r.id) END AS setup,
+    i.type AS stepType,i.push,
     EXISTS(SELECT 1 FROM automatic WHERE run=r.id) AS automatic
     FROM open_problems p LEFT JOIN runs r ON r.id=p.run LEFT JOIN step_info i ON i.run_id=p.run
     WHERE ?1 IS NULL OR (p.repo=?1 AND (p.run IS NULL OR r.repo=?1) AND p.code NOT GLOB 'advice-*'
@@ -411,7 +410,6 @@ const RUNS: &str = "SELECT id,repo,number,title,sha,state,result,created,updated
     (SELECT state FROM advice WHERE run=id AND ?1 IS NULL) AS looked,
     (SELECT a.run FROM advice s JOIN advice a ON a.step=s.step AND a.state='Looked' JOIN runs o ON o.id=a.run
         WHERE s.run=runs.id AND s.state='Skipped' AND o.repo=runs.repo AND ?1 IS NULL ORDER BY a.at DESC,a.run DESC LIMIT 1) AS lookedAt,
-    (SELECT root FROM manual_chains WHERE run=id AND ?1 IS NULL) AS manualChain,
     (SELECT kind FROM assignments WHERE run=id) AS assignment,
     (SELECT question FROM assignments WHERE run=id) AS question,
     (SELECT version FROM assignments WHERE run=id) AS helper_version,
@@ -432,8 +430,6 @@ const RUNS: &str = "SELECT id,repo,number,title,sha,state,result,created,updated
     (SELECT answer FROM first_trials WHERE run=id AND accepted IS NULL) AS trialAnswer,
     (SELECT digest FROM first_trials WHERE run=id AND accepted IS NULL) AS trialKey,
     (SELECT publish FROM automatic WHERE run=id) AS canPublish,
-    CASE WHEN EXISTS(SELECT 1 FROM asks WHERE run=runs.id)
-        OR (SELECT type FROM step_info WHERE run_id=runs.id) <>'command' THEN NULL ELSE (SELECT setup FROM commands WHERE run=runs.id) END AS setup,
     (SELECT remote FROM published WHERE run=id) AS pull,
     (SELECT branch FROM published WHERE run=id AND tip IS NOT NULL) AS branch,
     (SELECT tip FROM published WHERE run=id) AS pushed,

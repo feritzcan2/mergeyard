@@ -3,15 +3,9 @@ import type { Snapshot } from "./app";
 import { runHash } from "./routes";
 import { subject } from "./RunChain";
 
-type Waiting = {
-  state: string;
-  manualChain?: number | null;
-  manualOwner?: boolean;
-};
 /** A run that does not go on until this person answers. */
-export const needsAnswer = (r: Waiting) =>
-  r.state === "Trial ready" ||
-  (r.state === "Awaiting approval" && (!r.manualChain || !!r.manualOwner));
+export const needsAnswer = (r: { state: string }) =>
+  r.state === "Trial ready" || r.state === "Awaiting approval";
 
 /** All that waits for this person: runs to answer, and work that stopped. Only
  *  an administrator can answer. */

@@ -21,8 +21,6 @@ test("P25 · an agent is one program with one model name and no account of its o
     await save({ provider: "claude", model }, 400);
   await save({ provider: "claude", model: "opus" });
   await save({ provider: "codex", model: "gpt-6-luna" }, 204, "Builder");
-  // An agent of the earlier server model goes on as Claude Code.
-  await save({ provider: "server", model: "claude-opus-5" }, 204, "Old");
   assert.deepEqual(
     (await api.snapshot()).agents.map((a) => {
       const { provider, model } = JSON.parse(a.body);
@@ -31,7 +29,6 @@ test("P25 · an agent is one program with one model name and no account of its o
     [
       ["Accountant", "claude", "opus"],
       ["Builder", "codex", "gpt-6-luna"],
-      ["Old", "claude", "claude-opus-5"],
     ],
   );
   assert.deepEqual(api.other, []);

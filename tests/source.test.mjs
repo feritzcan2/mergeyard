@@ -139,7 +139,7 @@ test("a job after a merge is on the branch that the change went to", async (t) =
   const { api, saw } = await jobs(
     t,
     { type: "read" },
-    { entry: "", merged: { branch: "main", entry: "step" } },
+    { entry: "", merged: [{ branch: "main", entry: "step" }] },
   );
   await api.json("policy", { repo: "org/repo", watch: true });
   await api.wait("first scan", () =>

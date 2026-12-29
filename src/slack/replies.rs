@@ -438,7 +438,9 @@ pub(super) fn retry_in(
     device: &str,
     resend: bool,
 ) -> Db<bool> {
-    if !crate::workflow::triggers::is_slack(tx, id)? {
+    if crate::workflow::triggers::conversation(tx, id)?
+        != Some(crate::integrations::Integration::Slack)
+    {
         return Ok(false);
     }
     if requests::restart(tx, id)? {

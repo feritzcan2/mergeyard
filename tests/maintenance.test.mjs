@@ -76,24 +76,24 @@ c.executescript("""
 PRAGMA wal_autocheckpoint=0;
 BEGIN;
 INSERT INTO policies(repo,enabled,seeded) VALUES('org/private',1,1);
-INSERT INTO workflows VALUES('org/private',1,'{"entry":"a","merged":{"entry":"a","branch":"dev"},"steps":[{"id":"a","name":"Pause","type":"wait","delayMinutes":3}]}');
+INSERT INTO workflows VALUES('org/private',1,'{"entry":"a","merged":[{"entry":"a","branch":"dev"}],"steps":[{"id":"a","name":"Pause","type":"wait","delayMinutes":3}]}');
 INSERT INTO runs(id,repo,number,request,state,result) VALUES
  (1,'org/private',2,'test-a','Done','prior result'),
  (2,'org/private',3,'test-b','Queued',NULL),
- (3,'org/private',4,'test-c','Publishing',NULL),
+ (3,'org/private',4,'test-c','Blocked',NULL),
  (4,'org/private',5,'test-d','Sending',NULL);
 INSERT INTO notices(run,team,member,marker) VALUES(4,'T1','U1','dm-mark');
 INSERT INTO merge_watch VALUES('org/private','dev',1);
 INSERT INTO automatic VALUES(1,'original',1,1);
-INSERT INTO proposals(run,repo,number,sha,branch,target,stage) VALUES(3,'org/private',4,'a','reserved','work','Pull');
+INSERT INTO automatic VALUES(3,'original',1,1);
 INSERT INTO computers(id,name,digest,pending,expires) VALUES('c1','Desk','x',0,0);
 INSERT INTO project_computers VALUES('org/private','c1');
 INSERT INTO leases VALUES(2,'c1');
 INSERT INTO slack_links(repo,team,channel,enabled,oldest) VALUES('org/private','T1','C1',1,1);
 INSERT INTO responders VALUES('T1','C1',0);
 INSERT INTO slack_code VALUES('T1','C1');
-INSERT INTO requests(id,repo,team,channel,thread,state) VALUES(1,'org/private','T1','C1','1.1','Done'),(2,'org/private','T1','C1','1.2','Done');
-INSERT INTO requests(id,repo) VALUES(3,'org/private');
+INSERT INTO requests(id,repo,source,team,channel,thread,state) VALUES(1,'org/private','slack','T1','C1','1.1','Done'),(2,'org/private','slack','T1','C1','1.2','Done');
+INSERT INTO requests(id,repo,source) VALUES(3,'org/private','schedule');
 INSERT INTO request_sources VALUES(3,'org/private','night','schedule','night:1','{}');
 INSERT INTO trigger_watch VALUES('org/private','night','{}',1,NULL);
 INSERT INTO request_work VALUES(1,1,'Pending'),(2,1,'Started'),(3,1,'Pending');

@@ -238,7 +238,7 @@ impl Store {
             )?;
             tx.execute("INSERT INTO events(run) VALUES(?)", [id])?;
         } else {
-            run = Self::go_on(&tx, id, ask, &said, device)?;
+            run = Self::go_on(&tx, id, ask, &said)?;
         }
         // Files do not come back with the transaction, so they come last.
         for (name, value) in filled {
@@ -249,11 +249,10 @@ impl Store {
         let Some((settings, _)) = settings else {
             return Ok(json!({"run":run}));
         };
-        let device = device.to_owned();
         settings.start_then(self, &repo, move |store| {
             let mut db = store.0.lock().unwrap();
             let done = db.transaction().map_err(Problem::from).and_then(|tx| {
-                Self::go_on(&tx, id, ask, &said, &device)?;
+                Self::go_on(&tx, id, ask, &said)?;
                 Ok(tx.commit()?)
             });
             if done.is_err() {
@@ -269,7 +268,6 @@ impl Store {
         id: i64,
         ask: i64,
         said: &str,
-        device: &str,
     ) -> changes::Result<Option<i64>> {
         let (repo, number, stopped) = tx.query_row(
             "SELECT repo,number,state='Blocked' FROM runs WHERE id=?",
@@ -285,8 +283,7 @@ impl Store {
         }
         let run = if !stopped {
             None
-        } else if Self::decide_in(tx, id, "resume", device)?
-            || Self::decide_in(tx, id, "retry-assignment", device)?
+        } else if Self::decide_in(tx, id, "resume")? || Self::decide_in(tx, id, "retry-assignment")?
         {
             Some(id)
         } else {
@@ -309,7 +306,7 @@ impl Store {
         let bound = tx
             .query_row(
                 "SELECT workflow,step FROM bindings WHERE run=?1
-                 AND ?1 NOT IN(SELECT run FROM automatic UNION ALL SELECT run FROM manual_chains)",
+                 AND ?1 NOT IN(SELECT run FROM automatic)",
                 [id],
                 |r| Ok((r.get(0)?, r.get(1)?)),
             )

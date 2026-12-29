@@ -1,7 +1,7 @@
 import { server, approveDefinition, commit } from "./fixture.mjs";
 import { test } from "node:test";
 import assert from "node:assert/strict";
-test("P21A — identities keep stable IDs across edits and ignore the permissions of earlier versions", async (t) => {
+test("P21A — identities keep stable IDs across edits", async (t) => {
   const api = await server(t);
   const cookie = (await api.post("/api/v1/pair", { code: api.code })).headers
     .get("set-cookie")
@@ -26,8 +26,7 @@ test("P21A — identities keep stable IDs across edits and ignore the permission
   await put({ ...create, agent: { ...agent, provider: "other" } }, 422);
   assert.deepEqual(await list(), []);
   await put({ ...create, agent: { ...agent, publish: true } }, 422);
-  const old = { draftPaths: ["src/"], fullRepository: false };
-  await put({ ...create, agent: { ...agent, ...old } });
+  await put(create);
   await put(create, 409);
   const [{ id, body }] = await list();
   assert.deepEqual(JSON.parse(body), { provider: "claude", ...agent });

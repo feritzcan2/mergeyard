@@ -121,7 +121,7 @@ mod tests {
              CREATE TABLE code_policy(repo TEXT PRIMARY KEY REFERENCES projects);
              INSERT INTO projects VALUES('org/a'),('org/b');
              INSERT INTO runs(id,repo,number,request,state) VALUES(1,'org/a',1,'first','Reviewing'),(2,'org/b',1,'second','Reviewing');
-             INSERT INTO requests(id,repo,team,channel,thread) VALUES(1,'org/a','1','1','1'),(2,'org/b','2','2','2');
+             INSERT INTO requests(id,repo,source,team,channel,thread) VALUES(1,'org/a','slack','1','1','1'),(2,'org/b','slack','2','2','2');
              INSERT INTO responders VALUES('1','1',0),('2','2',0);
              INSERT INTO slack_code VALUES('1','1'),('2','2');
              INSERT INTO assistant_messages(thread,message,reply,diagnostics) VALUES('1','','',0),('2','','',0);",
@@ -201,7 +201,7 @@ mod tests {
         assert!(delete(&mut db, "org/b"));
         db.execute_batch(
             "INSERT INTO runs(repo,number,request,state) VALUES('org/a',1,'third','Queued');
-             INSERT INTO requests(repo,team,channel,thread) VALUES('org/a','1','1','3');",
+             INSERT INTO requests(repo,source,team,channel,thread) VALUES('org/a','slack','1','1','3');",
         )
         .unwrap();
         let newest: (i64, i64) = db

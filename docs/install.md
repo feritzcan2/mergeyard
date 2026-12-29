@@ -31,11 +31,7 @@ MergeYard then lives in the notification area and starts when you sign in. Its m
 
 ## For a team
 
-| You want to                                   | Do this                                                                               |
-| --------------------------------------------- | ------------------------------------------------------------------------------------- |
-| run a server that is always on                | `./install.sh --server https://mergeyard.example.com`, see [server](server.md)   |
-| let more computers do the work                | `mergeyard connect …` on each of them, see [computers](computers.md)             |
-| let a Windows computer do the work            | install the app and run `mergeyard connect …`, see [Windows](computers.md#windows) |
+For a server that is always on, or more computers that do the work, see [the table in the README](../README.md#for-a-team).
 
 ## Your first project
 

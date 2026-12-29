@@ -113,7 +113,6 @@ fn copy(source: &Connection, tmp: &Path, restore: bool) -> rusqlite::Result<()> 
     )?;
     if restore {
         let tx = db.transaction()?;
-        tx.execute_batch(crate::workflow::triggers::TABLES)?;
         tx.execute_batch(include_str!("restore.sql"))?;
         tx.commit()?;
     }

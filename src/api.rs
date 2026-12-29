@@ -39,7 +39,7 @@ fn read(
             {
                 server["degraded"] = json!(app.health.degraded());
             }
-            crate::access::filter(db, &user, &mut data)?;
+            crate::access::filter(&user, &mut data);
             Ok(Some(data))
         })
         .map_err(|_| StatusCode::INTERNAL_SERVER_ERROR)?
@@ -175,18 +175,16 @@ pub async fn policy(
 }
 pub async fn decision(
     State(app): State<App>,
-    axum::Extension(actor): axum::Extension<crate::Access>,
     Path(id): Path<i64>,
     Json(data): Json<Value>,
 ) -> StatusCode {
     if let Some(action @ ("notice-lookup" | "notice-resend")) = data["decision"].as_str() {
-        return crate::slack::notify::lookup(&app.db, id, action == "notice-resend").await;
+        return crate::integrations::lookup(&app.db, id, action == "notice-resend").await;
     }
-    match app.db.decide(
-        id,
-        data["decision"].as_str().unwrap_or_default(),
-        &actor.device,
-    ) {
+    match app
+        .db
+        .decide(id, data["decision"].as_str().unwrap_or_default())
+    {
         Ok(true) => StatusCode::NO_CONTENT,
         Ok(false) => StatusCode::CONFLICT,
         _ => StatusCode::INTERNAL_SERVER_ERROR,

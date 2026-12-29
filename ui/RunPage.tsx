@@ -167,10 +167,7 @@ export function RunPage({
     } catch {}
   }, [project?.graph, project?.workflow, run.step, run.version]);
 
-  const heading =
-    run.label ||
-    run.title ||
-    (run.setup === null ? "PR review" : run.setup ? "Setup" : "Unit tests");
+  const heading = run.label || run.title || "PR review";
   const target =
     run.number > 0 ? "#" + run.number : subject(run.number, run.source);
   const log = prints(run);
@@ -182,8 +179,7 @@ export function RunPage({
       !!run.assignment ||
       ["read", "write"].includes(run.stepType ?? ""));
   const lines = run.result ? run.result.split("\n").length : 0;
-  const owner = !run.manualChain || !!run.manualOwner;
-  const approval = admin && owner && run.state === "Awaiting approval";
+  const approval = admin && run.state === "Awaiting approval";
   const cancel = (failed?: (reason: string) => void) =>
     send("runs/" + run.id + "/cancel", {}, () => {}, undefined, failed);
   const active =
@@ -197,7 +193,7 @@ export function RunPage({
   function rerun() {
     if (!admin || run.state === "Trial ready") return null;
     if (
-      (run.automatic || run.manualOwner) &&
+      run.automatic &&
       run.stepType !== "parallel" &&
       ["Interrupted", "Blocked"].includes(run.state)
     )
@@ -205,23 +201,13 @@ export function RunPage({
         <button
           disabled={busy}
           title="Runs this step again. The workflow then goes on from here."
-          onClick={() => {
-            if (
-              run.manualChain &&
-              !confirm(
-                "Retry this step of the test with the original workflow? It will check the pull request again. Nothing will be published.",
-              )
-            )
-              return;
+          onClick={() =>
             send(
               "runs/" + run.id + "/decision",
               { decision: "resume" },
               () => {},
-              run.manualChain
-                ? () => fail("Retry from the device that started this test.")
-                : undefined,
-            );
-          }}
+            )
+          }
         >
           Retry
         </button>
@@ -238,13 +224,11 @@ export function RunPage({
     )
       return (
         <button disabled={busy} onClick={() => cancel()}>
-          {run.manualChain
-            ? "Cancel test"
-            : run.stepType === "write" && run.state === "Preparing"
-              ? "Stop agent"
-              : asked
-                ? "Stop this run"
-                : "Cancel"}
+          {run.stepType === "write" && run.state === "Preparing"
+            ? "Stop agent"
+            : asked
+              ? "Stop this run"
+              : "Cancel"}
         </button>
       );
     if (run.source?.kind === "issue" && run.canRestart)
@@ -272,8 +256,6 @@ export function RunPage({
           Retry
         </button>
       ) : null;
-    // Commands without a step belong to an earlier version.
-    if (run.manualChain || (!run.step && run.setup !== null)) return null;
     if (run.step)
       return canTry(run.stepType) ? (
         <button onClick={() => retryStep(run)}>Test this step</button>
@@ -324,14 +306,6 @@ export function RunPage({
   else if (run.helper_version)
     facts.push(["Workflow", "v" + run.helper_version]);
   if (run.scope) facts.push(["Developer scope", "v" + run.scope]);
-  if (run.manualChain)
-    facts.push([
-      "Test",
-      "#" +
-        run.manualChain +
-        " · No publication" +
-        (run.manualOwner ? "" : " · Started on another device"),
-    ]);
   if (run.pull)
     facts.push(["Draft PR", link("/pull/" + run.pull, "#" + run.pull)]);
   if (run.pushed)
@@ -557,7 +531,7 @@ export function RunPage({
         <div className="runHead">
           <p className="runState">
             <Mark kind={mark(run)} />
-            {stateText(run.state, run.stepType)}
+            {stateText(run.state, run)}
             {run.answer !== null && (
               <span className="runAnswer">
                 Answer: {answerOf(run, run.answer)}

@@ -792,7 +792,7 @@ fn step_data(tx: &Transaction<'_>, step: &workflow::Step, detailed: bool) -> Res
     let fields = value.as_object_mut().unwrap();
     fields.remove("identity");
     if let Some(recipient) = &step.recipient {
-        fields.insert("recipient".into(), json!(recipient.name));
+        fields.insert("recipient".into(), json!(recipient.name()));
     }
     if let Some(origin) = fields.remove("origin").filter(|o| o["linked"] == true) {
         fields.insert("saved".into(), origin["name"].clone());
@@ -842,9 +842,6 @@ fn flow_data(tx: &Transaction<'_>, repo: &str, flow: &Flow, detailed: bool) -> R
     if !flow.triggers.is_empty() {
         data["triggers"] = json!(flow.triggers);
         data["triggerInfo"] = json!(workflow::triggers::info(tx, repo, &flow.triggers)?);
-    }
-    if !flow.slack.is_empty() {
-        data["slack"] = json!(flow.slack);
     }
     Ok(data)
 }
@@ -971,7 +968,7 @@ fn run(tx: &Transaction<'_>, repo: &str, id: i64, detailed: bool) -> Result<Valu
                 let number = r.get::<_, i64>(0)?;
                 let mut value = json!({
                     "id":id, "number":(number >= 0).then_some(number),
-                    "request":(number < 0 && crate::workflow::triggers::is_slack(tx,-number)?).then_some(-number), "state":r.get::<_,String>(1)?,
+                    "request":(number < 0 && crate::workflow::triggers::conversation(tx,-number)?.is_some()).then_some(-number), "state":r.get::<_,String>(1)?,
                     "workflow":r.get::<_,Option<i64>>(2)?, "step":r.get::<_,Option<String>>(3)?,
                     "answer":r.get::<_,Option<bool>>(4)?,
                     "createdUtc":r.get::<_,String>(7)?, "workedSeconds":r.get::<_,Option<i64>>(8)?
@@ -1192,7 +1189,7 @@ impl Source<'_, '_> {
             Read::Templates {} => Ok(crate::templates::names()),
             Read::Template { name } => Ok(crate::templates::show(name)),
             Read::Runs { offset } if project => list(
-                &format!("SELECT json_object('id',r.id,'number',iif(r.number<0,NULL,r.number),'request',iif(r.number<0 AND -r.number NOT IN (SELECT request FROM request_sources),-r.number,NULL),'state',{STATE},'workflow',b.workflow,'step',b.step,
+                &format!("SELECT json_object('id',r.id,'number',iif(r.number<0,NULL,r.number),'request',iif(r.number<0 AND -r.number IN (SELECT id FROM requests WHERE source='slack'),-r.number,NULL),'state',{STATE},'workflow',b.workflow,'step',b.step,
                          'createdUtc',datetime(r.created,'unixepoch'),'workedSeconds',w.worked+coalesce(unixepoch()-w.since,0))
                    FROM runs r LEFT JOIN run_work w ON w.run=r.id LEFT JOIN bindings b ON b.run=r.id WHERE r.repo=?1 ORDER BY r.id DESC LIMIT 21 OFFSET ?2"), *offset),
             Read::Run { id, offset } if project => {

@@ -482,7 +482,7 @@ test("P22D · design, refine, approve and inspect a workflow through the scoped 
   assert.equal((await snapshot()).agents.length, 1);
   const flow = {
     entry: "verify",
-    merged: { entry: "deployed", branch: "dev" },
+    merged: [{ entry: "deployed", branch: "dev" }],
     steps: [
       {
         type: "command",
@@ -1090,7 +1090,7 @@ test("Workflow map · separate triggers, live attempts and assistant-only change
     version: 2,
     flow: {
       entry: "gate",
-      merged: { entry: "timer", branch: "qa" },
+      merged: [{ entry: "timer", branch: "qa" }],
       steps: [
         {
           type: "approval",

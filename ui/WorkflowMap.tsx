@@ -11,13 +11,14 @@ import {
   type ReactNode,
 } from "react";
 import type { Graph, Step } from "./Workflow";
-import { settledAt, type Lane } from "./RequestLane";
+import { requestEntry, settledAt, watched, type Lane } from "./RequestLane";
 import {
   executions,
   outcome,
   stateText,
   subject,
   type RunLink,
+  finding,
 } from "./RunChain";
 import {
   answers,
@@ -36,17 +37,11 @@ import { ProviderMark } from "./ProviderMark";
 import { hasSign, WaySign } from "./WaySign";
 import "./workflow-map.css";
 
-export function mergeTriggers(graph: Graph) {
-  const merged = graph.merged;
-  return Array.isArray(merged) ? merged : merged ? [merged] : [];
-}
-
 export type MapRun = RunLink & {
   answer: number | null;
   automatic: number;
   label?: string | null;
   state: string;
-  manualChain?: number | null;
   assignment?: string | null;
 };
 type Props = {
@@ -311,11 +306,11 @@ function Activity({
     [retrying.length, "retrying", "live"],
     [active.length, step.type === "read" ? "checking" : "running", "live"],
     [runs.filter((r) => r.state === "Queued").length, "queued", ""],
-    // A message waits only while the agent looks for the person.
+    [runs.filter(finding).length, "finding the author in Slack", "live"],
     [
-      runs.filter((r) => r.state === "Waiting").length,
-      step.type === "notify" ? "finding the author in Slack" : "waiting",
-      step.type === "notify" ? "live" : "",
+      runs.filter((r) => r.state === "Waiting" && !finding(r)).length,
+      "waiting",
+      "",
     ],
     [runs.filter(asks).length, "need review", "waiting"],
     [runs.filter(interrupted).length, "interrupted", "bad"],
@@ -450,7 +445,7 @@ function ByHand({ run: r, open }: { run: MapRun; open: (id: number) => void }) {
           open(r.id);
         }}
       >
-        {(r.manualChain ? "Run by hand" : "Test") +
+        {"Test" +
           (r.number ? " · " + subject(r.number, r.source) : "") +
           " · " +
           outcome(r)}
@@ -461,7 +456,7 @@ function ByHand({ run: r, open }: { run: MapRun; open: (id: number) => void }) {
 type Trigger = {
   branch?: string;
   slack?: boolean;
-  source?: import("./Workflow").Trigger;
+  source?: import("./Workflow").Watched;
 };
 type Path = "yes" | "no" | "next" | "start" | "join";
 /** Both ways of a step leave the same room, enough for the longer word. */
@@ -1031,11 +1026,12 @@ export function WorkflowMap({
       </details>
     );
   }
+  const asked = requestEntry(graph);
   const lanes = [
-    !subflow && graph.slack && group(graph.slack, { slack: true }),
+    !subflow && asked && group(asked, { slack: true }),
     graph.entry && group(graph.entry),
-    ...(graph.triggers ?? []).map((source) => group(source.entry, { source })),
-    ...(subflow ? [] : mergeTriggers(graph)).map((m) =>
+    ...watched(graph).map((source) => group(source.entry, { source })),
+    ...(subflow ? [] : (graph.merged ?? [])).map((m) =>
       group(m.entry, { branch: m.branch }),
     ),
   ];

@@ -263,8 +263,10 @@ impl Change {
                 None
             }
             Self::SavedStep(edit) => {
+                let before = library::saved(tx, &edit.name)?;
                 edit.write(tx, impact)?;
                 if let Some(step) = &edit.step {
+                    integrations::check_step(step, before.as_ref())?;
                     use crate::workflow::StepKind;
                     match step.kind {
                         StepKind::Command => {

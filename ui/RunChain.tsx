@@ -185,10 +185,21 @@ function chain(runs: ChainRun[], current: ChainRun) {
   return { rows, cut: root !== null && !runs.some((r) => r.id === root) };
 }
 
+type Waits = {
+  state: string;
+  stepType?: string | null;
+  result?: string | null;
+};
+/** Whether a message waits for the agent that looks for the person. It can
+ *  also wait for its service to be connected. */
+export const finding = (r: Waits) =>
+  r.state === "Waiting" &&
+  r.stepType === "notify" &&
+  !!r.result?.startsWith("Looking for ");
+
 /** The state in words that say who acts next. */
-export function stateText(state: string, stepType?: string | null) {
-  // A message waits only while the agent looks for the person.
-  if (state === "Waiting" && stepType === "notify") return "Finding person";
+export function stateText(state: string, run?: Waits) {
+  if (run && finding(run)) return "Finding person";
   if (["Preparing", "Reviewing"].includes(state)) return "Working";
   // The step gave no answer, because something kept it from its work.
   if (state === "Blocked") return "Technical error";
@@ -199,10 +210,11 @@ export function outcome(run: {
   answer: number | null;
   state: string;
   stepType?: string | null;
+  result?: string | null;
   labels?: Labels | null;
 }) {
   if (run.answer !== null) return answerOf(run, run.answer);
-  return stateText(run.state, run.stepType);
+  return stateText(run.state, run);
 }
 
 /** What the channel's agent did for a Slack request before the first run. */

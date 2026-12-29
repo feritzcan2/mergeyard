@@ -10,6 +10,7 @@ use super::{
 };
 use crate::{
     changes::Problem,
+    integrations,
     review::{GITHUB, endpoint},
     store::{Job, Store},
 };
@@ -28,22 +29,27 @@ fn plain(id: &str, gate: &str) -> [Step; 2] {
     .map(|step| serde_json::from_value(step).unwrap())
 }
 
+/// The name, or with a number behind it if it is taken.
+pub(crate) fn free(name: &str, taken: impl Fn(&str) -> bool) -> String {
+    (1..)
+        .map(|n| match n {
+            1 => name.to_owned(),
+            n => format!("{name}-{n}"),
+        })
+        .find(|id| !taken(id))
+        .unwrap()
+}
+
 impl Flow {
-    /// A linked channel defines and approves requests before anyone edits the
-    /// workflow. Show and edit these steps like the saved ones.
+    /// A linked channel defines and approves requests. A workflow without a
+    /// trigger for them gets it, with these two steps.
     pub(crate) fn with_requests(mut self) -> Self {
-        if self.slack.is_empty() {
-            let free = |name: &str| {
-                (1..)
-                    .map(|n| match n {
-                        1 => name.to_owned(),
-                        n => format!("{name}-{n}"),
-                    })
-                    .find(|id| self.find(id).is_none())
-                    .unwrap()
-            };
-            let steps = plain(&free("define"), &free("approve"));
-            self.slack.clone_from(&steps[0].id);
+        if self.request_entry().is_none() {
+            let step = |id: &str| self.find(id).is_some();
+            let steps = plain(&free("define", step), &free("approve", step));
+            let id = free("slack", |id| self.triggers.iter().any(|t| t.id() == id));
+            let entry = steps[0].id.clone();
+            self.triggers.push(Trigger::Slack { id, entry });
             self.steps.extend(steps);
         }
         self
@@ -53,27 +59,16 @@ impl Flow {
             merged: Vec::new(),
             triggers: vec![],
             entry: String::new(),
-            slack: String::new(),
             steps: Vec::new(),
         }
         .with_requests()
     }
-    /// The steps that every channel has anyway are not stored.
-    pub(super) fn drop_plain_requests(&mut self) {
-        let Some(gate) = self.request_gate() else {
-            return;
-        };
-        let ids = [self.slack.clone(), gate.id.clone()];
-        // A workflow keeps at least one step.
-        if self.steps.len() == ids.len() {
-            return;
-        }
-        let current = ids.each_ref().map(|id| json!(self.find(id)));
-        if current != plain(&ids[0], &ids[1]).map(|step| json!(step)) {
-            return;
-        }
-        self.steps.retain(|s| !ids.contains(&s.id));
-        self.slack.clear();
+    /// The define step where requests from an integration begin.
+    pub(crate) fn request_entry(&self) -> Option<&str> {
+        self.triggers
+            .iter()
+            .find(|t| !t.watched())
+            .map(Trigger::entry)
     }
     /// Whether a pull request or a merge can reach this step.
     pub(crate) fn serves_pulls(&self, id: &str) -> bool {
@@ -103,18 +98,23 @@ impl Flow {
     }
     /// The approval that people give on the definition itself.
     pub(crate) fn request_gate(&self) -> Option<&Step> {
-        let define = self.find(&self.slack)?;
+        let define = self.find(self.request_entry()?)?;
         self.find(define.yes.as_deref()?)
             .filter(|s| s.kind == StepKind::Approval)
     }
-    /// Slack settles this step, so no run has a result for it.
-    pub(super) fn settled_in_slack(&self, id: &str) -> bool {
+    /// People settle this step in the conversation, so no run has a result for it.
+    pub(super) fn settled_in_conversation(&self, id: &str) -> bool {
         self.find(id).is_some_and(|s| s.kind == StepKind::Define)
             || self.request_gate().is_some_and(|gate| gate.id == id)
     }
     pub(super) fn validate_requests(&self) -> Result<(), Problem> {
         let define = self.steps.iter().find(|s| s.kind == StepKind::Define);
-        if self.slack.is_empty() {
+        if self.triggers.iter().filter(|t| !t.watched()).count() > 1 {
+            return Err(Problem::invalid(
+                "Use one Slack trigger. It serves all Slack channels of the project.",
+            ));
+        }
+        let Some(entry) = self.request_entry() else {
             return match define {
                 None => Ok(()),
                 Some(s) => Err(Problem::invalid(format!(
@@ -122,9 +122,9 @@ impl Flow {
                     s.name
                 ))),
             };
-        }
+        };
         let define = define
-            .filter(|s| s.id == self.slack)
+            .filter(|s| s.id == entry)
             .ok_or_else(|| Problem::invalid("Start the Slack trigger with a define step."))?;
         if self
             .steps
@@ -165,11 +165,11 @@ impl Flow {
         self.validate_path(&define.id, true)
     }
 
-    pub(super) fn validate_path(&self, entry: &str, slack: bool) -> Result<(), Problem> {
+    pub(super) fn validate_path(&self, entry: &str, thread: bool) -> Result<(), Problem> {
         let mut start: Option<&Step> = None;
         let path = self.reachable([entry], None);
         for step in self.steps.iter().filter(|s| path.contains(s.id.as_str())) {
-            if !slack && step.kind == StepKind::Notify && step.recipient.is_none() {
+            if !thread && step.kind == StepKind::Notify && step.recipient.is_none() {
                 return Err(Problem::invalid(format!(
                     "“{}” needs a recipient on an issue or schedule path. Choose one Slack person or #channel.",
                     step.name
@@ -197,7 +197,8 @@ impl Flow {
     }
     /// Whether a run of this step can belong to a Slack request.
     pub(crate) fn serves_requests(&self, id: &str) -> bool {
-        self.find(&self.slack)
+        self.request_entry()
+            .and_then(|id| self.find(id))
             .is_some_and(|define| self.reachable(define.routes(), None).contains(id))
     }
     /// The branch that the work of a request starts from. None is the default.
@@ -219,18 +220,55 @@ pub(crate) fn linked(db: &Connection, repo: &str) -> rusqlite::Result<bool> {
         |r| r.get(0),
     )
 }
-/// The graph of a project in the snapshot, in its present form and with the
+/// Gives the saved workflow of a project its trigger for requests, when a
+/// channel is linked. Without a workflow, the first one gets it: saving one
+/// here would start the automation of the project.
+/// Returns whether the workflow changed.
+pub(crate) fn connect(tx: &Transaction<'_>, repo: &str) -> crate::changes::Result<bool> {
+    let Some((version, flow)) = latest(tx, repo)? else {
+        return Ok(false);
+    };
+    if flow.request_entry().is_some() {
+        return Ok(false);
+    }
+    let flow = flow.with_requests();
+    if flow.steps.len() > 32 {
+        return Err(Problem::invalid(
+            "The first Slack channel adds two steps to the workflow, which can have 32 in total. Remove steps first.",
+        ));
+    }
+    write(tx, repo, version, &flow)?;
+    Ok(true)
+}
+/// The same for a database of an earlier version. An unreadable workflow stays
+/// as it is and is reported where it is used.
+pub(crate) fn link(tx: &Transaction<'_>, repo: &str) -> rusqlite::Result<()> {
+    match latest(tx, repo) {
+        Ok(Some((version, flow))) if flow.request_entry().is_none() => {
+            write(tx, repo, version, &flow.with_requests())
+        }
+        _ => Ok(()),
+    }
+}
+fn write(tx: &Transaction<'_>, repo: &str, version: i64, flow: &Flow) -> rusqlite::Result<()> {
+    tx.execute(
+        "INSERT INTO workflows(repo,version,body) VALUES(?,?+1,?)",
+        params![repo, version, json!(flow).to_string()],
+    )?;
+    // The steps that somebody reviewed are the same as before.
+    tx.execute(
+        "INSERT INTO reviewed_flows(repo,version) SELECT repo,version+1 FROM reviewed_flows WHERE repo=? AND version=?",
+        params![repo, version],
+    )?;
+    Ok(())
+}
+/// The graph that the snapshot shows for a project without a workflow: the
 /// steps of its channels. None leaves the saved one.
 pub(crate) fn shown(db: &Connection, project: &Value) -> rusqlite::Result<Option<String>> {
-    let saved = project["graph"].as_str();
-    let linked = linked(db, project["repo"].as_str().unwrap_or_default())?;
-    let flow = match saved {
-        Some(body) if linked => decode(body.to_owned())?.with_requests(),
-        Some(body) if super::outdated(body) => decode(body.to_owned())?,
-        None if linked => Flow::only_requests(),
-        _ => return Ok(None),
-    };
-    Ok(Some(json!(flow).to_string()))
+    if project["graph"].is_string() || !linked(db, project["repo"].as_str().unwrap_or_default())? {
+        return Ok(None);
+    }
+    Ok(Some(json!(Flow::only_requests()).to_string()))
 }
 pub(super) fn latest(db: &Connection, repo: &str) -> rusqlite::Result<Option<(i64, Flow)>> {
     db.query_row(
@@ -246,7 +284,7 @@ pub(super) fn latest(db: &Connection, repo: &str) -> rusqlite::Result<Option<(i6
 /// The approval to ask for under a new definition, or None to go on without.
 pub(crate) fn question(db: &Connection, repo: &str) -> rusqlite::Result<Option<String>> {
     Ok(match latest(db, repo)? {
-        Some((_, flow)) if !flow.slack.is_empty() => {
+        Some((_, flow)) if flow.request_entry().is_some() => {
             flow.request_gate().map(|gate| gate.instructions.clone())
         }
         _ => Some(QUESTION.into()),
@@ -258,7 +296,7 @@ fn first(flow: &Flow, yes: bool) -> Option<&Step> {
     let route = match flow.request_gate() {
         Some(gate) if yes => &gate.yes,
         Some(gate) => &gate.no,
-        None if yes => &flow.find(&flow.slack)?.yes,
+        None if yes => &flow.find(flow.request_entry()?)?.yes,
         None => &None,
     };
     flow.find(route.as_deref()?)
@@ -651,10 +689,9 @@ async fn start(db: &Store, id: i64, repo: &str, yes: bool) -> rusqlite::Result<(
                 "INSERT INTO problems(repo,code,detail) VALUES(?,?,?) ON CONFLICT(repo,code) DO UPDATE SET hits=hits+1,detail=excluded.detail",
                 params![repo, format!("slack-request-{id}"), detail],
             )?;
-            crate::slack::progress::add(
+            integrations::say(
                 &tx,
                 id,
-                None,
                 "blocked",
                 &format!(
                     "Work on this request could not start. {detail}\nOnce it is solved, you can also mention me here to try again."
@@ -777,7 +814,7 @@ pub(crate) fn decide(
 ) -> rusqlite::Result<bool> {
     if tx.execute(
         "UPDATE runs SET state='Done',updated=unixepoch() WHERE id=? AND number<0 AND state='Awaiting approval'
-           AND -number NOT IN (SELECT request FROM request_sources)
+           AND -number IN (SELECT id FROM requests WHERE source='slack')
            AND id IN (SELECT run_id FROM step_info WHERE type='approval')
            AND EXISTS(SELECT 1 FROM automatic a JOIN policies p ON p.repo=runs.repo WHERE a.run=runs.id AND p.enabled AND p.version=a.version)",
         [run],
@@ -815,28 +852,21 @@ mod tests {
     }
 
     #[test]
-    fn the_steps_of_every_channel_are_shown_but_not_stored() {
+    fn a_workflow_gets_the_steps_of_a_channel_once() {
         let saved = json!({"entry":"define","steps":[
             {"id":"define","name":"Review","type":"read","actor":"a","yes":null,"no":null}]});
-        let mut shown = flow(saved.clone()).with_requests();
-        assert_eq!(shown.slack, "define-2");
-        assert_eq!(shown.request_gate().unwrap().id, "approve");
-        assert_eq!(reason(shown.validate()), "");
-        let mut edited = shown.clone();
-        shown.drop_plain_requests();
-        assert_eq!(json!(shown), json!(flow(saved)));
-        edited.steps[2].name = "Product owner".into();
-        edited.drop_plain_requests();
-        assert_eq!(edited.steps.len(), 3);
-        let mut only = Flow::only_requests();
-        only.drop_plain_requests();
-        assert_eq!(reason(only.validate()), "");
+        let linked = flow(saved).with_requests();
+        assert_eq!(linked.request_entry(), Some("define-2"));
+        assert_eq!(linked.request_gate().unwrap().id, "approve");
+        assert_eq!(reason(linked.validate()), "");
+        assert_eq!(json!(linked.clone().with_requests()), json!(linked));
+        assert_eq!(reason(Flow::only_requests().validate()), "");
     }
 
     #[test]
     fn a_slack_path_takes_any_step_but_has_no_pull_request_branch() {
         let path = |push: bool, after: &str| {
-            json!({"entry":"","slack":"d","steps":[
+            json!({"entry":"","triggers":[{"on":"slack","id":"slack","entry":"d"}],"steps":[
                 {"id":"d","name":"Define","type":"define","yes":after,"no":null},
                 {"id":"ok","name":"Approve","type":"approval","instructions":"Go?","yes":"code","no":null},
                 {"id":"code","name":"Code","type":"write","actor":"a","instructions":"Do it","pushToBranch":push,"yes":"test","no":null},
@@ -870,15 +900,17 @@ mod tests {
                 .contains("Slack trigger")
         );
         assert!(
-            error(json!({"entry":"","slack":"a","steps":[
+            error(json!({"entry":"","triggers":[{"on":"slack","id":"slack","entry":"a"}],"steps":[
                 {"id":"a","name":"Ask","type":"approval","instructions":"Go?","yes":null,"no":null}]}))
                 .contains("define step")
         );
         assert!(
-            error(json!({"entry":"","slack":"d","steps":[
+            error(
+                json!({"entry":"","triggers":[{"on":"slack","id":"slack","entry":"d"}],"steps":[
                 {"id":"d","name":"Define","type":"define","yes":"a","no":null},
                 {"id":"a","name":"Ask","type":"approval","instructions":"Go?","yes":null,"no":null,
-                 "retry":{"target":"a","limit":1}}]}))
+                 "retry":{"target":"a","limit":1}}]})
+            )
             .contains("cannot repeat")
         );
     }

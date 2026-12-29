@@ -1,6 +1,6 @@
 import type { ReactNode } from "react";
 import { slackNames, type Intake, type Link } from "./Requests";
-import type { Graph } from "./Workflow";
+import type { Graph, Watched } from "./Workflow";
 import "./request-lane.css";
 
 export type Request = NonNullable<Intake["requests"]>[number];
@@ -33,11 +33,18 @@ export type Lane = {
   settings: () => void;
 };
 
+/** The define step where requests from a linked channel begin. */
+export const requestEntry = (graph: Graph) =>
+  graph.triggers?.find((t) => t.on === "slack")?.entry;
+/** The schedules and issues that start work without a conversation. */
+export const watched = (graph: Graph) =>
+  (graph.triggers ?? []).filter((t): t is Watched => t.on !== "slack");
 /** Which of the two steps this is. Undefined for a step that runs. */
 export function settledAt(graph: Graph, id: string): Settled | undefined {
-  if (!graph.slack) return;
-  if (graph.slack === id) return "define";
-  const next = graph.steps.find((s) => s.id === graph.slack)?.yes;
+  const entry = requestEntry(graph);
+  if (!entry) return;
+  if (entry === id) return "define";
+  const next = graph.steps.find((s) => s.id === entry)?.yes;
   const step = next === id && graph.steps.find((s) => s.id === id);
   return step && step.type === "approval" ? "gate" : undefined;
 }

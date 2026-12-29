@@ -250,7 +250,7 @@ struct Source {
 impl Store {
     /// Let an agent answer a question about a pull request or a step.
     pub(crate) fn ask_in(tx: &rusqlite::Transaction<'_>, run: i64) -> rusqlite::Result<()> {
-        tx.execute("INSERT INTO commands(run,setup) VALUES(?,0)", [run])?;
+        tx.execute("INSERT INTO commands(run) VALUES(?)", [run])?;
         tx.execute("INSERT INTO asks VALUES(?)", [run])?;
         Ok(())
     }
@@ -464,7 +464,7 @@ impl Store {
             Some(s) if s.kind == StepKind::Write => Access::Publish,
             Some(s) if s.kind == StepKind::Read && s.publish => {
                 if let Some(id) = job.request()
-                    && !crate::workflow::triggers::is_slack(tx, id)?
+                    && crate::workflow::triggers::conversation(tx, id)?.is_none()
                     && published::work_in(tx, run)?.and_then(|w| w.pull).is_none()
                 {
                     return Ok(Access::Read);
@@ -559,7 +559,7 @@ async fn revision(db: &Store, job: &Job) -> Result<(String, Client, Value), Stri
         db.0.lock()
             .unwrap()
             .query_row(
-                "SELECT sha,base FROM runs JOIN (SELECT run,base FROM automatic UNION ALL SELECT run,base FROM manual_chains) ON run=id WHERE id=?",
+                "SELECT sha,base FROM runs JOIN automatic ON run=id WHERE id=?",
                 [job.id],
                 |r| Ok((r.get::<_, String>(0)?, r.get::<_, String>(1)?)),
             )
@@ -741,12 +741,8 @@ async fn execute(db: &Store, t: &Task) -> Outcome {
         return Box::pin(agent::work(db, t, step, source, &pr)).await;
     }
     let script = match kind {
-        // Earlier versions kept one check per project under this name.
-        Some((step, StepKind::Command)) if step.instructions.trim() == "@check" => {
-            return Err(crate::workflow::NO_CHECK.into());
-        }
         Some((step, StepKind::Command)) => step.instructions.trim().to_owned(),
-        _ => return Err("This job belongs to an earlier version. Start a new run.".into()),
+        _ => return Err("This job has no step that a computer can run. Start a new run.".into()),
     };
     db.clear_activity(Record::Run(id))?;
     t.open(db, &source).await?;
@@ -880,7 +876,7 @@ mod tests {
         db.0.lock().unwrap().execute_batch(&format!("INSERT INTO projects VALUES('a/b'),('a/c');
             INSERT INTO computers(id,name,digest,pending,expires,slots) VALUES {computers};
             INSERT INTO runs(repo,number,request,state) VALUES('a/b',1,'one','Queued'),('a/b',2,'two','Queued'),('a/c',3,'three','Queued');
-            INSERT INTO commands VALUES(1,0),(2,0),(3,0);")).unwrap();
+            INSERT INTO commands VALUES(1),(2),(3);")).unwrap();
         db
     }
     fn result(db: &Store, id: i64) -> String {

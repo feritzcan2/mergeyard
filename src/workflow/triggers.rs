@@ -1,10 +1,11 @@
-//! A schedule and a labeled issue both start work without a pull request.
+//! Schedules, labeled issues and requests from an integration start work
+//! without a pull request.
 //! Watching and accepting the work happen together. Pinning the branch can wait.
 mod issues;
 mod schedule;
 
 use super::Flow;
-use crate::{changes::Problem, store::Store};
+use crate::{changes::Problem, integrations::Integration, store::Store};
 use rusqlite::{Connection, OptionalExtension, Result, Transaction, params};
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
@@ -42,6 +43,8 @@ pub(crate) enum Trigger {
         entry: String,
         label: String,
     },
+    /// A mention in a linked channel. The entry is the define step.
+    Slack { id: String, entry: String },
 }
 
 pub(crate) fn interval_words(minutes: u16) -> String {
@@ -59,18 +62,34 @@ pub(crate) fn interval_words(minutes: u16) -> String {
 impl Trigger {
     pub(crate) fn id(&self) -> &str {
         match self {
-            Self::Schedule { id, .. } | Self::Issue { id, .. } => id,
+            Self::Schedule { id, .. } | Self::Issue { id, .. } | Self::Slack { id, .. } => id,
         }
     }
     pub(crate) fn entry(&self) -> &str {
         match self {
-            Self::Schedule { entry, .. } | Self::Issue { entry, .. } => entry,
+            Self::Schedule { entry, .. }
+            | Self::Issue { entry, .. }
+            | Self::Slack { entry, .. } => entry,
         }
     }
     pub(crate) fn set_entry(&mut self, step: String) {
         match self {
-            Self::Issue { entry, .. } | Self::Schedule { entry, .. } => *entry = step,
+            Self::Issue { entry, .. }
+            | Self::Schedule { entry, .. }
+            | Self::Slack { entry, .. } => *entry = step,
         }
+    }
+    /// The integration whose requests it starts with.
+    pub(crate) fn integration(&self) -> Option<Integration> {
+        match self {
+            Self::Slack { .. } => Some(Integration::Slack),
+            Self::Schedule { .. } | Self::Issue { .. } => None,
+        }
+    }
+    /// Whether MergeYard itself looks for its work. An integration hears about
+    /// its requests.
+    pub(crate) fn watched(&self) -> bool {
+        self.integration().is_none()
     }
 
     pub(crate) fn same_watch(&self, other: &Self) -> bool {
@@ -89,6 +108,7 @@ impl Trigger {
         match self {
             Self::Schedule { .. } => "schedule",
             Self::Issue { .. } => "issue",
+            Self::Slack { .. } => "slack",
         }
     }
 }
@@ -99,6 +119,10 @@ pub(crate) fn info(db: &Connection, repo: &str, triggers: &[Trigger]) -> Result<
     for t in triggers {
         let id = t.id();
         match t {
+            Trigger::Slack { .. } => list.push(json!({
+                "id":id,
+                "description":"When someone mentions the app in a linked Slack channel",
+            })),
             Trigger::Issue { label, .. } => {
                 let reason = db
                     .query_row(
@@ -187,7 +211,7 @@ pub(crate) fn info(db: &Connection, repo: &str, triggers: &[Trigger]) -> Result<
 
 impl Flow {
     pub(super) fn validate_triggers(&self) -> std::result::Result<(), Problem> {
-        if self.triggers.len() > 8 {
+        if self.triggers.iter().filter(|t| t.watched()).count() > 8 {
             return Err(Problem::invalid(
                 "Use at most eight schedules and issue triggers in total.",
             ));
@@ -197,11 +221,11 @@ impl Flow {
         let mut times = HashSet::new();
         for t in &self.triggers {
             if !super::valid_id(t.id()) || !ids.insert(t.id()) {
-                return Err(Problem::invalid(
-                    "Give each schedule and issue trigger a unique ID.",
-                ));
+                return Err(Problem::invalid("Give each trigger a unique ID."));
             }
             match t {
+                // `validate_requests` checks the path of a request.
+                Trigger::Slack { .. } => continue,
                 Trigger::Issue { label, .. } => {
                     if label.contains(',') {
                         return Err(Problem::invalid(
@@ -242,6 +266,7 @@ fn decode(s: &str) -> Result<Trigger> {
 /// Keep watches across unrelated edits. A request still waiting to start
 /// cannot be handed to a replacement trigger, even one with the same ID.
 pub(super) fn sync(tx: &Transaction<'_>, repo: &str, triggers: &[Trigger]) -> Result<()> {
+    let triggers: Vec<_> = triggers.iter().filter(|t| t.watched()).collect();
     let old = tx
         .prepare("SELECT id,config FROM trigger_watch WHERE repo=?")?
         .query_map([repo], |r| {
@@ -249,7 +274,7 @@ pub(super) fn sync(tx: &Transaction<'_>, repo: &str, triggers: &[Trigger]) -> Re
         })?
         .collect::<Result<Vec<_>>>()?;
     for (id, previous) in &old {
-        let next = triggers.iter().find(|t| t.id() == id);
+        let next = triggers.iter().copied().find(|t| t.id() == id);
         if next.is_some() && next == previous.as_ref() {
             continue;
         }
@@ -295,7 +320,7 @@ pub(super) fn sync(tx: &Transaction<'_>, repo: &str, triggers: &[Trigger]) -> Re
         }
         let due = match t {
             Trigger::Schedule { .. } => Some(schedule::slots(t, now)?.1),
-            Trigger::Issue { .. } => None,
+            Trigger::Issue { .. } | Trigger::Slack { .. } => None,
         };
         tx.execute(
             "INSERT OR IGNORE INTO trigger_watch(repo,id,config,due) VALUES(?,?,?,?)",
@@ -315,7 +340,7 @@ fn enqueue(
     snapshot: &Value,
 ) -> Result<Option<i64>> {
     if tx.execute(
-        "INSERT INTO requests(repo,author) SELECT ?1,?2 WHERE NOT EXISTS(
+        "INSERT INTO requests(repo,source,author) SELECT ?1,?3,?2 WHERE NOT EXISTS(
         SELECT 1 FROM request_sources WHERE repo=?1 AND kind=?3 AND occurrence=?4)",
         params![
             repo,
@@ -330,7 +355,7 @@ fn enqueue(
     let id = tx.last_insert_rowid();
     tx.execute("INSERT INTO request_sources(request,repo,trigger_id,kind,occurrence,snapshot) VALUES(?,?,?,?,?,?)",
         params![id,repo,t.id(),t.kind(),occurrence,snapshot.to_string()])?;
-    // Only Slack uses the answer to select a route.
+    // Only a settled definition uses the answer to select a route.
     tx.execute(
         "INSERT INTO request_work(request,answer,state) VALUES(?,1,'Pending')",
         [id],
@@ -338,12 +363,15 @@ fn enqueue(
     Ok(Some(id))
 }
 
-pub(crate) fn is_slack(db: &Connection, id: i64) -> Result<bool> {
-    db.query_row(
-        "SELECT NOT EXISTS(SELECT 1 FROM request_sources WHERE request=?)",
-        [id],
-        |r| r.get(0),
-    )
+/// The integration in which people talk about a request. A schedule or an
+/// issue has no such conversation.
+pub(crate) fn conversation(db: &Connection, id: i64) -> Result<Option<Integration>> {
+    Ok(db
+        .query_row("SELECT source FROM requests WHERE id=?", [id], |r| {
+            r.get::<_, String>(0)
+        })
+        .optional()?
+        .and_then(|source| Integration::named(&source)))
 }
 
 pub(crate) fn source(db: &Connection, id: i64) -> Result<Option<Value>> {
@@ -497,14 +525,6 @@ mod tests {
     use super::*;
 
     #[test]
-    fn old_workflows_keep_their_bytes() {
-        let saved = r#"{"merged":{"branch":"main","entry":"a"},"entry":"a","steps":[{"id":"a","name":"Check","type":"approval","instructions":"Ready?","publish":false,"exclusive":false,"yes":null,"no":null}]}"#;
-        let flow: Flow = serde_json::from_str(saved).unwrap();
-        assert!(flow.triggers.is_empty());
-        assert_eq!(serde_json::to_string(&flow).unwrap(), saved);
-    }
-
-    #[test]
     fn only_a_valid_trigger_can_reach_an_ordinary_path() {
         let schedule = json!({"on":"schedule","id":"night","entry":"a","time":"02:00","days":["mon"],"zone":"UTC"});
         let issue = json!({"on":"issue","id":"ready","entry":"a","label":"ready-for-dev"});
@@ -529,11 +549,13 @@ mod tests {
             )
             .unwrap();
             assert!(!f.valid());
-            f.steps[1].recipient = Some(crate::slack::notify::Recipient {
-                team: "T1".into(),
-                id: "U1".into(),
-                name: "Ada".into(),
-            });
+            f.steps[1].recipient = Some(crate::integrations::Recipient::Slack(
+                crate::slack::notify::Recipient {
+                    team: "T1".into(),
+                    id: "U1".into(),
+                    name: "Ada".into(),
+                },
+            ));
             assert!(f.valid());
             f.entry = "a".into();
             assert!(

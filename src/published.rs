@@ -21,16 +21,7 @@ const LIMIT: u32 = 3;
 pub(crate) const TABLES: &str = "CREATE TABLE IF NOT EXISTS published(run INTEGER PRIMARY KEY REFERENCES runs,repo TEXT NOT NULL,number INTEGER NOT NULL,
         branch TEXT NOT NULL,target TEXT,start TEXT NOT NULL,email TEXT NOT NULL,tip TEXT,remote INTEGER,files TEXT NOT NULL DEFAULT '[]',open INTEGER NOT NULL DEFAULT 1);
      CREATE INDEX IF NOT EXISTS published_tip ON published(repo,tip);
-     CREATE TABLE IF NOT EXISTS duties(run INTEGER PRIMARY KEY REFERENCES runs,body TEXT NOT NULL);
-     -- Earlier versions published from the server, after a separate step. What
-     -- they published still counts. What waited for that step starts again.
-     INSERT OR IGNORE INTO published(run,repo,number,branch,target,start,email,tip,remote,open)
-       SELECT p.run,p.repo,p.number,CASE WHEN i.push THEN p.target ELSE p.branch END,CASE WHEN i.push THEN NULL ELSE p.target END,p.sha,'',p.tip,p.remote,0
-       FROM proposals p LEFT JOIN step_info i ON i.run_id=p.run WHERE p.repo IS NOT NULL AND p.number IS NOT NULL AND p.sha IS NOT NULL AND p.branch IS NOT NULL AND p.target IS NOT NULL;
-     UPDATE runs SET state='Superseded',updated=unixepoch(),result='MergeYard was updated. A coding step now publishes its own work. Start this workflow again.'
-       WHERE state IN ('Queued','Preparing','Reviewing','Publishing','Awaiting approval','Waiting','Trial ready','Blocked','Interrupted')
-         AND (EXISTS(SELECT 1 FROM drafts WHERE run=runs.id) OR EXISTS(SELECT 1 FROM step_info WHERE run_id=runs.id AND type='proposal'));
-     DELETE FROM problems WHERE code='draft-access' OR code LIKE 'publication-%' OR code LIKE 'proposal-%';";
+     CREATE TABLE IF NOT EXISTS duties(run INTEGER PRIMARY KEY REFERENCES runs,body TEXT NOT NULL);";
 
 /// What an agent does on GitHub besides reading. Nothing else decides it: the
 /// job's credential and the repository's own rules set what is possible.
@@ -471,8 +462,8 @@ mod tests {
         db.0.lock().unwrap().execute_batch(r#"
           INSERT INTO projects(repo) VALUES('org/a');
           INSERT INTO workflows(repo,version,body) VALUES('org/a',1,'{"entry":"fix","steps":[
-            {"id":"fix","name":"Fix","agent":"write","instructions":"Fix it","yes":"test","no":null},
-            {"id":"test","name":"Test","agent":"command","instructions":"test","yes":null,"no":null}]}');
+            {"id":"fix","name":"Fix","type":"write","instructions":"Fix it","yes":"test","no":null},
+            {"id":"test","name":"Test","type":"command","instructions":"test","yes":null,"no":null}]}');
           INSERT INTO runs(id,repo,number,request,state,sha) VALUES
             (1,'org/a',3,'11112222-aa','Preparing','old'),(2,'org/a',3,'second','Queued','old');
           INSERT INTO bindings VALUES(1,1,NULL,'fix',NULL),(2,1,1,'test',NULL);
@@ -578,40 +569,6 @@ mod tests {
             .unwrap();
             tx.commit().unwrap();
         }
-    }
-
-    #[test]
-    fn an_update_keeps_what_the_server_published_and_ends_what_waited_for_it() {
-        let db = store();
-        let conn = db.0.lock().unwrap();
-        conn.execute_batch(
-            "INSERT INTO runs(id,repo,number,request,sha,state) VALUES
-               (20,'org/a',5,'a','old','Done'),(21,'org/a',6,'b','old','Done'),
-               (22,'org/a',7,'c','old','Awaiting approval'),(23,'org/a',8,'d','old','Queued');
-             INSERT INTO proposals(run,repo,number,sha,branch,target,stage,tip,remote) VALUES
-               (20,'org/a',5,'old','mergeyard/old-draft','main','Done','t20',50),
-               (21,'org/a',6,'old','mergeyard/old-push','feature','Done','t21',6);
-             INSERT INTO workflows VALUES('org/a',9,'{\"steps\":[{\"id\":\"p\",\"type\":\"proposal\",\"pushToBranch\":true}]}');
-             INSERT INTO bindings(run,workflow,step) VALUES(21,9,'p');
-             INSERT INTO drafts VALUES(22,'[]');",
-        )
-        .unwrap();
-        // The tables are checked at every start.
-        for _ in 0..2 {
-            conn.execute_batch(TABLES).unwrap();
-        }
-        // Neither the old draft PR nor the old push starts a workflow now.
-        assert!(own(&conn, "org/a", 50, None, "x", false).unwrap());
-        assert!(own(&conn, "org/a", 6, Some("feature"), "t21", false).unwrap());
-        assert!(!own(&conn, "org/a", 6, Some("feature"), "x", false).unwrap());
-        let states: String = conn
-            .query_row(
-                "SELECT group_concat(state) FROM (SELECT state FROM runs WHERE id>=20 ORDER BY id)",
-                [],
-                |r| r.get(0),
-            )
-            .unwrap();
-        assert_eq!(states, "Done,Done,Superseded,Queued");
     }
 
     #[test]

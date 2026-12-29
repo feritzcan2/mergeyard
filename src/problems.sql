@@ -17,7 +17,7 @@ SELECT r.id AS run FROM runs r JOIN automatic a ON a.run=r.id JOIN policies p ON
 WHERE r.state IN ('Blocked','Interrupted') AND p.enabled AND p.version=a.version
   AND NOT EXISTS(SELECT 1 FROM parallel_branches WHERE fork=r.id);
 
--- Keep the source on retired requests so they can never look like Slack.
+-- Keep the snapshot of retired requests.
 -- Only work that actually started owns its occurrence permanently.
 CREATE TRIGGER IF NOT EXISTS release_occurrence AFTER UPDATE OF state ON request_work
 WHEN NEW.state='Ended' AND NOT EXISTS(SELECT 1 FROM runs WHERE number<0 AND number=-NEW.request) BEGIN
@@ -55,10 +55,8 @@ FROM (
     SELECT repo,code,detail,run,hits FROM problems WHERE run IS NOT NULL
     UNION ALL
     -- Lost work leaves no reason in `problems`, because nothing is wrong with it.
-    -- A trial of a whole workflow is watched by the person who started it.
     SELECT repo,'interrupted-'||id,coalesce(result,'The work stopped before it was complete.'),id,1 FROM runs i
     WHERE state='Interrupted' AND NOT EXISTS(SELECT 1 FROM problems WHERE run=i.id AND code NOT GLOB 'advice-*')
-      AND NOT EXISTS(SELECT 1 FROM manual_chains WHERE run=i.id)
   ) s JOIN runs r ON r.id=s.run
   WHERE CASE WHEN s.code GLOB 'advice-*' THEN
     -- A suggestion for a step is settled once the step changed.
@@ -77,21 +75,20 @@ FROM (
     AND EXISTS(SELECT 1 FROM runs n WHERE n.repo=r.repo AND n.number=r.number AND n.id>r.id
       AND NOT EXISTS(SELECT 1 FROM bindings WHERE run=n.id AND parent IS NOT NULL)
       AND NOT EXISTS(SELECT 1 FROM parallel_branches WHERE root=n.id)
-      AND NOT EXISTS(SELECT 1 FROM manual_chains WHERE run=n.id)
       AND NOT EXISTS(SELECT 1 FROM assignments WHERE run=n.id)
       AND (EXISTS(SELECT 1 FROM automatic WHERE run=n.id) OR NOT EXISTS(SELECT 1 FROM automatic WHERE run=r.id))))) END
   UNION ALL
   SELECT q.repo,p.code,p.detail,NULL,q.id,p.hits,coalesce(a.touched,CAST(q.thread AS INTEGER)),q.state='Received'
   FROM problems p JOIN requests q ON q.id=CAST(substr(p.code,15) AS INTEGER) AND q.repo=p.repo
     LEFT JOIN request_activity a ON a.request=q.id
-  WHERE p.run IS NULL AND p.code GLOB 'slack-request-*' AND q.id NOT IN (SELECT request FROM request_sources)
+  WHERE p.run IS NULL AND p.code GLOB 'slack-request-*' AND q.source='slack'
   UNION ALL
   -- The runs of a request ended without a result. It can be started again as
   -- long as automation is on and no draft PR carries the work.
   SELECT q.repo,'slack-request-'||q.id,'The work on this request stopped before it was complete.',NULL,q.id,1,r.updated,0
   FROM request_work w JOIN requests q ON q.id=w.request JOIN policies o ON o.repo=q.repo
     JOIN runs r ON r.id=(SELECT max(id) FROM runs WHERE number<0 AND number=-q.id)
-  WHERE w.state='Started' AND q.id NOT IN (SELECT request FROM request_sources) AND o.enabled AND r.state='Superseded'
+  WHERE w.state='Started' AND q.source='slack' AND o.enabled AND r.state='Superseded'
     AND NOT EXISTS(SELECT 1 FROM problems WHERE repo=q.repo AND code='slack-request-'||q.id)
     AND NOT EXISTS(SELECT 1 FROM runs WHERE number<0 AND number=-q.id AND state NOT IN ('Superseded','Cancelled','Done','Skipped'))
     AND NOT EXISTS(SELECT 1 FROM published WHERE number=-q.id AND tip IS NOT NULL)

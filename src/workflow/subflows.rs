@@ -43,7 +43,6 @@ fn shape(flow: &Flow) -> Result<()> {
         || flow.find(&flow.entry).is_none()
         || !flow.triggers.is_empty()
         || !flow.merged.is_empty()
-        || !flow.slack.is_empty()
     {
         return Err(Problem::invalid(
             "A subflow needs 1–32 steps, one local entry and no other triggers.",
@@ -97,14 +96,7 @@ impl Edit {
     pub(crate) fn write(&mut self, tx: &Transaction<'_>, impact: &mut Impact) -> Result<()> {
         let body = if let Some(flow) = &mut self.flow {
             resolve(tx, &self.name, flow, true)?;
-            super::outputs::check_names(&flow.steps, || {
-                tx.query_row(
-                    "SELECT body FROM subflows WHERE name=? AND version=? AND body IS NOT NULL",
-                    (&self.name, self.version),
-                    |r| Ok(decode(r.get(0)?)?.steps),
-                )
-                .optional()
-            })?;
+            super::outputs::check_names(&flow.steps)?;
             let body = serde_json::to_string(flow).unwrap();
             impact.dependencies.push(crate::changes::fingerprint(&body));
             // The same reviewed edit is resolved again during application.
@@ -508,7 +500,7 @@ mod tests {
         db.0.lock().unwrap().execute_batch(r#"
             CREATE TABLE IF NOT EXISTS subflows(name TEXT PRIMARY KEY, version INTEGER NOT NULL, body TEXT);
             INSERT INTO projects(repo) VALUES('org/a'),('org/b');
-            INSERT INTO agents VALUES('acct','Initial agent',1,'{"model":"fixture","expertise":"Inspect","draftPaths":[]}');
+            INSERT INTO agents VALUES('acct','Initial agent',1,'{"model":"fixture","expertise":"Inspect"}');
             INSERT INTO profiles VALUES('Classify',1,'{"id":"profile","name":"Classify","type":"read","actor":"acct","instructions":"Initial task","outputs":{"x":"number"}}');
         "#).unwrap();
         db

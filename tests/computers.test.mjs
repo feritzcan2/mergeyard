@@ -756,7 +756,7 @@ test("a new connection forgets where the last one ran its jobs", async (t) => {
   await until("|");
 });
 
-test("the server's own computer reports the same, also after an update", async (t) => {
+test("the server's own computer reports the same", async (t) => {
   const api = await server(t, { MERGEYARD_LOCAL: "1" }, false);
   const db = (sql) =>
     execFileSync("sqlite3", [
@@ -774,12 +774,6 @@ test("the server's own computer reports the same, also after an update", async (
       await delay(50);
     }
   };
-  assert.equal(await reported(), "Local folder|~/.mergeyard/work");
-  // Earlier versions have a table without the two columns.
-  db("ALTER TABLE computers DROP COLUMN way");
-  db("ALTER TABLE computers DROP COLUMN folder");
-  db("ALTER TABLE computers DROP COLUMN agents");
-  await api.restart();
   assert.equal(await reported(), "Local folder|~/.mergeyard/work");
 });
 

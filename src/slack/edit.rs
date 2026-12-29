@@ -642,6 +642,11 @@ impl Channel {
         if !configure(tx, &next)? {
             return Err(Problem::conflict(TAKEN));
         }
+        if crate::workflow::requests::connect(tx, repo)? {
+            impact.warnings.push(
+                "The workflow gets a Slack trigger with two steps, Define and Approve.".into(),
+            );
+        }
         self.check = next.check();
         Ok(format!("slack:{channel}"))
     }
@@ -927,7 +932,7 @@ impl Retry {
             .0
             .lock()
             .unwrap()
-            .prepare("SELECT id FROM requests WHERE repo=? AND id NOT IN (SELECT request FROM request_sources) AND (state IN ('Blocked','Uncertain','Missing')
+            .prepare("SELECT id FROM requests WHERE repo=? AND source='slack' AND (state IN ('Blocked','Uncertain','Missing')
                 OR id IN (SELECT request FROM request_work WHERE state='Blocked')) ORDER BY id DESC LIMIT 10")?
             .query_map([repo], |r| r.get::<_, i64>(0))?
             .collect::<Db<Vec<_>>>()?;
@@ -951,7 +956,7 @@ impl Retry {
     fn stage(&self, tx: &Transaction<'_>, repo: &str, impact: &mut Impact) -> Result<String> {
         let (state, revision) = tx
             .query_row(
-                "SELECT state,revision FROM requests WHERE repo=? AND id=? AND id NOT IN (SELECT request FROM request_sources)",
+                "SELECT state,revision FROM requests WHERE repo=? AND id=? AND source='slack'",
                 params![repo, self.id],
                 |r| Ok((r.get::<_, String>(0)?, r.get::<_, i64>(1)?)),
             )

@@ -116,7 +116,7 @@ test("P24B · append and remove a single merge trigger, keep the old branch, rej
   const { ask, suggest, apply, call, snapshot } = await assistantServer(t);
   await call("projects", { repo });
   const step = decide("yes");
-  const flow = { entry: "", merged: merge("main", "yes"), steps: [step] };
+  const flow = { entry: "", merged: [merge("main", "yes")], steps: [step] };
   await call("workflows", { repo, version: 0, flow });
   suggest("adds", {
     kind: "trigger",
@@ -125,7 +125,7 @@ test("P24B · append and remove a single merge trigger, keep the old branch, rej
   });
   const { preview } = await ask(repo, "adds");
   assert.deepEqual(preview.change.flow.merged, [
-    flow.merged,
+    ...flow.merged,
     merge("release", "yes"),
   ]);
   assert.match(preview.impact.warnings.join(" "), /release/);
@@ -149,22 +149,22 @@ test("P24B · append and remove a single merge trigger, keep the old branch, rej
     },
   };
   for (const invalid of [
-    { ...flow, merged: [flow.merged, flow.merged] },
-    { ...flow, merged: [flow.merged, merge("beta", "unknown")] },
+    { ...flow, merged: [...flow.merged, ...flow.merged] },
+    { ...flow, merged: [...flow.merged, merge("beta", "unknown")] },
     {
       ...flow,
       merged: Array.from({ length: 9 }, (_, i) => merge("release/" + i, "yes")),
     },
     {
       ...flow,
-      merged: [flow.merged, merge("beta", "decide")],
+      merged: [...flow.merged, merge("beta", "decide")],
       steps: [{ ...step, yes: "decide" }, outcome],
     },
   ])
     await call("workflows", { repo, version: 3, flow: invalid }, 400);
   const afterMerge = (last) => ({
     ...flow,
-    merged: [flow.merged, merge("beta", last.id)],
+    merged: [...flow.merged, merge("beta", last.id)],
     steps: [step, last],
   });
   // The merged pull request is closed, so a fix cannot be pushed to it.
@@ -216,7 +216,7 @@ test("P24B · adding a second trigger keeps the first cursor, removing it leaves
   await call("projects", { repo });
   const flow = {
     entry: "",
-    merged: merge("main", "start"),
+    merged: [merge("main", "start")],
     steps: [{ ...decide("start"), yes: "final" }, decide("final")],
   };
   await call("workflows", { repo, version: 0, flow });

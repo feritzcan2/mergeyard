@@ -107,7 +107,7 @@ test("Only an administrator starts the saved workflow, on an open PR and with au
     api,
     [{ id: "after", name: "After", type: "command", instructions: "test" }],
     1,
-    { entry: "", merged: { branch: "main", entry: "after" } },
+    { entry: "", merged: [{ branch: "main", entry: "after" }] },
   );
   await start(api, trial(2), 400);
   assert.equal(count(api, "runs"), 0);
@@ -139,8 +139,8 @@ test("A started workflow is an ordinary run that no scan repeats, one at a time 
   await start(api, { ...body, number: 8 }, 409);
   const [run] = (await api.snapshot()).runs;
   assert.deepEqual(
-    [run.automatic, run.manualChain, run.state, run.version],
-    [1, null, "Awaiting approval", 1],
+    [run.automatic, run.state, run.version],
+    [1, "Awaiting approval", 1],
   );
   // Any administrator decides, and a timer is part of the path.
   await answer(api, id, 204, api.admin2);

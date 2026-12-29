@@ -522,8 +522,11 @@ test("P25 · reject ambiguous parallel graphs, unsafe effects and evidence unava
       b,
       join,
     ),
-    { ...graph(start, a, b, join), merged: { branch: "main", entry: "join" } },
-    { ...graph(start, a, b, join), merged: { branch: "main", entry: "a" } },
+    {
+      ...graph(start, a, b, join),
+      merged: [{ branch: "main", entry: "join" }],
+    },
+    { ...graph(start, a, b, join), merged: [{ branch: "main", entry: "a" }] },
   ])
     assert.equal(await save(api, bad), 400, JSON.stringify(bad));
   const valid = graph(

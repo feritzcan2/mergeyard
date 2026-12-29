@@ -365,8 +365,8 @@ test("Workflow — Slack requests start a path of the map and are followed there
   await talk.getByText("Which month?").waitFor();
   await page.goto(api.origin + "/#/runs/slack/9");
   await page.getByText("This link does not match").waitFor();
-  // An old link to the list of requests leads to the same runs.
-  await page.goto(api.origin + "/#/requests");
+  // The address alone leads to the same runs.
+  await page.goto(api.origin + "/#/runs?from=slack");
   await only.waitFor();
   await row.waitFor();
   await page.setViewportSize({ width: 390, height: 820 });
@@ -536,7 +536,7 @@ test("Workflow — the steps behind an approved request are proposed, drawn and 
   mock.model = { status: 400 };
   await button("Start work").click();
   await until((s) => s.runs.some((r) => r.state === "Blocked"));
-  await page.goto(api.origin + "/#/requests");
+  await page.goto(api.origin + "/#/runs?from=slack");
   const run = page.getByRole("link", { name: /Write code.*Export invoices/ });
   await run.waitFor();
   await page.screenshot({ path: "target/slack-work-started.png" });
@@ -713,7 +713,7 @@ test("Needs attention — a Slack request without a computer waits and says what
   assert.equal(mock.prompts, 0);
   // The request goes on by itself once the computer is there.
   revoked("NULL");
-  await page.goto(api.origin + "/#/requests");
+  await page.goto(api.origin + "/#/runs?from=slack");
   await page.getByText("Waiting for reply").waitFor();
   await page.getByText("No computer connected").waitFor({ state: "detached" });
   // A failure names its reason, and a retry goes on.
@@ -739,7 +739,7 @@ test("Needs attention — a Slack request without a computer waits and says what
   mock.model = undefined;
   await open("Retry agent");
   await page.getByText("Nothing needs you").waitFor();
-  await page.goto(api.origin + "/#/requests");
+  await page.goto(api.origin + "/#/runs?from=slack");
   await page.getByText("Waiting for reply").nth(1).waitFor();
   assert.equal((await snap()).problems.length, 0);
 });

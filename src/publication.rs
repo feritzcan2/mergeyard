@@ -78,10 +78,10 @@ impl Store {
         tx.execute("UPDATE runs SET state='Superseded' WHERE repo=? AND id IN (SELECT run FROM automatic) AND (?=0 OR id NOT IN(SELECT run FROM merged)) AND state IN ('Queued','Preparing','Reviewing','Awaiting approval','Waiting','Trial ready','Blocked','Interrupted')",params![p.repo,p.watch])?;
         Ok(true)
     }
-    pub fn decide(&self, id: i64, decision: &str, device: &str) -> Result<bool> {
+    pub fn decide(&self, id: i64, decision: &str) -> Result<bool> {
         let mut db = self.0.lock().unwrap();
         let tx = db.transaction()?;
-        let out = Self::decide_in(&tx, id, decision, device)?;
+        let out = Self::decide_in(&tx, id, decision)?;
         if out {
             tx.commit()?;
         }
@@ -91,20 +91,8 @@ impl Store {
         tx: &rusqlite::Transaction<'_>,
         id: i64,
         decision: &str,
-        device: &str,
     ) -> rusqlite::Result<bool> {
-        let manual = crate::workflow::manual::owner(tx, id)?;
-        if let Some(owner) = &manual
-            && (decision != "resume"
-                || device != owner
-                || crate::changes::verify_admin(tx, device).is_err())
-        {
-            return Ok(false);
-        }
         let count=match decision{
-           "resume" if manual.is_some()=>tx.execute("UPDATE runs SET state='Queued',result=NULL,updated=unixepoch()
-                WHERE id=? AND state IN ('Interrupted','Blocked') AND sha IS NOT NULL
-                  AND EXISTS(SELECT 1 FROM bindings WHERE run=id AND answer IS NULL)", [id])?,
            "retry-assignment"=>tx.execute("UPDATE runs SET state='Queued',result=NULL,sha=NULL,updated=unixepoch() WHERE id=? AND id IN(SELECT run FROM assignments) AND state IN ('Interrupted','Blocked')",[id])?,
            "notice-confirm"|"notice-dismiss"=>{
              let confirmed=decision=="notice-confirm";

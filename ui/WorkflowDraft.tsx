@@ -3,7 +3,7 @@ import { useMemo } from "react";
 import { Facts, StepDetails } from "./StepDetails";
 import type { Graph, Step } from "./Workflow";
 import { answers } from "./steps";
-import { WorkflowMap, mergeTriggers } from "./WorkflowMap";
+import { WorkflowMap } from "./WorkflowMap";
 import "./workflow-draft.css";
 
 type Props = {
@@ -71,13 +71,16 @@ export function WorkflowDraft({
     const rows: [string, string][] = [];
     const starts = [
       flow.entry === step.id && "pull request opened or updated",
-      flow.slack === step.id && "Slack request",
       ...(flow.triggers ?? [])
         .filter((t) => t.entry === step.id)
         .map((t) =>
-          t.on === "issue" ? "issue labeled " + t.label : scheduleText(t),
+          t.on === "slack"
+            ? "Slack request"
+            : t.on === "issue"
+              ? "issue labeled " + t.label
+              : scheduleText(t),
         ),
-      ...mergeTriggers(flow)
+      ...(flow.merged ?? [])
         .filter((m) => m.entry === step.id)
         .map((m) => "merge to " + m.branch),
     ].filter(Boolean);

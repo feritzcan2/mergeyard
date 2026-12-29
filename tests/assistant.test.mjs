@@ -363,7 +363,7 @@ test("P22A · insert and remove one step locally, show displaced routes, gates, 
   await call("projects", { repo: a });
   const flow = {
     entry: "decide",
-    merged: { branch: "dev", entry: "decide" },
+    merged: [{ branch: "dev", entry: "decide" }],
     steps: [
       { ...approval, yes: "end" },
       {
@@ -438,7 +438,7 @@ test("P22A · insert and remove one step locally, show displaced routes, gates, 
   const saved = JSON.parse((await snapshot()).projects[0].graph);
   assert.equal(saved.steps[0].yes, "end");
   assert.equal(saved.steps[1].instructions, flow.steps[1].instructions);
-  assert.equal(saved.merged.branch, "release");
+  assert.equal(saved.merged[0].branch, "release");
   const whole = await propose(replacement);
   assert.match(whole.impact.warnings.join(" "), /entire workflow.*removed: 1/);
   assert.ok(whole.impact.projects[0].steps.includes("Remove Conclusion"));

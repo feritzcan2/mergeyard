@@ -61,8 +61,7 @@ export const fittingEffort = (
   !followed || levelsOf(offered, model).includes(followed)
     ? chosen
     : offered.find((m) => m.id === model)?.effort;
-/** Agents of earlier versions name another provider or none. The server runs
- * them with Claude Code. */
+/** Claude Code is the agent where nothing else is chosen. */
 export const providerOf = (agent?: { provider?: string | null }) =>
   agent?.provider === "codex" ? "codex" : "claude";
 /** Codex names its models by their IDs, such as gpt-6.2-sol. */

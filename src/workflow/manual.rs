@@ -1,17 +1,13 @@
 //! An administrator starts the saved workflow on an open pull request. The run
 //! is the same as one that automation starts for a new commit.
-//!
-//! Earlier versions started a separate kind of run here, which published
-//! nothing. The rest of this file finishes the ones that are still stored.
 use super::{Flow, decode};
 use crate::{
     Access, App,
     changes::{self, Problem, verify_admin},
-    review::{Issue, STORAGE},
-    store::{Store, Trial},
+    store::Trial,
 };
 use axum::{Extension, Json, extract::State};
-use rusqlite::{Connection, OptionalExtension, Transaction, params};
+use rusqlite::{Connection, OptionalExtension, params};
 use serde::Deserialize;
 use serde_json::{Value, json};
 
@@ -181,34 +177,4 @@ pub async fn start(
     )?;
     tx.commit()?;
     Ok(Json(json!({"id":id})))
-}
-
-pub(super) fn inherit(tx: &Transaction<'_>, parent: i64, child: i64) -> rusqlite::Result<()> {
-    tx.execute(
-        "INSERT INTO manual_chains(run,root,device,base)
-            SELECT ?,root,device,base FROM manual_chains WHERE run=?",
-        params![child, parent],
-    )?;
-    Ok(())
-}
-
-pub(crate) fn owner(db: &Connection, id: i64) -> rusqlite::Result<Option<String>> {
-    db.query_row("SELECT device FROM manual_chains WHERE run=?", [id], |r| {
-        r.get(0)
-    })
-    .optional()
-}
-
-pub(crate) fn check_worker(store: &Store, id: i64) -> Result<bool, Issue> {
-    let db = store.0.lock().unwrap();
-    let Some(device) = owner(&db, id).map_err(|_| STORAGE)? else {
-        return Ok(false);
-    };
-    verify_admin(&db, &device).map_err(|_| {
-        (
-            "device",
-            "The device that started this test no longer has access.",
-        )
-    })?;
-    Ok(true)
 }
