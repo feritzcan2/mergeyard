@@ -40,6 +40,27 @@ Nobody has to ask what happened to a pull request. You choose when it writes and
 
 <br>
 
+## From a message to production
+
+<table>
+  <tr>
+    <td width="50%" valign="top">
+      <p><b>1. Ask for it in Slack</b><br>
+      An agent settles the details in the thread. You approve, and it becomes a draft pull request.</p>
+      <a href="https://raw.githubusercontent.com/feritzcan2/mergeyard/development/docs/images/slack.webp"><img src="docs/images/slack.webp" alt="A Slack thread: Mona asks for a discount code, MergeYard asks what is unclear and describes the work. Mona asks for a change, then approves, and MergeYard opens draft pull request 42"></a>
+    </td>
+    <td width="50%" valign="top">
+      <p><b>2. It takes care of the pull request</b><br>
+      Mark the draft as ready, and agents review, fix and test it. You decide. Then MergeYard watches the deployment.</p>
+      <a href="https://raw.githubusercontent.com/feritzcan2/mergeyard/development/docs/images/pull-request.webp"><img src="docs/images/pull-request.webp" alt="The workflow map follows pull request 42: a review finds a negative total, an agent fixes it, the fix is checked and tested, a person approves. The deployment fails, and an agent opens a pull request with the fix"></a>
+    </td>
+  </tr>
+</table>
+
+<p align="center"><sub>Staged demos with a real Slack workspace and the real app. The waiting time is cut.</sub></p>
+
+<br>
+
 ## What you get
 
 <table>
