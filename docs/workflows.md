@@ -47,13 +47,9 @@ MergeYard can work with a repository on any Git server. It needs no token for th
 - **Folder on a computer**: open the folder of a repository that you already have. MergeYard reads its `origin` and fetches a fresh copy from there for every job. Your folder stays as it is, and changes that you have not pushed are not included.
 - **Git address**: enter the `https://` address, or for jobs in a folder also the SSH address, that you use with `git clone`.
 
-| Sign-in                                                      | Used for                                                            |
-| ------------------------------------------------------------ | ------------------------------------------------------------------- |
-| The computer's own, saved by Git                             | Fetching. Agents in a folder on that computer can also push with it |
-| **Use another username and password**, or an access token    | Fetching only                                                       |
-| Either, with **Let agents push with this sign-in** turned on | Also in the jobs of coding steps, where the agent can read it       |
+MergeYard fetches with the Git sign-in of the computer, or with **Use another username and password**, which also takes an access token.
 
-A container never gets the computer's own sign-in unless you turn on **Let agents push with this sign-in**. Without it, a coding step in a container cannot push. A container also cannot use SSH addresses. Change all of this later in the project's **Settings → General**. If the computer was connected with a list of repositories, allow the address there first with `mergeyard allow ADDRESS`.
+Coding steps get the same sign-in, so that the agent can push. This also holds in a container, and the agent can read it there. To prevent that, turn off **Let agents push with this sign-in**. An agent in a container then cannot push. In a folder on the computer, it can still use what Git has saved there. Other steps never get it. A container also cannot use SSH addresses. Change all of this later in the project's **Settings → General**. If the computer was connected with a list of repositories, allow the address there first with `mergeyard allow ADDRESS`.
 
 MergeYard sees only branches and commits of such a project:
 

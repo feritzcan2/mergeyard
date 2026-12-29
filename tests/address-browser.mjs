@@ -41,7 +41,9 @@ test("a folder on the computer becomes a project with its own sign-in", async (t
   await page.getByLabel("Use another username and password").check();
   await page.getByLabel("Username", { exact: true }).fill("ana");
   await page.getByLabel("Password or access token").fill(SECRET);
-  await page.getByLabel("Let agents push with this sign-in").check();
+  assert(
+    await page.getByLabel("Let agents push with this sign-in").isChecked(),
+  );
   await shot("sign-in");
   await page.setViewportSize({ width: 390, height: 844 });
   assert(

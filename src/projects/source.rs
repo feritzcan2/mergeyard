@@ -23,7 +23,7 @@ use std::time::Duration;
 
 /// The secret of a saved sign-in is in a file of its own. `username` says that
 /// there is one.
-pub(crate) const TABLES: &str = "CREATE TABLE IF NOT EXISTS project_sources(repo TEXT PRIMARY KEY REFERENCES projects,url TEXT UNIQUE NOT NULL,username TEXT,lend INTEGER NOT NULL DEFAULT 0);";
+pub(crate) const TABLES: &str = "CREATE TABLE IF NOT EXISTS project_sources(repo TEXT PRIMARY KEY REFERENCES projects,url TEXT UNIQUE NOT NULL,username TEXT,lend INTEGER NOT NULL DEFAULT 1);";
 
 /// What Assistant has to know to plan work for such a project.
 pub(crate) const GUIDE: &str = include_str!("source.txt");
@@ -192,8 +192,12 @@ pub struct Add {
     address: String,
     computer: String,
     login: Option<SignIn>,
-    #[serde(default)]
+    /// Coding agents can push, unless a person turns it off.
+    #[serde(default = "yes")]
     lend: bool,
+}
+fn yes() -> bool {
+    true
 }
 const TAKEN: &str = "This repository already has a project. Choose it at the top of the menu.";
 /// A new project, once its computer could read the repository.

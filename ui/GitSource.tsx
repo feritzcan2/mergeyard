@@ -158,7 +158,7 @@ function SignInFields({
 }
 const LEND = "Let agents push with this sign-in";
 const LENT =
-  "Agents can then read it. Without this, MergeYard uses it only to fetch the code, and agents push only where the computer itself is signed in.";
+  "Coding agents get it to push new branches, also in a container, and can read it. Without this, MergeYard only fetches the code with it.";
 
 /** Adds a project by a folder on a computer or by its Git address. */
 export function GitSource({
@@ -205,7 +205,7 @@ export function GitSource({
   const [own, setOwn] = useState(false);
   const [username, setUsername] = useState("");
   const [secret, setSecret] = useState("");
-  const [lend, setLend] = useState(false);
+  const [lend, setLend] = useState(true);
   const address = folder ? found : typed.trim();
   const slug = repositorySlug(address);
   if (!computer)
@@ -236,7 +236,8 @@ export function GitSource({
         name: name.trim(),
         address,
         computer: computer!.id,
-        ...(own && { login: { username, secret }, lend }),
+        lend,
+        ...(own && { login: { username, secret } }),
       },
       ({ repo }) => created(repo),
       fail,
@@ -325,17 +326,17 @@ export function GitSource({
               setSecret(word);
             }}
           />
-          <label className="check">
-            <input
-              type="checkbox"
-              checked={lend}
-              onChange={(e) => setLend(e.target.checked)}
-            />
-            {LEND}
-          </label>
-          <p>{LENT}</p>
         </>
       )}
+      <label className="check">
+        <input
+          type="checkbox"
+          checked={lend}
+          onChange={(e) => setLend(e.target.checked)}
+        />
+        {LEND}
+      </label>
+      <p>{LENT}</p>
     </form>
   );
 }

@@ -29,7 +29,7 @@ What `src/computers/local.rs` keeps out of a job for other reasons stays as it i
 Safety comes from two other places:
 
 - **Where the agent runs.** A user account, a container, a virtual machine or a pod is the boundary. It surrounds the agent and never sits inside it.
-- **The access the agent is given.** The server hands each job a GitHub credential for its one repository: a token of the server's GitHub App that lasts an hour, or the saved token where the App is not installed. A job that must not publish gets a token that can only read. For a project with only a Git address, a sign-in fetches the code and is then removed. Only a job that may publish keeps it, and only if a person allowed that for the project. Beyond that, the repository's own rules apply, such as branch protection and required reviews. MergeYard adds no checks of its own on top.
+- **The access the agent is given.** The server hands each job a GitHub credential for its one repository: a token of the server's GitHub App that lasts an hour, or the saved token where the App is not installed. A job that must not publish gets a token that can only read. For a project with only a Git address, a sign-in fetches the code and is then removed. Only a job that may publish keeps it, unless a person turned that off for the project. Beyond that, the repository's own rules apply, such as branch protection and required reviews. MergeYard adds no checks of its own on top.
 
 ## A job must be able to run in more than one way
 

@@ -47,11 +47,7 @@ test(
     assert.doesNotMatch(error, /not-the-word/);
     assert.deepEqual((await s.snapshot()).projects, []);
     const login = { username: "ana", secret: SECRET };
-    const { repo } = await s.post(
-      "projects/address",
-      { ...add, login, lend: true },
-      200,
-    );
+    const { repo } = await s.post("projects/address", { ...add, login }, 200);
     await s.post("projects/address", { ...add, login }, 409);
     const [project] = (await s.snapshot()).projects;
     assert.equal(project.name, "App");
@@ -150,7 +146,13 @@ test(
     const login = { username: "ana", secret: SECRET };
     const { repo } = await s.post(
       "projects/address",
-      { name: "App", address: s.base + PATH, computer: "local", login },
+      {
+        name: "App",
+        address: s.base + PATH,
+        computer: "local",
+        login,
+        lend: false,
+      },
       200,
     );
     await s.post("workflows", {
@@ -175,7 +177,9 @@ test(
     assert.equal(run.answer, 0);
     assert.match(run.result, /Nothing was published/);
     assert.ok(
-      s.turns.some((turn) => /lend its agents a sign-in/.test(turn.prompt)),
+      s.turns.some((turn) =>
+        /Let agents push with this sign-in/.test(turn.prompt),
+      ),
     );
     assert.equal(s.inRemote("branch", "--format=%(refname:short)"), "main");
   },

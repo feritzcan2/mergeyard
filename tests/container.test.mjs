@@ -322,7 +322,7 @@ test(
 );
 
 test(
-  "a repository on another Git server lends its sign-in only when allowed",
+  "a repository on another Git server keeps its sign-in out of a container where that is turned off",
   options,
   async (t) => {
     const host = run(
@@ -376,7 +376,7 @@ git push -q origin HEAD:refs/heads/${branch}; echo code $?`,
     );
     const { repo } = await s.post(
       "projects/address",
-      { name: "App", address: s.base + PATH, computer: "local" },
+      { name: "App", address: s.base + PATH, computer: "local", lend: false },
       200,
     );
     const owner = createHash("sha256")

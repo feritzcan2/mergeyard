@@ -412,7 +412,7 @@ async fn delivered(
     if let Duty::Deliver { branch, .. } = duty {
         let Some((base, tip)) = published::range(db, job.id, &found) else {
             let missing = format!(
-                "There is no new commit of yours on the branch {branch}. If your work changed something, commit it and push it there. If the Git server refuses that, say so: the project can lend its agents a sign-in that may push, in its Settings."
+                "There is no new commit of yours on the branch {branch}. If your work changed something, commit it and push it there. If the Git server refuses that, say so: “Let agents push with this sign-in” in the Settings of the project may be off, or the sign-in may only read."
             );
             return Ok((found, Some(missing)));
         };
