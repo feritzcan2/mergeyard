@@ -469,7 +469,7 @@ for (const trigger of [
       f.api.sql(
         "UPDATE checks SET due=unixepoch() WHERE run IN (SELECT id FROM runs WHERE state='Waiting')",
       );
-      if (s.runs.some((r) => r.step === "four" && r.state === "Skipped")) {
+      if (s.runs.some((r) => r.step === "four" && r.state === "Done")) {
         done = true;
         break;
       }
@@ -477,7 +477,7 @@ for (const trigger of [
     }
     assert(done, JSON.stringify((await f.snap()).runs));
     assert.equal(measurements, 2);
-    assert.equal(f.mock.posted.length, 3);
+    assert.equal(f.mock.posted.length, 4);
     assert.deepEqual(f.state.deployments, ["c".repeat(40)]);
     assert(
       f.mock.turns.some((p) =>
@@ -496,6 +496,7 @@ for (const trigger of [
       "tell",
       "two",
       "three",
+      "four",
     ])
       assert(
         s.runs.some((r) => r.step === id && r.state === "Done"),
