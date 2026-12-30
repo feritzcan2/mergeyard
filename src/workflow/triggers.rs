@@ -547,6 +547,8 @@ fn enqueue(
         return Ok(None);
     }
     let id = tx.last_insert_rowid();
+    let task = crate::tasks::found(tx, repo, t.kind(), snapshot)?;
+    tx.execute("UPDATE requests SET task=? WHERE id=?", [task, id])?;
     tx.execute("INSERT INTO request_sources(request,repo,trigger_id,kind,occurrence,snapshot) VALUES(?,?,?,?,?,?)",
         params![id,repo,t.id(),t.kind(),occurrence,snapshot.to_string()])?;
     // Only a settled definition uses the answer to select a route.

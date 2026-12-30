@@ -17,6 +17,7 @@ import "./developers.css";
 
 /** Somebody who opened a pull request, or who was linked in Slack. */
 export type Developer = {
+  account: number;
   login: string;
   bot: number;
   enabled: number;

@@ -111,6 +111,37 @@ pub async fn run(
     let device = result["me"]["device"].as_str().unwrap().to_owned();
     Ok(([("x-mergeyard-device", device)], Json(row)))
 }
+#[derive(serde::Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct Tasks {
+    repo: Option<String>,
+    #[serde(default = "newest")]
+    size: usize,
+}
+pub async fn tasks(
+    State(app): State<App>,
+    Query(q): Query<Tasks>,
+    req: Request,
+) -> Result<Json<Value>, StatusCode> {
+    read(&app, &req, |db, viewer| {
+        Ok(json!({"tasks":view::tasks(db, viewer, q.repo.as_deref(), None, q.size)?}))
+    })
+    .map(Json)
+}
+pub async fn task(
+    State(app): State<App>,
+    Path(id): Path<i64>,
+    req: Request,
+) -> Result<Json<Value>, StatusCode> {
+    let found = read(&app, &req, |db, viewer| {
+        let tasks = view::tasks(db, viewer, None, Some(id), 1)?;
+        Ok(json!({"tasks":tasks,"runs":view::runs_of(db, viewer, id)?}))
+    })?;
+    match found["tasks"].as_array() {
+        Some(tasks) if tasks.is_empty() => Err(StatusCode::NOT_FOUND),
+        _ => Ok(Json(found)),
+    }
+}
 pub async fn trial(
     State(app): State<App>,
     Json(data): Json<Trial>,

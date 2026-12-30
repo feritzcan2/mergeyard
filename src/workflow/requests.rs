@@ -693,9 +693,14 @@ fn begin(
     } else {
         text(tx, id)?.title
     };
+    // A request in Slack has its title once it is defined.
     tx.execute(
-        "INSERT INTO runs(repo,number,request,state,sha,title) VALUES(?,?,?,'Queued',?,?)",
-        params![repo, -id, uuid::Uuid::new_v4().to_string(), sha, title],
+        "UPDATE tasks SET title=? WHERE title IS NULL AND id=(SELECT task FROM requests WHERE id=?)",
+        params![title, id],
+    )?;
+    tx.execute(
+        "INSERT INTO runs(repo,number,request,state,sha,title,task) SELECT ?,?,?,'Queued',?,?,task FROM requests WHERE id=?",
+        params![repo, -id, uuid::Uuid::new_v4().to_string(), sha, title, id],
     )?;
     let run = tx.last_insert_rowid();
     tx.execute(
@@ -727,8 +732,8 @@ async fn start(db: &Store, id: i64, repo: &str, yes: bool) -> rusqlite::Result<(
         {
             if let Some(source) = &data {
                 if state == "Skipped" {
-                    tx.execute("INSERT INTO runs(repo,number,request,state,title,result) VALUES(?,?,?,'Skipped',?,?)",
-                        params![repo,-id,uuid::Uuid::new_v4().to_string(),source["title"].as_str(),detail])?;
+                    tx.execute("INSERT INTO runs(repo,number,request,state,title,result,task) SELECT ?,?,?,'Skipped',?,?,task FROM requests WHERE id=?",
+                        params![repo,-id,uuid::Uuid::new_v4().to_string(),source["title"].as_str(),detail,id])?;
                 } else {
                     let trigger = source["triggerId"].as_str().unwrap_or_default();
                     let issue = source["number"]

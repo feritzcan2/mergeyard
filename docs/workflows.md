@@ -32,11 +32,11 @@ If the agent cannot work, **Continue without the agent** opens the app, where yo
 
 ### Find your way in the menu
 
-| Part                            | What it holds                                                                                 |
-| ------------------------------- | --------------------------------------------------------------------------------------------- |
-| The frame at the top            | The chosen project: **Workflow**, **Runs**, **Needs attention**, **Runtime** and **Settings** |
-| **All projects**                | The runs and problems of every project together                                               |
-| **Server** and **Integrations** | What all projects share                                                                       |
+| Part                            | What it holds                                                                                            |
+| ------------------------------- | -------------------------------------------------------------------------------------------------------- |
+| The frame at the top            | The chosen project: **Workflow**, **Tasks**, **Runs**, **Needs attention**, **Runtime** and **Settings** |
+| **All projects**                | The runs and problems of every project together                                                          |
+| **Server** and **Integrations** | What all projects share                                                                                  |
 
 A project marked **Manual** runs only what you start.
 
@@ -120,6 +120,25 @@ An approval step asks a person and waits. The run page says which step follows e
 With Slack connected, the step can [ask one person there](slack.md#approvals-by-direct-message).
 
 If you check **Always approve this step** when you approve, later runs do not ask, also not in Slack. The step asks again when its question changes, or after **Ask again** in **Settings → Automation**.
+
+## Tasks
+
+Everything that starts a workflow is a task. **Tasks** lists them with their people and how they stand, what changed last on top. Open one to see everything that ran for it. **Runs** lists the same work by what ran when.
+
+- These stay the same task: new commits on a pull request, its merge, a pull request that an agent opened for an issue or for another pull request, and an issue that starts again.
+- These are a new task each time: a start of a schedule or for new commits on a branch, and a request in Slack. Earlier starts of a schedule are listed only while they need something or have a pull request.
+
+A task can have two people. Change them under **Details** on the page of the task.
+
+| Started by              | Owner: asked for the work | Developer: takes care of the code |
+| ----------------------- | ------------------------- | --------------------------------- |
+| Pull request            | Its author                | Its author                        |
+| Slack request           | Who asked                 | Nobody                            |
+| GitHub issue            | Its author                | Its assignee                      |
+| Jira issue              | Its reporter              | Its assignee                      |
+| Schedule or new commits | Nobody                    | Nobody                            |
+
+A bot never becomes owner or developer. Neither role gives access to MergeYard. Steps tried on their own and questions to an agent are no tasks.
 
 ## What waits for you
 

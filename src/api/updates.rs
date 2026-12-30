@@ -30,6 +30,13 @@ pub(crate) fn install(db: &Connection) -> Result<()> {
             WHEN NEW.version=(SELECT max(version) FROM workflows WHERE repo=NEW.repo) BEGIN
             INSERT INTO events(topic) VALUES(json_object('workflow',NEW.repo,'before',
                 coalesce((SELECT max(version) FROM workflows WHERE repo=NEW.repo AND version<NEW.version),0))); END;")?;
+    // The pages of tasks read again after every event.
+    tx.execute_batch(
+        "CREATE INDEX IF NOT EXISTS runs_of_task ON runs(task);
+         CREATE INDEX IF NOT EXISTS requests_of_task ON requests(task);
+         CREATE TRIGGER IF NOT EXISTS changed_task AFTER UPDATE ON tasks BEGIN
+            INSERT INTO events(topic) VALUES('tasks'); END;",
+    )?;
     // Only fixed table/field names enter this DDL. Runs already have insert
     // and update triggers. Their related rows may also change independently.
     for (topic, tables, key) in [

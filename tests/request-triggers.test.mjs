@@ -24,7 +24,8 @@ const item = (number) => ({
   body: "Words supplied by the reporter",
   html_url: "https://github.com/" + repo + "/issues/" + number,
   labels: [{ name: "Ready-for-Dev" }, { name: "Second" }],
-  user: { login: "ada" },
+  user: { id: 5, login: "ada", type: "User" },
+  assignee: { id: 6, login: "dana", type: "User" },
   state: "open",
 });
 
@@ -177,6 +178,17 @@ for (const trigger of [
             assert.equal(prompt.issue.body, item(42).body);
           } else assert(s.runs[0].source.due > 0);
         }
+        // An issue names who asked and who takes care of it. A schedule does not.
+        const { tasks } = await (
+          await fetch(api.origin + "/api/v1/tasks", { headers: { cookie } })
+        ).json();
+        assert.equal(tasks.length, 1);
+        assert.deepEqual(
+          [tasks[0].owner?.name, tasks[0].developer?.name],
+          trigger === issue ? ["ada", "dana"] : [undefined, undefined],
+        );
+        assert.equal(tasks[0].run, s.runs[0].id);
+        if (step.id === "write") assert.deepEqual(tasks[0].pulls, [77]);
         if (step.id === "review")
           assert.match(
             mock.turns.at(-1).system,

@@ -8,6 +8,8 @@ import {
   slackNames,
   type Intake,
 } from "./Requests";
+import { PageLink } from "./PageLink";
+import { taskHash } from "./routes";
 import { Clamp } from "./RunBrief";
 import {
   Mark,
@@ -81,6 +83,7 @@ type Props = Pick<Intake, "links" | "names"> & {
   back: () => void;
   alerts: ReactNode;
   openRun: (id: number) => void;
+  openTask: (id: number) => void;
   retry: (id: number, revision: number, resend?: boolean) => void;
 };
 /** The work of a channel's agent on one Slack request, in the form of a run:
@@ -97,6 +100,7 @@ export function RequestPage({
   back,
   alerts,
   openRun,
+  openTask,
   retry,
 }: Props) {
   const name = slackNames(names);
@@ -114,6 +118,13 @@ export function RequestPage({
     ["Asked by", name.person(r.author)],
     ["Started", <Started created={Number(r.thread)} />],
   ];
+  if (r.task)
+    facts.push([
+      "Task",
+      <PageLink href={taskHash(r.task)} open={() => openTask(r.task!)}>
+        {"#" + r.task}
+      </PageLink>,
+    ]);
   if (r.worked || (working && r.workingSince != null))
     facts.push([
       "Worked",

@@ -20,6 +20,9 @@ import { requestHash, runHash } from "./routes";
 import "./run-list.css";
 
 export type ListRun = ChainRun & {
+  task?: number | null;
+  /** The name of the work, however its pull requests are called. */
+  taskTitle?: string | null;
   repo: string;
   title: string | null;
   created: number;
@@ -138,14 +141,17 @@ function lead({ runs }: Work): ListRun | undefined {
   );
 }
 
-const phases = {
+export const phases = {
   answer: "Waiting for an answer",
   active: "In progress",
   stopped: "Stopped",
   finished: "Finished",
 };
-type Phase = keyof typeof phases;
-function phase(run?: ListRun, tone?: ReturnType<typeof stage>[2]): Phase {
+export type Phase = keyof typeof phases;
+export function phase(
+  run?: { state: string },
+  tone?: ReturnType<typeof stage>[2],
+): Phase {
   if (!run)
     return tone === "live"
       ? "active"
@@ -178,6 +184,40 @@ function Time({ seconds }: { seconds: number }) {
     </time>
   );
 }
+/** One run as a line: the step, where it worked and what came of it. */
+export function StepLine({
+  run: r,
+  active,
+  place,
+  open,
+}: {
+  run: ListRun;
+  active?: boolean;
+  /** What tells it from other runs of the same work. */
+  place?: ReactNode;
+  open: (id: number) => void;
+}) {
+  return (
+    <PageLink
+      className={"row runStep" + (active ? " active" : "")}
+      href={runHash(r.id)}
+      open={() => open(r.id)}
+    >
+      <Mark kind={mark(r)} />
+      <Time seconds={r.created} />
+      <span className="runTitle">{stepName(r)}</span>
+      <span className="runWhere">
+        {place}
+        Run #{r.id}
+        {r.sha && " · " + r.sha.slice(0, 8)}
+      </span>
+      <span className={"runResult " + r.state}>{outcome(r)}</span>
+      <Worked worked={r.worked} since={r.workingSince} />
+      <span className="runKind">{kindOf(r)}</span>
+    </PageLink>
+  );
+}
+
 /** How long something waits. The day it began on is not on the line. */
 function Age({ seconds }: { seconds: number }) {
   const at = new Date(seconds * 1000);
@@ -423,25 +463,16 @@ export function RunList({
         {groups.reverse().map((group) =>
           group.map((r, i) => (
             <li key={r.id} className={i ? undefined : "first"}>
-              <PageLink
-                className={"row runStep" + (current === r.id ? " active" : "")}
-                href={runHash(r.id)}
-                open={() => open(r.id)}
-              >
-                <Mark kind={mark(r)} />
-                <Time seconds={r.created} />
-                <span className="runTitle">{stepName(r)}</span>
-                <span className="runWhere">
-                  {r.source?.kind === "schedule" && (
+              <StepLine
+                run={r}
+                active={current === r.id}
+                open={open}
+                place={
+                  r.source?.kind === "schedule" && (
                     <>{new Date(r.created * 1000).toLocaleDateString()} · </>
-                  )}
-                  Run #{r.id}
-                  {r.sha && " · " + r.sha.slice(0, 8)}
-                </span>
-                <span className={"runResult " + r.state}>{outcome(r)}</span>
-                <Worked worked={r.worked} since={r.workingSince} />
-                <span className="runKind">{kindOf(r)}</span>
-              </PageLink>
+                  )
+                }
+              />
             </li>
           )),
         )}

@@ -16,7 +16,10 @@ fn rows(db: &Connection, sql: &str, args: impl rusqlite::Params) -> Result<Value
             for (n, name) in names.iter().enumerate() {
                 value[name] = match row.get_ref(n)? {
                     rusqlite::types::ValueRef::Text(s)
-                        if matches!(name.as_str(), "data" | "labels" | "source" | "ask") =>
+                        if matches!(
+                            name.as_str(),
+                            "data" | "labels" | "source" | "ask" | "owner" | "developer" | "pulls"
+                        ) =>
                     {
                         serde_json::from_slice(s).unwrap_or(Value::Null)
                     }
@@ -178,6 +181,36 @@ pub(super) fn detail(
         params![scope(viewer), json!([id]).to_string(), repo],
     )?;
     Ok(json!({"runs":runs}))
+}
+
+/// The tasks with the newest activity, or one of them. `run` is the run that
+/// says how a task stands: one that waits for an answer, then one that stopped
+/// in the newest start, then one that works, or else the last one. Of a
+/// schedule only the newest start and those that left something are listed.
+pub(super) fn tasks(
+    db: &Connection,
+    viewer: Option<&[String]>,
+    repo: Option<&str>,
+    id: Option<i64>,
+    size: usize,
+) -> Result<Value> {
+    rows(
+        db,
+        TASKS,
+        params![scope(viewer), repo, id, size.clamp(1, WIDEST)],
+    )
+}
+/// The runs of a task, newest first.
+pub(super) fn runs_of(db: &Connection, viewer: Option<&[String]>, task: i64) -> Result<Value> {
+    let ids = db
+        .prepare("SELECT id FROM runs WHERE task=? ORDER BY id DESC LIMIT ?")?
+        .query_map(params![task, WIDEST], |r| r.get::<_, i64>(0))?
+        .collect::<Result<Vec<_>>>()?;
+    rows(
+        db,
+        RUNS,
+        params![scope(viewer), json!(ids).to_string(), Option::<&str>::None],
+    )
 }
 
 pub(crate) fn dashboard(
@@ -347,7 +380,7 @@ const ADMIN: &[(&str, &str)] = &[
     ),
     (
         "developers",
-        "SELECT login,bot,enabled,opened FROM developers ORDER BY login",
+        "SELECT account,login,bot,enabled,opened FROM developers ORDER BY login",
     ),
     (
         "skipped",
@@ -370,7 +403,7 @@ const ADMIN: &[(&str, &str)] = &[
     ),
     (
         "requests",
-        "SELECT r.id,r.repo,r.channel,r.team,r.thread,r.author,r.state,r.revision,
+        "SELECT r.id,r.repo,r.channel,r.team,r.thread,r.author,r.state,r.revision,r.task,
             (SELECT body FROM replies WHERE request=r.id AND revision=r.revision) AS reply,
             (SELECT actor FROM replies WHERE request=r.id AND revision=r.revision) AS actor,
             (SELECT body FROM request_messages WHERE request=r.id ORDER BY id LIMIT 1) AS title,
@@ -415,7 +448,7 @@ const PROJECTS: &str = "SELECT repo,enabled,seeded OR EXISTS(SELECT 1 FROM proje
     FROM projects LEFT JOIN policies USING(repo)
     WHERE ?1 IS NULL OR repo IN (SELECT value FROM json_each(?1)) ORDER BY repo";
 const PROBLEMS: &str = "SELECT p.*,(SELECT kind FROM assignments WHERE run=r.id) AS assignment,
-    (SELECT json_remove(snapshot,'$.title','$.body','$.author','$.labels','$.comments','$.components','$.defaultTarget') FROM request_sources WHERE repo=p.repo AND request=coalesce(-r.number,
+    (SELECT json_remove(snapshot,'$.title','$.body','$.author','$.labels','$.comments','$.components','$.defaultTarget','$.owner','$.developer') FROM request_sources WHERE repo=p.repo AND request=coalesce(-r.number,
         CASE WHEN p.code GLOB 'trigger-start-*' THEN CAST(substr(p.code,15) AS INTEGER) END)) AS source,
     r.number,r.title,EXISTS(SELECT 1 FROM resumable_runs WHERE run=r.id) AS resumable,i.label,i.step,i.workflow AS version,
     i.type AS stepType,i.push,
@@ -424,9 +457,50 @@ const PROBLEMS: &str = "SELECT p.*,(SELECT kind FROM assignments WHERE run=r.id)
     WHERE ?1 IS NULL OR (p.repo IN (SELECT value FROM json_each(?1)) AND (p.run IS NULL OR r.repo=p.repo) AND p.code NOT GLOB 'advice-*'
         AND NOT EXISTS(SELECT 1 FROM assignments WHERE run=p.run))
     ORDER BY p.standing DESC,p.since DESC,p.code";
-const RUNS: &str = "SELECT id,repo,number,title,sha,state,result,created,updated,
+macro_rules! person {
+    ($role:literal) => {
+        concat!(
+            "CASE WHEN ?1 IS NULL THEN (SELECT json_object('provider',provider,'namespace',namespace,'subject',subject,'name',
+                coalesce((SELECT name FROM slack_names WHERE provider='slack' AND id=subject),nullif(label,''),subject))
+              FROM identities WHERE id=t.", $role, ") END AS ", $role
+        )
+    };
+}
+const TASKS: &str = concat!(
+    "WITH shown AS (SELECT t.*,
+        max(t.created,coalesce((SELECT max(updated) FROM runs WHERE task=t.id),0),
+            coalesce((SELECT max(touched) FROM request_activity a JOIN requests q ON q.id=a.request WHERE q.task=t.id),0)) AS updated,
+        (SELECT max(id) FROM requests WHERE task=t.id) AS request,
+        (SELECT r.id FROM runs r WHERE r.task=t.id ORDER BY CASE
+            WHEN r.state IN ('Trial ready','Awaiting approval') THEN 0
+            WHEN r.state IN ('Blocked','Failed','Uncertain','Interrupted') AND r.id>=(
+                SELECT max(s.id) FROM runs s LEFT JOIN bindings b ON b.run=s.id
+                WHERE s.task=r.task AND b.parent IS NULL AND NOT EXISTS(SELECT 1 FROM parallel_branches WHERE root=s.id)) THEN 1
+            WHEN r.state IN ('Queued','Preparing','Reviewing','Sending','Waiting') THEN 2 ELSE 3 END,r.id DESC LIMIT 1) AS run,
+        (SELECT json_group_array(number) FROM (SELECT number FROM task_pulls WHERE task=t.id
+            UNION SELECT p.remote FROM published p JOIN runs r ON r.id=p.run
+                WHERE r.task=t.id AND p.target IS NOT NULL AND p.remote IS NOT NULL ORDER BY 1)) AS pulls
+      FROM tasks t WHERE (?1 IS NULL OR t.repo IN (SELECT value FROM json_each(?1)))
+        AND (?2 IS NULL OR t.repo=?2) AND (?3 IS NULL OR t.id=?3))
+     SELECT t.id,t.repo,t.created,t.updated,t.request,t.run,t.pulls,",
+    person!("owner"), ",", person!("developer"), ",
+        coalesce(t.title,(SELECT body FROM request_messages WHERE request=t.request AND ?1 IS NULL ORDER BY id LIMIT 1)) AS title,
+        r.state,(SELECT answer FROM bindings WHERE run=t.run) AS answer,
+        (SELECT label FROM step_info WHERE run_id=t.run) AS label,(SELECT type FROM step_info WHERE run_id=t.run) AS stepType,
+        (SELECT labels FROM step_info WHERE run_id=t.run) AS labels,
+        q.source AS origin,q.state AS requestState,(SELECT state FROM request_work WHERE request=t.request) AS work,
+        (SELECT json_remove(snapshot,'$.title','$.body','$.author','$.labels','$.comments','$.components','$.defaultTarget','$.owner','$.developer')
+            FROM request_sources WHERE request=t.request) AS source
+     FROM shown t LEFT JOIN runs r ON r.id=t.run LEFT JOIN requests q ON q.id=t.request
+     WHERE ?3 IS NOT NULL OR q.source IS NOT 'schedule' OR t.pulls<>'[]' OR r.state NOT IN ('Done','Skipped','Superseded','Cancelled')
+        OR NOT EXISTS(SELECT 1 FROM request_sources s JOIN request_sources later USING(repo,trigger_id)
+            WHERE s.request=t.request AND later.kind='schedule' AND later.request>s.request)
+     ORDER BY t.updated DESC,t.id DESC LIMIT ?4"
+);
+const RUNS: &str = "SELECT id,repo,number,title,sha,state,result,created,updated,task,
+    (SELECT title FROM tasks WHERE id=runs.task) AS taskTitle,
     CASE WHEN ?1 IS NULL AND number<0 THEN EXISTS(SELECT 1 FROM restartable_issues WHERE request=-runs.number) END AS canRestart,
-    (SELECT json_remove(snapshot,'$.title','$.body','$.author','$.labels','$.comments','$.components','$.defaultTarget') FROM request_sources WHERE request=-runs.number) AS source,
+    (SELECT json_remove(snapshot,'$.title','$.body','$.author','$.labels','$.comments','$.components','$.defaultTarget','$.owner','$.developer') FROM request_sources WHERE request=-runs.number) AS source,
     (SELECT data FROM step_outputs WHERE run=id AND ?1 IS NULL) AS data,
     (SELECT report FROM repairs WHERE run=id AND solved) AS repair,
     ?1 IS NULL AND state IN ('Preparing','Reviewing') AND EXISTS(SELECT 1 FROM agent_activity WHERE run=runs.id AND kind='repair' AND finished IS NULL) OR ?1 IS NULL AND EXISTS(SELECT 1 FROM outside_work WHERE run=runs.id AND state='running') AS repairing,
@@ -533,4 +607,35 @@ fn devices(db: &Connection) -> Result<Value> {
         })?
         .collect::<Result<Vec<Value>>>()?;
     Ok(Value::Array(devices))
+}
+
+#[cfg(test)]
+mod task_tests {
+    use super::*;
+    use crate::store::Store;
+
+    #[test]
+    fn a_task_stands_where_its_newest_start_stands() {
+        let store = Store::init(Connection::open_in_memory().unwrap()).unwrap();
+        let db = store.0.lock().unwrap();
+        db.execute_batch(
+            "INSERT INTO projects(repo) VALUES('org/a');
+             INSERT INTO tasks(id,repo,title) VALUES(1,'org/a','Fix');
+             INSERT INTO runs(id,repo,number,request,state,task) VALUES(1,'org/a',1,'a','Blocked',1),(2,'org/a',1,'b','Done',1);",
+        )
+        .unwrap();
+        let run = |state: &str| {
+            db.execute("UPDATE runs SET state=? WHERE id=2", [state])
+                .unwrap();
+            tasks(&db, None, None, None, 10).unwrap()[0]["run"].take()
+        };
+        assert_eq!(run("Done"), 2);
+        // The later step of the same start does not hide what stopped.
+        db.execute_batch(
+            "INSERT INTO workflows VALUES('org/a',1,'{}'); INSERT INTO bindings VALUES(1,1,NULL,'x',NULL),(2,1,1,'y',NULL);",
+        )
+        .unwrap();
+        assert_eq!(run("Queued"), 1);
+        assert_eq!(run("Awaiting approval"), 2);
+    }
 }

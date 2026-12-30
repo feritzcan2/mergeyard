@@ -59,7 +59,7 @@ impl Store {
         convert::run(&db)?;
         db.execute_batch("PRAGMA journal_mode=WAL; PRAGMA synchronous=FULL; PRAGMA foreign_keys=ON;
           CREATE TABLE IF NOT EXISTS projects(repo TEXT PRIMARY KEY);
-          CREATE TABLE IF NOT EXISTS runs(id INTEGER PRIMARY KEY AUTOINCREMENT, repo TEXT NOT NULL REFERENCES projects, number INTEGER NOT NULL, request TEXT UNIQUE NOT NULL, sha TEXT, title TEXT, state TEXT NOT NULL, result TEXT, created INTEGER NOT NULL DEFAULT(unixepoch()), updated INTEGER NOT NULL DEFAULT(unixepoch()), schedule TEXT);
+          CREATE TABLE IF NOT EXISTS runs(id INTEGER PRIMARY KEY AUTOINCREMENT, repo TEXT NOT NULL REFERENCES projects, number INTEGER NOT NULL, request TEXT UNIQUE NOT NULL, sha TEXT, title TEXT, state TEXT NOT NULL, result TEXT, created INTEGER NOT NULL DEFAULT(unixepoch()), updated INTEGER NOT NULL DEFAULT(unixepoch()), schedule TEXT, task INTEGER REFERENCES tasks);
           CREATE INDEX IF NOT EXISTS run_state ON runs(state);
           CREATE TABLE IF NOT EXISTS project_names(repo TEXT PRIMARY KEY REFERENCES projects,name TEXT NOT NULL);
           CREATE TABLE IF NOT EXISTS default_branches(repo TEXT PRIMARY KEY REFERENCES projects,name TEXT NOT NULL);
@@ -100,7 +100,7 @@ impl Store {
           CREATE TABLE IF NOT EXISTS slack_code(team TEXT,channel TEXT,PRIMARY KEY(team,channel));
           CREATE TABLE IF NOT EXISTS slack_names(id TEXT PRIMARY KEY,name TEXT NOT NULL);
           CREATE TABLE IF NOT EXISTS slack_links(repo TEXT REFERENCES projects,team TEXT,channel TEXT,requesters TEXT,approvers TEXT,prompt TEXT,enabled INTEGER,oldest INTEGER DEFAULT(unixepoch()),PRIMARY KEY(team,channel));
-          CREATE TABLE IF NOT EXISTS requests(id INTEGER PRIMARY KEY AUTOINCREMENT,repo TEXT REFERENCES projects,source TEXT NOT NULL,team TEXT,channel TEXT,thread TEXT,author TEXT,prompt TEXT,state TEXT,revision INTEGER DEFAULT 0,UNIQUE(team,channel,thread));
+          CREATE TABLE IF NOT EXISTS requests(id INTEGER PRIMARY KEY AUTOINCREMENT,repo TEXT REFERENCES projects,source TEXT NOT NULL,team TEXT,channel TEXT,thread TEXT,author TEXT,prompt TEXT,state TEXT,revision INTEGER DEFAULT 0,task INTEGER REFERENCES tasks,UNIQUE(team,channel,thread));
           CREATE TABLE IF NOT EXISTS request_work(request INTEGER PRIMARY KEY REFERENCES requests,answer INTEGER NOT NULL,state TEXT NOT NULL);
           CREATE TABLE IF NOT EXISTS request_notes(id INTEGER PRIMARY KEY,request INTEGER NOT NULL REFERENCES requests,run INTEGER REFERENCES runs,kind TEXT NOT NULL,body TEXT NOT NULL,
             marker TEXT UNIQUE NOT NULL,delivery TEXT NOT NULL DEFAULT 'Pending',due INTEGER NOT NULL DEFAULT(unixepoch()),tries INTEGER NOT NULL DEFAULT 0,sender TEXT,ts TEXT,closed INTEGER NOT NULL DEFAULT 0,
@@ -216,6 +216,8 @@ impl Store {
         db.execute_batch(crate::slack::questions::TABLES)?;
         db.execute_batch(crate::developers::TABLES)?;
         db.execute_batch(crate::skipped::TABLES)?;
+        db.execute_batch(crate::tasks::TABLES)?;
+        convert::tasks(&db)?;
         crate::api::updates::install(&db)?;
         crate::problems::install(&db)?;
         crate::integrations::uncertain(&db, None)?;

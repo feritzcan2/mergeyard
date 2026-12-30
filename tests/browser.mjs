@@ -122,7 +122,7 @@ test("browser — pair, trial, access problem and successful retry", async (t) =
   );
   // Needs attention is listed only while something waits there.
   for (const [group, pages] of [
-    ["Project", ["Workflow", "Runs", "Runtime", "Settings"]],
+    ["Project", ["Workflow", "Tasks", "Runs", "Runtime", "Settings"]],
     ["Server", ["Agents", "Developers", "Computers", "Members", "Health"]],
     ["Integrations", ["GitHub", "Slack", "Jira"]],
   ]) {
@@ -670,7 +670,7 @@ test("P22D · design, refine, approve and inspect a workflow through the scoped 
   const menu = page.locator("aside").getByRole("button", { name: /^Menu/ });
   assert.equal(await page.locator("aside nav button:visible").count(), 0);
   await menu.click();
-  assert.equal(await page.locator("aside nav button:visible").count(), 12);
+  assert.equal(await page.locator("aside nav button:visible").count(), 13);
   assert(
     await page
       .locator("aside")

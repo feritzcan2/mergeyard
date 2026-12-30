@@ -308,7 +308,9 @@ fn ingest(db: &Store, team: &str, bot: &str, payload: &Value) -> Db<()> {
         {
             return Ok(());
         }
-        tx.execute("INSERT INTO requests(repo,source,team,channel,thread,author,prompt,state) VALUES(?,'slack',?,?,?,?,?,'Received')",params![repo,team,channel,thread,user,prompt])?;
+        let owner = crate::tasks::Identity::slack(team, user);
+        let task = crate::tasks::add(&tx, &repo, None, Some(&owner), None)?;
+        tx.execute("INSERT INTO requests(repo,source,team,channel,thread,author,prompt,state,task) VALUES(?,'slack',?,?,?,?,?,'Received',?)",params![repo,team,channel,thread,user,prompt,task])?;
         tx.last_insert_rowid()
     };
     if tx.execute("INSERT OR IGNORE INTO request_messages(request,team,event,ts,author,body) VALUES(?,?,?,?,?,?)",params![request,team,id,ts,user,text])?==0{return Ok(())}

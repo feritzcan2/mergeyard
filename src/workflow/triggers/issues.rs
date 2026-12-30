@@ -17,13 +17,24 @@ struct Issue {
     title: String,
     body: Option<String>,
     user: Option<User>,
+    assignee: Option<User>,
     labels: Vec<Label>,
     html_url: String,
     state: String,
 }
 #[derive(Deserialize)]
 struct User {
+    id: Option<i64>,
     login: String,
+    #[serde(default, rename = "type")]
+    kind: String,
+}
+impl User {
+    /// Who a task can belong to. A bot is nobody who decides or answers.
+    fn person(&self) -> Option<Value> {
+        let id = self.id.filter(|_| self.kind != "Bot")?;
+        Some(json!({"id":id.to_string(),"name":self.login}))
+    }
 }
 #[derive(Deserialize)]
 struct Label {
@@ -37,7 +48,8 @@ impl Issue {
     fn snapshot(&self, t: &Trigger) -> Value {
         let labels: Vec<_> = self.labels.iter().map(|l| &l.name).collect();
         json!({"kind":"issue","triggerId":t.id(),"id":self.id,"number":self.number,"title":self.title,
-            "body":self.body.as_deref().unwrap_or_default(),"author":self.user.as_ref().map_or("", |u| u.login.as_str()),"labels":labels,"url":self.html_url})
+            "body":self.body.as_deref().unwrap_or_default(),"author":self.user.as_ref().map_or("", |u| u.login.as_str()),"labels":labels,"url":self.html_url,
+            "owner":self.user.as_ref().and_then(User::person),"developer":self.assignee.as_ref().and_then(User::person)})
     }
 }
 

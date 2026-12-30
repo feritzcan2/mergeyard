@@ -31,6 +31,7 @@ export type Intake = {
     actor: string | null;
     /** The steps that follow the definition. Null when none do. */
     work: "Pending" | "Started" | "Blocked" | null;
+    task?: number | null;
     /** The draft pull request that this work opened. */
     pull: number | null;
     /** Seconds the channel's agent worked on the answers it finished. */

@@ -28,6 +28,7 @@ pub(super) mod slack;
 pub(super) mod sso;
 pub(super) mod store;
 pub(super) mod supervisor;
+pub(super) mod tasks;
 pub(super) mod templates;
 pub(super) mod update;
 pub(super) mod workflow;
@@ -146,10 +147,15 @@ async fn gate(State(app): State<App>, mut req: Request, next: Next) -> Response 
             return StatusCode::UNAUTHORIZED.into_response();
         };
         let viewer_route = match (req.method().as_str(), path) {
-            ("GET", "/api/v1/snapshot" | "/api/v1/updates" | "/api/v1/events" | "/api/v1/me")
+            (
+                "GET",
+                "/api/v1/snapshot" | "/api/v1/updates" | "/api/v1/events" | "/api/v1/me"
+                | "/api/v1/tasks",
+            )
             | ("POST", "/api/v1/logout") => true,
             ("GET", path) => path
                 .strip_prefix("/api/v1/runs/")
+                .or_else(|| path.strip_prefix("/api/v1/tasks/"))
                 .is_some_and(|id| id.parse::<i64>().is_ok()),
             _ => false,
         };
@@ -370,6 +376,8 @@ where
         )
         .route("/api/v1/developers", post(developers::set))
         .route("/api/v1/developers/chosen", post(developers::choose))
+        .route("/api/v1/tasks", get(api::tasks))
+        .route("/api/v1/tasks/{id}", get(api::task).post(tasks::change))
         .route("/api/v1/slack/contacts", post(slack::notify::link))
         .route("/api/v1/slack/finder", post(slack::people::choose))
         .route("/api/v1/slack/searches/again", post(slack::people::again))

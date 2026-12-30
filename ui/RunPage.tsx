@@ -21,6 +21,8 @@ import {
   issueOf,
 } from "./RunChain";
 import { Facts, OnGitHub, RunFrame, Started } from "./RunFrame";
+import { PageLink } from "./PageLink";
+import { taskHash } from "./routes";
 import { TrialReview } from "./TrialReview";
 
 type Props = {
@@ -33,6 +35,7 @@ type Props = {
   back: () => void;
   alerts: ReactNode;
   open: (id: number, repo?: string) => void;
+  openTask: (id: number) => void;
   /** The step of the Slack request that this run follows. */
   first?: First;
   discuss?: () => void;
@@ -140,6 +143,7 @@ export function RunPage({
   back,
   alerts,
   open,
+  openTask,
   first,
   discuss,
   prepare,
@@ -292,6 +296,13 @@ export function RunPage({
     facts.push([
       "Request",
       first?.open ? <button onClick={first.open}>{target}</button> : target,
+    ]);
+  if (run.task)
+    facts.push([
+      "Task",
+      <PageLink href={taskHash(run.task)} open={() => openTask(run.task!)}>
+        {run.taskTitle || "#" + run.task}
+      </PageLink>,
     ]);
   if (brief && (brief.startedFrom || brief.branch))
     facts.push(["Branch", <Branch brief={brief} />]);

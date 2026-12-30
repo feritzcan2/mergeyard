@@ -347,14 +347,16 @@ pub(crate) fn queue(
     branch: Option<&str>,
     request: &str,
 ) -> Result<i64> {
+    let task = crate::tasks::pull(tx, repo, pr)?;
     tx.execute(
-        "INSERT INTO runs(repo,number,request,state,sha,title) VALUES(?,?,?,'Queued',?,?)",
+        "INSERT INTO runs(repo,number,request,state,sha,title,task) VALUES(?,?,?,'Queued',?,?,?)",
         params![
             repo,
             pr["number"].as_u64(),
             request,
             sha,
-            pr["title"].as_str()
+            pr["title"].as_str(),
+            task
         ],
     )?;
     let id = tx.last_insert_rowid();

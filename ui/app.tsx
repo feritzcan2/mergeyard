@@ -66,6 +66,8 @@ import {
   type Search,
 } from "./Slack";
 import { JiraSettings } from "./Jira";
+import type { Known } from "./TaskPeople";
+import { TaskPage, Tasks } from "./Tasks";
 import { marks, requestLane, requestText, stage } from "./RequestLane";
 import {
   pages as names,
@@ -73,7 +75,10 @@ import {
   requestHash,
   route,
   runHash,
+  taskHash,
+  TASKS,
   titles,
+  watching,
 } from "./routes";
 import { Workflow, type Profile, type Step } from "./Workflow";
 import { OpenPulls } from "./WorkflowTrial";
@@ -101,6 +106,9 @@ export type BoundStep = {
   number: number;
 };
 export type Run = BoundStep & {
+  task?: number | null;
+  /** The name of the work, however its pull requests are called. */
+  taskTitle?: string | null;
   canRestart?: number | null;
   branchRoot?: string | null;
   joinedFork?: number | null;
@@ -288,6 +296,7 @@ const paths = [
   "M16 7a4 4 0 1 1-8 0 4 4 0 1 1 8 0M4 21v-2a4 4 0 0 1 4-4h8a4 4 0 0 1 4 4v2",
   "m12 3 8 4.5v9L12 21l-8-4.5v-9zM4 7.5l8 4.5 8-4.5M12 12v9",
   "M5 4h14v16H5zM9 9l1.5 1.5L13 8M9 15l1.5 1.5L13 14M15.5 10h1M15.5 16h1",
+  "M4 6h2M4 12h2M4 18h2M10 6h10M10 12h10M10 18h10",
 ];
 function Icon({ n }: { n: number }) {
   return (
@@ -375,6 +384,7 @@ function Workspace({
     selectRun(id, repo);
   };
   const [page, setPage] = useState(0);
+  const [taskId, setTaskId] = useState<number>();
   const [testStep, setTestStep] = useState<{
     step: string;
     version: number;
@@ -449,7 +459,8 @@ function Workspace({
     if (gone.includes(assistantTarget)) setAssistantTarget(WORKSPACE);
     if (!gone.includes(current?.repo ?? filter)) return;
     // A page of the server only loses its choice.
-    if ([0, 1, 2, 4, 6, 12].includes(page)) location.replace(pageHash(0));
+    if ([0, 1, 2, 4, 6, 12, TASKS].includes(page))
+      location.replace(pageHash(0));
     else setFilter("");
   }, [snapshot?.projects]);
   useEffect(() => {
@@ -698,7 +709,7 @@ function Workspace({
           pageHash(unfinished ? 2 : admin ? 4 : 0, last),
         );
       const r = route(location.hash);
-      const allowed = admin || r.page < 2;
+      const allowed = admin || watching.includes(r.page);
       const project =
         r.repo && snapshot.projects.find((p) => p.repo === r.repo)?.repo;
       const workspace = r.page === 4 && r.repo === WORKSPACE;
@@ -718,6 +729,7 @@ function Workspace({
       const shown =
         allowed && !(missing && [2, 6, 12].includes(r.page)) ? r.page : 0;
       setPage(shown);
+      setTaskId(missing || !allowed ? undefined : r.task);
       setSlackOnly(!!r.slack);
       setOrigin(savedOrigin());
       leaving.current = false;
@@ -843,6 +855,12 @@ function Workspace({
     filter ? p.repo === filter && !p.source : !p.source,
   );
   const admin = snapshot.me.role === "admin";
+  const everybody: Known = {
+    developers: snapshot.developers,
+    contacts: snapshot.contacts,
+    names: snapshot.names,
+    team: snapshot.slack?.[0]?.team,
+  };
   function showFlow(project: string, replace = false) {
     if (late.current) return;
     const workspace = project === WORKSPACE;
@@ -885,6 +903,7 @@ function Workspace({
       pageHash(n, scope, slack),
     );
     setPage(n);
+    setTaskId(undefined);
     setSlackOnly(slack);
     select(undefined);
     setError("");
@@ -895,7 +914,8 @@ function Workspace({
     (projects.length === 1 ? projects[0] : undefined);
   // The first project starts in the wizard, as does every later one.
   const settingUp =
-    admin && (page === 2 || (!projects.length && [0, 6, 12].includes(page)));
+    admin &&
+    (page === 2 || (!projects.length && [0, 6, 12, TASKS].includes(page)));
   const addProject = () => go(2, "");
   // Until the first project has a workflow, the window shows only its setup and
   // the conversation with the agent. The menu comes with the workflow, or as
@@ -1009,6 +1029,10 @@ function Workspace({
     setError("");
     select(id, expectedRepo);
   }
+  // The address opens it, and the chosen project stays.
+  const openTask = (id: number) => {
+    if (!late.current) location.hash = taskHash(id, filter);
+  };
   // Work that was just started opens on its run page, with Runs behind it.
   function showRun(id: number, project: string) {
     if (late.current) return;
@@ -1177,7 +1201,7 @@ function Workspace({
   function chooseProject(repo: string) {
     if (page === 4 && repo) return showFlow(repo);
     // The pages of the server do not change with it, so it leads to its runs.
-    const stays = page < 2 || ([6, 12].includes(page) && repo);
+    const stays = watching.includes(page) || ([6, 12].includes(page) && repo);
     go(stays ? page : 0, repo, { slack: slackOnly });
   }
   const dialog = task
@@ -1187,6 +1211,8 @@ function Workspace({
     : testStep
       ? "Test " + testStep.name
       : "Test a review";
+  const taskOpen =
+    page === TASKS && taskId !== undefined && !current && !request;
   const alerts = (
     <>
       {admin && snapshot.server?.degraded && (
@@ -1240,7 +1266,9 @@ function Workspace({
         <Sidebar
           pages={titles}
           shows={(n) =>
-            !admin ? n < 2 : ![6, 12].includes(n) || !!projects.length
+            !admin
+              ? watching.includes(n)
+              : ![6, 12].includes(n) || !!projects.length
           }
           page={page}
           go={go}
@@ -1319,6 +1347,7 @@ function Workspace({
               open: () => openRequest(asks.id),
             }
           }
+          openTask={openTask}
           discuss={admin ? () => discussRun(current) : undefined}
           prepare={
             admin
@@ -1353,14 +1382,35 @@ function Workspace({
           back={closeRun}
           alerts={alerts}
           openRun={openRun}
+          openTask={openTask}
           retry={retryRequest}
         />
       )}
-      <section className="body" hidden={!!current || !!request || talking}>
+      {taskOpen && (
+        <TaskPage
+          key={taskId}
+          id={taskId}
+          admin={admin}
+          known={everybody}
+          busy={busy}
+          send={send}
+          back={() => go(TASKS)}
+          alerts={alerts}
+          openRun={openRun}
+          openRequest={openRequest}
+          cursor={snapshot.cursor}
+          signedOut={signOut}
+          names={snapshot.names}
+        />
+      )}
+      <section
+        className="body"
+        hidden={!!current || !!request || taskOpen || talking}
+      >
         {!alone && (
           <Toolbar
             scope={
-              !settingUp && [0, 1, 4, 6, 12].includes(page)
+              !settingUp && [0, 1, 4, 6, 12, TASKS].includes(page)
                 ? openProject
                   ? openProject.name || openProject.repo.split("/").pop()
                   : projects.length && page !== 4
@@ -1393,7 +1443,7 @@ function Workspace({
             )}
           </Toolbar>
         )}
-        {!current && !request && alerts}
+        {!current && !request && !taskOpen && alerts}
         {settingUp && (
           <SetupWizard
             key={filter || "new"}
@@ -1416,6 +1466,18 @@ function Workspace({
               go(6, repo);
             }}
             showFlow={(repo) => showFlow(repo, true)}
+          />
+        )}
+        {page === TASKS && !taskOpen && !settingUp && (
+          <Tasks
+            key={filter}
+            repo={filter}
+            admin={admin}
+            open={openTask}
+            openRequest={openRequest}
+            cursor={snapshot.cursor}
+            signedOut={signOut}
+            names={snapshot.names}
           />
         )}
         {page === 0 && !settingUp && (

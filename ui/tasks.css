@@ -1,0 +1,129 @@
+/* Tasks: one line for each piece of work, and its people */
+.taskList {
+  container-type: inline-size;
+  min-width: 0;
+}
+.taskList .taskFilter {
+  justify-content: flex-start;
+  flex-wrap: wrap;
+}
+.taskList .taskFilter input {
+  flex: 0 1 280px;
+  min-width: 140px;
+  font-weight: 400;
+}
+.taskList table {
+  width: 100%;
+  border-collapse: collapse;
+  table-layout: fixed;
+  font-size: 13px;
+  line-height: 20px;
+}
+.taskList :is(th, td) {
+  padding: 8px 12px 8px 0;
+  border: 0;
+  border-bottom: 1px solid var(--line);
+  overflow: hidden;
+  white-space: nowrap;
+  text-align: left;
+  text-overflow: ellipsis;
+  vertical-align: middle;
+}
+.taskList th {
+  font-size: 12px;
+  font-weight: 400;
+  color: var(--muted);
+}
+.taskList th:nth-child(2) {
+  width: 21%;
+}
+.taskList
+  th:is(:nth-last-child(4), :nth-last-child(3)):not(:nth-child(-n + 2)) {
+  width: 11%;
+}
+.taskList th:nth-last-child(2) {
+  width: 22%;
+}
+.taskList th:last-child {
+  width: 124px;
+}
+.taskList :is(th, td):first-child {
+  padding-left: var(--gutter);
+}
+.taskList .taskTitle .runMark {
+  display: inline-block;
+  margin-right: 10px;
+  vertical-align: -3px;
+}
+.taskList .taskTitle a {
+  color: var(--text);
+  text-decoration: none;
+}
+.taskList .taskTitle a:hover {
+  text-decoration: underline;
+}
+.taskList .taskFrom {
+  font-size: 12px;
+  color: var(--muted);
+}
+.taskList .taskFrom a {
+  color: inherit;
+}
+.taskList .taskFrom a:hover {
+  color: var(--text);
+}
+.taskList .taskFrom > span + span::before {
+  content: " · ";
+}
+.taskList .taskState:is(.answer, .stopped) {
+  color: var(--warn);
+}
+.taskList .taskAt {
+  font-size: 12px;
+  color: var(--muted);
+}
+
+/* Narrow: the title, then the rest in small lines below it */
+@container (max-width: 760px) {
+  .taskList thead {
+    display: none;
+  }
+  .taskList :is(table, tbody, tr) {
+    display: block;
+  }
+  .taskList tr {
+    display: flex;
+    flex-wrap: wrap;
+    gap: 0 12px;
+    padding: 8px var(--gutter);
+    border-bottom: 1px solid var(--line);
+  }
+  .taskList td {
+    max-width: 100%;
+    padding: 0;
+    border: 0;
+    font-size: 12px;
+  }
+  .taskList td:first-child {
+    flex: 0 0 100%;
+    padding: 0;
+    font-size: 13px;
+  }
+  .taskList .taskWho:empty {
+    display: none;
+  }
+  .taskList .taskWho::before {
+    content: attr(data-label) ": ";
+    color: var(--muted);
+  }
+  .taskList .taskFilter input {
+    flex: 1 1 100%;
+  }
+}
+
+.taskRuns h4 {
+  padding-left: 0;
+}
+.taskRuns .runStep {
+  padding-left: 0;
+}

@@ -217,10 +217,10 @@ pub fn filter(user: &Access, snapshot: &mut Value) {
         snapshot.as_object_mut().unwrap().retain(|key, _| {
             matches!(
                 key.as_str(),
-                "cursor" | "reset" | "runIds" | "projects" | "runs" | "problems"
+                "cursor" | "reset" | "runIds" | "projects" | "runs" | "problems" | "tasks"
             )
         });
-        for field in ["projects", "runs", "problems"] {
+        for field in ["projects", "runs", "problems", "tasks"] {
             if let Some(items) = snapshot.get_mut(field).and_then(Value::as_array_mut) {
                 items.retain(|row| {
                     row["repo"]

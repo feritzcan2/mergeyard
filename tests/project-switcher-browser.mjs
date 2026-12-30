@@ -53,7 +53,14 @@ test("browser — the sidebar switches the project across pages", async (t) => {
     );
   const title = (name) => page.getByRole("heading", { name, exact: true });
   await title("All projects / Needs attention").waitFor();
-  const all = ["Workflow", "Runs", "Needs attention", "Runtime", "Settings"];
+  const all = [
+    "Workflow",
+    "Tasks",
+    "Runs",
+    "Needs attention",
+    "Runtime",
+    "Settings",
+  ];
   assert.deepEqual(await pages(), all);
 
   // The list says what waits in each project and which one runs by hand only.

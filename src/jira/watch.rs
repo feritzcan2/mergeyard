@@ -17,7 +17,8 @@ pub(crate) const TABLES: &str =
     "CREATE TABLE IF NOT EXISTS jira_site(id INTEGER PRIMARY KEY CHECK(id=1),site TEXT NOT NULL);";
 /// What a search needs to match an issue and to name it in the queue. The
 /// long texts come when the work starts.
-const FIELDS: &str = "summary,reporter,labels,components,status,project,issuetype,priority";
+const FIELDS: &str =
+    "summary,reporter,assignee,labels,components,status,project,issuetype,priority";
 const PAGE: &str = "100";
 /// The newest comments that an agent gets, and how much of each.
 const COMMENTS: usize = 20;
@@ -74,6 +75,15 @@ struct Person {
     account_id: String,
     #[serde(default)]
     display_name: String,
+    #[serde(default)]
+    account_type: String,
+}
+impl Person {
+    /// Who a task can belong to. An app is nobody who decides or answers.
+    fn known(&self) -> Option<Value> {
+        (!self.account_id.is_empty() && self.account_type != "app")
+            .then(|| json!({"id":self.account_id,"name":self.display_name}))
+    }
 }
 #[derive(Deserialize)]
 #[serde(rename_all = "camelCase")]
@@ -106,6 +116,7 @@ struct Fields {
     summary: String,
     description: Option<String>,
     reporter: Option<Person>,
+    assignee: Option<Person>,
     #[serde(default)]
     labels: Vec<String>,
     #[serde(default)]
@@ -141,7 +152,8 @@ impl Issue {
             "author":f.reporter.as_ref().map_or("", |p| &p.display_name),"labels":f.labels,
             "components":f.components.iter().map(|c| &c.name).collect::<Vec<_>>(),
             "type":name(&f.issuetype),"priority":name(&f.priority),
-            "url":format!("https://{site}/browse/{}",self.key),"site":site,"project":f.project.id})
+            "url":format!("https://{site}/browse/{}",self.key),"site":site,"project":f.project.id,
+            "owner":f.reporter.as_ref().and_then(Person::known),"developer":f.assignee.as_ref().and_then(Person::known)})
     }
 }
 

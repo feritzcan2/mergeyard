@@ -16,7 +16,7 @@ export function Brand() {
 
 /** What the chosen project narrows down, and what the whole server shares.
  *  They list page indexes, so their order is independent of the router. */
-const ofProject = [4, 0, 1, 12, 6];
+const ofProject = [4, 14, 0, 1, 12, 6];
 const shared = [
   ["Server", [7, 11, 10, 3, 8]],
   ["Integrations", [5, 9, 13]],

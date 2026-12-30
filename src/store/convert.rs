@@ -1,5 +1,6 @@
 //! Converts a database of the last pre-release, v0.1.0-27, once. Every later
 //! start finds nothing to do. This is the only place that knows an old format.
+use crate::tasks;
 use rusqlite::{Connection, Result, params};
 use serde_json::{Value, json};
 use std::collections::HashSet;
@@ -82,6 +83,83 @@ pub(super) fn run(db: &Connection) -> Result<()> {
         .collect::<Result<Vec<_>>>()?;
     for repo in linked {
         crate::workflow::requests::link(&tx, &repo)?;
+    }
+    tx.commit()
+}
+
+/// Gives the work of versions without tasks one. An older issue names nobody by
+/// an ID, so its owner stays empty.
+pub(super) fn tasks(db: &Connection) -> Result<()> {
+    if exists(
+        db,
+        "SELECT 1 FROM pragma_table_info('runs') WHERE name='task'",
+    )? {
+        return Ok(());
+    }
+    let tx = db.unchecked_transaction()?;
+    tx.execute_batch(
+        "ALTER TABLE runs ADD COLUMN task INTEGER REFERENCES tasks;
+         ALTER TABLE requests ADD COLUMN task INTEGER REFERENCES tasks;",
+    )?;
+    let requests = tx
+        .prepare(
+            "SELECT id,repo,source,coalesce(team,''),coalesce(author,''),
+                (SELECT snapshot FROM request_sources WHERE request=requests.id),
+                (SELECT title FROM runs WHERE repo=requests.repo AND number=-requests.id ORDER BY id LIMIT 1)
+             FROM requests WHERE repo IS NOT NULL ORDER BY id",
+        )?
+        .query_map([], |r| {
+            Ok((
+                r.get::<_, i64>(0)?,
+                r.get::<_, String>(1)?,
+                r.get::<_, String>(2)?,
+                r.get::<_, String>(3)?,
+                r.get::<_, String>(4)?,
+                r.get::<_, Option<String>>(5)?,
+                r.get::<_, Option<String>>(6)?,
+            ))
+        })?
+        .collect::<Result<Vec<_>>>()?;
+    for (id, repo, source, team, author, snapshot, title) in requests {
+        let task = if let Some(snapshot) = snapshot {
+            let snapshot = serde_json::from_str(&snapshot).unwrap_or_default();
+            tasks::found(&tx, &repo, &source, &snapshot)?
+        } else {
+            let owner = tasks::Identity::slack(&team, &author);
+            let owner = (!author.is_empty()).then_some(&owner);
+            tasks::add(&tx, &repo, title.as_deref(), owner, None)?
+        };
+        tx.execute("UPDATE requests SET task=? WHERE id=?", [task, id])?;
+        tx.execute(
+            "UPDATE runs SET task=? WHERE repo=? AND number=?",
+            params![task, repo, -id],
+        )?;
+    }
+    // What a job opened has a higher number than what it was opened for. The
+    // other columns are those of the newest run.
+    let pulls = tx
+        .prepare(
+            "SELECT r.repo,r.number,r.title,d.account,d.login,d.bot,max(r.id)
+             FROM runs r JOIN automatic a ON a.run=r.id LEFT JOIN run_scope s ON s.run=r.id
+             LEFT JOIN developers d ON d.login=s.author
+             WHERE r.number>0 GROUP BY r.repo,r.number ORDER BY r.number",
+        )?
+        .query_map([], |r| {
+            let bot = r.get::<_, Option<bool>>(5)?.unwrap_or_default();
+            Ok((
+                r.get::<_, String>(0)?,
+                json!({"number":r.get::<_, i64>(1)?,"title":r.get::<_, Option<String>>(2)?,
+                    "user":{"id":r.get::<_, Option<i64>>(3)?,"login":r.get::<_, Option<String>>(4)?,
+                        "type":if bot { "Bot" } else { "User" }}}),
+            ))
+        })?
+        .collect::<Result<Vec<_>>>()?;
+    for (repo, pr) in pulls {
+        let task = tasks::pull(&tx, &repo, &pr)?;
+        tx.execute(
+            "UPDATE runs SET task=? WHERE repo=? AND number=? AND id IN (SELECT run FROM automatic)",
+            params![task, repo, pr["number"].as_i64()],
+        )?;
     }
     tx.commit()
 }
@@ -292,6 +370,64 @@ mod tests {
             assert!(chat.valid());
             assert!(!exists(&db, "SELECT 1 FROM library_previous").unwrap());
             assert!(!exists(&db, "SELECT 1 FROM sqlite_master WHERE name IN ('proposals','drafts','manual_chains','runner_metrics')").unwrap());
+        }
+        std::fs::remove_dir_all(&folder).unwrap();
+    }
+
+    #[test]
+    fn earlier_work_gets_its_tasks_once() {
+        let folder = std::env::temp_dir().join(uuid::Uuid::new_v4().to_string());
+        std::fs::create_dir_all(&folder).unwrap();
+        let open = || Store::init(Connection::open(folder.join("old.db")).unwrap()).unwrap();
+        open()
+            .0
+            .lock()
+            .unwrap()
+            .execute_batch(
+                r#"DROP TRIGGER changed_task; DROP INDEX runs_of_task; DROP INDEX requests_of_task;
+             ALTER TABLE runs DROP COLUMN task; ALTER TABLE requests DROP COLUMN task;
+             DROP TABLE task_pulls; DROP TABLE tasks; DROP TABLE identities;
+             INSERT INTO projects(repo) VALUES('org/a');
+             INSERT INTO developers(account,login,bot) VALUES(7,'dana',0),(9,'app[bot]',1);
+             INSERT INTO requests(id,repo,source,team,channel,thread,author) VALUES(1,'org/a','slack','T1','C1','1.0','U1');
+             INSERT INTO requests(id,repo,source,author) VALUES(2,'org/a','issue','ada'),(3,'org/a','issue','ada');
+             INSERT INTO request_sources(request,repo,trigger_id,kind,occurrence,snapshot) VALUES
+               (2,'org/a','t','issue','retired:2','{"id":50,"title":"Export"}'),(3,'org/a','t','issue','50','{"id":50,"title":"Export"}');
+             INSERT INTO runs(id,repo,number,request,state,title) VALUES
+               (1,'org/a',-1,'a','Done','Asked'),(2,'org/a',-3,'b','Done','Export'),(3,'org/a',4,'c','Done','Old name'),
+               (4,'org/a',4,'d','Done','New name'),(5,'org/a',8,'e','Done','For the issue'),(6,'org/a',4,'f','Done','Question'),
+               (7,'org/a',9,'g','Done','Update');
+             INSERT INTO automatic(run,base,version,publish) VALUES(3,'b',1,1),(4,'b',1,1),(5,'b',1,1),(7,'b',1,1);
+             INSERT INTO run_scope(run,revision,author) VALUES(3,1,'Dana'),(4,1,'Dana'),(5,1,'app[bot]'),(7,1,'app[bot]');
+             INSERT INTO published(run,repo,number,branch,target,start,email,remote) VALUES(2,'org/a',-3,'mergeyard/r3','main','s','',8);"#,
+            )
+            .unwrap();
+        for _ in 0..2 {
+            let store = open();
+            let db = store.0.lock().unwrap();
+            let list = |sql: &str| {
+                db.prepare(sql)
+                    .unwrap()
+                    .query_map([], |r| r.get::<_, String>(0))
+                    .unwrap()
+                    .collect::<Result<Vec<_>>>()
+                    .unwrap()
+            };
+            assert_eq!(
+                list(
+                    "SELECT title||' '||coalesce((SELECT provider||subject FROM identities WHERE id=owner),'-')
+                        ||' '||coalesce((SELECT subject FROM identities WHERE id=developer),'-') FROM tasks ORDER BY id"
+                ),
+                ["Asked slackU1 -", "Export - -", "New name github7 7", "Update - -"]
+            );
+            assert_eq!(
+                list("SELECT id||':'||coalesce(task,'-') FROM runs ORDER BY id"),
+                ["1:1", "2:2", "3:3", "4:3", "5:2", "6:-", "7:4"]
+            );
+            assert_eq!(
+                list("SELECT id||':'||task FROM requests ORDER BY id"),
+                ["1:1", "2:2", "3:2"]
+            );
         }
         std::fs::remove_dir_all(&folder).unwrap();
     }

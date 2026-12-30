@@ -973,7 +973,7 @@ fn enqueue(
 ) -> rusqlite::Result<()> {
     let next = flow.find(target).ok_or(rusqlite::Error::InvalidQuery)?;
     // The title says what the whole chain works on. The step has its own name.
-    tx.execute("INSERT INTO runs(repo,number,request,sha,title,state) SELECT repo,number,?,sha,title,'Queued' FROM runs WHERE id=?",
+    tx.execute("INSERT INTO runs(repo,number,request,sha,title,task,state) SELECT repo,number,?,sha,title,task,'Queued' FROM runs WHERE id=?",
         params![uuid::Uuid::new_v4().to_string(),parent])?;
     let child = tx.last_insert_rowid();
     tx.execute("INSERT INTO automatic SELECT ?,base,version,run NOT IN (SELECT run FROM merged) FROM automatic WHERE run=?",params![child,parent])?;
