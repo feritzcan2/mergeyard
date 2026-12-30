@@ -404,7 +404,10 @@ test("Steps after an approved request run for it, and its thread shows every tur
         },
         yes: "tell",
       }),
-      step("tell", "Tell them", "notify", { instructions: "We are on it." }),
+      step("tell", "Tell them", "notify", {
+        instructions: "We are on it.",
+        inputs: ["size"],
+      }),
       step("why", "Declined", "notify", { instructions: "Not this time." }),
     ],
   };
@@ -413,7 +416,13 @@ test("Steps after an approved request run for it, and its thread shows every tur
   await apply(await propose({ kind: "workflow", flow }));
   const define = mock.answer;
   mock.answer = (p) =>
-    isReview(p) ? { answer: true, report: "Two hours of work." } : define;
+    isReview(p)
+      ? {
+          answer: true,
+          report: "Two hours of work.",
+          message: "It is <small>.",
+        }
+      : define;
 
   // Automation is off: the approval counts, and the work waits for a person.
   const first = await approve("100.001");
@@ -463,6 +472,8 @@ test("Steps after an approved request run for it, and its thread shows every tur
   await posted("“Tell them” has its first result");
   await accept();
   const told = await posted("We are on it.");
+  assert.match(JSON.stringify(told.blocks), /on it\.\\n\\nIt is <small>\./);
+  assert.match(told.text, /It is &lt;small&gt;\./);
   assert.deepEqual([told.channel, told.thread_ts], ["C10001", "100.001"]);
   s = await until((s) => s.runs[0].state === "Done");
   assert.deepEqual(

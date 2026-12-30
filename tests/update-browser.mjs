@@ -40,7 +40,23 @@ test("The sidebar shows an update, and the page renews itself unless someone wri
   await page.getByText("Sign out").waitFor();
   assert.equal(await page.getByText("Update available").count(), 0);
 
+  // Automatic updates are off: a person installs it with a command.
+  const command = "curl -fsSL https://example.com/install.sh | bash";
+  await change({
+    build: "one",
+    update: { build: "two", state: "off", command },
+  });
+  await page.getByText("Update available").waitFor();
+  assert.equal(await page.getByLabel("Update command").inputValue(), command);
+  assert.equal(
+    await page.getByRole("button", { name: "Install now" }).count(),
+    0,
+  );
+  if (process.env.SHOT_OFF)
+    await page.screenshot({ path: process.env.SHOT_OFF });
+
   await change({ build: "one", update: { build: "two", state: "waiting" } });
+  await page.getByLabel("Update command").waitFor({ state: "detached" });
   await page.getByText("Update available").waitFor();
   if (process.env.SHOT) await page.screenshot({ path: process.env.SHOT });
 

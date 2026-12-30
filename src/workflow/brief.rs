@@ -102,7 +102,7 @@ impl Store {
                 .map_or(Subject::Slack, Subject::request),
             None => Subject::Pull,
         };
-        let system = step.system_prompt(subject, self.duty(id)?.as_ref());
+        let system = step.system_prompt(subject, self.duty(id)?.as_ref(), flow.told(&step.id));
         let secrets = crate::connections::secrets();
         let clean = |text: &str| {
             secrets.iter().fold(text.to_owned(), |text, secret| {
@@ -221,13 +221,19 @@ mod tests {
         assert_eq!(brief["task"], "Fix every finding.");
         assert_eq!(brief["criteria"], "The tests pass.");
         let step = db.step(2).unwrap().unwrap();
-        assert_eq!(brief["system"], step.system_prompt(Subject::Pull, None));
+        assert_eq!(
+            brief["system"],
+            step.system_prompt(Subject::Pull, None, false)
+        );
         let duty = crate::published::Duty::Push {
             branch: "fix/run-filters".into(),
         };
         db.note_duty(2, &duty).unwrap();
         let system = &db.brief(2).unwrap().unwrap().1["system"];
-        assert_eq!(*system, step.system_prompt(Subject::Pull, Some(&duty)));
+        assert_eq!(
+            *system,
+            step.system_prompt(Subject::Pull, Some(&duty), false)
+        );
         assert!(
             system
                 .as_str()

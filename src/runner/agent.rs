@@ -9,7 +9,7 @@ use crate::{
     workflow::{
         Step, StepKind,
         inputs::{Evidence, Files},
-        outputs::Decision,
+        outputs::{Decision, split_message},
     },
 };
 use rusqlite::params;
@@ -517,11 +517,12 @@ pub(super) async fn work(
         context["publishedByEarlierSteps"] =
             json!({"branch":work.branch,"commit":work.tip,"pullRequest":work.pull});
     }
+    let told = db.told(id).map_err(|_| Store::STATUS_ERROR)?;
     let mut talk = Talk::new(
         db,
         task,
         runtime.clone(),
-        step.system_prompt(subject, Some(&duty)),
+        step.system_prompt(subject, Some(&duty), told),
         step.token_limit,
         limit(step),
     );
@@ -552,6 +553,15 @@ pub(super) async fn work(
     let mut attempt = 1;
     loop {
         let text = repair::result(db, task, &mut talk, &prompt).await?;
+        let (text, message) = if told {
+            split_message(text, &crate::connections::secrets())
+        } else {
+            (text, None)
+        };
+        let done = |report: String, answer: bool| Decision {
+            message,
+            ..(report, answer).into()
+        };
         let summary = if text.is_empty() {
             format!("{} left no summary.", runtime.provider.title())
         } else {
@@ -562,7 +572,7 @@ pub(super) async fn work(
             let report = format!(
                 "{summary}\n\nThis was a dry run without write access. Nothing was published. {used}"
             );
-            return Ok((report, false).into());
+            return Ok(done(report, false));
         }
         db.progress(id, "Checking the pushed commit")?;
         let (found, missing) = delivered(db, &client, task, &duty).await?;
@@ -580,7 +590,10 @@ pub(super) async fn work(
             return Err(format!("{summary}\n\n{missing}"));
         }
         let Some(tip) = &found.tip else {
-            return Ok((format!("{summary}\n\nNothing was published. {used}"), false).into());
+            return Ok(done(
+                format!("{summary}\n\nNothing was published. {used}"),
+                false,
+            ));
         };
         if let Some(missing) = missing {
             return Err(format!("{summary}\n\n{missing}"));
@@ -596,7 +609,7 @@ pub(super) async fn work(
         };
         let short = tip.get(..7).unwrap_or(tip);
         let report = format!("{summary}\n\nPushed {short} to {branch}.{place} {used}");
-        return Ok((report, true).into());
+        return Ok(done(report, true));
     }
 }
 

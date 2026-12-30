@@ -240,9 +240,14 @@ fn instantiate(mut flow: Flow, link: &Link) -> Result<Vec<Step>> {
             *source = rename(source);
         }
         if entry {
-            if !link.inputs.is_empty() && !matches!(step.kind, StepKind::Read | StepKind::Write) {
+            if !link.inputs.is_empty()
+                && !matches!(
+                    step.kind,
+                    StepKind::Read | StepKind::Write | StepKind::Notify
+                )
+            {
                 return Err(Problem::invalid(
-                    "Only a subflow with an AI entry step can accept previous results.",
+                    "Only a subflow that starts with an AI or message step can accept previous results.",
                 ));
             }
             step.inputs.extend(link.inputs.iter().cloned());
@@ -575,6 +580,24 @@ mod tests {
             |r| Ok((r.get(0)?, decode(r.get(1)?)?)),
         )
         .unwrap()
+    }
+
+    #[test]
+    fn a_call_can_hand_a_result_to_a_message() {
+        let store = db();
+        let mut db = store.0.lock().unwrap();
+        let shared = serde_json::from_value(json!({"entry":"tell","steps":[
+            {"id":"tell","name":"Tell","type":"notify","instructions":"Done."}]}));
+        ok(edit(&mut db, 0, Some(shared.unwrap())));
+        let steps = ok(expand(
+            &db,
+            "Check",
+            "call",
+            None,
+            None,
+            vec!["seed".into()],
+        ));
+        assert_eq!(steps[0].inputs, ["seed"]);
     }
 
     #[test]

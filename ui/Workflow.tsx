@@ -436,12 +436,14 @@ export function Workflow({
             ? "Decided by an administrator here, or by the channel’s approvers in the request’s thread."
             : "Decided by an administrator.",
         ];
-      case "notify":
+      case "notify": {
+        const included = step.inputs?.length
+          ? ["Tells what the chosen earlier steps say about their results."]
+          : [];
         if (step.recipient)
           return [
-            "Sends the administrator’s message to " +
-              step.recipient.name +
-              " in Slack.",
+            "Sends a message to " + step.recipient.name + " in Slack.",
+            ...included,
             "A trial names the recipient and sends nothing. One PR or started piece of work receives at most three messages.",
           ];
         return [
@@ -450,6 +452,7 @@ export function Workflow({
               ? (pulls ? ", or writes" : "") + " in the request’s Slack thread"
               : "") +
             ".",
+          ...included,
           ...(pulls
             ? [
                 finder
@@ -460,6 +463,7 @@ export function Workflow({
               ]
             : []),
         ];
+      }
       case "deployment":
         return ["Reads deployment status from GitHub for the exact commit."];
       case "wait":

@@ -209,6 +209,7 @@ release() {
   cat >~/next/"$name"/mergeyard
   tar -C ~/next -czf "$releases/$name.tar.gz" "$name"
   (cd "$releases" && sha256sum -- *.tar.gz >SHA256SUMS)
+  ~/next/"$name"/mergeyard version >"$releases/$name.build"
 }
 # A program that works on the copy, and then does this as the server.
 fails() {
@@ -262,10 +263,8 @@ mkdir ~/later && tar -C ~/later -xzf /tmp/next.tar.gz
 later=$(~/later/"$name"/mergeyard version)
 release <~/later/"$name"/mergeyard
 echo MERGEYARD_RELEASES=http://127.0.0.1:8999/releases >>~/.config/mergeyard/server.env
-./install.sh --auto-update >/dev/null
 systemctl --user restart mergeyard
 runs "$now"
-mark a/first
 # Every request is an action, after which it would wait for five minutes.
 page=http://127.0.0.1:8480
 send() {
@@ -273,6 +272,21 @@ send() {
     -H 'content-type: application/json' -d "$2" "$page/api/v1/$1"
 }
 [[ $(send pair "{\"code\":\"$($my pair | grep -oE '^[0-9a-f]{32}$')\"}") == 200 ]]
+
+echo '  · only shows it while automatic updates are off'
+shown() { curl -s -b ~/admin "$page/api/v1/snapshot" | grep -qF "$1"; }
+for _ in {1..30}; do
+  if shown '"state":"off"'; then break; fi
+  sleep 1
+done
+shown "$later"
+shown '/install.sh | bash'
+[[ $(running) == "$builds/$now/mergeyard" && ! -e $builds/$later ]]
+
+./install.sh --auto-update >/dev/null
+systemctl --user restart mergeyard
+runs "$now"
+mark a/first
 for _ in {1..30}; do
   sent=$(send update "{\"build\":\"$later\"}")
   if [[ $sent == 204 ]]; then break; fi

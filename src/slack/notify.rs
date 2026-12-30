@@ -1,4 +1,4 @@
-// Only administrator-authored text can reach the PR author's linked account.
+// The text is the administrator's own, and what the steps they chose for it say.
 use super::*;
 use crate::{
     integrations::Integration,

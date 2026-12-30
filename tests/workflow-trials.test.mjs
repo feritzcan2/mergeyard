@@ -54,7 +54,16 @@ async function fixture(t, seen = false) {
     t,
     (req, res) => {
       assert.equal(req.method, "GET");
-      if (req.url.includes("/pulls?")) return res.end(JSON.stringify(listed));
+      if (req.url.includes("/pulls?"))
+        return res.end(
+          JSON.stringify(
+            listed.filter(
+              (p) =>
+                p.state ===
+                (req.url.includes("state=closed") ? "closed" : "open"),
+            ),
+          ),
+        );
       reads.push(req.url);
       res.end(
         JSON.stringify(
@@ -148,4 +157,80 @@ test("A started workflow is an ordinary run that no scan repeats, one at a time 
   await api.call("runs/" + (id + 1) + "/cancel", {});
   assert.equal((await start(api, body)).id, id);
   assert.notEqual((await start(api, trial())).id, id);
+});
+
+test("A manual merge run uses the merge commit and selected trigger, with replay and scan deduplication", async (t) => {
+  const api = await fixture(t);
+  await save(api, [gate, { ...gate, id: "merged", name: "After merge" }], 0, {
+    merged: [{ branch: "main", entry: "merged" }],
+  });
+  await seeded(api);
+  const body = { ...trial(), branch: "main" };
+  await start(api, { ...body, branch: "other" }, 400);
+  await start(api, body, 409);
+  Object.assign(api.pr, {
+    state: "closed",
+    merged: true,
+    merged_at: new Date().toISOString(),
+    updated_at: new Date().toISOString(),
+    merge_commit_sha: commit("merged"),
+  });
+  for (const [object, key, value] of [
+    [api.pr, "merged", false],
+    [api.pr, "merge_commit_sha", "invalid"],
+    [api.pr.base, "ref", "other"],
+    [api.pr.head.repo, "full_name", "fork/repo"],
+  ]) {
+    const old = object[key];
+    object[key] = value;
+    await start(api, body, 409);
+    object[key] = old;
+  }
+  const { id } = await start(api, body);
+  api.listed.push(api.pr);
+  const response = await fetch(
+    api.origin + "/api/v1/projects/" + repo + "/pulls?branch=main",
+    { headers: { cookie: api.cookie } },
+  );
+  assert.equal(response.status, 200);
+  const list = await response.json();
+  assert.deepEqual(
+    list.pulls.map((p) => p.number),
+    [7],
+  );
+  assert.equal((await start(api, body)).id, id);
+  await start(api, { ...body, branch: undefined }, 409);
+  await start(api, { ...trial(), branch: "main" }, 409);
+  assert.equal(
+    api.sql("SELECT sha FROM runs WHERE id=" + id),
+    commit("merged"),
+  );
+  assert.equal(
+    api.sql("SELECT base FROM automatic WHERE run=" + id),
+    commit("merged"),
+  );
+  assert.equal(api.sql("SELECT branch FROM merged WHERE run=" + id), "main");
+  assert.equal(api.sql("SELECT step FROM bindings WHERE run=" + id), "merged");
+  assert.equal(count(api, "merge_seen"), 1);
+  const before = Number(api.sql("SELECT success FROM github_sync"));
+  await until(
+    () => Number(api.sql("SELECT success FROM github_sync")) > before + 1,
+  );
+  assert.equal(count(api, "runs"), 1);
+});
+
+test("A merge-only workflow can be started manually", async (t) => {
+  const api = await fixture(t);
+  await save(api, [gate], 0, {
+    entry: "",
+    merged: [{ branch: "main", entry: "gate" }],
+  });
+  Object.assign(api.pr, {
+    state: "closed",
+    merged: true,
+    merged_at: new Date().toISOString(),
+    merge_commit_sha: commit("merged"),
+  });
+  const { id } = await start(api, { ...trial(), branch: "main" });
+  assert.equal(api.sql("SELECT branch FROM merged WHERE run=" + id), "main");
 });

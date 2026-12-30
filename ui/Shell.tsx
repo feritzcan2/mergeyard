@@ -1,4 +1,5 @@
 import { useEffect, useRef, useState, type ReactNode } from "react";
+import { CopyField } from "./CopyField";
 import { Dots } from "./Dots";
 import "./update.css";
 
@@ -193,8 +194,10 @@ export function Sidebar({
 
 export type Update = {
   build: string;
-  state: "waiting" | "asked" | "manual" | "failed";
+  state: "waiting" | "asked" | "manual" | "failed" | "off";
   reason?: string;
+  /** Installs it on the server. */
+  command?: string;
 };
 const news = {
   waiting: [
@@ -203,6 +206,7 @@ const news = {
   ],
   asked: ["Update starts soon", "Installs as soon as nothing is running."],
   manual: ["Update available", "Run its ./install.sh on the server."],
+  off: ["Update available", "To install it, run this on the server:"],
   failed: ["Update failed", "The server stays on its earlier version."],
 };
 
@@ -244,6 +248,9 @@ function UpdateNote({
       <span>{update.reason ?? text}</span>
       {update.state === "waiting" && install && (
         <button onClick={() => install(update.build)}>Install now</button>
+      )}
+      {update.command && (
+        <CopyField label="Update command" value={update.command} />
       )}
     </div>
   );

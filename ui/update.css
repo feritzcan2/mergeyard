@@ -1,5 +1,6 @@
 .updateNote {
   display: grid;
+  grid-template-columns: minmax(0, 1fr);
   gap: 2px;
   margin: auto 8px 8px;
   padding: 8px 10px;
@@ -20,6 +21,10 @@
   margin-top: 6px;
   border: 1px solid var(--line);
   color: var(--text);
+}
+.updateNote .copyField button {
+  width: auto;
+  margin-top: 0;
 }
 @media (max-width: 620px) {
   aside:not(.open) .updateNote {

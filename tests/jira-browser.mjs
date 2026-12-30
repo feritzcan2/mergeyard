@@ -55,7 +55,12 @@ test("Jira — connect the site, then follow an issue on the map and in Runs", a
   await f.call("workflows", {
     repo,
     version: 0,
-    flow: { entry: "", triggers: [trigger], steps },
+    flow: {
+      entry: "ask",
+      triggers: [trigger],
+      merged: [{ branch: "release", entry: "ask" }],
+      steps,
+    },
   });
   await page.getByText("APP · backend · label ready-for-dev").waitFor();
   await f.until(() => f.api.sql("SELECT baseline FROM trigger_watch") === "[]");
@@ -65,6 +70,12 @@ test("Jira — connect the site, then follow an issue on the map and in Runs", a
   await button("Open workflow · " + repo).click();
   await page.getByRole("heading", { name: "Jira issue" }).waitFor();
   await page.getByText("APP · backend · label ready-for-dev").waitFor();
+  // Pull requests stay directly above the branches.
+  assert.deepEqual(await page.locator(".line-event h3").allTextContents(), [
+    "Jira issue",
+    "PR opened",
+    "Merged to release",
+  ]);
   const link = page.getByRole("link", { name: "APP-12" }).first();
   await link.waitFor();
   assert.equal(

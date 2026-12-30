@@ -138,3 +138,74 @@ test("Workflow page · try one step or run the whole workflow on an open PR", as
   await page.screenshot({ path: "target/workflow-map-run.png" });
   assert.deepEqual(errors, []);
 });
+
+test("Run workflow selects the merge trigger and its PRs", async (t) => {
+  const repo = "org/billing";
+  const pr = {
+    number: 8,
+    title: "Merged billing change",
+    state: "closed",
+    draft: false,
+    merged: true,
+    merged_at: new Date().toISOString(),
+    merge_commit_sha: commit("merged"),
+    head: { sha: commit("head"), repo: { full_name: repo } },
+    base: { sha: commit("base"), ref: "main" },
+  };
+  const api = await assistantServer(t, (req, res) =>
+    res.end(
+      JSON.stringify(
+        req.url.includes("/pulls?")
+          ? req.url.includes("state=closed")
+            ? [pr]
+            : []
+          : pr,
+      ),
+    ),
+  );
+  await api.call("projects", { repo });
+  await api.call("workflows", {
+    repo,
+    version: 0,
+    flow: {
+      entry: "opened",
+      merged: [{ branch: "main", entry: "merged" }],
+      steps: ["opened", "merged"].map((id) => ({
+        id,
+        name: id,
+        type: "approval",
+        instructions: "Continue?",
+      })),
+    },
+  });
+  const browser = await chromium.launch();
+  t.after(() => browser.close());
+  const page = await browser.newPage();
+  page.setDefaultTimeout(7500);
+  const [name, value] = api.cookie.split("=");
+  await page.context().addCookies([{ url: api.origin, name, value }]);
+  await page.goto(
+    api.origin + "/#/projects/" + encodeURIComponent(repo) + "/workflow",
+  );
+  await page.getByRole("button", { name: "Run workflow", exact: true }).click();
+  const dialog = page.getByRole("dialog", { name: "Run workflow" });
+  await dialog.getByLabel("Pull request number").fill("7");
+  await dialog.getByRole("checkbox").check();
+  await dialog.getByLabel("Trigger", { exact: true }).selectOption("main");
+  assert.equal(await dialog.getByLabel("Pull request number").inputValue(), "");
+  assert.equal(await dialog.getByRole("checkbox").isChecked(), false);
+  await dialog.getByRole("heading", { name: "Merged pull requests" }).waitFor();
+  await dialog
+    .getByRole("button", { name: /#8 Merged billing change/ })
+    .click();
+  await dialog.getByRole("checkbox").check();
+  const sent = page.waitForRequest((r) => r.url().endsWith("/workflow-trials"));
+  await dialog.getByRole("button", { name: "Start run" }).click();
+  assert.equal((await sent).postDataJSON().branch, "main");
+  await dialog.waitFor({ state: "hidden" });
+  assert.equal(
+    api.sql("SELECT step FROM bindings WHERE parent IS NULL"),
+    "merged",
+  );
+  assert.equal(api.sql("SELECT sha FROM runs LIMIT 1"), commit("merged"));
+});

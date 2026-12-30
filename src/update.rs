@@ -85,6 +85,9 @@ struct Switch {
 }
 
 static FOUND: Mutex<Option<Release>> = Mutex::new(None);
+/// A newer build while automatic updates are off. Nothing of it is here.
+#[cfg(target_os = "linux")]
+static OFFERED: Mutex<Option<String>> = Mutex::new(None);
 static BROKEN: Mutex<Option<String>> = Mutex::new(None);
 /// The build that someone wants without the wait after an action.
 static ASKED: Mutex<Option<String>> = Mutex::new(None);
@@ -164,6 +167,12 @@ pub fn status() -> Option<Value> {
     #[cfg(windows)]
     if found.is_none() {
         return windows::notice();
+    }
+    #[cfg(target_os = "linux")]
+    if found.is_none() {
+        let build = OFFERED.lock().unwrap().clone()?;
+        let command = format!("curl -fsSL {} | bash", address("install.sh"));
+        return Some(json!({"build": build, "state": "off", "command": command}));
     }
     let found = found?;
     let state = if BROKEN.lock().unwrap().as_ref() == Some(&found.build) {
@@ -583,11 +592,14 @@ fn ours(paths: &Paths) -> bool {
         }
 }
 #[cfg(target_os = "linux")]
-async fn get(client: &reqwest::Client, name: &str) -> Result<Vec<u8>, String> {
+fn address(name: &str) -> String {
     let from = env::var("MERGEYARD_RELEASES").unwrap_or_else(|_| RELEASES.into());
-    let url = format!("{}/{name}", from.trim_end_matches('/'));
+    format!("{}/{name}", from.trim_end_matches('/'))
+}
+#[cfg(target_os = "linux")]
+async fn get(client: &reqwest::Client, name: &str) -> Result<Vec<u8>, String> {
     let reply = client
-        .get(url)
+        .get(address(name))
         .timeout(Duration::from_secs(10 * 60))
         .send()
         .await
@@ -602,6 +614,21 @@ fn listed(sums: &str, name: &str) -> Option<String> {
         let known = digest.len() == 64 && digest.bytes().all(|b| b.is_ascii_hexdigit());
         (known && file.trim_start().trim_start_matches('*') == name).then(|| digest.to_lowercase())
     })
+}
+/// The name of the newest build, without fetching or running its program.
+#[cfg(target_os = "linux")]
+async fn named(client: &reqwest::Client) -> Option<String> {
+    let name = format!("mergeyard-linux-{}.build", env::consts::ARCH);
+    let build = String::from_utf8(get(client, &name).await.ok()?).ok()?;
+    let build = build.trim();
+    named_well(build).then(|| build.to_owned())
+}
+#[cfg(any(test, target_os = "linux"))]
+fn named_well(build: &str) -> bool {
+    let plain = |c: char| c.is_ascii_alphanumeric() || c == '.' || c == '-';
+    build.starts_with(|c: char| c.is_ascii_digit())
+        && build.len() <= 100
+        && build.chars().all(plain)
 }
 async fn look(paths: &Paths, client: &reqwest::Client) -> Result<Option<Release>, String> {
     #[cfg(target_os = "macos")]
@@ -670,8 +697,7 @@ async fn unpack(
     }
     let program = package.join("mergeyard");
     let build = answer(Command::new(&program).arg("version"), 20).await?;
-    let plain = |c: char| c.is_ascii_alphanumeric() || c == '.' || c == '-';
-    if !build.starts_with(|c: char| c.is_ascii_digit()) || !build.chars().all(plain) {
+    if !named_well(&build) {
         return Err(io::Error::other("The package has an unexpected version."));
     }
     let data = fs::read(&program)?;
@@ -776,6 +802,20 @@ async fn watch(db: &Store, paths: &Paths) {
         mac::maintain(paths, db);
         #[cfg(windows)]
         windows::maintain(paths, db);
+        #[cfg(target_os = "linux")]
+        {
+            // Someone may have installed it, and it waits for a restart.
+            let offered = if wanted() || !ours(paths) {
+                None
+            } else {
+                // A server without internet access has nothing to say about it.
+                named(&client).await.filter(|build| newer(build))
+            };
+            let before = std::mem::replace(&mut *OFFERED.lock().unwrap(), offered.clone());
+            if before != offered {
+                changed(db);
+            }
+        }
         let found = if wanted() {
             match look(paths, &client).await {
                 Ok(release) => release.filter(|r| newer(&r.build)),
@@ -956,6 +996,10 @@ mod tests {
         assert_eq!(time("0.1.0-c221302-20261227185742"), Some(20261227185742));
         assert_eq!(time("0.1.0"), None);
         assert_eq!(time(""), None);
+        assert!(named_well("0.1.0-c221302-20261227185742"));
+        for wrong in ["", "Not Found", "0.1.0 x", "<html>"] {
+            assert!(!named_well(wrong), "{wrong}");
+        }
     }
     #[test]
     fn only_the_exact_package_counts() {

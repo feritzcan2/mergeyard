@@ -30,15 +30,32 @@ impl Flow {
                 return true;
             }
             let mut seen = HashSet::new();
-            matches!(s.kind, StepKind::Read | StepKind::Write)
+            matches!(s.kind, StepKind::Read | StepKind::Write | StepKind::Notify)
                 && s.inputs.len() <= 8
                 && s.inputs.iter().all(|id| {
                     id != &s.id
                         && seen.insert(id)
-                        && self.find(id).is_some()
+                        && self
+                            .find(id)
+                            .is_some_and(|from| s.kind != StepKind::Notify || from.reports())
                         && !self.bypasses(id, &s.id)
                 })
         })
+    }
+    /// Whether a message to people includes the result of this step.
+    pub(crate) fn told(&self, id: &str) -> bool {
+        self.steps
+            .iter()
+            .any(|s| s.kind == StepKind::Notify && s.inputs.iter().any(|input| input == id))
+    }
+}
+impl Step {
+    /// Whether the step leaves a text of its own.
+    fn reports(&self) -> bool {
+        matches!(
+            self.kind,
+            StepKind::Read | StepKind::Write | StepKind::Command
+        )
     }
 }
 
@@ -98,6 +115,24 @@ pub(crate) fn redact(mut text: String, secrets: &[String]) -> String {
         output.push_str(if hidden { "[redacted]" } else { line });
     }
     output
+}
+
+/// The part of a result that stands in for a missing message: how a report
+/// begins, or how the output of a command ends.
+fn gist(text: &str, end: bool) -> String {
+    const MOST: usize = 600;
+    let text = text.trim();
+    let count = text.chars().count();
+    if count <= MOST {
+        return text.into();
+    }
+    if end {
+        let tail: String = text.chars().skip(count - MOST).collect();
+        format!("…{tail}")
+    } else {
+        let head: String = text.chars().take(MOST).collect();
+        format!("{head}…")
+    }
 }
 
 /// The start and the end of a text that is too long for a prompt.
@@ -284,9 +319,7 @@ impl Store {
         let mut others = Vec::new();
         while let Some(row) = rows.next()? {
             let run = row.get(0)?;
-            let Some(step) = definition(row)?
-                .filter(|s| matches!(s.kind, StepKind::Read | StepKind::Write | StepKind::Command))
-            else {
+            let Some(step) = definition(row)?.filter(Step::reports) else {
                 continue;
             };
             let text: String = row.get(3)?;
@@ -303,6 +336,73 @@ impl Store {
         }
         others.reverse();
         Ok(others)
+    }
+
+    /// Whether the agent of this run also writes a message for people.
+    pub(crate) fn told(&self, id: i64) -> rusqlite::Result<bool> {
+        let found = self.read(|db| {
+            db.query_row(
+                "SELECT w.body,b.step FROM bindings b JOIN runs r ON r.id=b.run
+                 JOIN workflows w ON w.repo=r.repo AND w.version=b.workflow WHERE b.run=?",
+                [id],
+                |r| Ok((r.get::<_, String>(0)?, r.get::<_, String>(1)?)),
+            )
+            .optional()
+        })?;
+        Ok(match found {
+            Some((body, step)) => super::decode(body)?.told(&step),
+            None => false,
+        })
+    }
+
+    /// What a message step tells people about the results it includes. A trial
+    /// outside a workflow has none.
+    pub(crate) fn news(&self, id: i64, step: &Step) -> rusqlite::Result<Vec<String>> {
+        if step.inputs.is_empty() {
+            return Ok(Vec::new());
+        }
+        let secrets = crate::connections::secrets();
+        self.read(|db| {
+            let chained = db.query_row(
+                "SELECT EXISTS(SELECT 1 FROM automatic WHERE run=?)",
+                [id],
+                |r| r.get::<_, bool>(0),
+            )?;
+            if !chained {
+                return Ok(Vec::new());
+            }
+            let names = step.inputs.iter().map(String::as_str);
+            let mut results = Self::earlier_results_in(db, id, names, &secrets)?;
+            let mut news = Vec::new();
+            for source in &step.inputs {
+                let Some(result) = results.remove(source.as_str()) else {
+                    continue;
+                };
+                let said = db
+                    .query_row(
+                        "SELECT text FROM step_messages WHERE run=?",
+                        [result.run],
+                        |r| r.get::<_, String>(0),
+                    )
+                    .optional()?;
+                let command = result.script.is_some();
+                let text = match said {
+                    Some(text) => redact(text, &secrets),
+                    None => gist(result.whole.as_deref().unwrap_or(&result.text), command),
+                };
+                // The words of one agent speak for themselves.
+                if !command && step.inputs.len() == 1 {
+                    news.push(text);
+                    continue;
+                }
+                let mut title = result.name.unwrap_or(result.step);
+                if let Some(label) = result.label {
+                    title += &format!(" · {label}");
+                }
+                news.push(format!("{title}\n{text}").trim_end().to_owned());
+            }
+            Ok(news)
+        })
     }
 
     pub(crate) fn inputs(&self, id: i64, step: &Step) -> rusqlite::Result<Evidence> {
@@ -384,6 +484,44 @@ mod tests {
         ] {
             assert!(!shown(text), "{text}");
         }
+    }
+
+    #[test]
+    fn a_message_has_the_words_for_people_or_else_a_part_of_the_result() {
+        let db =
+            crate::store::Store::init(rusqlite::Connection::open_in_memory().unwrap()).unwrap();
+        db.0.lock().unwrap().execute_batch(r#"
+            INSERT INTO projects(repo) VALUES('org/a');
+            INSERT INTO workflows(repo,version,body) VALUES('org/a',1,
+                '{"entry":"review","steps":[
+                  {"id":"review","type":"read","name":"Review","labels":{"yes":"Clean","no":"Bugs"},"yes":"tests","no":"tests"},
+                  {"id":"tests","type":"command","name":"Tests","instructions":"npm test","yes":"tell","no":"tell"},
+                  {"id":"tell","type":"notify","name":"Tell","instructions":"","inputs":["review"]}]}');
+            INSERT INTO runs(id,repo,number,request,state,sha,result) VALUES
+                (1,'org/a',3,'a','Done','abc','The long report.'), (2,'org/a',3,'b','Done','abc','all output'),
+                (3,'org/a',3,'c','Reviewing','abc',NULL);
+            INSERT INTO bindings VALUES(1,1,NULL,'review',0),(2,1,1,'tests',1),(3,1,2,'tell',NULL);
+            INSERT INTO automatic VALUES(3,'base',1,0);
+        "#).unwrap();
+        let sql = |text: &str| db.0.lock().unwrap().execute_batch(text).unwrap();
+        assert!(db.told(1).unwrap() && !db.told(2).unwrap());
+        let mut step = db.step(3).unwrap().unwrap();
+        assert_eq!(db.news(3, &step).unwrap(), ["The long report."]);
+        sql("INSERT INTO step_messages VALUES(1,'Two bugs.')");
+        assert_eq!(db.news(3, &step).unwrap(), ["Two bugs."]);
+        step.inputs.push("tests".into());
+        assert_eq!(
+            db.news(3, &step).unwrap(),
+            ["Review · Bugs\nTwo bugs.", "Tests\nall output"]
+        );
+        // A trial of the step alone has nothing before it.
+        sql("DELETE FROM automatic");
+        assert!(db.news(3, &step).unwrap().is_empty());
+
+        let long = format!("start{}end", "é".repeat(700));
+        let (head, tail) = (super::gist(&long, false), super::gist(&long, true));
+        assert!(head.starts_with("start") && head.ends_with("é…"));
+        assert!(tail.starts_with("…é") && tail.ends_with("end"));
     }
 
     #[test]

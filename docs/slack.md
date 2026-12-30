@@ -32,7 +32,9 @@ People finder is an ordinary agent, so you can change its model and instructions
 
 Ask Assistant to send a message to a person by name or to `#channel`. It asks if more than one matches. Check the recipient on the step's card before you save.
 
-- The message holds only the text you wrote, after the repository and what started the work.
+- The message starts with the repository and what started the work. Your own text follows.
+- It can also tell the result of earlier steps. Each agent then writes a few sentences for these people, besides its full report. Of a command, the message shows the end of the output. Ask Assistant to include the result of a step.
+- To change what an agent tells people, or in which language, change the instructions of the agent's step.
 - Invite the bot to a private channel first.
 - If it is uncertain whether a message arrived, use **Look up** before you send it again.
 

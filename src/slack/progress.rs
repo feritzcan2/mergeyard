@@ -82,6 +82,12 @@ fn blocks(note: &Note) -> Vec<Value> {
     }
     blocks
 }
+/// Slack reads markup in this text, and an agent can have written it.
+fn escaped(text: &str) -> String {
+    text.replace('&', "&amp;")
+        .replace('<', "&lt;")
+        .replace('>', "&gt;")
+}
 async fn deliver(
     db: &Store,
     client: &reqwest::Client,
@@ -129,7 +135,7 @@ async fn deliver(
             ))
             .bearer_auth(bot)
             .json(
-                &json!({"channel":note.place.channel,"thread_ts":note.place.thread,"text":note.body,
+                &json!({"channel":note.place.channel,"thread_ts":note.place.thread,"text":escaped(&note.body),"mrkdwn":false,
                 "blocks":blocks(&note),"unfurl_links":false,"unfurl_media":false}),
             ),
         ("slack", "Slack unavailable"),

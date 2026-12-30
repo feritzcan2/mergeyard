@@ -1011,3 +1011,25 @@
 .wfMap .line-content {
   display: block;
 }
+
+/* Keep the controls and selected-step sidebar at their normal size. */
+.wfMapContent {
+  width: max-content;
+  min-width: 100cqi;
+  overflow-anchor: none;
+}
+.wfMap .wfZoom {
+  position: sticky;
+  left: 0;
+  display: flex;
+  justify-content: flex-end;
+  gap: 4px;
+  width: 100cqi;
+  box-sizing: border-box;
+  padding: 8px 12px;
+  cursor: auto;
+}
+.wfZoom button {
+  min-width: 32px;
+  font-variant-numeric: tabular-nums;
+}

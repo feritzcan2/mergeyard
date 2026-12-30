@@ -230,7 +230,13 @@ pub(crate) async fn deliver(
     step: &Step,
 ) -> std::result::Result<(String, bool), Issue> {
     let recipient = step.recipient.as_ref().map(|Recipient::Slack(r)| r);
-    slack::notify::deliver(client, db, job, pr, &step.instructions, recipient).await
+    let mut parts = db
+        .news(job.id, step)
+        .map_err(crate::workflow::inputs::input_error)?;
+    parts.insert(0, step.instructions.trim().to_owned());
+    parts.retain(|part| !part.is_empty());
+    let text = progress::cut(&parts.join("\n\n"));
+    slack::notify::deliver(client, db, job, pr, &text, recipient).await
 }
 /// The work on a request begins with this run.
 pub(crate) fn started(

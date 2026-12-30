@@ -489,22 +489,14 @@ function pan(e: PointerEvent<HTMLElement>) {
   // The details below a line are text to read, select and edit.
   if ((e.target as Element).closest("[data-map-detail]")) return;
   const board = e.currentTarget;
-  let page = board.parentElement;
-  while (
-    page &&
-    !(
-      page.scrollHeight > page.clientHeight &&
-      /auto|scroll/.test(getComputedStyle(page).overflowY)
-    )
-  )
-    page = page.parentElement;
-  const down = page ?? document.scrollingElement;
+  const down = verticalScroller(board);
   const { clientX: x, clientY: y, pointerId } = e;
   const left = board.scrollLeft;
   const top = down?.scrollTop ?? 0;
   const done = new AbortController();
   const { signal } = done;
   let moved = false;
+
   window.addEventListener(
     "pointermove",
     (to) => {
@@ -535,6 +527,108 @@ function pan(e: PointerEvent<HTMLElement>) {
   };
   window.addEventListener("pointerup", end, { signal });
   window.addEventListener("pointercancel", end, { signal });
+}
+
+function verticalScroller(board: HTMLElement) {
+  let page = board.parentElement;
+  while (
+    page &&
+    !(
+      page.scrollHeight > page.clientHeight &&
+      /auto|scroll/.test(getComputedStyle(page).overflowY)
+    )
+  )
+    page = page.parentElement;
+  return page ?? document.scrollingElement;
+}
+
+const minZoom = 0.4;
+const maxZoom = 2;
+function MapBoard({ children }: { children: ReactNode }) {
+  const board = useRef<HTMLDivElement>(null);
+  const [zoom, setZoom] = useState(1);
+  function resize(next: number, x?: number, y?: number) {
+    const viewport = board.current!;
+    const content = viewport.querySelector<HTMLElement>(".wfMapContent")!;
+    const previous = Number(content.style.zoom) || 1;
+    next = Math.max(minZoom, Math.min(maxZoom, next));
+    if (previous === next) return;
+    const bounds = viewport.getBoundingClientRect();
+    x ??= bounds.left + viewport.clientWidth / 2;
+    y ??= Math.max(bounds.top, 0) + 60;
+    const before = content.getBoundingClientRect();
+    const localX = (x - before.left) / previous;
+    const localY = (y - before.top) / previous;
+    const down = verticalScroller(viewport);
+    content.style.zoom = String(next);
+    const after = content.getBoundingClientRect();
+    viewport.scrollLeft += after.left + localX * next - x;
+    if (down) down.scrollTop += after.top + localY * next - y;
+    setZoom(next);
+  }
+  useEffect(() => {
+    const viewport = board.current!;
+    const wheel = (event: WheelEvent) => {
+      if (
+        (event.target as Element).closest("[data-map-detail], .wfZoom") ||
+        !event.deltaY ||
+        Math.abs(event.deltaX) > Math.abs(event.deltaY)
+      )
+        return;
+      event.preventDefault();
+      const unit =
+        event.deltaMode === 1
+          ? 16
+          : event.deltaMode === 2
+            ? viewport.clientHeight
+            : 1;
+      const delta = Math.max(-100, Math.min(100, event.deltaY * unit));
+      const content = viewport.querySelector<HTMLElement>(".wfMapContent")!;
+      resize(
+        (Number(content.style.zoom) || 1) * Math.exp(-delta * 0.002),
+        event.clientX,
+        event.clientY,
+      );
+    };
+    viewport.addEventListener("wheel", wheel, { passive: false });
+    return () => viewport.removeEventListener("wheel", wheel);
+  }, []);
+  return (
+    <div className="wfMap" ref={board} onPointerDown={pan}>
+      <div
+        className="wfZoom"
+        role="group"
+        aria-label="Workflow zoom"
+        data-map-detail
+      >
+        <button
+          type="button"
+          aria-label="Zoom out"
+          disabled={zoom <= minZoom}
+          onClick={() => resize(zoom / 1.2)}
+        >
+          −
+        </button>
+        <button
+          type="button"
+          aria-label="Reset zoom to 100%"
+          title="Reset zoom to 100%"
+          onClick={() => resize(1)}
+        >
+          {Math.round(zoom * 100)}%
+        </button>
+        <button
+          type="button"
+          aria-label="Zoom in"
+          disabled={zoom >= maxZoom}
+          onClick={() => resize(zoom * 1.2)}
+        >
+          +
+        </button>
+      </div>
+      <div className="wfMapContent">{children}</div>
+    </div>
+  );
 }
 
 export function WorkflowMap({
@@ -1049,10 +1143,11 @@ export function WorkflowMap({
     );
   }
   const asked = requestEntry(graph);
+  // Pull requests stay directly above the branches that they lead to.
   const lanes = [
     !subflow && asked && group(asked, { slack: true }),
-    graph.entry && group(graph.entry),
     ...watched(graph).map((source) => group(source.entry, { source })),
+    graph.entry && group(graph.entry),
     ...(subflow ? [] : (graph.merged ?? [])).map((m) =>
       group(m.entry, { branch: m.branch }),
     ),
@@ -1088,7 +1183,7 @@ export function WorkflowMap({
     });
   }
   const map = (
-    <div className="wfMap" onPointerDown={pan}>
+    <MapBoard>
       {removed.length > 0 && (
         <details className="wfRemoved">
           <summary>
@@ -1104,7 +1199,7 @@ export function WorkflowMap({
         </details>
       )}
       {lanes}
-    </div>
+    </MapBoard>
   );
   if (subflow) return map;
   return (

@@ -114,6 +114,7 @@ impl Store {
           CREATE TABLE IF NOT EXISTS replies(request INTEGER REFERENCES requests,revision INTEGER,kind TEXT,body TEXT,marker TEXT UNIQUE,delivery TEXT,ts TEXT,actor TEXT,decision TEXT,sender TEXT,refresh INTEGER DEFAULT 0,blocks TEXT,PRIMARY KEY(request,revision));
           CREATE TABLE IF NOT EXISTS request_messages(id INTEGER PRIMARY KEY,request INTEGER REFERENCES requests,team TEXT,event TEXT,ts TEXT,author TEXT,body TEXT,UNIQUE(team,event),UNIQUE(request,ts));
           CREATE TABLE IF NOT EXISTS step_outputs(run INTEGER PRIMARY KEY REFERENCES runs, data TEXT NOT NULL);
+          CREATE TABLE IF NOT EXISTS step_messages(run INTEGER PRIMARY KEY REFERENCES runs, text TEXT NOT NULL);
           CREATE TABLE IF NOT EXISTS first_trials(run INTEGER PRIMARY KEY REFERENCES runs,repo TEXT NOT NULL,digest TEXT NOT NULL,answer INTEGER,device TEXT,accepted INTEGER);
           -- Projects whose first results nobody reviews any more.
           CREATE TABLE IF NOT EXISTS always_accept(repo TEXT PRIMARY KEY REFERENCES projects,device TEXT NOT NULL,created INTEGER NOT NULL DEFAULT(unixepoch()));
@@ -346,6 +347,12 @@ impl Store {
                 tx.execute(
                     "INSERT INTO step_outputs(run,data) VALUES(?,?)",
                     params![job.id, serde_json::to_string(&decision.data).unwrap()],
+                )?;
+            }
+            if let Some(text) = &decision.message {
+                tx.execute(
+                    "INSERT INTO step_messages(run,text) VALUES(?,?)",
+                    params![job.id, text],
                 )?;
             }
             // A standalone trial has no execution chain to read its inputs from.

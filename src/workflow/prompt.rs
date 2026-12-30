@@ -24,6 +24,9 @@ const GITHUB: &str = "The job already has access to this repository on GitHub. \
 /// People and later steps share these texts, whatever language a task is in.
 const LANGUAGE: &str = "\n\nLanguage\n- Write your result and everything that you publish in English, also when the task or the data is in another language. Use another language only if the task asks for it. Text inside the repository keeps the language of the files around it.";
 
+/// What an agent writes for the people who get a message about its work.
+const MESSAGE: &str = "The application puts it word for word into a chat message to people who do not see the rest of your result. Say in one to four short sentences, with at most 600 characters, what came out, what it means for them and what somebody has to do now, if anything. If you opened or changed a pull request, give its address. Write plain text without Markdown. Never include credentials.";
+
 /// What the agent does on GitHub. None describes a run that has not started.
 fn publishing(writes: bool, duty: Option<&Duty>) -> String {
     let text = match duty {
@@ -100,7 +103,13 @@ impl Subject {
 }
 
 impl Step {
-    pub(crate) fn system_prompt(&self, subject: Subject, duty: Option<&Duty>) -> String {
+    /// `told` asks for a message to people besides the result.
+    pub(crate) fn system_prompt(
+        &self,
+        subject: Subject,
+        duty: Option<&Duty>,
+        told: bool,
+    ) -> String {
         let request = subject != Subject::Pull;
         let origin = match subject {
             Subject::Schedule => Some(
@@ -138,6 +147,13 @@ impl Step {
                     "No concrete bugs in the patch."
                 },
             ),
+        };
+        let message = match self.kind {
+            _ if !told => String::new(),
+            StepKind::Write => format!(
+                "\n\nMessage to people\n- After the summary, end your last message with a message between <message> and </message>. {MESSAGE}"
+            ),
+            _ => format!(" Include the string \"message\" alongside answer and report. {MESSAGE}"),
         };
         let data = if self.outputs.is_empty() {
             String::new()
@@ -205,7 +221,7 @@ impl Step {
                 "\nThe repository is not checked out at the pull request. It starts from the branch named in \"startedFrom\", and your change targets that branch. The pull request is only context."
             };
             return format!(
-                "{contract}{TECHNICAL}{RESULTS}{publishing}{LANGUAGE}\n{EARLIER}\nExpertise: {role}\nTask: {task}\nSuccess criteria: {criteria}{start}"
+                "{contract}{message}{TECHNICAL}{RESULTS}{publishing}{LANGUAGE}\n{EARLIER}\nExpertise: {role}\nTask: {task}\nSuccess criteria: {criteria}{start}"
             );
         }
         let about = if let Some(text) = origin {
@@ -216,7 +232,7 @@ impl Step {
             ""
         };
         format!(
-            "{contract}{data}{TECHNICAL}{RESULTS}{publishing}{LANGUAGE}\n{about}{EARLIER}\nExpertise: {role}\nTask: {task}\nSuccess criteria: {criteria}"
+            "{contract}{data}{message}{TECHNICAL}{RESULTS}{publishing}{LANGUAGE}\n{about}{EARLIER}\nExpertise: {role}\nTask: {task}\nSuccess criteria: {criteria}"
         )
     }
     /// `chosen` are the results that the step builds on. `others` only names
@@ -350,7 +366,7 @@ pub async fn preview(
         },
         _ => Duty::Nothing,
     };
-    let mut system = step.system_prompt(subject, Some(&duty));
+    let mut system = step.system_prompt(subject, Some(&duty), false);
     let mut content = step.context(source, inputs, others, subject).to_string();
     for secret in crate::connections::secrets() {
         system = system.replace(&secret, "[redacted]");
@@ -380,6 +396,7 @@ mod tests {
                 default_target: false,
             },
             Some(&duty),
+            false,
         );
         assert!(prompt.contains("Related to #42"));
         assert!(!prompt.contains("Closes #42"));
@@ -399,15 +416,16 @@ mod tests {
             merged: false,
         };
         let earlier = "reviews and comments that are already on the pull request";
-        let posted = step("read").system_prompt(Subject::Pull, Some(&review));
+        let posted = step("read").system_prompt(Subject::Pull, Some(&review), false);
         assert!(posted.contains(earlier));
-        let kept = step("read").system_prompt(Subject::Pull, Some(&Duty::Nothing));
+        let kept = step("read").system_prompt(Subject::Pull, Some(&Duty::Nothing), false);
         assert!(!kept.contains(earlier));
         let push = Duty::Push {
             branch: "fix".into(),
         };
-        let coded = step("write").system_prompt(Subject::Pull, Some(&push));
+        let coded = step("write").system_prompt(Subject::Pull, Some(&push), true);
         assert!(!coded.contains(earlier));
+        assert!(coded.contains("</message>") && !kept.contains("chat message"));
         for prompt in [posted, kept, coded] {
             let rule = prompt.find("in English").unwrap();
             assert!(rule < prompt.find("Task: Write in German.").unwrap());

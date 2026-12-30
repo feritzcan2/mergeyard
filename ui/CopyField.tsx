@@ -5,11 +5,14 @@ import "./copy-field.css";
  *  another browser. */
 export function CopyField({
   id,
+  label,
   value,
   action = "Copy",
 }: {
   /** For the label. */
-  id: string;
+  id?: string;
+  /** Without a visible one. */
+  label?: string;
   value: string;
   action?: string;
 }) {
@@ -34,6 +37,7 @@ export function CopyField({
       <div className="copyField">
         <input
           id={id}
+          aria-label={label}
           ref={field}
           readOnly
           value={value}

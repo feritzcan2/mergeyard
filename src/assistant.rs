@@ -884,7 +884,11 @@ pub fn workflow_change(
             }
         }
         if !s.inputs.is_empty() && (before.is_none() || inputs_changed) {
-            warn("Sends selected prior results to the model provider.")
+            warn(if s.kind == StepKind::Notify {
+                "The message includes what earlier steps say about their results."
+            } else {
+                "Sends selected prior results to the model provider."
+            })
         }
         if s.retry.is_some() && json!(before.and_then(|p| p.retry.as_ref())) != json!(s.retry) {
             warn("Includes an automatic retry. Check the target and retry limit.")
@@ -907,7 +911,7 @@ pub fn workflow_change(
             {
                 if let Some(recipient) = &s.recipient {
                     warn(&format!(
-                        "Sends the administrator’s message to {} in Slack.",
+                        "Sends a message to {} in Slack.",
                         recipient.name()
                     ));
                 } else {

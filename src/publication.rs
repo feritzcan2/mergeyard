@@ -306,7 +306,7 @@ impl Store {
                     None
                 };
                 if let Some(reason) = reason {
-                    // A merge is over. Nobody can start the workflow on it later.
+                    // Only open pull requests appear in the skipped list.
                     if branch.is_none() {
                         crate::skipped::record(&tx, repo, pr, sha, reason)?;
                     }
@@ -528,12 +528,18 @@ pub(crate) fn github_client() -> Client {
         .unwrap()
 }
 
+#[derive(serde::Deserialize)]
+pub struct PullQuery {
+    branch: Option<String>,
+}
+
 // This explicit lookup never seeds monitoring, queues work or sends data to
 // a model. Recheck access after GitHub has answered.
 pub async fn open_prs(
     axum::extract::State(app): axum::extract::State<crate::App>,
     axum::Extension(actor): axum::Extension<crate::Access>,
     axum::extract::Path((owner, project)): axum::extract::Path<(String, String)>,
+    axum::extract::Query(query): axum::extract::Query<PullQuery>,
 ) -> crate::changes::Result<axum::Json<Value>> {
     use crate::changes::{Problem, verify_admin};
     let repo = format!("{owner}/{project}");
@@ -553,23 +559,35 @@ pub async fn open_prs(
         Ok(())
     };
     authorize()?;
+    let window = query.branch.as_ref().map(|b| (b.clone(), String::new()));
     let prs = pages(
         &github_client(),
         &repo,
-        None,
+        window.as_ref(),
         Instant::now() + Duration::from_secs(30),
     )
     .await
     .ok_or_else(|| {
-        Problem::upstream(
-            "Could not read the open pull requests. Check GitHub access for this project.",
-        )
+        Problem::upstream("Could not read the pull requests. Check GitHub access for this project.")
     })?;
     authorize()?;
     let items = prs.iter().filter_map(|pr| {
-        let number=u32::try_from(pr["number"].as_u64()?).ok().filter(|n|*n!=0)?;
-        let reason = if pr["draft"]==true { "Draft" }
-            else if !crate::workflow::manual::eligible(pr,&repo,number.into()) { "Unavailable for this workflow" } else { "" };
+        let number = u32::try_from(pr["number"].as_u64()?).ok().filter(|n| *n != 0)?;
+        if let Some(branch) = &query.branch
+            && (!crate::workflow::manual::merged_eligible(pr, &repo, number.into())
+                || pr["base"]["ref"] != *branch)
+        {
+            return None;
+        }
+        let reason = if query.branch.is_some() {
+            ""
+        } else if pr["draft"] == true {
+            "Draft"
+        } else if !crate::workflow::manual::eligible(pr, &repo, number.into()) {
+            "Unavailable for this workflow"
+        } else {
+            ""
+        };
         Some(json!({"number":number,"title":pr["title"].as_str().unwrap_or("").chars().take(180).collect::<String>(),"reason":reason}))
     }).collect::<Vec<_>>();
     Ok(axum::Json(json!({"pulls":items})))

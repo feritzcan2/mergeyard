@@ -328,7 +328,7 @@ test("Assistant: every 10 minutes send Ada Lovelace a hello, from proposal to de
   });
   assert.match(
     JSON.stringify(changed),
-    /Sends the administrator’s message to #billing/,
+    /Sends a message to #billing/,
   );
   assert.equal(
     f.data().workflow.steps.find((s) => s.id === "tell").recipient,

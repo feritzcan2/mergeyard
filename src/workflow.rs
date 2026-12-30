@@ -397,7 +397,7 @@ impl Flow {
                     StepKind::Notify => {
                         s.recipient.as_ref().is_none_or(|r| r.valid())
                             && !s.publish
-                            && !s.instructions.trim().is_empty()
+                            && (!s.instructions.trim().is_empty() || !s.inputs.is_empty())
                             && s.no.is_none()
                             && s.retry.is_none()
                     }
@@ -448,7 +448,7 @@ impl Flow {
         }
         if !self.valid_inputs() {
             return Err(Problem::invalid(
-                "Select only previous results that are available on every path to the receiving AI step.",
+                "Select only previous results that are available on every path to the receiving step. Only AI and message steps receive them, and a message only those of AI and command steps.",
             ));
         }
         self.validate_starts()?;

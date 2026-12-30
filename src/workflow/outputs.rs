@@ -120,6 +120,16 @@ pub(crate) struct Decision {
     pub report: String,
     #[serde(default, deserialize_with = "fields")]
     pub data: Data,
+    /// What the agent tells people in a chat, if a later step sends it.
+    #[serde(default, deserialize_with = "text")]
+    pub message: Option<String>,
+}
+/// The message is an extra, so one in a wrong form never costs the decision.
+fn text<'de, D: Deserializer<'de>>(d: D) -> Result<Option<String>, D::Error> {
+    Ok(match Value::deserialize(d)? {
+        Value::String(text) => Some(text),
+        _ => None,
+    })
 }
 
 impl From<(String, bool)> for Decision {
@@ -128,7 +138,31 @@ impl From<(String, bool)> for Decision {
             report,
             answer,
             data: Data::new(),
+            message: None,
         }
+    }
+}
+
+/// An agent is asked for less. This only keeps one text from filling a message.
+const MESSAGE: usize = 1000;
+fn message(text: &str, secrets: &[String]) -> Option<String> {
+    let text = redact(text.trim().into(), secrets);
+    let text = text.trim();
+    let short = match text.char_indices().nth(MESSAGE) {
+        Some((end, _)) => format!("{}…", &text[..end]),
+        None => text.to_owned(),
+    };
+    (!short.is_empty()).then_some(short)
+}
+/// The summary of a coding agent, and the message that it put at the end.
+pub(crate) fn split_message(text: String, secrets: &[String]) -> (String, Option<String>) {
+    let found = text
+        .trim_end()
+        .strip_suffix("</message>")
+        .and_then(|text| text.rsplit_once("<message>"));
+    match found {
+        Some((summary, said)) => (summary.trim_end().to_owned(), message(said, secrets)),
+        None => (text, None),
     }
 }
 
@@ -153,6 +187,7 @@ impl Decision {
             return Err(invalid);
         }
         decision.report = redact(decision.report, secrets);
+        decision.message = decision.message.and_then(|text| message(&text, secrets));
         Ok(decision)
     }
 }
@@ -374,6 +409,31 @@ mod tests {
             assert_eq!(said(text), None, "{text}");
         }
         assert!(Decision::parse(error, &step(json!({})), &[]).is_err());
+    }
+
+    #[test]
+    fn a_message_for_people_is_apart_from_the_report() {
+        let secrets = ["hunter2".to_owned()];
+        let s = step(json!({}));
+        let read = |message: Value| {
+            let text = json!({"answer":true,"report":"Long.","message":message}).to_string();
+            Decision::parse(&text, &s, &secrets).unwrap().message
+        };
+        assert_eq!(read(json!(" Two bugs. ")).unwrap(), "Two bugs.");
+        assert_eq!(read(json!("Key hunter2")).unwrap(), "Key [redacted]");
+        assert_eq!(read(json!("é".repeat(1001))).unwrap().chars().count(), 1001);
+        assert_eq!(read(json!(" ")), None);
+        assert_eq!(read(Value::Null), None);
+        assert_eq!(read(json!({"text":"Done."})), None);
+
+        let split = |text: &str| split_message(text.into(), &secrets);
+        assert_eq!(
+            split("Fixed `<message>`.\n\n<message>\nIt is fixed.\n</message>\n"),
+            ("Fixed `<message>`.".into(), Some("It is fixed.".into()))
+        );
+        for text in ["Fixed.", "The tag <message> is new.", "Ends in </message>"] {
+            assert_eq!(split(text), (text.into(), None));
+        }
     }
 
     #[test]

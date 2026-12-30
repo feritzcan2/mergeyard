@@ -39,6 +39,7 @@ jobs:
           path: |
             target/release/mergeyard-linux-x86_64.tar.gz
             target/release/mergeyard-linux-aarch64.tar.gz
+            target/release/mergeyard-linux-*.build
           if-no-files-found: error
           retention-days: 14
 
@@ -71,4 +72,5 @@ jobs:
           grep -q "download/$tag" install.sh
           bash -n install.sh
           gh release create "$tag" --repo "$GITHUB_REPOSITORY" --target "$GITHUB_SHA" \
-            --latest --generate-notes "${packages[@]}" SHA256SUMS install.sh
+            --latest --generate-notes "${packages[@]}" \
+            mergeyard-linux-*.build SHA256SUMS install.sh

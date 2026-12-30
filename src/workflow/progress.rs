@@ -7,7 +7,7 @@ use rusqlite::{Connection, Result, params};
 /// Services limit the length of one text.
 const TEXT: usize = 2800;
 
-fn cut(text: &str) -> String {
+pub(crate) fn cut(text: &str) -> String {
     let text = text.trim();
     match text.char_indices().nth(TEXT) {
         Some((end, _)) => format!("{}…\nThe rest is in MergeYard.", &text[..end]),

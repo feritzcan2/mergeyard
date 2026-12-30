@@ -52,5 +52,7 @@ install -m 644 docs/brand/mergeyard-icon.svg "$stage/$name/mergeyard.svg"
 extra=()
 if [[ $(uname) == Darwin ]]; then extra+=(--no-xattrs); fi
 COPYFILE_DISABLE=1 tar ${extra[@]+"${extra[@]}"} -C "$stage" -czf "$out/$name.tar.gz" "$name"
+# A server with automatic updates off learns from it that there is a new one.
+echo "$MERGEYARD_BUILD" >"$out/$name.build"
 echo "$MERGEYARD_BUILD needs $needs"
 shasum -a 256 "$out/$name.tar.gz"
