@@ -579,6 +579,7 @@ fn server(db: &Connection) -> Result<Value> {
         "version": env!("CARGO_PKG_VERSION"),
         "build": crate::platform::BUILD,
         "update": crate::update::status(),
+        "unreachable": crate::reach::problem(),
         "os": std::env::consts::OS,
         "arch": std::env::consts::ARCH,
         "online": crate::computers::connected(),

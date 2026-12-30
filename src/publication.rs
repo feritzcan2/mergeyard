@@ -590,7 +590,7 @@ pub async fn open_prs(
         } else {
             ""
         };
-        Some(json!({"number":number,"title":pr["title"].as_str().unwrap_or("").chars().take(180).collect::<String>(),"reason":reason}))
+        Some(json!({"number":number,"title":pr["title"].as_str().unwrap_or("").chars().take(180).collect::<String>(),"reason":reason,"author":pr["user"]["login"].as_str().unwrap_or_default()}))
     }).collect::<Vec<_>>();
     Ok(axum::Json(json!({"pulls":items})))
 }

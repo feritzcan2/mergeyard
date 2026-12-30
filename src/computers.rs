@@ -30,9 +30,9 @@ pub mod tools;
 pub mod ways;
 mod window;
 pub use access::Pass;
-pub use client::http;
 pub(crate) use client::trusting;
 pub use client::{allow, connect};
+pub use client::{http, reason};
 #[cfg(unix)]
 pub use inside::run as run_inside;
 pub use place::prepare;

@@ -208,7 +208,8 @@ pub async fn ask(State(app): State<crate::App>, axum::Json(ask): axum::Json<Ask>
     changed(&app.db);
     StatusCode::NO_CONTENT
 }
-fn changed(db: &Store) {
+/// The page asks again for what belongs to the server.
+pub(crate) fn changed(db: &Store) {
     let _ =
         db.0.lock()
             .unwrap()

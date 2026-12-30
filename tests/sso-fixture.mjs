@@ -107,11 +107,12 @@ async function freePort() {
 }
 
 /** `ask` stands for the HTTPS proxy in front of the server. */
-export async function team(t, origin = "https://team.test") {
+export async function team(t, origin = "https://team.test", env = {}) {
   const port = await freePort();
   const api = await server(t, {
     MERGEYARD_ORIGIN: origin,
     MERGEYARD_PORT: String(port),
+    ...env,
   });
   const ask = (path, { method = "GET", body, headers = {} } = {}) =>
     new Promise((resolve, reject) => {

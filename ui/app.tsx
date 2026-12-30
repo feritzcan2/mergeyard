@@ -213,6 +213,8 @@ export type Snapshot = Intake & {
     /** A newer version: it waits for a moment without work, needs the
      *  installer, or did not work here. */
     update: Update | null;
+    /** Why the server cannot open its own address, which its jobs use. */
+    unreachable: string | null;
     draining: boolean;
     degraded: boolean;
     /** The connected computers. */
@@ -1314,6 +1316,7 @@ function Workspace({
           connected={connected}
           build={snapshot.server?.build}
           update={snapshot.server?.update}
+          unreachable={admin ? snapshot.server?.unreachable : null}
           install={
             admin ? (build) => send("update", { build }, () => {}) : undefined
           }

@@ -68,7 +68,13 @@ export function WorkflowTrial(props: Props) {
   );
 }
 
-type OpenPull = { number: number; title: string; reason: string };
+type OpenPull = {
+  number: number;
+  title: string;
+  reason: string;
+  author: string;
+};
+const pullsPerPage = 10;
 
 export function OpenPulls({
   repo,
@@ -87,6 +93,24 @@ export function OpenPulls({
   const [list, setList] = useState<OpenPull[]>();
   const [error, setError] = useState("");
   const [attempt, retry] = useState(0);
+  const [developer, setDeveloper] = useState("");
+  const [page, setPage] = useState(1);
+  useEffect(() => {
+    setDeveloper("");
+    setPage(1);
+  }, [repo, branch]);
+  const developers = [
+    ...new Set((list ?? []).map((p) => p.author).filter(Boolean)),
+  ].sort((a, b) => a.localeCompare(b));
+  const filtered = (list ?? []).filter(
+    (p) => !developer || p.author === developer,
+  );
+  const pages = Math.max(1, Math.ceil(filtered.length / pullsPerPage));
+  const currentPage = Math.min(page, pages);
+  const shown = filtered.slice(
+    (currentPage - 1) * pullsPerPage,
+    currentPage * pullsPerPage,
+  );
   useEffect(() => {
     const controller = new AbortController();
     const { signal } = controller;
@@ -122,23 +146,51 @@ export function OpenPulls({
         <button
           type="button"
           disabled={busy || (!list && !error)}
-          onClick={() => retry(attempt + 1)}
+          onClick={() => {
+            setPage(1);
+            retry(attempt + 1);
+          }}
         >
           Refresh
         </button>
       </div>
+      {list && (
+        <label className="wtDeveloper">
+          Developer
+          <select
+            aria-label="Developer"
+            value={developer}
+            disabled={busy}
+            onChange={(e) => {
+              setDeveloper(e.target.value);
+              setPage(1);
+            }}
+          >
+            <option value="">All developers</option>
+            {developer && !developers.includes(developer) && (
+              <option value={developer}>@{developer}</option>
+            )}
+            {developers.map((author) => (
+              <option key={author} value={author}>
+                @{author}
+              </option>
+            ))}
+          </select>
+        </label>
+      )}
       {error ? (
         <p role="status">{error} You can still enter a number.</p>
       ) : !list ? (
         <p role="status">Reading from GitHub…</p>
-      ) : !list.length ? (
+      ) : !filtered.length ? (
         <p>
           No {branch ? "merged" : "open"} pull requests in {repo}
-          {branch ? " into " + branch : ""}.
+          {branch ? " into " + branch : ""}
+          {developer ? " by @" + developer : ""}.
         </p>
       ) : (
-        <div className="wtPulls">
-          {list.map((p) => (
+        <div className="wtPulls" key={currentPage + ":" + developer}>
+          {shown.map((p) => (
             <button
               type="button"
               key={p.number}
@@ -147,10 +199,32 @@ export function OpenPulls({
               onClick={() => choose(String(p.number))}
             >
               <b>#{p.number}</b> {p.title}{" "}
+              {p.author && <small> · @{p.author}</small>}
               {p.reason && <small> · {p.reason}</small>}
             </button>
           ))}
         </div>
+      )}
+      {list && filtered.length > 0 && (
+        <nav className="wtPagination" aria-label="Pull request pages">
+          <button
+            type="button"
+            disabled={busy || currentPage === 1}
+            onClick={() => setPage(currentPage - 1)}
+          >
+            Previous
+          </button>
+          <span role="status">
+            Page {currentPage} of {pages} · {filtered.length} PRs
+          </span>
+          <button
+            type="button"
+            disabled={busy || currentPage === pages}
+            onClick={() => setPage(currentPage + 1)}
+          >
+            Next
+          </button>
+        </nav>
       )}
     </section>
   );

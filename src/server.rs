@@ -20,6 +20,7 @@ pub(super) mod problems;
 pub(super) mod projects;
 pub(super) mod publication;
 pub(super) mod published;
+pub(super) mod reach;
 pub(super) mod review;
 pub(super) mod runner;
 pub(super) mod service;
@@ -356,6 +357,18 @@ where
     }
     workers.restartable("advice", assistant::advice::work);
     workers.restartable("update", update::work);
+    if local_work && !personal {
+        let origin = app.origin.clone();
+        workers.restartable("reach", move |db| {
+            let origin = origin.clone();
+            async move {
+                tokio::select! {
+                    _ = reach::work(db, origin) => (),
+                    _ = supervisor::wait_for_drain() => (),
+                }
+            }
+        });
+    }
     workers.restartable("feeds", feeds::work);
     let health = workers.health.clone();
     let router = Router::new()

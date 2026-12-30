@@ -40,6 +40,19 @@ test("The sidebar shows an update, and the page renews itself unless someone wri
   await page.getByText("Sign out").waitFor();
   assert.equal(await page.getByText("Update available").count(), 0);
 
+  // Its jobs cannot come back to it.
+  const warning = page.getByRole("alert").filter({ hasText: "own address" });
+  await change({
+    build: "one",
+    update: null,
+    unreachable: "It does not answer in time.",
+  });
+  await warning.getByText("It does not answer in time.").waitFor();
+  if (process.env.SHOT_REACH)
+    await page.screenshot({ path: process.env.SHOT_REACH });
+  await change({ build: "one", update: null, unreachable: null });
+  await warning.waitFor({ state: "detached" });
+
   // Automatic updates are off: a person installs it with a command.
   const command = "curl -fsSL https://example.com/install.sh | bash";
   await change({

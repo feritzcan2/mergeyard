@@ -209,3 +209,104 @@ test("Run workflow selects the merge trigger and its PRs", async (t) => {
   );
   assert.equal(api.sql("SELECT sha FROM runs LIMIT 1"), commit("merged"));
 });
+
+test("PR picker pages results and filters authors across the whole list", async (t) => {
+  const repo = "org/billing";
+  let pulls = Array.from({ length: 23 }, (_, i) => ({
+    number: i + 1,
+    title: "Change " + (i + 1),
+    draft: false,
+    user: { login: i < 12 ? "alice" : "bob" },
+    head: { sha: commit("head"), repo: { full_name: repo } },
+    base: { sha: commit("base"), ref: "main" },
+  }));
+  const api = await assistantServer(t, (req, res) => {
+    const closed = req.url.includes("state=closed");
+    res.end(
+      JSON.stringify(
+        pulls.map((p) => ({
+          ...p,
+          state: closed ? "closed" : "open",
+          merged_at: closed ? "2020-01-01T00:00:00Z" : null,
+        })),
+      ),
+    );
+  });
+  await api.call("projects", { repo });
+  await api.call("workflows", {
+    repo,
+    version: 0,
+    flow: {
+      entry: "gate",
+      merged: [{ branch: "main", entry: "gate" }],
+      steps: [
+        {
+          id: "gate",
+          name: "Gate",
+          type: "approval",
+          instructions: "Continue?",
+        },
+      ],
+    },
+  });
+  const browser = await chromium.launch();
+  t.after(() => browser.close());
+  const page = await browser.newPage({ viewport: { width: 390, height: 844 } });
+  page.setDefaultTimeout(7500);
+  const [name, value] = api.cookie.split("=");
+  await page.context().addCookies([{ url: api.origin, name, value }]);
+  await page.goto(
+    api.origin + "/#/projects/" + encodeURIComponent(repo) + "/workflow",
+  );
+  await page.getByRole("button", { name: "Run workflow", exact: true }).click();
+  const dialog = page.getByRole("dialog", { name: "Run workflow" });
+  const next = dialog.getByRole("button", { name: "Next", exact: true });
+  const previous = dialog.getByRole("button", {
+    name: "Previous",
+    exact: true,
+  });
+  for (const branch of ["", "main"]) {
+    await dialog.getByLabel("Trigger", { exact: true }).selectOption(branch);
+    await dialog.getByText("Page 1 of 3 · 23 PRs", { exact: true }).waitFor();
+    assert.equal(await dialog.locator(".wtPulls button").count(), 10);
+    assert.equal(await previous.isDisabled(), true);
+    await next.click();
+    await next.click();
+    assert.equal(await dialog.locator(".wtPulls button").count(), 3);
+    assert.equal(await next.isDisabled(), true);
+    await previous.click();
+    await dialog.getByRole("button", { name: /#13 Change 13/ }).click();
+    await dialog.getByLabel("Developer", { exact: true }).selectOption("bob");
+    await dialog.getByText("Page 1 of 2 · 11 PRs", { exact: true }).waitFor();
+    assert.equal(await dialog.locator(".wtPulls button").count(), 10);
+    assert.equal(
+      await dialog.locator('.wtPulls button[aria-pressed="true"]').count(),
+      1,
+    );
+    await next.click();
+    assert.equal(await dialog.locator(".wtPulls button").count(), 1);
+    await dialog.getByLabel("Developer", { exact: true }).selectOption("");
+    await dialog.getByText("Page 1 of 3 · 23 PRs", { exact: true }).waitFor();
+    assert.equal(
+      await dialog.getByLabel("Pull request number").inputValue(),
+      "13",
+    );
+  }
+  await dialog.getByLabel("Developer", { exact: true }).selectOption("bob");
+  await next.click();
+  pulls = pulls.filter((p) => p.number === 13);
+  await dialog.getByRole("button", { name: "Refresh" }).click();
+  await dialog.getByText("Page 1 of 1 · 1 PRs", { exact: true }).waitFor();
+  pulls = [];
+  await dialog.getByRole("button", { name: "Refresh" }).click();
+  await dialog
+    .getByText("No merged pull requests in org/billing into main by @bob.")
+    .waitFor();
+  assert.equal(
+    await dialog
+      .getByRole("navigation", { name: "Pull request pages" })
+      .count(),
+    0,
+  );
+  assert(await dialog.evaluate((el) => el.scrollWidth <= el.clientWidth + 1));
+});

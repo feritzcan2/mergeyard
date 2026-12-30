@@ -9,6 +9,13 @@
   color: var(--muted);
   font-size: 12px;
 }
+.updateNote.problem {
+  border-color: var(--warn);
+}
+.updateNote span {
+  overflow-wrap: anywhere;
+}
+.updateNote + .updateNote,
 .updateNote + footer {
   margin-top: 0;
 }

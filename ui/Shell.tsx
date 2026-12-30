@@ -44,6 +44,7 @@ export function Sidebar({
   connected,
   build,
   update,
+  unreachable,
   install,
   signOut,
 }: {
@@ -66,6 +67,8 @@ export function Sidebar({
   /** The server's version, and the one that it installs next. */
   build?: string;
   update?: Update | null;
+  /** Why the server cannot open its own address. */
+  unreachable?: string | null;
   /** Installs the update without the wait. Missing if this person may not. */
   install?: (build: string) => void;
   signOut: () => void;
@@ -174,6 +177,16 @@ export function Sidebar({
               {all.filter(shows).map(item)}
             </nav>
           ),
+      )}
+      {unreachable && (
+        <div className="updateNote problem" role="alert">
+          <b>Jobs cannot reach MergeYard</b>
+          <span>
+            This server cannot open its own address {location.origin}. Jobs and
+            Assistant on it need that.
+          </span>
+          <span>{unreachable}</span>
+        </div>
       )}
       <UpdateNote
         build={build}

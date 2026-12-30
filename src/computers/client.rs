@@ -236,7 +236,7 @@ pub(crate) fn trusting() -> reqwest::ClientBuilder {
         })
 }
 /// The innermost error names the cause, for example an unknown certificate.
-pub(super) fn reason(mut error: &dyn std::error::Error) -> String {
+pub fn reason(mut error: &dyn std::error::Error) -> String {
     while let Some(source) = error.source() {
         error = source;
     }

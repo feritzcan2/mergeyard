@@ -132,3 +132,19 @@
   color: var(--accent);
   margin-right: 4px;
 }
+.wfTrial .wtDeveloper,
+.wfTrial .wtPagination {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 6px 12px;
+  margin-top: 8px;
+}
+.wfTrial .wtDeveloper select {
+  min-width: 0;
+  max-width: 100%;
+}
+.wfTrial .wtPagination {
+  justify-content: space-between;
+  font-size: 12px;
+}

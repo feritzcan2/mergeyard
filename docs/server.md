@@ -36,7 +36,7 @@ location / {
 }
 ```
 
-Another proxy has to do the same: keep the host name with its port, set `X-Forwarded-Proto` to `https`, pass on WebSocket connections and not collect responses. Only the address from the installation works then, also on the server itself. A certificate of your company's own authority works if the system of each connected computer trusts it.
+Another proxy has to do the same: keep the host name with its port, set `X-Forwarded-Proto` to `https`, pass on WebSocket connections and not collect responses. Only the address from the installation works then, also on the server itself. Jobs and Assistant on the server use this address too. Many networks do not lead a machine back to its own public address. `curl -I https://mergeyard.example.com` on the server shows whether it works, and the sidebar warns if it does not. Jobs in containers do not see the server's `/etc/hosts`, so solve it in the network or its DNS. A certificate of your company's own authority works if the system of each connected computer trusts it.
 
 ## Company sign-in
 
