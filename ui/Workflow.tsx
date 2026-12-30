@@ -24,6 +24,13 @@ export type Profile = {
   version: number;
   body: string;
 };
+/** A person or a channel, or whoever has the role in the task then. */
+type Recipient = { integration: "slack" } & (
+  { team: string; id: string; name: string } | { role: "owner" | "developer" }
+);
+export const recipientOf = (to: Recipient) =>
+  "role" in to ? "the task’s " + to.role : to.name;
+export type Reply = { type: "text" } | { type: "choice"; choices: string[] };
 export type Step = {
   inputs?: string[];
   outputs?: Record<string, "string" | "boolean" | "number">;
@@ -73,12 +80,9 @@ export type Step = {
       step?: string;
     }[];
   };
-  recipient?: {
-    integration: "slack";
-    team: string;
-    id: string;
-    name: string;
-  };
+  recipient?: Recipient;
+  /** What an approval wants to hear besides Yes or No. */
+  reply?: Reply;
   delayMinutes?: number;
   check?: {
     interval: number;
@@ -224,14 +228,14 @@ export const kindOf = (
       : step.type === "notify"
         ? kinds.notify +
           (step.recipient
-            ? " · " + step.recipient.name
+            ? " · " + recipientOf(step.recipient)
             : !requests
               ? " · DM to PR author"
               : pulls
                 ? " · DM or request thread"
                 : " · Request thread")
         : step.type === "approval" && step.recipient
-          ? kinds.approval + " · " + step.recipient.name
+          ? kinds.approval + " · " + recipientOf(step.recipient)
           : kinds[step.type];
 /** The branch a coding step works on, for each kind of work that reaches it. */
 function branches(
@@ -436,8 +440,10 @@ export function Workflow({
         if (step.recipient)
           return [
             "Asks " +
-              step.recipient.name +
-              " in a direct message in Slack. An administrator can also decide here.",
+              recipientOf(step.recipient) +
+              " in a direct message in Slack. An administrator can also " +
+              (step.reply ? "answer" : "decide") +
+              " here.",
           ];
         return [
           requests
@@ -450,7 +456,7 @@ export function Workflow({
           : [];
         if (step.recipient)
           return [
-            "Sends a message to " + step.recipient.name + " in Slack.",
+            "Sends a message to " + recipientOf(step.recipient) + " in Slack.",
             ...included,
             "A trial names the recipient and sends nothing. One PR or started piece of work receives at most three messages.",
           ];

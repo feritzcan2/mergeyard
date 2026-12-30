@@ -396,7 +396,16 @@ fn after(kind: &str) -> &'static str {
     }
 }
 pub(super) fn action(db: &Store, team: &str, payload: &Value) -> Db<()> {
-    if payload["type"] != "block_actions" || payload["team"]["id"] != team {
+    if payload["team"]["id"] != team {
+        return Ok(());
+    }
+    if let Some((kind, press)) = answers::given(payload) {
+        return match kind {
+            answers::Kind::Ask => questions::action(db, team, &press),
+            answers::Kind::Step => progress::action(db, team, &press),
+        };
+    }
+    if payload["type"] != "block_actions" {
         return Ok(());
     }
     let actor = field(&payload["user"], "id");
@@ -405,10 +414,6 @@ pub(super) fn action(db: &Store, team: &str, payload: &Value) -> Db<()> {
         "mergeyard_Approve" => "Approved",
         "mergeyard_Change" => "Changes requested",
         "mergeyard_Decline" => "Declined",
-        "mergeyard_step_yes" => return progress::action(db, team, payload, true),
-        "mergeyard_step_no" => return progress::action(db, team, payload, false),
-        "mergeyard_ask_yes" => return questions::action(db, team, payload, true),
-        "mergeyard_ask_no" => return questions::action(db, team, payload, false),
         _ => return Ok(()),
     };
     let marker = field(action, "value");

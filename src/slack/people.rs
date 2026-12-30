@@ -12,6 +12,7 @@ use crate::{
     review::{Issue, STORAGE},
     runner::{Record, desk::Question},
     store::Job,
+    tasks::Role,
 };
 use reqwest::Client;
 use rusqlite::{Connection, Transaction};
@@ -68,6 +69,102 @@ fn is_linked(db: &Connection, account: i64) -> Db<bool> {
         |r| r.get(0),
     )
 }
+/// How the person with a role in a task can be written to.
+pub(super) enum Reach {
+    Member(Member),
+    /// A GitHub account that nobody linked to a Slack account yet.
+    Unlinked {
+        account: i64,
+        login: String,
+    },
+    /// Why there is nobody to write to.
+    Nobody(String),
+}
+pub(super) struct Member {
+    /// The link between the accounts, if there is one.
+    pub contact: Option<i64>,
+    pub team: String,
+    pub member: String,
+    pub name: String,
+    /// Why the agent is sure, if this message made it look.
+    pub proof: Option<String>,
+}
+pub(super) fn reach(db: &Connection, run: i64, role: Role) -> Db<Reach> {
+    let Some(person) = crate::tasks::person(db, run, role)? else {
+        return Ok(Reach::Nobody(format!(
+            "The task has no {}. Choose one on the page of the task.",
+            role.word()
+        )));
+    };
+    if person.provider == "slack" {
+        return Ok(Reach::Member(Member {
+            contact: None,
+            team: person.namespace,
+            member: person.subject,
+            name: person.name,
+            proof: None,
+        }));
+    }
+    let account = (person.provider == "github")
+        .then(|| person.subject.parse().ok())
+        .flatten();
+    let Some(account) = account else {
+        return Ok(Reach::Nobody(format!(
+            "MergeYard does not know who {}, the {} of the task, is in Slack. Choose their Slack or GitHub account on the page of the task.",
+            person.name,
+            role.word()
+        )));
+    };
+    Ok(match linked(db, account, run)? {
+        Some(link) => Reach::Member(Member {
+            contact: Some(link.id),
+            team: link.team,
+            member: link.member,
+            name: person.name,
+            proof: link.proof,
+        }),
+        None => Reach::Unlinked {
+            account,
+            login: person.name,
+        },
+    })
+}
+/// Whether the agent looks for somebody whom a question needs. It starts if
+/// it can and did not try lately.
+pub(super) fn look(tx: &Transaction<'_>, run: i64, account: i64, login: &str) -> Db<bool> {
+    if Task::People.agent(tx)?.is_none() {
+        return Ok(false);
+    }
+    let earlier = tx
+        .query_row(
+            "SELECT state,updated<unixepoch()-? FROM searches WHERE account=?",
+            [AGAIN, account],
+            |r| Ok((r.get::<_, String>(0)?, r.get::<_, bool>(1)?)),
+        )
+        .optional()?;
+    match earlier {
+        Some((state, _)) if state == "Searching" => return Ok(true),
+        Some((_, false)) => return Ok(false),
+        _ => {}
+    }
+    crate::developers::add(tx, account, login)?;
+    tx.execute(
+        "INSERT OR REPLACE INTO searches(account,login,run,state) VALUES(?,lower(?),?,'Searching')",
+        params![account, login, run],
+    )?;
+    Ok(true)
+}
+/// Leaves out the message of a role that nobody has.
+pub(super) fn nobody(db: &Store, job: &Job, why: &str) -> Result<(String, bool), Issue> {
+    let save = || -> Db<()> {
+        let mut conn = db.0.lock().unwrap();
+        let tx = conn.transaction()?;
+        skip(&tx, job, &format!("No message sent. {why}"), None)?;
+        tx.commit()
+    };
+    save().map_err(|_| STORAGE)?;
+    Ok(("Skipped".into(), false))
+}
 /// What the agent found, and for which message.
 struct Found<'a> {
     run: i64,
@@ -112,6 +209,7 @@ fn save(
         [login],
     )?;
     wake(tx)?;
+    questions::renew(tx)?;
     Ok(true)
 }
 pub(super) fn link(
@@ -136,6 +234,7 @@ pub(super) fn unlink(tx: &Transaction<'_>, login: &str, team: &str, member: &str
             "INSERT OR IGNORE INTO refused_contacts VALUES(?,?,?)",
             params![account, team, member],
         )?;
+        questions::renew(tx)?;
     }
     Ok(account.is_some())
 }
@@ -226,7 +325,7 @@ fn wait(tx: &Transaction<'_>, job: &Job, user: &Value, account: i64) -> Db<bool>
         skip(
             tx,
             job,
-            "No Slack account linked for the PR author.",
+            &format!("No Slack account linked for {login}."),
             person.then_some((login, &detail)),
         )?;
         return Ok(false);
@@ -439,6 +538,7 @@ fn finish(db: &Store, s: &Search, end: End) -> Db<()> {
         params![state, detail, candidates, s.account],
     )?;
     wake(&tx)?;
+    questions::renew(&tx)?;
     tx.commit()
 }
 

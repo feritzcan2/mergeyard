@@ -55,7 +55,7 @@ impl Step {
         matches!(
             self.kind,
             StepKind::Read | StepKind::Write | StepKind::Command
-        )
+        ) || self.reply.is_some()
     }
 }
 
@@ -274,7 +274,12 @@ impl Store {
                 .map_err(|_| rusqlite::Error::QueryReturnedNoRows)?;
                 let step = definition(row)?;
                 let none = Schema::new();
-                let schema = step.as_ref().map_or(&none, |s| &s.outputs);
+                // Somebody who declines gives no other answer.
+                let declined = !row.get::<_, bool>(2)?;
+                let schema = step
+                    .as_ref()
+                    .filter(|s| !(declined && s.reply.is_some()))
+                    .map_or(&none, |s| s.schema());
                 if !outputs::validate(schema, &mut data, secrets) {
                     return Err(rusqlite::Error::QueryReturnedNoRows);
                 }
@@ -306,7 +311,7 @@ impl Store {
     }
 
     /// The steps of the chain that did some work and are not in the prompt
-    /// already. A condition, a wait or an approval has nothing to read.
+    /// already. A condition, a wait or a plain approval has nothing to read.
     fn others_in(
         db: &rusqlite::Connection,
         id: i64,

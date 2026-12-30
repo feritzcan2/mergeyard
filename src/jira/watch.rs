@@ -13,6 +13,18 @@ use serde::Deserialize;
 use serde_json::json;
 use std::{collections::HashMap, time::Instant};
 
+/// What Jira knows about a task, for its page.
+pub(crate) fn section(db: &Connection, task: i64) -> Result<Vec<Value>> {
+    db.prepare(
+        "SELECT DISTINCT s.snapshot->>'key',s.snapshot->>'url' FROM request_sources s
+         JOIN requests q ON q.id=s.request WHERE q.task=? AND s.kind='jira'",
+    )?
+    .query_map([task], |r| {
+        Ok(json!({"label":"Issue","text":r.get::<_, String>(0)?,"url":r.get::<_, String>(1)?}))
+    })?
+    .collect()
+}
+
 pub(crate) const TABLES: &str =
     "CREATE TABLE IF NOT EXISTS jira_site(id INTEGER PRIMARY KEY CHECK(id=1),site TEXT NOT NULL);";
 /// What a search needs to match an issue and to name it in the queue. The

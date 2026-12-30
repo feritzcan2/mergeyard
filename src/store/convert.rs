@@ -87,6 +87,34 @@ pub(super) fn run(db: &Connection) -> Result<()> {
     tx.commit()
 }
 
+/// Messages without threads. A step can ask a second person now, so a question
+/// has an ID of its own.
+pub(super) fn messages(db: &Connection) -> Result<()> {
+    if !exists(
+        db,
+        "SELECT 1 FROM pragma_table_info('notices') WHERE name='thread'",
+    )? {
+        db.execute_batch("ALTER TABLE notices ADD COLUMN thread TEXT;")?;
+    }
+    if !exists(db, "SELECT 1 FROM sqlite_master WHERE name='questions'")?
+        || exists(
+            db,
+            "SELECT 1 FROM pragma_table_info('questions') WHERE name='id'",
+        )?
+    {
+        return Ok(());
+    }
+    let tx = db.unchecked_transaction()?;
+    tx.execute_batch("ALTER TABLE questions RENAME TO old_questions;")?;
+    tx.execute_batch(crate::slack::questions::TABLES)?;
+    tx.execute_batch(
+        "INSERT INTO questions(run,team,member,name,body,marker,channel,ts,sender,answer,delivery,due,tries,closed)
+           SELECT run,team,member,name,body,marker,channel,ts,sender,answer,delivery,due,tries,closed FROM old_questions;
+         DROP TABLE old_questions;",
+    )?;
+    tx.commit()
+}
+
 /// Gives the work of versions without tasks one. An older issue names nobody by
 /// an ID, so its owner stays empty.
 pub(super) fn tasks(db: &Connection) -> Result<()> {
@@ -374,6 +402,31 @@ mod tests {
         std::fs::remove_dir_all(&folder).unwrap();
     }
 
+    #[test]
+    fn an_open_question_survives_the_new_table() {
+        let db = Connection::open_in_memory().unwrap();
+        db.execute_batch(
+            "CREATE TABLE runs(id INTEGER PRIMARY KEY); INSERT INTO runs VALUES(7);
+             CREATE TABLE notices(run INTEGER PRIMARY KEY,ts TEXT);
+             CREATE TABLE questions(run INTEGER PRIMARY KEY REFERENCES runs,team TEXT NOT NULL,member TEXT NOT NULL,name TEXT NOT NULL,
+               body TEXT NOT NULL,marker TEXT UNIQUE NOT NULL,channel TEXT,ts TEXT,sender TEXT,answer INTEGER,
+               delivery TEXT NOT NULL DEFAULT 'Pending',due INTEGER NOT NULL DEFAULT(unixepoch()),
+               tries INTEGER NOT NULL DEFAULT 0,closed INTEGER NOT NULL DEFAULT 0);
+             INSERT INTO questions(run,team,member,name,body,marker,channel,ts,delivery) VALUES(7,'T1','U1','Ada','Go on?','m','D1','1.0','Delivered');",
+        )
+        .unwrap();
+        for _ in 0..2 {
+            messages(&db).unwrap();
+            let found = db
+                .query_row(
+                    "SELECT run||name||marker||ts||delivery||replaced||(SELECT count(*) FROM notices WHERE thread IS NULL) FROM questions",
+                    [],
+                    |r| r.get::<_, String>(0),
+                )
+                .unwrap();
+            assert_eq!(found, "7Adam1.0Delivered00");
+        }
+    }
     #[test]
     fn earlier_work_gets_its_tasks_once() {
         let folder = std::env::temp_dir().join(uuid::Uuid::new_v4().to_string());

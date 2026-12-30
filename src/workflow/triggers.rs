@@ -797,11 +797,11 @@ mod tests {
             .unwrap();
             assert!(!f.valid());
             f.steps[1].recipient = Some(crate::integrations::Recipient::Slack(
-                crate::slack::notify::Recipient {
+                crate::slack::notify::To::Place(crate::slack::notify::Recipient {
                     team: "T1".into(),
                     id: "U1".into(),
                     name: "Ada".into(),
-                },
+                }),
             ));
             assert!(f.valid());
             f.entry = "a".into();

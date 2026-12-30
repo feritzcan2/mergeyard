@@ -95,7 +95,7 @@ impl Store {
           CREATE TABLE IF NOT EXISTS reviewed_flows(
             repo TEXT NOT NULL, version INTEGER NOT NULL, PRIMARY KEY(repo,version),
             FOREIGN KEY(repo,version) REFERENCES workflows(repo,version));
-          CREATE TABLE IF NOT EXISTS notices(run INTEGER PRIMARY KEY,team TEXT NOT NULL,member TEXT NOT NULL,marker TEXT UNIQUE,channel TEXT,ts TEXT,bot TEXT,missing INTEGER DEFAULT 0);
+          CREATE TABLE IF NOT EXISTS notices(run INTEGER PRIMARY KEY,team TEXT NOT NULL,member TEXT NOT NULL,marker TEXT UNIQUE,channel TEXT,ts TEXT,bot TEXT,missing INTEGER DEFAULT 0,thread TEXT);
           CREATE TABLE IF NOT EXISTS slack_status(id INTEGER PRIMARY KEY,state TEXT,team TEXT);
           CREATE TABLE IF NOT EXISTS slack_code(team TEXT,channel TEXT,PRIMARY KEY(team,channel));
           CREATE TABLE IF NOT EXISTS slack_names(id TEXT PRIMARY KEY,name TEXT NOT NULL);
@@ -164,7 +164,7 @@ impl Store {
           CREATE TABLE IF NOT EXISTS connection_log(device TEXT,key TEXT,removed INTEGER,created INTEGER DEFAULT(unixepoch()));
           CREATE TABLE IF NOT EXISTS senders(run INTEGER PRIMARY KEY REFERENCES runs,actor INTEGER NOT NULL);
           DROP VIEW IF EXISTS step_info;
-          CREATE VIEW step_info AS SELECT b.run AS run_id,b.workflow,b.step,json_extract(j.value,'$.type') AS type,json_extract(j.value,'$.name') AS label,coalesce(json_extract(j.value,'$.pushToBranch'),0) AS push,json_extract(j.value,'$.labels') AS labels FROM bindings b JOIN runs r ON r.id=b.run JOIN workflows w ON w.repo=r.repo AND w.version=b.workflow JOIN json_each(w.body,'$.steps') j ON json_extract(j.value,'$.id')=b.step;
+          CREATE VIEW step_info AS SELECT b.run AS run_id,b.workflow,b.step,json_extract(j.value,'$.type') AS type,json_extract(j.value,'$.name') AS label,coalesce(json_extract(j.value,'$.pushToBranch'),0) AS push,json_extract(j.value,'$.labels') AS labels,json_extract(j.value,'$.reply') AS reply,json_extract(j.value,'$.recipient') AS recipient FROM bindings b JOIN runs r ON r.id=b.run JOIN workflows w ON w.repo=r.repo AND w.version=b.workflow JOIN json_each(w.body,'$.steps') j ON json_extract(j.value,'$.id')=b.step;
           CREATE TABLE IF NOT EXISTS events(seq INTEGER PRIMARY KEY AUTOINCREMENT,run INTEGER,created INTEGER NOT NULL DEFAULT(unixepoch()),topic TEXT);
           CREATE TRIGGER IF NOT EXISTS added AFTER INSERT ON runs BEGIN INSERT INTO events(run) VALUES(new.id); END;
           CREATE TRIGGER IF NOT EXISTS changed AFTER UPDATE ON runs BEGIN INSERT INTO events(run) VALUES(new.id); END;
@@ -213,10 +213,12 @@ impl Store {
         crate::agents::supply(&db, &crate::integrations::Integration::connected())?;
         crate::agents::settle(&db)?;
         db.execute_batch(crate::slack::people::TABLES)?;
+        convert::messages(&db)?;
         db.execute_batch(crate::slack::questions::TABLES)?;
         db.execute_batch(crate::developers::TABLES)?;
         db.execute_batch(crate::skipped::TABLES)?;
         db.execute_batch(crate::tasks::TABLES)?;
+        db.execute_batch(crate::slack::threads::TABLES)?;
         convert::tasks(&db)?;
         crate::api::updates::install(&db)?;
         crate::problems::install(&db)?;

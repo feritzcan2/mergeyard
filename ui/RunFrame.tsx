@@ -46,13 +46,19 @@ export function OnGitHub({
   );
 }
 
-export function Facts({ facts }: { facts: [string, ReactNode][] }) {
+export function Facts({
+  title = "Details",
+  facts,
+}: {
+  title?: string;
+  facts: [string, ReactNode][];
+}) {
   return (
     <div className="runFacts">
-      <h3>Details</h3>
+      <h3>{title}</h3>
       <dl>
-        {facts.map(([name, value]) => (
-          <div key={name}>
+        {facts.map(([name, value], i) => (
+          <div key={i}>
             <dt>{name}</dt>
             <dd>{value}</dd>
           </div>

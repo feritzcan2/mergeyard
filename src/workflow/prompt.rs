@@ -25,7 +25,7 @@ const GITHUB: &str = "The job already has access to this repository on GitHub. \
 const LANGUAGE: &str = "\n\nLanguage\n- Write your result and everything that you publish in English, also when the task or the data is in another language. Use another language only if the task asks for it. Text inside the repository keeps the language of the files around it.";
 
 /// What an agent writes for the people who get a message about its work.
-const MESSAGE: &str = "The application puts it word for word into a chat message to people who do not see the rest of your result. Say in one to four short sentences, with at most 600 characters, what came out, what it means for them and what somebody has to do now, if anything. If you opened or changed a pull request, give its address. Write plain text without Markdown. Never include credentials.";
+const MESSAGE: &str = "The application puts it word for word into a chat message to people who do not see the rest of your result. Say in one to four short sentences, with at most 600 characters, what came out, what it means for them and what somebody has to do now, if anything. If you opened or changed a pull request, give its address. Simple Markdown is fine where it helps: a short list, **bold**, `code` or one small table. Never include credentials.";
 
 /// What the agent does on GitHub. None describes a run that has not started.
 fn publishing(writes: bool, duty: Option<&Duty>) -> String {

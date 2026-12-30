@@ -1,14 +1,17 @@
+mod answers;
 mod blocks;
 pub(crate) mod brief;
 pub(crate) mod conversation;
 pub(crate) mod directory;
 pub(crate) mod edit;
 mod history;
+mod layout;
 pub mod notify;
 pub(crate) mod people;
 pub(crate) mod progress;
 pub(crate) mod questions;
 pub mod replies;
+pub(crate) mod threads;
 use crate::{
     App,
     changes::{self, Problem},
@@ -430,7 +433,12 @@ async fn connect(db: &Store, app: &str, bot: &str) -> Result<(), ()> {
                     continue;
                 };
                 if envelope["type"] == "interactive" {
-                    replies::action(db, team, &envelope["payload"]).map_err(|_| ())?;
+                    let payload = &envelope["payload"];
+                    replies::action(db, team, payload).map_err(|_| ())?;
+                    // Slack waits only seconds for the window.
+                    if let Some(view) = answers::window(db, team, payload).map_err(|_| ())? {
+                        tokio::spawn(answers::show(client.clone(), bot.to_owned(), view));
+                    }
                 }
                 if envelope["type"] == "events_api" {
                     ingest(db, team, user, &envelope["payload"]).map_err(|_| ())?

@@ -22,7 +22,7 @@ impl OutputType {
         match self {
             Self::String => v
                 .as_str()
-                .is_some_and(|s| s.len() <= 1024 && !s.contains('\0')),
+                .is_some_and(|s| s.chars().count() <= 1024 && !s.contains('\0')),
             // Keep integers distinguishable when compared and round-tripped by the UI.
             Self::Number => v
                 .as_f64()
@@ -89,6 +89,15 @@ pub(super) fn check_names(steps: &[Step]) -> changes::Result<()> {
 }
 
 impl Step {
+    /// What later steps can read by name. An approval that asks for words has
+    /// always the same one.
+    pub(crate) fn schema(&self) -> &Schema {
+        if self.reply.is_some() {
+            &super::reply::SCHEMA
+        } else {
+            &self.outputs
+        }
+    }
     pub(super) fn valid_outputs(&self) -> bool {
         self.outputs.is_empty()
             || self.kind == StepKind::Read
@@ -107,8 +116,8 @@ impl Flow {
         step.inputs
             .iter()
             .filter_map(|id| self.find(id))
-            .filter(|s| !s.outputs.is_empty())
-            .map(|s| (s.id.as_str(), &s.outputs))
+            .filter(|s| !s.schema().is_empty())
+            .map(|s| (s.id.as_str(), s.schema()))
             .collect()
     }
 }
@@ -317,7 +326,7 @@ pub(super) fn validate(schema: &Schema, data: &mut Data, secrets: &[String]) -> 
             } else {
                 *text = redact(std::mem::take(text), secrets);
             }
-            if text.len() > 1024 {
+            if text.chars().count() > 1024 {
                 return false;
             }
         }
@@ -358,7 +367,7 @@ mod tests {
     }
 
     #[test]
-    fn exact_types_unique_names_and_byte_limits() {
+    fn exact_types_unique_names_and_size_limits() {
         let s = step(json!({"x":"number"}));
         for raw in [
             r#"{"answer":false,"report":"ok"}"#,
@@ -379,8 +388,8 @@ mod tests {
         }
         let s = step(json!({"x":"string"}));
         let text = |n| json!({"answer":true,"report":"ok","data":{"x":"é".repeat(n)}}).to_string();
-        assert!(Decision::parse(&text(512), &s, &[]).is_ok());
-        assert!(Decision::parse(&text(513), &s, &[]).is_err());
+        assert!(Decision::parse(&text(1024), &s, &[]).is_ok());
+        assert!(Decision::parse(&text(1025), &s, &[]).is_err());
         let schema: Schema = (0..4)
             .map(|i| (i.to_string(), OutputType::String))
             .collect();

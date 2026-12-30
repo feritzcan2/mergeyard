@@ -90,7 +90,7 @@ impl Rule {
                         && self.op == Operator::Equals
                         && matches!(self.value.as_str(), Some("yes" | "no"));
                 }
-                let Some(kind) = self.key.as_ref().and_then(|key| source.outputs.get(key)) else {
+                let Some(kind) = self.key.as_ref().and_then(|key| source.schema().get(key)) else {
                     return false;
                 };
                 *kind
@@ -167,11 +167,16 @@ impl Flow {
     fn optional_approvals(&self) -> Vec<String> {
         let mut warnings = Vec::new();
         for step in &self.steps {
-            if !step
-                .condition
-                .as_ref()
-                .is_some_and(|c| c.rules.iter().any(|r| r.field == Field::Output))
-            {
+            if !step.condition.as_ref().is_some_and(|c| {
+                // What a person answered is no model output.
+                c.rules.iter().any(|r| {
+                    r.field == Field::Output
+                        && r.step
+                            .as_deref()
+                            .and_then(|id| self.find(id))
+                            .is_none_or(|s| s.kind != StepKind::Approval)
+                })
+            }) {
                 continue;
             }
             let yes = self.reachable(step.yes.as_deref(), Some(&step.id));

@@ -135,7 +135,13 @@ pub async fn task(
 ) -> Result<Json<Value>, StatusCode> {
     let found = read(&app, &req, |db, viewer| {
         let tasks = view::tasks(db, viewer, None, Some(id), 1)?;
-        Ok(json!({"tasks":tasks,"runs":view::runs_of(db, viewer, id)?}))
+        let mut found = json!({"runs":view::runs_of(db, viewer, id)?});
+        if tasks.as_array().is_some_and(|t| !t.is_empty()) {
+            let sections = crate::integrations::sections(db, id, viewer.is_none())?;
+            found["sections"] = json!(sections);
+        }
+        found["tasks"] = tasks;
+        Ok(found)
     })?;
     match found["tasks"].as_array() {
         Some(tasks) if tasks.is_empty() => Err(StatusCode::NOT_FOUND),

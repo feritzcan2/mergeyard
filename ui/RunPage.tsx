@@ -24,6 +24,7 @@ import { Facts, OnGitHub, RunFrame, Started } from "./RunFrame";
 import { PageLink } from "./PageLink";
 import { taskHash } from "./routes";
 import { TrialReview } from "./TrialReview";
+import type { Reply } from "./Workflow";
 
 type Props = {
   run: Run;
@@ -75,22 +76,27 @@ const unfinished = [
 function Approval({
   busy,
   next,
+  reply,
   answer,
 }: {
   busy: boolean;
   next?: Next;
+  /** The step wants words or a choice, not only Yes. */
+  reply?: Reply | null;
   answer: (
     yes: boolean,
     always: boolean,
+    text: string | undefined,
     failed: (reason: string) => void,
   ) => void;
 }) {
   const [always, setAlways] = useState(false);
+  const [text, setText] = useState("");
   // A long result can hide the top of the page, so it is said here.
   const [error, fail] = useState("");
   const give = (yes: boolean) => {
     fail("");
-    answer(yes, yes && always, fail);
+    answer(yes, yes && always, yes && reply ? text.trim() : undefined, fail);
   };
   return (
     <section className="runDecide" aria-label="Approval">
@@ -99,18 +105,41 @@ function Approval({
       <NextStep
         next={next}
         ways={[
-          ["Approve", true],
+          [reply ? "Answer" : "Approve", true],
           ["Decline", false],
         ]}
       />
-      <label>
-        <input
-          type="checkbox"
-          checked={always}
-          onChange={(e) => setAlways(e.target.checked)}
+      {reply?.type === "text" && (
+        <textarea
+          aria-label="Your answer"
+          rows={4}
+          maxLength={1000}
+          value={text}
+          onChange={(e) => setText(e.target.value)}
         />
-        Always approve this step
-      </label>
+      )}
+      {reply?.type === "choice" &&
+        reply.choices.map((choice) => (
+          <label key={choice}>
+            <input
+              type="radio"
+              name="choice"
+              checked={text === choice}
+              onChange={() => setText(choice)}
+            />
+            {choice}
+          </label>
+        ))}
+      {!reply && (
+        <label>
+          <input
+            type="checkbox"
+            checked={always}
+            onChange={(e) => setAlways(e.target.checked)}
+          />
+          Always approve this step
+        </label>
+      )}
       {always && (
         <p>
           Every later run goes on without asking anyone, until the question
@@ -119,8 +148,12 @@ function Approval({
       )}
       {error && <p role="alert">{error}</p>}
       <div>
-        <button className="primary" disabled={busy} onClick={() => give(true)}>
-          Approve
+        <button
+          className="primary"
+          disabled={busy || (!!reply && !text.trim())}
+          onClick={() => give(true)}
+        >
+          {reply ? "Send answer" : "Approve"}
         </button>
         <button disabled={busy} onClick={() => give(false)}>
           Decline
@@ -639,10 +672,11 @@ export function RunPage({
               key={"answer" + run.id}
               busy={busy}
               next={brief?.next}
-              answer={(yes, always, failed) =>
+              reply={run.wants}
+              answer={(yes, always, text, failed) =>
                 send(
                   "runs/" + run.id + "/answer",
-                  { sha: run.sha, yes, always },
+                  { sha: run.sha, yes, always, text },
                   () => {},
                   undefined,
                   failed,

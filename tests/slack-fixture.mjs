@@ -251,7 +251,9 @@ export async function slack(t, early) {
 
 /** The words of a message, or of one of its blocks. */
 export const said = (message, block = 0) =>
-  message.blocks[block].elements[0].elements[0].text;
+  message.blocks[block].elements[0].elements
+    .map((e) => e.text ?? e.url ?? "")
+    .join("");
 
 export const repo = "org/repo";
 export const change = (type, operation) => ({
@@ -367,6 +369,7 @@ export async function workspace(t, env = {}, saved) {
       .find((b) => b.text?.text === name);
     return mock.event("interactive", {
       type: "block_actions",
+      trigger_id: "press",
       team: { id: "T10001" },
       user: { id: user },
       channel: { id: message.channel },

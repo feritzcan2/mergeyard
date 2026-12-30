@@ -13,7 +13,7 @@ use axum::{
     http::StatusCode,
 };
 use rusqlite::{Connection, OptionalExtension, Result, Transaction, params};
-use serde::Deserialize;
+use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
 
 /// An identity is an account in one service, by the ID that never changes.
@@ -39,6 +39,14 @@ pub(crate) struct Identity {
     subject: String,
     #[serde(skip)]
     label: String,
+}
+/// Somebody who has a role in a task.
+pub(crate) struct Person {
+    pub provider: String,
+    /// The Slack workspace or the Jira site.
+    pub namespace: String,
+    pub subject: String,
+    pub name: String,
 }
 impl Identity {
     /// A user as GitHub sends it. A bot is nobody who decides or answers.
@@ -180,11 +188,83 @@ pub(crate) fn pull(tx: &Connection, repo: &str, pr: &Value) -> Result<i64> {
     Ok(task)
 }
 
-#[derive(Deserialize)]
-#[serde(rename_all = "camelCase")]
-enum Role {
+#[derive(Clone, Copy, Debug, Deserialize, Serialize, PartialEq)]
+#[serde(rename_all = "lowercase")]
+pub(crate) enum Role {
     Owner,
     Developer,
+}
+impl Role {
+    pub(crate) fn name(self) -> &'static str {
+        match self {
+            Self::Owner => "Owner",
+            Self::Developer => "Developer",
+        }
+    }
+    /// How a sentence names it, and its column.
+    pub(crate) fn word(self) -> &'static str {
+        match self {
+            Self::Owner => "owner",
+            Self::Developer => "developer",
+        }
+    }
+}
+/// Who has this role in the task that a run works on.
+pub(crate) fn person(db: &Connection, run: i64, role: Role) -> Result<Option<Person>> {
+    db.query_row(
+        &format!(
+            "SELECT i.provider,i.namespace,i.subject,
+                CASE i.provider WHEN 'slack' THEN coalesce((SELECT name FROM slack_names WHERE id=i.subject),i.subject) ELSE i.label END
+             FROM runs r JOIN tasks t ON t.id=r.task JOIN identities i ON i.id=t.{} WHERE r.id=?",
+            role.word()
+        ),
+        [run],
+        |r| {
+            Ok(Person {
+                provider: r.get(0)?,
+                namespace: r.get(1)?,
+                subject: r.get(2)?,
+                name: r.get(3)?,
+            })
+        },
+    )
+    .optional()
+}
+/// What GitHub knows about a task, for its page.
+pub(crate) fn github(db: &Connection, task: i64) -> Result<Vec<Value>> {
+    let mut facts = db
+        .prepare(
+            "SELECT DISTINCT s.snapshot->>'number',s.snapshot->>'url' FROM request_sources s
+             JOIN requests q ON q.id=s.request WHERE q.task=? AND s.kind='issue'",
+        )?
+        .query_map([task], |r| {
+            Ok(json!({"label":"Issue","text":format!("#{}", r.get::<_, i64>(0)?),"url":r.get::<_, String>(1)?}))
+        })?
+        .collect::<Result<Vec<_>>>()?;
+    let pulls = db
+        .prepare(
+            "SELECT repo,number FROM task_pulls WHERE task=?1
+             UNION SELECT p.repo,p.remote FROM published p JOIN runs r ON r.id=p.run
+               WHERE r.task=?1 AND p.target IS NOT NULL AND p.remote IS NOT NULL ORDER BY 2",
+        )?
+        .query_map([task], |r| {
+            let (repo, number): (String, i64) = (r.get(0)?, r.get(1)?);
+            Ok(json!({"label":"Pull request","text":format!("#{number}"),
+                "url":format!("https://github.com/{repo}/pull/{number}")}))
+        })?
+        .collect::<Result<Vec<_>>>()?;
+    facts.extend(pulls);
+    Ok(facts)
+}
+/// Every change of a role goes through here.
+fn assign(tx: &Transaction<'_>, task: i64, role: Role, person: Option<i64>) -> Result<bool> {
+    let sql = format!("UPDATE tasks SET {}=? WHERE id=?", role.word());
+    if tx.execute(&sql, params![person, task])? == 0 {
+        return Ok(false);
+    }
+    // An open question goes to whoever has the role now.
+    crate::integrations::people_changed(tx)?;
+    Ok(true)
 }
 #[derive(Deserialize)]
 #[serde(deny_unknown_fields)]
@@ -234,12 +314,7 @@ pub async fn change(
         })?),
         None => None,
     };
-    let column = match input.role {
-        Role::Owner => "owner",
-        Role::Developer => "developer",
-    };
-    let sql = format!("UPDATE tasks SET {column}=? WHERE id=?");
-    if tx.execute(&sql, params![person, id])? == 0 {
+    if !assign(&tx, id, input.role, person)? {
         return Err(Problem::conflict("This task was deleted."));
     }
     tx.commit()?;
