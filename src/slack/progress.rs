@@ -75,15 +75,57 @@ fn next(db: &Store, team: &str) -> Db<Option<Note>> {
 fn blocks(note: &Note) -> Vec<Value> {
     let mut blocks = vec![marked(&note.marker, &note.body)];
     if note.kind == "approval" {
-        let buttons = [("Approve", "yes"), ("Decline", "no")].map(|(text, answer)| {
-            json!({"type":"button","text":{"type":"plain_text","text":text},"action_id":format!("mergeyard_step_{answer}"),"value":note.marker})
-        });
-        blocks.push(json!({"type":"actions","elements":buttons}));
+        blocks.push(buttons("mergeyard_step", &note.marker));
     }
     blocks
 }
+/// Approve and Decline under a question.
+pub(super) fn buttons(action: &str, marker: &str) -> Value {
+    let buttons = [("Approve", "yes"), ("Decline", "no")].map(|(text, answer)| {
+        json!({"type":"button","text":{"type":"plain_text","text":text},"action_id":format!("{action}_{answer}"),"value":marker})
+    });
+    json!({"type":"actions","elements":buttons})
+}
+/// Who decided a question, in the words that take the place of its buttons.
+pub(super) fn verdict(
+    db: &rusqlite::Connection,
+    answer: Option<bool>,
+    device: Option<String>,
+) -> Db<String> {
+    let Some(yes) = answer else {
+        return Ok("This question is closed.".into());
+    };
+    let person = match device.as_deref().and_then(|d| d.strip_prefix("slack:")) {
+        Some(member) => brief::label(db, member)?,
+        None => "an administrator in MergeYard".into(),
+    };
+    Ok(format!(
+        "{} by {person}.",
+        if yes { "Approved" } else { "Declined" }
+    ))
+}
+/// Shows the status of a question instead of its buttons.
+pub(super) async fn settle(
+    client: &reqwest::Client,
+    bot: &str,
+    channel: &str,
+    ts: &str,
+    status: &str,
+    mut blocks: Vec<Value>,
+) -> bool {
+    blocks.push(json!({"type":"context","elements":[{"type":"plain_text","text":status}]}));
+    read(
+        client
+            .post(format!("{}/api/chat.update", endpoint("https://slack.com")))
+            .bearer_auth(bot)
+            .json(&json!({"channel":channel,"ts":ts,"text":status,"blocks":blocks})),
+        ("slack", "Cannot update Slack buttons"),
+    )
+    .await
+    .is_ok_and(|v| v["ok"] == true)
+}
 /// Slack reads markup in this text, and an agent can have written it.
-fn escaped(text: &str) -> String {
+pub(super) fn escaped(text: &str) -> String {
     text.replace('&', "&amp;")
         .replace('<', "&lt;")
         .replace('>', "&gt;")
@@ -176,28 +218,8 @@ async fn close(db: &Store, client: &reqwest::Client, team: &str, bot: &str) -> D
     let Some((id, channel, ts, text, answer, device)) = next else {
         return Ok(());
     };
-    let status = match answer {
-        Some(yes) => {
-            let person = match device.as_deref().and_then(|d| d.strip_prefix("slack:")) {
-                Some(member) => brief::label(&db.0.lock().unwrap(), member)?,
-                None => "an administrator in MergeYard".into(),
-            };
-            format!("{} by {person}.", if yes { "Approved" } else { "Declined" })
-        }
-        None => "This question is closed.".into(),
-    };
-    let body = json!({"channel":channel,"ts":ts,"text":status,"blocks":[
-        words(&text),
-        {"type":"context","elements":[{"type":"plain_text","text":status}]}]});
-    let ok = read(
-        client
-            .post(format!("{}/api/chat.update", endpoint("https://slack.com")))
-            .bearer_auth(bot)
-            .json(&body),
-        ("slack", "Cannot update Slack buttons"),
-    )
-    .await
-    .is_ok_and(|v| v["ok"] == true);
+    let status = verdict(&db.0.lock().unwrap(), answer, device)?;
+    let ok = settle(client, bot, &channel, &ts, &status, vec![words(&text)]).await;
     db.0.lock().unwrap().execute(
         "UPDATE request_notes SET closed=?1,due=CASE WHEN ?1 THEN due ELSE unixepoch()+300 END WHERE id=?2",
         params![ok, id],

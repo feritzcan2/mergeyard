@@ -2,7 +2,7 @@
 //! Other automated steps retain their first-result gate before the workflow goes on.
 //! An administrator can switch that gate off for a project.
 //! Manual trials are never eligible for promotion.
-use super::{Answer, Flow, Step, StepKind, record_answer};
+use super::{Answer, By, Flow, Step, StepKind, record_answer};
 use crate::{Access, App, store::Job};
 use axum::{
     Extension, Json,
@@ -251,7 +251,7 @@ pub async fn accept(
     record_answer(
         &app.db,
         id,
-        &actor.device,
+        By::Administrator(&actor.device),
         Answer {
             sha: request.sha,
             yes: true,

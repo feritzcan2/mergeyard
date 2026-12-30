@@ -66,7 +66,7 @@ impl Integration {
     fn removal(self) -> &'static str {
         match self {
             Self::Slack => {
-                r#"removeStep removes a notify step. removeTrigger with the ID of the Slack trigger removes what follows the approval of a Slack request."#
+                r#"removeStep removes a notify step. removeTrigger with the ID of the Slack trigger removes what follows the approval of a Slack request. An approval with a recipient still waits for an answer in the app, and its recipient null asks only there."#
             }
             Self::Jira => {
                 r#"removeTrigger with the ID of the Jira trigger removes it, together with the steps that nothing else starts."#
@@ -116,13 +116,14 @@ impl Integration {
                     .as_ref()
                     .map_or(Self::Slack, Recipient::integration),
             ),
+            // Without one, it is answered in the app.
+            StepKind::Approval => step.recipient.as_ref().map(Recipient::integration),
             StepKind::Read
             | StepKind::Condition
             | StepKind::Parallel
             | StepKind::Deployment
             | StepKind::Write
             | StepKind::Command
-            | StepKind::Approval
             | StepKind::Wait => None,
         }
     }
@@ -215,6 +216,12 @@ impl Recipient {
             Self::Slack(r) => r.valid(),
         }
     }
+    /// Whether it is one person, who can answer a question alone.
+    pub(crate) fn person(&self) -> bool {
+        match self {
+            Self::Slack(r) => r.person(),
+        }
+    }
     /// Finds the one with this name, or returns a question.
     pub(crate) async fn find(name: &str) -> Result<std::result::Result<Self, String>> {
         Ok(slack::edit::message_recipient(name).await?.map(Self::Slack))
@@ -237,6 +244,13 @@ pub(crate) async fn deliver(
     parts.retain(|part| !part.is_empty());
     let text = progress::cut(&parts.join("\n\n"));
     slack::notify::deliver(client, db, job, pr, &text, recipient).await
+}
+/// Asks the recipient of an approval step, which waits for the answer.
+pub(crate) fn ask(tx: &Transaction<'_>, run: i64, step: &Step) -> rusqlite::Result<()> {
+    match &step.recipient {
+        Some(Recipient::Slack(to)) => slack::questions::add(tx, run, to, &step.instructions),
+        None => Ok(()),
+    }
 }
 /// The work on a request begins with this run.
 pub(crate) fn started(

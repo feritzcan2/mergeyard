@@ -19,6 +19,7 @@ import { tmpdir } from "node:os";
 import { delimiter, dirname, join } from "node:path";
 import { setTimeout as delay } from "node:timers/promises";
 import WebSocket, { WebSocketServer } from "ws";
+import { image } from "./image-fixture.mjs";
 
 const installed = (process.env.PATH ?? "")
   .split(delimiter)
@@ -370,13 +371,23 @@ test(
 );
 
 test(
-  "Assistant answers with Codex as the default agent and uses MergeYard's tools",
+  "Assistant sends images to Codex and uses MergeYard's tools",
   { timeout: 120000, skip },
   async (t) => {
     const turns = [
       (_, body) => {
         assert.equal(body.model, "chosen");
         assert.equal(body.reasoning.effort, "low");
+        assert(
+          body.input
+            .flatMap((item) => item.content ?? [])
+            .some(
+              (part) =>
+                part.type === "input_image" &&
+                part.image_url ===
+                  `data:${image.mediaType};base64,${image.data}`,
+            ),
+        );
         return { use: "read", input: { view: "agents" } };
       },
       (text) => {
@@ -392,7 +403,7 @@ test(
     });
     const { reply } = await api.post(
       "projects/org/repo/assistant",
-      { message: "Which agents are there?" },
+      { message: "Which agents are there?", images: [image] },
       200,
     );
     assert.match(reply, /^There is one agent\./);

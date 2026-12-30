@@ -238,6 +238,7 @@ impl<'a> Talk<'a> {
             effort: self.runtime.effort,
             system: self.system.clone(),
             prompt: prompt.into(),
+            images: Vec::new(),
             session: self.session.clone(),
             resume: self.started,
             seconds,

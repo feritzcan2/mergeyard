@@ -68,8 +68,10 @@ type Props = {
   /** How a draft differs from the saved workflow at this step. */
   mark?: (step: Step) => string;
   selectRun: (id: number) => void;
-  /** The linked Slack channels. A draft shows the path without them. */
+  /** The linked Slack channels and their live request activity. */
   lane?: Lane;
+  /** Channel names for a draft, without live request activity. */
+  slackChannels?: string;
   /** The step whose first test this person follows. */
   spotlight?: string;
   /** Why approved requests cannot continue to the next steps now. */
@@ -210,7 +212,7 @@ function Owner({
           {does}
         </span>
       )}
-      {kind === "notify" && s.recipient && (
+      {["notify", "approval"].includes(kind) && s.recipient && (
         <span className="line-tools">To {s.recipient.name}</span>
       )}
       {finder && kind === "notify" && !s.recipient && (
@@ -644,6 +646,7 @@ export function WorkflowMap({
   mark,
   selectRun,
   lane: channels,
+  slackChannels,
   held,
   finder,
   branch: main,
@@ -1088,7 +1091,9 @@ export function WorkflowMap({
                       "Schedule"
                     )
                   ) : slack ? (
-                    <span>{channels?.channels ?? "Slack request"}</span>
+                    <span>
+                      {channels?.channels ?? slackChannels ?? "Slack request"}
+                    </span>
                   ) : branch ? (
                     label
                   ) : (
@@ -1106,7 +1111,13 @@ export function WorkflowMap({
                           : scheduleText(source)}
                   </p>
                 ) : slack ? (
-                  (channels?.notes ?? <p>App mentioned in a channel</p>)
+                  (channels?.notes ?? (
+                    <p>
+                      {slackChannels
+                        ? "App mentioned"
+                        : "App mentioned in a channel"}
+                    </p>
+                  ))
                 ) : (
                   !branch && <p>or updated</p>
                 )}

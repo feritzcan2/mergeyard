@@ -24,6 +24,7 @@ type Props = {
   branch?: string | null;
   /** The agent that finds authors in Slack who are not linked yet. */
   finder?: string;
+  slackChannels?: string;
   discuss: (id: string, name: string, trigger: string) => void;
   picked: (step?: Step, trigger?: string) => void;
 };
@@ -44,6 +45,7 @@ export function WorkflowDraft({
   sign,
   branch,
   finder,
+  slackChannels,
   discuss,
   picked,
 }: Props) {
@@ -194,6 +196,7 @@ export function WorkflowDraft({
           mark={mark}
           selectRun={noRun}
           finder={finder}
+          slackChannels={slackChannels}
           branch={branch}
         />
       ) : (

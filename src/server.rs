@@ -34,7 +34,7 @@ pub(super) mod workflow;
 
 use axum::{
     Json, Router,
-    extract::{ConnectInfo, Request, State},
+    extract::{ConnectInfo, DefaultBodyLimit, Request, State},
     http::{HeaderValue, StatusCode},
     middleware::{self, Next},
     response::{Html, IntoResponse, Response},
@@ -172,7 +172,7 @@ async fn gate(State(app): State<App>, mut req: Request, next: Next) -> Response 
     let h = res.headers_mut();
     h.insert("cache-control", HeaderValue::from_static("no-store"));
     // The pictures of GitHub accounts are the only thing from another site.
-    h.entry("content-security-policy").or_insert(HeaderValue::from_static("default-src 'self'; img-src 'self' https://avatars.githubusercontent.com; frame-ancestors 'none'; base-uri 'none'; object-src 'none'; form-action 'self'"));
+    h.entry("content-security-policy").or_insert(HeaderValue::from_static("default-src 'self'; img-src 'self' data: https://avatars.githubusercontent.com; frame-ancestors 'none'; base-uri 'none'; object-src 'none'; form-action 'self'"));
     h.insert(
         "x-content-type-options",
         HeaderValue::from_static("nosniff"),
@@ -429,13 +429,17 @@ where
         .route("/api/v1/repositories", get(projects::repositories))
         .route(
             "/api/v1/assistant",
-            get(assistant::pending).post(assistant::respond),
+            get(assistant::pending)
+                .post(assistant::respond)
+                .layer(DefaultBodyLimit::max(12 * 1024 * 1024)),
         )
         .route("/api/v1/assistant/stop", post(assistant::stop))
         .route("/api/v1/assistant/activity", get(assistant::activity))
         .route(
             "/api/v1/projects/{owner}/{project}/assistant",
-            get(assistant::pending).post(assistant::respond),
+            get(assistant::pending)
+                .post(assistant::respond)
+                .layer(DefaultBodyLimit::max(12 * 1024 * 1024)),
         )
         .route(
             "/api/v1/projects/{owner}/{project}/assistant/stop",
@@ -448,7 +452,9 @@ where
         // A project that is not on GitHub has a key without an owner.
         .route(
             "/api/v1/projects/{owner}/assistant",
-            get(assistant::pending).post(assistant::respond),
+            get(assistant::pending)
+                .post(assistant::respond)
+                .layer(DefaultBodyLimit::max(12 * 1024 * 1024)),
         )
         .route(
             "/api/v1/projects/{owner}/assistant/stop",

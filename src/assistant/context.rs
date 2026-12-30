@@ -5,7 +5,11 @@ use super::{
     changes, intent, workflow,
 };
 use crate::{
-    computers::{Tools, ways},
+    computers::{
+        Tools,
+        images::{self, Image},
+        ways,
+    },
     integrations::{self, Integration},
     runner::{Record, desk::Question},
     slack::brief,
@@ -41,6 +45,8 @@ struct Exchange {
     reply: String,
     #[serde(skip)]
     read_diagnostics: bool,
+    #[serde(skip)]
+    images: Vec<Image>,
 }
 impl History {
     pub(super) fn includes_diagnostics(&self) -> bool {
@@ -48,7 +54,13 @@ impl History {
     }
 
     // Store only completed exchanges, never model requests, results or preview IDs.
-    pub(super) fn push(&mut self, message: &str, reply: &str, read_diagnostics: bool) {
+    pub(super) fn push(
+        &mut self,
+        message: &str,
+        reply: &str,
+        read_diagnostics: bool,
+        images: &[Image],
+    ) {
         if self.0.len() == 6 {
             self.0.pop_front();
         }
@@ -56,7 +68,33 @@ impl History {
             message: clip(message, 600),
             reply: clip(reply, 1000),
             read_diagnostics,
+            images: images.to_vec(),
         });
+    }
+
+    /// Keep image bytes out of the text context and its redaction/clipping.
+    /// Current images come first; recent history fills the remaining room.
+    fn with_images(&self, current: &[Image]) -> (Value, Vec<Image>) {
+        let mut history = json!(self);
+        let mut attached = current.to_vec();
+        let mut size: usize = attached.iter().map(|image| image.data.len()).sum();
+        for (index, exchange) in self.0.iter().enumerate().rev() {
+            if exchange.images.is_empty() {
+                continue;
+            }
+            let bytes: usize = exchange.images.iter().map(|image| image.data.len()).sum();
+            if attached.len() + exchange.images.len() > images::COUNT
+                || size + bytes > images::ENCODED_TOTAL
+            {
+                history[index]["omittedImages"] = json!(exchange.images.len());
+                continue;
+            }
+            let start = attached.len() + 1;
+            attached.extend(exchange.images.iter().cloned());
+            size += bytes;
+            history[index]["images"] = json!((start..=attached.len()).collect::<Vec<_>>());
+        }
+        (history, attached)
     }
 }
 
@@ -428,13 +466,20 @@ impl Turn<'_> {
     ) -> Result<super::Outcome> {
         let super::Rehearsal { scope, input, .. } = *rehearsal;
         let on = Integration::connected();
-        let (mut version, saved, mut data) = self.checked(scope, input, |tx, history| {
+        let (mut version, saved, mut data, images) = self.checked(scope, input, |tx, history| {
             let (version, saved) = intent::saved_workflow(tx, &scope.repo)?;
+            let (history, images) = history.with_images(&input.images);
             let mut data = json!({
                 "scope": scope.repo,
                 "history": history,
                 "pending": input.prior.is_some(),
             });
+            if !images.is_empty() {
+                data["images"] = json!({
+                    "current":(1..=input.images.len()).collect::<Vec<_>>(),
+                    "note":"Image numbers are one-based attachment positions. History entries identify earlier images; omittedImages counts images no longer attached.",
+                });
+            }
             if let Some(zone) = input
                 .zone
                 .as_deref()
@@ -486,7 +531,7 @@ impl Turn<'_> {
                     .transpose()?
                     .ok_or_else(|| Problem::conflict("The selected agent no longer exists."))?;
             }
-            Ok((version, saved, data))
+            Ok((version, saved, data, images))
         })?;
         let mut partial_workflow = false;
         let mut read_diagnostics = input.problem.is_some();
@@ -571,15 +616,18 @@ impl Turn<'_> {
             system.push_str(INTRODUCTION.trim_end());
         }
         let steps = Steps(&self.app.db, self.ticket);
-        let work = desk.ask(Question {
-            repo: &scope.repo,
-            code: scope.repo != WORKSPACE,
-            system: &system,
-            prompt: format!("{}\n\n{block}", input.message),
-            seconds: TIME,
-            tools: tools.token(),
-            record: (steps.0, Record::Chat(steps.1)),
-        });
+        let work = desk.ask_with_images(
+            Question {
+                repo: &scope.repo,
+                code: scope.repo != WORKSPACE,
+                system: &system,
+                prompt: format!("{}\n\n{block}", input.message),
+                seconds: TIME,
+                tools: tools.token(),
+                record: (steps.0, Record::Chat(steps.1)),
+            },
+            images,
+        );
         let mut work = std::pin::pin!(work);
         // The last plan that the agent proposed, and the last answers it offered.
         let mut proposed = json!([]);

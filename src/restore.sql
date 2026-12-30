@@ -5,6 +5,7 @@
 UPDATE run_work SET worked=worked+max(0,coalesce((SELECT created FROM events ORDER BY seq DESC LIMIT 1),since)-since),since=NULL WHERE since IS NOT NULL;
 -- Conversations belong to a device and to a sign-in of the old installation.
 DROP TRIGGER IF EXISTS forget_chats;
+DROP TABLE IF EXISTS assistant_images;
 DROP TABLE IF EXISTS assistant_messages;
 DROP TABLE IF EXISTS assistant_chats;
 DROP TABLE IF EXISTS slack_code;
@@ -28,6 +29,7 @@ UPDATE requests SET state='Uncertain' WHERE state IN ('Sending','Resend');
 UPDATE request_work SET state='Ended' WHERE state IN ('Pending','Blocked') AND request IN (SELECT request FROM request_sources);
 UPDATE request_work SET state='Blocked' WHERE state='Pending';
 DROP TABLE IF EXISTS request_notes;
+DROP TABLE IF EXISTS questions;
 
 -- A computer belongs to the old installation until it is connected again.
 DROP TABLE IF EXISTS leases;

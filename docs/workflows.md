@@ -70,6 +70,8 @@ A folder that comes from GitHub becomes a normal GitHub project if GitHub is con
 
 A chat message never saves anything. What starts, stops or removes something has a button of its own, such as **Start task**, **Cancel run** or **Remove agent**.
 
+You can paste an image into the message field with Cmd+V on macOS or Ctrl+V on Windows and Linux. Check its preview, add text if needed, then choose **Send**. Remove an image with the × beside it. PNG, JPEG, GIF and WebP are supported: up to four images per message, 5 MB each and 8 MB in total. Images stay with the saved conversation; follow-up answers can use recent images within the same limits.
+
 Assistant works on the server. You can reload or close the page meanwhile, and find the answer, or what it does now, when you come back. **Stop** ends it.
 
 The same line is on every other page. On the page of a run, **Discuss this run** lets you ask why it failed or took long. Assistant can read what the agent did there and repeat a command on the same commit.
@@ -114,6 +116,8 @@ The first result of a new or changed step waits for you before the workflow goes
 ## Approvals
 
 An approval step asks a person and waits. The run page says which step follows each answer.
+
+With Slack connected, the step can [ask one person there](slack.md#approvals-by-direct-message).
 
 If you check **Always approve this step** when you approve, later runs do not ask, also not in Slack. The step asks again when its question changes, or after **Ask again** in **Settings → Automation**.
 

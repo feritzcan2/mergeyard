@@ -56,6 +56,7 @@ impl Event {
         let Self { label, repo, .. } = self;
         match self.kind.as_str() {
             "approval" => self.result.clone(),
+            "asked" => format!("“{label}” waits for an answer from {}.", self.result),
             "trial" => format!("“{label}” has its first result. An administrator reviews it in MergeYard before the work goes on."),
             "problem" => format!("“{label}” needs attention. An administrator can see the reason in MergeYard."),
             "skipped" => format!("“{label}” was skipped. {}", self.result),
@@ -77,8 +78,8 @@ impl Event {
 /// Everything that happened to the runs of requests and has no message yet.
 fn events(db: &Connection, from: Integration) -> Result<Vec<Event>> {
     db.prepare_cached(
-        "SELECT * FROM (SELECT r.id,r.repo,-r.number,i.label,coalesce(r.result,''),p.remote,p.branch,p.target,CASE
-           WHEN r.state='Awaiting approval' AND i.type='approval' THEN 'approval'
+        "SELECT * FROM (SELECT r.id,r.repo,-r.number,i.label,coalesce((SELECT name FROM questions WHERE run=r.id AND r.state='Awaiting approval'),r.result,''),p.remote,p.branch,p.target,CASE
+           WHEN r.state='Awaiting approval' AND i.type='approval' THEN CASE WHEN EXISTS(SELECT 1 FROM questions WHERE run=r.id) THEN 'asked' ELSE 'approval' END
            WHEN r.state='Trial ready' THEN 'trial'
            WHEN r.state IN ('Blocked','Interrupted') THEN 'problem'
            WHEN r.state='Skipped' THEN 'skipped'
@@ -156,7 +157,7 @@ pub(crate) fn record(
 /// A decision in the app can overtake its question.
 pub(crate) fn drop_answered(db: &Connection) -> Result<()> {
     db.execute(
-        "UPDATE request_notes SET delivery='Dropped' WHERE delivery='Pending' AND kind IN ('approval','trial')
+        "UPDATE request_notes SET delivery='Dropped' WHERE delivery='Pending' AND kind IN ('approval','asked','trial')
            AND NOT EXISTS(SELECT 1 FROM runs WHERE id=run AND state IN ('Awaiting approval','Trial ready'))",
         [],
     )?;

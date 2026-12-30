@@ -3,6 +3,7 @@ import assert from "node:assert/strict";
 import { setTimeout as delay } from "node:timers/promises";
 import { chromium } from "playwright-core";
 import { assistantData, assistantServer } from "./assistant-fixture.mjs";
+import { image, imageBlocks } from "./image-fixture.mjs";
 
 async function start(t, path, prepare, services = {}) {
   const api = await assistantServer(t, services.github, services.review);
@@ -41,6 +42,167 @@ async function start(t, path, prepare, services = {}) {
   };
   return { ...api, btn, page, panel, talk, send };
 }
+
+async function pasteImage(field, attachment = image) {
+  return field.evaluate((element, image) => {
+    const clipboardData = new DataTransfer();
+    const bytes = Uint8Array.from(atob(image.data), (c) => c.charCodeAt(0));
+    clipboardData.items.add(
+      new File([bytes], "pasted.png", { type: image.mediaType }),
+    );
+    const event = new ClipboardEvent("paste", {
+      clipboardData,
+      bubbles: true,
+      cancelable: true,
+    });
+    element.dispatchEvent(event);
+    return event.defaultPrevented;
+  }, attachment);
+}
+
+test("pasted images can be previewed, removed, sent without text and reopened", async (t) => {
+  const api = await start(t, "projects/team%2Fimages/workflow", (a) =>
+    a.call("projects", { repo: "team/images" }),
+  );
+  const { page, panel, btn, send } = api;
+  const field = panel.getByLabel("Message", { exact: true });
+  await field.fill("Caption");
+  assert.equal(await pasteImage(field), true);
+  const attached = panel.getByRole("group", {
+    name: "Attached images",
+    exact: true,
+  });
+  await attached.getByRole("img").waitFor();
+  await page.waitForFunction(
+    () => document.querySelector(".paForm img")?.naturalWidth > 0,
+  );
+  assert.equal(await field.inputValue(), "Caption");
+  await btn("Remove image 1").click();
+  assert.equal(await attached.count(), 0);
+  assert.equal(
+    await field.evaluate((element) => {
+      const clipboardData = new DataTransfer();
+      clipboardData.setData("text/plain", "ordinary text");
+      const event = new ClipboardEvent("paste", {
+        clipboardData,
+        bubbles: true,
+        cancelable: true,
+      });
+      element.dispatchEvent(event);
+      return event.defaultPrevented;
+    }),
+    false,
+  );
+
+  await pasteImage(field);
+  await attached.waitFor();
+  await send("");
+  assert.deepEqual(imageBlocks(api.requests.at(-1)), [image]);
+  assert.equal(await attached.count(), 0);
+  await panel
+    .getByRole("group", { name: "Sent images" })
+    .getByRole("img")
+    .waitFor();
+  await page.reload();
+  await field.waitFor();
+  await btn("Conversation").click();
+  await panel
+    .getByRole("group", { name: "Sent images" })
+    .getByRole("img")
+    .waitFor();
+  await send("Describe it again");
+  assert.deepEqual(imageBlocks(api.requests.at(-1)), [image]);
+  await pasteImage(field);
+  await attached.waitFor();
+  await page.setViewportSize({ width: 390, height: 785 });
+  assert(
+    await page.evaluate(
+      () => document.documentElement.scrollWidth <= innerWidth + 1,
+    ),
+  );
+  await page.screenshot({ path: "target/assistant-images-mobile.png" });
+  await btn("New chat").click();
+  await attached.waitFor({ state: "hidden" });
+  assert.equal(
+    await panel.getByRole("group", { name: "Sent images" }).count(),
+    0,
+  );
+});
+
+test("pasted images stay in the draft after failure or stop, including after reload", async (t) => {
+  const api = await start(t, "projects/team%2Fimages/workflow", (a) =>
+    a.call("projects", { repo: "team/images" }),
+  );
+  const { page, panel, btn, responses } = api;
+  const field = panel.getByLabel("Message", { exact: true });
+  const attached = panel.getByRole("group", {
+    name: "Attached images",
+    exact: true,
+  });
+  await field.fill("try this");
+  await pasteImage(field);
+  await attached.waitFor();
+  responses.set("try this", 503);
+  await btn("Send").click();
+  await panel.getByRole("alert").waitFor();
+  await attached.getByRole("img").waitFor();
+  assert.equal(await field.inputValue(), "try this");
+  assert.equal(await attached.getByRole("img").count(), 1);
+  await page.reload();
+  await attached.getByRole("img").waitFor();
+  assert.equal(await field.inputValue(), "try this");
+
+  let release;
+  const waiting = new Promise((resolve) => {
+    release = resolve;
+  });
+  t.after(() => release({ reply: "Too late" }));
+  responses.set("try this", () => waiting);
+  const accepted = page.waitForResponse((response) =>
+    response.url().endsWith("/assistant/activity"),
+  );
+  await btn("Send").click();
+  await accepted;
+  await page.reload();
+  await btn("Stop").waitFor();
+  await btn("Conversation").click();
+  await panel
+    .getByRole("group", { name: "Sent images" })
+    .getByRole("img")
+    .waitFor();
+  await btn("Stop").click();
+  await attached.getByRole("img").waitFor();
+  assert.equal(await field.inputValue(), "try this");
+  assert.equal(await attached.getByRole("img").count(), 1);
+});
+
+test("pasted images report unsupported formats and attachment limits", async (t) => {
+  const { panel, btn } = await start(
+    t,
+    "projects/team%2Fimages/workflow",
+    (a) => a.call("projects", { repo: "team/images" }),
+  );
+  const field = panel.getByLabel("Message", { exact: true });
+  await field.fill("");
+  await pasteImage(field, { ...image, mediaType: "image/svg+xml" });
+  await panel.getByRole("alert").filter({ hasText: "Use a PNG" }).waitFor();
+  assert.equal(await btn("Send").isDisabled(), true);
+  for (let i = 1; i <= 4; i++) {
+    await pasteImage(field);
+    await panel
+      .getByRole("button", { name: `Remove image ${i}`, exact: true })
+      .waitFor();
+  }
+  await pasteImage(field);
+  await panel.getByRole("alert").filter({ hasText: "at most 4" }).waitFor();
+  assert.equal(
+    await panel
+      .getByRole("group", { name: "Attached images" })
+      .getByRole("img")
+      .count(),
+    4,
+  );
+});
 
 test("P24A · inspect a proposed branch, discuss it and compare without any live run", async (t) => {
   const repo = "org/payments";

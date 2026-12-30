@@ -355,6 +355,11 @@ pub(super) async fn run(
         "config":config,
     });
     let mut work = json!({"input":[{"type":"text","text":turn.prompt,"text_elements":[]}]});
+    work["input"].as_array_mut().unwrap().extend(
+        turn.images
+            .iter()
+            .map(|image| json!({"type":"image","url":image.url()})),
+    );
     if turn.model != "default" {
         open["model"] = json!(turn.model);
     }

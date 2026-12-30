@@ -487,7 +487,7 @@ test("Workflow — the steps behind an approved request are proposed, drawn and 
     name: "Workflow draft for org/repo",
   });
   await draft.getByRole("button", { name: /: Test$/ }).waitFor();
-  await draft.getByText("Slack request", { exact: true }).waitFor();
+  await draft.getByRole("heading", { name: "#billing" }).waitFor();
   await page.screenshot({ path: "target/slack-path-draft.png" });
   const notes = page.getByRole("group", { name: "Before you save" });
   await notes.getByText(/^“Write code” starts once the definition/).waitFor();

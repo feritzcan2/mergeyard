@@ -7,6 +7,7 @@ mod history;
 pub mod notify;
 pub(crate) mod people;
 pub(crate) mod progress;
+pub(crate) mod questions;
 pub mod replies;
 use crate::{
     App,
@@ -390,7 +391,8 @@ async fn connect(db: &Store, app: &str, bot: &str) -> Result<(), ()> {
             // A model can think for minutes. Progress does not wait for it.
             tokio::join!(
                 replies::work(db, team, user, bot),
-                progress::work(db, team, user, bot)
+                progress::work(db, team, user, bot),
+                questions::work(db, team, user, bot)
             );
         }
     };

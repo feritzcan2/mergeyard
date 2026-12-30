@@ -411,7 +411,11 @@ impl Flow {
                             && !s.instructions.trim().is_empty()
                             && !s.instructions.contains('\0')
                     }
-                    StepKind::Approval => !s.publish && !s.instructions.trim().is_empty(),
+                    StepKind::Approval => {
+                        s.recipient.as_ref().is_none_or(|r| r.valid())
+                            && !s.publish
+                            && !s.instructions.trim().is_empty()
+                    }
                 };
             if !valid {
                 return Err(Problem::invalid(if s.kind == StepKind::Condition {
@@ -453,14 +457,31 @@ impl Flow {
         }
         self.validate_starts()?;
         self.validate_requests()?;
-        if self
-            .steps
-            .iter()
-            .any(|s| s.recipient.is_some() && s.kind != StepKind::Notify)
-        {
-            return Err(Problem::invalid(
-                "Only a message step can have a recipient.",
-            ));
+        for s in &self.steps {
+            let Some(recipient) = &s.recipient else {
+                continue;
+            };
+            match s.kind {
+                StepKind::Notify => {}
+                StepKind::Approval if self.settled_in_conversation(&s.id) => {
+                    return Err(Problem::invalid(format!(
+                        "“{}” is given in Slack on the definition, by the people who can approve in the channel. Remove its recipient or add a separate approval.",
+                        s.name
+                    )));
+                }
+                StepKind::Approval if !recipient.person() => {
+                    return Err(Problem::invalid(format!(
+                        "“{}” can ask one person, not a channel.",
+                        s.name
+                    )));
+                }
+                StepKind::Approval => {}
+                _ => {
+                    return Err(Problem::invalid(
+                        "Only a message or an approval step can have a recipient.",
+                    ));
+                }
+            }
         }
         self.validate_triggers()?;
         self.validate_retries()
@@ -754,7 +775,8 @@ fn bind(
             "UPDATE runs SET state='Awaiting approval',result=? WHERE id=?",
             params![step.instructions, id],
         )?;
-        return approve_always(tx, id, step);
+        approve_always(tx, id, step)?;
+        return crate::integrations::ask(tx, id, step);
     }
     if matches!(
         step.kind,
@@ -987,10 +1009,26 @@ pub async fn answer(
     axum::Extension(actor): axum::Extension<crate::Access>,
     Json(input): Json<Answer>,
 ) -> StatusCode {
-    match record_answer(&app.db, id, &actor.device, input, None).await {
+    match record_answer(&app.db, id, By::Administrator(&actor.device), input, None).await {
         Ok(status) => status,
         Err(_) => StatusCode::INTERNAL_SERVER_ERROR,
     }
+}
+/// The answer of the person that the step asked. An administrator chose them,
+/// so they need no access to MergeYard.
+pub(crate) async fn answer_asked(
+    db: &Store,
+    id: i64,
+    person: &str,
+    yes: bool,
+) -> rusqlite::Result<StatusCode> {
+    let sha = db.read(|c| c.query_row("SELECT sha FROM runs WHERE id=?", [id], |r| r.get(0)))?;
+    let input = Answer {
+        sha,
+        yes,
+        always: false,
+    };
+    record_answer(db, id, By::Asked(person), input, None).await
 }
 async fn pull_request(repo: &str, number: i64) -> Result<serde_json::Value, crate::review::Issue> {
     use crate::review::GITHUB;
@@ -1005,13 +1043,22 @@ async fn pull_request(repo: &str, number: i64) -> Result<serde_json::Value, crat
         .await
 }
 
+#[derive(Clone, Copy)]
+enum By<'a> {
+    Administrator(&'a str),
+    Asked(&'a str),
+}
 async fn record_answer(
     db: &Store,
     id: i64,
-    device: &str,
+    by: By<'_>,
     input: Answer,
     grant: Option<trials::Grant>,
 ) -> rusqlite::Result<StatusCode> {
+    let (device, asked) = match by {
+        By::Administrator(device) => (device, false),
+        By::Asked(person) => (person, true),
+    };
     let state = if grant.is_some() {
         "Trial ready"
     } else {
@@ -1061,9 +1108,9 @@ async fn record_answer(
         return Ok(StatusCode::CONFLICT);
     }
     if tx.execute("UPDATE runs SET state='Done',updated=unixepoch() WHERE id=?1 AND state=?2
-        AND EXISTS(SELECT 1 FROM devices WHERE device=?3 AND role='admin' AND pending=0 AND revoked IS NULL AND expires>unixepoch())
+        AND (?4 OR EXISTS(SELECT 1 FROM devices WHERE device=?3 AND role='admin' AND pending=0 AND revoked IS NULL AND expires>unixepoch()))
         AND EXISTS(SELECT 1 FROM automatic a JOIN policies p ON p.repo=runs.repo WHERE a.run=runs.id AND p.enabled AND p.version=a.version)",
-        params![id,state,device])?!=1{return Ok(StatusCode::CONFLICT)}
+        params![id,state,device,asked])?!=1{return Ok(StatusCode::CONFLICT)}
     if let Some(grant) = grant {
         let promoted = trials::promote(&tx, &job, device, &pr, grant)?;
         tx.commit()?;

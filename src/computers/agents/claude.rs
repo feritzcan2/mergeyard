@@ -301,7 +301,22 @@ async fn start(here: &Here, job: &Path, turn: Turn, line: Line<'_>) -> Result<Re
     if turn.partial {
         run.arg("--include-partial-messages");
     }
-    local::follow(run, turn.prompt.as_bytes(), turn.seconds, line).await
+    let input = if turn.images.is_empty() {
+        turn.prompt
+    } else {
+        run.args(["--input-format", "stream-json"]);
+        let mut content = vec![json!({"type":"text","text":turn.prompt})];
+        content.extend(turn.images.iter().map(|image| {
+            json!({"type":"image","source":{
+                "type":"base64","media_type":image.media_type,"data":image.data
+            }})
+        }));
+        format!(
+            "{}\n",
+            json!({"type":"user","message":{"role":"user","content":content}})
+        )
+    };
+    local::follow(run, input.as_bytes(), turn.seconds, line).await
 }
 
 /// Where Claude Code keeps the conversations of this job.

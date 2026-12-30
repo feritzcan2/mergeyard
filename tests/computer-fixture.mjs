@@ -95,7 +95,22 @@ export async function computer(t, api) {
       const text = await model(
         turn,
         [
-          { role: "user", content: message },
+          {
+            role: "user",
+            content: turn.images?.length
+              ? [
+                  { type: "text", text: message },
+                  ...turn.images.map((image) => ({
+                    type: "image",
+                    source: {
+                      type: "base64",
+                      media_type: image.mediaType,
+                      data: image.data,
+                    },
+                  })),
+                ]
+              : message,
+          },
           { role: "user", content: DATA + JSON.stringify(data) },
         ],
         stop,

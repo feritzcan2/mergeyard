@@ -820,6 +820,24 @@ function Workspace({
       </section>
     );
   const { runs, projects, problems } = snapshot;
+  const laneFor = (repo: string) =>
+    requestLane({
+      repo,
+      place: runsOn(snapshot, repo),
+      links: snapshot.links,
+      requests: snapshot.requests,
+      names: snapshot.names,
+      connected: snapshot.slack?.[0]?.state === "Connected",
+      ready: isOnline(
+        snapshot,
+        computerOf(
+          snapshot,
+          projects.find((p) => p.repo === repo),
+        )?.id ?? "",
+      ),
+      open: () => go(0, repo, { slack: true }),
+      settings: () => go(9),
+    });
   // Those whose pull requests an agent can look at.
   const reviewed = projects.filter((p) =>
     filter ? p.repo === filter && !p.source : !p.source,
@@ -1797,6 +1815,9 @@ function Workspace({
                         )?.branch
                       }
                       finder={finderOf(snapshot.helpers, snapshot.agents)?.name}
+                      slackChannels={
+                        laneFor(proposal?.target ?? assistantRepo)?.channels
+                      }
                       picked={(step, trigger) =>
                         pickStep(draft.version, step, trigger)
                       }
@@ -1902,20 +1923,7 @@ function Workspace({
                     // details stay in view.
                     if (!step) setDiscuss(true);
                   }}
-                  lane={requestLane({
-                    repo: workflowProject.repo,
-                    place: runsOn(snapshot, workflowProject.repo),
-                    links: snapshot.links,
-                    requests: snapshot.requests,
-                    names: snapshot.names,
-                    connected: snapshot.slack?.[0]?.state === "Connected",
-                    ready: isOnline(
-                      snapshot,
-                      computerOf(snapshot, workflowProject)?.id ?? "",
-                    ),
-                    open: () => go(0, workflowProject.repo, { slack: true }),
-                    settings: () => go(9),
-                  })}
+                  lane={laneFor(workflowProject.repo)}
                 />
               </div>
             )}

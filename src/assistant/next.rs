@@ -46,6 +46,12 @@ async fn answer(app: App, actor: Access, repo: String, input: Message) -> Result
             .as_ref()
             .err()
             .map(|problem| json!({"message":message,"error":problem.to_string()}));
+        if let Some(failed) = &mut thread.failed
+            && !thread.working_images.is_empty()
+        {
+            failed["images"] = json!(thread.working_images);
+        }
+        thread.working_images.clear();
     }
     result
 }

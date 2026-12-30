@@ -230,7 +230,9 @@ export const kindOf = (
               : pulls
                 ? " · DM or request thread"
                 : " · Request thread")
-        : kinds[step.type];
+        : step.type === "approval" && step.recipient
+          ? kinds.approval + " · " + step.recipient.name
+          : kinds[step.type];
 /** The branch a coding step works on, for each kind of work that reaches it. */
 function branches(
   step: Step,
@@ -431,6 +433,12 @@ export function Workflow({
           "Starts each branch and waits for all of them without using a computer.",
         ];
       case "approval":
+        if (step.recipient)
+          return [
+            "Asks " +
+              step.recipient.name +
+              " in a direct message in Slack. An administrator can also decide here.",
+          ];
         return [
           requests
             ? "Decided by an administrator here, or by the channel’s approvers in the request’s thread."

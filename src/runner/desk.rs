@@ -401,6 +401,13 @@ impl Desk {
     }
     /// Returns the closing message.
     pub(crate) async fn ask(&self, question: Question<'_>) -> Result<String, String> {
+        self.ask_with_images(question, Vec::new()).await
+    }
+    pub(crate) async fn ask_with_images(
+        &self,
+        question: Question<'_>,
+        images: Vec<computers::images::Image>,
+    ) -> Result<String, String> {
         let _busy = crate::update::busy();
         let (db, of) = question.record;
         // First it counts, then it looks. Whoever starts outside work does it
@@ -473,6 +480,7 @@ impl Desk {
             effort: self.runtime.effort,
             system,
             prompt: question.prompt,
+            images,
             session: uuid::Uuid::new_v4().to_string(),
             resume: false,
             seconds: question.seconds,

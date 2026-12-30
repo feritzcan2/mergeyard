@@ -13,12 +13,20 @@ import { Dots } from "./Dots";
 import { failedTest, type Tried } from "./RunsIn";
 import { Markdown } from "./Markdown";
 import {
+  AssistantImages,
+  type AssistantImage,
+  imageLimit,
+  MAX_IMAGES,
+  readImage,
+} from "./AssistantImages";
+import {
   useEffect,
   useId,
   useLayoutEffect,
   useRef,
   useState,
   type ReactNode,
+  type ClipboardEvent,
 } from "react";
 import { createPortal } from "react-dom";
 import "./project-assistant.css";
@@ -71,17 +79,21 @@ export type AssistantResult = {
   thread: string;
   preview?: AssistantPlan;
   /** Without a message, the agent began by itself. */
-  history?: { message: string; reply: string }[];
+  history?: { message: string; reply: string; images?: AssistantImage[] }[];
   /** Short answers to the agent's last question. */
   offers?: string[];
   /** The message that Assistant answers now. */
-  working?: { turn: string; message: string };
+  working?: { turn: string; message: string; images?: AssistantImage[] };
   /** The last message, if it got no answer. */
-  failed?: { message: string; error: string };
+  failed?: { message: string; error: string; images?: AssistantImage[] };
   /** Assistant goes on by itself once what was approved has ended. */
   awaits?: boolean;
 };
-type Line = { from: "you" | "assistant" | "note"; text: string };
+type Line = {
+  from: "you" | "assistant" | "note";
+  text: string;
+  images?: AssistantImage[];
+};
 
 function describe({ change, impact }: ChangeDetail): string {
   if (change.kind === "createProject") return "Create project · " + change.name;
@@ -486,6 +498,16 @@ export function ProjectAssistant({
   const [lines, setLines] = useState<Line[]>([]);
   const [continuations, setContinuations] = useState<Continuation[]>([]);
   const [text, setText] = useState("");
+  const [images, showImages] = useState<AssistantImage[]>([]);
+  const imageDraft = useRef(images);
+  function setImages(next: AssistantImage[]) {
+    imageDraft.current = next;
+    showImages(next);
+  }
+  const [readingImages, setReadingImages] = useState(0);
+  const imageReads = useRef(0);
+  const imageGeneration = useRef(0);
+  const [imageError, setImageError] = useState("");
   const [pending, setPending] = useState(false);
   const [error, setError] = useState("");
   const [plan, setPlan] = useState<AssistantPlan>();
@@ -504,7 +526,7 @@ export function ProjectAssistant({
       // Only a reload forgets it then.
     }
   }, [plan]);
-  const needed = pending || !!text;
+  const needed = pending || !!text || images.length > 0 || readingImages > 0;
   useEffect(() => {
     keep(needed);
   }, [needed, keep]);
@@ -560,6 +582,7 @@ export function ProjectAssistant({
   const [unknown, setUnknown] = useState(false);
   const turn = useRef<string | undefined>(undefined);
   const message = useRef("");
+  const sentImages = useRef<AssistantImage[]>([]);
   const hidden = !open && !docked;
   const atWork = pending || repairs.some((r) => r.repairing);
   useEffect(() => {
@@ -739,8 +762,10 @@ export function ProjectAssistant({
       const history = saved.history ?? [];
       if (history.length && saved.thread !== thread)
         setLines(
-          history.flatMap(({ message, reply }): Line[] => [
-            ...(message ? [{ from: "you", text: message } as const] : []),
+          history.flatMap(({ message, reply, images }): Line[] => [
+            ...(message || images?.length
+              ? [{ from: "you", text: message, images } as const]
+              : []),
             { from: "assistant", text: reply },
           ]),
         );
@@ -768,6 +793,7 @@ export function ProjectAssistant({
       if (saved.working) attach(saved.working);
       else if (saved.failed) {
         message.current = saved.failed.message;
+        sentImages.current = saved.failed.images ?? [];
         returnMessage();
         setError(saved.failed.error);
       }
@@ -787,12 +813,16 @@ export function ProjectAssistant({
     }
   }
   /** Shows an answer in progress that this page did not ask for. */
-  function attach(working: { turn: string; message: string }) {
+  function attach(working: NonNullable<AssistantResult["working"]>) {
     turn.current = working.turn;
     message.current = working.message;
+    sentImages.current = working.images ?? [];
     setSettled(tried?.id);
-    if (working.message)
-      setLines((all) => [...all, { from: "you", text: working.message }]);
+    if (working.message || working.images?.length)
+      setLines((all) => [
+        ...all,
+        { from: "you", text: working.message, images: working.images },
+      ]);
     else setOpening(true);
     setPending(true);
     setFollowing(true);
@@ -810,7 +840,10 @@ export function ProjectAssistant({
       if (saved.thread !== thread || saved.awaits) return;
       const known = lines.filter((line) => line.from === "assistant").at(-1);
       if (!last || known?.text === last.reply) return;
-      setLines((all) => [...all, { from: "you", text: last.message }]);
+      setLines((all) => [
+        ...all,
+        { from: "you", text: last.message, images: last.images },
+      ]);
     }
     setFollowing(false);
     setPending(false);
@@ -818,7 +851,8 @@ export function ProjectAssistant({
     turn.current = undefined;
     setThread(saved.thread);
     if (following && (saved.failed || last?.message !== message.current)) {
-      if (message.current) setLines((all) => all.slice(0, -1));
+      if (message.current || sentImages.current.length)
+        setLines((all) => all.slice(0, -1));
       returnMessage();
       setError(
         saved.failed?.error ?? "The answer did not arrive. Send it again.",
@@ -836,23 +870,83 @@ export function ProjectAssistant({
   // The server does not keep the message of a stopped request.
   function returnMessage() {
     setText((draft) => draft || message.current);
+    // Keep a new draft as well as the images from the interrupted message.
+    const restored = sentImages.current;
+    sentImages.current = [];
+    if (restored.length) setImages([...restored, ...imageDraft.current]);
+  }
+  function pasteImages(event: ClipboardEvent<HTMLTextAreaElement>) {
+    const files = Array.from(event.clipboardData.items)
+      .filter((item) => item.kind === "file" && item.type.startsWith("image/"))
+      .map((item) => item.getAsFile())
+      .filter((file): file is File => !!file);
+    if (!files.length) return;
+    event.preventDefault();
+    const generation = imageGeneration.current;
+    if (files.length + imageDraft.current.length > MAX_IMAGES) {
+      setImageError("Attach at most 4 images per message.");
+      return;
+    }
+    setImageError("");
+    setReadingImages(++imageReads.current);
+    void Promise.all(files.map(readImage))
+      .then((added) => {
+        if (!mounted.current || generation !== imageGeneration.current) return;
+        const next = [...imageDraft.current, ...added];
+        const error = imageLimit(next);
+        if (error) setImageError(error);
+        else setImages(next);
+      })
+      .catch((error: unknown) => {
+        if (mounted.current && generation === imageGeneration.current)
+          setImageError(
+            error instanceof Error
+              ? error.message
+              : "The image could not be read. Copy it again.",
+          );
+      })
+      .finally(() => {
+        if (mounted.current && generation === imageGeneration.current)
+          setReadingImages(--imageReads.current);
+      });
   }
   /** Sends a message, or lets the agent begin without one. */
-  async function send(sending = text.trim(), begin = false) {
-    if (!sending !== begin || restoring || unknown || pending || reviewing)
+  async function send(sending?: string, begin = false) {
+    const attachments =
+      sending === undefined && !begin ? imageDraft.current : [];
+    sending ??= text.trim();
+    if (
+      !(sending || attachments.length) !== begin ||
+      restoring ||
+      unknown ||
+      pending ||
+      reviewing ||
+      imageReads.current
+    )
       return;
+    const limit = imageLimit(attachments);
+    if (limit) {
+      setImageError(limit);
+      return;
+    }
     request.current?.abort();
     const controller = new AbortController();
     request.current = controller;
     message.current = sending;
+    sentImages.current = attachments;
     const about = preparedRun(sending);
     if (sending === text.trim()) setText("");
+    if (attachments.length) setImages([]);
+    setImageError("");
     setError("");
     setPending(true);
     setOpening(begin);
     setSettled(tried?.id);
     if (!begin) {
-      setLines((all) => [...all, { from: "you", text: sending }]);
+      setLines((all) => [
+        ...all,
+        { from: "you", text: sending, images: attachments },
+      ]);
       show();
     }
     turn.current = crypto.randomUUID();
@@ -867,6 +961,7 @@ export function ProjectAssistant({
         headers: { "Content-Type": "application/json" },
         body: JSON.stringify({
           message: sending,
+          images: attachments.length ? attachments : undefined,
           zone: Intl.DateTimeFormat().resolvedOptions().timeZone,
           start: begin || undefined,
           turn: turn.current,
@@ -1022,6 +1117,12 @@ export function ProjectAssistant({
         setThread(undefined);
         setLines([]);
         setText("");
+        imageGeneration.current++;
+        imageReads.current = 0;
+        setReadingImages(0);
+        setImages([]);
+        setImageError("");
+        sentImages.current = [];
       } else if (plan) {
         setLines((all) => [
           ...all,
@@ -1372,7 +1473,10 @@ export function ProjectAssistant({
               <div key={n} className={"paLine pa-" + line.from}>
                 <h3>{line.from === "you" ? "You" : "Assistant"}</h3>
                 {line.from === "you" ? (
-                  <p>{line.text}</p>
+                  <>
+                    {line.text && <p>{line.text}</p>}
+                    <AssistantImages images={line.images} />
+                  </>
                 ) : (
                   <Markdown text={line.text} />
                 )}
@@ -1504,6 +1608,20 @@ export function ProjectAssistant({
               void send();
             }}
           >
+            <AssistantImages
+              images={images}
+              remove={(index) => {
+                setImages(imageDraft.current.filter((_, n) => n !== index));
+                setImageError("");
+                field.current?.focus();
+              }}
+            />
+            {readingImages > 0 && (
+              <p className="paNote" role="status">
+                Reading images…
+              </p>
+            )}
+            {imageError && <p role="alert">{imageError}</p>}
             {focus && (
               <div className="paFocus" role="group" aria-label="Local context">
                 <span className="paAbout">Asking about</span>
@@ -1589,6 +1707,7 @@ export function ProjectAssistant({
                 <textarea
                   ref={field}
                   aria-label="Message"
+                  title="Write a message or paste an image"
                   disabled={restoring}
                   placeholder={
                     offered && !plan && offers.length > 0
@@ -1615,6 +1734,7 @@ export function ProjectAssistant({
                   maxLength={4000}
                   value={text}
                   onChange={(e) => setText(e.target.value)}
+                  onPaste={pasteImages}
                   onKeyDown={(e) => {
                     if (
                       e.key === "Enter" &&
@@ -1641,7 +1761,13 @@ export function ProjectAssistant({
                 ) : (
                   <button
                     className="primary"
-                    disabled={!text.trim() || reviewing || restoring || unknown}
+                    disabled={
+                      (!text.trim() && !images.length) ||
+                      readingImages > 0 ||
+                      reviewing ||
+                      restoring ||
+                      unknown
+                    }
                   >
                     Send
                   </button>

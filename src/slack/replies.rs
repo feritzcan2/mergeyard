@@ -407,6 +407,8 @@ pub(super) fn action(db: &Store, team: &str, payload: &Value) -> Db<()> {
         "mergeyard_Decline" => "Declined",
         "mergeyard_step_yes" => return progress::action(db, team, payload, true),
         "mergeyard_step_no" => return progress::action(db, team, payload, false),
+        "mergeyard_ask_yes" => return questions::action(db, team, payload, true),
+        "mergeyard_ask_no" => return questions::action(db, team, payload, false),
         _ => return Ok(()),
     };
     let marker = field(action, "value");

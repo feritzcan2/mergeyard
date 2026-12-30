@@ -34,7 +34,7 @@ It also works for a project that is connected by its Git address. The change the
 
 ## What appears in Jira
 
-MergeYard comments when work starts, waits for an approval, needs attention or was stopped, when it opens a pull request, and when it ends without one. It does not change the status or other fields. People approve in MergeYard, not in Jira.
+MergeYard comments when work starts, waits for an approval, needs attention or was stopped, when it opens a pull request, and when it ends without one. It does not change the status or other fields. People approve in MergeYard or [in Slack](slack.md#approvals-by-direct-message), not in Jira.
 
 If the account may not comment, **Needs attention** says so. MergeYard tries again for two days.
 

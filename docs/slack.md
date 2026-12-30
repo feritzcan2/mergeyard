@@ -5,6 +5,7 @@ MergeYard can send messages from a workflow, and people can ask for work in a ch
 - [Connect Slack](#connect-slack)
 - [Messages to the author of a pull request](#messages-to-the-author-of-a-pull-request)
 - [Messages to a chosen person or channel](#messages-to-a-chosen-person-or-channel)
+- [Approvals by direct message](#approvals-by-direct-message)
 - [Requests in a channel](#requests-in-a-channel)
 
 ## Connect Slack
@@ -37,6 +38,15 @@ Ask Assistant to send a message to a person by name or to `#channel`. It asks if
 - To change what an agent tells people, or in which language, change the instructions of the agent's step.
 - Invite the bot to a private channel first.
 - If it is uncertain whether a message arrived, use **Look up** before you send it again.
+
+## Approvals by direct message
+
+Ask Assistant to let an approval step ask a person by name, for example: “Ask Ada in Slack before the fix starts”. It works for every kind of work: pull requests, merges, issues, Jira and schedules.
+
+- The person gets the question with **Approve** and **Decline**, and a link to the pull request or issue. The workflow goes on as soon as they press a button.
+- Only that person can answer in Slack. They need no access to MergeYard. An administrator can still answer on the run page, and the first answer counts.
+- If the pull request changed in the meantime, the answer does not count and the question is closed.
+- If Slack cannot deliver the question, the run page says so and the step keeps waiting there.
 
 ## Requests in a channel
 

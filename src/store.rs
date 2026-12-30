@@ -155,6 +155,7 @@ impl Store {
           CREATE TABLE IF NOT EXISTS assistant_chats(thread TEXT PRIMARY KEY,owner TEXT NOT NULL,repo TEXT NOT NULL,session TEXT,updated INTEGER NOT NULL DEFAULT(unixepoch()),UNIQUE(owner,repo));
           CREATE TABLE IF NOT EXISTS assistant_messages(id INTEGER PRIMARY KEY,thread TEXT NOT NULL REFERENCES assistant_chats ON DELETE CASCADE,message TEXT NOT NULL,reply TEXT NOT NULL,shared TEXT,diagnostics INTEGER NOT NULL,created INTEGER NOT NULL DEFAULT(unixepoch()));
           CREATE INDEX IF NOT EXISTS assistant_message_thread ON assistant_messages(thread);
+          CREATE TABLE IF NOT EXISTS assistant_images(message INTEGER NOT NULL REFERENCES assistant_messages ON DELETE CASCADE,position INTEGER NOT NULL,media_type TEXT NOT NULL,data TEXT NOT NULL,PRIMARY KEY(message,position));
           CREATE TABLE IF NOT EXISTS assistant_steps(id INTEGER PRIMARY KEY,turn TEXT NOT NULL,kind TEXT NOT NULL,title TEXT NOT NULL,body TEXT,ok INTEGER,created INTEGER NOT NULL DEFAULT(unixepoch()),finished INTEGER);
           CREATE INDEX IF NOT EXISTS assistant_step_turn ON assistant_steps(turn);
           CREATE TRIGGER IF NOT EXISTS forget_chats AFTER UPDATE OF revoked ON devices WHEN NEW.revoked IS NOT NULL BEGIN
@@ -212,6 +213,7 @@ impl Store {
         crate::agents::supply(&db, &crate::integrations::Integration::connected())?;
         crate::agents::settle(&db)?;
         db.execute_batch(crate::slack::people::TABLES)?;
+        db.execute_batch(crate::slack::questions::TABLES)?;
         db.execute_batch(crate::developers::TABLES)?;
         db.execute_batch(crate::skipped::TABLES)?;
         crate::api::updates::install(&db)?;

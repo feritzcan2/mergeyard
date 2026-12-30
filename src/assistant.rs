@@ -16,6 +16,7 @@ pub(crate) mod project;
 use crate::{
     Access, App,
     changes::{self, Change, Impact, Problem, Project, Result},
+    computers::images::{self, Image},
     connections, integrations, projects,
     workflow::{self, Flow, StepKind},
 };
@@ -44,6 +45,8 @@ const OPENING: &str = include_str!("assistant/opening.txt");
 pub struct Message {
     #[serde(default)]
     message: String,
+    #[serde(default)]
+    images: Vec<Image>,
     /// The agent begins the first conversation of a project, without a message.
     #[serde(default)]
     start: bool,
@@ -100,6 +103,7 @@ pub struct Conversation {
     client_turn: Option<String>,
     /// The message that the agent answers now.
     working: Option<String>,
+    working_images: Vec<Image>,
     /// The last message, if it got no answer, and why.
     failed: Option<Value>,
     /// The agent goes on by itself once what this names has ended.
@@ -116,6 +120,7 @@ impl Conversation {
             latest: String::new(),
             client_turn: None,
             working: None,
+            working_images: Vec::new(),
             failed: None,
             awaits: None,
             history: Default::default(),
@@ -370,6 +375,7 @@ fn current(app: &App, device: String, repo: String, stop: Option<Stop>) -> Resul
         thread.latest.clear();
         thread.client_turn = None;
         thread.working = None;
+        thread.working_images.clear();
     }
     let preview = drafts
         .get(&(device, Some(repo)))
@@ -379,6 +385,9 @@ fn current(app: &App, device: String, repo: String, stop: Option<Stop>) -> Resul
     response["preview"] = json!(preview);
     if let Some(message) = &thread.working {
         response["working"] = json!({"turn":thread.client_turn,"message":message});
+        if !thread.working_images.is_empty() {
+            response["working"]["images"] = json!(thread.working_images);
+        }
     }
     if let Some(failed) = &thread.failed {
         response["failed"] = failed.clone();
@@ -484,6 +493,7 @@ async fn answer(
 ) -> Result<Json<Value>> {
     if input.start
         && (!input.message.is_empty()
+            || !input.images.is_empty()
             || input.focus.is_some()
             || input.run.is_some()
             || input.problem.is_some()
@@ -510,13 +520,14 @@ async fn answer(
         .turn
         .as_ref()
         .is_some_and(|id| uuid::Uuid::parse_str(id).is_err())
-        || (!input.start && input.message.trim().is_empty())
+        || (!input.start && input.message.trim().is_empty() && input.images.is_empty())
         || input.message.chars().count() > 4000
     {
         return Err(Problem::invalid(
             "Choose a project and enter a message of up to 4000 characters.",
         ));
     }
+    images::validate(&input.images).map_err(Problem::invalid)?;
     let mut secrets = connections::secrets();
     sort(&mut secrets);
     if protected(&json!(input.message), &secrets) {
@@ -621,6 +632,7 @@ async fn answer(
         // Whoever opens the page later can stop it as well.
         thread.client_turn = Some(input.turn.clone().unwrap_or_else(|| ticket.into()));
         thread.working = Some(said.clone());
+        thread.working_images.clone_from(&input.images);
         thread.failed = None;
         // A conversational acknowledgement can never authorize a change.
         if confirm {
@@ -724,14 +736,18 @@ async fn answer(
         &thread.thread,
         &chat::Exchange {
             message: &said,
+            images: &input.images,
             reply: &reply,
             shared,
             diagnostics: read_diagnostics,
         },
     )?;
-    thread
-        .history
-        .push(&said, shared.unwrap_or(&reply), read_diagnostics);
+    thread.history.push(
+        &said,
+        shared.unwrap_or(&reply),
+        read_diagnostics,
+        &input.images,
+    );
     thread.expires = Instant::now() + SESSION_DURATION;
     Ok(Json(response))
 }
@@ -921,6 +937,14 @@ pub fn workflow_change(
                     if asked {
                         warn("Can write in the Slack thread of the request.")
                     }
+                }
+            }
+            StepKind::Approval if before.is_none_or(|p| p.recipient != s.recipient) => {
+                if let Some(recipient) = &s.recipient {
+                    warn(&format!(
+                        "Asks {} in Slack, who can approve or decline there without access to MergeYard.",
+                        recipient.name()
+                    ));
                 }
             }
             StepKind::Write

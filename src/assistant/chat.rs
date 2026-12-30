@@ -2,6 +2,7 @@
 //! activity.
 use super::{Conversation, SESSION_DURATION, context};
 use crate::changes::Result;
+use crate::computers::images::Image;
 use rusqlite::{Connection, OptionalExtension, params};
 use serde_json::{Value, json};
 use std::time::Instant;
@@ -18,6 +19,7 @@ fn owner(db: &Connection, device: &str) -> rusqlite::Result<String> {
 
 pub(super) struct Exchange<'a> {
     pub message: &'a str,
+    pub images: &'a [Image],
     pub reply: &'a str,
     /// What a model may see of the reply, if that is less than the operator.
     pub shared: Option<&'a str>,
@@ -51,6 +53,13 @@ pub(super) fn save(
             exchange.diagnostics
         ],
     )?;
+    let message = tx.last_insert_rowid();
+    for (position, image) in exchange.images.iter().enumerate() {
+        tx.execute(
+            "INSERT INTO assistant_images(message,position,media_type,data) VALUES(?,?,?,?)",
+            params![message, position, image.media_type, image.data],
+        )?;
+    }
     tx.execute(
         "DELETE FROM assistant_messages WHERE thread=?1 AND id NOT IN
          (SELECT id FROM assistant_messages WHERE thread=?1 ORDER BY id DESC LIMIT ?2)",
@@ -88,7 +97,7 @@ pub(super) fn load(db: &Connection, device: &str, repo: &str) -> Result<Option<C
     };
     let mut chat = Conversation::new(thread, Instant::now() + SESSION_DURATION);
     let mut rows = db.prepare(
-        "SELECT message,coalesce(shared,reply),diagnostics FROM assistant_messages
+        "SELECT message,coalesce(shared,reply),diagnostics,id FROM assistant_messages
          WHERE thread=? ORDER BY id",
     )?;
     let mut rows = rows.query([&chat.thread])?;
@@ -97,6 +106,7 @@ pub(super) fn load(db: &Connection, device: &str, repo: &str) -> Result<Option<C
             &row.get::<_, String>(0)?,
             &row.get::<_, String>(1)?,
             row.get(2)?,
+            &images(db, row.get(3)?)?,
         );
     }
     Ok(Some(chat))
@@ -105,22 +115,41 @@ pub(super) fn load(db: &Connection, device: &str, repo: &str) -> Result<Option<C
 /// The conversation as its owner saw it. Never sent to a model.
 pub(super) fn shown(db: &Connection, thread: &str, secrets: &[String]) -> Result<Vec<Value>> {
     let mut rows =
-        db.prepare("SELECT message,reply FROM assistant_messages WHERE thread=? ORDER BY id")?;
+        db.prepare("SELECT message,reply,id FROM assistant_messages WHERE thread=? ORDER BY id")?;
     let list = rows
         .query_map([thread], |r| {
-            Ok((r.get::<_, String>(0)?, r.get::<_, String>(1)?))
+            Ok((
+                r.get::<_, String>(0)?,
+                r.get::<_, String>(1)?,
+                images(db, r.get(2)?)?,
+            ))
         })?
         .map(|row| {
             // A credential may have been registered since.
-            row.map(|(message, reply)| {
-                json!({
+            row.map(|(message, reply, images)| {
+                let mut shown = json!({
                     "message": context::mask(&message, secrets),
                     "reply": context::mask(&reply, secrets),
-                })
+                });
+                if !images.is_empty() {
+                    shown["images"] = json!(images);
+                }
+                shown
             })
         })
         .collect::<rusqlite::Result<_>>()?;
     Ok(list)
+}
+
+fn images(db: &Connection, message: i64) -> rusqlite::Result<Vec<Image>> {
+    db.prepare("SELECT media_type,data FROM assistant_images WHERE message=? ORDER BY position")?
+        .query_map([message], |r| {
+            Ok(Image {
+                media_type: r.get(0)?,
+                data: r.get(1)?,
+            })
+        })?
+        .collect()
 }
 
 pub(super) fn remove(db: &Connection, device: &str, thread: &str) -> Result<()> {

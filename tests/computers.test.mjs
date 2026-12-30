@@ -19,6 +19,7 @@ import {
   writeFileSync,
 } from "node:fs";
 import { tmpdir } from "node:os";
+import { image } from "./image-fixture.mjs";
 
 const installed = (process.env.PATH ?? "")
   .split(delimiter)
@@ -30,7 +31,7 @@ const bash = (command) =>
 
 // Real programs: the server, `mergeyard connect` and the installed Claude
 // Code. Only the model and GitHub are servers of this test.
-async function setup(t, { plans = {}, fork = false, installer } = {}) {
+async function setup(t, { plans = {}, fork = false, installer, answer } = {}) {
   const dir = mkdtempSync(join(tmpdir(), "mergeyard-computer-"));
   // A program that still runs would go on writing there.
   const running = [];
@@ -68,6 +69,14 @@ async function setup(t, { plans = {}, fork = false, installer } = {}) {
       const body = JSON.parse(raw);
       const all = JSON.stringify(body.messages);
       const n = Number(all.match(/\\"number\\":(\d+)/)?.[1]);
+      if (!n && answer && body.tools?.some((tool) => tool.name === "Bash")) {
+        try {
+          return sse(res, [text(answer(body))], "end_turn");
+        } catch (error) {
+          failures.push(error.message);
+          return res.writeHead(400).end("{}");
+        }
+      }
       // Side requests, for example a title, are not part of the work.
       if (!body.tools?.some((x) => x.name === "Bash") || !n)
         return sse(res, [text("ok")], "end_turn");
@@ -354,6 +363,45 @@ test(
     await api.wait("cleanup", () => api.folders().length === 0);
     const kept = join(api.home, ".claude/projects");
     assert.deepEqual(existsSync(kept) ? readdirSync(kept) : [], []);
+  },
+);
+
+test(
+  "Assistant sends pasted images through the installed Claude Code",
+  {
+    timeout: 120000,
+    skip: !installed && "Claude Code is not installed",
+  },
+  async (t) => {
+    let seen = false;
+    const api = await setup(t, {
+      answer(body) {
+        const content = body.messages.flatMap((message) => message.content);
+        const attached = content.find((part) => part.type === "image");
+        assert.equal(attached?.source.media_type, image.mediaType);
+        assert.equal(attached?.source.data, image.data);
+        assert(
+          content.some(
+            (part) =>
+              part.type === "text" && part.text.includes("Describe this image"),
+          ),
+        );
+        seen = true;
+        return "The image arrived.";
+      },
+    });
+    api.connect(api.origin, await api.invite(), "org/repo");
+    await api.wait("check", (_, s) => /git version/.test(s.computers[0]?.info));
+    const reply = await api.json(
+      "projects/org/repo/assistant",
+      {
+        message: "Describe this image",
+        images: [image],
+      },
+      200,
+    );
+    assert.equal(seen, true);
+    assert.match(reply.reply, /The image arrived/);
   },
 );
 

@@ -24,6 +24,9 @@ impl Recipient {
             && self.name.chars().count() <= 100
             && !self.name.chars().any(char::is_control)
     }
+    pub(crate) fn person(&self) -> bool {
+        valid_id(&self.id, "UW")
+    }
 }
 
 /// Check a destination in this workspace. Joining is allowed only for a public
@@ -227,6 +230,34 @@ pub async fn link(State(app): State<App>, Json(data): Json<Contact>) -> StatusCo
     }
 }
 
+/// What started the work, unless people asked for it in Slack.
+pub(super) fn started_by(source: &Value) -> Option<String> {
+    match field(source, "kind") {
+        "schedule" => Some(format!("Schedule {}", field(source, "time"))),
+        "branch" => Some(format!("New commits on {}", field(source, "branch"))),
+        "issue" => Some(format!("Issue #{}", source["number"])),
+        "jira" => Some(field(source, "key").to_owned()),
+        _ => None,
+    }
+}
+/// The direct messages between the bot and a member.
+pub(super) async fn conversation(client: &Client, token: &str, member: &str) -> Option<String> {
+    let opened = read(
+        client
+            .post(format!(
+                "{}/api/conversations.open",
+                endpoint("https://slack.com")
+            ))
+            .bearer_auth(token)
+            .json(&json!({"users":member})),
+        ACCOUNT,
+    )
+    .await
+    .ok()?;
+    let channel = field(&opened["channel"], "id");
+    (opened["ok"] == true && valid_id(channel, "D")).then(|| channel.to_owned())
+}
+
 pub async fn deliver(
     client: &Client,
     db: &Store,
@@ -235,39 +266,14 @@ pub async fn deliver(
     text: &str,
     recipient: Option<&Recipient>,
 ) -> Result<(String, bool), Issue> {
-    let message = match job.request() {
-        Some(_) if pr["request"]["kind"] == "schedule" => format!(
-            "{} · Schedule {}\n{}",
-            job.repo,
-            field(&pr["request"], "time"),
-            text.trim()
-        ),
-        Some(_) if pr["request"]["kind"] == "branch" => format!(
-            "{} · New commits on {}\n{}",
-            job.repo,
-            field(&pr["request"], "branch"),
-            text.trim()
-        ),
-        Some(_) if pr["request"]["kind"] == "issue" => format!(
-            "{} · Issue #{}\n{}",
-            job.repo,
-            pr["request"]["number"],
-            text.trim()
-        ),
-        Some(_) if pr["request"]["kind"] == "jira" => format!(
-            "{} · {}\n{}",
-            job.repo,
-            field(&pr["request"], "key"),
-            text.trim()
-        ),
-        Some(_) if recipient.is_some() => format!(
-            "{} · Slack request #{}\n{}",
-            job.repo,
-            -job.number,
-            text.trim()
-        ),
-        Some(_) => text.trim().to_owned(),
-        None => format!("{} · PR #{}\n{}", job.repo, job.number, text.trim()),
+    let text = text.trim();
+    let message = match job.request().map(|id| (id, started_by(&pr["request"]))) {
+        Some((_, Some(start))) => format!("{} · {start}\n{text}", job.repo),
+        Some((id, None)) if recipient.is_some() => {
+            format!("{} · Slack request #{id}\n{text}", job.repo)
+        }
+        Some(_) => text.to_owned(),
+        None => format!("{} · PR #{}\n{text}", job.repo, job.number),
     };
     let allowed=db.0.lock().unwrap().query_row("SELECT EXISTS(SELECT 1 FROM automatic JOIN runs ON run=id JOIN policies USING(repo) WHERE run=? AND enabled AND automatic.version=policies.version)",[job.id],|r|r.get::<_,bool>(0)).map_err(|_|STORAGE)?;
     if !allowed {
@@ -364,22 +370,7 @@ pub async fn deliver(
     let channel = if valid_id(&member, "CG") {
         member.clone()
     } else {
-        let opened = read(
-            client
-                .post(format!(
-                    "{}/api/conversations.open",
-                    endpoint("https://slack.com")
-                ))
-                .bearer_auth(&token)
-                .json(&json!({"users":member})),
-            ACCOUNT,
-        )
-        .await?;
-        let channel = field(&opened["channel"], "id");
-        if opened["ok"] != true || !valid_id(channel, "D") {
-            return Err(ACCOUNT);
-        }
-        channel.to_owned()
+        conversation(client, &token, &member).await.ok_or(ACCOUNT)?
     };
     if job.request().is_none() {
         let now = crate::github::Pull::new(client, &job.repo, job.number)
@@ -552,7 +543,7 @@ pub fn uncertain(tx: &rusqlite::Connection, id: Option<i64>) -> Db<()> {
     Ok(())
 }
 
-async fn find(
+pub(super) async fn find(
     client: &Client,
     token: &str,
     channel: &str,

@@ -13,6 +13,7 @@ mod github_cli;
 #[cfg_attr(unix, path = "computers/group/unix.rs")]
 #[cfg_attr(windows, path = "computers/group/windows.rs")]
 mod group;
+pub mod images;
 // Only the Linux program in a container runs jobs this way.
 #[cfg_attr(not(unix), allow(dead_code))]
 mod inside;
@@ -97,6 +98,8 @@ pub struct Turn {
     pub effort: Option<Effort>,
     pub system: String,
     pub prompt: String,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub images: Vec<images::Image>,
     pub session: String,
     pub resume: bool,
     pub seconds: u64,
