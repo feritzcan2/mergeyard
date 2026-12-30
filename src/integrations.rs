@@ -12,6 +12,7 @@ use crate::{
     review::{Issue, STORAGE},
     slack::{self, brief},
     store::{Job, Store},
+    tasks::{self, Role},
     workflow::{
         Flow, Step, StepKind, progress,
         triggers::{self, Trigger},
@@ -103,6 +104,15 @@ impl Integration {
         match self {
             Self::Slack => slack::progress::publish(tx, job),
             Self::Jira => Ok(()),
+        }
+    }
+    /// The part of a task that belongs to it, for the page of the task. Who
+    /// only watches does not see where people talk.
+    fn section(self, db: &Connection, task: i64, admin: bool) -> rusqlite::Result<Vec<Value>> {
+        match self {
+            Self::Slack if admin => slack::threads::section(db, task),
+            Self::Slack => Ok(Vec::new()),
+            Self::Jira => jira::watch::section(db, task),
         }
     }
     /// The one that a step cannot work without. A message without a recipient
@@ -198,7 +208,7 @@ fn check_step(step: &Step, before: Option<&Step>) -> Result<()> {
 #[derive(Clone, Debug, Deserialize, Serialize, PartialEq)]
 #[serde(tag = "integration", rename_all = "lowercase")]
 pub enum Recipient {
-    Slack(slack::notify::Recipient),
+    Slack(slack::notify::To),
 }
 impl Recipient {
     pub(crate) fn integration(&self) -> Integration {
@@ -208,7 +218,7 @@ impl Recipient {
     }
     pub(crate) fn name(&self) -> &str {
         match self {
-            Self::Slack(r) => &r.name,
+            Self::Slack(r) => r.name(),
         }
     }
     pub(crate) fn valid(&self) -> bool {
@@ -222,10 +232,38 @@ impl Recipient {
             Self::Slack(r) => r.person(),
         }
     }
+    /// The names stand for whoever has the role in the task when the step runs.
+    fn role(name: &str) -> Option<Role> {
+        [Role::Owner, Role::Developer]
+            .into_iter()
+            .find(|role| role.word().eq_ignore_ascii_case(name.trim()))
+    }
     /// Finds the one with this name, or returns a question.
     pub(crate) async fn find(name: &str) -> Result<std::result::Result<Self, String>> {
-        Ok(slack::edit::message_recipient(name).await?.map(Self::Slack))
+        if let Some(role) = Self::role(name) {
+            return Ok(Ok(Self::Slack(slack::notify::To::Role { role })));
+        }
+        Ok(slack::edit::message_recipient(name)
+            .await?
+            .map(|to| Self::Slack(slack::notify::To::Place(to))))
     }
+}
+
+/// What each service keeps about a task, in the order of the page.
+pub(crate) fn sections(db: &Connection, task: i64, admin: bool) -> rusqlite::Result<Vec<Value>> {
+    let mut all = vec![("GitHub", tasks::github(db, task)?)];
+    for i in Integration::ALL {
+        all.push((i.name(), i.section(db, task, admin)?));
+    }
+    all.retain(|(_, facts)| !facts.is_empty());
+    Ok(all
+        .into_iter()
+        .map(|(name, facts)| json!({"name":name,"facts":facts}))
+        .collect())
+}
+/// A role of a task or an account behind it changed.
+pub(crate) fn people_changed(tx: &Transaction<'_>) -> rusqlite::Result<()> {
+    slack::questions::renew(tx)
 }
 
 /// Sends the message of a step.
@@ -248,7 +286,7 @@ pub(crate) async fn deliver(
 /// Asks the recipient of an approval step, which waits for the answer.
 pub(crate) fn ask(tx: &Transaction<'_>, run: i64, step: &Step) -> rusqlite::Result<()> {
     match &step.recipient {
-        Some(Recipient::Slack(to)) => slack::questions::add(tx, run, to, &step.instructions),
+        Some(Recipient::Slack(to)) => slack::questions::ask(tx, run, to, &step.instructions),
         None => Ok(()),
     }
 }

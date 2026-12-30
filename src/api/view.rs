@@ -18,7 +18,14 @@ fn rows(db: &Connection, sql: &str, args: impl rusqlite::Params) -> Result<Value
                     rusqlite::types::ValueRef::Text(s)
                         if matches!(
                             name.as_str(),
-                            "data" | "labels" | "source" | "ask" | "owner" | "developer" | "pulls"
+                            "data"
+                                | "labels"
+                                | "source"
+                                | "ask"
+                                | "owner"
+                                | "developer"
+                                | "pulls"
+                                | "wants"
                         ) =>
                     {
                         serde_json::from_slice(s).unwrap_or(Value::Null)
@@ -521,6 +528,7 @@ const RUNS: &str = "SELECT id,repo,number,title,sha,state,result,created,updated
     (SELECT type FROM step_info WHERE run_id=id) AS stepType,
     (SELECT push FROM step_info WHERE run_id=id) AS push,
     (SELECT labels FROM step_info WHERE run_id=id) AS labels,
+    (SELECT reply FROM step_info WHERE run_id=id) AS wants,
     (SELECT revision FROM run_scope WHERE run=id) AS scope,
     (SELECT workflow FROM bindings WHERE run=id) AS version,
     coalesce((SELECT parent FROM bindings WHERE run=id),

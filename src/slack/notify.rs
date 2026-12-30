@@ -4,6 +4,7 @@ use crate::{
     integrations::Integration,
     review::{GITHUB, Issue, STORAGE, read},
     store::Job,
+    tasks::Role,
     workflow::progress,
 };
 use reqwest::Client;
@@ -26,6 +27,35 @@ impl Recipient {
     }
     pub(crate) fn person(&self) -> bool {
         valid_id(&self.id, "UW")
+    }
+}
+
+/// Where a step writes: always to the same place, or to whoever has a role in
+/// the task when the step runs.
+#[derive(Clone, Debug, Deserialize, serde::Serialize, PartialEq)]
+#[serde(untagged)]
+pub enum To {
+    Place(Recipient),
+    Role { role: Role },
+}
+impl To {
+    pub(crate) fn name(&self) -> &str {
+        match self {
+            Self::Place(to) => &to.name,
+            Self::Role { role } => role.name(),
+        }
+    }
+    pub(crate) fn valid(&self) -> bool {
+        match self {
+            Self::Place(to) => to.valid(),
+            Self::Role { .. } => true,
+        }
+    }
+    pub(crate) fn person(&self) -> bool {
+        match self {
+            Self::Place(to) => to.person(),
+            Self::Role { .. } => true,
+        }
     }
 }
 
@@ -264,7 +294,7 @@ pub async fn deliver(
     job: &Job,
     pr: &Value,
     text: &str,
-    recipient: Option<&Recipient>,
+    recipient: Option<&To>,
 ) -> Result<(String, bool), Issue> {
     let text = text.trim();
     let message = match job.request().map(|id| (id, started_by(&pr["request"]))) {
@@ -280,7 +310,7 @@ pub async fn deliver(
         return Ok((
             format!(
                 "Preview only. No Slack message sent{}.\n{message}",
-                recipient.map_or(String::new(), |r| format!(" to {}", r.name))
+                recipient.map_or(String::new(), |r| format!(" to {}", r.name()))
             ),
             true,
         ));
@@ -303,7 +333,42 @@ pub async fn deliver(
     {
         return in_thread(db, job, request, message, trial).map_err(|_| STORAGE);
     }
-    let (contact, team, member, proof) = if let Some(recipient) = recipient {
+    // Nobody knows whether an earlier attempt arrived. Until that is settled,
+    // the message stays with the person it went to.
+    let prior = prior(db, job.id).map_err(|_| STORAGE)?;
+    let mut author = field(&pr["user"], "login").to_owned();
+    let (contact, team, member, proof) = if let Some(To::Role { role }) = recipient {
+        let reach = people::reach(&db.0.lock().unwrap(), job.id, *role).map_err(|_| STORAGE)?;
+        let name = match &reach {
+            people::Reach::Member(to) => to.name.clone(),
+            people::Reach::Unlinked { login, .. } => login.clone(),
+            people::Reach::Nobody(why) => why.clone(),
+        };
+        if trial {
+            return Ok((
+                format!(
+                    "Slack message to the {} of the task ({name}). No message sent.\n{message}",
+                    role.word()
+                ),
+                true,
+            ));
+        }
+        if let Some(prior) = &prior {
+            (None, prior.team.clone(), prior.member.clone(), None)
+        } else {
+            match reach {
+                people::Reach::Member(to) => {
+                    author = to.name;
+                    (to.contact, to.team, to.member, to.proof)
+                }
+                people::Reach::Unlinked { account, login } => {
+                    let user = json!({"id":account,"login":login,"type":"User"});
+                    return people::missing(db, job, &user, account);
+                }
+                people::Reach::Nobody(why) => return people::nobody(db, job, &why),
+            }
+        }
+    } else if let Some(To::Place(recipient)) = recipient {
         if !recipient.valid() {
             return Err(ACCOUNT);
         }
@@ -388,30 +453,35 @@ pub async fn deliver(
             return Err(("stale", "The PR changed before Slack delivery."));
         }
     }
-    let prior =
-        db.0.lock()
-            .unwrap()
-            .query_row(
-                "SELECT marker,team,member,channel,bot FROM notices WHERE run=?",
-                [job.id],
-                |r| {
-                    Ok((
-                        r.get::<_, String>(0)?,
-                        r.get::<_, String>(1)?,
-                        r.get::<_, String>(2)?,
-                        r.get::<_, String>(3)?,
-                        r.get::<_, String>(4)?,
-                    ))
-                },
-            )
-            .optional()
-            .map_err(|_| STORAGE)?;
-    let marker = match prior {
-        Some((m, t, u, c, b)) if t == team && u == member && c == channel && b == bot => m,
+    let marker = match &prior {
+        Some(p) if p.team == team && p.member == member && p.channel == channel && p.bot == bot => {
+            p.marker.clone()
+        }
         Some(_) => return Err(ACCOUNT),
         None => uuid::Uuid::new_v4().to_string(),
     };
-    let payload = json!({"channel":channel,"text":message.lines().next().unwrap_or("MergeYard"),"unfurl_links":false,"unfurl_media":false,"blocks":[marked(&marker, &message)]});
+    let task = threads::task_of(&db.0.lock().unwrap(), job.id).map_err(|_| STORAGE)?;
+    let turn = threads::open(db, client, &token, task, &team, &channel)
+        .await
+        .map_err(|_| {
+            (
+                "slack",
+                "Slack did not show where the thread of this task begins. Nothing was sent. Retry this step.",
+            )
+        })?;
+    let reader = name.as_deref().unwrap_or(&member);
+    let letter = threads::Letter {
+        task,
+        team: &team,
+        channel: &channel,
+        name: reader,
+        marker: &marker,
+        sender: &bot,
+    };
+    let mut blocks = layout::message(&marker, &message);
+    if turn.thread.is_some() && valid_id(&member, "UW") {
+        layout::mention(&mut blocks, &member);
+    }
     if setting("MERGEYARD_SLACK_BOT_TOKEN").as_ref() != Some(&token) {
         return Err(ACCOUNT);
     }
@@ -420,68 +490,81 @@ pub async fn deliver(
         let tx = conn.transaction().map_err(|_| STORAGE)?;
         if tx.execute("UPDATE runs SET state='Sending',result='Sending Slack notification' WHERE id=?1 AND state='Reviewing' AND EXISTS(SELECT 1 FROM automatic a JOIN policies p ON p.repo=runs.repo WHERE a.run=?1 AND p.enabled AND p.version=a.version) AND (?2 IS NULL OR EXISTS(SELECT 1 FROM contacts WHERE id=?2))",params![job.id,contact]).map_err(|_|STORAGE)?!=1{return Err(LINK)}
         tx.execute(
-            "INSERT INTO notices(run,team,member,marker,channel,bot) VALUES(?,?,?,?,?,?) ON CONFLICT(run) DO UPDATE SET missing=0",
-            params![job.id, team, member, marker,channel,bot],
+            "INSERT INTO notices(run,team,member,marker,channel,bot,thread) VALUES(?,?,?,?,?,?,?) ON CONFLICT(run) DO UPDATE SET missing=0,thread=excluded.thread",
+            params![job.id, team, member, marker, channel, bot, turn.thread],
+        )
+        .map_err(|_| STORAGE)?;
+        letter.begin(&tx, &turn).map_err(|_| STORAGE)?;
+        tx.commit().map_err(|_| STORAGE)?;
+    }
+    let sent = threads::post(
+        client,
+        &token,
+        &channel,
+        turn.thread.as_deref(),
+        blocks,
+        &message,
+    )
+    .await;
+    sent.settle(&db.0.lock().unwrap(), &letter, &turn)
+        .map_err(|_| STORAGE)?;
+    drop(turn);
+    if let threads::Sent::Refused(reason) = &sent {
+        let detail = format!("Slack rejected this message ({reason}). Check the bot and retry.");
+        let mut conn = db.0.lock().unwrap();
+        let tx = conn.transaction().map_err(|_| STORAGE)?;
+        tx.execute(
+            "UPDATE runs SET state='Blocked',result=? WHERE id=? AND state='Sending'",
+            params![detail, job.id],
+        )
+        .map_err(|_| STORAGE)?;
+        // Nothing arrived, so a retry starts over, maybe with somebody else.
+        tx.execute("DELETE FROM notices WHERE run=?", [job.id])
+            .map_err(|_| STORAGE)?;
+        tx.execute(
+            "INSERT INTO problems(repo,code,detail,run) VALUES(?,'recipient-rejected-'||?2,?3,?2)",
+            params![job.repo, job.id, detail],
         )
         .map_err(|_| STORAGE)?;
         tx.commit().map_err(|_| STORAGE)?;
+        return Ok((detail, false));
     }
-    let response = read(
-        client
-            .post(format!(
-                "{}/api/chat.postMessage",
-                endpoint("https://slack.com")
-            ))
-            .bearer_auth(token)
-            .json(&payload),
-        ACCOUNT,
-    )
-    .await;
-    if let Ok(v) = &response
-        && v["ok"] == false
-    {
-        let reason = field(v, "error");
-        if matches!(
-            reason,
-            "missing_scope"
-                | "not_authed"
-                | "channel_not_found"
-                | "invalid_auth"
-                | "account_inactive"
-                | "not_in_channel"
-                | "restricted_action"
-                | "invalid_blocks"
-                | "ratelimited"
-                | "token_revoked"
-        ) {
-            let detail =
-                format!("Slack rejected this message ({reason}). Check the bot and retry.");
-            let mut conn = db.0.lock().unwrap();
-            let tx = conn.transaction().map_err(|_| STORAGE)?;
-            tx.execute(
-                "UPDATE runs SET state='Blocked',result=? WHERE id=? AND state='Sending'",
-                params![detail, job.id],
-            )
-            .map_err(|_| STORAGE)?;
-            tx.execute("INSERT INTO problems(repo,code,detail,run) VALUES(?,'recipient-rejected-'||?2,?3,?2)",params![job.repo,job.id,detail]).map_err(|_|STORAGE)?;
-            tx.commit().map_err(|_| STORAGE)?;
-            return Ok((detail, false));
-        }
-    }
-    let result = response
-        .ok()
-        .filter(|v| v["ok"] == true && v["channel"] == channel && timestamp(field(v, "ts")));
-    let mut report = format!("Sent to {} in Slack.", name.as_deref().unwrap_or(&member));
+    let mut report = format!("Sent to {reader} in Slack.");
     if let Some(proof) = proof {
-        let author = field(&pr["user"], "login");
         report += &format!(
             " The agent found this account for {author}. {}",
             people::because(&proof)
         );
     }
     report += &format!("\n\n{message}");
-    finish(db, job, result.as_ref(), &report).map_err(|_| STORAGE)?;
+    finish(db, job, &sent, &report).map_err(|_| STORAGE)?;
     Ok(("Slack delivery recorded".into(), true))
+}
+struct Prior {
+    marker: String,
+    team: String,
+    member: String,
+    channel: String,
+    bot: String,
+}
+/// The attempt that nobody could confirm.
+fn prior(db: &Store, run: i64) -> Db<Option<Prior>> {
+    db.0.lock()
+        .unwrap()
+        .query_row(
+            "SELECT marker,team,member,channel,bot FROM notices WHERE run=?",
+            [run],
+            |r| {
+                Ok(Prior {
+                    marker: r.get(0)?,
+                    team: r.get(1)?,
+                    member: r.get(2)?,
+                    channel: r.get(3)?,
+                    bot: r.get(4)?,
+                })
+            },
+        )
+        .optional()
 }
 /// The people of a Slack request read its thread, so the message goes there.
 /// Another worker sends it.
@@ -514,15 +597,12 @@ fn in_thread(
         true,
     ))
 }
-fn finish(db: &Store, job: &Job, result: Option<&Value>, report: &str) -> Db<()> {
+fn finish(db: &Store, job: &Job, result: &threads::Sent, report: &str) -> Db<()> {
     let id = job.id;
     let mut conn = db.0.lock().unwrap();
     let tx = conn.transaction()?;
-    if let Some(v) = result {
-        tx.execute(
-            "UPDATE notices SET channel=?,ts=? WHERE run=?",
-            params![field(v, "channel"), field(v, "ts"), id],
-        )?;
+    if let threads::Sent::Yes(ts) = result {
+        tx.execute("UPDATE notices SET ts=? WHERE run=?", params![ts, id])?;
         if tx.execute("UPDATE runs SET state='Done',result=?,updated=unixepoch() WHERE id=? AND state='Sending'",params![report,id])? == 1 {
             sent(&tx, job)?;
         }
@@ -579,7 +659,7 @@ pub(super) async fn find(
     Err(())
 }
 pub async fn lookup(db: &Store, id: i64, resend: bool) -> StatusCode {
-    let Ok((team,member,channel,bot,marker,missing))=db.0.lock().unwrap().query_row("SELECT team,member,channel,bot,marker,missing FROM notices JOIN runs ON run=id WHERE run=? AND state='Uncertain'",[id],|r|Ok((r.get::<_,String>(0)?,r.get::<_,String>(1)?,r.get::<_,String>(2)?,r.get::<_,String>(3)?,r.get::<_,String>(4)?,r.get::<_,bool>(5)?))) else{return StatusCode::CONFLICT};
+    let Ok((team,member,channel,bot,marker,missing,thread))=db.0.lock().unwrap().query_row("SELECT team,member,channel,bot,marker,missing,thread FROM notices JOIN runs ON run=id WHERE run=? AND state='Uncertain'",[id],|r|Ok((r.get::<_,String>(0)?,r.get::<_,String>(1)?,r.get::<_,String>(2)?,r.get::<_,String>(3)?,r.get::<_,String>(4)?,r.get::<_,bool>(5)?,r.get::<_,Option<String>>(6)?))) else{return StatusCode::CONFLICT};
     if resend && !missing {
         return StatusCode::CONFLICT;
     }
@@ -601,7 +681,7 @@ pub async fn lookup(db: &Store, id: i64, resend: bool) -> StatusCode {
     }
     let Ok(Ok(found)) = tokio::time::timeout(
         Duration::from_secs(30),
-        find(&client, &token, &channel, &bot, &marker),
+        threads::locate(&client, &token, &channel, thread.as_deref(), &bot, &marker),
     )
     .await
     else {
@@ -613,6 +693,7 @@ pub async fn lookup(db: &Store, id: i64, resend: bool) -> StatusCode {
         if !tx.query_row("SELECT EXISTS(SELECT 1 FROM runs JOIN notices ON run=id WHERE id=? AND state='Uncertain' AND marker=? AND missing=?)",params![id,marker,missing],|r|r.get::<_,bool>(0))?{return Ok(false)}
         let decision = if let Some(ts) = found {
             tx.execute("UPDATE notices SET ts=? WHERE run=?", params![ts, id])?;
+            threads::arrive(&tx, &marker, &ts)?;
             tx.execute("UPDATE runs SET state='Done',result='Found the original Slack notification.' WHERE id=?",[id])?;
             let job = tx.query_row("SELECT number,repo FROM runs WHERE id=?", [id], |r| {
                 Ok(Job {

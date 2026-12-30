@@ -43,7 +43,7 @@ test("P03 — mapped DM, a trial that sends nothing, account reuse and lost ackn
       assert.equal(JSON.parse(body).users, "U7");
       return send({ ok: true, channel: { id: "D1" } });
     }
-    if (req.url.startsWith("/api/conversations.history?")) {
+    if (/^\/api\/conversations\.(history|replies)\?/.test(req.url)) {
       if (!req.url.includes("cursor=next"))
         return send({
           ok: true,
@@ -59,6 +59,7 @@ test("P03 — mapped DM, a trial that sends nothing, account reuse and lost ackn
                 user: "UBOT",
                 ts: "1700000000.001",
                 blocks: posts.at(-1).blocks,
+                thread_ts: posts.at(-1).thread_ts,
               },
             ]
           : [],
@@ -563,7 +564,10 @@ test("A message goes on to its next step, sent or skipped, also inside a paralle
     sum: "Done",
   });
   assert.deepEqual(
-    posts.map((p) => p.blocks[0].elements[0].elements[0].text).sort(),
+    posts
+      .map((p) => p.blocks[0].elements[0].elements.map((e) => e.text).join(""))
+      .map((text) => text.trim())
+      .sort(),
     ["org/repo · PR #1\nReview started.", "org/repo · PR #1\nSecond look."],
   );
   // The review inside the branch is posted on GitHub by its own agent.

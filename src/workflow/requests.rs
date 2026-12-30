@@ -929,7 +929,12 @@ pub(crate) fn decide(
     run: i64,
     member: &str,
     yes: bool,
+    text: Option<&str>,
 ) -> rusqlite::Result<bool> {
+    let step = Store::step_in(tx, run)?;
+    let Ok(text) = super::words(step.as_ref(), yes, text) else {
+        return Ok(false);
+    };
     if tx.execute(
         "UPDATE runs SET state='Done',updated=unixepoch() WHERE id=? AND number<0 AND state='Awaiting approval'
            AND -number IN (SELECT id FROM requests WHERE source='slack')
@@ -940,10 +945,6 @@ pub(crate) fn decide(
     {
         return Ok(false);
     }
-    tx.execute(
-        "INSERT INTO approvals(run,device,sha,answer) SELECT id,?,sha,? FROM runs WHERE id=?",
-        params![format!("slack:{member}"), yes, run],
-    )?;
     let job = tx.query_row("SELECT repo,number FROM runs WHERE id=?", [run], |r| {
         Ok(Job {
             id: run,
@@ -951,7 +952,7 @@ pub(crate) fn decide(
             number: r.get(1)?,
         })
     })?;
-    super::advance(tx, &job, yes)?;
+    super::conclude(tx, &job, &format!("slack:{member}"), yes, text.as_deref())?;
     Ok(true)
 }
 

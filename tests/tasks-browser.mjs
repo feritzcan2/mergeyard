@@ -7,7 +7,16 @@ import { assistantServer } from "./assistant-fixture.mjs";
 
 const graph = {
   entry: "fix",
-  steps: [{ id: "fix", type: "command", name: "Implement", instructions: "x" }],
+  steps: [
+    { id: "fix", type: "command", name: "Implement", instructions: "x" },
+    {
+      id: "ask",
+      type: "approval",
+      name: "Ask",
+      instructions: "Which region?",
+      reply: { type: "choice", choices: ["EU", "US"] },
+    },
+  ],
 };
 const issue = JSON.stringify({
   kind: "issue",
@@ -42,6 +51,10 @@ test("Tasks — the list, a task with its pull request and merge, and who takes 
     ${run(502, 1, 77, "Add the export", "Done")}
     ${run(503, 2, 80, "Fix the login", "Blocked")}
     INSERT INTO merged VALUES(502,'main');
+    INSERT INTO slack_threads VALUES(1,'T1','D9','Ada Lovelace','m1','UBOT','5.0');
+    INSERT INTO runs(id,repo,number,request,sha,state,title,task,result) VALUES(504,'org/one',-3,'r504','${"a".repeat(40)}','Awaiting approval','Export as CSV',NULL,'Which region?');
+    INSERT INTO bindings(run,workflow,step) VALUES(504,1,'ask');
+    INSERT INTO automatic VALUES(504,'main',1,1);
     COMMIT;`);
   const browser = await chromium.launch();
   t.after(() => browser.close());
@@ -92,6 +105,23 @@ test("Tasks — the list, a task with its pull request and merge, and who takes 
     "Run #501 · aaaaaaaa",
   ]);
   await work.getByText(/PR #77 merged into main/).waitFor();
+  // Each service has a section of its own.
+  assert.deepEqual(
+    await page
+      .locator(".runFacts")
+      .evaluateAll((all) =>
+        all
+          .slice(1)
+          .map((s) => [
+            s.querySelector("h3").textContent,
+            [...s.querySelectorAll("dd")].map((d) => d.textContent),
+          ]),
+      ),
+    [
+      ["GitHub", ["#12", "#77"]],
+      ["Slack", ["Ada Lovelace"]],
+    ],
+  );
   const developer = page.getByLabel("Developer", { exact: true });
   assert.deepEqual(await developer.locator("option").allInnerTexts(), [
     "Nobody",
@@ -133,6 +163,15 @@ test("Tasks — the list, a task with its pull request and merge, and who takes 
   await rows.first().waitFor();
   assert(await fits(".taskList"));
   await page.screenshot({ path: "target/tasks-390.png" });
+  await page.setViewportSize({ width: 1280, height: 800 });
+  await page.goto(origin + "/#/runs/local/504");
+  const answer = page.getByRole("region", { name: "Approval" });
+  const send = answer.getByRole("button", { name: "Send answer" });
+  assert(await send.isDisabled());
+  assert.equal(await answer.getByText("Always approve").count(), 0);
+  await answer.getByLabel("US", { exact: true }).check();
+  assert(await send.isEnabled());
+  await page.screenshot({ path: "target/answer.png" });
   await page.goto(origin + "/#/tasks/99");
   await page.getByText("This task does not exist any more.").waitFor();
 });

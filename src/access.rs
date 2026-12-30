@@ -217,7 +217,14 @@ pub fn filter(user: &Access, snapshot: &mut Value) {
         snapshot.as_object_mut().unwrap().retain(|key, _| {
             matches!(
                 key.as_str(),
-                "cursor" | "reset" | "runIds" | "projects" | "runs" | "problems" | "tasks"
+                "cursor"
+                    | "reset"
+                    | "runIds"
+                    | "projects"
+                    | "runs"
+                    | "problems"
+                    | "tasks"
+                    | "sections"
             )
         });
         for field in ["projects", "runs", "problems", "tasks"] {

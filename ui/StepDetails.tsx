@@ -7,6 +7,7 @@ import { answers } from "./steps";
 import {
   kindOf,
   pushesTo,
+  recipientOf,
   rulesText,
   serves,
   startOf,
@@ -71,7 +72,7 @@ export function StepDetails({
 
   const main: Fact[] = [
     ...extra,
-    ["Recipient", step.recipient && <p>{step.recipient.name}</p>],
+    ["Recipient", step.recipient && <p>{recipientOf(step.recipient)}</p>],
     [passes, step.condition && <p>{rulesText(step, graph.steps)}</p>],
     [passes, ai && step.criteria?.trim() && <p>{step.criteria}</p>],
     [
@@ -91,6 +92,15 @@ export function StepDetails({
           <Task key={step.id} text={text} />
         ) : (
           <p>{text}</p>
+        )),
+    ],
+    [
+      "Answer",
+      step.reply &&
+        (step.reply.type === "text" ? (
+          <p>In their own words</p>
+        ) : (
+          <p>One of: {step.reply.choices.join(", ")}</p>
         )),
     ],
     ["Wait", step.type === "wait" && (step.delayMinutes ?? 0) + " minutes"],

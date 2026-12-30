@@ -50,6 +50,12 @@ type Task = People & {
   labels: Labels | null;
 };
 
+/** What one service keeps about a task. */
+type Section = {
+  name: string;
+  facts: { label: string; text: string; url?: string; request?: number }[];
+};
+
 /** Reads again after every change on the server, one request at a time. */
 function useServer<T>(path: string, cursor: number, signedOut: () => void) {
   const [found, setFound] = useState<{ path: string; data: T | null }>();
@@ -372,11 +378,11 @@ export function TaskPage({
   alerts: ReactNode;
   openRun: (id: number) => void;
 }) {
-  const { data, failed } = useServer<{ tasks: Task[]; runs: ListRun[] }>(
-    "/api/v1/tasks/" + id,
-    cursor,
-    signedOut,
-  );
+  const { data, failed } = useServer<{
+    tasks: Task[];
+    runs: ListRun[];
+    sections: Section[];
+  }>("/api/v1/tasks/" + id, cursor, signedOut);
   const t = data?.tasks[0];
   const frame = (children: ReactNode) => (
     <RunFrame
@@ -401,7 +407,7 @@ export function TaskPage({
         </p>
       </div>,
     );
-  const { runs } = data;
+  const { runs, sections } = data;
   const groups = [...new Set(executions(runs).values())].reverse();
   const facts: [string, ReactNode][] = [
     ...(admin
@@ -410,10 +416,10 @@ export function TaskPage({
         )
       : []),
     ["Project", t.repo],
-    ...links(t, openRequest).map((link, i): [string, ReactNode] => [
-      i === 0 && (t.source || t.origin === "slack") ? "From" : "Pull request",
-      link,
-    ]),
+    // An issue or a request is in the section of its service.
+    ...(t.source && ["schedule", "branch"].includes(t.source.kind)
+      ? [["From", subject(-t.request!, t.source)] as [string, ReactNode]]
+      : []),
     ["Started", <Started created={t.created} />],
   ];
   return frame(
@@ -459,6 +465,29 @@ export function TaskPage({
       <div className="runRail">
         <div className="runRailIn">
           <Facts facts={facts} />
+          {sections.map(({ name, facts }) => (
+            <Facts
+              key={name}
+              title={name}
+              facts={facts.map(({ label, text, url, request }) => [
+                label,
+                request ? (
+                  <PageLink
+                    href={requestHash(request)}
+                    open={() => openRequest(request)}
+                  >
+                    {text}
+                  </PageLink>
+                ) : url ? (
+                  <a href={url} target="_blank" rel="noreferrer">
+                    {text}
+                  </a>
+                ) : (
+                  text
+                ),
+              ])}
+            />
+          ))}
         </div>
       </div>
     </>,

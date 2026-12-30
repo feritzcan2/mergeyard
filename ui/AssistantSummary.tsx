@@ -272,6 +272,14 @@ export function AssistantSummary({
             .join(", ")}
         </p>
       )}
+      {s.reply && (
+        <p>
+          Answer ·{" "}
+          {s.reply.type === "text"
+            ? "in their own words"
+            : s.reply.choices.join(", ")}
+        </p>
+      )}
       {s.exclusive && <p>Runs alone on its computer</p>}
       {s.publish && serves(flow, s.id).pulls && (
         <p>The agent posts its review on GitHub</p>

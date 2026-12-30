@@ -117,7 +117,9 @@ The first result of a new or changed step waits for you before the workflow goes
 
 An approval step asks a person and waits. The run page says which step follows each answer.
 
-With Slack connected, the step can [ask one person there](slack.md#approvals-by-direct-message).
+A step can also ask for words or offer choices. An answer continues like an approval, and later steps can use it.
+
+With Slack connected, the step can [ask one person there](slack.md#approvals-by-direct-message), also the owner or the developer of the [task](#tasks).
 
 If you check **Always approve this step** when you approve, later runs do not ask, also not in Slack. The step asks again when its question changes, or after **Ask again** in **Settings → Automation**.
 
@@ -137,6 +139,8 @@ A task can have two people. Change them under **Details** on the page of the tas
 | GitHub issue            | Its author                | Its assignee                      |
 | Jira issue              | Its reporter              | Its assignee                      |
 | Schedule or new commits | Nobody                    | Nobody                            |
+
+The page of a task has a section for each service: its issue and pull requests on GitHub, its issue in Jira, and its request and threads in Slack.
 
 A bot never becomes owner or developer. Neither role gives access to MergeYard. Steps tried on their own and questions to an agent are no tasks.
 

@@ -8,6 +8,7 @@ mod parallel;
 pub(crate) mod per_project;
 pub(crate) mod progress;
 pub(crate) mod prompt;
+pub(crate) mod reply;
 pub(crate) mod requests;
 pub(crate) mod subflows;
 pub(crate) mod trials;
@@ -57,6 +58,9 @@ pub struct Step {
     pub condition: Option<condition::Condition>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub recipient: Option<crate::integrations::Recipient>,
+    /// An approval that asks for words or a choice. Without it, only Yes or No.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub(crate) reply: Option<reply::Reply>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub(crate) subflow: Option<subflows::Link>,
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
@@ -355,6 +359,7 @@ impl Flow {
                 && s.token_limit
                     .is_none_or(|n| (50_000..=100_000_000).contains(&n))
                 && (s.kind == StepKind::Condition || s.condition.is_none())
+                && (s.kind == StepKind::Approval || s.reply.is_none())
                 && (s.kind == StepKind::Parallel || (s.branches.is_empty() && s.join.is_none()))
                 && match s.kind {
                     StepKind::Parallel => {
@@ -452,11 +457,28 @@ impl Flow {
         }
         if !self.valid_inputs() {
             return Err(Problem::invalid(
-                "Select only previous results that are available on every path to the receiving step. Only AI and message steps receive them, and a message only those of AI and command steps.",
+                "Select only previous results that are available on every path to the receiving step. Only AI and message steps receive them, and a message only those of AI and command steps and of approvals with a reply.",
             ));
         }
         self.validate_starts()?;
         self.validate_requests()?;
+        for s in &self.steps {
+            let Some(reply) = &s.reply else {
+                continue;
+            };
+            if self.settled_in_conversation(&s.id) {
+                return Err(Problem::invalid(format!(
+                    "“{}” is given on the definition, where people approve, change or decline it. Remove its reply or add a separate approval.",
+                    s.name
+                )));
+            }
+            if !reply.valid() {
+                return Err(Problem::invalid(format!(
+                    "Give “{}” 2 to 10 different choices with at most 75 characters each.",
+                    s.name
+                )));
+            }
+        }
         for s in &self.steps {
             let Some(recipient) = &s.recipient else {
                 continue;
@@ -789,6 +811,10 @@ fn bind(
 /// Goes on with Yes where an administrator chose that for this question. The
 /// trial of a single step has no chain and still asks.
 fn approve_always(tx: &Transaction<'_>, id: i64, step: &Step) -> rusqlite::Result<()> {
+    // Nobody can know the words of a later answer.
+    if step.reply.is_some() {
+        return Ok(());
+    }
     if tx.execute(
         "INSERT INTO approvals(run,device,sha,answer)
          SELECT r.id,'always:'||a.device,r.sha,1 FROM runs r JOIN always_approve a ON a.repo=r.repo
@@ -1002,6 +1028,42 @@ pub struct Answer {
     /// Also approve the step in every later run.
     #[serde(default)]
     always: bool,
+    /// The words or the choice, where the step asks for them.
+    #[serde(default)]
+    text: Option<String>,
+}
+/// Saves the answer to an approval step, and the workflow goes on.
+fn conclude(
+    tx: &Transaction<'_>,
+    job: &Job,
+    device: &str,
+    yes: bool,
+    text: Option<&str>,
+) -> rusqlite::Result<()> {
+    tx.execute(
+        "INSERT INTO approvals(run,device,sha,answer) SELECT id,?,sha,? FROM runs WHERE id=?",
+        params![device, yes, job.id],
+    )?;
+    if let Some(text) = text {
+        let text = inputs::redact(text.into(), &crate::connections::secrets());
+        tx.execute(
+            "INSERT INTO step_outputs(run,data) VALUES(?,?)",
+            params![job.id, serde_json::json!({reply::OUTPUT:text}).to_string()],
+        )?;
+        tx.execute(
+            "UPDATE runs SET result=coalesce(result,'')||char(10)||char(10)||'Answer: '||? WHERE id=?",
+            params![text, job.id],
+        )?;
+    }
+    advance(tx, job, yes)
+}
+/// What an answer says besides Yes or No. A step that asks for it does not
+/// go on with Yes alone.
+fn words(step: Option<&Step>, yes: bool, text: Option<&str>) -> Result<Option<String>, ()> {
+    match step.and_then(|s| s.reply.as_ref()) {
+        Some(reply) if yes => reply.accept(text.unwrap_or_default()).map(Some).ok_or(()),
+        _ => Ok(None),
+    }
 }
 pub async fn answer(
     State(app): State<App>,
@@ -1019,16 +1081,18 @@ pub async fn answer(
 pub(crate) async fn answer_asked(
     db: &Store,
     id: i64,
-    person: &str,
+    (question, person): (i64, &str),
     yes: bool,
+    text: Option<String>,
 ) -> rusqlite::Result<StatusCode> {
     let sha = db.read(|c| c.query_row("SELECT sha FROM runs WHERE id=?", [id], |r| r.get(0)))?;
     let input = Answer {
         sha,
         yes,
         always: false,
+        text,
     };
-    record_answer(db, id, By::Asked(person), input, None).await
+    record_answer(db, id, By::Asked(question, person), input, None).await
 }
 async fn pull_request(repo: &str, number: i64) -> Result<serde_json::Value, crate::review::Issue> {
     use crate::review::GITHUB;
@@ -1046,7 +1110,8 @@ async fn pull_request(repo: &str, number: i64) -> Result<serde_json::Value, crat
 #[derive(Clone, Copy)]
 enum By<'a> {
     Administrator(&'a str),
-    Asked(&'a str),
+    /// The question that the person answered.
+    Asked(i64, &'a str),
 }
 async fn record_answer(
     db: &Store,
@@ -1056,8 +1121,8 @@ async fn record_answer(
     grant: Option<trials::Grant>,
 ) -> rusqlite::Result<StatusCode> {
     let (device, asked) = match by {
-        By::Administrator(device) => (device, false),
-        By::Asked(person) => (person, true),
+        By::Administrator(device) => (device, None),
+        By::Asked(question, person) => (person, Some(question)),
     };
     let state = if grant.is_some() {
         "Trial ready"
@@ -1086,6 +1151,10 @@ async fn record_answer(
     else {
         return Ok(StatusCode::CONFLICT);
     };
+    let step = db.step(id)?;
+    let Ok(text) = words(step.as_ref(), input.yes, input.text.as_deref()) else {
+        return Ok(StatusCode::BAD_REQUEST);
+    };
     let pr = match db.request_subject(&job)? {
         Some(subject) => subject,
         None => match pull_request(&job.repo, job.number).await {
@@ -1108,7 +1177,8 @@ async fn record_answer(
         return Ok(StatusCode::CONFLICT);
     }
     if tx.execute("UPDATE runs SET state='Done',updated=unixepoch() WHERE id=?1 AND state=?2
-        AND (?4 OR EXISTS(SELECT 1 FROM devices WHERE device=?3 AND role='admin' AND pending=0 AND revoked IS NULL AND expires>unixepoch()))
+        -- Somebody else can have been asked instead while GitHub was read.
+        AND CASE WHEN ?4 IS NOT NULL THEN EXISTS(SELECT 1 FROM questions WHERE id=?4 AND run=?1 AND answer IS NOT NULL AND NOT replaced) ELSE EXISTS(SELECT 1 FROM devices WHERE device=?3 AND role='admin' AND pending=0 AND revoked IS NULL AND expires>unixepoch()) END
         AND EXISTS(SELECT 1 FROM automatic a JOIN policies p ON p.repo=runs.repo WHERE a.run=runs.id AND p.enabled AND p.version=a.version)",
         params![id,state,device,asked])?!=1{return Ok(StatusCode::CONFLICT)}
     if let Some(grant) = grant {
@@ -1120,19 +1190,15 @@ async fn record_answer(
             StatusCode::CONFLICT
         });
     }
-    tx.execute(
-        "INSERT INTO approvals(run,device,sha,answer) VALUES(?,?,?,?)",
-        params![id, device, input.sha, input.yes],
-    )?;
     // Before the next step starts, because the workflow can come back here.
-    if input.yes && input.always {
-        let step = Store::step_in(&tx, id)?.ok_or(rusqlite::Error::InvalidQuery)?;
+    if input.yes && input.always && text.is_none() {
+        let step = step.ok_or(rusqlite::Error::InvalidQuery)?;
         tx.execute(
             "INSERT OR REPLACE INTO always_approve(repo,step,question,device) VALUES(?,?,?,?)",
             params![job.repo, step.id, step.instructions, device],
         )?;
     }
-    advance(&tx, &job, input.yes)?;
+    conclude(&tx, &job, device, input.yes, text.as_deref())?;
     tx.commit()?;
     Ok(StatusCode::NO_CONTENT)
 }

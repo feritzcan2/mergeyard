@@ -256,6 +256,7 @@ pub async fn accept(
             sha: request.sha,
             yes: true,
             always: false,
+            text: None,
         },
         Some(if request.always {
             Grant::Project

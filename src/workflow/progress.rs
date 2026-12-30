@@ -78,8 +78,8 @@ impl Event {
 /// Everything that happened to the runs of requests and has no message yet.
 fn events(db: &Connection, from: Integration) -> Result<Vec<Event>> {
     db.prepare_cached(
-        "SELECT * FROM (SELECT r.id,r.repo,-r.number,i.label,coalesce((SELECT name FROM questions WHERE run=r.id AND r.state='Awaiting approval'),r.result,''),p.remote,p.branch,p.target,CASE
-           WHEN r.state='Awaiting approval' AND i.type='approval' THEN CASE WHEN EXISTS(SELECT 1 FROM questions WHERE run=r.id) THEN 'asked' ELSE 'approval' END
+        "SELECT * FROM (SELECT r.id,r.repo,-r.number,i.label,CASE WHEN r.state='Awaiting approval' AND i.recipient IS NOT NULL THEN coalesce((SELECT name FROM questions WHERE run=r.id AND NOT replaced),'an administrator in MergeYard') ELSE coalesce(r.result,'') END,p.remote,p.branch,p.target,CASE
+           WHEN r.state='Awaiting approval' AND i.type='approval' THEN CASE WHEN i.recipient IS NOT NULL THEN 'asked' ELSE 'approval' END
            WHEN r.state='Trial ready' THEN 'trial'
            WHEN r.state IN ('Blocked','Interrupted') THEN 'problem'
            WHEN r.state='Skipped' THEN 'skipped'
@@ -162,4 +162,38 @@ pub(crate) fn drop_answered(db: &Connection) -> Result<()> {
         [],
     )?;
     Ok(())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::store::Store;
+
+    #[test]
+    fn a_step_that_asks_one_person_never_asks_the_channel() {
+        let store = Store::init(Connection::open_in_memory().unwrap()).unwrap();
+        let db = store.0.lock().unwrap();
+        db.execute_batch(
+            r#"INSERT INTO projects(repo) VALUES('org/a');
+             INSERT INTO workflows VALUES('org/a',1,'{"entry":"a","steps":[
+               {"id":"a","name":"Ask the developer","type":"approval","recipient":{"integration":"slack","role":"developer"}},
+               {"id":"b","name":"Ask everybody","type":"approval"}]}');
+             INSERT INTO requests(id,repo,source,team,channel,thread) VALUES(1,'org/a','slack','T1','C1','1.0');
+             INSERT INTO runs(id,repo,number,request,state,result,updated) VALUES
+               (1,'org/a',-1,'a','Awaiting approval','Go on?',unixepoch()),(2,'org/a',-1,'b','Awaiting approval','Go on?',unixepoch());
+             INSERT INTO bindings(run,workflow,step) VALUES(1,1,'a'),(2,1,'b');"#,
+        )
+        .unwrap();
+        let said = || -> Vec<(String, String)> {
+            let found = events(&db, Integration::Slack).unwrap();
+            found.iter().map(|e| (e.kind.clone(), e.text())).collect()
+        };
+        // Nobody has the role, so the thread gets no buttons.
+        assert_eq!(said()[0].0, "asked");
+        assert!(said()[0].1.contains("an administrator in MergeYard"));
+        assert_eq!(said()[1], ("approval".into(), "Go on?".into()));
+        db.execute("INSERT INTO questions(run,team,member,name,body,marker) VALUES(1,'T1','U1','Ada','Go on?','m')", [])
+            .unwrap();
+        assert!(said()[0].1.contains("an answer from Ada"));
+    }
 }

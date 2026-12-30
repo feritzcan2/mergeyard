@@ -6,6 +6,7 @@ MergeYard can send messages from a workflow, and people can ask for work in a ch
 - [Messages to the author of a pull request](#messages-to-the-author-of-a-pull-request)
 - [Messages to a chosen person or channel](#messages-to-a-chosen-person-or-channel)
 - [Approvals by direct message](#approvals-by-direct-message)
+- [One thread for each task](#one-thread-for-each-task)
 - [Requests in a channel](#requests-in-a-channel)
 
 ## Connect Slack
@@ -33,9 +34,12 @@ People finder is an ordinary agent, so you can change its model and instructions
 
 Ask Assistant to send a message to a person by name or to `#channel`. It asks if more than one matches. Check the recipient on the step's card before you save.
 
+Instead of a name, you can say **owner** or **developer**. The message then goes to whoever has that role in the [task](workflows.md#tasks) when the step runs. If nobody has it, or their Slack account is not known, the message is left out and the workflow goes on.
+
 - The message starts with the repository and what started the work. Your own text follows.
 - It can also tell the result of earlier steps. Each agent then writes a few sentences for these people, besides its full report. Of a command, the message shows the end of the output. Ask Assistant to include the result of a step.
 - To change what an agent tells people, or in which language, change the instructions of the agent's step.
+- Simple Markdown works: headings, lists, bold, code and one table. A link always shows its whole address.
 - Invite the bot to a private channel first.
 - If it is uncertain whether a message arrived, use **Look up** before you send it again.
 
@@ -44,9 +48,15 @@ Ask Assistant to send a message to a person by name or to `#channel`. It asks if
 Ask Assistant to let an approval step ask a person by name, for example: “Ask Ada in Slack before the fix starts”. It works for every kind of work: pull requests, merges, issues, Jira and schedules.
 
 - The person gets the question with **Approve** and **Decline**, and a link to the pull request or issue. The workflow goes on as soon as they press a button.
+- It can also ask for an answer in words, or offer 2 to 10 choices. Ask Assistant, for example: “Ask the owner which region to use, EU or US”. Later steps get the answer, and a condition can compare it.
+- Ask the **owner** or the **developer** of the task instead of one fixed person. If you choose somebody else on the page of the task while the question is open, the question moves to them.
 - Only that person can answer in Slack. They need no access to MergeYard. An administrator can still answer on the run page, and the first answer counts.
 - If the pull request changed in the meantime, the answer does not count and the question is closed.
 - If Slack cannot deliver the question, the run page says so and the step keeps waiting there.
+
+## One thread for each task
+
+The first message about a task to a person or a channel starts a thread there. Every later message about the same task goes under it, also questions. In a direct message, a later one names the person, so that Slack tells them about it. The page of the task links to each thread.
 
 ## Requests in a channel
 

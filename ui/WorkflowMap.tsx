@@ -13,7 +13,7 @@ import {
   type ReactNode,
 } from "react";
 import { OnlyGit } from "./GitSource";
-import type { Graph, Step } from "./Workflow";
+import { recipientOf, type Graph, type Step } from "./Workflow";
 import { requestEntry, settledAt, watched, type Lane } from "./RequestLane";
 import {
   executions,
@@ -213,7 +213,7 @@ function Owner({
         </span>
       )}
       {["notify", "approval"].includes(kind) && s.recipient && (
-        <span className="line-tools">To {s.recipient.name}</span>
+        <span className="line-tools">To {recipientOf(s.recipient)}</span>
       )}
       {finder && kind === "notify" && !s.recipient && (
         <span className="line-tools">

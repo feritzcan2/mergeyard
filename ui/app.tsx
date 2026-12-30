@@ -80,7 +80,7 @@ import {
   titles,
   watching,
 } from "./routes";
-import { Workflow, type Profile, type Step } from "./Workflow";
+import { Workflow, type Profile, type Reply, type Step } from "./Workflow";
 import { OpenPulls } from "./WorkflowTrial";
 import { ownLinux, signIn } from "./signIn";
 import { useWorkspace } from "./workspace";
@@ -109,6 +109,8 @@ export type Run = BoundStep & {
   task?: number | null;
   /** The name of the work, however its pull requests are called. */
   taskTitle?: string | null;
+  /** What its approval asks for besides Yes or No. */
+  wants?: Reply | null;
   canRestart?: number | null;
   branchRoot?: string | null;
   joinedFork?: number | null;
