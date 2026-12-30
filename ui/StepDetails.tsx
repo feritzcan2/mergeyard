@@ -3,7 +3,7 @@ import { useContext, useEffect, useRef, useState, type ReactNode } from "react";
 import { Markdown } from "./Markdown";
 import { describeAgentModel, modelName, usedModel } from "./model";
 import type { AgentModel } from "./model";
-import { answers } from "./steps";
+import { answers, quoted } from "./steps";
 import {
   kindOf,
   pushesTo,
@@ -69,6 +69,8 @@ export function StepDetails({
   const passes = answers(step).yes + " when";
   const text = step.instructions?.trim();
   const outputs = Object.entries(step.outputs ?? {});
+  const includes = quoted(graph.steps, step, !!reach.requests && !reach.pulls);
+  const inputs = ai ? step.inputs : [];
 
   const main: Fact[] = [
     ...extra,
@@ -103,6 +105,15 @@ export function StepDetails({
           <p>One of: {step.reply.choices.join(", ")}</p>
         )),
     ],
+    [
+      "Includes",
+      (step.type === "notify" || step.type === "approval") &&
+        (includes.length
+          ? "What " +
+            includes.map((s) => "“" + s.name + "”").join(", ") +
+            " says about the result"
+          : step.onlyText && "Only its own text"),
+    ],
     ["Wait", step.type === "wait" && (step.delayMinutes ?? 0) + " minutes"],
     [
       "Check",
@@ -132,12 +143,12 @@ export function StepDetails({
     ["Branch joins", join && name(join)],
   ];
   const data: Fact[] =
-    step.inputs?.length || outputs.length
+    inputs?.length || outputs.length
       ? [
           [
             "Inputs",
-            step.inputs?.length
-              ? step.inputs.map((id) => <p key={id}>{name(id)}</p>)
+            inputs?.length
+              ? inputs.map((id) => <p key={id}>{name(id)}</p>)
               : "None selected",
           ],
           // Only a reviewing agent can declare outputs.

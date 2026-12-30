@@ -626,6 +626,7 @@
 }
 .wfMap .line-tools > .hub.off,
 .wfMap .line-tools > .finds,
+.wfMap .line-tools > .checks,
 .wfMap .line-tools > .branch {
   color: var(--dim);
   background: rgba(162, 162, 168, 0.12);

@@ -10,7 +10,8 @@
 }
 /* Before the first own step the map is the whole canvas: it keeps the free
    height, and open details never squeeze it to a strip. */
-.wfStage:has(+ .wfBlank) .wfMap {
+.wfStage:has(+ .wfBlank) .wfMap,
+.wfStage:has(+ .wfBlank) .wfMapContent {
   flex: 1 0 auto;
   display: flex;
   flex-direction: column;

@@ -4,7 +4,7 @@ import test from "node:test";
 import assert from "node:assert/strict";
 import { randomUUID } from "node:crypto";
 import { setTimeout as delay } from "node:timers/promises";
-import { acceptHeld } from "./fixture.mjs";
+import { acceptHeld, addAgent } from "./fixture.mjs";
 import { repo, said, workspace } from "./slack-fixture.mjs";
 
 const role = (role) => ({ integration: "slack", role });
@@ -20,8 +20,13 @@ const slackPerson = (subject) => ({
   subject,
 });
 
-async function setup(t, steps, entry) {
+async function setup(t, steps, entry, agent) {
   const f = await workspace(t);
+  if (agent) {
+    const actor = await addAgent(f.api, f.cookie);
+    steps = steps.map((s) => (s.type === "read" ? { ...s, actor } : s));
+    f.mock.answer = agent;
+  }
   f.mock.files = { "export.js": "old" };
   const windows = [];
   f.mock.other = (req, res, raw) => {
@@ -384,4 +389,61 @@ test("a reply belongs to an approval, and its choices are checked", async (t) =>
   const [saved] = JSON.parse(graph).steps;
   assert.deepEqual(saved.recipient, role("developer"));
   assert.deepEqual(saved.reply, { type: "text" });
+});
+
+test("a message and a question include what the last agent says", async (t) => {
+  const asked = [];
+  const support = { ...alan, id: "C10002", name: "#support" };
+  const f = await setup(
+    t,
+    [
+      {
+        id: "look",
+        name: "Look",
+        type: "read",
+        instructions: "task:look",
+        yes: "tell",
+        no: "tell",
+      },
+      {
+        id: "tell",
+        name: "Tell",
+        type: "notify",
+        instructions: "It is done.",
+        recipient: support,
+        yes: "short",
+      },
+      {
+        id: "short",
+        name: "Tell shortly",
+        type: "notify",
+        instructions: "Only this.",
+        onlyText: true,
+        recipient: support,
+        yes: "ask",
+      },
+      {
+        id: "ask",
+        name: "Ask",
+        type: "approval",
+        instructions: "Fix it?",
+        recipient: alan,
+      },
+    ],
+    "look",
+    (payload) => {
+      asked.push(payload.system);
+      return { answer: false, report: "Long.", message: "**Two** bugs." };
+    },
+  );
+  await f.begin();
+  const question = await f.eventually(() => f.mock.posted[2]);
+  assert.match(asked[0], /Include the string "message"/);
+  const [told, short] = f.mock.posted;
+  const words = (m) => JSON.stringify(m.blocks);
+  assert.match(words(told), /It is done\..*"Two".* bugs\./);
+  assert.doesNotMatch(words(told), /Long\.|Full report/);
+  assert.doesNotMatch(words(short), /bugs/);
+  assert.match(words(question), /Fix it\?.*"Two".* bugs\./);
+  assert.equal((await f.waiting()).result, "Fix it?");
 });

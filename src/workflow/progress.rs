@@ -1,7 +1,7 @@
 //! What happened to the runs of requests, for the service that they came from.
 //! One message for each event is derived from the runs, so a restart neither
 //! loses nor repeats one. Each integration delivers its own.
-use crate::integrations::Integration;
+use crate::{integrations::Integration, store::Store};
 use rusqlite::{Connection, Result, params};
 
 /// Services limit the length of one text.
@@ -115,7 +115,7 @@ fn events(db: &Connection, from: Integration) -> Result<Vec<Event>> {
 }
 /// Queues the messages that are due. An event without words is only noted.
 pub(crate) fn record(
-    db: &crate::store::Store,
+    db: &Store,
     from: Integration,
     words: impl Fn(&Event) -> Option<String>,
 ) -> Result<()> {
@@ -125,7 +125,12 @@ pub(crate) fn record(
     let mut conn = db.0.lock().unwrap();
     let tx = conn.transaction()?;
     // The state can move on between both reads. Only the second one counts.
-    for event in events(&tx, from)? {
+    for mut event in events(&tx, from)? {
+        if event.kind == "approval"
+            && let Some(step) = Store::step_in(&tx, event.run)?
+        {
+            event.result = super::question(&tx, event.run, &step)?;
+        }
         // Two steps can have pushed since the last look. One message is enough.
         if matches!(event.kind.as_str(), "pull" | "branch")
             && tx.query_row(
@@ -167,7 +172,6 @@ pub(crate) fn drop_answered(db: &Connection) -> Result<()> {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::store::Store;
 
     #[test]
     fn a_step_that_asks_one_person_never_asks_the_channel() {

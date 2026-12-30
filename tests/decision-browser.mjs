@@ -96,6 +96,14 @@ test("Decisions — one page lists them, an answer says where it leads, and Back
   const button = (name) => page.getByRole("button", { name, exact: true });
   const hash = () => new URL(page.url()).hash;
 
+  // The card of a question names the agent whose result comes with it.
+  await page.goto(api.origin + "/#/projects/org%2Fone/workflow");
+  await page
+    .locator(".line-card", { hasText: "Fix it?" })
+    .getByText("Includes: Review")
+    .waitFor();
+  await page.screenshot({ path: "target/question-card.png" });
+
   // What waits for an answer and what stopped are on one page, with one count.
   await page.goto(api.origin + "/#/runs");
   await page

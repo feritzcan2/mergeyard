@@ -31,6 +31,7 @@ import {
   github,
   groups,
   kinds,
+  quoted,
   startOn,
   worksOn,
   type Code,
@@ -134,6 +135,8 @@ function Owner({
   into,
   code,
   finder,
+  reader,
+  thread,
   place,
   sign,
 }: {
@@ -145,10 +148,15 @@ function Owner({
   code?: Code;
   /** The agent that finds the person this message is for. */
   finder?: string;
+  /** Who gets a message without a chosen recipient. */
+  reader?: string;
+  /** The step works for a Slack request. */
+  thread?: boolean;
   place?: string;
   sign?: string;
 }) {
   const kind = s.type;
+  const includes = quoted(steps, s, thread);
   const hub = github(s, into, useContext(OnlyGit));
   const ai = kind === "read" || kind === "write";
   const icon =
@@ -212,15 +220,30 @@ function Owner({
           {does}
         </span>
       )}
+      {s.check && (
+        <span className="line-tools">
+          <i className="checks">
+            Every {s.check.interval} min, up to {s.check.timeout} min
+          </i>
+        </span>
+      )}
       {["notify", "approval"].includes(kind) && s.recipient && (
         <span className="line-tools">To {recipientOf(s.recipient)}</span>
+      )}
+      {kind === "notify" && !s.recipient && reader && (
+        <span className="line-tools">To {reader}</span>
+      )}
+      {includes.length > 0 && (
+        <span className="line-tools">
+          Includes: {includes.map((x) => x.name).join(", ")}
+        </span>
       )}
       {finder && kind === "notify" && !s.recipient && (
         <span className="line-tools">
           <i
             className="finds"
             title={
-              "If the author is not linked to a Slack account yet, " +
+              "If the developer is not linked to a Slack account yet, " +
               finder +
               " looks for them first."
             }
@@ -922,6 +945,15 @@ export function WorkflowMap({
                   steps={graph.steps}
                   who={settled?.who}
                   finder={slack ? undefined : finder}
+                  thread={slack}
+                  // A subflow does not know what calls it.
+                  reader={
+                    subflow
+                      ? undefined
+                      : slack
+                        ? "the request’s thread"
+                        : "the task’s developer"
+                  }
                   place={place}
                   sign={sign}
                   // A subflow does not know which trigger calls it.

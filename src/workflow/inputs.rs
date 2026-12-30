@@ -30,26 +30,57 @@ impl Flow {
                 return true;
             }
             let mut seen = HashSet::new();
-            matches!(s.kind, StepKind::Read | StepKind::Write | StepKind::Notify)
+            (s.is_agent() || s.addresses_people())
+                && !self.settled_in_conversation(&s.id)
                 && s.inputs.len() <= 8
                 && s.inputs.iter().all(|id| {
                     id != &s.id
                         && seen.insert(id)
                         && self
                             .find(id)
-                            .is_some_and(|from| s.kind != StepKind::Notify || from.reports())
+                            .is_some_and(|from| !s.addresses_people() || from.reports())
                         && !self.bypasses(id, &s.id)
                 })
         })
     }
-    /// Whether a message to people includes the result of this step.
+    /// Whether a message or a question to people can include the result of
+    /// this step. One word too many costs little, so every join counts for the
+    /// end of a branch.
     pub(crate) fn told(&self, id: &str) -> bool {
-        self.steps
-            .iter()
-            .any(|s| s.kind == StepKind::Notify && s.inputs.iter().any(|input| input == id))
+        let chosen = |s: &Step| s.addresses_people() && s.inputs.iter().any(|input| input == id);
+        if self.steps.iter().any(chosen) {
+            return true;
+        }
+        let Some(agent) = self.find(id).filter(|s| s.is_agent()) else {
+            return false;
+        };
+        let joins = || self.steps.iter().filter_map(|s| s.join.as_deref());
+        let mut pending: Vec<&str> = agent.routes().chain(joins()).collect();
+        let mut seen = HashSet::new();
+        while let Some(step) = pending.pop().and_then(|id| self.find(id)) {
+            if !seen.insert(step.id.as_str()) || step.is_agent() {
+                continue;
+            }
+            if step.quotes_last_agent() {
+                return true;
+            }
+            pending.extend(step.routes());
+        }
+        false
     }
 }
 impl Step {
+    /// Whether people read its text, as a message or as a question.
+    pub(crate) fn addresses_people(&self) -> bool {
+        matches!(self.kind, StepKind::Notify | StepKind::Approval)
+    }
+    /// Without chosen results it includes what the agent before it says.
+    pub(crate) fn quotes_last_agent(&self) -> bool {
+        self.addresses_people() && self.inputs.is_empty() && !self.only_text
+    }
+    fn is_agent(&self) -> bool {
+        matches!(self.kind, StepKind::Read | StepKind::Write)
+    }
     /// Whether the step leaves a text of its own.
     fn reports(&self) -> bool {
         matches!(
@@ -133,6 +164,15 @@ fn gist(text: &str, end: bool) -> String {
         let head: String = text.chars().take(MOST).collect();
         format!("{head}…")
     }
+}
+
+/// Where people with access to MergeYard read the whole result. The address
+/// of a personal server means nothing to anybody else.
+fn page(run: i64) -> Option<String> {
+    let origin = std::env::var("MERGEYARD_ORIGIN").ok()?;
+    origin
+        .starts_with("https://")
+        .then(|| format!("{origin}/#/runs/local/{run}"))
 }
 
 /// The start and the end of a text that is too long for a prompt.
@@ -360,54 +400,131 @@ impl Store {
         })
     }
 
-    /// What a message step tells people about the results it includes. A trial
-    /// outside a workflow has none.
-    pub(crate) fn news(&self, id: i64, step: &Step) -> rusqlite::Result<Vec<String>> {
-        if step.inputs.is_empty() {
+    /// The text of a message or a question: its own words, and then what the
+    /// steps that it includes tell people.
+    pub(crate) fn words_in(
+        db: &rusqlite::Connection,
+        id: i64,
+        step: &Step,
+    ) -> rusqlite::Result<String> {
+        let mut parts = Self::news_in(db, id, step)?;
+        parts.insert(0, step.instructions.trim().to_owned());
+        parts.retain(|part| !part.is_empty());
+        Ok(parts.join("\n\n"))
+    }
+
+    /// A trial outside a workflow has no results.
+    fn news_in(db: &rusqlite::Connection, id: i64, step: &Step) -> rusqlite::Result<Vec<String>> {
+        let chained = db.query_row(
+            "SELECT EXISTS(SELECT 1 FROM automatic WHERE run=?)",
+            [id],
+            |r| r.get::<_, bool>(0),
+        )?;
+        if !chained {
             return Ok(Vec::new());
         }
+        let sources = if step.quotes_last_agent() {
+            Self::last_agents_in(db, id, step)?
+        } else {
+            step.inputs.clone()
+        };
         let secrets = crate::connections::secrets();
-        self.read(|db| {
-            let chained = db.query_row(
-                "SELECT EXISTS(SELECT 1 FROM automatic WHERE run=?)",
-                [id],
-                |r| r.get::<_, bool>(0),
-            )?;
-            if !chained {
-                return Ok(Vec::new());
+        let names = sources.iter().map(String::as_str);
+        let mut results = Self::earlier_results_in(db, id, names, &secrets)?;
+        let mut news = Vec::new();
+        for source in &sources {
+            let Some(result) = results.remove(source.as_str()) else {
+                continue;
+            };
+            let said = db
+                .query_row(
+                    "SELECT text FROM step_messages WHERE run=?",
+                    [result.run],
+                    |r| r.get::<_, String>(0),
+                )
+                .optional()?;
+            let command = result.script.is_some();
+            let mut text = match said {
+                Some(text) => redact(text, &secrets),
+                None => gist(result.whole.as_deref().unwrap_or(&result.text), command),
+            };
+            if let Some(page) = page(result.run) {
+                text += &format!("\nFull report: {page}");
             }
-            let names = step.inputs.iter().map(String::as_str);
-            let mut results = Self::earlier_results_in(db, id, names, &secrets)?;
-            let mut news = Vec::new();
-            for source in &step.inputs {
-                let Some(result) = results.remove(source.as_str()) else {
-                    continue;
-                };
-                let said = db
-                    .query_row(
-                        "SELECT text FROM step_messages WHERE run=?",
-                        [result.run],
-                        |r| r.get::<_, String>(0),
-                    )
+            // The words of one agent speak for themselves.
+            if !command && sources.len() == 1 {
+                news.push(text.trim().to_owned());
+                continue;
+            }
+            let mut title = result.name.unwrap_or(result.step);
+            if let Some(label) = result.label {
+                title += &format!(" · {label}");
+            }
+            news.push(format!("{title}\n{text}").trim_end().to_owned());
+        }
+        Ok(news)
+    }
+
+    /// The agents that worked last on the way to this run. Behind parallel
+    /// branches that is one of each branch, the first branch first.
+    fn last_agents_in(
+        db: &rusqlite::Connection,
+        id: i64,
+        step: &Step,
+    ) -> rusqlite::Result<Vec<String>> {
+        // The thread of a request has a posted report already.
+        let thread = step.recipient.is_none();
+        let mut before = db.prepare(
+            "WITH p(run) AS (SELECT parent FROM bindings WHERE run=?1 AND parent IS NOT NULL),
+               tips(run) AS (SELECT b.tip FROM p JOIN parallel_branches b ON b.fork=p.run WHERE b.tip<?1)
+             SELECT run FROM tips
+             UNION SELECT run FROM p WHERE NOT EXISTS(SELECT 1 FROM tips)
+             UNION SELECT fork FROM parallel_branches WHERE root=?1",
+        )?;
+        let mut look = db.prepare(
+            "SELECT b.step,s.value->>'type',r.state='Done' AND b.answer IS NOT NULL,
+               EXISTS(SELECT 1 FROM request_notes WHERE run=r.id AND kind='review')
+             FROM runs r JOIN bindings b ON b.run=r.id JOIN workflows w ON w.repo=r.repo AND w.version=b.workflow
+               JOIN json_each(w.body,'$.steps') s ON s.value->>'id'=b.step WHERE r.id=?",
+        )?;
+        let mut seen = HashSet::new();
+        let mut found = std::collections::BTreeMap::new();
+        let mut pending = vec![id];
+        while let Some(run) = pending.pop() {
+            if !seen.insert(run) {
+                continue;
+            }
+            if run != id {
+                let at = look
+                    .query_row([run], |r| {
+                        Ok((
+                            r.get::<_, String>(0)?,
+                            r.get::<_, String>(1)?,
+                            r.get::<_, bool>(2)?,
+                            r.get::<_, bool>(3)?,
+                        ))
+                    })
                     .optional()?;
-                let command = result.script.is_some();
-                let text = match said {
-                    Some(text) => redact(text, &secrets),
-                    None => gist(result.whole.as_deref().unwrap_or(&result.text), command),
-                };
-                // The words of one agent speak for themselves.
-                if !command && step.inputs.len() == 1 {
-                    news.push(text);
+                if let Some((name, kind, true, posted)) = at
+                    && matches!(kind.as_str(), "read" | "write")
+                {
+                    if !(thread && posted) {
+                        found.insert(run, name);
+                    }
                     continue;
                 }
-                let mut title = result.name.unwrap_or(result.step);
-                if let Some(label) = result.label {
-                    title += &format!(" · {label}");
-                }
-                news.push(format!("{title}\n{text}").trim_end().to_owned());
             }
-            Ok(news)
-        })
+            for next in before.query_map([run], |r| r.get(0))? {
+                pending.push(next?);
+            }
+        }
+        let mut names: Vec<String> = Vec::new();
+        for name in found.into_values() {
+            if !names.contains(&name) {
+                names.push(name);
+            }
+        }
+        Ok(names)
     }
 
     pub(crate) fn inputs(&self, id: i64, step: &Step) -> rusqlite::Result<Evidence> {
@@ -510,18 +627,27 @@ mod tests {
         "#).unwrap();
         let sql = |text: &str| db.0.lock().unwrap().execute_batch(text).unwrap();
         assert!(db.told(1).unwrap() && !db.told(2).unwrap());
+        let news = |step: &super::Step| {
+            crate::store::Store::news_in(&db.0.lock().unwrap(), 3, step).unwrap()
+        };
         let mut step = db.step(3).unwrap().unwrap();
-        assert_eq!(db.news(3, &step).unwrap(), ["The long report."]);
+        assert_eq!(news(&step), ["The long report."]);
         sql("INSERT INTO step_messages VALUES(1,'Two bugs.')");
-        assert_eq!(db.news(3, &step).unwrap(), ["Two bugs."]);
+        assert_eq!(news(&step), ["Two bugs."]);
         step.inputs.push("tests".into());
         assert_eq!(
-            db.news(3, &step).unwrap(),
+            news(&step),
             ["Review · Bugs\nTwo bugs.", "Tests\nall output"]
         );
+        // Without a choice it is the last agent, and not the command.
+        step.inputs.clear();
+        assert_eq!(news(&step), ["Two bugs."]);
+        step.only_text = true;
+        assert!(news(&step).is_empty());
+        step.only_text = false;
         // A trial of the step alone has nothing before it.
         sql("DELETE FROM automatic");
-        assert!(db.news(3, &step).unwrap().is_empty());
+        assert!(news(&step).is_empty());
 
         let long = format!("start{}end", "é".repeat(700));
         let (head, tail) = (super::gist(&long, false), super::gist(&long, true));

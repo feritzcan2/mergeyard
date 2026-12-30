@@ -272,6 +272,7 @@ export function AssistantSummary({
             .join(", ")}
         </p>
       )}
+      {s.onlyText && <p>Only its own text, no results</p>}
       {s.reply && (
         <p>
           Answer ·{" "}

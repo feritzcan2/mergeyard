@@ -321,3 +321,38 @@ test("People — connecting Slack brings the agent, and disconnecting takes it a
   assert.equal(await connect(null, null), false);
   assert.equal(await connect("xoxb-good", "xapp-1-A1-x"), true);
 });
+
+test("People — a message without a recipient follows the developer of the task", async (t) => {
+  const f = await start(t);
+  f.mock.answer = () => found("U10001");
+  f.push(1, "one");
+  const first = await f.ended("one");
+  assert.equal(f.run(first, "one").state, "Done");
+  assert.equal(f.mock.posted.length, 1);
+
+  // Somebody else takes the work over.
+  f.sql("INSERT OR IGNORE INTO slack_names VALUES('U10002','Alan')");
+  const { task } = f.run(first, "one");
+  const developer = (person) =>
+    f.call("tasks/" + task, { role: "developer", person });
+  await developer({
+    provider: "slack",
+    namespace: "T10001",
+    subject: "U10002",
+  });
+  f.push(1, "two");
+  const second = f.run(await f.ended("two"), "two");
+  assert.match(second.result, /^Sent to Alan in Slack\./);
+  assert.equal(
+    f.sql(`SELECT member FROM notices WHERE run=${second.id}`),
+    "U10002",
+  );
+
+  // Nobody has the role, so it does not go back to the author.
+  await developer(null);
+  f.push(1, "three");
+  const third = f.run(await f.ended("three"), "three");
+  assert.equal(third.state, "Skipped");
+  assert.match(third.result, /The task has no developer/);
+  assert.equal(f.mock.posted.length, 2);
+});

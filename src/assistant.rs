@@ -900,11 +900,14 @@ pub fn workflow_change(
             }
         }
         if !s.inputs.is_empty() && (before.is_none() || inputs_changed) {
-            warn(if s.kind == StepKind::Notify {
+            warn(if s.addresses_people() {
                 "The message includes what earlier steps say about their results."
             } else {
                 "Sends selected prior results to the model provider."
             })
+        }
+        if s.quotes_last_agent() && !before.is_some_and(|p| p.quotes_last_agent()) {
+            warn("Includes what the agent before it says about its result.")
         }
         if s.retry.is_some() && json!(before.and_then(|p| p.retry.as_ref())) != json!(s.retry) {
             warn("Includes an automatic retry. Check the target and retry limit.")
@@ -932,7 +935,7 @@ pub fn workflow_change(
                     ));
                 } else {
                     if reviews {
-                        warn("Can send a Slack direct message to the mapped PR author.")
+                        warn("Can send a Slack direct message to the task’s developer.")
                     }
                     if asked {
                         warn("Can write in the Slack thread of the request.")

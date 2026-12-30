@@ -33,6 +33,8 @@ export const recipientOf = (to: Recipient) =>
 export type Reply = { type: "text" } | { type: "choice"; choices: string[] };
 export type Step = {
   inputs?: string[];
+  /** A message or a question that includes no result. */
+  onlyText?: boolean;
   outputs?: Record<string, "string" | "boolean" | "number">;
   branches?: string[];
   join?: string;
@@ -230,9 +232,9 @@ export const kindOf = (
           (step.recipient
             ? " · " + recipientOf(step.recipient)
             : !requests
-              ? " · DM to PR author"
+              ? " · the task’s developer"
               : pulls
-                ? " · DM or request thread"
+                ? " · the task’s developer or request thread"
                 : " · Request thread")
         : step.type === "approval" && step.recipient
           ? kinds.approval + " · " + recipientOf(step.recipient)
@@ -451,29 +453,24 @@ export function Workflow({
             : "Decided by an administrator.",
         ];
       case "notify": {
-        const included = step.inputs?.length
-          ? ["Tells what the chosen earlier steps say about their results."]
-          : [];
         if (step.recipient)
           return [
             "Sends a message to " + recipientOf(step.recipient) + " in Slack.",
-            ...included,
             "A trial names the recipient and sends nothing. One PR or started piece of work receives at most three messages.",
           ];
         return [
-          (pulls ? "Sends a Slack DM to the PR author" : "Writes") +
+          (pulls ? "Sends a Slack DM to the task’s developer" : "Writes") +
             (requests
               ? (pulls ? ", or writes" : "") + " in the request’s Slack thread"
               : "") +
             ".",
-          ...included,
           ...(pulls
             ? [
                 finder
-                  ? "If the author is not linked to a Slack account yet, " +
+                  ? "If the developer is not linked to a Slack account yet, " +
                     finder +
                     " looks for them first. If it is not certain who they are, the message is left out and the workflow goes on."
-                  : "An author without a linked Slack account gets no message.",
+                  : "A developer without a linked Slack account gets no message.",
               ]
             : []),
         ];

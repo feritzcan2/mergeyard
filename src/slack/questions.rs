@@ -17,9 +17,14 @@ pub(crate) const TABLES: &str = "CREATE TABLE IF NOT EXISTS questions(
 
 /// Queues the question of a run that waits for its answer. For a role it goes
 /// to whoever has it now. The same call again changes only what is different.
-pub(crate) fn ask(tx: &Transaction<'_>, run: i64, to: &notify::To, text: &str) -> Db<()> {
+pub(crate) fn ask(
+    tx: &Transaction<'_>,
+    run: i64,
+    to: &notify::To,
+    step: &workflow::Step,
+) -> Db<()> {
     let role = match to {
-        notify::To::Place(to) => return add(tx, run, &to.team, &to.id, &to.name, text),
+        notify::To::Place(to) => return add(tx, run, &to.team, &to.id, &to.name, step),
         notify::To::Role { role } => *role,
     };
     let waits = tx.query_row(
@@ -59,7 +64,7 @@ pub(crate) fn ask(tx: &Transaction<'_>, run: i64, to: &notify::To, text: &str) -
     }
     let why = match reach {
         people::Reach::Member(to) => {
-            add(tx, run, &to.team, &to.member, &to.name, text)?;
+            add(tx, run, &to.team, &to.member, &to.name, step)?;
             None
         }
         people::Reach::Unlinked { account, login } => {
@@ -80,8 +85,8 @@ pub(crate) fn ask(tx: &Transaction<'_>, run: i64, to: &notify::To, text: &str) -
     // An administrator can always answer in the app, and reads there why
     // nobody was asked.
     let shown = match why {
-        Some(why) => format!("{text}\n\n{why}"),
-        None => text.to_owned(),
+        Some(why) => format!("{}\n\n{why}", step.instructions),
+        None => step.instructions.clone(),
     };
     tx.execute(
         "UPDATE runs SET result=?1 WHERE id=?2 AND result IS NOT ?1",
@@ -103,12 +108,19 @@ pub(crate) fn renew(tx: &Transaction<'_>) -> Db<()> {
             && let Some(crate::integrations::Recipient::Slack(to @ notify::To::Role { .. })) =
                 &step.recipient
         {
-            ask(tx, run, to, &step.instructions)?;
+            ask(tx, run, to, &step)?;
         }
     }
     Ok(())
 }
-fn add(tx: &Transaction<'_>, run: i64, team: &str, member: &str, name: &str, text: &str) -> Db<()> {
+fn add(
+    tx: &Transaction<'_>,
+    run: i64,
+    team: &str,
+    member: &str,
+    name: &str,
+    step: &workflow::Step,
+) -> Db<()> {
     tx.execute(
         "INSERT INTO questions(run,team,member,name,body,marker)
          SELECT id,?2,?3,?4,?5,?6 FROM runs WHERE id=?1 AND state='Awaiting approval'
@@ -118,7 +130,7 @@ fn add(tx: &Transaction<'_>, run: i64, team: &str, member: &str, name: &str, tex
             team,
             member,
             name,
-            cut(text),
+            cut(&workflow::question(tx, run, step)?),
             format!("mergeyard-{}", uuid::Uuid::new_v4())
         ],
     )?;

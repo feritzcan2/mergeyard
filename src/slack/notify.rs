@@ -333,6 +333,19 @@ pub async fn deliver(
     {
         return in_thread(db, job, request, message, trial).map_err(|_| STORAGE);
     }
+    // A message without a recipient is for the developer. That is the author of
+    // the pull request until somebody chooses another one.
+    let developer = To::Role {
+        role: Role::Developer,
+    };
+    let recipient = match recipient {
+        None if crate::tasks::reassigned(&db.0.lock().unwrap(), job.id, &pr["user"])
+            .map_err(|_| STORAGE)? =>
+        {
+            Some(&developer)
+        }
+        chosen => chosen,
+    };
     // Nobody knows whether an earlier attempt arrived. Until that is settled,
     // the message stays with the person it went to.
     let prior = prior(db, job.id).map_err(|_| STORAGE)?;

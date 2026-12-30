@@ -230,6 +230,19 @@ pub(crate) fn person(db: &Connection, run: i64, role: Role) -> Result<Option<Per
     )
     .optional()
 }
+/// Whether somebody chose another developer than the author of the pull
+/// request that a run works on, or nobody. A bot never had the role.
+pub(crate) fn reassigned(db: &Connection, run: i64, author: &Value) -> Result<bool> {
+    let Some(author) = Identity::github(author) else {
+        return Ok(false);
+    };
+    db.query_row(
+        "SELECT EXISTS(SELECT 1 FROM runs r JOIN tasks t ON t.id=r.task LEFT JOIN identities i ON i.id=t.developer
+           WHERE r.id=? AND (i.id IS NULL OR i.provider<>'github' OR i.subject<>?))",
+        params![run, author.subject],
+        |r| r.get(0),
+    )
+}
 /// What GitHub knows about a task, for its page.
 pub(crate) fn github(db: &Connection, task: i64) -> Result<Vec<Value>> {
     let mut facts = db

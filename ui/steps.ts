@@ -163,6 +163,60 @@ export function github(
       };
 }
 
+/**
+ * The steps whose result a message or a question includes: the chosen ones, or
+ * else the last agent on each way to it. The server does the same for each run.
+ */
+export function quoted(steps: Step[], step: Step, thread = false): Step[] {
+  if (step.type !== "notify" && step.type !== "approval") return [];
+  const byId = new Map(steps.map((s) => [s.id, s]));
+  if (step.inputs?.length)
+    return step.inputs.flatMap((id) => byId.get(id) ?? []);
+  if (step.onlyText) return [];
+  const agent = (s: Step) => s.type === "read" || s.type === "write";
+  const routes = (s: Step) =>
+    s.type === "parallel"
+      ? (s.branches ?? [])
+      : [s.yes, s.no, s.retry?.target].flatMap((id) => id ?? []);
+  const reach = (from: string[], next: (s: Step) => string[]) => {
+    const seen = new Set<string>();
+    const pending = [...from];
+    while (pending.length) {
+      const s = byId.get(pending.pop()!);
+      if (!s || seen.has(s.id)) continue;
+      seen.add(s.id);
+      pending.push(...next(s));
+    }
+    return seen;
+  };
+  // The end of a branch goes on at the join of the innermost fork.
+  const forks = steps
+    .filter((s) => s.type === "parallel" && s.join)
+    .map((s) => ({
+      join: s.join!,
+      inside: reach(s.branches ?? [], (x) =>
+        [...routes(x), ...(x.join ? [x.join] : [])].filter(
+          (id) => id !== s.join,
+        ),
+      ),
+    }))
+    .sort((a, b) => a.inside.size - b.inside.size);
+  const after = (s: Step) => {
+    const ends =
+      s.type !== "parallel" &&
+      (!s.yes || (s.type !== "notify" && s.type !== "wait" && !s.no));
+    const join = ends && forks.find((f) => f.inside.has(s.id))?.join;
+    return join ? [...routes(s), join] : routes(s);
+  };
+  return steps.filter(
+    (s) =>
+      agent(s) &&
+      // The thread of a request has a posted report already.
+      !(thread && !step.recipient && s.publish) &&
+      reach(after(s), (x) => (agent(x) ? [] : after(x))).has(step.id),
+  );
+}
+
 /** Who or what does the work. It decides the color on the map. */
 export const groups: Record<Kind, string> = {
   read: "agent",

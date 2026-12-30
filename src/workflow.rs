@@ -63,8 +63,17 @@ pub struct Step {
     pub(crate) reply: Option<reply::Reply>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub(crate) subflow: Option<subflows::Link>,
+    /// Earlier results that it builds on. A message or a question without any
+    /// includes what the agent before it says.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub inputs: Vec<String>,
+    /// A message or a question that includes no result.
+    #[serde(
+        default,
+        rename = "onlyText",
+        skip_serializing_if = "std::ops::Not::not"
+    )]
+    pub(crate) only_text: bool,
     #[serde(
         default,
         deserialize_with = "outputs::fields",
@@ -360,6 +369,7 @@ impl Flow {
                     .is_none_or(|n| (50_000..=100_000_000).contains(&n))
                 && (s.kind == StepKind::Condition || s.condition.is_none())
                 && (s.kind == StepKind::Approval || s.reply.is_none())
+                && (!s.only_text || (s.addresses_people() && s.inputs.is_empty()))
                 && (s.kind == StepKind::Parallel || (s.branches.is_empty() && s.join.is_none()))
                 && match s.kind {
                     StepKind::Parallel => {
@@ -457,7 +467,7 @@ impl Flow {
         }
         if !self.valid_inputs() {
             return Err(Problem::invalid(
-                "Select only previous results that are available on every path to the receiving step. Only AI and message steps receive them, and a message only those of AI and command steps and of approvals with a reply.",
+                "Select only previous results that are available on every path to the receiving step. Only AI, message and approval steps receive them, and messages and approvals only those of AI and command steps and of approvals with a reply. The approval of a definition takes none.",
             ));
         }
         self.validate_starts()?;
@@ -807,6 +817,14 @@ fn bind(
         tx.execute("INSERT INTO commands(run) VALUES(?)", [id])?;
     }
     Ok(())
+}
+/// What an approval asks where people do not see the results that it is about,
+/// which the page of the run shows. A missing one keeps nobody from deciding.
+pub(crate) fn question(tx: &Transaction<'_>, id: i64, step: &Step) -> rusqlite::Result<String> {
+    match Store::words_in(tx, id, step) {
+        Err(rusqlite::Error::QueryReturnedNoRows) => Ok(step.instructions.clone()),
+        words => words,
+    }
 }
 /// Goes on with Yes where an administrator chose that for this question. The
 /// trial of a single step has no chain and still asks.

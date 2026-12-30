@@ -3,6 +3,17 @@ import { createServer } from "node:http";
 import test from "node:test";
 import assert from "node:assert/strict";
 import { setTimeout as delay } from "node:timers/promises";
+import { execFileSync } from "node:child_process";
+
+/** The login belongs to another account now, also in the task. */
+const become = (api, account) =>
+  execFileSync("sqlite3", [
+    "-cmd",
+    ".timeout 3000",
+    api.options.env.MERGEYARD_HOME + "/mergeyard.db",
+    `UPDATE identities SET subject='${account}' WHERE provider='github'`,
+  ]);
+
 test("P03 — mapped DM, a trial that sends nothing, account reuse and lost acknowledgement", async (t) => {
   const repo = "org/repo",
     posts = [];
@@ -203,13 +214,16 @@ test("P03 — mapped DM, a trial that sends nothing, account reuse and lost ackn
   assert.equal(posts[0].channel, "D1");
   assert.equal(
     posts[0].blocks[0].elements[0].elements[0].text,
-    "org/repo · PR #1\nReview complete.",
+    // The agent’s words follow, and they mention nobody.
+    "org/repo · PR #1\nReview complete.\n\n@here",
   );
   account = 8;
+  become(api, 8);
   await approve("reused");
   await wait((s) => s.problems.some((p) => p.code === "unlinked-alex"));
   assert.equal(posts.length, 1);
   account = 7;
+  become(api, 7);
   hang = true;
   await approve("lost");
   await wait(() => posts.length === 2);
@@ -396,7 +410,7 @@ test("After a merge, a review is posted on the merged pull request and its autho
   assert.equal(posts.length, 1);
   assert.equal(
     posts[0].blocks[0].elements[0].elements[0].text,
-    "org/repo · PR #4\nMerged and checked.",
+    "org/repo · PR #4\nMerged and checked.\n\nFine",
   );
 });
 
@@ -584,6 +598,7 @@ test("A message goes on to its next step, sent or skipped, also inside a paralle
 
   // Nobody can get the message now. The steps behind it still run.
   account = 8;
+  become(api, 8);
   head = "skipped";
   const skipped = await wait((s) => states(s, "skipped").sum === "Done");
   assert.deepEqual(states(skipped, "skipped"), {

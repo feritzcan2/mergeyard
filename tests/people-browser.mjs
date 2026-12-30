@@ -28,6 +28,9 @@ test("browser — watch the agent look for an author, choose the person, change 
     has: page.getByRole("button", { name: /^Step 1: Tell the author/ }),
   });
   await card.getByText("Agent finds new people").waitFor();
+  await card.getByText("To the task’s developer").waitFor();
+  assert.equal(await card.getByText("Includes").count(), 0);
+  await card.screenshot({ path: "target/people-card.png" });
   let answer;
   const gate = new Promise((open) => (answer = open));
   f.api().computer.events = () => [

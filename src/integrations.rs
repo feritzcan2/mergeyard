@@ -275,18 +275,16 @@ pub(crate) async fn deliver(
     step: &Step,
 ) -> std::result::Result<(String, bool), Issue> {
     let recipient = step.recipient.as_ref().map(|Recipient::Slack(r)| r);
-    let mut parts = db
-        .news(job.id, step)
+    let text = db
+        .read(|conn| Store::words_in(conn, job.id, step))
         .map_err(crate::workflow::inputs::input_error)?;
-    parts.insert(0, step.instructions.trim().to_owned());
-    parts.retain(|part| !part.is_empty());
-    let text = progress::cut(&parts.join("\n\n"));
+    let text = progress::cut(&text);
     slack::notify::deliver(client, db, job, pr, &text, recipient).await
 }
 /// Asks the recipient of an approval step, which waits for the answer.
 pub(crate) fn ask(tx: &Transaction<'_>, run: i64, step: &Step) -> rusqlite::Result<()> {
     match &step.recipient {
-        Some(Recipient::Slack(to)) => slack::questions::ask(tx, run, to, &step.instructions),
+        Some(Recipient::Slack(to)) => slack::questions::ask(tx, run, to, step),
         None => Ok(()),
     }
 }
